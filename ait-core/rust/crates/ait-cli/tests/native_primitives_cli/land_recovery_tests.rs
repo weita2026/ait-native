@@ -1363,7 +1363,7 @@ fn native_task_audit_remote_task_reference_does_not_probe_remote_change() {
     );
 
     assert_eq!(
-        payload["changes"][0]["change"]["change_id"].as_str(),
+        payload["changes"][0]["change_id"].as_str(),
         Some("RC-1"),
         "{}",
         encode_json_pretty(&payload)
@@ -1387,7 +1387,7 @@ fn native_task_audit_cli_explicit_remote_reads_shared_task_for_unpublished_local
     );
 
     assert_eq!(
-        payload["changes"][0]["change"]["change_id"].as_str(),
+        payload["changes"][0]["change_id"].as_str(),
         Some("RC-1")
     );
     assert_eq!(payload["task"]["task_id"].as_str(), Some("RT-1"));

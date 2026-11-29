@@ -18,6 +18,7 @@ export const CLI_INVENTORY_PATHS = Object.freeze({
   node: "lib/cli-control-metadata.json",
   python: "src/ait_python/_cli_metadata.json.gz",
 });
+export const CORE_CLI_CONFORMANCE_PATH = "rust/crates/ait-cli/tests/fixtures/cli_result_conformance.json";
 const MAX_CLI_INVENTORY_BYTES = 32 * 1024 * 1024;
 const CLI_INVENTORY_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
@@ -56,17 +57,37 @@ export function projectCoreCliInventoryVersion(text, from, to) {
       ![from, to].includes(result.data.version)) {
     throw new Error("Core CLI inventory version authority differs");
   }
+  return projectVersionResult(text, metadata, result, to, "Core CLI inventory");
+}
+
+export function projectCoreCliConformanceVersion(text, from, to) {
+  const conformance = JSON.parse(text);
+  const versions = Array.isArray(conformance?.vectors) ?
+    conformance.vectors.filter(vector => vector?.id === "version" || vector?.kind === "version") : [];
+  const [version] = versions;
+  const result = version?.completion?.result;
+  if (conformance?.schema !== "ait.cli-result-conformance/v1" ||
+      conformance.event_contract !== "ait-cli-event/v1" || conformance.result_contract !== "ait-cli-result/v2" ||
+      versions.length !== 1 || version.id !== "version" || version.kind !== "version" || version.completion?.exit_code !== 0 ||
+      result?.contract !== conformance.result_contract || result.command !== "version" ||
+      result.outcome !== "ok" || result.data?.program !== "ait" || ![from, to].includes(result.data.version)) {
+    throw new Error("Core CLI conformance version authority differs");
+  }
+  return projectVersionResult(text, conformance, result, to, "Core CLI conformance");
+}
+
+function projectVersionResult(text, document, result, to, authorityName) {
   // The generated result surrounds the version value with its CLI result
   // contract and program. Replace only these bytes, preserving the asset.
   const authority = /("command"\s*:\s*"version"\s*,\s*"contract"\s*:\s*"ait-cli-result\/v[12]"\s*,\s*"data"\s*:\s*\{\s*"program"\s*:\s*"ait"\s*,\s*"version"\s*:\s*")([^"\\]+)(")/g;
   const matches = [...text.matchAll(authority)];
   if (matches.length !== 1 || matches[0][2] !== result.data.version) {
-    throw new Error("Core CLI inventory version field is missing or ambiguous");
+    throw new Error(`${authorityName} version field is missing or ambiguous`);
   }
   const projected = text.replace(authority, (_match, prefix, _version, suffix) => prefix + to + suffix);
   result.data.version = to;
-  if (!isDeepStrictEqual(JSON.parse(projected), metadata)) {
-    throw new Error("Core CLI inventory projection changed data outside the version authority");
+  if (!isDeepStrictEqual(JSON.parse(projected), document)) {
+    throw new Error(`${authorityName} projection changed data outside the version authority`);
   }
   return projected;
 }

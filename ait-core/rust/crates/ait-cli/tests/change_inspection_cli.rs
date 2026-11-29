@@ -216,7 +216,14 @@ fn terminal_published_task_inspection_preserves_exact_remote_mapping_and_workflo
         let ready = run(
             temp.path(),
             &[
-                "workflow", "ready", "LCT-0001", "--apply", "--remote", "origin",
+                "workflow",
+                "ready",
+                "LCT-0001",
+                "--apply",
+                "--remote",
+                "origin",
+                "--summary",
+                "Preserve terminal Task lifecycle guards without mutation",
             ],
         );
         let observed_after = remote.observed();

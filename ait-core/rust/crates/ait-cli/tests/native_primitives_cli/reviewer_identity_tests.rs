@@ -302,9 +302,9 @@ fn native_acting_reviewer_workflow_stops_for_explicit_human_task_approval() {
         ],
         &[],
     );
+    let completion = parse_json_bytes(&output.stdout);
+    assert_eq!(completion["outcome"], "blocked", "{completion}");
     let result = parse_cli_json_bytes(&output.stdout);
-    assert_eq!(result["native_outcome"], "blocked", "{result}");
-    let result = &result["native_result"];
     assert_eq!(result["apply_status"], "stopped", "{result}");
     assert!(result["apply_stopped_reason"]
         .as_str()
@@ -355,8 +355,7 @@ fn native_required_human_workflow_consumes_only_positive_user_kind_evidence() {
                 "workflow", "finish", "RT-1", "--remote", "origin",  
             ],
         );
-        assert_eq!(result["native_outcome"], "ok", "{result}");
-        let result = &result["native_result"];
+        assert!(result.get("native_result").is_none(), "{result}");
         assert_eq!(
             result["review"]["task_approvals"], expected,
             "required={required} kind={kind} omit={omit}: {result}"

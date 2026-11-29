@@ -4,7 +4,6 @@ mod native_home;
 mod result_reader;
 use ait_core::json_support::{JsonCodec, JsonValue};
 use assert_cmd::prelude::*;
-use predicates::prelude::*;
 use std::fs;
 use std::process::Command;
 use tempfile::TempDir;
@@ -148,14 +147,19 @@ fn init_cli_creates_then_reinitializes_the_agent_contract() {
 #[test]
 fn init_cli_invalid_input_leaves_no_ait_entry() {
     let temp = TempDir::new().unwrap();
-
-    cargo_bin()
+    let output = cargo_bin()
         .current_dir(temp.path())
         .args(["init", "--policy-profile", "invalid"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("Unknown policy profile"));
-
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let completion = result_reader::result(&output);
+    assert_eq!(completion["command"], "init");
+    assert_eq!(completion["outcome"], "error");
+    assert!(completion["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("Unknown policy profile"));
     assert!(fs::symlink_metadata(temp.path().join(".ait")).is_err());
     assert!(fs::symlink_metadata(temp.path().join(".aitignore")).is_err());
 }
@@ -225,12 +229,19 @@ fn init_cli_rejects_retired_bootstrap_options() {
         ("--default-model", "example-model"),
     ] {
         let temp = TempDir::new().unwrap();
-        cargo_bin()
+        let output = cargo_bin()
             .current_dir(temp.path())
             .args(["init", option, value])
-            .assert()
-            .failure()
-            .stderr(predicate::str::contains("unexpected argument"));
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let completion = result_reader::result(&output);
+        assert_eq!(completion["error"]["code"], "cli.invalid_usage");
+        assert_eq!(completion["error"]["details"]["kind"], "unknown_option");
+        assert!(completion["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unexpected argument"));
         assert!(fs::symlink_metadata(temp.path().join(".ait")).is_err());
     }
 }
@@ -241,43 +252,29 @@ fn init_cli_help_and_human_output_describe_repository_initialization() {
         .args(["init", "--help"])
         .assert()
         .success()
-        .stdout(predicate::str::contains(
+        .stdout(result_reader::data_field(
+            "/description",
             "Create or reinitialize a local AIT repository.",
         ))
-        .stdout(predicate::str::contains("--policy-profile"))
-        .stdout(predicate::str::contains("--repair-existing"))
-        .stdout(predicate::str::contains("--name").not())
-        .stdout(predicate::str::contains("--default-line").not())
-        .stdout(predicate::str::contains("--default-author-mode").not())
-        .stdout(predicate::str::contains("--default-model").not())
-        .stdout(predicate::str::contains("onboarding").not());
-
+        .stdout(result_reader::help_argument("policy-profile", true))
+        .stdout(result_reader::help_argument("repair-existing", true))
+        .stdout(result_reader::help_argument("name", false))
+        .stdout(result_reader::help_argument("default-line", false))
+        .stdout(result_reader::help_argument("default-author-mode", false))
+        .stdout(result_reader::help_argument("default-model", false));
     let temp = TempDir::new().unwrap();
-    cargo_bin()
-        .current_dir(temp.path())
-        .arg("init")
-        .assert()
-        .success()
-        .stdout(predicate::str::starts_with(
-            "Initialized empty AIT repository in ",
-        ));
-    cargo_bin()
-        .current_dir(temp.path())
-        .arg("init")
-        .assert()
-        .success()
-        .stdout(predicate::str::starts_with(
-            "Reinitialized existing AIT repository in ",
-        ));
-
+    let initialized = output_json(cargo_bin().current_dir(temp.path()).arg("init"));
+    assert_eq!(initialized["action"], "initialized");
+    let reinitialized = output_json(cargo_bin().current_dir(temp.path()).arg("init"));
+    assert_eq!(reinitialized["action"], "reinitialized");
     fs::remove_file(temp.path().join(".ait/policy.yaml")).unwrap();
-    cargo_bin()
-        .current_dir(temp.path())
-        .args(["init", "--repair-existing"])
-        .assert()
-        .success()
-        .stdout(predicate::str::starts_with(
-            "Repaired existing AIT repository in ",
-        ))
-        .stdout(predicate::str::contains("\n- missing policy.yaml\n"));
+    let repaired = output_json(
+        cargo_bin()
+            .current_dir(temp.path())
+            .args(["init", "--repair-existing"]),
+    );
+    assert_eq!(repaired["action"], "repaired");
+    assert!(fs::read_to_string(temp.path().join(".ait/policy.yaml"))
+        .unwrap()
+        .contains("prototype"));
 }

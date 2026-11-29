@@ -9,7 +9,7 @@ import { CORE_BINDING_SNAPSHOT } from "../src/contract.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const VERSION = "1.2.0";
-const CORE_SNAPSHOT = "SNP-502CE067AEE3";
+const CORE_SNAPSHOT = "SNP-6F752A6AD1CC";
 const PACKAGE_NAME = "@wa120/ait-native";
 const PRODUCT_DESCRIPTION =
   "AIT is a local-first version control system for teams of coding agents.";

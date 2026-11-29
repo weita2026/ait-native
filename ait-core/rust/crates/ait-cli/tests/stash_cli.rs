@@ -192,12 +192,11 @@ fn native_stash_cli_rejects_cross_line_restore_without_mutation() {
         if force {
             args.push("--force");
         }
-        args.push("--json");
         let output = ait_cli()
             .current_dir(&worktree)
             .args(&args)
             .assert()
-            .failure()
+            .code(1)
             .get_output()
             .clone();
         let error = result_reader::error_text(&output);

@@ -756,6 +756,8 @@ git -C "${fixture}" checkout -q --detach "${stable_base_commit}"
 write_family 1.2.0 1.2.0 SNP-AAAAAAAAAAAA
 inventory_path=ait-core/rust/crates/ait-cli/tests/fixtures/language_cli_inventory.json
 inventory=${fixture}/${inventory_path}
+conformance_path=ait-core/rust/crates/ait-cli/tests/fixtures/cli_result_conformance.json
+conformance=${fixture}/${conformance_path}
 node_inventory=${fixture}/ait-node/lib/cli-control-metadata.json
 python_inventory=${fixture}/ait-python/src/ait_python/_cli_metadata.json.gz
 mkdir -p "$(dirname -- "${inventory}")" "$(dirname -- "${node_inventory}")" "$(dirname -- "${python_inventory}")"
@@ -777,6 +779,14 @@ jq -S -n '{
     command: "version", contract: "ait-cli-result/v2", outcome: "ok", data: {program: "ait", version: "1.2.0"}
   }}}
 }' >"${inventory}"
+jq -S -n '{
+  event_contract: "ait-cli-event/v1", result_contract: "ait-cli-result/v2", schema: "ait.cli-result-conformance/v1",
+  vectors: [{id:"other",kind:"diagnostic",example:{version:"1.2.0"}}, {
+    id:"version",kind:"version",completion:{exit_code:0,result:{
+      command:"version",contract:"ait-cli-result/v2",outcome:"ok",data:{program:"ait",version:"1.2.0"}
+    }}
+  }]
+}' >"${conformance}"
 write_inventory_mirrors
 write_active_core_lock 1.2.0
 git -C "${fixture}" add -A
@@ -786,14 +796,17 @@ write_family 1.2.1 1.2.1 SNP-AAAAAAAAAAAA
 write_active_core_lock 1.2.1
 jq -S '.controls.version.result.data.version = "1.2.1"' "${inventory}" >"${inventory}.tmp"
 mv "${inventory}.tmp" "${inventory}"
+jq -S '.vectors[1].completion.result.data.version = "1.2.1"' "${conformance}" >"${conformance}.tmp"
+mv "${conformance}.tmp" "${conformance}"
 write_inventory_mirrors
 git -C "${fixture}" add -A
 git -C "${fixture}" commit -qm 'advance the Core CLI inventory version field'
 inventory_release=$(git -C "${fixture}" rev-parse HEAD)
 node "${delta}" --repository "${fixture}" --qualified-commit "${inventory_qualified}" \
   --release-commit "${inventory_release}" >"${temporary_root}/core-cli-delta.json"
-jq -e --arg inventory "${inventory_path}" '
+jq -e --arg inventory "${inventory_path}" --arg conformance "${conformance_path}" '
   .decision == "pass" and (.normalized_version_paths | index($inventory) != null) and
+  (.normalized_version_paths | index($conformance) != null) and
   (.normalized_version_paths | index("ait-node/lib/cli-control-metadata.json") != null) and
   (.normalized_version_paths | index("ait-python/src/ait_python/_cli_metadata.json.gz") != null)
 ' \
@@ -814,6 +827,22 @@ for drift in missing-advance neighboring-example parser-fingerprint; do
   expect_failure "${drift}" node "${delta}" --repository "${fixture}" \
     --qualified-commit "${inventory_qualified}" --release-commit "$(git -C "${fixture}" rev-parse HEAD)"
   grep -F 'advance only the Core CLI inventory version field' "${temporary_root}/${drift}.stderr" >/dev/null
+done
+
+for drift in conformance-missing-advance conformance-neighboring-vector; do
+  git -C "${fixture}" checkout -q --detach "${inventory_qualified}"
+  git -C "${fixture}" checkout "${inventory_release}" -- .
+  case "${drift}" in
+    conformance-missing-advance) expression='.vectors[1].completion.result.data.version = "1.2.0"' ;;
+    conformance-neighboring-vector) expression='.vectors[0].example.version = "1.2.1"' ;;
+  esac
+  jq -S "${expression}" "${conformance}" >"${conformance}.tmp"
+  mv "${conformance}.tmp" "${conformance}"
+  git -C "${fixture}" add -A
+  git -C "${fixture}" commit -qm "forbidden CLI conformance drift ${drift}"
+  expect_failure "${drift}" node "${delta}" --repository "${fixture}" \
+    --qualified-commit "${inventory_qualified}" --release-commit "$(git -C "${fixture}" rev-parse HEAD)"
+  grep -F 'advance only the Core CLI conformance version field' "${temporary_root}/${drift}.stderr" >/dev/null
 done
 
 git -C "${fixture}" checkout -q --detach "${inventory_qualified}"

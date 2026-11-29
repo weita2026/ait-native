@@ -92,6 +92,10 @@ fn parse_cli_json_bytes(bytes: &[u8]) -> JsonValue {
     let value = parse_json_bytes(bytes);
     match value["contract"].as_str() {
         Some("ait-cli-result/v2") => {
+            assert_ne!(
+                value["error"]["code"], "RESULT_PROJECTION_FAILED",
+                "Native completion failed its governed result contract: {value}"
+            );
             assert!(ait_cli::cli_result::CliCommandId::from_canonical(
                 value["command"].as_str().unwrap()
             )

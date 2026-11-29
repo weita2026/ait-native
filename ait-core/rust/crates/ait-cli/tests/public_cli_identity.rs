@@ -73,8 +73,17 @@ fn public_cli_identity_errors_use_ait_usage() {
     let (output, result) = invoke(&["not-a-command"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(result["command"].is_null());
-    assert_eq!(result["error"]["code"], "USAGE_ERROR");
+    assert_eq!(result["error"]["code"], "cli.invalid_usage");
     assert_eq!(result["error"]["details"]["kind"], "unknown_command");
+    let native = ait_core::json_support::JsonCodec::parse_slice_with_error_prefix(
+        &output.stdout,
+        "native parser result",
+    )
+    .unwrap();
+    assert_eq!(
+        ait_cli::cli_result::cli_format_result(&native).unwrap(),
+        result["error"]["message"].as_str().unwrap()
+    );
     assert!(!result["error"]["message"]
         .as_str()
         .unwrap()

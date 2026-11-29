@@ -1,11 +1,15 @@
 #[path = "support/native_home.rs"]
 mod native_home;
+#[cfg(not(unix))]
+#[path = "support/cli_result.rs"]
+mod result_reader;
 #[cfg(unix)]
 #[path = "support/agent_teams_cli.rs"]
 mod team_fixture;
 use assert_cmd::prelude::*;
-use predicates::prelude::*;
 use std::process::Command;
+#[cfg(unix)]
+use team_fixture::cli_result as result_reader;
 use tempfile::TempDir;
 
 fn cargo_bin() -> Command {
@@ -35,9 +39,7 @@ fn plan_language_and_style_cli_keep_both_agent_contracts_english() {
             ])
             .assert()
             .success()
-            .stdout(predicate::str::contains(format!(
-                "plan-language: {language}"
-            )));
+            .stdout(result_reader::data_field("/plan_language/value", language));
         for name in ["AGENTS.md", "CLAUDE.md"] {
             let text = std::fs::read_to_string(temp.path().join(name)).unwrap();
             assert!(text.is_ascii(), "{language}/{name}");
@@ -50,11 +52,15 @@ fn plan_language_and_style_cli_keep_both_agent_contracts_english() {
         .args(["config", "show"])
         .assert()
         .success()
-        .stdout(predicate::str::contains(
-            "plan_language: ko-KR (repo_config)",
+        .stdout(result_reader::data_field("/plan_language/value", "ko-KR"))
+        .stdout(result_reader::data_field(
+            "/plan_language/source",
+            "repo_config",
         ))
-        .stdout(predicate::str::contains(
-            "plan_style: concise (repo_config)",
+        .stdout(result_reader::data_field("/plan_style/value", "concise"))
+        .stdout(result_reader::data_field(
+            "/plan_style/source",
+            "repo_config",
         ));
     cargo_bin()
         .current_dir(temp.path())
@@ -73,14 +79,20 @@ fn plan_language_and_style_cli_keep_both_agent_contracts_english() {
         .args(["config", "show"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("plan_language: en (built_in)"))
-        .stdout(predicate::str::contains("plan_style: concise (built_in)"));
+        .stdout(result_reader::data_field("/plan_language/value", "en"))
+        .stdout(result_reader::data_field(
+            "/plan_language/source",
+            "built_in",
+        ))
+        .stdout(result_reader::data_field("/plan_style/value", "concise"))
+        .stdout(result_reader::data_field("/plan_style/source", "built_in"));
     cargo_bin()
         .current_dir(temp.path())
         .arg("init")
         .assert()
         .success()
-        .stdout(predicate::str::contains("plan=en/concise"));
+        .stdout(result_reader::data_field("/plan_language/value", "en"))
+        .stdout(result_reader::data_field("/plan_style/value", "concise"));
 }
 
 #[test]
@@ -131,10 +143,11 @@ fn compact_config_show_exposes_automatic_task_review_policy_and_reviewer() {
         .args(["config", "show"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("task_review: automatic"))
-        .stdout(predicate::str::contains("task_review_source: built_in"))
-        .stdout(predicate::str::contains(
-            "automatic_task_reviewer: Alice Example",
+        .stdout(result_reader::data_field("/task_review/value", "automatic"))
+        .stdout(result_reader::data_field("/task_review/source", "built_in"))
+        .stdout(result_reader::data_field(
+            "/task_review/automatic_reviewer",
+            "Alice Example",
         ));
 }
 
@@ -152,8 +165,11 @@ fn compact_config_show_exposes_missing_automatic_task_reviewer() {
         .args(["config", "show"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("task_review: automatic"))
-        .stdout(predicate::str::contains("automatic_task_reviewer: <unset>"));
+        .stdout(result_reader::data_field("/task_review/value", "automatic"))
+        .stdout(result_reader::data_field(
+            "/task_review/automatic_reviewer",
+            serde_json::Value::Null,
+        ));
 }
 
 #[test]
@@ -182,8 +198,11 @@ fn config_show_json_keeps_required_mode_explicit_without_automatic_reviewer() {
         .args(["config", "show"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("\"value\": \"required\""))
-        .stdout(predicate::str::contains("\"automatic_reviewer\": null"));
+        .stdout(result_reader::data_field("/task_review/value", "required"))
+        .stdout(result_reader::data_field(
+            "/task_review/automatic_reviewer",
+            serde_json::Value::Null,
+        ));
 }
 
 #[test]

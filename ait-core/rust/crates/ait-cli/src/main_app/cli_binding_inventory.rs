@@ -224,7 +224,7 @@ fn inline_team_session_numbers_match_parser_and_packaged_controls() {
                 .to_value();
                 assert_eq!(completion["exit_code"], 2);
                 assert_eq!(completion["result"]["outcome"], "error");
-                assert_eq!(completion["result"]["error"]["code"], "USAGE_ERROR");
+                assert_eq!(completion["result"]["error"]["code"], "cli.invalid_usage");
                 assert_eq!(
                     completion["result"]["error"]["details"]["target_path"],
                     help["result"]["data"]["target_path"]

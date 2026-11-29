@@ -562,7 +562,7 @@ fn git_export_removed_selectors_fail_before_mutation() {
         );
         assert_eq!(output.status.code(), Some(2));
         let result = cli_result_contract::result(&output);
-        assert_eq!(result["error"]["code"], json!("USAGE_ERROR"));
+        assert_eq!(result["error"]["code"], json!("cli.invalid_usage"));
         assert_eq!(result["data"]["operation_started"], json!(false));
         assert!(!target.exists());
         assert!(!root.path().join(".ait").exists());

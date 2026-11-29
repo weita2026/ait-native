@@ -175,7 +175,7 @@ pub fn cli_usage_error(failure: CliUsageFailure) -> CliCompletion {
             Some(failure.target_path.join(".")),
             "cli.unavailable_frontend_operation",
         ),
-        _ => (None, "USAGE_ERROR"),
+        _ => (None, "cli.invalid_usage"),
     };
     let mut completion = CliCompletion::failure(command.as_deref(), code, failure.message, 2);
     completion.result["data"]["operation_started"] = json!(false);

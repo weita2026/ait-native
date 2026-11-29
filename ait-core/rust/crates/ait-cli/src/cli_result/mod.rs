@@ -235,7 +235,10 @@ pub fn cli_format_result_with_options(
     }
     if result.get("command").is_some_and(JsonValue::is_null)
         && result["outcome"] == "error"
-        && result["error"]["code"] == "USAGE_ERROR"
+        && matches!(
+            result["error"]["code"].as_str(),
+            Some("USAGE_ERROR" | "cli.invalid_usage")
+        )
         && result["data"].is_object()
     {
         return result["error"]["message"]
@@ -418,6 +421,46 @@ fn inventory_text_counts(
 #[cfg(test)]
 mod formatting_tests {
     use super::*;
+    #[test]
+    fn handled_usage_text_round_trips_from_the_native_producer() {
+        let completion = cli_usage_error(CliUsageFailure {
+            kind: "unknown_command".into(),
+            target_path: Vec::new(),
+            message: "error: unrecognized subcommand\nUsage: ait <COMMAND>".into(),
+            argument: None,
+            value: None,
+            constraints: None,
+            corrected_invocation: None,
+        });
+        assert_eq!(completion.exit_code, 2);
+        assert!(completion.result["command"].is_null());
+        assert_eq!(completion.result["error"]["code"], "cli.invalid_usage");
+        assert_eq!(
+            cli_format_result(&completion.result).unwrap(),
+            completion.result["error"]["message"].as_str().unwrap()
+        );
+    }
+
+    #[test]
+    fn unrelated_null_command_results_are_not_formatted_as_usage() {
+        let unrelated = CliCompletion::failure(None, "NATIVE_OPERATION_FAILED", "failed".into(), 2);
+        assert!(cli_format_result(&unrelated.result).is_err());
+
+        let valid = CliCompletion::usage_error("parser message".into(), 2).result;
+        let mut unknown_command = valid.clone();
+        unknown_command["command"] = json!("unknown.command");
+        assert!(cli_format_result(&unknown_command).is_err());
+        let mut wrong_outcome = valid.clone();
+        wrong_outcome["outcome"] = json!("ok");
+        assert!(cli_format_result(&wrong_outcome).is_err());
+        let mut wrong_data = valid.clone();
+        wrong_data["data"] = json!([]);
+        assert!(cli_format_result(&wrong_data).is_err());
+        let mut missing_message = valid;
+        missing_message["error"]["message"] = JsonValue::Null;
+        assert!(cli_format_result(&missing_message).is_err());
+    }
+
     #[test]
     fn unresolved_usage_text_is_formatted_without_an_operation_or_execution() {
         let completion = CliCompletion::usage_error(

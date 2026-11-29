@@ -17968,7 +17968,7 @@
     "rust/crates/ait-napi/src/inspection.rs": "3cde3b6dd1444d618b7c43b98639eee4131a01a683e17abd92885fce980cfb0f",
     "rust/crates/ait-napi/src/json_requests.rs": "75c1792177c64760c50679ae6e4f631d1271cfa3fff7cce68469faad610ed295",
     "rust/crates/ait-napi/src/json_value.rs": "35f8bb21b65144fdf46fda3c688da61ec9615776f9cd651f24857f666bf398a0",
-    "rust/crates/ait-napi/src/lib.rs": "5834a25a0f937bb219bb410f0e485bd28c53df212a85f0839b27d7ceab9f9adc",
+    "rust/crates/ait-napi/src/lib.rs": "8bb98f2567c2ee5a213d7e65f1c076e16700677ee4604c14e1c3a3bdc91d2f08",
     "rust/crates/ait-napi/src/lines.rs": "d1e817a98689c5f84daec6217592f95c8d035326d85397cb5d5dc3db52b13a7a",
     "rust/crates/ait-napi/src/maintenance.rs": "fba375d8b3275cf0afc2b438977f66ef49a496bc70a0108e6e9b7573c61bbc4e",
     "rust/crates/ait-napi/src/operations.rs": "dad348c562937d64340b8b8663f2cb45e14735cf32a0f93bd6048341763a7175",

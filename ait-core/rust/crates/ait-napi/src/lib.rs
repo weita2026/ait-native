@@ -197,7 +197,7 @@ mod tests {
                 constraints: None,
                 corrected_invocation: None,
             });
-        assert_eq!(rejected["result"]["error"]["code"], "USAGE_ERROR");
+        assert_eq!(rejected["result"]["error"]["code"], "cli.invalid_usage");
         assert_eq!(rejected["exitCode"], 2);
     }
 }
