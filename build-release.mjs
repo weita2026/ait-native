@@ -733,13 +733,15 @@ async function validateProtectedWorkflows() {
   for (const required of [
     "name: ait release component receipts",
     "workflow_dispatch:",
-    "permissions:\n  actions: read\n  contents: read",
+    "permissions:\n  contents: read\n\ndefaults:",
+    "    permissions:\n      actions: read\n      contents: read",
     exactWorkingDirectory,
     exactArtifactPath,
     "source_commit:",
     "pre_tag_admission_sha256:",
     "pre_tag_admission_b64:",
-    "ref: ${{ inputs.source_commit }}",
+    "ref: ${{ steps.source.outputs.source_git_commit }}",
+    "ref: ${{ needs.contract.outputs.source_git_commit }}",
     "path: control",
     "path: source",
     "working-directory: control",
@@ -757,6 +759,7 @@ async function validateProtectedWorkflows() {
   }
   if (
     workflow.includes("contents: write") ||
+    workflow.includes("ref: ${{ inputs.source_commit }}") ||
     workflow.includes("          path: ait-core/release-receipt-matrix.json") ||
     workflow.includes("./ci/release_monorepo_export_test.sh") ||
     workflow.includes("./ci/release_receipt_bundle_test.sh")
@@ -834,7 +837,6 @@ async function validateProtectedWorkflows() {
     "init_is_idempotent_and_creates_only_an_empty_runtime_root",
     "direct_start_initializes_then_serves_from_an_explicit_root",
     "main_app::tests::root_command_inventory_is_frozen",
-    "root_ait_agent_namespace_is_absent",
     'import { runSingleCargoCase } from "./ci/release_windows_retained_source.mjs";',
     'import { runSingleCargoCase } from "./source/ci/release_windows_retained_source.mjs";',
     "ait.release.pre-rc-qualification/v1",

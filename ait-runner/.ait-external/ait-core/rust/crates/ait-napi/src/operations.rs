@@ -71,6 +71,25 @@ pub struct TaskQuickRequest {
 }
 
 #[napi(object)]
+pub struct CliTaskStartRequest {
+    pub intent: String,
+    pub title: Option<String>,
+    pub source: Option<String>,
+    pub local: Option<bool>,
+    pub remote_name: Option<String>,
+    pub edit_root: Option<String>,
+}
+
+#[napi(object)]
+pub struct CliTaskQuickRequest {
+    pub intent: String,
+    pub title: Option<String>,
+    pub local: Option<bool>,
+    pub remote_name: Option<String>,
+    pub edit_root: Option<String>,
+}
+
+#[napi(object)]
 #[derive(Default)]
 pub struct TaskFinishOptions {
     pub local: Option<bool>,
@@ -187,4 +206,28 @@ pub fn snapshot_capture(
         },
     )
     .map_err(Error::from_reason)
+}
+
+/// Complete the native init operation once with shared process control.
+#[napi]
+pub fn cli_init(root: String, options: Option<InitOptions>) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("init", || {
+        initialize_repository(root, options)
+    }))
+}
+
+/// Complete the native config.set operation once with shared process control.
+#[napi]
+pub fn cli_config_set(root: String, payload: JsonInput) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("config.set", || {
+        configure_repository(root, payload)
+    }))
+}
+
+/// Complete the native config.unset operation once with shared process control.
+#[napi]
+pub fn cli_config_unset(root: String, key: String) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("config.unset", || {
+        unset_configuration(root, key)
+    }))
 }

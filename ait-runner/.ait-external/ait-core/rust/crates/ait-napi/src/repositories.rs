@@ -109,3 +109,48 @@ pub fn format_repository_retire(payload: JsonInput) -> String {
 pub fn format_repository_restore(payload: JsonInput) -> String {
     service::format_repository_restore(&payload)
 }
+
+/// Complete the native repo.show operation once with shared process control.
+#[napi]
+pub fn cli_repo_show(root: String, remote_name: Option<String>) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("repo.show", || {
+        repository_show(root, remote_name)
+    }))
+}
+
+/// Complete the native repo.jobs operation once with shared process control.
+#[napi]
+pub fn cli_repo_jobs(root: String, options: Option<RepositoryJobsOptions>) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("repo.jobs", || {
+        repository_jobs(root, options)
+    }))
+}
+
+/// Complete the native repo.ci-capabilities operation once with shared process control.
+#[napi]
+pub fn cli_repo_ci_capabilities(root: String, remote_name: Option<String>) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "repo.ci-capabilities",
+        || repository_ci_capabilities(root, remote_name),
+    ))
+}
+
+/// Complete the native repo.retire operation once with shared process control.
+#[napi]
+pub fn cli_repo_retire(
+    root: String,
+    remote_name: Option<String>,
+    abort: Option<bool>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("repo.retire", || {
+        repository_retire(root, remote_name, abort)
+    }))
+}
+
+/// Complete the native repo.restore operation once with shared process control.
+#[napi]
+pub fn cli_repo_restore(root: String, remote_name: Option<String>) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("repo.restore", || {
+        repository_restore(root, remote_name)
+    }))
+}

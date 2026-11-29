@@ -1,3 +1,4 @@
+use crate::foundation::request_json::validate_control_json;
 use crate::foundation::server_content_binary_db::server_snapshot_hash48_from_id;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -107,6 +108,7 @@ impl LineTargetPin {
 }
 
 fn package_request_with_original_identity(value: &Value) -> Result<Value, String> {
+    validate_control_json(value)?;
     LineTargetPin::from_request(value)?;
     let mut request = value.clone();
     let identity = request
@@ -132,6 +134,7 @@ pub struct PackageExpectedIdentity {
 
 impl PackageExpectedIdentity {
     pub fn parse(value: &Value) -> Result<Self, String> {
+        validate_control_json(value)?;
         let identity: Self = serde_json::from_value(value.clone())
             .map_err(|error| format!("Invalid package expected_identity: {error}"))?;
         identity.validate()?;

@@ -34,6 +34,7 @@ mod prepared_finish;
 pub use prepared_finish::{PreparedCiCommitted, PreparedCiFinishContext, PreparedCiPublication};
 
 pub const WORKER_QUEUE_LOCK_FILE_NAME: &str = "worker-queue.lock";
+pub const MAX_WORKER_JOB_LIST_LIMIT: usize = 1_000;
 const LAND_PUBLICATION_JOURNAL_FILE_NAME: &str = "server-land.write.journal";
 
 const WORKER_JOB_FILE_NAME: &str = "worker_job.bin";
@@ -767,6 +768,11 @@ impl ServerOperationalWorkerJobStore {
         state_kind: Option<u8>,
         limit: usize,
     ) -> StoreResult<Vec<WorkerJobEntry>> {
+        if limit > MAX_WORKER_JOB_LIST_LIMIT {
+            return Err(invalid(format!(
+                "Worker Job list limit must not exceed {MAX_WORKER_JOB_LIST_LIMIT}"
+            )));
+        }
         self.validate_root_paths()?;
         let _lock = self.acquire_queue_lock(ServerBinaryDbLockMode::Shared)?;
         self.require_clean_read_state()?;
@@ -2792,6 +2798,30 @@ mod tests {
                 .unwrap(),
             vec![compatible]
         );
+        cleanup(&root);
+    }
+
+    #[test]
+    fn recent_lists_bound_requests_before_allocating_and_preserve_valid_limits() {
+        let (root, store) = fixture("recent-list-request-bounds", 16);
+        store.initialize().unwrap();
+        let entry = store
+            .enqueue(patchset_ci_spec(100), WorkerJobEnqueueDisposition::Queued)
+            .unwrap();
+        let before = fs::read(store.worker_job_path()).unwrap();
+        for state in [None, Some(WORKER_JOB_STATE_QUEUED)] {
+            assert!(store.list_recent(state, 0).unwrap().is_empty());
+            assert_eq!(store.list_recent(state, 1).unwrap(), vec![entry]);
+            assert_eq!(store.list_recent(state, 1_000).unwrap(), vec![entry]);
+            for limit in [1_001, usize::MAX] {
+                let error = store.list_recent(state, limit).unwrap_err();
+                assert!(
+                    error.to_string().contains("Worker Job list limit"),
+                    "{error}"
+                );
+            }
+        }
+        assert_eq!(fs::read(store.worker_job_path()).unwrap(), before);
         cleanup(&root);
     }
 

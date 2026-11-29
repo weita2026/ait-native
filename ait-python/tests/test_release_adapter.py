@@ -276,25 +276,6 @@ materialize_to = ".ait-external/ait-core"
     family_path.write_text(json.dumps(family), encoding="utf-8")
     assert validate_layout(public_path, python_root).resolve() == public_manifest
 
-    for retired in ("ait-agent", "ait-agent-worker"):
-        mapping["subtrees"][0]["components"] = ["ait", retired]
-        mapping_path.write_text(json.dumps(mapping), encoding="utf-8")
-        with pytest.raises(error_type, match="source mapping is invalid"):
-            validate_layout(public_path, python_root)
-    mapping["subtrees"][0]["components"] = ["ait"]
-    mapping_path.write_text(json.dumps(mapping), encoding="utf-8")
-
-    for retired in ("ait-agent", "ait-agent-worker"):
-        family["components"].append({
-            "id": retired,
-            "source_repository": "ait-core",
-            "source_snapshot": "SNP-BBBBBBBBBBBB",
-        })
-        family_path.write_text(json.dumps(family), encoding="utf-8")
-        with pytest.raises(error_type, match="retired chat components"):
-            validate_layout(public_path, python_root)
-        family["components"].pop()
-
     family["components"][0]["source_snapshot"] = "CMT-DDDDDDDDDDDD"
     family_path.write_text(json.dumps(family), encoding="utf-8")
     with pytest.raises(error_type, match="Snapshots differ"):

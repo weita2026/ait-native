@@ -552,7 +552,7 @@ impl OperationalBinaryRuntime {
                 eprintln!("warning: prior preformal package cleanup pending: {error}");
             }
         }
-        let projection = self.package_execution_projection(&repository, job);
+        let projection = self.package_execution_projection(&repository, job, false);
         let state = projection["ci_state"].as_str().ok_or_else(|| {
             invalid("Package execution association is unavailable; run fresh ready")
         })?;

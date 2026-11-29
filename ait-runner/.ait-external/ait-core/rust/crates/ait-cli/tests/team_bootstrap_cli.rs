@@ -4,6 +4,7 @@ mod fixture;
 use ait_cli::runtime::RepoRuntime;
 use ait_core::agent_binary_db::single_team;
 use ait_core::binary_db::BinaryDb;
+use fixture::cli_result as cli_result_contract;
 use fixture::*;
 
 fn retained_state(temp: &tempfile::TempDir) -> Vec<Option<Vec<u8>>> {
@@ -37,7 +38,7 @@ fn preserve_from_developer(
     let output = command(temp)
         .env("CODEX_THREAD_ID", "developer")
         .env("CODEX_SESSION_ID", "developer")
-        .args(args)
+        .args(args.iter().copied())
         .output()
         .unwrap();
     assert!(
@@ -46,11 +47,7 @@ fn preserve_from_developer(
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    let payload = ait_core::json_support::JsonCodec::parse_slice_with_error_prefix(
-        &output.stdout,
-        "preserved CLI",
-    )
-    .unwrap();
+    let payload = cli_result_contract::output_data(&output);
     let team = if args[0] == "init" {
         &payload["agent_team_bootstrap"]
     } else {
@@ -106,8 +103,8 @@ fn init_and_config_preserve_owner_developer_and_workflow_without_host_access() {
         let marker = temp.path().join(format!("fake-1.{state}"));
         std::fs::write(&marker, "").unwrap();
         for args in [
-            vec!["init", "--json"],
-            vec!["config", "set", "--agent-teams", "enabled", "--json"],
+            vec!["init"],
+            vec!["config", "set", "--agent-teams", "enabled"],
         ] {
             preserve_from_developer(&temp, &args);
             assert_eq!(retained_state(&temp), before, "{state}");
@@ -126,25 +123,21 @@ fn init_and_config_preserve_owner_developer_and_workflow_without_host_access() {
         let output = command(&temp)
             .env("CODEX_THREAD_ID", "developer")
             .env("CODEX_SESSION_ID", "developer")
-            .args(args)
+            .args(args.iter().copied())
             .output()
             .unwrap();
         assert!(output.status.success());
-        let text = String::from_utf8(output.stdout).unwrap();
-        assert!(text
-            .to_lowercase()
-            .contains("host readiness was not checked"));
-        assert!(!text.contains("Resume: codex"));
+        let data = cli_result_contract::output_data(&output);
+        let team = if args[0] == "init" {
+            &data["agent_team_bootstrap"]
+        } else {
+            &data["team_bootstrap"]
+        };
+        assert_eq!(team["session_readiness"], "unchanged");
+        assert_eq!(team["work_started"], false);
     }
-    run(
-        &temp,
-        &["config", "set", "--agent-teams", "disabled", "--json"],
-        true,
-    );
-    preserve_from_developer(
-        &temp,
-        &["config", "set", "--agent-teams", "enabled", "--json"],
-    );
+    run(&temp, &["config", "set", "--agent-teams", "disabled"], true);
+    preserve_from_developer(&temp, &["config", "set", "--agent-teams", "enabled"]);
     assert_eq!(retained_state(&temp), before);
     assert_eq!(std::fs::read(temp.path().join("rpc.log")).unwrap(), rpc);
 }
@@ -153,15 +146,15 @@ fn init_and_config_preserve_owner_developer_and_workflow_without_host_access() {
 fn unfinished_native_creation_is_preserved_until_explicit_ensure_recovery() {
     let temp = uninitialized_fixture();
     std::fs::write(temp.path().join("fail-prepare"), "").unwrap();
-    let initial = run(&temp, &["init", "--json"], true);
+    let initial = run(&temp, &["init"], true);
     assert_eq!(initial["agent_team_bootstrap"]["status"], "pending");
     let operational = temp.path().join(".ait/team-session-bootstrap");
     let candidate = std::fs::read(operational.join("agent-0.pending")).unwrap();
     let assignment = std::fs::read(operational.join("agent-0.assignment")).unwrap();
     let rpc = std::fs::read(temp.path().join("rpc.log")).unwrap();
     for args in [
-        vec!["init", "--json"],
-        vec!["config", "set", "--agent-teams", "enabled", "--json"],
+        vec!["init"],
+        vec!["config", "set", "--agent-teams", "enabled"],
     ] {
         let result = run(&temp, &args, true);
         let team = if args[0] == "init" {
@@ -183,11 +176,7 @@ fn unfinished_native_creation_is_preserved_until_explicit_ensure_recovery() {
     }
     // Only explicit recovery may replace the candidate after native absence proof.
     std::fs::write(temp.path().join("fake-1.missing"), "").unwrap();
-    let recovered = run(
-        &temp,
-        &["team", "session", "ensure", "--agent", "0", "--json"],
-        true,
-    );
+    let recovered = run(&temp, &["team", "session", "ensure", "--agent", "0"], true);
     assert_eq!(recovered["status"], "ready");
     assert_eq!(recovered["session_id"], "fake-2");
     assert_eq!(
@@ -213,11 +202,8 @@ fn init_and_enable_preserve_a_developer_binding_without_an_owner() {
     .unwrap();
     bind_developer(&temp);
     let before = retained_state(&temp);
-    preserve_from_developer(&temp, &["init", "--json"]);
-    preserve_from_developer(
-        &temp,
-        &["config", "set", "--agent-teams", "enabled", "--json"],
-    );
+    preserve_from_developer(&temp, &["init"]);
+    preserve_from_developer(&temp, &["config", "set", "--agent-teams", "enabled"]);
     assert_eq!(retained_state(&temp), before);
     assert!(!temp.path().join("rpc.log").exists());
 }
@@ -234,7 +220,7 @@ fn new_init_four_seats_and_repeated_enable_preserve_newton() {
     )
     .unwrap();
     let assert_state = |teams_enabled: bool, effective_author_mode: &str| {
-        let config = run(&temp, &["config", "show", "--json"], true);
+        let config = run(&temp, &["config", "show"], true);
         assert_eq!(config["agent_teams"], teams_enabled);
         assert_eq!(config["default_author_mode"], "ai_with_human_review");
         assert_eq!(config["effective_author_mode"], effective_author_mode);
@@ -263,7 +249,7 @@ fn new_init_four_seats_and_repeated_enable_preserve_newton() {
         assert!(guidance.ends_with(unrelated_guidance));
     };
     assert_state(true, "ai_only_experimental");
-    let contacts = run(&temp, &["team", "contacts", "--json"], true);
+    let contacts = run(&temp, &["team", "contacts"], true);
     assert_eq!(contacts["actual_member_count"], 4);
     assert_eq!(contacts["bound_session_count"], 1);
     let newton = contacts["members"]
@@ -276,7 +262,7 @@ fn new_init_four_seats_and_repeated_enable_preserve_newton() {
     assert_eq!(newton["session_id"], "fake-1");
     let repo = RepoRuntime::discover_from_path(temp.path()).unwrap();
     let db = repo.binary_db_stores::<1>().local_db();
-    assert_eq!(single_team::read(&db).unwrap().len(), 50);
+    assert_eq!(single_team::read(&db).unwrap().len(), 100);
     for path in [
         "agent_roles.bin",
         "agent_teams.bin",
@@ -284,14 +270,10 @@ fn new_init_four_seats_and_repeated_enable_preserve_newton() {
     ] {
         assert!(!db.authority_root().as_path().join(path).exists());
     }
-    run(
-        &temp,
-        &["config", "set", "--agent-teams", "disabled", "--json"],
-        true,
-    );
+    run(&temp, &["config", "set", "--agent-teams", "disabled"], true);
     assert_state(false, "ai_with_human_review");
     let disabled_rpc = std::fs::read(temp.path().join("rpc.log")).unwrap();
-    let existing = run(&temp, &["init", "--json"], true);
+    let existing = run(&temp, &["init"], true);
     assert_eq!(existing["agent_team_bootstrap"]["status"], "disabled");
     assert_eq!(
         existing["agent_team_bootstrap"]["synchronization"]["status"],
@@ -303,18 +285,14 @@ fn new_init_four_seats_and_repeated_enable_preserve_newton() {
         disabled_rpc
     );
     for _ in 0..2 {
-        let reenabled = run(
-            &temp,
-            &["config", "set", "--agent-teams", "enabled", "--json"],
-            true,
-        );
+        let reenabled = run(&temp, &["config", "set", "--agent-teams", "enabled"], true);
         assert_eq!(reenabled["team_bootstrap"]["status"], "preserved");
         assert_eq!(
             reenabled["team_bootstrap"]["session_id"],
             newton["session_id"]
         );
         assert_state(true, "ai_only_experimental");
-        let contacts = run(&temp, &["team", "contacts", "--json"], true);
+        let contacts = run(&temp, &["team", "contacts"], true);
         assert_eq!(contacts["actual_member_count"], 4);
         assert_eq!(contacts["bound_session_count"], 1);
         let current_newton = contacts["members"]

@@ -17952,7 +17952,7 @@
   "schema": "ait.native-cli-requests/v1",
   "sources": {
     "rust/crates/ait-cli/src/cli_result/requests.rs": "955d1220dcd4b5fb41ab881937e511c6f28250d49094597e87d699176fd936e7",
-    "rust/crates/ait-napi/src/agent_sdk.rs": "dfc7b8c73bff4d4240d4d65efe8520ba70e850f12a5a0952854cd9a17a0cee42",
+    "rust/crates/ait-napi/src/agent_sdk.rs": "3b04a191b747348199ca43771f6dc1c288c62055a385d2f5ad4987796198f000",
     "rust/crates/ait-napi/src/artifacts.rs": "2b51cec53c189d7a3968f8f92a83a76fad36f21a5a97c777d0be696fbc43f629",
     "rust/crates/ait-napi/src/auth.rs": "c5f8ae282b3f20a47a4241f441fb8f1afbf0c81d9bd90a92fdcb608d6014e3fb",
     "rust/crates/ait-napi/src/binary_db.rs": "9ff5e8d88a3cc6c09f1ca39212e2ef3722f3d8e15cbdd4404ee1dceb5347639c",
@@ -17968,7 +17968,7 @@
     "rust/crates/ait-napi/src/inspection.rs": "3cde3b6dd1444d618b7c43b98639eee4131a01a683e17abd92885fce980cfb0f",
     "rust/crates/ait-napi/src/json_requests.rs": "75c1792177c64760c50679ae6e4f631d1271cfa3fff7cce68469faad610ed295",
     "rust/crates/ait-napi/src/json_value.rs": "35f8bb21b65144fdf46fda3c688da61ec9615776f9cd651f24857f666bf398a0",
-    "rust/crates/ait-napi/src/lib.rs": "d1a9854afed9cb23eb384c906d890526c7a6b3a5ec34dad2baee0646829ceaaf",
+    "rust/crates/ait-napi/src/lib.rs": "5834a25a0f937bb219bb410f0e485bd28c53df212a85f0839b27d7ceab9f9adc",
     "rust/crates/ait-napi/src/lines.rs": "d1e817a98689c5f84daec6217592f95c8d035326d85397cb5d5dc3db52b13a7a",
     "rust/crates/ait-napi/src/maintenance.rs": "fba375d8b3275cf0afc2b438977f66ef49a496bc70a0108e6e9b7573c61bbc4e",
     "rust/crates/ait-napi/src/operations.rs": "dad348c562937d64340b8b8663f2cb45e14735cf32a0f93bd6048341763a7175",

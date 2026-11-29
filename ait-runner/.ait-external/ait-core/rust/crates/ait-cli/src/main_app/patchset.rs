@@ -8,13 +8,8 @@ fn run_patchset(repo: RepoRuntime, command: PatchsetCommand) -> Result<(), Strin
                 args.author_mode.map(ConfigAuthorModeArg::as_str),
                 args.remote.as_deref(),
             )?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!(
-                    "{}",
-                    crate::binding_output::format_patchset_publish(&payload)?
-                );
             }
             Ok(())
         }
@@ -24,55 +19,36 @@ fn run_patchset(repo: RepoRuntime, command: PatchsetCommand) -> Result<(), Strin
                 &args.change,
                 args.remote.as_deref(),
             )?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else if payload.is_array() {
-                println!("{}", crate::binding_output::format_patchset_list(&payload)?);
             }
             Ok(())
         }
         PatchsetCommand::Show(args) => {
             let payload = patchset_show_cmd(&repo, &args.patchset_id, args.remote.as_deref())?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!("{}", crate::binding_output::format_patchset_show(&payload)?);
             }
             Ok(())
         }
         PatchsetCommand::Select(args) => {
             let payload = patchset_select_cmd(&repo, &args.patchset_id, args.remote.as_deref())?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!(
-                    "{}",
-                    crate::binding_output::format_patchset_select(&payload)?
-                );
             }
             Ok(())
         }
         PatchsetCommand::CiStatus(args) => {
             let payload = patchset_ci_status_cmd(&repo, &args.patchset_id, args.remote.as_deref())?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!(
-                    "{}",
-                    crate::binding_output::format_patchset_ci_status(&payload)?
-                );
             }
             Ok(())
         }
         PatchsetCommand::RerunCi(args) => {
             let payload = patchset_rerun_ci_cmd(&repo, &args.patchset_id, args.remote.as_deref())?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!(
-                    "{}",
-                    crate::binding_output::format_patchset_rerun_ci(&payload)?
-                );
             }
             Ok(())
         }

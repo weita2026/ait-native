@@ -181,6 +181,23 @@ async fn prepare_package(app: &Router, raw: &[u8], hash: &str) -> JsonValue {
     body
 }
 
+async fn read_selection(app: &Router, path: &str) -> (StatusCode, JsonValue) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(path)
+                .header("x-ait-sealed-selection", "v1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.headers()["vary"], "X-Ait-Sealed-Selection");
+    let status = response.status();
+    (status, response_json(response).await)
+}
+
 fn no_publication(state: &ServerState) {
     let (_, db) = state.operational_binary.repository_db(1).unwrap();
     let read = BinaryDbReadTxn::new(&db);

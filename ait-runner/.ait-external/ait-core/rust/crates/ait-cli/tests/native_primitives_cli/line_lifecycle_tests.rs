@@ -4,7 +4,7 @@ fn init_plain_line_lifecycle_repo() -> TempDir {
         &temp.path().join("src/lib.rs"),
         "pub fn line_lifecycle_fixture() -> &'static str { \"ready\" }\n",
     );
-    json_output(temp.path(), &["init", "--json"]);
+    json_output(temp.path(), &["init", ]);
     seed_snapshot_payload(temp.path(), "line lifecycle base");
     temp
 }
@@ -28,25 +28,25 @@ fn failed_cli(root: &Path, args: &[&str]) -> String {
 fn native_line_rename_preserves_identity_and_updates_default_current_pointers() {
     let temp = init_plain_line_lifecycle_repo();
     let root = temp.path();
-    let before = json_output(root, &["line", "show", "main", "--json"]);
-    let line_id = before["line_id"].as_str().expect("stable line id");
-    let head = before["head_snapshot_id"].clone();
+    let before = json_output(root, &["line", "show", "main", ]);
+    let line_id = before["branch_id"].as_str().expect("stable line id");
+    let head = before["head_commit_id"].clone();
 
-    let renamed = json_output(root, &["line", "rename", "main", "trunk", "--json"]);
-    assert_eq!(renamed["contract"], json!("line-lifecycle/v1"));
-    assert_eq!(renamed["line_id"], json!(line_id));
-    assert_eq!(renamed["old_line_name"], json!("main"));
-    assert_eq!(renamed["new_line_name"], json!("trunk"));
-    assert_eq!(renamed["head_snapshot_id"], head);
+    let renamed = json_output(root, &["line", "rename", "main", "trunk", ]);
+    assert_eq!(renamed["native_contract"], json!("line-lifecycle/v1"));
+    assert_eq!(renamed["branch_id"], json!(line_id));
+    assert_eq!(renamed["old_branch_name"], json!("main"));
+    assert_eq!(renamed["new_branch_name"], json!("trunk"));
+    assert_eq!(renamed["head_commit_id"], head);
 
-    let after = json_output(root, &["line", "show", "trunk", "--json"]);
-    assert_eq!(after["line_id"], json!(line_id));
+    let after = json_output(root, &["line", "show", "trunk", ]);
+    assert_eq!(after["branch_id"], json!(line_id));
     let config = parse_json_file(root.join(".ait/config.json"));
     assert_eq!(config["default_line"], json!("trunk"));
     assert_eq!(config["default_line_id"], json!(line_id));
     assert_eq!(config["current_line"], json!("trunk"));
     assert_eq!(config["current_line_id"], json!(line_id));
-    assert!(failed_cli(root, &["line", "show", "main", "--json"]).contains("Unknown line"));
+    assert!(failed_cli(root, &["line", "show", "main", ]).contains("Unknown branch"));
     assert!(!root.join(".ait/line-lifecycle-transaction.json").exists());
 }
 
@@ -55,9 +55,9 @@ fn native_line_rename_reconciles_bound_worktree_and_rejects_collisions() {
     let (base_url, _log, _state, handle) = spawn_fake_remote();
     let (temp, worktree) = init_worktree_repo(&base_url);
     let root = temp.path();
-    let before = json_output(&worktree, &["line", "show", "feature/rt-1", "--json"]);
-    let line_id = before["line_id"].as_str().unwrap().to_string();
-    let active_change = failed_cli(&worktree, &["line", "rename", "main", "trunk", "--json"]);
+    let before = json_output(&worktree, &["line", "show", "feature/rt-1", ]);
+    let line_id = before["branch_id"].as_str().unwrap().to_string();
+    let active_change = failed_cli(&worktree, &["line", "rename", "main", "trunk", ]);
     assert!(
         active_change.contains("active Change(s)"),
         "{active_change}"
@@ -66,11 +66,11 @@ fn native_line_rename_reconciles_bound_worktree_and_rejects_collisions() {
 
     let collision = failed_cli(
         &worktree,
-        &["line", "rename", "feature/rt-1", "occupied", "--json"],
+        &["line", "rename", "feature/rt-1", "occupied", ],
     );
-    assert!(collision.contains("Line already exists: occupied"));
+    assert!(collision.contains("Branch already exists: occupied"));
     assert_eq!(
-        json_output(&worktree, &["line", "show", "feature/rt-1", "--json"])["line_id"],
+        json_output(&worktree, &["line", "show", "feature/rt-1", ])["branch_id"],
         json!(line_id)
     );
 
@@ -81,10 +81,10 @@ fn native_line_rename_reconciles_bound_worktree_and_rejects_collisions() {
             "rename",
             "feature/rt-1",
             "feature/renamed",
-            "--json",
+            
         ],
     );
-    assert_eq!(renamed["line_id"], json!(line_id));
+    assert_eq!(renamed["branch_id"], json!(line_id));
     let marker = parse_json_file(worktree.join(".ait-worktree.json"));
     assert_eq!(marker["current_line"], json!("feature/renamed"));
     assert_eq!(marker["current_line_id"], json!(line_id));
@@ -92,7 +92,7 @@ fn native_line_rename_reconciles_bound_worktree_and_rejects_collisions() {
     assert_eq!(registry["line_name"], json!("feature/renamed"));
     assert_eq!(registry["line_id"], json!(line_id));
     assert_eq!(
-        json_output(&worktree, &["line", "show", "feature/renamed", "--json"])["line_id"],
+        json_output(&worktree, &["line", "show", "feature/renamed", ])["branch_id"],
         json!(line_id)
     );
 
@@ -103,8 +103,8 @@ fn native_line_rename_reconciles_bound_worktree_and_rejects_collisions() {
 fn native_line_delete_tombstones_ref_preserves_snapshot_and_changes_identity_on_reuse() {
     let temp = init_plain_line_lifecycle_repo();
     let root = temp.path();
-    let main = json_output(root, &["line", "show", "main", "--json"]);
-    let head = main["head_snapshot_id"].as_str().unwrap();
+    let main = json_output(root, &["line", "show", "main", ]);
+    let head = main["head_commit_id"].as_str().unwrap();
     let created = json_output(
         root,
         &[
@@ -113,20 +113,20 @@ fn native_line_delete_tombstones_ref_preserves_snapshot_and_changes_identity_on_
             "topic/dead",
             "--from-snapshot",
             head,
-            "--json",
+            
         ],
     );
-    let old_line_id = created["line_id"].as_str().unwrap().to_string();
+    let old_line_id = created["branch_id"].as_str().unwrap().to_string();
 
-    let deleted = json_output(root, &["line", "delete", "topic/dead", "--yes", "--json"]);
-    assert_eq!(deleted["line_id"], json!(old_line_id));
+    let deleted = json_output(root, &["line", "delete", "topic/dead", "--yes", ]);
+    assert_eq!(deleted["branch_id"], json!(old_line_id));
     assert_eq!(deleted["status"], json!("deleted"));
     assert_eq!(deleted["history_preserved"], json!(true));
     assert_eq!(deleted["tombstone"], json!(true));
-    assert_eq!(deleted["snapshots_deleted"], json!(0));
-    assert!(failed_cli(root, &["line", "show", "topic/dead", "--json"]).contains("Unknown line"));
+    assert_eq!(deleted["commits_deleted"], json!(0));
+    assert!(failed_cli(root, &["line", "show", "topic/dead", ]).contains("Unknown branch"));
     assert_eq!(
-        json_output(root, &["snapshot", "show", head, "--json"])["snapshot_id"],
+        json_output(root, &["snapshot", "show", head, ])["commit_id"],
         json!(head)
     );
 
@@ -138,11 +138,11 @@ fn native_line_delete_tombstones_ref_preserves_snapshot_and_changes_identity_on_
             "topic/dead",
             "--from-snapshot",
             head,
-            "--json",
+            
         ],
     );
-    assert_ne!(recreated["line_id"], json!(old_line_id));
-    assert_eq!(recreated["head_snapshot_id"], json!(head));
+    assert_ne!(recreated["branch_id"], json!(old_line_id));
+    assert_eq!(recreated["head_commit_id"], json!(head));
 }
 
 #[test]
@@ -150,11 +150,11 @@ fn native_line_delete_rejects_default_current_protected_bound_and_unique_history
     let temp = init_plain_line_lifecycle_repo();
     let root = temp.path();
     assert!(
-        failed_cli(root, &["line", "delete", "main", "--yes", "--json"])
-            .contains("Default line main cannot be deleted")
+        failed_cli(root, &["line", "delete", "main", "--yes", ])
+            .contains("Default branch main cannot be deleted")
     );
 
-    let head = json_output(root, &["line", "show", "main", "--json"])["head_snapshot_id"]
+    let head = json_output(root, &["line", "show", "main", ])["head_commit_id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -166,14 +166,14 @@ fn native_line_delete_rejects_default_current_protected_bound_and_unique_history
             "review/protected",
             "--from-snapshot",
             &head,
-            "--json",
+            
         ],
     );
     assert!(failed_cli(
         root,
-        &["line", "delete", "review/protected", "--yes", "--json"]
+        &["line", "delete", "review/protected", "--yes", ]
     )
-    .contains("Protected review line"));
+    .contains("Protected review branch"));
 
     json_output(
         root,
@@ -184,15 +184,15 @@ fn native_line_delete_rejects_default_current_protected_bound_and_unique_history
             "--from-snapshot",
             &head,
             "--switch",
-            "--json",
+            
         ],
     );
     assert!(failed_cli(
         root,
-        &["line", "delete", "topic/current", "--yes", "--json"]
+        &["line", "delete", "topic/current", "--yes", ]
     )
-    .contains("Current line topic/current cannot be deleted"));
-    json_output(root, &["line", "switch", "main", "--json"]);
+    .contains("Current branch topic/current cannot be deleted"));
+    json_output(root, &["line", "switch", "main", ]);
 
     json_output(
         root,
@@ -202,7 +202,7 @@ fn native_line_delete_rejects_default_current_protected_bound_and_unique_history
             "topic/bound",
             "--from-snapshot",
             &head,
-            "--json",
+            
         ],
     );
     let bound_worktree = root.join("bound-worktree");
@@ -225,7 +225,7 @@ fn native_line_delete_rejects_default_current_protected_bound_and_unique_history
             root.display()
         ),
     );
-    let bound = failed_cli(root, &["line", "delete", "topic/bound", "--yes", "--json"]);
+    let bound = failed_cli(root, &["line", "delete", "topic/bound", "--yes", ]);
     assert!(bound.contains("still bound"), "{bound}");
 
     json_output(
@@ -237,13 +237,13 @@ fn native_line_delete_rejects_default_current_protected_bound_and_unique_history
             "--from-snapshot",
             &head,
             "--switch",
-            "--json",
+            
         ],
     );
     write_file(&root.join("unique-only.txt"), "unique history\n");
     seed_snapshot_payload(root, "unique line history");
-    json_output(root, &["line", "switch", "main", "--json"]);
-    let unique = failed_cli(root, &["line", "delete", "topic/unique", "--yes", "--json"]);
+    json_output(root, &["line", "switch", "main", ]);
+    let unique = failed_cli(root, &["line", "delete", "topic/unique", "--yes", ]);
     assert!(
         unique.contains("unique history that is not verified"),
         "{unique}"
@@ -256,7 +256,7 @@ fn native_line_cleanup_text_groups_protection_and_bounds_representative_rows() {
     let root = temp.path();
     for index in 0..25 {
         let line_name = format!("topic/manual-{index:02}");
-        json_output(root, &["line", "create", &line_name, "--json"]);
+        json_output(root, &["line", "create", &line_name]);
     }
 
     let output = command_output_with_env(
@@ -265,25 +265,26 @@ fn native_line_cleanup_text_groups_protection_and_bounds_representative_rows() {
         &[],
     );
     assert!(output.status.success());
-    let output = String::from_utf8_lossy(&output.stdout);
-    assert!(output.contains("protected reasons\ncount\tprotected_reason"));
-    assert!(output.contains("line lifecycle is manual_only"));
-    assert!(output.contains("protected examples\nline_name\tlifecycle_kind"));
-    assert!(output.contains("representative rows"));
-    assert!(output.contains("more: ait line cleanup --idle-for 1m --include-protected --all"));
-
-    let bounded = command_output_with_env(root, &["line", "cleanup", "--idle-for", "1m"], &[]);
-    assert!(bounded.status.success());
-    let bounded = String::from_utf8_lossy(&bounded.stdout);
-    assert!(bounded
-        .contains("protected detail: ait line cleanup --idle-for 1m --include-protected --all"));
+    let data = cli_result_contract::output_data(&output);
+    assert_eq!(data["applied"], false);
+    assert_eq!(data["candidate_count"], 0);
+    assert!(data["protected_count"].as_u64().unwrap() >= 25);
+    assert!(data["protected"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|line| line["protected_reason"] == "line lifecycle is manual_only"));
+    let bounded = json_output(root, &["line", "cleanup", "--idle-for", "1m"]);
+    assert_eq!(bounded["applied"], false);
+    assert_eq!(bounded["candidate_count"], data["candidate_count"]);
+    assert_eq!(bounded["protected_count"], data["protected_count"]);
 }
 
 #[test]
 fn native_line_cleanup_previews_by_default_and_requires_yes_to_archive() {
     let temp = init_plain_line_lifecycle_repo();
     let root = temp.path();
-    let head = json_output(root, &["line", "show", "main", "--json"])["head_snapshot_id"]
+    let head = json_output(root, &["line", "show", "main", ])["head_commit_id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -302,7 +303,7 @@ fn native_line_cleanup_previews_by_default_and_requires_yes_to_archive() {
             "--limit",
             "1",
             "--include-protected",
-            "--json",
+            
         ],
     );
     assert_eq!(preview["mode"], json!("preview"));
@@ -314,7 +315,7 @@ fn native_line_cleanup_previews_by_default_and_requires_yes_to_archive() {
     assert_eq!(preview["archived_count"], json!(0));
     assert!(preview["protected_count"].as_u64().unwrap() >= 1);
     assert_eq!(
-        json_output(root, &["line", "show", "wip/idle-a", "--json"])["status"],
+        json_output(root, &["line", "show", "wip/idle-a", ])["status"],
         json!("active")
     );
 
@@ -330,18 +331,18 @@ fn native_line_cleanup_previews_by_default_and_requires_yes_to_archive() {
             "--limit",
             "1",
             "--yes",
-            "--json",
+            
         ],
     );
     assert_eq!(applied["mode"], json!("applied"));
     assert_eq!(applied["applied"], json!(true));
     assert_eq!(applied["archived_count"], json!(1));
     assert_eq!(
-        json_output(root, &["line", "show", "wip/idle-a", "--json"])["status"],
+        json_output(root, &["line", "show", "wip/idle-a", ])["status"],
         json!("archived")
     );
     assert_eq!(
-        json_output(root, &["line", "show", "wip/idle-b", "--json"])["status"],
+        json_output(root, &["line", "show", "wip/idle-b", ])["status"],
         json!("active")
     );
 }
@@ -350,7 +351,7 @@ fn native_line_cleanup_previews_by_default_and_requires_yes_to_archive() {
 fn native_line_removed_options_fail_before_authority_mutation() {
     let temp = init_plain_line_lifecycle_repo();
     let root = temp.path();
-    let before = json_output(root, &["line", "list", "--all", "--json"]);
+    let before = json_output(root, &["line", "list", "--all", ])["items"].clone();
 
     for args in [
         vec!["line", "cleanup-candidates"],
@@ -368,14 +369,14 @@ fn native_line_removed_options_fail_before_authority_mutation() {
     }
 
     for args in [
-        vec!["line", "cleanup", "--idle-for", "0d", "--json"],
-        vec!["line", "cleanup", "--idle-for=-1d", "--json"],
-        vec!["line", "cleanup", "--limit", "0", "--json"],
+        vec!["line", "cleanup", "--idle-for", "0d", ],
+        vec!["line", "cleanup", "--idle-for=-1d", ],
+        vec!["line", "cleanup", "--limit", "0", ],
     ] {
         let error = failed_cli(root, &args);
         assert!(error.contains("greater than zero"), "{args:?}: {error}");
     }
-    let malformed = failed_cli(root, &["line", "cleanup", "--idle-for", "7天", "--json"]);
+    let malformed = failed_cli(root, &["line", "cleanup", "--idle-for", "7天", ]);
     assert!(malformed.contains("must look like"), "{malformed}");
     let overflow = failed_cli(
         root,
@@ -384,13 +385,13 @@ fn native_line_removed_options_fail_before_authority_mutation() {
             "cleanup",
             "--idle-for",
             "9223372036854775807d",
-            "--json",
+            
         ],
     );
     assert!(overflow.contains("supported duration range"), "{overflow}");
 
     assert_eq!(
-        json_output(root, &["line", "list", "--all", "--json"]),
+        json_output(root, &["line", "list", "--all", ])["items"].clone(),
         before
     );
 }
@@ -400,42 +401,32 @@ fn native_line_help_exposes_the_compact_creation_merge_and_cleanup_contract() {
     let temp = init_plain_line_lifecycle_repo();
     let root = temp.path();
 
-    let help_text = |args: &[&str]| {
+    let help = |args: &[&str]| {
         let output = command_output_with_env(root, args, &[]);
         assert!(output.status.success(), "help failed for {args:?}");
-        String::from_utf8(output.stdout).unwrap()
+        let result = cli_result_contract::result(&output);
+        assert_eq!(result["command"], "help");
+        result["data"].clone()
     };
-
-    let line_help = help_text(&["line", "--help"]);
-    assert!(line_help.contains("cleanup"));
-    assert!(!line_help.contains("cleanup-candidates"));
-
-    let create_help = help_text(&["line", "create", "--help"]);
-    assert!(create_help.contains("--from-snapshot"));
-    assert!(create_help.contains("--switch"));
-    assert!(!create_help.contains("--restore"));
-    assert!(!create_help.contains("--force"));
-
-    let merge_help = help_text(&["line", "merge", "--help"]);
-    assert!(merge_help.contains("--continue"));
-    assert!(merge_help.contains("--abort"));
-    assert!(!merge_help.contains("--into"));
-
-    let cleanup_help = help_text(&["line", "cleanup", "--help"]);
-    for option in [
-        "--idle-for",
-        "--kind",
-        "--limit",
-        "--include-protected",
-        "--all",
-        "--yes",
-        "--json",
+    let branch = help(&["line", "--help"]);
+    assert_eq!(branch["target_path"], json!(["branch"]));
+    let children = branch["children"].as_array().unwrap();
+    assert!(children.iter().any(|child| child["name"] == "cleanup"));
+    assert!(!children.iter().any(|child| child["name"] == "cleanup-candidates"));
+    for (command, required, forbidden) in [
+        ("create", &["from-commit", "switch"][..], &["restore", "force"][..]),
+        ("merge", &["continue", "abort"][..], &["into"][..]),
+        ("cleanup", &["idle-for", "kind", "limit", "include-protected", "all", "yes"][..], &["older-than", "dry-run"][..]),
     ] {
-        assert!(
-            cleanup_help.contains(option),
-            "missing {option}: {cleanup_help}"
-        );
+        let data = help(&["line", command, "--help"]);
+        assert_eq!(data["target_path"], json!(["branch", command]));
+        let arguments = data["arguments"].as_array().unwrap();
+        let has_option = |name: &str| arguments.iter().any(|arg| arg["long"] == name);
+        for option in required {
+            assert!(has_option(option), "missing {option}: {data}");
+        }
+        for option in forbidden.iter().chain(&["json", "full", "include-text"]) {
+            assert!(!has_option(option), "unexpected {option}: {data}");
+        }
     }
-    assert!(!cleanup_help.contains("--older-than"));
-    assert!(!cleanup_help.contains("--dry-run"));
 }

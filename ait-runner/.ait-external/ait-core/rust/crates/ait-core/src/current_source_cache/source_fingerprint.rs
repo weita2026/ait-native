@@ -3,15 +3,13 @@ use super::*;
 const CORE_SOURCE_FIXED_PATHS: &[&str] = &[
     "rust/Cargo.toml",
     "rust/Cargo.lock",
-    "rust/crates/ait-agent-core/Cargo.toml",
-    "rust/crates/ait-agent-worker/Cargo.toml",
+    "rust/crates/ait-napi/Cargo.toml",
     "rust/crates/ait-cli/Cargo.toml",
     "rust/crates/ait-core/Cargo.toml",
     "rust/crates/ait-py/Cargo.toml",
 ];
 const CORE_SOURCE_DIRECTORIES: &[&str] = &[
-    "rust/crates/ait-agent-core/src",
-    "rust/crates/ait-agent-worker/src",
+    "rust/crates/ait-napi/src",
     "rust/crates/ait-cli/src",
     "rust/crates/ait-core/src",
     "rust/crates/ait-py/src",

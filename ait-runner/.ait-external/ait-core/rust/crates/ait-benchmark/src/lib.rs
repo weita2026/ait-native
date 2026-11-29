@@ -14,6 +14,34 @@ mod report;
 mod runner;
 mod statistics;
 
+/// Decode the current CLI contract for live probes. Recorded benchmark
+/// artifacts retain their original readers and source identities.
+pub fn parse_current_cli_data(stdout: &str, command: &str) -> Result<serde_json::Value, String> {
+    if !stdout.ends_with('\n') || stdout.matches('\n').count() != 1 {
+        return Err("AIT must emit one compact final JSON document and a newline.".into());
+    }
+    let result: serde_json::Value =
+        serde_json::from_str(stdout).map_err(|error| format!("Invalid AIT CLI result: {error}"))?;
+    if result["contract"] != "ait-cli-result/v2"
+        || result["command"] != command
+        || !result["data"].is_object()
+    {
+        return Err(
+            "The live AIT probe requires its exact current CLI contract and command.".into(),
+        );
+    }
+    if result["outcome"] != "ok" {
+        return Err(format!(
+            "AIT {command} returned {}: {}",
+            result["outcome"],
+            result["error"]["message"]
+                .as_str()
+                .unwrap_or("Inspect the original native result before recovery.")
+        ));
+    }
+    Ok(result["data"].clone())
+}
+
 pub use fixture::{
     create_synthetic_fixture, digest_workspace, profile_workspace, SyntheticFixtureReceipt,
 };

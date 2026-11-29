@@ -70,7 +70,7 @@ impl OperationalBinaryRuntime {
             let actual = repository
                 .jobs
                 .resume_prepared_ci(replacement.worker_job_index, hash)?;
-            let projection = self.package_execution_projection(repository, actual);
+            let projection = self.package_execution_projection(repository, actual, false);
             if projection["availability"] != "available"
                 || !matches!(
                     projection["ci_state"].as_str(),

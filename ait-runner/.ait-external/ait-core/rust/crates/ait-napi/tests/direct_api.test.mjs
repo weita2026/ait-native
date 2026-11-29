@@ -14,6 +14,32 @@ const nativeModule = { exports: {} };
 process.dlopen(nativeModule, addonPath);
 const binding = nativeModule.exports;
 
+test('native class methods reject forged or foreign receivers', () => {
+  const config = new binding.PlanRemoteTransportConfig(1, 2);
+  const manager = new binding.PlanHttpClientManager('https://example.test');
+  try {
+    assert.equal(config.requestTimeoutSeconds(false), 1);
+    assert.equal(config.requestTimeoutSeconds(true), 2);
+    assert.equal(typeof manager.inspect(), 'object');
+    const cases = [
+      [binding.WorkspaceCommandLock, 'close', []],
+      [binding.PlanRemoteTransportConfig, 'requestTimeoutSeconds', [false]],
+      [binding.PlanHttpClientManager, 'inspect', []],
+      [binding.TaskWorkflowHttpClientManager, 'inspect', []],
+      [binding.HttpTaskRemote, 'inspectClient', []],
+      [binding.HttpWorkflowCloseoutRemote, 'inspectClient', []],
+    ];
+    for (const [Class, method, args] of cases) {
+      const foreign = Class === binding.PlanRemoteTransportConfig ? manager : config;
+      for (const receiver of [{}, Object.create(Class.prototype), foreign]) {
+        assert.throws(() => Class.prototype[method].apply(receiver, args), Class.name);
+      }
+    }
+  } finally {
+    manager.close();
+  }
+});
+
 test('Snapshot authoring scalar grammar is shared without repository discovery', () => {
   for(const value of ['LT-0001','LCT-1159','LT-0001/C-01']) assert.equal(binding.parseSnapshotAuthoringReference('  '+value+'  '),value);
   for(const value of ['', 'C-01', 'SNP-123456789ABC', 'invalid']) assert.throws(()=>binding.parseSnapshotAuthoringReference(value),error=>error.message==='Snapshot creation requires a Task ID.');
@@ -346,9 +372,6 @@ test('actual addon preserves runtime/manifest/transport data helpers and usage e
   assert.equal(event.message.message_id,9223372036854775807n);
   assert.deepEqual(binding.projectRepoRetireRuntimeBlockers({}),{});
   assert.throws(()=>binding.projectRepoRetireRuntimeBlockers([]),/must be an object/);
-  for(const retired of ['aitAgentWorkerCapabilities','aitAgentManagement','aitAgentWorkerTransaction','aitAgentWebRuntimeExecute','aitAgentEnvFileLoad','aitAgentTelegramWorkflowNotificationFormat','aitAgentTelegramTurnInputPlan','aitAgentTelegramMessageDeliveryExecute','aitAgentTelegramWorkflowQueryPlan']) {
-    assert.equal(binding[retired],undefined);
-  }
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ait-usage-sdk-')));
   try {
     const file=path.join(root,'usage.jsonl');
@@ -622,14 +645,10 @@ test('actual addon preserves storage identities and executes object/tree pack SD
 });
 
 
-test('actual addon exposes direct functions and retains chat retirement', () => {
+test('actual addon exposes direct functions and native time identity', () => {
   assert.equal(binding.runCli, undefined);
   assert.equal(binding.taskWorkflowRepoCommand, undefined);
   assert.equal(JSON.parse(binding.bindingInfoJson()).contract, 'ait.language.binding.v1');
-  assert.throws(() => binding.agentWorkerCapabilitiesJson(), {
-    message: 'Chat integrations are retired in AIT 1.2.0',
-    code: 'GenericFailure',
-  });
   assert.equal(typeof binding.planTimeIdentityBuildTimestamp('{}').timestamp, 'string');
   assert.throws(() => binding.planTimeIdentityBuildTimestamp('{'), error =>
     error.code === 'GenericFailure' && Boolean(error.message));

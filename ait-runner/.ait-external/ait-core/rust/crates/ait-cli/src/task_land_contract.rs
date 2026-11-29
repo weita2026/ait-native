@@ -2,9 +2,9 @@ use ait_core::json_support::{json, JsonValue};
 
 pub const TASK_LAND_CONTRACT_VERSION: &str = "task-land-plan-closeout/v1";
 
-pub const TASK_FINISH_COMMAND_ABOUT: &str = "Finish one Task onto main. Finish locally by default; --remote explicitly selects a remote. Dirty local work requires --message to create its final Snapshot; clean local work reuses the current Line head. Remote finish consumes an already-ready selected Patchset and rejects --message. Final Task cleanup removes the bound worktree and archives its accepted-head feature Line.";
+pub const TASK_FINISH_COMMAND_ABOUT: &str = "Finish one Task onto main. Finish locally by default; --remote explicitly selects a remote. Dirty local work requires --message to create its final commit; clean local work reuses the current branch head. Remote finish consumes an already-ready selected Patchset and rejects --message. Final Task cleanup removes the bound worktree and archives its accepted-head feature branch.";
 
-pub const PLAN_SYNC_COMMAND_ABOUT: &str = "Sync file-backed Markdown into local Plan revision history. --remote explicitly publishes to a registered remote. Plan sync never creates a Snapshot or advances a Line.";
+pub const PLAN_SYNC_COMMAND_ABOUT: &str = "Sync file-backed Markdown into local Plan revision history. --remote explicitly publishes to a registered remote. Plan sync never creates a commit or advances a branch.";
 
 pub const LOCAL_PLAN_CLOSEOUT_POLICY: &str = "automatic_exact_local_when_final_task_completed";
 pub const REMOTE_PLAN_CLOSEOUT_POLICY: &str = "automatic_exact_remote_when_final_task_completed";

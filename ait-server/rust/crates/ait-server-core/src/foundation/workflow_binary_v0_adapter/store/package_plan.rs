@@ -673,8 +673,8 @@ where
                 }
                 if intermediate_noop {
                     let anchor = &entry.landed_snapshot_id;
-                    if !chain_anchors.contains(anchor)
-                        && !(landed.index.is_some()
+                    if !(chain_anchors.contains(anchor)
+                        || landed.index.is_some()
                             && prior_history
                                 .as_ref()
                                 .is_ok_and(|prior| prior.contains(anchor)))

@@ -233,7 +233,15 @@ pub fn task_show(
 ) -> Result<JsonValue, String> {
     if repo.task_uses_local_scope(local, remote_name)? {
         let store = repo.task_store()?;
-        return task_local_read_with_task_store(&store, task_id);
+        let mut task = task_local_read_with_task_store(&store, task_id)?;
+        match local_task_target_binding(repo, task_id) {
+            Ok(binding) => task["binding"] = binding,
+            Err(error) => {
+                task["binding"] = JsonValue::Null;
+                task["target_binding_error"] = json!(error);
+            }
+        }
+        return Ok(task);
     }
     let (remote_row, repo_name) = remote_context(repo, remote_name, None)?;
     let mut task_remote = http_task_remote(repo, &remote_row)?;
@@ -308,15 +316,46 @@ pub fn task_audit(
         let task = local_task
             .as_ref()
             .ok_or_else(|| format!("Unknown local task: {task_id}"))?;
-        let target = local_task_audit_target_info(repo, TARGET_LINE)?;
-        return infer_local_task_audit_with_change_store(
+        let binding = match local_task_target_binding(repo, task_id) {
+            Ok(binding) => binding,
+            Err(error)
+                if matches!(
+                    string_field(task, "status").as_deref(),
+                    Some("abandoned" | "canceled")
+                ) =>
+            {
+                // Terminal cleanup removes the only binding for an unapplied Task.
+                let target = json!({"source":"unavailable"});
+                let mut output = infer_local_task_audit_with_change_store(
+                    repo,
+                    &change_store,
+                    task,
+                    task_id,
+                    "the original target",
+                    &target,
+                )?;
+                output["binding"] = JsonValue::Null;
+                output["target_binding_error"] = json!(error);
+                return Ok(output);
+            }
+            Err(error) => return Err(error),
+        };
+        let target_line = required_string_field(&binding, "target_line")?;
+        let line = local_line_row(repo, &target_line)?;
+        if line["line_id"] != binding["target_line_id"] {
+            return Err(format!("Original target `{target_line}` no longer has the receipted Line identity; inspect the original receipt before recovery"));
+        }
+        let target = local_task_audit_target_info(repo, &target_line)?;
+        let mut output = infer_local_task_audit_with_change_store(
             repo,
             &change_store,
             task,
             task_id,
-            TARGET_LINE,
+            &target_line,
             &target,
-        );
+        )?;
+        output["binding"] = binding;
+        return Ok(output);
     }
     let effective_remote_name = normalized_text(remote_name).or_else(|| {
         local_task

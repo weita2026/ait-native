@@ -199,10 +199,18 @@ async fn package_restart_reprepares_same_sealed_mode_with_new_ci_and_agent_revie
     for field in ["package_hash", "base_snapshot_id", "revision_snapshot_id"] {
         assert_eq!(identity[field], old_identity[field]);
     }
-    let (_, observed) = call(&app, "GET", &format!("{ROUTE}/worker-jobs/{job}"), None).await;
+    let (_, observed) = read_selection(&app, &format!("{ROUTE}/worker-jobs/{job}")).await;
     assert_eq!(
         observed["package_execution"]["author_mode"],
         "ai_only_experimental"
+    );
+    assert_eq!(
+        observed["package_execution"]["sealed_selection"],
+        json!({
+            "target_line":"main","target_line_id":"LNE-00000001",
+            "source_members":[{"local_task_id":"LSET-0001","changes":[],
+                "snapshots":[{"snapshot_id":REVISION,"local_change_ref":null}]}]
+        })
     );
     assert!(!old_source.exists());
     let new_source = state

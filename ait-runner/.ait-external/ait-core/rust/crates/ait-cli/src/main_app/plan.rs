@@ -5,22 +5,12 @@ fn run_plan(repo: RepoRuntime, command: PlanCommand) -> Result<(), String> {
         PlanCommand::List(args) => {
             let payload =
                 crate::binding_services::list_plans(&repo, &binding_plan_scope(&args.scope))?;
-            if args.scope.json {
-                return print_json(&payload);
-            }
-            println!(
-                "{}",
-                format_plan_list_text(&payload, args.all, &binding_plan_scope(&args.scope))?
-            );
-            Ok(())
+            print_json(&payload)
         }
         PlanCommand::Show(args) => {
             let payload =
                 crate::binding_services::show_plan(&repo, &binding_plan_selection(&args))?;
-            if args.scope.json {
-                return print_json(&payload);
-            }
-            render_show_like("ait-cli plan show", &payload)
+            print_json(&payload)
         }
         PlanCommand::Revisions(args) => {
             let payload = crate::binding_services::plan_revisions(
@@ -28,27 +18,12 @@ fn run_plan(repo: RepoRuntime, command: PlanCommand) -> Result<(), String> {
                 &args.plan_id,
                 &binding_plan_scope(&args.scope),
             )?;
-            if args.scope.json {
-                return print_json(&payload);
-            }
-            println!(
-                "{}",
-                format_plan_revisions_text(
-                    &payload,
-                    &args.plan_id,
-                    args.all,
-                    &binding_plan_scope(&args.scope)
-                )?
-            );
-            Ok(())
+            print_json(&payload)
         }
         PlanCommand::Items(args) => {
             let payload =
                 crate::binding_services::plan_items(&repo, &binding_plan_selection(&args))?;
-            if args.scope.json {
-                return print_json(&payload);
-            }
-            render_items_like("ait-cli plan items", &payload)
+            print_json(&payload)
         }
         PlanCommand::Candidates(args) => {
             let payload = crate::binding_services::plan_candidates(
@@ -62,18 +37,12 @@ fn run_plan(repo: RepoRuntime, command: PlanCommand) -> Result<(), String> {
                     contains: args.contains.clone(),
                 },
             )?;
-            if args.json {
-                return print_json(&payload);
-            }
-            render_candidates_like(&payload)
+            print_json(&payload)
         }
         PlanCommand::Inspect(args) => {
             let payload =
                 crate::binding_services::inspect_plan(&repo, &binding_plan_selection(&args))?;
-            if args.scope.json {
-                return print_json(&payload);
-            }
-            render_inspect_like(&payload)
+            print_json(&payload)
         }
         PlanCommand::Sync(args) => {
             let payload = crate::binding_services::sync_plan(
@@ -89,14 +58,11 @@ fn run_plan(repo: RepoRuntime, command: PlanCommand) -> Result<(), String> {
                     reconcile: args.reconcile,
                 },
             )?;
-            if args.json {
-                print_json(&payload)?;
-                return match plan_sync_terminal_error(&payload) {
-                    Some(error) => Err(error),
-                    None => Ok(()),
-                };
+            print_json(&payload)?;
+            match plan_sync_terminal_error(&payload) {
+                Some(error) => Err(error),
+                None => Ok(()),
             }
-            render_sync_like(&payload)
         }
     }
 }
@@ -144,7 +110,7 @@ fn resolve_plan_scope(
 }
 
 fn plan_scope_payload(repo: &RepoRuntime, scope: ResolvedPlanScope) -> JsonValue {
-    match scope {
+    let payload = match scope {
         ResolvedPlanScope::Local => json!({
             "scope": "local",
             "repository_index": repo.repository_index(),
@@ -161,7 +127,9 @@ fn plan_scope_payload(repo: &RepoRuntime, scope: ResolvedPlanScope) -> JsonValue
             "repo_name": repo_name,
             "remote": name,
         }),
-    }
+    };
+    crate::cli_result::retain_plan_query_context(&payload);
+    payload
 }
 
 fn build_query_request(repo: &RepoRuntime, args: &QueryScopeArgs) -> Result<String, String> {
@@ -380,11 +348,6 @@ fn expect_array(value: &JsonValue) -> Result<Vec<JsonValue>, String> {
         .ok_or_else(|| "Expected an array payload from plan command execution.".to_string())
 }
 
-fn render_show_like(title: &str, payload: &JsonValue) -> Result<(), String> {
-    println!("{}", format_plan_show_like(title, payload)?);
-    Ok(())
-}
-
 pub(crate) fn format_plan_show_like(title: &str, payload: &JsonValue) -> Result<String, String> {
     let plan = payload
         .get("plan")
@@ -447,11 +410,6 @@ pub(crate) fn format_plan_show_like(title: &str, payload: &JsonValue) -> Result<
     Ok(output)
 }
 
-fn render_items_like(title: &str, payload: &JsonValue) -> Result<(), String> {
-    println!("{}", format_plan_items_like(title, payload)?);
-    Ok(())
-}
-
 pub(crate) fn format_plan_items_like(title: &str, payload: &JsonValue) -> Result<String, String> {
     let items = payload
         .get("items")
@@ -474,11 +432,6 @@ pub(crate) fn format_plan_items_like(title: &str, payload: &JsonValue) -> Result
         &["plan_item_ref", "checkbox_state", "text", "line_number"],
     ));
     Ok(output)
-}
-
-fn render_candidates_like(payload: &JsonValue) -> Result<(), String> {
-    println!("{}", format_plan_candidates_like(payload)?);
-    Ok(())
 }
 
 pub(crate) fn format_plan_candidates_like(payload: &JsonValue) -> Result<String, String> {
@@ -524,11 +477,6 @@ pub(crate) fn format_plan_candidates_like(payload: &JsonValue) -> Result<String,
         ],
     ));
     Ok(output)
-}
-
-fn render_inspect_like(payload: &JsonValue) -> Result<(), String> {
-    println!("{}", format_plan_inspect_like(payload)?);
-    Ok(())
 }
 
 pub(crate) fn format_plan_inspect_like(payload: &JsonValue) -> Result<String, String> {
@@ -579,11 +527,6 @@ pub(crate) fn format_plan_inspect_like(payload: &JsonValue) -> Result<String, St
         ],
     ));
     Ok(output)
-}
-
-fn render_sync_like(payload: &JsonValue) -> Result<(), String> {
-    println!("{}", format_plan_sync_like(payload)?);
-    Ok(())
 }
 
 pub(crate) fn format_plan_sync_like(payload: &JsonValue) -> Result<String, String> {

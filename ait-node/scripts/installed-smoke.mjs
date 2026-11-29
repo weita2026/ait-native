@@ -25,7 +25,7 @@ const entrypoint = pathToFileURL(
     "index.js",
   ),
 );
-const { AgentClient, NativeRuntime, readCliCapture } = await import(entrypoint.href);
+const { NativeRuntime, readCliCapture } = await import(entrypoint.href);
 
 const runtime = new NativeRuntime();
 const info = runtime.bindingInfo();
@@ -41,18 +41,6 @@ assert.equal(isDeepStrictEqual(runtime.cliCommandInventory(), expectedInventory)
   "installed addon CLI inventory does not match the selected Core metadata");
 
 assert.deepEqual(info.supported_surfaces, ["ait-core"]);
-const client = new AgentClient(runtime);
-for (const call of [
-  () => client.capabilities(),
-  () => client.listWorkers("telegram"),
-  () => client.replyProvider({ contract: "unsupported" }),
-]) {
-  assert.throws(call, (error) => {
-    assert.ok(error instanceof Error);
-    assert.ok(error.message.includes("Chat integrations are retired in AIT 1.2.0"));
-    return true;
-  });
-}
 
 const temporary = await realpath(await mkdtemp(path.join(os.tmpdir(), "ait-node-installed-api-")));
 try {
@@ -155,7 +143,6 @@ process.stdout.write(
     contract: info.contract,
     version: info.version,
     supported_surfaces: info.supported_surfaces,
-    chat_retired: true,
     direct_api: true,
     javascript_cli: true,
   })}\n`,

@@ -2,6 +2,9 @@ fn render_workflow_operation(
     py: Python<'_>,
     result: ait_cli::binding_services::WorkflowOperationResult,
 ) -> PyResult<Py<PyAny>> {
+    if ait_cli::cli_result::retain_native_operation(&result.payload, result.exit_code) {
+        return Ok(py.None());
+    }
     render_json_value(
         py,
         ait_core::json_support::json!({"payload": result.payload, "exit_code": result.exit_code}),

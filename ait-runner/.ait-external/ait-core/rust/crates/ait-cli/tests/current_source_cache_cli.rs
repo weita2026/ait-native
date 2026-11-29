@@ -1,3 +1,5 @@
+#[path = "support/cli_result.rs"]
+mod cli_result_contract;
 use ait_core::current_source_cache::current_core_source_identity;
 use ait_core::json_support::{JsonCodec, JsonValue};
 use assert_cmd::prelude::*;
@@ -28,7 +30,7 @@ fn output_json(command: &mut Command) -> JsonValue {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    JsonCodec::parse_slice_with_error_prefix(&output.stdout, "Invalid CLI JSON").unwrap()
+    cli_result_contract::output_data(&output)
 }
 
 fn seed_core_repo(root: &Path) {
@@ -109,7 +111,10 @@ fn current_source_run_cli_validates_then_reparses_in_the_same_process() {
         ])
         .assert()
         .success()
-        .stdout(predicates::str::contains("Usage: ait init"));
+        .stdout(cli_result_contract::data_field(
+            "/target_path",
+            serde_json::json!(["init"]),
+        ));
 }
 
 #[test]
@@ -136,8 +141,10 @@ fn current_source_run_cli_fails_closed_before_forwarded_dispatch_when_stale() {
         ])
         .assert()
         .failure()
-        .stderr(predicates::str::contains("Current-source ait-cli is stale"))
-        .stdout(predicates::str::is_empty());
+        .stdout(cli_result_contract::error_message(
+            predicates::str::contains("Current-source ait-cli is stale"),
+        ))
+        .stderr(predicates::str::is_empty());
 }
 
 #[test]
@@ -167,8 +174,8 @@ fn current_source_run_cli_is_hidden_and_rejects_recursive_dispatch() {
         ])
         .assert()
         .failure()
-        .stderr(predicates::str::contains(
-            "refuses recursive internal command dispatch",
+        .stdout(cli_result_contract::error_message(
+            predicates::str::contains("refuses recursive internal command dispatch"),
         ));
 }
 
@@ -192,7 +199,6 @@ fn current_source_cache_contract_runs_without_repo_and_isolates_fingerprints() {
         ".cpython-314-darwin.so",
         "--worker-id",
         "shared",
-        "--json",
     ]));
     let changed = output_json(cargo_bin().current_dir(temp.path()).args([
         "current-source-cache",
@@ -207,7 +213,6 @@ fn current_source_cache_contract_runs_without_repo_and_isolates_fingerprints() {
         ".cpython-314-darwin.so",
         "--worker-id",
         "shared",
-        "--json",
     ]));
 
     assert_eq!(base["cache_schema_version"], "v3-source-fingerprint");
@@ -235,14 +240,12 @@ fn current_source_cache_core_fingerprint_runs_without_repo() {
         "current-source-cache",
         "core-fingerprint",
         core_root.to_str().unwrap(),
-        "--json",
     ]));
     write_file(&core_root.join("README.md"), "ignored\n");
     let second = output_json(cargo_bin().current_dir(temp.path()).args([
         "current-source-cache",
         "core-fingerprint",
         core_root.to_str().unwrap(),
-        "--json",
     ]));
 
     assert_eq!(first["kind"], "core");
@@ -270,7 +273,6 @@ fn current_source_cache_lifecycle_commands_activate_release_and_prune() {
         ".cpython-314-darwin.so",
         "--worker-id",
         "gw1",
-        "--json",
     ]));
     let cache_root = Path::new(contract["cache_root"].as_str().unwrap()).to_path_buf();
     write_file(
@@ -295,7 +297,6 @@ fn current_source_cache_lifecycle_commands_activate_release_and_prune() {
         "1",
         "--extra-json",
         "{\"core_repo_root\":\"/native/core\"}",
-        "--json",
     ]));
     assert_eq!(building["state"], "building");
     assert!(cache_root.join("manifest.json").exists());
@@ -313,7 +314,6 @@ fn current_source_cache_lifecycle_commands_activate_release_and_prune() {
         ".cpython-314-darwin.so",
         "--worker-id",
         "shared",
-        "--json",
     ]));
     let stale_root = Path::new(stale["cache_root"].as_str().unwrap()).to_path_buf();
     let stale_build_key = stale["build_key"].as_str().unwrap().to_string();
@@ -347,7 +347,6 @@ fn current_source_cache_lifecycle_commands_activate_release_and_prune() {
         "--register-lease",
         "--owner-pid",
         owner_pid.as_str(),
-        "--json",
     ]));
     assert_eq!(ready["state"], "ready");
     assert_eq!(ready["manifest"]["state"], "ready");
@@ -371,7 +370,6 @@ fn current_source_cache_lifecycle_commands_activate_release_and_prune() {
         "--namespace-root",
         namespace_root.to_str().unwrap(),
         "--remove-unleased-ready",
-        "--json",
     ]));
 
     assert!(!cache_root.exists());

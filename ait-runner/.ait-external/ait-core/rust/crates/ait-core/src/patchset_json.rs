@@ -193,7 +193,8 @@ impl<S> PatchsetJson<S> {
             require_plan_http_non_empty_text(base_snapshot_id, "base_snapshot_id")?;
         let revision_snapshot_id =
             require_plan_http_non_empty_text(revision_snapshot_id, "revision_snapshot_id")?;
-        let summary = require_plan_http_non_empty_text(summary, "summary")?;
+        crate::patchset_summary::validate_patchset_summary(summary)
+            .map_err(crate::plan_http_client::PlanHttpClientError::Invalid)?;
         let author_mode = require_plan_http_non_empty_text(author_mode, "author_mode")?;
         Ok(json!({
             "base_snapshot_id": base_snapshot_id,

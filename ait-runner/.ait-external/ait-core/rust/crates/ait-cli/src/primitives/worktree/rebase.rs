@@ -954,12 +954,31 @@ fn prepare_worktree_rebase_with_target_snapshot(
     };
     let line_name = worktree_repo.current_line_name()?;
     let old_head_snapshot_id = local_line_head_snapshot_id(&worktree_repo, &line_name)?
-        .ok_or_else(|| format!("Current line {line_name} has no head snapshot to rebase."))?;
+        .ok_or_else(|| format!("Current branch {line_name} has no head commit to rebase."))?;
     let onto_line_name = normalized_text(onto_line_name)
         .or_else(|| effective_worktree_target_base_line(&metadata, None))
         .ok_or_else(|| {
-            format!("Worktree {worktree_name} has no target base line. Pass --onto <line>.")
+            format!(
+                "Worktree {worktree_name} has no target base branch. Pass --onto <BRANCH_NAME>."
+            )
         })?;
+    if let Some(task_id) = metadata_string(&metadata, "bound_task_id") {
+        if task_local_read_with_task_store(&repo.task_store()?, &task_id).is_ok() {
+            let binding = local_task_target_binding(&worktree_repo, &task_id)?;
+            if binding["target_line"].as_str() != Some(onto_line_name.as_str()) {
+                return Err(format!(
+                    "Task {task_id} is bound to {}; --onto cannot retarget a Task",
+                    binding["target_line"]
+                ));
+            }
+        } else if let Some(bound) = metadata_string(&metadata, "target_base_line") {
+            if onto_line_name != bound {
+                return Err(format!(
+                    "Task {task_id} is bound to `{bound}`; --onto cannot retarget a Task"
+                ));
+            }
+        }
+    }
     let new_base_snapshot_id = match authoritative_target_snapshot_id {
         Some(snapshot_id) => {
             let snapshot_id = normalized_text(Some(snapshot_id)).ok_or_else(|| {

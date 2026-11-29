@@ -48,3 +48,36 @@ pub fn format_team_session_ensure(payload: JsonInput, agent: JsonInput) -> Resul
         index(&agent, "agent")?,
     ))
 }
+
+/// Complete the native team.contacts operation once with shared process control.
+#[napi]
+pub fn cli_team_contacts(root: String) -> Result<ait_core::json_support::JsonValue> {
+    Ok(crate::cli_completion::complete("team.contacts", || {
+        team_contacts(root)
+    }))
+}
+
+/// Complete the native team.session.ensure operation once with shared process control.
+#[napi]
+pub fn cli_team_session_ensure(
+    root: String,
+    agent: JsonInput,
+    role: Option<JsonInput>,
+) -> Result<ait_core::json_support::JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "team.session.ensure",
+        || team_session_ensure(root, agent, role),
+    ))
+}
+
+/// Complete the native team.session.acknowledge operation once with shared process control.
+#[napi]
+pub fn cli_team_session_acknowledge(
+    root: String,
+    activation: String,
+) -> Result<ait_core::json_support::JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "team.session.acknowledge",
+        || team_session_acknowledge(root, activation),
+    ))
+}

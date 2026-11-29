@@ -1,9 +1,66 @@
 // Native workflow orchestration shared by typed bindings and the CLI.
+fn attach_formal_process_pin(repo: &RepoRuntime, state: &mut JsonValue) {
+    use ait_core::workflow_expected_identity::{
+        WorkflowExpectedIdentity, WorkflowProcessPatchsetExpectedIdentity, WorkflowTargetIdentity,
+    };
+    let patchset = &state["patchset"];
+    let (Some(index), Some(patchset_id), Some(base), Some(revision), Some("main"), Some(target_id)) = (
+        repo.repository_index(),
+        patchset["patchset_id"].as_str(),
+        patchset["base_snapshot_id"].as_str(),
+        patchset["revision_snapshot_id"].as_str(),
+        state["target_line"].as_str(),
+        state["target_line_id"].as_str(),
+    ) else {
+        return;
+    };
+    let identity = WorkflowExpectedIdentity {
+        repository_index: index.get(),
+        patchset_id: patchset_id.into(),
+        base_snapshot_id: base.into(),
+        revision_snapshot_id: revision.into(),
+    };
+    let target = WorkflowTargetIdentity {
+        target_line: "main".into(),
+        target_line_id: target_id.into(),
+    };
+    if let Ok(pin) = WorkflowProcessPatchsetExpectedIdentity::bind(identity, target) {
+        state["expected_identity"] = json!(pin);
+    }
+}
+
+fn retain_package_source_availability(payload: &mut JsonValue) {
+    if payload["source_history"].is_array()
+        || (payload["source_history"].is_null()
+            && payload["source_history_error"].is_string())
+    {
+        return;
+    }
+    payload["source_history"] = JsonValue::Null;
+    payload["source_history_error"] = json!("The original sealed Local source membership is unavailable from retained evidence.");
+}
+
+// RepoRuntime's repository authority is cached. This projection uses that
+// retained context and the returned native state, without reopening edit_root
+// or reading a later Patchset after finish removes the worktree.
+fn retain_formal_workflow_context(
+    repo: &RepoRuntime,
+    payload: &mut JsonValue,
+    remote: Option<&str>,
+) {
+    payload["identity"] = workflow_identity_payload(repo, payload);
+    if payload.get("remote_name").is_none() {
+        payload["remote_name"] = json!(remote
+            .map(str::to_string)
+            .or_else(|| repo.default_remote_name()));
+    }
+}
+
 pub(crate) fn workflow_ready_service(
     repo: &RepoRuntime,
     request: &crate::binding_services::WorkflowReadyRequest,
 ) -> Result<crate::binding_services::WorkflowOperationResult, String> {
-    use ait_core::workflow_expected_identity::WorkflowExpectedIdentityInput as Expected;
+    use ait_core::workflow_expected_identity::WorkflowProcessExpectedIdentityInput as Expected;
     let expected_path = request
         .expected_identity
         .as_deref()
@@ -22,26 +79,45 @@ pub(crate) fn workflow_ready_service(
         runner_outcome = Some(outcome);
         Ok(wait)
     };
-    if matches!(input, Some(Expected::Package(_)))
-        || (input.is_none()
-            && crate::primitives::workflow_package_source_requested(repo, &request.task_id)?)
+    if matches!(
+        input,
+        Some(Expected::Package(_) | Expected::PackageBound(_))
+    ) || (input.is_none()
+        && crate::primitives::workflow_package_source_requested(repo, &request.task_id)?)
     {
         if request.snapshot_message.is_some() {
-            return Err("Completed package history preserves its Snapshot messages; --snapshot-message is not applicable".into());
+            return Err("Completed package history retains its existing commit messages. Omit --commit-message and use --summary for the package description.".into());
         }
         let expected = match &input {
             Some(Expected::Package(identity)) => Some(identity),
             _ => None,
         };
-        let mut payload = if let Some(payload) = crate::primitives::workflow_package_accepted_retry(
-            repo,
-            &request.task_id,
-            request.remote_name.as_deref(),
-            expected,
-            request.author_mode.as_deref(),
-            request.apply && expected.is_some(),
-            false,
-        )? {
+        let bound = match &input {
+            Some(Expected::PackageBound(identity)) => Some(identity),
+            _ => None,
+        };
+        let accepted = if let Some(bound) = bound {
+            crate::primitives::workflow_package_accepted_retry_with_target(
+                repo,
+                &request.task_id,
+                request.remote_name.as_deref(),
+                bound,
+                request.author_mode.as_deref(),
+                request.apply,
+                false,
+            )?
+        } else {
+            crate::primitives::workflow_package_accepted_retry(
+                repo,
+                &request.task_id,
+                request.remote_name.as_deref(),
+                expected,
+                request.author_mode.as_deref(),
+                request.apply,
+                false,
+            )?
+        };
+        let mut payload = if let Some(payload) = accepted {
             payload
         } else {
             let result = run_task_scoped_workspace_command(
@@ -52,23 +128,37 @@ pub(crate) fn workflow_ready_service(
                 request.remote_name.as_deref(),
                 "ait-cli workflow ready",
                 |execution_repo| {
-                    crate::primitives::workflow_package_ready(
-                        execution_repo,
-                        &request.task_id,
-                        request.remote_name.as_deref(),
-                        expected,
-                        request.apply,
-                        crate::primitives::PackageReadyOptions {
-                            summary: request.summary.as_deref(),
-                            tests: request.tests.as_deref(),
-                            lint: request.lint.as_deref(),
-                            security: request.security.as_deref(),
-                            license: request.license.as_deref(),
-                            author_mode: request.author_mode.as_deref(),
-                            model: request.model.as_deref(),
-                        },
-                        request.run_ci_once.then_some(&mut ci_wait_hook),
-                    )
+                    let options = crate::primitives::PackageReadyOptions {
+                        summary: request.summary.as_deref(),
+                        tests: request.tests.as_deref(),
+                        lint: request.lint.as_deref(),
+                        security: request.security.as_deref(),
+                        license: request.license.as_deref(),
+                        author_mode: request.author_mode.as_deref(),
+                        model: request.model.as_deref(),
+                    };
+                    let hook = request.run_ci_once.then_some(&mut ci_wait_hook);
+                    if let Some(expected) = expected {
+                        crate::primitives::workflow_package_ready(
+                            execution_repo,
+                            &request.task_id,
+                            request.remote_name.as_deref(),
+                            Some(expected),
+                            request.apply,
+                            options,
+                            hook,
+                        )
+                    } else {
+                        crate::primitives::workflow_package_ready_with_target(
+                            execution_repo,
+                            &request.task_id,
+                            request.remote_name.as_deref(),
+                            bound,
+                            request.apply,
+                            options,
+                            hook,
+                        )
+                    }
                 },
             );
             workflow_ready_result_with_runner_diagnostics(result, runner_outcome.as_ref())?
@@ -83,15 +173,23 @@ pub(crate) fn workflow_ready_service(
             });
         }
 
+        retain_package_source_availability(&mut payload);
         return Ok(crate::binding_services::WorkflowOperationResult {
             payload,
             exit_code: 0,
         });
     }
-    let expected = match input {
+    let expected = match &input {
         Some(Expected::Patchset(identity)) => Some(identity),
         _ => None,
     };
+    let bound = match &input {
+        Some(Expected::PatchsetBound(identity)) => Some(identity),
+        _ => None,
+    };
+    if let Some(bound) = bound {
+        bound.main_only_native_identity()?;
+    }
     let mut apply_once = || {
         run_task_scoped_workspace_command(
             repo,
@@ -101,6 +199,16 @@ pub(crate) fn workflow_ready_service(
             request.remote_name.as_deref(),
             "ait-cli workflow ready --apply",
             |execution_repo| {
+                let hook = request.run_ci_once.then_some(&mut ci_wait_hook);
+                if let Some(bound) = bound {
+                    return crate::primitives::workflow_ready_apply_guarded_with_target_and_ci_wait_hook(
+                        execution_repo, &request.task_id, request.snapshot_message.as_deref(),
+                        request.summary.as_deref(), request.tests.as_deref(), request.lint.as_deref(),
+                        request.security.as_deref(), request.license.as_deref(), request.author_mode.as_deref(),
+                        request.model.as_deref(), request.remote_name.as_deref(), bound,
+                        None::<fn(&JsonValue) -> Result<(), String>>, hook,
+                    );
+                }
                 workflow_ready_apply_guarded_with_ci_wait_hook(
                     execution_repo,
                     &request.task_id,
@@ -113,9 +221,9 @@ pub(crate) fn workflow_ready_service(
                     request.author_mode.as_deref(),
                     request.model.as_deref(),
                     request.remote_name.as_deref(),
-                    expected.as_ref(),
+                    expected,
                     None::<fn(&JsonValue) -> Result<(), String>>,
-                    request.run_ci_once.then_some(&mut ci_wait_hook),
+                    hook,
                 )
             },
         )
@@ -137,9 +245,23 @@ pub(crate) fn workflow_ready_service(
             &request.task_id,
             request.remote_name.as_deref(),
         )?;
-        validate_workflow_expected_identity(&execution_repo, &state, expected.as_ref())?;
+        if let Some(bound) = bound {
+            crate::primitives::validate_workflow_process_expected_identity(
+                &execution_repo,
+                &state,
+                bound,
+            )?;
+            validate_workflow_expected_identity(
+                &execution_repo,
+                &state,
+                Some(&bound.native_identity()),
+            )?;
+        } else {
+            validate_workflow_expected_identity(&execution_repo, &state, expected)?;
+        }
         state
     };
+    attach_formal_process_pin(repo, &mut payload);
     attach_runner_hint_best_effort(repo, request.remote_name.as_deref(), &mut payload);
     if request.run_ci_once {
         let outcome = runner_outcome
@@ -149,6 +271,7 @@ pub(crate) fn workflow_ready_service(
         }
     }
 
+    retain_formal_workflow_context(repo, &mut payload, request.remote_name.as_deref());
     Ok(crate::binding_services::WorkflowOperationResult {
         payload,
         exit_code: 0,
@@ -177,30 +300,49 @@ pub(crate) fn workflow_finish_service(
                 .map_err(|error| format!("Resolve expected identity {}: {error}", path.display()))
         })
         .transpose()?;
-    use ait_core::workflow_expected_identity::WorkflowExpectedIdentityInput as Expected;
+    use ait_core::workflow_expected_identity::WorkflowProcessExpectedIdentityInput as Expected;
     let input = read_workflow_expected_identity_input(expected_path.as_deref())?;
-    if matches!(input, Some(Expected::Package(_)))
-        || (input.is_none()
-            && crate::primitives::workflow_package_source_requested(repo, &request.task_id)?)
+    if matches!(
+        input,
+        Some(Expected::Package(_) | Expected::PackageBound(_))
+    ) || (input.is_none()
+        && crate::primitives::workflow_package_source_requested(repo, &request.task_id)?)
     {
         let expected = match &input {
             Some(Expected::Package(identity)) => Some(identity),
             _ => None,
         };
-        let mut payload = if let Some(payload) = crate::primitives::workflow_package_accepted_retry(
-            repo,
-            &request.task_id,
-            request.remote_name.as_deref(),
-            expected,
-            None,
-            false,
-            request.apply,
-        )? {
+        let bound = match &input {
+            Some(Expected::PackageBound(identity)) => Some(identity),
+            _ => None,
+        };
+        let accepted = if let Some(bound) = bound {
+            crate::primitives::workflow_package_accepted_retry_with_target(
+                repo,
+                &request.task_id,
+                request.remote_name.as_deref(),
+                bound,
+                None,
+                false,
+                request.apply,
+            )?
+        } else {
+            crate::primitives::workflow_package_accepted_retry(
+                repo,
+                &request.task_id,
+                request.remote_name.as_deref(),
+                expected,
+                None,
+                false,
+                request.apply,
+            )?
+        };
+        let mut payload = if let Some(payload) = accepted {
             payload
         } else {
-            let Some(identity) = expected else {
+            if expected.is_none() && bound.is_none() {
                 return Err("Package finish requires --expected-identity <PATH> containing the exact identity returned by ready".into());
-            };
+            }
             run_task_scoped_workspace_command(
                 repo,
                 &request.task_id,
@@ -209,11 +351,22 @@ pub(crate) fn workflow_finish_service(
                 request.remote_name.as_deref(),
                 "ait-cli workflow finish",
                 |execution_repo| {
+                    if let Some(bound) = bound {
+                        return crate::primitives::workflow_package_finish_with_target(
+                            execution_repo,
+                            &request.task_id,
+                            request.remote_name.as_deref(),
+                            bound,
+                            request.apply,
+                            request.reviewer.as_deref(),
+                            request.review_message.as_deref(),
+                        );
+                    }
                     crate::primitives::workflow_package_finish(
                         execution_repo,
                         &request.task_id,
                         request.remote_name.as_deref(),
-                        identity,
+                        expected.expect("validated package selector"),
                         request.apply,
                         request.reviewer.as_deref(),
                         request.review_message.as_deref(),
@@ -226,15 +379,24 @@ pub(crate) fn workflow_finish_service(
             payload["expected_identity_path"] = json!(path);
         }
 
+        retain_package_source_availability(&mut payload);
         return Ok(crate::binding_services::WorkflowOperationResult {
             payload,
             exit_code: u8::from(request.apply && !done),
         });
     }
-    let expected = match input {
+    let expected = match &input {
         Some(Expected::Patchset(identity)) => Some(identity),
         _ => None,
     };
+    let bound = match &input {
+        Some(Expected::PatchsetBound(identity)) => Some(identity),
+        _ => None,
+    };
+    if let Some(bound) = bound {
+        bound.main_only_native_identity()?;
+    }
+    let guarded = expected.is_some() || bound.is_some();
     let mut payload = if request.apply {
         run_task_scoped_workspace_command(
             repo,
@@ -244,13 +406,20 @@ pub(crate) fn workflow_finish_service(
             request.remote_name.as_deref(),
             "ait-cli workflow finish --apply",
             |execution_repo| {
+                if let Some(bound) = bound {
+                    return crate::primitives::workflow_finish_apply_guarded_with_target_and_reviewer(
+                        execution_repo, &request.task_id, request.review_message.as_deref(),
+                        request.reviewer.as_deref(), request.remote_name.as_deref(), bound,
+                        None::<fn(&JsonValue) -> Result<(), String>>,
+                    );
+                }
                 workflow_finish_apply_guarded_with_reviewer(
                     execution_repo,
                     &request.task_id,
                     request.review_message.as_deref(),
                     request.reviewer.as_deref(),
                     request.remote_name.as_deref(),
-                    expected.as_ref(),
+                    expected,
                     None::<fn(&JsonValue) -> Result<(), String>>,
                 )
             },
@@ -269,10 +438,24 @@ pub(crate) fn workflow_finish_service(
             &request.task_id,
             request.remote_name.as_deref(),
         )?;
-        validate_workflow_expected_identity(&execution_repo, &state, expected.as_ref())?;
+        if let Some(bound) = bound {
+            crate::primitives::validate_workflow_process_expected_identity(
+                &execution_repo,
+                &state,
+                bound,
+            )?;
+            validate_workflow_expected_identity(
+                &execution_repo,
+                &state,
+                Some(&bound.native_identity()),
+            )?;
+        } else {
+            validate_workflow_expected_identity(&execution_repo, &state, expected)?;
+        }
         state
     };
-    if workflow_finish_should_reconcile(request.apply, expected.is_some()) {
+    attach_formal_process_pin(repo, &mut payload);
+    if workflow_finish_should_reconcile(request.apply, guarded) {
         let task_id = workflow_payload_task_id(&payload);
         let reconciliation = run_automatic_reconciliation_locked(
             repo,
@@ -281,7 +464,7 @@ pub(crate) fn workflow_finish_service(
             task_land_automatic_trigger(&payload),
         );
         attach_automatic_reconciliation(&mut payload, reconciliation);
-    } else if request.apply && expected.is_some() {
+    } else if request.apply && guarded {
         attach_automatic_reconciliation(
             &mut payload,
             json!({
@@ -320,6 +503,7 @@ pub(crate) fn workflow_finish_service(
         );
     }
 
+    retain_formal_workflow_context(repo, &mut payload, request.remote_name.as_deref());
     let exit_code = if request.apply {
         task_finish_exit_code(&payload)
     } else {

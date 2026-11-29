@@ -1027,6 +1027,16 @@ pub(crate) fn begin_root_config_mutation(repo: &RepoRuntime) -> Result<RootConfi
     .map(RootConfigMutation)
 }
 
+pub(crate) fn begin_local_finish_cleanup_mutation(
+    repo: &RepoRuntime,
+) -> Result<RootConfigMutation, String> {
+    RootConfigLease::acquire_mutation_waiting_for_readers(
+        &repo.authoritative_repo_root().join(".ait/config.json"),
+        std::time::Duration::from_secs(5),
+    )
+    .map(RootConfigMutation)
+}
+
 impl RootConfigMutation {
     pub(crate) fn update(
         &mut self,

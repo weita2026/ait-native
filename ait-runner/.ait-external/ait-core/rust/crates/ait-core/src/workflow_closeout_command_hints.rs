@@ -17,7 +17,7 @@ pub fn workflow_task_owned_command(
     let change_id = change_id.map(str::trim).filter(|value| !value.is_empty());
     let mut projected = command.to_string();
     for prefix in [
-        "ait snapshot create ",
+        "ait commit ",
         "ait commit ",
         "ait task finish ",
         "ait workflow ready ",

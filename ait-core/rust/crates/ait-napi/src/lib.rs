@@ -1,5 +1,6 @@
-use ait_agent_core::language_binding_info_json;
-use ait_agent_core::language_bindings::CHAT_INTEGRATIONS_RETIRED_MESSAGE;
+use ait_cli::language_binding_info::{
+    language_binding_info_json, CHAT_INTEGRATIONS_RETIRED_MESSAGE,
+};
 use ait_core::json_support::{JsonCodec, JsonEncodeOptions, JsonValue};
 use napi::{Error, Result};
 use napi_derive::napi;
@@ -176,26 +177,27 @@ mod tests {
     }
 
     #[test]
-    fn chat_exports_fail_before_request_parsing_or_runtime_execution() {
+    fn cli_completion_controls_preserve_native_envelopes() {
+        let help = crate::cli_completion::cli_help(vec!["task".into(), "start".into()]);
+        assert_eq!(help["result"]["command"], "help");
+        assert_eq!(help["exitCode"], 0);
+        let version = crate::cli_completion::cli_version();
         assert_eq!(
-            agent_worker_capabilities_json()
-                .expect_err("retired capabilities")
-                .reason,
-            CHAT_INTEGRATIONS_RETIRED_MESSAGE
+            version["result"]["data"]["version"],
+            env!("CARGO_PKG_VERSION")
         );
-        for request in [
-            "{",
-            r#"{"operation":"start","name":"retired","repo_root":"/unavailable/retired-chat","manifest_path":"/unavailable/retired-chat/workers.json","worker_binary":"/unavailable/retired-chat/worker"}"#,
-        ] {
-            for result in [
-                agent_management_json(request.to_string()),
-                agent_worker_transaction_json(request.to_string()),
-            ] {
-                assert_eq!(
-                    result.expect_err("retired chat call").reason,
-                    CHAT_INTEGRATIONS_RETIRED_MESSAGE
-                );
-            }
-        }
+        assert_eq!(version["exitCode"], 0);
+        let rejected =
+            crate::cli_completion::cli_usage_error(crate::cli_completion::CliUsageFailureInput {
+                kind: "unknown_command".into(),
+                target_path: Vec::new(),
+                message: "command rejected".into(),
+                argument: None,
+                value: None,
+                constraints: None,
+                corrected_invocation: None,
+            });
+        assert_eq!(rejected["result"]["error"]["code"], "USAGE_ERROR");
+        assert_eq!(rejected["exitCode"], 2);
     }
 }

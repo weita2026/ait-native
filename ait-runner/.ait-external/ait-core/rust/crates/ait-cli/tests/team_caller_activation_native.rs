@@ -1,5 +1,7 @@
 //! Native active-writer verification uses an isolated home and a local model fixture.
 #![cfg(unix)]
+#[path = "support/cli_result.rs"]
+mod cli_result_contract;
 use ait_cli::init_surface::{init_repo, InitRequest};
 use ait_core::json_support::{json, JsonCodec, JsonValue};
 use assert_cmd::prelude::*;
@@ -156,7 +158,7 @@ fn original_enable_command_reregisters_an_archived_owner_without_resuming_the_ca
         }
     });
     let mut writer = Host::new(&home, &url);
-    let enable = ["config", "set", "--agent-teams", "enabled", "--json"];
+    let enable = ["config", "set", "--agent-teams", "enabled"];
     let mut ids = Vec::new();
     let mut former_history = JsonValue::Null;
     for round in 0..2 {
@@ -205,7 +207,6 @@ fn original_enable_command_reregisters_an_archived_owner_without_resuming_the_ca
                 "acknowledge",
                 "--activation",
                 offer["activation_token"].as_str().unwrap(),
-                "--json",
             ],
         );
         assert_eq!(ready["status"], "ready");
@@ -218,7 +219,7 @@ fn original_enable_command_reregisters_an_archived_owner_without_resuming_the_ca
         ids.push(id);
     }
     model.join().unwrap();
-    let contacts = cli(&repo, &home, &ids[1], &["team", "contacts", "--json"]);
+    let contacts = cli(&repo, &home, &ids[1], &["team", "contacts"]);
     assert_eq!(contacts["bound_session_count"], 1);
     assert_eq!(contacts["members"][0]["session_id"], ids[1]);
     assert_eq!(contacts["members"][0]["role_reload_status"], "complete");
@@ -265,7 +266,7 @@ fn cli_with_status(
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    JsonCodec::parse_slice_with_error_prefix(&output.stdout, "native activation CLI").unwrap()
+    cli_result_contract::output_data(&output)
 }
 
 #[test]
@@ -343,7 +344,7 @@ fn enable_preserves_history_and_acknowledges_role_while_another_host_owns_the_ac
         &repo,
         &home,
         &id,
-        &["config", "set", "--agent-teams", "enabled", "--json"],
+        &["config", "set", "--agent-teams", "enabled"],
     )["team_bootstrap"]
         .clone();
     assert_eq!(offer["status"], "activation_required");
@@ -377,7 +378,6 @@ fn enable_preserves_history_and_acknowledges_role_while_another_host_owns_the_ac
             "acknowledge",
             "--activation",
             offer["activation_token"].as_str().unwrap(),
-            "--json",
         ],
         false,
     );
@@ -397,7 +397,6 @@ fn enable_preserves_history_and_acknowledges_role_while_another_host_owns_the_ac
             "acknowledge",
             "--activation",
             offer["activation_token"].as_str().unwrap(),
-            "--json",
         ],
     );
     assert_eq!(acknowledged["status"], "ready");
@@ -412,7 +411,7 @@ fn enable_preserves_history_and_acknowledges_role_while_another_host_owns_the_ac
         &repo,
         &home,
         &id,
-        &["config", "set", "--agent-teams", "enabled", "--json"],
+        &["config", "set", "--agent-teams", "enabled"],
     );
     assert_eq!(repeated["team_bootstrap"]["action"], "reused_current");
     assert!(repeated["team_bootstrap"]["role_instructions"].is_null());
@@ -420,7 +419,7 @@ fn enable_preserves_history_and_acknowledges_role_while_another_host_owns_the_ac
         "thread/name/set",
         json!({"threadId":id,"name":"［Newton］Project Manager·caller-repo"}),
     );
-    let reconciled = cli(&repo, &home, &id, &["init", "--json"])["agent_team_bootstrap"].clone();
+    let reconciled = cli(&repo, &home, &id, &["init"])["agent_team_bootstrap"].clone();
     assert_eq!(
         reconciled["title"],
         "［Newton］Project Manager·logical-repository"
@@ -446,13 +445,12 @@ fn enable_preserves_history_and_acknowledges_role_while_another_host_owns_the_ac
             "acknowledge",
             "--activation",
             reconciled["activation_token"].as_str().unwrap(),
-            "--json",
         ],
     );
     assert_eq!(accepted["status"], "ready");
     assert_eq!(accepted["title"], reconciled["title"]);
     assert_eq!(writer.read(&id)["turns"][0], original["turns"][0]);
-    let contacts = cli(&repo, &home, &id, &["team", "contacts", "--json"]);
+    let contacts = cli(&repo, &home, &id, &["team", "contacts"]);
     assert_eq!(contacts["bound_session_count"], 1);
     assert_eq!(contacts["members"][0]["session_id"], id);
     assert_eq!(contacts["members"][0]["role_reload_status"], "complete");

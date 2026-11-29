@@ -13,10 +13,12 @@ pub fn review_team_approve(
             "`ait review team ...` is only available when Agent Teams is enabled.".to_string(),
         );
     }
-    let resolved_reviewer = repo.reviewer_identity(reviewer).ok_or_else(|| {
-        "No reviewer identity available. Pass --reviewer or configure user_name/user_email."
-            .to_string()
-    })?;
+    let resolved_reviewer = crate::agent_teams::opencode_reviewer_name(repo, reviewer)?
+        .or_else(|| repo.reviewer_identity(reviewer))
+        .ok_or_else(|| {
+            "No reviewer identity available. Pass --reviewer or configure user_name/user_email."
+                .to_string()
+        })?;
     record_review(
         repo,
         change_id,
@@ -236,10 +238,12 @@ pub fn review_record(
                 .to_string()
         })?
     } else {
-        repo.reviewer_identity(reviewer).ok_or_else(|| {
-            "No reviewer identity available. Pass --reviewer or configure user_name/user_email."
-                .to_string()
-        })?
+        crate::agent_teams::opencode_reviewer_name(repo, reviewer)?
+            .or_else(|| repo.reviewer_identity(reviewer))
+            .ok_or_else(|| {
+                "No reviewer identity available. Pass --reviewer or configure user_name/user_email."
+                    .to_string()
+            })?
     };
     record_review(
         repo,
@@ -424,6 +428,13 @@ fn record_review(
     blocking: bool,
     remote_name: Option<&str>,
 ) -> Result<JsonValue, String> {
+    // OpenCode team governance uses the same verified native Reviewer as code
+    // submission. Human Task-review attribution and other providers stay intact.
+    let native_reviewer = if action.starts_with("task_") {
+        None
+    } else {
+        crate::agent_teams::opencode_reviewer_name(repo, Some(reviewer))?
+    };
     let (remote_row, repo_name) = remote_context(repo, remote_name, None)?;
     let mut closeout_remote = http_closeout_remote(repo, &remote_row)?;
     if patchset_id.is_some() {
@@ -435,6 +446,19 @@ fn record_review(
             Some(&repo_name),
             remote_name,
         )?;
+        if let Some(native) = native_reviewer.as_deref() {
+            return review_record_as_actor_with_closeout_remote(
+                &mut closeout_remote,
+                change_id,
+                &resolved_patchset_id,
+                native,
+                crate::reviewer_identity::ActingReviewer::ACTOR_KIND,
+                action,
+                comment.as_deref(),
+                blocking,
+                &repo_name,
+            );
+        }
         return review_record_with_closeout_remote(
             &mut closeout_remote,
             change_id,
@@ -447,6 +471,26 @@ fn record_review(
         );
     }
     let mut task_remote = http_task_remote(repo, &remote_row)?;
+    if let Some(native) = native_reviewer.as_deref() {
+        let resolved = resolve_patchset_argument_with_task_and_closeout_remotes(
+            &mut task_remote,
+            &mut closeout_remote,
+            None,
+            Some(change_id),
+            Some(&repo_name),
+        )?;
+        return review_record_as_actor_with_closeout_remote(
+            &mut closeout_remote,
+            change_id,
+            &resolved,
+            native,
+            crate::reviewer_identity::ActingReviewer::ACTOR_KIND,
+            action,
+            comment.as_deref(),
+            blocking,
+            &repo_name,
+        );
+    }
     review_record_flow_with_task_and_closeout_remotes(
         &mut task_remote,
         &mut closeout_remote,

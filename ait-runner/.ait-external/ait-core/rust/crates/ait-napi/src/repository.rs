@@ -31,6 +31,12 @@ pub struct TaskListOptions {
     pub all: Option<bool>,
 }
 
+#[napi(object)]
+#[derive(Default)]
+pub struct CliSnapshotListOptions {
+    pub all: Option<bool>,
+}
+
 pub(crate) fn repository(root: &str) -> Result<RepoRuntime> {
     RepoRuntime::discover_from_path(Path::new(root)).map_err(Error::from_reason)
 }
@@ -255,4 +261,55 @@ mod tests {
             .expect_err("native Task error");
         assert!(!missing.reason.is_empty());
     }
+}
+
+/// Complete the native config.show operation once with shared process control.
+#[napi]
+pub fn cli_config_show(root: String) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("config.show", || {
+        task_workflow_config_show(root)
+    }))
+}
+
+/// Complete the native remote.add operation once with shared process control.
+#[napi]
+pub fn cli_remote_add(root: String, payload: JsonInput) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("remote.add", || {
+        task_workflow_remote_add(root, payload)
+    }))
+}
+
+/// Complete the native remote.list operation once with shared process control.
+#[napi]
+pub fn cli_remote_list(root: String) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("remote.list", || {
+        task_workflow_remote_list(root)
+    }))
+}
+
+/// Complete the native doctor.memory-root operation once with shared process control.
+#[napi]
+pub fn cli_doctor_memory_root(root: String) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "doctor.memory-root",
+        || doctor_memory_root(root),
+    ))
+}
+
+/// Complete the native doctor.runtime-root operation once with shared process control.
+#[napi]
+pub fn cli_doctor_runtime_root(root: String) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "doctor.runtime-root",
+        || task_workflow_doctor_runtime_root(root),
+    ))
+}
+
+/// Complete the native doctor.plan-authority operation once with shared process control.
+#[napi]
+pub fn cli_doctor_plan_authority(root: String) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "doctor.plan-authority",
+        || doctor_plan_authority(root),
+    ))
 }

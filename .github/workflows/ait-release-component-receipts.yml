@@ -21,7 +21,6 @@ on:
         type: string
 
 permissions:
-  actions: read
   contents: read
 
 defaults:
@@ -35,13 +34,16 @@ concurrency:
 jobs:
   contract:
     name: Validate the immutable public Git source contract
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     outputs:
       coordinator_snapshot: ${{ steps.contract.outputs.coordinator_snapshot }}
       family_version: ${{ steps.contract.outputs.family_version }}
       rust_toolchain: ${{ steps.contract.outputs.rust_toolchain }}
-      source_git_commit: ${{ steps.contract.outputs.source_git_commit }}
+      source_git_commit: ${{ steps.source.outputs.source_git_commit }}
       pre_tag_admission_sha256: ${{ steps.admission.outputs.pre_tag_admission_sha256 }}
     steps:
       - name: Check out the reviewed release-control commit
@@ -53,75 +55,30 @@ jobs:
           persist-credentials: false
 
       - name: Require source in the reviewed main history before executing it
+        id: source
         shell: bash
         working-directory: control
         env:
           AIT_CONTROL_REF: ${{ github.ref }}
+          AIT_CONTROL_GIT_COMMIT: ${{ github.sha }}
           AIT_SOURCE_GIT_COMMIT: ${{ inputs.source_commit }}
         run: |
           set -euo pipefail
           test "${AIT_CONTROL_REF}" = refs/heads/main
           [[ "${AIT_SOURCE_GIT_COMMIT}" =~ ^[0-9a-f]{40}$ ]] || exit 65
-          git cat-file -e "${AIT_SOURCE_GIT_COMMIT}^{commit}"
-          git merge-base --is-ancestor "${AIT_SOURCE_GIT_COMMIT}" HEAD
+          test "$(git rev-parse --verify HEAD)" = "${AIT_CONTROL_GIT_COMMIT}"
+          admitted_commit=$(git rev-parse --verify "${AIT_SOURCE_GIT_COMMIT}^{commit}")
+          test "${admitted_commit}" = "${AIT_SOURCE_GIT_COMMIT}"
+          git merge-base --is-ancestor "${admitted_commit}" "${AIT_CONTROL_GIT_COMMIT}"
+          printf 'source_git_commit=%s\n' "${admitted_commit}" >>"${GITHUB_OUTPUT}"
 
       - name: Check out the exact public source commit
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ inputs.source_commit }}
+          ref: ${{ steps.source.outputs.source_git_commit }}
           fetch-depth: 0
           path: source
           persist-credentials: false
-
-      - name: Validate static contracts and dispatch identity
-        id: contract
-        shell: bash
-        working-directory: control
-        env:
-          AIT_CONTROL_GIT_COMMIT: ${{ github.sha }}
-          AIT_CONTROL_ROOT: ${{ github.workspace }}/control
-          AIT_DISPATCH_COORDINATOR_SNAPSHOT: ${{ inputs.coordinator_snapshot }}
-          AIT_PUBLIC_SOURCE_ROOT: ${{ github.workspace }}/source
-          AIT_RELEASE_FAMILY_MANIFEST: ${{ github.workspace }}/source/ait-release-family.json
-          AIT_SOURCE_GIT_COMMIT: ${{ inputs.source_commit }}
-        run: |
-          set -euo pipefail
-          coordinator_snapshot="${AIT_DISPATCH_COORDINATOR_SNAPSHOT}"
-          [[ "${coordinator_snapshot}" =~ ^SNP-[0-9A-F]{12}$ ]]
-          [[ "${AIT_CONTROL_GIT_COMMIT}" =~ ^[0-9a-f]{40}$ ]]
-          [[ "${AIT_SOURCE_GIT_COMMIT}" =~ ^[0-9a-f]{40}$ ]] || exit 65
-          test "$(git -C "${AIT_CONTROL_ROOT}" rev-parse HEAD)" = \
-            "${AIT_CONTROL_GIT_COMMIT}"
-          test "$(git -C "${AIT_PUBLIC_SOURCE_ROOT}" rev-parse HEAD)" = \
-            "${AIT_SOURCE_GIT_COMMIT}"
-          node "${AIT_CONTROL_ROOT}/build-release.mjs" \
-            --validate-only \
-            --git-commit "${AIT_CONTROL_GIT_COMMIT}"
-          node "${AIT_PUBLIC_SOURCE_ROOT}/build-release.mjs" \
-            --validate-only \
-            --git-commit "${AIT_SOURCE_GIT_COMMIT}"
-          jq -e \
-            --arg snapshot "${coordinator_snapshot}" \
-            --arg version "$(jq -r '.family.version' \
-              "${AIT_RELEASE_FAMILY_MANIFEST}")" '
-              .schema == "ait.release.monorepo-source/v1" and
-              .coordinator_snapshot == $snapshot and
-              .family_version == $version and
-              (.coordinator_manifest_hash | test("^[0-9a-f]{64}$")) and
-              (.coordinator_created_at | test("^(0|[1-9][0-9]*)$")) and
-              .public_publish == false
-            ' "${AIT_PUBLIC_SOURCE_ROOT}/ait-monorepo-source.json" >/dev/null
-          "${AIT_CONTROL_ROOT}/ci/release_receipt_matrix_test.sh"
-          jq -e -f "${AIT_CONTROL_ROOT}/ci/native_bootstrap_matrix.jq" \
-            "${AIT_CONTROL_ROOT}/ci/native_bootstrap_matrix.json" >/dev/null
-          {
-            echo "coordinator_snapshot=${coordinator_snapshot}"
-            echo "family_version=$(jq -r '.family.version' \
-              "${AIT_RELEASE_FAMILY_MANIFEST}")"
-            echo "rust_toolchain=$(jq -r '.rust_toolchain' \
-              ci/native_bootstrap_matrix.json)"
-            echo "source_git_commit=${AIT_SOURCE_GIT_COMMIT}"
-          } >>"${GITHUB_OUTPUT}"
 
       - name: Revalidate qualification, version-only delta, and untagged release commit
         id: admission
@@ -131,7 +88,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           PRE_TAG_ADMISSION_B64: ${{ inputs.pre_tag_admission_b64 }}
           PRE_TAG_ADMISSION_SHA256: ${{ inputs.pre_tag_admission_sha256 }}
-          RELEASE_SOURCE_COMMIT: ${{ inputs.source_commit }}
+          RELEASE_SOURCE_COMMIT: ${{ steps.source.outputs.source_git_commit }}
         run: |
           set -euo pipefail
           [[ "${PRE_TAG_ADMISSION_SHA256}" =~ ^[0-9a-f]{64}$ ]]
@@ -255,6 +212,56 @@ jobs:
           echo "pre_tag_admission_sha256=${PRE_TAG_ADMISSION_SHA256}" \
             >>"${GITHUB_OUTPUT}"
 
+      - name: Validate static contracts and dispatch identity
+        id: contract
+        shell: bash
+        working-directory: control
+        env:
+          AIT_CONTROL_GIT_COMMIT: ${{ github.sha }}
+          AIT_CONTROL_ROOT: ${{ github.workspace }}/control
+          AIT_DISPATCH_COORDINATOR_SNAPSHOT: ${{ inputs.coordinator_snapshot }}
+          AIT_PUBLIC_SOURCE_ROOT: ${{ github.workspace }}/source
+          AIT_RELEASE_FAMILY_MANIFEST: ${{ github.workspace }}/source/ait-release-family.json
+          AIT_SOURCE_GIT_COMMIT: ${{ steps.source.outputs.source_git_commit }}
+        run: |
+          set -euo pipefail
+          coordinator_snapshot="${AIT_DISPATCH_COORDINATOR_SNAPSHOT}"
+          [[ "${coordinator_snapshot}" =~ ^SNP-[0-9A-F]{12}$ ]]
+          [[ "${AIT_CONTROL_GIT_COMMIT}" =~ ^[0-9a-f]{40}$ ]]
+          [[ "${AIT_SOURCE_GIT_COMMIT}" =~ ^[0-9a-f]{40}$ ]] || exit 65
+          test "$(git -C "${AIT_CONTROL_ROOT}" rev-parse HEAD)" = \
+            "${AIT_CONTROL_GIT_COMMIT}"
+          test "$(git -C "${AIT_PUBLIC_SOURCE_ROOT}" rev-parse HEAD)" = \
+            "${AIT_SOURCE_GIT_COMMIT}"
+          node "${AIT_CONTROL_ROOT}/build-release.mjs" \
+            --validate-only \
+            --git-commit "${AIT_CONTROL_GIT_COMMIT}"
+          node "${AIT_PUBLIC_SOURCE_ROOT}/build-release.mjs" \
+            --validate-only \
+            --git-commit "${AIT_SOURCE_GIT_COMMIT}"
+          jq -e \
+            --arg snapshot "${coordinator_snapshot}" \
+            --arg version "$(jq -r '.family.version' \
+              "${AIT_RELEASE_FAMILY_MANIFEST}")" '
+              .schema == "ait.release.monorepo-source/v1" and
+              .coordinator_snapshot == $snapshot and
+              .family_version == $version and
+              (.coordinator_manifest_hash | test("^[0-9a-f]{64}$")) and
+              (.coordinator_created_at | test("^(0|[1-9][0-9]*)$")) and
+              .public_publish == false
+            ' "${AIT_PUBLIC_SOURCE_ROOT}/ait-monorepo-source.json" >/dev/null
+          "${AIT_CONTROL_ROOT}/ci/release_receipt_matrix_test.sh"
+          jq -e -f "${AIT_CONTROL_ROOT}/ci/native_bootstrap_matrix.jq" \
+            "${AIT_CONTROL_ROOT}/ci/native_bootstrap_matrix.json" >/dev/null
+          {
+            echo "coordinator_snapshot=${coordinator_snapshot}"
+            echo "family_version=$(jq -r '.family.version' \
+              "${AIT_RELEASE_FAMILY_MANIFEST}")"
+            echo "rust_toolchain=$(jq -r '.rust_toolchain' \
+              ci/native_bootstrap_matrix.json)"
+          } >>"${GITHUB_OUTPUT}"
+
+
   project:
     name: Project the exact family receipt matrix
     needs: contract
@@ -279,7 +286,7 @@ jobs:
       - name: Check out the exact public source commit
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ inputs.source_commit }}
+          ref: ${{ needs.contract.outputs.source_git_commit }}
           fetch-depth: 1
           path: source
           persist-credentials: false
@@ -342,10 +349,34 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     steps:
+      - name: Install Python 3.11 for the abi3 wheel
+        if: matrix.repo_name == 'ait-python'
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+
+      - name: Install the pinned wheel builder
+        if: matrix.repo_name == 'ait-python'
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --disable-pip-version-check 'maturin==1.13.3'
+          test "$(maturin --version)" = 'maturin 1.13.3'
+
+      - name: Install the pinned Linux manylinux linker
+        if: matrix.repo_name == 'ait-python' && runner.os == 'Linux'
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          python -m pip install --no-cache-dir --disable-pip-version-check 'ziglang==0.15.2'
+          test "$(python -m ziglang version)" = '0.15.2'
+
       - name: Check out the exact public source commit
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ inputs.source_commit }}
+          ref: ${{ needs.contract.outputs.source_git_commit }}
           fetch-depth: 1
           path: source
           persist-credentials: false
@@ -408,28 +439,6 @@ jobs:
           rustup toolchain install "${AIT_RUST_TOOLCHAIN}" --profile minimal
           rustup target add --toolchain "${AIT_RUST_TOOLCHAIN}" "${AIT_TARGET}"
           rustup default "${AIT_RUST_TOOLCHAIN}"
-
-      - name: Install Python 3.11 for the abi3 wheel
-        if: matrix.repo_name == 'ait-python'
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: '3.11'
-
-      - name: Install the pinned wheel builder
-        if: matrix.repo_name == 'ait-python'
-        shell: bash
-        run: |
-          set -euo pipefail
-          python -m pip install --no-cache-dir --disable-pip-version-check 'maturin==1.13.3'
-          test "$(maturin --version)" = 'maturin 1.13.3'
-
-      - name: Install the pinned Linux manylinux linker
-        if: matrix.repo_name == 'ait-python' && runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          python -m pip install --no-cache-dir --disable-pip-version-check 'ziglang==0.15.2'
-          test "$(python -m ziglang version)" = '0.15.2'
 
       - name: Install Node.js for the public receipt builder
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -504,7 +513,7 @@ jobs:
       - name: Check out the exact public source commit
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ inputs.source_commit }}
+          ref: ${{ needs.contract.outputs.source_git_commit }}
           fetch-depth: 1
           path: source
           persist-credentials: false
@@ -587,7 +596,7 @@ jobs:
       - name: Check out the exact public source commit
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ inputs.source_commit }}
+          ref: ${{ needs.contract.outputs.source_git_commit }}
           fetch-depth: 1
           path: source
           persist-credentials: false

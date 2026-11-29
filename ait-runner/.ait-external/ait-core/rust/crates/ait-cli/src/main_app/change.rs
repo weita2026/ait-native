@@ -14,32 +14,21 @@ fn run_change(repo: RepoRuntime, command: ChangeCommand) -> Result<(), String> {
                     },
                 },
             )?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!("{}", crate::binding_output::format_change_create(&payload)?);
             }
             Ok(())
         }
         ChangeCommand::List(args) => {
-            let payload = change_list_cmd(&repo, args.local, args.remote.as_deref())?;
-            if args.json {
-                print_json(&crate::binding_output::project_change_list(
-                    &payload, args.all,
-                ))?;
-            } else if payload.is_array() {
-                println!(
-                    "{}",
-                    crate::binding_output::format_change_list(
-                        &payload,
-                        args.all,
-                        &crate::binding_services::PlanScope {
-                            local: args.local,
-                            remote_name: args.remote
-                        }
-                    )?
-                );
-            }
+            let completion = crate::cli_result::cli_change_list(
+                &repo.root,
+                crate::cli_result::requests::TaskListRequest {
+                    local: args.local,
+                    remote_name: args.remote,
+                    all: args.all,
+                },
+            );
+            crate::cli_result::retain_completion(completion);
             Ok(())
         }
         ChangeCommand::Show(args) => {
@@ -51,10 +40,8 @@ fn run_change(repo: RepoRuntime, command: ChangeCommand) -> Result<(), String> {
                     remote_name: args.remote,
                 },
             )?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!("{}", crate::binding_output::format_change_show(&payload)?);
             }
             Ok(())
         }
@@ -71,10 +58,8 @@ fn run_change(repo: RepoRuntime, command: ChangeCommand) -> Result<(), String> {
                     },
                 },
             )?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!("{}", crate::binding_output::format_change_revert(&payload)?);
             }
             Ok(())
         }
@@ -92,10 +77,8 @@ fn run_change(repo: RepoRuntime, command: ChangeCommand) -> Result<(), String> {
                     },
                 },
             )?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!("{}", crate::binding_output::format_change_replay(&payload)?);
             }
             Ok(())
         }
@@ -108,10 +91,8 @@ fn run_change(repo: RepoRuntime, command: ChangeCommand) -> Result<(), String> {
                     remote_name: args.remote,
                 },
             )?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!("{}", crate::binding_output::format_change_close(&payload)?);
             }
             Ok(())
         }
@@ -121,13 +102,8 @@ fn run_change(repo: RepoRuntime, command: ChangeCommand) -> Result<(), String> {
                 &args.change_id,
                 args.remote.as_deref(),
             )?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!(
-                    "{}",
-                    crate::binding_output::format_change_publish(&payload)?
-                );
             }
             Ok(())
         }

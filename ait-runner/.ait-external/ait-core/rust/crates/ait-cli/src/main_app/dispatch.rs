@@ -1,11 +1,14 @@
 fn dispatch_with_args(args: Vec<OsString>) -> ExitCode {
-    match crate::closeout_context::with_cli_closeout(|| run(args)) {
-        Ok(code) => code,
-        Err(err) => {
-            eprintln!("{}", crate::render::domain_error_text(&err));
-            ExitCode::from(crate::render::DOMAIN_ERROR_EXIT_CODE)
-        }
+    let (operation, invocation) = crate::cli_result::with_invocation(|| {
+        crate::closeout_context::with_cli_closeout(|| run(args))
+    });
+    let completion = crate::cli_result::finish_invocation(invocation, operation.map(exit_code_value));
+    if let Err(error) = completion.write_stdout() {
+        let _ = crate::cli_result::diagnostic_for(
+            completion.result["command"].as_str(), "error", "result_output", &error, None,
+        );
     }
+    ExitCode::from(completion.exit_code)
 }
 
 fn run(mut argv: Vec<OsString>) -> Result<ExitCode, String> {
@@ -19,20 +22,18 @@ fn run(mut argv: Vec<OsString>) -> Result<ExitCode, String> {
     #[cfg(feature = "perfetto-tracing")]
     let mut forwarded_current_source_cli = false;
     let command = loop {
+        argv = canonical_parser_argv(&argv);
         let parsed_cli = {
             let _range = perfetto_range!("ait.cli.parse_args");
             parse_cli_from(&argv)
         };
         let cli = match parsed_cli {
             Ok(cli) => cli,
-            Err(error) => {
-                let exit_code = u8::try_from(error.exit_code()).unwrap_or(2);
-                error.print().map_err(|print_error| {
-                    format!("Failed to render command help: {print_error}")
-                })?;
-                return Ok(ExitCode::from(exit_code));
-            }
+            Err(error) => return emit_cli_completion(cli_metadata::parse_failure(&argv, &error)),
         };
+        if let Ok(matches) = cli_metadata::parser().try_get_matches_from(&argv) {
+            crate::cli_result::set_command(&cli_metadata::canonical_matches(&matches));
+        }
         match cli.command {
             Commands::CurrentSourceCache {
                 command: CurrentSourceCacheCommand::RunCli(args),
@@ -74,27 +75,52 @@ fn run(mut argv: Vec<OsString>) -> Result<ExitCode, String> {
     let repo = {
         let _range = perfetto_range!("ait.cli.repo_discover");
         if let Commands::Team {
-            command: TeamCommand::Session {
-                command: TeamSessionCommand::Ensure { agent, json, .. },
-            },
-        } = &command {
+            command:
+                TeamCommand::Session {
+                    command: TeamSessionCommand::Ensure { agent, json, .. },
+                },
+        } = &command
+        {
             match RepoRuntime::discover_for_session_ensure() {
                 Ok(repo) => repo,
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    let result = crate::binding_team::pending_team_session(*agent, error.to_string());
+                    let result =
+                        crate::binding_team::pending_team_session(*agent, error.to_string());
                     if *json {
                         print_json(&result.payload)?;
                     } else {
-                        println!("{}", crate::binding_team::format_team_session_ensure(&result.payload, *agent));
+                        println!(
+                            "{}",
+                            crate::binding_team::format_team_session_ensure(
+                                &result.payload,
+                                *agent
+                            )
+                        );
                     }
                     return Ok(ExitCode::from(result.exit_code));
                 }
                 Err(error) => return Err(error.to_string()),
             }
         } else {
-            RepoRuntime::discover()?
+            match RepoRuntime::discover() {
+                Ok(repo) => repo,
+                Err(error) => {
+                    if let Some(command) = public_vocabulary_json_command(&command) {
+                        return emit_cli_completion(crate::cli_result::CliCompletion::error(
+                            command,
+                            "REPOSITORY_UNAVAILABLE",
+                            error.to_string(),
+                            command.query_error_exit(),
+                        ));
+                    }
+                    return Err(error.to_string());
+                }
+            }
         }
     };
+    if let Some(completion) = run_other_vocabulary_json(&repo, &command) {
+        return emit_cli_completion(completion);
+    }
     match command {
         Commands::Init(_) => unreachable!("init is handled before repo discovery"),
         Commands::BinaryDb { .. } => {
@@ -104,10 +130,7 @@ fn run(mut argv: Vec<OsString>) -> Result<ExitCode, String> {
         Commands::CurrentSourceCache { .. } => {
             unreachable!("current-source-cache is handled before repo discovery")
         }
-        Commands::Line { command } => {
-            run_line(repo, command)?;
-            Ok(ExitCode::SUCCESS)
-        }
+        Commands::Line { command } => run_line(repo, command),
         Commands::Git { command } => {
             run_git_command(repo, command)?;
             Ok(ExitCode::SUCCESS)
@@ -217,7 +240,7 @@ fn run(mut argv: Vec<OsString>) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Commands::Snapshot { command } => run_snapshot(repo, command),
-        Commands::Commit(args) => run_snapshot(repo, SnapshotCommand::Create(args)),
+        Commands::Commit(args) => run_snapshot(repo, commit_native_command(args)?),
         Commands::Tag { command } => {
             run_tag(repo, command)?;
             Ok(ExitCode::SUCCESS)
@@ -243,13 +266,51 @@ fn run(mut argv: Vec<OsString>) -> Result<ExitCode, String> {
     }
 }
 
-fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
+fn commit_native_command(args: CommitArgs) -> Result<SnapshotCommand, String> {
+    Ok(match args.command {
+        Some(command) => match command {
+            CommitHistoryCommand::List(args) => SnapshotCommand::List(args),
+            CommitHistoryCommand::Show(args) => SnapshotCommand::Show(args),
+            CommitHistoryCommand::Diff(args) => SnapshotCommand::Diff(args),
+            CommitHistoryCommand::RestoreLines(args) => SnapshotCommand::RestoreLines(args),
+            CommitHistoryCommand::Revert(args) => SnapshotCommand::Revert(args),
+            CommitHistoryCommand::Replay(args) => SnapshotCommand::Replay(args),
+            CommitHistoryCommand::Ancestry(args) => SnapshotCommand::Ancestry(args),
+            CommitHistoryCommand::IsAncestor(args) => SnapshotCommand::IsAncestor(args),
+            CommitHistoryCommand::MergeBase(args) => SnapshotCommand::MergeBase(args),
+        },
+        None => SnapshotCommand::Create(SnapshotCreateArgs {
+            change_id: args
+                .change_id
+                .ok_or("ait commit requires the active Task ID")?,
+            message: args.message,
+            resume_snapshot_id: args.resume_snapshot_id,
+            json: args.json,
+            full: args.full,
+        }),
+    })
+}
+
+fn canonical_parser_argv(args: &[OsString]) -> Vec<OsString> {
     let mut public_args = args.to_vec();
     if let Some(binary_name) = public_args.first_mut() {
         *binary_name = OsString::from("ait");
     } else {
         public_args.push(OsString::from("ait"));
     }
+    // Normalize only the command tokens. Message text, paths, branch names,
+    // IDs and every semantic argument are passed through unchanged.
+    if public_args.get(1).is_some_and(|value| value == "snapshot") {
+        public_args[1] = OsString::from("commit");
+        if public_args.get(2).is_some_and(|value| value == "create") {
+            public_args.remove(2);
+        }
+    }
+    public_args
+}
+
+fn parse_cli_from(args: &[OsString]) -> Result<Cli, clap::Error> {
+    let public_args = canonical_parser_argv(args);
     match Cli::try_parse_from(&public_args) {
         Ok(cli) => Ok(cli),
         Err(mut error) => {

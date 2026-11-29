@@ -28,6 +28,7 @@ pub use review::{
     review_request, review_show, review_task_approve, review_task_record, review_team_approve,
 };
 pub use task_lifecycle::task_abandon;
+pub(crate) use task_lifecycle::task_abandon_with_closeout;
 pub(in crate::primitives) use task_lifecycle::task_close;
 
 #[allow(unused_imports)]

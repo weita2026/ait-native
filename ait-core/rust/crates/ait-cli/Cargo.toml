@@ -3,14 +3,11 @@ name = "ait-cli"
 version.workspace = true
 edition = "2021"
 license.workspace = true
+autobins = false
 
 [[bin]]
 name = "ait-cli"
 path = "src/main.rs"
-
-[[bin]]
-name = "ait-agent"
-path = "src/bin/ait-agent.rs"
 
 [[bin]]
 name = "aitk"
@@ -21,7 +18,6 @@ default = []
 perfetto-tracing = ["ait-core/perfetto-tracing"]
 
 [dependencies]
-ait-agent-core = { path = "../ait-agent-core" }
 ait-core = { path = "../ait-core", default-features = false }
 base64 = "0.22"
 clap = { version = "4.5", features = ["derive"] }

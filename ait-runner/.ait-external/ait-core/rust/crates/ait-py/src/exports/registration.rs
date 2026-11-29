@@ -1,4 +1,6 @@
 pub(super) fn register(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
+    register_cli_vocabulary(module)?;
+    register_cli_completions(module)?;
     module.add_class::<PlanRemoteTransportConfigPy>()?;
     module.add_class::<PlanHttpClientManagerPy>()?;
     module.add_class::<TaskWorkflowHttpClientManagerPy>()?;

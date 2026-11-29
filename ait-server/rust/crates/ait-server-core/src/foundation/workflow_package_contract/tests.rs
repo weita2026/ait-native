@@ -148,3 +148,41 @@ fn abandonment_target_pin_stays_request_only_when_preserving_exact_cancellation_
     request["target_pin"] = json!({"target_line":"main","line_index":0});
     assert!(PackageAbandonRequest::parse(&request).is_err());
 }
+
+#[test]
+fn package_request_budgets_precede_typed_decode() {
+    let expected = PackageExpectedIdentity::parse(&identity()).unwrap();
+    let mut finish = json!({"contract":PACKAGE_FINISH_CONTRACT,"actor_key_index":0,
+        "idempotency_key":expected.idempotency_key(),"target_line":"main","mode":"direct","expected_identity":identity()});
+    let mut abandon = json!({"contract":PACKAGE_ABANDON_CONTRACT,"actor_key_index":0,
+        "idempotency_key":format!("workflow-package-abandon:{}:{}",expected.package_hash,expected.worker_job_index),"expected_identity":identity()});
+    let mut evidence = json!({"contract":PACKAGE_EVIDENCE_CONTRACT,"actor_key_index":0,
+        "idempotency_key":"review-1","operation":"review","expected_identity":identity(),
+        "payload":{"reviewer":"Reviewer","action":"approve"}});
+    PackageFinishRequest::parse(&finish).unwrap();
+    PackageAbandonRequest::parse(&abandon).unwrap();
+    PackageEvidenceRequest::parse(&evidence).unwrap();
+    let oversized = "x".repeat(2 * 1024 * 1024);
+    finish["idempotency_key"] = json!(oversized);
+    abandon["idempotency_key"] = json!(oversized);
+    evidence["idempotency_key"] = json!(oversized);
+    for error in [
+        PackageFinishRequest::parse(&finish).err(),
+        PackageAbandonRequest::parse(&abandon).err(),
+        PackageEvidenceRequest::parse(&evidence).err(),
+    ] {
+        assert!(error
+            .expect("oversize must be rejected before decoding")
+            .contains("JSON request budget"));
+    }
+    evidence["idempotency_key"] = json!("review-1");
+    let mut deep = Value::Null;
+    for _ in 0..130 {
+        deep = json!([deep]);
+    }
+    evidence["payload"]["extra"] = deep;
+    assert!(PackageEvidenceRequest::parse(&evidence)
+        .err()
+        .unwrap()
+        .contains("JSON request nesting"));
+}

@@ -83,6 +83,35 @@ ok 1 - C:\\fixtures\#root\\empty.mjs
   }
 });
 
+test("mixed literal backslashes and controls retain the real TAP reporter encoding", async (context) => {
+  const file = "/fixtures\\literal\b\f\t\n\r\v#empty.mjs";
+  const label = String.raw`/fixtures\\literal\\b\\f\\t\\n\\r\\v\#empty.mjs`;
+  const root = await mkdtemp(path.join(os.tmpdir(), "ait-node-tap-controls-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const reporter = path.join(root, "reporter.mjs");
+  await writeFile(reporter, `import test from 'node:test'; test(${JSON.stringify(file)}, () => {});\n`);
+  const environment = { ...process.env };
+  delete environment.NODE_TEST_CONTEXT;
+  const actual = childProcess.spawnSync(process.execPath, ["--test", "--test-reporter=tap", reporter], {
+    env: environment, encoding: "utf8",
+  });
+  assert.ifError(actual.error);
+  assert.equal(actual.status, 0, actual.stderr);
+  assert.ok(actual.stdout.includes(`# Subtest: ${label}\n`));
+  let output = `TAP version 13\n# Subtest: ${label}\nok 1 - ${label}\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n`;
+  context.mock.method(childProcess, "spawnSync", () => ({ stdout: output, stderr: "", status: 0 }));
+  syncBuiltinESMExports();
+  const options = { writeOut: () => {}, writeError: () => {} };
+  try {
+    assert.equal(runRequiredSuites([file], options), 1);
+    output = output.replaceAll(label, "registered ordinary case");
+    assert.equal(runRequiredSuites([file], options), 0);
+  } finally {
+    context.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
 test("a test failure cannot be masked by a passing required suite", async (context) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "ait-node-test-failure-"));
   context.after(() => rm(root, { recursive: true, force: true }));

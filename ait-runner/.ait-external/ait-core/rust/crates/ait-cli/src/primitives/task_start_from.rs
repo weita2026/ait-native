@@ -68,6 +68,31 @@ pub(crate) fn task_start_from_with_edit_root_and_progress(
     remote_name: Option<&str>,
     explicit_edit_root: Option<&Path>,
     debug_probe_override: Option<&JsonValue>,
+    progress: Option<&mut TaskStartProgressEmitter<'_>>,
+) -> Result<JsonValue, String> {
+    task_start_from_with_target_and_edit_root_and_progress(
+        repo,
+        source,
+        intent,
+        local,
+        remote_name,
+        None,
+        explicit_edit_root,
+        debug_probe_override,
+        progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn task_start_from_with_target_and_edit_root_and_progress(
+    repo: &RepoRuntime,
+    source: &str,
+    intent: &str,
+    local: bool,
+    remote_name: Option<&str>,
+    target_line: Option<&str>,
+    explicit_edit_root: Option<&Path>,
+    debug_probe_override: Option<&JsonValue>,
     mut progress: Option<&mut TaskStartProgressEmitter<'_>>,
 ) -> Result<JsonValue, String> {
     let total_started = Instant::now();
@@ -81,6 +106,7 @@ pub(crate) fn task_start_from_with_edit_root_and_progress(
     task_start_root_preflight(repo)?;
     let source = resolve_task_start_plan_source(repo, source)?;
     let use_local = repo.task_uses_local_scope(local, remote_name)?;
+    let resolved_base_line = resolve_task_admission_target_line(repo, target_line, use_local)?;
     let remote = if use_local {
         None
     } else {
@@ -91,7 +117,14 @@ pub(crate) fn task_start_from_with_edit_root_and_progress(
             let title = derive_plan_item_task_title(&source.item_text)?;
             let intent = normalized_text(Some(intent))
                 .ok_or_else(|| "Task intent must not be empty.".to_string())?;
-            task_start_atomic_idempotency_key(repo, &source, &title, &intent, &title, "main")
+            task_start_atomic_idempotency_key(
+                repo,
+                &source,
+                &title,
+                &intent,
+                &title,
+                &resolved_base_line,
+            )
         })
         .transpose()?;
     if let Some(explicit_edit_root) = explicit_edit_root {
@@ -199,12 +232,13 @@ pub(crate) fn task_start_from_with_edit_root_and_progress(
         let plan_item_validation_elapsed = elapsed_ms(plan_item_validation_started);
 
         let nested_task_start_started = Instant::now();
-        let mut payload = task_start_with_progress(
+        let mut payload = task_start_with_target_and_progress(
             repo,
             &title,
             intent,
             local,
             remote_name,
+            Some(&resolved_base_line),
             Some(&binding.plan_id),
             Some(&binding.plan_revision_id),
             Some(&source.plan_item_ref),

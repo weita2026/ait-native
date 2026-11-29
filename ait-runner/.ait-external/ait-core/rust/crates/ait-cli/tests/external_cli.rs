@@ -1,3 +1,5 @@
+#[path = "support/cli_result.rs"]
+mod cli_result_contract;
 use assert_cmd::Command;
 use serde_json::Value;
 
@@ -9,10 +11,7 @@ fn command_in(root: &std::path::Path) -> Command {
 
 fn init_external_fixture() -> tempfile::TempDir {
     let root = tempfile::tempdir().expect("temporary external fixture");
-    command_in(root.path())
-        .args(["init", "--json"])
-        .assert()
-        .success();
+    command_in(root.path()).args(["init"]).assert().success();
     std::fs::write(
         root.path().join("ait-external.toml"),
         r#"[[external]]
@@ -35,22 +34,21 @@ fn external_doctor_fail_on_blocking_preserves_json_report_and_returns_two() {
     let root = init_external_fixture();
 
     let diagnostic = command_in(root.path())
-        .args(["external", "doctor", "--json"])
+        .args(["external", "doctor"])
         .output()
         .expect("diagnostic doctor");
     assert!(diagnostic.status.success());
-    let diagnostic_payload: Value =
-        serde_json::from_slice(&diagnostic.stdout).expect("diagnostic JSON");
+    let diagnostic_payload: Value = cli_result_contract::output_data(&diagnostic);
     assert_eq!(diagnostic_payload["release_ready"], false);
     assert_eq!(diagnostic_payload["summary"]["release_blocking"], 2);
 
     let blocking = command_in(root.path())
-        .args(["external", "doctor", "--fail-on-blocking", "--json"])
+        .args(["external", "doctor", "--fail-on-blocking"])
         .output()
         .expect("blocking doctor");
     assert_eq!(blocking.status.code(), Some(2));
     assert!(blocking.stderr.is_empty());
-    let blocking_payload: Value = serde_json::from_slice(&blocking.stdout).expect("blocking JSON");
+    let blocking_payload: Value = cli_result_contract::output_data(&blocking);
     assert_eq!(blocking_payload, diagnostic_payload);
 
     let blocking_text = command_in(root.path())
@@ -59,27 +57,58 @@ fn external_doctor_fail_on_blocking_preserves_json_report_and_returns_two() {
         .expect("blocking text doctor");
     assert_eq!(blocking_text.status.code(), Some(2));
     assert!(blocking_text.stderr.is_empty());
-    let blocking_text = String::from_utf8(blocking_text.stdout).expect("blocking doctor text");
-    assert!(blocking_text.contains("ait external doctor"));
-    assert!(blocking_text.contains("release_ready: false"));
+    let blocking_text = cli_result_contract::output_data(&blocking_text);
+    assert_eq!(blocking_text, diagnostic_payload);
 }
 
 #[test]
 fn external_doctor_fail_on_blocking_succeeds_for_an_empty_external_set() {
     let root = tempfile::tempdir().expect("temporary empty external fixture");
-    command_in(root.path())
-        .args(["init", "--json"])
-        .assert()
-        .success();
+    command_in(root.path()).args(["init"]).assert().success();
 
     let output = command_in(root.path())
-        .args(["external", "doctor", "--fail-on-blocking", "--json"])
+        .args(["external", "doctor", "--fail-on-blocking"])
         .output()
         .expect("ready doctor");
 
     assert!(output.status.success());
-    let payload: Value = serde_json::from_slice(&output.stdout).expect("ready JSON");
+    let payload: Value = cli_result_contract::output_data(&output);
     assert_eq!(payload["release_ready"], true);
+}
+
+#[test]
+fn external_update_locked_validation_preserves_summary_types() {
+    let root = tempfile::tempdir().expect("temporary empty external fixture");
+    command_in(root.path()).args(["init"]).assert().success();
+    command_in(root.path())
+        .args(["external", "update"])
+        .assert()
+        .success();
+
+    let output = command_in(root.path())
+        .args([
+            "external",
+            "update",
+            "--locked",
+            "--validate",
+            "--no-recursive",
+        ])
+        .output()
+        .expect("locked external update with validation");
+
+    assert_eq!(output.status.code(), Some(0));
+    let result = cli_result_contract::result(&output);
+    assert_eq!(result["command"], "external.update");
+    assert_eq!(result["outcome"], "ok");
+    let data = &result["data"];
+    assert_eq!(data["locked"], true);
+    assert_eq!(data["validated"], true);
+    assert_eq!(data["recursive"], false);
+    assert_eq!(data["lockfile_changed"], false);
+    assert_eq!(
+        data["validation"]["summary"],
+        serde_json::json!({"errors": 0, "findings": 0, "passed": true, "warnings": 0})
+    );
 }
 
 #[test]
@@ -106,8 +135,10 @@ fn external_update_invalid_selection_combinations_exit_two_before_repo_discovery
             .output()
             .expect("invalid external update");
         assert_eq!(output.status.code(), Some(2), "{args:?}");
-        assert!(output.stdout.is_empty(), "{args:?}");
-        let stderr = String::from_utf8(output.stderr).expect("Clap error text");
+        let result = cli_result_contract::result(&output);
+        assert!(result["command"].is_null());
+        assert_eq!(result["error"]["code"], "cli.invalid_usage");
+        let stderr = result["error"]["message"].as_str().unwrap();
         assert!(
             stderr.contains("Usage: ait external update"),
             "{args:?}: {stderr}"

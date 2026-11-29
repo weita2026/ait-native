@@ -2474,8 +2474,7 @@ mod tests {
             .expect("workspace manifest should be readable");
         assert!(workspace.contains("license = \"Apache-2.0\""));
         for relative in [
-            "rust/crates/ait-agent-core/Cargo.toml",
-            "rust/crates/ait-agent-worker/Cargo.toml",
+            "rust/crates/ait-napi/Cargo.toml",
             "rust/crates/ait-benchmark/Cargo.toml",
             "rust/crates/ait-cli/Cargo.toml",
             "rust/crates/ait-core/Cargo.toml",

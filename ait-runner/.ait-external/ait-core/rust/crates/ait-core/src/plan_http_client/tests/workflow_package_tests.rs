@@ -22,6 +22,65 @@ fn cfg() -> PlanHttpClientConfig {
 }
 
 #[test]
+fn package_guarded_target_requests_preserve_original_pair_and_native_response_shape() {
+    use crate::workflow_expected_identity::{
+        WorkflowProcessPackageExpectedIdentity, WorkflowTargetIdentity,
+    };
+    let native = identity();
+    let bound = WorkflowProcessPackageExpectedIdentity::bind(
+        native.clone(),
+        WorkflowTargetIdentity {
+            target_line: "A".into(),
+            target_line_id: "LNE-00000001".into(),
+        },
+    )
+    .unwrap();
+    let finish =
+        build_finish_workflow_package_with_target_request_spec(&cfg(), &bound, "direct", 0)
+            .unwrap();
+    let evidence = build_workflow_package_evidence_with_target_request_spec(
+        &cfg(),
+        &bound,
+        "review",
+        "original-key",
+        0,
+        json!({"comment":"review"}),
+    )
+    .unwrap();
+    let abandon =
+        build_abandon_workflow_package_with_target_request_spec(&cfg(), &bound, 0).unwrap();
+    assert_eq!(finish.body.as_ref().unwrap()["target_line"], "A");
+    for spec in [&finish, &evidence, &abandon] {
+        let pin = &spec.body.as_ref().unwrap()["expected_identity"];
+        assert_eq!(pin, &json!(bound));
+        assert_eq!(pin["worker_job_index"], 0);
+        assert_eq!(pin.as_object().unwrap().len(), 7);
+    }
+    // The legacy API remains byte-for-byte five-field input; no recursive
+    // extension or inferred process seal is applied to native readback.
+    let legacy = build_abandon_workflow_package_request_spec(&cfg(), &native, 0).unwrap();
+    assert_eq!(legacy.body.unwrap()["expected_identity"], json!(native));
+    assert_eq!(native.to_value().as_object().unwrap().len(), 5);
+
+    let mut invalid = bound;
+    invalid.target_line_id = "LNE-00000000".into();
+    let mut client = PlanHttpClientManager::new(cfg()).unwrap();
+    for error in [
+        client
+            .finish_workflow_package_with_target(&invalid, "direct")
+            .unwrap_err(),
+        client
+            .abandon_workflow_package_with_target(&invalid)
+            .unwrap_err(),
+        client
+            .record_workflow_package_evidence_with_target(&invalid, "review", "key", json!({}))
+            .unwrap_err(),
+    ] {
+        assert!(error.to_string().contains("target_line_id"), "{error}");
+    }
+}
+
+#[test]
 fn package_finish_uses_bulk_deadline_without_changing_ordinary_requests() {
     let identity = identity();
     for default_timeout_ms in [
@@ -76,8 +135,9 @@ fn workflow_package_specs_preserve_raw_bytes_exact_zero_job_and_actor_without_me
         base_snapshot_id: id.base_snapshot_id.clone(),
         revision_snapshot_id: id.revision_snapshot_id.clone(),
         author_mode: "ai_with_human_review".into(),
-        summary: None,
+        summary: Some("Publish completed fixture history".into()),
         history_entries: Vec::new(),
+        side_history: Vec::new(),
         content: crate::repository_pack_json::ZstdBulkCommitRequest::from_json_rows(
             None,
             None,
@@ -92,6 +152,33 @@ fn workflow_package_specs_preserve_raw_bytes_exact_zero_job_and_actor_without_me
     };
     let fresh =
         build_prepare_workflow_package_request_spec(&cfg(), &manifest, &package, 0, None).unwrap();
+    for summary in [
+        None,
+        Some("{}"),
+        Some("\"encoded text\""),
+        Some("ait-history-promotion-stage/v1 {}"),
+    ] {
+        let mut invalid = manifest.clone();
+        invalid.summary = summary.map(str::to_string);
+        assert!(
+            build_prepare_workflow_package_request_spec(&cfg(), &invalid, &package, 0, None)
+                .is_err()
+        );
+        // No Actor registration is configured. The description error must
+        // precede that persistent boundary rather than attempting registration.
+        let mut client = PlanHttpClientManager::new(cfg()).unwrap();
+        let error = client
+            .prepare_workflow_package(&invalid, &package, None)
+            .unwrap_err();
+        assert!(
+            error.to_string().contains(if summary.is_none() {
+                "AGGREGATE_DESCRIPTION_REQUIRED"
+            } else {
+                "description text"
+            }),
+            "{error}"
+        );
+    }
     assert_eq!(fresh.method, "POST");
     assert_eq!(
         fresh.path,
@@ -215,15 +302,20 @@ fn startup_health_http503_keeps_nullable_progress_and_never_enters_generic_busy_
 
 #[test]
 fn lost_package_finish_response_is_not_automatically_resubmitted_even_with_global_retries() {
-    assert_lost_package_mutation_has_no_transport_replay(false);
+    assert_lost_package_mutation_has_no_transport_replay(false, false);
+}
+
+#[test]
+fn lost_target_bound_finish_never_drops_original_pair_or_replays_as_legacy_input() {
+    assert_lost_package_mutation_has_no_transport_replay(false, true);
 }
 
 #[test]
 fn lost_retained_reprepare_response_is_not_automatically_resubmitted() {
-    assert_lost_package_mutation_has_no_transport_replay(true);
+    assert_lost_package_mutation_has_no_transport_replay(true, false);
 }
 
-fn assert_lost_package_mutation_has_no_transport_replay(retained: bool) {
+fn assert_lost_package_mutation_has_no_transport_replay(retained: bool, bound: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = thread::spawn(move || {
@@ -263,6 +355,14 @@ fn assert_lost_package_mutation_has_no_transport_replay(retained: bool) {
             let end = find_header_end(&request).unwrap();
             assert_eq!(request.len(), end);
         }
+        if bound {
+            let end = find_header_end(&request).unwrap();
+            let body: Value = serde_json::from_slice(&request[end..]).unwrap();
+            assert_eq!(body["target_line"], "A");
+            assert_eq!(body["expected_identity"]["target_line"], "A");
+            assert_eq!(body["expected_identity"]["target_line_id"], "LNE-00000001");
+            assert_eq!(body["expected_identity"].as_object().unwrap().len(), 7);
+        }
         drop(stream);
         listener.set_nonblocking(true).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_millis(250);
@@ -282,6 +382,19 @@ fn assert_lost_package_mutation_has_no_transport_replay(retained: bool) {
     let mut manager = resolved_actor_client(config);
     let result = if retained {
         manager.reprepare_workflow_package(&identity())
+    } else if bound {
+        use crate::workflow_expected_identity::{
+            WorkflowProcessPackageExpectedIdentity, WorkflowTargetIdentity,
+        };
+        let identity = WorkflowProcessPackageExpectedIdentity::bind(
+            identity(),
+            WorkflowTargetIdentity {
+                target_line: "A".into(),
+                target_line_id: "LNE-00000001".into(),
+            },
+        )
+        .unwrap();
+        manager.finish_workflow_package_with_target(&identity, "direct")
     } else {
         manager.finish_workflow_package(&identity(), "main", "direct")
     };

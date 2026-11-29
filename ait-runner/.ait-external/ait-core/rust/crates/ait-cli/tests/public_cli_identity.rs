@@ -1,138 +1,378 @@
-use assert_cmd::Command;
-use predicates::prelude::*;
+#[path = "support/cli_result.rs"]
+mod cli_result;
+use serde_json::Value;
+use std::process::{Command, Output};
+use tempfile::TempDir;
+
+fn invoke(args: &[&str]) -> (Output, Value) {
+    let root = TempDir::new().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ait-cli"))
+        .current_dir(root.path())
+        .args(args)
+        .output()
+        .unwrap();
+    let result = cli_result::result(&output);
+    (output, result)
+}
 
 #[test]
 fn public_cli_identity_help_is_ait() {
-    let mut command = Command::cargo_bin("ait-cli").expect("ait-cli build artifact");
-    command
-        .arg("--help")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("Usage: ait <COMMAND>"))
-        .stdout(predicate::str::contains(
-            "AIT native local repository and workflow tool.",
-        ))
-        .stdout(predicate::str::contains(
-            "Start, inspect, check, finish, or abandon Tasks locally or on a remote.",
-        ))
-        .stdout(predicate::str::contains("[alias: branch]"))
-        .stdout(predicate::str::contains(
-            "commit    Create an AIT Snapshot using Git-friendly commit naming.",
-        ))
-        .stdout(predicate::str::contains("audit, land").not())
-        .stdout(predicate::str::contains("\n  ci-host ").not())
-        .stdout(predicate::str::contains("\n  install ").not())
-        .stdout(predicate::str::contains("\n  agent ").not())
-        .stdout(predicate::str::contains("\n  test ").not())
-        .stdout(predicate::str::contains("current-source-cache").not())
-        .stdout(predicate::str::contains("ait-cli").not());
+    let (output, result) = invoke(&["--help"]);
+    assert!(output.status.success());
+    assert_eq!(result["command"], "help");
+    assert_eq!(result["data"]["usage"]["program"], "ait");
+    let children = result["data"]["children"].as_array().unwrap();
+    let branch = children
+        .iter()
+        .find(|child| child["name"] == "branch")
+        .unwrap();
+    assert_eq!(branch["kind"], "namespace");
+    assert_eq!(branch["aliases"], serde_json::json!(["line"]));
+    assert!(!children.iter().any(|child| child["name"] == "line"));
+    assert_eq!(
+        children
+            .iter()
+            .find(|child| child["name"] == "commit")
+            .unwrap()["canonical_command"],
+        "commit.create"
+    );
+    assert!(children
+        .iter()
+        .any(|child| child["name"] == "help" && child["kind"] == "control"));
+    for hidden in [
+        "binary-db",
+        "current-source-cache",
+        "auth",
+        "change",
+        "ci-host",
+        "install",
+        "agent",
+        "test",
+    ] {
+        assert!(
+            !children.iter().any(|child| child["name"] == hidden),
+            "{hidden}"
+        );
+    }
+    assert_eq!(result["data"]["target_path"], serde_json::json!([]));
 }
 
 #[test]
 fn public_cli_identity_version_is_package_version() {
-    let mut command = Command::cargo_bin("ait-cli").expect("ait-cli build artifact");
-    command
-        .arg("--version")
-        .assert()
-        .success()
-        .stdout(format!("ait {}\n", env!("CARGO_PKG_VERSION")));
-}
-
-#[test]
-fn public_agent_identity_version_is_package_version() {
-    let mut command = Command::cargo_bin("ait-agent").expect("ait-agent build artifact");
-    command
-        .arg("--version")
-        .assert()
-        .success()
-        .stdout(format!("ait-agent {}\n", env!("CARGO_PKG_VERSION")));
-}
-
-#[test]
-fn removed_install_command_is_absent_instead_of_hidden() {
-    let mut command = Command::cargo_bin("ait-cli").expect("ait-cli build artifact");
-    command
-        .arg("install")
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("unrecognized subcommand"));
+    let (output, result) = invoke(&["--version"]);
+    assert!(output.status.success());
+    assert_eq!(result["command"], "version");
+    assert_eq!(
+        result["data"],
+        serde_json::json!({"program":"ait","version":env!("CARGO_PKG_VERSION")})
+    );
 }
 
 #[test]
 fn public_cli_identity_errors_use_ait_usage() {
-    let mut command = Command::cargo_bin("ait-cli").expect("ait-cli build artifact");
-    command
-        .arg("not-a-command")
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("Usage: ait <COMMAND>"))
-        .stderr(predicate::str::contains("ait-cli").not());
+    let (output, result) = invoke(&["not-a-command"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(result["command"].is_null());
+    assert_eq!(result["error"]["code"], "USAGE_ERROR");
+    assert_eq!(result["error"]["details"]["kind"], "unknown_command");
+    assert!(!result["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("ait-cli"));
 }
 
 #[test]
-fn public_repo_help_contains_only_server_backed_commands() {
-    let mut command = Command::cargo_bin("ait-cli").expect("ait-cli build artifact");
-    command
-        .args(["repo", "--help"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("show"))
-        .stdout(predicate::str::contains("jobs"))
-        .stdout(predicate::str::contains("ci-capabilities"))
-        .stdout(predicate::str::contains("run-ci").not())
-        .stdout(predicate::str::contains("ci-runs").not())
-        .stdout(predicate::str::contains("\n  storage").not())
-        .stdout(predicate::str::contains("validate").not())
-        .stdout(predicate::str::contains("optimize").not())
-        .stdout(predicate::str::contains("reconcile").not());
-}
-
-#[test]
-fn public_doctor_help_contains_only_retained_diagnostics() {
-    let mut command = Command::cargo_bin("ait-cli").expect("ait-cli build artifact");
-    command
-        .args(["doctor", "--help"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("memory-root"))
-        .stdout(predicate::str::contains("runtime-root"))
-        .stdout(predicate::str::contains("plan-authority"))
-        .stdout(predicate::str::contains("postgres").not())
-        .stdout(predicate::str::contains("plan-authority-wheel").not());
-}
-
-#[test]
-fn removed_maintenance_commands_are_absent_instead_of_hidden() {
-    let mut command = Command::cargo_bin("ait-cli").expect("ait-cli build artifact");
-    command
-        .arg("test")
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("unrecognized subcommand"));
-
-    for (namespace, removed) in [
-        ("gc", "pack"),
-        ("gc", "optimize"),
-        ("repo", "storage"),
-        ("repo", "validate"),
-        ("repo", "pack"),
-        ("repo", "optimize"),
-        ("repo", "gc"),
-        ("repo", "metrics"),
-        ("repo", "readiness"),
-        ("repo", "reconcile"),
-        ("repo", "run-ci"),
-        ("repo", "ci-runs"),
-        ("doctor", "postgres"),
-        ("doctor", "plan-authority-wheel"),
-        ("plan", "audit-receipts"),
-        ("binary-db", "repair-content-indexes"),
+fn public_namespaces_return_only_retained_children() {
+    for (namespace, expected) in [
+        (
+            "repo",
+            vec![
+                "show",
+                "jobs",
+                "ci-capabilities",
+                "retire",
+                "restore",
+                "help",
+            ],
+        ),
+        (
+            "doctor",
+            vec!["memory-root", "runtime-root", "plan-authority", "help"],
+        ),
     ] {
-        let mut command = Command::cargo_bin("ait-cli").expect("ait-cli build artifact");
-        command
-            .args([namespace, removed])
-            .assert()
-            .failure()
-            .stderr(predicate::str::contains("unrecognized subcommand"));
+        let (output, result) = invoke(&[namespace]);
+        assert!(output.status.success());
+        let mut actual = result["data"]["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|child| child["name"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        let mut expected = expected;
+        actual.sort();
+        expected.sort();
+        assert_eq!(actual, expected);
     }
+}
+
+#[test]
+fn removed_commands_remain_unavailable() {
+    for args in [
+        vec!["install"],
+        vec!["test"],
+        vec!["gc", "pack"],
+        vec!["gc", "optimize"],
+        vec!["repo", "storage"],
+        vec!["repo", "validate"],
+        vec!["repo", "pack"],
+        vec!["repo", "optimize"],
+        vec!["repo", "gc"],
+        vec!["repo", "metrics"],
+        vec!["repo", "readiness"],
+        vec!["repo", "reconcile"],
+        vec!["repo", "run-ci"],
+        vec!["repo", "ci-runs"],
+        vec!["doctor", "postgres"],
+        vec!["doctor", "plan-authority-wheel"],
+        vec!["plan", "audit-receipts"],
+        vec!["binary-db", "repair-content-indexes"],
+    ] {
+        let (output, result) = invoke(&args);
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+        assert!(result["command"].is_null());
+        assert_eq!(result["error"]["details"]["kind"], "unknown_command");
+    }
+}
+
+#[test]
+fn root_and_nested_help_forms_share_the_native_control() {
+    for args in [
+        vec![],
+        vec!["-h"],
+        vec!["help"],
+        vec!["task", "help"],
+        vec!["help", "task"],
+        vec!["task", "--help"],
+    ] {
+        let (output, result) = invoke(&args);
+        assert!(output.status.success(), "{args:?}: {result}");
+        assert_eq!(result["command"], "help");
+        let target = if args.contains(&"task") {
+            serde_json::json!(["task"])
+        } else {
+            serde_json::json!([])
+        };
+        assert_eq!(result["data"]["target_path"], target);
+    }
+    for (args, target) in [
+        (
+            vec!["branch", "show", "--help"],
+            serde_json::json!(["branch", "show"]),
+        ),
+        (
+            vec!["worktree", "open", "--help"],
+            serde_json::json!(["worktree", "path"]),
+        ),
+        (vec!["commit", "--help"], serde_json::json!(["commit"])),
+        (
+            vec!["help", "snapshot", "diff"],
+            serde_json::json!(["commit", "diff"]),
+        ),
+    ] {
+        let (output, result) = invoke(&args);
+        assert!(output.status.success(), "{args:?}: {result}");
+        assert_eq!(result["data"]["target_path"], target);
+    }
+}
+
+#[test]
+fn packaged_snapshot_help_matches_the_canonical_cli_and_native_help() {
+    let metadata = ait_cli::cli_metadata_asset::packaged_inventory().unwrap();
+    assert!(metadata["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| {
+            entry["parser_path"] == serde_json::json!(["ait", "snapshot", "create"])
+                && entry["canonical_command"] == "commit.create"
+        }));
+    let help = &metadata["controls"]["help"];
+    for (path, canonical) in [
+        (&["snapshot"][..], "commit"),
+        (&["snapshot", "create"][..], "commit"),
+        (&["snapshot", "diff"][..], "commit.diff"),
+    ] {
+        let native_path = path
+            .iter()
+            .map(|part| (*part).to_owned())
+            .collect::<Vec<_>>();
+        let native = ait_cli::cli_result::cli_help(&native_path);
+        let args = [path, &["--help"]].concat();
+        let (output, installed) = invoke(&args);
+        assert!(output.status.success(), "{args:?}");
+        assert_eq!(native.exit_code, 0);
+        assert_eq!(help[path.join(".")], help[canonical]);
+        assert_eq!(help[canonical], native.to_value());
+        assert_eq!(native.result, installed);
+    }
+    let children = help["snapshot"]["result"]["data"]["children"]
+        .as_array()
+        .unwrap();
+    for child in children {
+        let name = child["name"].as_str().unwrap();
+        assert_ne!(name, "create");
+        if child["kind"] == "control" {
+            assert_eq!(name, "help");
+            let (output, result) = invoke(&["commit", "help"]);
+            assert!(output.status.success(), "{result}");
+            assert_eq!(result, help["commit"]["result"]);
+            continue;
+        }
+        let (output, result) = invoke(&["commit", name, "--help"]);
+        assert!(output.status.success(), "{name}: {result}");
+        assert_eq!(
+            result["data"]["target_path"],
+            serde_json::json!(["commit", name])
+        );
+    }
+}
+
+#[test]
+fn review_template_and_workflow_guide_share_repository_admission() {
+    use ait_cli::cli_result::{cli_review_code_template, cli_workflow_guide, CliCompletion};
+    let root = TempDir::new().unwrap();
+    let compare = |args: &[&str], completion: CliCompletion| {
+        let output = Command::new(env!("CARGO_BIN_EXE_ait-cli"))
+            .current_dir(root.path())
+            .env_remove("AIT_REPO_ROOT")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(i32::from(completion.exit_code)));
+        assert_eq!(cli_result::result(&output), completion.result);
+        completion
+    };
+    let template = || {
+        compare(
+            &["review", "code", "template", "--style", "numbered"],
+            cli_review_code_template(root.path(), Some("numbered")),
+        )
+    };
+    let guide = || {
+        compare(
+            &["workflow", "guide", "inventory"],
+            cli_workflow_guide(root.path(), Some("inventory")),
+        )
+    };
+
+    for unavailable in [template(), guide()] {
+        assert_eq!(unavailable.exit_code, 1);
+        assert_eq!(
+            unavailable.result["error"]["code"],
+            "REPOSITORY_UNAVAILABLE"
+        );
+        assert!(unavailable.result["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("No .ait directory found"));
+    }
+
+    let init = Command::new(env!("CARGO_BIN_EXE_ait-cli"))
+        .current_dir(root.path())
+        .arg("init")
+        .output()
+        .unwrap();
+    assert!(init.status.success(), "{}", cli_result::result(&init));
+    let available = template();
+    assert_eq!(available.exit_code, 0);
+    assert_eq!(available.result["data"]["style"], "numbered");
+    assert!(available.result["data"]["template"]
+        .as_str()
+        .is_some_and(|text| !text.is_empty()));
+    let guide = guide();
+    assert_eq!(guide.exit_code, 0);
+    assert_eq!(guide.result["data"]["topic"], "inventory");
+}
+
+#[test]
+fn corrected_invocation_tracks_commands_after_a_retired_root_option() {
+    let (_, result) = invoke(&[
+        "--json",
+        "task",
+        "start",
+        "--title=--full",
+        "--intent",
+        "--full",
+        "--include-text",
+    ]);
+    assert_eq!(result["error"]["code"], "cli.removed_output_option");
+    assert_eq!(
+        result["error"]["details"]["corrected_invocation"],
+        serde_json::json!(["ait", "task", "start", "--title=--full", "--intent"])
+    );
+}
+
+#[test]
+fn removed_flags_are_pre_entry_errors_and_corrected_tokens_redact_secrets() {
+    for option in ["--json", "--full", "--include-text"] {
+        let root = TempDir::new().unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_ait-cli"))
+            .current_dir(root.path())
+            .args(["init", option])
+            .output()
+            .unwrap();
+        let result = cli_result::result(&output);
+        assert_eq!(output.status.code(), Some(2));
+        assert_eq!(result["error"]["code"], "cli.removed_output_option");
+        assert_eq!(result["data"]["operation_started"], false);
+        assert_eq!(
+            result["error"]["details"]["corrected_invocation"],
+            serde_json::json!(["ait", "init"])
+        );
+        assert!(!root.path().join(".ait").exists());
+    }
+    let (output, result) = invoke(&[
+        "remote",
+        "add",
+        "origin",
+        "https://user:secret@example.invalid",
+        "--json",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(!text.contains("user:secret"));
+    assert_eq!(
+        result["error"]["details"]["corrected_invocation"][4],
+        "https://[REDACTED]@example.invalid"
+    );
+}
+
+#[test]
+fn output_option_spelling_can_be_an_actual_argument_value() {
+    for args in [
+        vec!["snapshot", "show", "--", "--json"],
+        vec!["task", "start", "--title=--full", "--intent=literal value"],
+        vec!["snapshot", "create", "LCT-1", "--message=--include-text"],
+    ] {
+        let (_, result) = invoke(&args);
+        assert_ne!(
+            result["error"]["code"], "cli.removed_output_option",
+            "{args:?}"
+        );
+        assert!(result["command"].is_string(), "{result}");
+    }
+}
+
+#[test]
+fn installed_executable_contains_its_exact_metadata_bytes() {
+    let binary = std::fs::read(env!("CARGO_BIN_EXE_ait-cli")).unwrap();
+    let asset = ait_cli::cli_metadata_asset::extract_embedded_metadata(&binary).unwrap();
+    assert_eq!(
+        asset,
+        ait_cli::cli_metadata_asset::embedded_metadata_bytes()
+    );
+    ait_cli::cli_metadata_asset::validate_sidecar(&binary, asset).unwrap();
+    let mut stale = asset.to_vec();
+    stale.push(b' ');
+    assert!(ait_cli::cli_metadata_asset::validate_sidecar(&binary, &stale).is_err());
 }

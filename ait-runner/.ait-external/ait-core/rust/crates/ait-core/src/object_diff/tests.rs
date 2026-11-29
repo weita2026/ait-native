@@ -559,7 +559,7 @@ fn snapshot_diff_from_readers_uses_tree_payloads_without_snapshot_manifests() {
 }
 
 #[test]
-fn snapshot_diff_from_tree_reader_text_reads_only_modified_blobs() {
+fn snapshot_diff_from_tree_reader_text_reads_only_changed_blobs() {
     let snapshot_reader = TreeBackedMemorySnapshotReader {
         root_tree_payloads: BTreeMap::from([
             (
@@ -614,6 +614,8 @@ fn snapshot_diff_from_tree_reader_text_reads_only_modified_blobs() {
         blobs: BTreeMap::from([
             ("BLB-MOD-OLD".to_string(), b"hello\nold\n".to_vec()),
             ("BLB-MOD-NEW".to_string(), b"hello\nnew\n".to_vec()),
+            ("BLB-ADDED".to_string(), b"added\n".to_vec()),
+            ("BLB-DELETED".to_string(), b"deleted\n".to_vec()),
         ]),
     };
 
@@ -635,6 +637,15 @@ fn snapshot_diff_from_tree_reader_text_reads_only_modified_blobs() {
         .find(|row| row["path"] == json!("modified.md"))
         .unwrap();
     assert_eq!(modified_row["diff"]["status"], json!("text"));
+    for (path, fragment) in [("added.md", "+added"), ("deleted.md", "-deleted")] {
+        let row = result["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["path"] == path)
+            .unwrap();
+        assert!(row["diff"]["text"].as_str().unwrap().contains(fragment));
+    }
 }
 
 #[test]
@@ -685,6 +696,10 @@ fn safe_decode_text_and_missing_blob_paths_cover_boundary_states() {
     );
     assert_eq!(safe_decode_text(b"a\0b", 32), (false, None, Some("binary")));
     assert_eq!(
+        safe_decode_text(&[0xff, 0xfe], 32),
+        (false, None, Some("invalid_encoding"))
+    );
+    assert_eq!(
         safe_decode_text(b"12345", 4),
         (false, None, Some("too_large"))
     );
@@ -716,4 +731,50 @@ fn safe_decode_text_and_missing_blob_paths_cover_boundary_states() {
     assert_eq!(unavailable.insertions, 0);
     assert_eq!(unavailable.deletions, 0);
     assert_eq!(unavailable.text, None);
+}
+
+#[test]
+fn snapshot_text_diff_includes_additions_and_deletions_without_unchanged_blob_reads() {
+    let snapshots = MemorySnapshotReader {
+        snapshots: BTreeMap::from([
+            (
+                "OLD".into(),
+                json!({
+                    "gone.txt":{"path":"gone.txt","blob_id":"GONE","size_bytes":8,"mode":"0o644"},
+                    "same.txt":{"path":"same.txt","blob_id":"SAME","size_bytes":4,"mode":"0o644"},
+                }),
+            ),
+            (
+                "NEW".into(),
+                json!({
+                    "added.txt":{"path":"added.txt","blob_id":"ADDED","size_bytes":6,"mode":"0o644"},
+                    "same.txt":{"path":"same.txt","blob_id":"SAME","size_bytes":4,"mode":"0o644"},
+                }),
+            ),
+        ]),
+    };
+    let blobs = StrictBlobReader {
+        blobs: BTreeMap::from([
+            ("GONE".into(), b"removed\n".to_vec()),
+            ("ADDED".into(), b"added\n".to_vec()),
+        ]),
+    };
+    let result = snapshot_diff_from_readers(
+        &snapshots,
+        Some(&blobs),
+        Some("OLD"),
+        Some("NEW"),
+        true,
+        128000,
+    )
+    .unwrap();
+    let files = result["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    for (path, fragment) in [("gone.txt", "-removed"), ("added.txt", "+added")] {
+        let file = files.iter().find(|file| file["path"] == path).unwrap();
+        assert_eq!(file["diff"]["status"], "text");
+        assert!(file["diff"]["text"].as_str().unwrap().contains(fragment));
+    }
+    assert_eq!(result["summary"]["insertions"], 1);
+    assert_eq!(result["summary"]["deletions"], 1);
 }

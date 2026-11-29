@@ -812,3 +812,74 @@ change_text_output! {
     (format_patchset_select, ait_cli::binding_output::format_patchset_select),
     (format_patchset_rerun_ci, ait_cli::binding_output::format_patchset_rerun_ci),
 }
+
+/// Complete the native review.code.template operation once with shared process control.
+#[napi]
+pub fn cli_review_code_template(
+    root: String,
+    options: Option<TaskWorkflowReviewCodeTemplateOptions>,
+) -> crate::cli_result::CliCompletion {
+    let options = options.unwrap_or_default();
+    ait_cli::cli_result::cli_review_code_template(root, options.style.as_deref()).into()
+}
+
+/// Complete the native attest.put operation once with shared process control.
+#[napi]
+pub fn cli_attest_put(
+    root: String,
+    options: Option<TaskWorkflowAttestPutOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("attest.put", || {
+        task_workflow_attest_put(root, options)
+    }))
+}
+
+/// Complete the native attest.show operation once with shared process control.
+#[napi]
+pub fn cli_attest_show(
+    root: String,
+    patchset_id: String,
+    options: Option<TaskWorkflowAttestShowOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("attest.show", || {
+        task_workflow_attest_show(root, patchset_id, options)
+    }))
+}
+
+/// Complete the native policy.eval operation once with shared process control.
+#[napi]
+pub fn cli_policy_eval(
+    root: String,
+    patchset_id: String,
+    options: Option<TaskWorkflowPolicyEvalOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("policy.eval", || {
+        task_workflow_policy_eval(root, patchset_id, options)
+    }))
+}
+
+/// Complete the native policy.show operation once with shared process control.
+#[napi]
+pub fn cli_policy_show(
+    root: String,
+    patchset_id: String,
+    options: Option<TaskWorkflowPolicyShowOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("policy.show", || {
+        task_workflow_policy_show(root, patchset_id, options)
+    }))
+}
+
+/// Complete the native policy.waive operation once with shared process control.
+#[napi]
+pub fn cli_policy_waive(
+    root: String,
+    patchset_id: String,
+    rule_name: String,
+    reason: String,
+    options: Option<TaskWorkflowPolicyWaiveOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("policy.waive", || {
+        task_workflow_policy_waive(root, patchset_id, rule_name, reason, options)
+    }))
+}

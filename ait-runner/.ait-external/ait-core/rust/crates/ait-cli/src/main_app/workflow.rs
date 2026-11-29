@@ -1,10 +1,9 @@
 fn run_workflow(repo: RepoRuntime, command: WorkflowCommand) -> Result<ExitCode, String> {
+    if workflow_vocabulary_json_requested(&command) {
+        return run_workflow_vocabulary_json(&repo, command);
+    }
     match command {
-        WorkflowCommand::Guide(args) => {
-            let payload = workflow_guide_payload(args.topic.as_deref())?;
-            println!("{}", render_workflow_guide_text(&payload)?);
-            Ok(ExitCode::SUCCESS)
-        }
+        WorkflowCommand::Guide(_) => unreachable!("guide uses shared CLI completion"),
         WorkflowCommand::Reconcile(args) => {
             let payload = crate::binding_services::reconcile_workflow(
                 &repo,
@@ -17,10 +16,8 @@ fn run_workflow(repo: RepoRuntime, command: WorkflowCommand) -> Result<ExitCode,
                     limit: args.limit,
                 },
             )?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!("{}", render_workflow_reconcile_text(&payload)?);
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -50,8 +47,8 @@ fn run_workflow(repo: RepoRuntime, command: WorkflowCommand) -> Result<ExitCode,
                 "ready",
                 &args.change_id,
                 args.remote.as_deref(),
-                args.json,
-                args.full,
+                true,
+                true,
             )?;
             Ok(ExitCode::from(result.exit_code))
         }
@@ -74,8 +71,8 @@ fn run_workflow(repo: RepoRuntime, command: WorkflowCommand) -> Result<ExitCode,
                 "finish",
                 &args.change_id,
                 args.remote.as_deref(),
-                args.json,
-                args.full,
+                true,
+                true,
             )?;
             Ok(ExitCode::from(result.exit_code))
         }
@@ -92,23 +89,25 @@ fn read_workflow_expected_identity(
 ) -> Result<Option<ait_core::workflow_expected_identity::WorkflowExpectedIdentity>, String> {
     read_workflow_expected_identity_input(path)?
         .map(|identity| match identity {
-            ait_core::workflow_expected_identity::WorkflowExpectedIdentityInput::Patchset(
+            ait_core::workflow_expected_identity::WorkflowProcessExpectedIdentityInput::Patchset(
                 identity,
             ) => Ok(identity),
-            ait_core::workflow_expected_identity::WorkflowExpectedIdentityInput::Package(_) => Err(
-                "Package expected identity cannot select the formal-Patchset workflow path".into(),
-            ),
+            ait_core::workflow_expected_identity::WorkflowProcessExpectedIdentityInput::PatchsetBound(identity) => identity.main_only_native_identity(),
+            _ => Err("Package expected identity cannot select the formal-Patchset workflow path".into()),
         })
         .transpose()
 }
 
 fn read_workflow_expected_identity_input(
     path: Option<&std::path::Path>,
-) -> Result<Option<ait_core::workflow_expected_identity::WorkflowExpectedIdentityInput>, String> {
+) -> Result<
+    Option<ait_core::workflow_expected_identity::WorkflowProcessExpectedIdentityInput>,
+    String,
+> {
     path.map(|path| {
         let bytes = std::fs::read(path)
             .map_err(|error| format!("Read expected identity {}: {error}", path.display()))?;
-        ait_core::workflow_expected_identity::WorkflowExpectedIdentityInput::from_slice(&bytes)
+        crate::cli_result::read_process_identity(&bytes)
     })
     .transpose()
 }
@@ -122,6 +121,11 @@ fn emit_workflow_result(
     json_output: bool,
     full: bool,
 ) -> Result<(), String> {
+    // The complete operation value is already authoritative. In particular,
+    // finish may have removed edit_root; never query it again to render output.
+    if crate::cli_result::retain_payload(payload) {
+        return Ok(());
+    }
     if json_output {
         print_json(&project_workflow_json(
             repo, payload, phase, task, remote, full,
@@ -199,8 +203,11 @@ fn compact_workflow_payload(
         .map(|name| format!(" --remote {}", shell_quote_text(name)))
         .unwrap_or_default();
     let package_pin = payload.get("expected_identity").is_some_and(|value| {
-        ait_core::workflow_expected_identity::PackageWorkflowExpectedIdentity::from_value(value)
-            .is_ok()
+        use ait_core::workflow_expected_identity::WorkflowProcessExpectedIdentityInput as Expected;
+        matches!(
+            crate::cli_result::read_process_identity(value.to_string().as_bytes()),
+            Ok(Expected::Package(_) | Expected::PackageBound(_))
+        )
     });
     let identity_flag = if package_pin {
         let path = payload["expected_identity_path"]
@@ -211,7 +218,7 @@ fn compact_workflow_payload(
     } else {
         String::new()
     };
-    summary["evidence"] = json!({"command": format!("ait workflow {phase} {}{remote_flag}{identity_flag} --json --full", shell_quote_text(requested_task))});
+    summary["evidence"] = json!({"command": format!("ait workflow {phase} {}{remote_flag}{identity_flag}", shell_quote_text(requested_task))});
     summary
 }
 
@@ -345,7 +352,7 @@ fn public_workflow_reason(reason: String) -> String {
 fn task_command_text(text: &str, task: &str, mapped_task: &str, exact: &str) -> String {
     let mut result = text.to_string();
     for prefix in [
-        "ait snapshot create ",
+        "ait commit ",
         "ait commit ",
         "ait task finish ",
         "ait workflow ready ",
@@ -538,6 +545,14 @@ pub(crate) fn render_requested_workflow_text(
     requested: &str,
 ) -> Result<String, String> {
     let display = task_workflow_display_payload(payload, requested);
+    let display = crate::cli_result::public_text_data(
+        if phase == "ready" {
+            crate::cli_result::CliCommandId::WorkflowReady
+        } else {
+            crate::cli_result::CliCommandId::WorkflowFinish
+        },
+        &display,
+    )?;
     let mut rendered = render_workflow_phase_text(&display, phase)?;
     if payload["mode"].as_str() == Some("workflow_package") {
         if let (Some(patchset), Some(submission)) = (
@@ -649,7 +664,7 @@ fn render_workflow_phase_text(payload: &JsonValue, phase: &str) -> Result<String
         }
     ));
     lines.push(format!(
-        "- base line: {}",
+        "- base branch: {}",
         if base_line.is_empty() {
             "unknown".to_string()
         } else {
@@ -657,7 +672,7 @@ fn render_workflow_phase_text(payload: &JsonValue, phase: &str) -> Result<String
         }
     ));
     lines.push(format!(
-        "- current line: {}",
+        "- current branch: {}",
         if current_line.is_empty() {
             "unknown".to_string()
         } else {
@@ -675,7 +690,9 @@ fn render_workflow_phase_text(payload: &JsonValue, phase: &str) -> Result<String
         if !snapshot.is_empty() {
             lines.push(format!(
                 "- {}: {snapshot}",
-                key.trim_end_matches("_id").replace('_', " ")
+                key.trim_end_matches("_id")
+                    .replace("snapshot", "commit")
+                    .replace('_', " ")
             ));
         }
     }
@@ -686,10 +703,17 @@ fn render_workflow_phase_text(payload: &JsonValue, phase: &str) -> Result<String
         .get("expected_identity")
         .filter(|value| !value.is_null())
     {
-        ait_core::workflow_expected_identity::WorkflowExpectedIdentityInput::from_value(identity)?;
+        crate::cli_result::read_process_identity(identity.to_string().as_bytes())?;
+        let public_pin = crate::cli_result::project_owned_data(
+            crate::cli_result::CliCommandId::WorkflowReady,
+            &json!({"expected_identity": identity}),
+        )?;
         lines.push(format!(
             "- expected_identity: {}",
-            crate::json_support::encode_value(identity, "Encode expected identity")?
+            crate::json_support::encode_value(
+                &public_pin["expected_identity"],
+                "Encode expected identity"
+            )?
         ));
     }
     if !next_action_code.is_empty()
@@ -750,7 +774,7 @@ fn render_workflow_phase_text(payload: &JsonValue, phase: &str) -> Result<String
         let reason = public_workflow_reason(string_field(closeout.get("reason")));
         let error = string_field(closeout.get("error"));
         lines.push(String::new());
-        lines.push("Feature Line closeout".to_string());
+        lines.push("Feature branch closeout".to_string());
         lines.push(format!("- {status}: {line_name}"));
         if !reason.is_empty() {
             lines.push(format!("  reason: {reason}"));
@@ -852,6 +876,9 @@ fn render_workflow_phase_text(payload: &JsonValue, phase: &str) -> Result<String
 }
 
 pub(crate) fn render_task_finish_text(payload: &JsonValue) -> Result<String, String> {
+    let public =
+        crate::cli_result::public_text_data(crate::cli_result::CliCommandId::TaskFinish, payload)?;
+    let payload = &public;
     let rendered = if payload.get("mode").and_then(JsonValue::as_str) == Some("local")
         && payload.get("apply_status").and_then(JsonValue::as_str) == Some("done")
     {
@@ -961,13 +988,13 @@ fn render_local_task_land_text(payload: &JsonValue) -> Result<String, String> {
             "unbound".to_string()
         });
         if matches!(status.as_str(), "archived" | "already_archived") {
-            closed.push("line");
+            closed.push("branch");
         } else if closeout_incomplete {
-            lines.push(format!("line: {status} ({line_name})"));
+            lines.push(format!("branch: {status} ({line_name})"));
         }
         let error = string_field(closeout.get("error"));
         if !error.is_empty() {
-            lines.push(format!("line error: {error}"));
+            lines.push(format!("branch error: {error}"));
         }
     }
     if let Some(closeout) = obj
@@ -1066,8 +1093,8 @@ pub(crate) fn workflow_guide_payload(topic: Option<&str>) -> Result<JsonValue, S
                 "detail": "Use the Task inventory instead of widening the actionable queue to terminal history."
             },
             {
-                "label": "Snapshot history",
-                "command": "ait snapshot list --all",
+                "label": "Commit history",
+                "command": "ait commit list --all",
                 "detail": "Inspect recorded checkpoints without expanding the actionable queue."
             },
             {
@@ -1077,8 +1104,7 @@ pub(crate) fn workflow_guide_payload(topic: Option<&str>) -> Result<JsonValue, S
             },
             {
                 "label": "Task diagnostic",
-                "command": "ait task audit <task-id> --json",
-                "detail": "Inspect complete Task evidence when history is ambiguous or recovery needs more detail."
+                "command": "ait task audit <task-id>",
             }
         ],
         "avoid": [
@@ -1101,12 +1127,12 @@ pub(crate) fn workflow_guide_payload(topic: Option<&str>) -> Result<JsonValue, S
             {
                 "label": "Workflow ready apply",
                 "command": "ait workflow ready <task-id> --apply",
-                "detail": "Create any needed snapshot or patchset updates, run patchset CI, and stop once attestation-backed ready state exists."
+                "detail": "Create any needed commit or patchset updates, run patchset CI, and stop once attestation-backed ready state exists."
             },
             {
                 "label": "Workflow finish apply",
                 "command": "ait workflow finish <task-id> --apply",
-                "detail": "Review the selected Patchset, record any required Task approval, check final Policy, then safely sync the target Line, complete the Task, and clean up. Add --review-message with the structured review when code-review evidence is required."
+                "detail": "Review the selected Patchset, record any required Task approval, check final Policy, then safely sync the target branch, complete the Task, and clean up. Add --review-message with the structured review when code-review evidence is required."
             },
             {
                 "label": "Task finish direct",

@@ -97,7 +97,8 @@ const NATIVE_RESULT_CONTRACT: &str = "ait.runner.native-result.v1";
 const DEFAULT_LEASE_DURATION_S: u32 = 60;
 const DEFAULT_RETRY_DELAY_S: u32 = 15;
 const DEFAULT_NATIVE_TIMEOUT_MS: u64 = 15 * 60 * 1000;
-const MAX_LIST_LIMIT: usize = 1_000;
+const MAX_LIST_LIMIT: usize =
+    ait_server_core::foundation::server_operational_worker_jobs::MAX_WORKER_JOB_LIST_LIMIT;
 const MAX_CLAIM_CANDIDATES: usize = 1_024;
 const MAX_FAILURE_DETAIL_CHARS: usize = 4_096;
 const MAX_RESTORE_SESSIONS: usize = 64;
@@ -1632,6 +1633,7 @@ impl OperationalBinaryRuntime {
         &self,
         repository_index: u32,
         worker_job_index: u32,
+        include_sealed_selection: bool,
     ) -> StoreResult<JsonValue> {
         let repository = self.repository(repository_index)?;
         let entry = repository
@@ -1644,7 +1646,7 @@ impl OperationalBinaryRuntime {
         Ok(json!({
             "contract": WORKER_JOB_SERVICE_CONTRACT,
             "job": self.job_projection(&repository, entry)?,
-            "package_execution": self.package_execution_projection(&repository, entry),
+            "package_execution": self.package_execution_projection(&repository, entry, include_sealed_selection),
         }))
     }
 
@@ -2187,6 +2189,7 @@ impl OperationalBinaryRuntime {
         &self,
         repository: &OperationalRepositoryRuntime,
         entry: WorkerJobEntry,
+        include_sealed_selection: bool,
     ) -> JsonValue {
         if entry.record.job_kind != WORKER_JOB_KIND_PATCHSET_CI || entry.record.is_tombstoned() {
             return JsonValue::Null;
@@ -2198,7 +2201,7 @@ impl OperationalBinaryRuntime {
         let Ok(identity) = source.expected_identity(entry.key) else {
             return JsonValue::Null;
         };
-        let author_mode = (|| {
+        let manifest = (|| {
             let worktree = self
                 .package_worktrees
                 .join(entry.key.repository_index.to_string())
@@ -2207,11 +2210,12 @@ impl OperationalBinaryRuntime {
             if source.worktree() != worktree {
                 return None;
             }
-            Self::read_managed_package_manifest(&source)
-                .ok()
-                .map(|manifest| manifest.author_mode)
+            Self::read_managed_package_manifest(&source).ok()
         })();
-        let available = author_mode.is_some();
+        let author_mode = manifest
+            .as_ref()
+            .map(|manifest| manifest.author_mode.as_str());
+        let available = manifest.is_some();
         let evidence = runtime.evidence(entry.key).ok().flatten();
         let ci_state = match entry.record.state_kind {
             WORKER_JOB_STATE_QUEUED => "queued",
@@ -2228,9 +2232,52 @@ impl OperationalBinaryRuntime {
             _ => "unknown",
         };
         let selected = runtime.recoverable_selection(entry.key);
-        json!({"expected_identity":identity,"ci_state":ci_state,"author_mode":author_mode,
+        let mut projection = json!({"expected_identity":identity,"ci_state":ci_state,"author_mode":author_mode,
             "availability":if available {"available"} else {"unavailable"},
-            "recoverable":available && selected && matches!(ci_state,"queued"|"running"|"passed")})
+            "recoverable":available && selected && matches!(ci_state,"queued"|"running"|"passed")});
+        let sealed_selection = (|| {
+            if !include_sealed_selection || !selected {
+                return None;
+            }
+            let manifest = manifest.as_ref()?;
+            let target_line_id =
+                ait_server_core::foundation::server_content_binary_db::server_line_id_from_index(
+                    source.target_line_index()?,
+                )
+                .ok()?;
+            // Selection readback follows manifest order, independently of the
+            // side-first allocation order used by formal publication mappings.
+            let source_members = manifest
+                .history_entries
+                .iter()
+                .chain(
+                    manifest
+                        .side_history
+                        .iter()
+                        .flatten()
+                        .flat_map(|group| &group.history_entries),
+                )
+                .map(|entry| {
+                    json!({
+                        "local_task_id":entry.local_task_id,
+                        "changes":entry.changes.iter().map(|change| json!({
+                            "local_change_id":change.local_change_id,
+                            "local_change_ref":change.local_change_ref,
+                        })).collect::<Vec<_>>(),
+                        "snapshots":entry.snapshots.iter().map(|snapshot| json!({
+                            "snapshot_id":snapshot.snapshot_id,
+                            "local_change_ref":snapshot.local_change_ref,
+                        })).collect::<Vec<_>>(),
+                    })
+                })
+                .collect::<Vec<_>>();
+            Some(json!({"target_line":source.target().target_line,
+                "target_line_id":target_line_id,"source_members":source_members}))
+        })();
+        if let Some(selection) = sealed_selection {
+            projection["sealed_selection"] = selection;
+        }
+        projection
     }
 }
 
@@ -2860,6 +2907,8 @@ fn decode_request<T>(payload: &JsonValue, label: &str) -> StoreResult<T>
 where
     T: for<'de> Deserialize<'de>,
 {
+    ait_server_core::foundation::request_json::validate_control_json(payload)
+        .map_err(|error| invalid(format!("{label} payload is invalid: {error}")))?;
     serde_json::from_value(payload.clone())
         .map_err(|error| invalid(format!("{label} payload is invalid: {error}")))
 }
@@ -3187,6 +3236,23 @@ mod tests {
         let server_data = directory.0.join("server-data");
         ServerBinaryLifecycleConfig::from_server_data_root(server_data)
             .expect("construct isolated lifecycle config")
+    }
+
+    #[test]
+    fn operational_request_decode_bounds_input_before_typed_copy() {
+        let normal = json!({"attempt_count":1,"lease_token":"ab".repeat(32)});
+        let parsed: LeaseRequest = decode_request(&normal, "Worker Job heartbeat").unwrap();
+        assert_eq!(parsed.attempt_count, 1);
+        let mut oversized = normal.clone();
+        oversized["lease_token"] =
+            json!("a".repeat(ait_server_core::foundation::request_json::CONTROL_JSON_MAX_BYTES));
+        let error = decode_request::<LeaseRequest>(&oversized, "Worker Job heartbeat")
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("JSON request budget"), "{error}");
+        let mut wrong_type = normal;
+        wrong_type["attempt_count"] = json!("1");
+        assert!(decode_request::<LeaseRequest>(&wrong_type, "Worker Job heartbeat").is_err());
     }
 
     #[test]
@@ -3633,7 +3699,9 @@ mod tests {
             .expect_err("v2-only runner admission must fail closed");
         assert!(rejected.to_string().contains(NATIVE_JOB_V3_CONTRACT));
         assert_eq!(
-            runtime.worker_job(0, 0).expect("read rejected Job state")["job"]["state"],
+            runtime
+                .worker_job(0, 0, false)
+                .expect("read rejected Job state")["job"]["state"],
             json!("queued")
         );
 

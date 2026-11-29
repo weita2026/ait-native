@@ -321,3 +321,142 @@ pub fn format_current_source_cache_server_mtime(payload: JsonInput) -> Result<St
     ait_cli::binding_output::format_current_source_cache_server_mtime(&payload)
         .map_err(Error::from_reason)
 }
+
+/// Complete the native current-source-cache.contract operation once with shared process control.
+#[napi]
+pub fn cli_current_source_cache_contract(request: CurrentSourceCacheRequest) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "current-source-cache.contract",
+        || current_source_native_cache_contract(request),
+    ))
+}
+
+/// Complete the native current-source-cache.mark-building operation once with shared process control.
+#[napi]
+pub fn cli_current_source_cache_mark_building(
+    request: CurrentSourceCacheRequest,
+    source_mtime_ns: JsonInput,
+    extra_json: Option<String>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "current-source-cache.mark-building",
+        || current_source_cache_mark_building(request, source_mtime_ns, extra_json),
+    ))
+}
+
+/// Complete the native current-source-cache.activate operation once with shared process control.
+#[napi]
+pub fn cli_current_source_cache_activate(
+    request: CurrentSourceCacheRequest,
+    source_mtime_ns: JsonInput,
+    options: Option<CurrentSourceCacheActivateOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "current-source-cache.activate",
+        || current_source_cache_activate(request, source_mtime_ns, options),
+    ))
+}
+
+/// Complete the native current-source-cache.release-lease operation once with shared process control.
+#[napi]
+pub fn cli_current_source_cache_release_lease(
+    lease_path: String,
+    namespace_root: String,
+    remove_unleased_ready: Option<bool>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "current-source-cache.release-lease",
+        || current_source_cache_release_lease(lease_path, namespace_root, remove_unleased_ready),
+    ))
+}
+
+/// Complete the native current-source-cache.prune operation once with shared process control.
+#[napi]
+pub fn cli_current_source_cache_prune(
+    namespace_root: String,
+    options: Option<CurrentSourceCachePruneOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "current-source-cache.prune",
+        || current_source_cache_prune(namespace_root, options),
+    ))
+}
+
+/// Complete the native current-source-cache.seed-canonical operation once with shared process control.
+#[napi]
+pub fn cli_current_source_cache_seed_canonical(
+    request: CurrentSourceCacheRequest,
+    repo_root: String,
+    canonical_repo_root: String,
+    core_source_mtime_ns: JsonInput,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "current-source-cache.seed-canonical",
+        || {
+            current_source_cache_seed_canonical(
+                request,
+                repo_root,
+                canonical_repo_root,
+                core_source_mtime_ns,
+            )
+        },
+    ))
+}
+
+/// Complete the native current-source-cache.extension-fresh operation once with shared process control.
+#[napi]
+pub fn cli_current_source_cache_extension_fresh(
+    request: CurrentSourceExtensionFreshnessRequest,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "current-source-cache.extension-fresh",
+        || current_source_cache_extension_fresh(request),
+    ))
+}
+
+/// Complete the native current-source-cache.binary-fresh operation once with shared process control.
+#[napi]
+pub fn cli_current_source_cache_binary_fresh(
+    request: CurrentSourceBinaryFreshnessRequest,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "current-source-cache.binary-fresh",
+        || current_source_cache_binary_fresh(request),
+    ))
+}
+
+/// Complete the native current-source-cache.core-fingerprint operation once with shared process control.
+#[napi]
+pub fn cli_current_source_cache_core_fingerprint(repo_root: String) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "current-source-cache.core-fingerprint",
+        || current_source_cache_core_fingerprint(repo_root),
+    ))
+}
+
+/// Complete the native current-source-cache.server-fingerprint operation once with shared process control.
+#[napi]
+pub fn cli_current_source_cache_server_fingerprint(repo_root: String) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "current-source-cache.server-fingerprint",
+        || current_source_cache_server_fingerprint(repo_root),
+    ))
+}
+
+/// Complete the native current-source-cache.core-mtime operation once with shared process control.
+#[napi]
+pub fn cli_current_source_cache_core_mtime(repo_root: String) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "current-source-cache.core-mtime",
+        || current_source_cache_core_mtime(repo_root),
+    ))
+}
+
+/// Complete the native current-source-cache.server-mtime operation once with shared process control.
+#[napi]
+pub fn cli_current_source_cache_server_mtime(repo_root: String) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "current-source-cache.server-mtime",
+        || current_source_cache_server_mtime(repo_root),
+    ))
+}

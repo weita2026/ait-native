@@ -78,7 +78,8 @@ for required_workflow_text in \
   'pre_tag_admission_sha256:' \
   'pre_tag_admission_b64:' \
   'actions: read' \
-  'ref: ${{ inputs.source_commit }}' \
+  'ref: ${{ steps.source.outputs.source_git_commit }}' \
+  'ref: ${{ needs.contract.outputs.source_git_commit }}' \
   'AIT_CONTROL_GIT_COMMIT: ${{ github.sha }}' \
   'workflow_control_commit: $control_commit' \
   'AIT_RELEASE_FAMILY_MANIFEST: ${{ github.workspace }}/source/ait-release-family.json' \

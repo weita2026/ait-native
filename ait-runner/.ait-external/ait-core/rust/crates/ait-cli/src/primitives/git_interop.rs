@@ -2042,7 +2042,7 @@ pub fn git_migrate(
 pub fn git_export(
     repo: &RepoRuntime,
     target: &str,
-    all_lines_and_tags: bool,
+    _all_lines_and_tags: bool,
     dry_run: bool,
 ) -> Result<JsonValue, String> {
     let target_info = inspect_target(target)?;
@@ -2072,9 +2072,9 @@ pub fn git_export(
         ));
     }
     if native::exists(repo) || native::admit_fresh(repo)? {
-        return native::export_current(repo, target, all_lines_and_tags, dry_run);
+        return native::export_current(repo, target, dry_run);
     }
-    let export_refs = selected_export_refs(repo, all_lines_and_tags)?;
+    let export_refs = selected_export_refs(repo)?;
     if export_refs.is_empty() {
         return Err("Git export selected no AIT lines or tags with Snapshot heads.".to_string());
     }
@@ -2163,9 +2163,8 @@ pub fn git_export(
     let plan_hash = sha256_prefixed(
         "GEP",
         format!(
-            "{}\n{}\n{}\nHEAD symbolic={}\n{}",
+            "{}\ntrue\n{}\nHEAD symbolic={}\n{}",
             target_info.fingerprint,
-            all_lines_and_tags,
             traversal.topological_snapshot_ids.join("\n"),
             preferred_head_ref.as_deref().unwrap_or("none"),
             refs_material
@@ -2632,57 +2631,35 @@ fn prepare_export_target(target: &TargetInfo) -> Result<PathBuf, String> {
     Ok(target.git_dir.clone())
 }
 
-fn selected_export_refs(
-    repo: &RepoRuntime,
-    all_lines_and_tags: bool,
-) -> Result<Vec<ExportRef>, String> {
+fn selected_export_refs(repo: &RepoRuntime) -> Result<Vec<ExportRef>, String> {
     let line_store = repo
         .binary_db_stores::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>()
         .lines();
     let mut refs = Vec::new();
-    if all_lines_and_tags {
-        for line in line_store.list_lines()? {
-            let Some(snapshot_id) = line.head_snapshot_id else {
-                continue;
-            };
-            refs.push(ExportRef {
-                git_ref_name: format!("refs/heads/{}", line.line_name),
-                snapshot_id,
-                ait_kind: "line".to_string(),
-                ait_name: line.line_name,
-                ait_identity: Some(line.line_id),
-                message: None,
-                created_at: line.created_at,
-            });
-        }
-        let tags = crate::tag_surface::tag_store(repo)?.list_tags()?;
-        for tag in tags {
-            refs.push(ExportRef {
-                git_ref_name: format!("refs/tags/{}", tag.name),
-                snapshot_id: tag.snapshot_id,
-                ait_kind: "tag".to_string(),
-                ait_name: tag.name,
-                ait_identity: None,
-                message: Some(tag.message),
-                created_at: Some(tag.created_at),
-            });
-        }
-    } else {
-        let line_name = repo.current_line_name()?;
-        let line = line_store
-            .line_by_name(&line_name)?
-            .ok_or_else(|| format!("Current AIT line does not exist: {line_name}"))?;
-        let snapshot_id = line
-            .head_snapshot_id
-            .ok_or_else(|| format!("Current AIT line {line_name} has no Snapshot to export."))?;
+    for line in line_store.list_lines()? {
+        let Some(snapshot_id) = line.head_snapshot_id else {
+            continue;
+        };
         refs.push(ExportRef {
-            git_ref_name: format!("refs/heads/{line_name}"),
+            git_ref_name: format!("refs/heads/{}", line.line_name),
             snapshot_id,
             ait_kind: "line".to_string(),
             ait_name: line.line_name,
             ait_identity: Some(line.line_id),
             message: None,
             created_at: line.created_at,
+        });
+    }
+    let tags = crate::tag_surface::tag_store(repo)?.list_tags()?;
+    for tag in tags {
+        refs.push(ExportRef {
+            git_ref_name: format!("refs/tags/{}", tag.name),
+            snapshot_id: tag.snapshot_id,
+            ait_kind: "tag".to_string(),
+            ait_name: tag.name,
+            ait_identity: None,
+            message: Some(tag.message),
+            created_at: Some(tag.created_at),
         });
     }
     refs.sort_by(|left, right| left.git_ref_name.cmp(&right.git_ref_name));

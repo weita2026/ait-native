@@ -235,6 +235,18 @@ struct SelectedLineTracker {
 }
 
 pub fn blame(repo: &RepoRuntime, request: &BlameRequest) -> Result<JsonValue, String> {
+    let mut normalized = request.clone();
+    normalized.snapshot_id = request
+        .snapshot_id
+        .as_deref()
+        .map(crate::commit_identity::native_commit_id)
+        .transpose()?;
+    normalized.via_parent_snapshot_id = request
+        .via_parent_snapshot_id
+        .as_deref()
+        .map(crate::commit_identity::native_commit_id)
+        .transpose()?;
+    let request = &normalized;
     let _blame_range = perfetto_range!("ait.cli.blame");
     let rel_path = {
         let _range = perfetto_range!("ait.cli.blame.validate_and_normalize");
@@ -325,16 +337,24 @@ pub fn human_blame_text(payload: &JsonValue) -> String {
                 )
             ));
             if let Some(base_snapshot_id) = string_field_obj(&target, "base_snapshot_id") {
-                header.push(format!("base: {base_snapshot_id}"));
+                header.push(format!(
+                    "base: {}",
+                    crate::commit_identity::public_commit_id(&base_snapshot_id)
+                ));
             }
             if let Some(revision_snapshot_id) = string_field_obj(&target, "revision_snapshot_id") {
-                header.push(format!("revision: {revision_snapshot_id}"));
+                header.push(format!(
+                    "revision: {}",
+                    crate::commit_identity::public_commit_id(&revision_snapshot_id)
+                ));
             }
         }
         "snapshot" => {
             header.push(format!(
-                "target: snapshot {}",
-                string_field(payload, "resolved_snapshot_id").unwrap_or_default()
+                "target: commit {}",
+                crate::commit_identity::public_commit_id(
+                    &string_field(payload, "resolved_snapshot_id").unwrap_or_default()
+                )
             ));
         }
         "markdown_plan" => {
@@ -348,12 +368,14 @@ pub fn human_blame_text(payload: &JsonValue) -> String {
         }
         _ => {
             header.push(format!(
-                "target: current line {}",
+                "target: current branch {}",
                 current_line_target_name(payload, &target)
             ));
             header.push(format!(
-                "resolved snapshot: {}",
-                string_field(payload, "resolved_snapshot_id").unwrap_or_default()
+                "resolved commit: {}",
+                crate::commit_identity::public_commit_id(
+                    &string_field(payload, "resolved_snapshot_id").unwrap_or_default()
+                )
             ));
         }
     }
@@ -366,7 +388,10 @@ pub fn human_blame_text(payload: &JsonValue) -> String {
         .and_then(JsonValue::as_object)
     {
         if let Some(selected_parent) = string_field_obj(selection, "selected_parent_snapshot_id") {
-            header.push(format!("blame parent: {selected_parent}"));
+            header.push(format!(
+                "blame parent: {}",
+                crate::commit_identity::public_commit_id(&selected_parent)
+            ));
         }
         let alternates = selection
             .get("alternate_parent_snapshot_ids")
@@ -374,6 +399,7 @@ pub fn human_blame_text(payload: &JsonValue) -> String {
             .into_iter()
             .flatten()
             .filter_map(JsonValue::as_str)
+            .map(|id| crate::commit_identity::public_commit_id(id).into_owned())
             .collect::<Vec<_>>();
         if !alternates.is_empty() {
             header.push(format!("alternate parents: {}", alternates.join(", ")));
@@ -2482,7 +2508,7 @@ fn format_hunk(row: &JsonValue) -> Result<String, String> {
     let owner_id = string_field(row, "snapshot_id")
         .or_else(|| string_field(row, "plan_revision_id"))
         .unwrap_or_default();
-    let mut details = vec![owner_id];
+    let mut details = vec![crate::commit_identity::public_commit_id(&owner_id).into_owned()];
     if let Some(plan_id) = string_field(row, "plan_id") {
         details.push(format!("plan={plan_id}"));
     }

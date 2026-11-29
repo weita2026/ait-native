@@ -1,0 +1,612 @@
+//! Real CLI boundaries preserve native identity, effects and recovery phases.
+#[path = "support/cli_binary.rs"]
+mod cli_binary;
+#[path = "support/native_home.rs"]
+mod native_home;
+#[path = "support/workflow_package_fixture.rs"]
+mod package_fixture;
+#[path = "support/cli_result.rs"]
+mod result_reader;
+use ait_cli::init_surface::{init_repo, InitRequest};
+use ait_core::json_support::{JsonCodec, JsonValue};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+use tempfile::TempDir;
+
+fn fixture() -> (TempDir, PathBuf) {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().canonicalize().unwrap().join("repo");
+    fs::create_dir(&root).unwrap();
+    fs::write(
+        root.join("literal snapshot line.txt"),
+        "baseline snapshot line\n",
+    )
+    .unwrap();
+    init_repo(&InitRequest {
+        root: root.clone(),
+        name: Some("vocabulary-test".into()),
+        default_line: "main".into(),
+        policy_profile: "prototype".into(),
+        default_author_mode: "ai_only_experimental".into(),
+        default_model: None,
+        repair_existing: false,
+    })
+    .unwrap();
+    assert!(
+        run(&root, &["config", "set", "--user-name", "vocabulary-test"])
+            .status
+            .success()
+    );
+    (temp, root)
+}
+fn run(root: &Path, args: &[&str]) -> Output {
+    Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")))
+        .current_dir(root)
+        .env("CODEX_HOME", native_home::path())
+        .env_remove("CODEX_THREAD_ID")
+        .env_remove("CODEX_SESSION_ID")
+        .env_remove("CLAUDE_CODE_HOST_SESSION_ID")
+        .args(args)
+        .output()
+        .unwrap()
+}
+fn result(root: &Path, args: &[&str], exit: i32) -> JsonValue {
+    let output = run(root, args);
+    assert_eq!(
+        output.status.code(),
+        Some(exit),
+        "{args:?}\nstdout:{}\nstderr:{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value =
+        JsonCodec::parse_slice_with_error_prefix(&output.stdout, "single public result").unwrap();
+    assert_eq!(value["contract"], "ait-cli-result/v2");
+    value
+}
+fn start(root: &Path, edit: &Path) -> JsonValue {
+    result(
+        root,
+        &[
+            "task",
+            "quick",
+            "--intent",
+            "Verify public vocabulary",
+            "--local",
+            "--edit-root",
+            edit.to_str().unwrap(),
+            "--json",
+        ],
+        0,
+    )["data"]
+        .clone()
+}
+
+#[test]
+fn commit_aliases_tags_and_literal_content_keep_one_native_identity() {
+    let (temp, root) = fixture();
+    let edit = temp.path().canonicalize().unwrap().join("edit");
+    let started = start(&root, &edit);
+    let task = started["task_id"].as_str().unwrap();
+    fs::write(
+        edit.join("literal snapshot line.txt"),
+        "first snapshot line\n",
+    )
+    .unwrap();
+    let first = result(
+        &edit,
+        &[
+            "commit",
+            task,
+            "-m",
+            "literal snapshot line SNP-0123456789AB",
+            "--json",
+        ],
+        0,
+    )["data"]["commit_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    fs::write(
+        edit.join("literal snapshot line.txt"),
+        "second snapshot line\n",
+    )
+    .unwrap();
+    let second = result(
+        &edit,
+        &["snapshot", "create", task, "-m", "second", "--json"],
+        0,
+    )["data"]["commit_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(first.starts_with("CMT-") && second.starts_with("CMT-"));
+    let old_first = first.replacen("CMT-", "SNP-", 1);
+    let old_second = second.replacen("CMT-", "SNP-", 1);
+    assert_eq!(
+        result(&edit, &["commit", "show", &second, "--json"], 0),
+        result(&edit, &["snapshot", "show", &old_second, "--json"], 0)
+    );
+    let diff = result(&edit, &["commit", "diff", &old_first, &second, "--json"], 0);
+    assert_eq!(diff["data"]["modified"][0], "literal snapshot line.txt");
+    let history = result(&edit, &["commit", "list", "--all", "--json"], 0);
+    assert_eq!(history["data"]["total"], 3);
+    assert_eq!(
+        history["data"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["commit_id"] == first)
+            .unwrap()["message"],
+        "literal snapshot line SNP-0123456789AB"
+    );
+    for name in [old_first.as_str(), first.as_str(), "CMT-invalid"] {
+        let tag = result(
+            &edit,
+            &[
+                "tag",
+                "create",
+                name,
+                "--commit",
+                &second,
+                "--message",
+                "literal tag name",
+                "--json",
+            ],
+            0,
+        );
+        assert_eq!(tag["data"]["name"], name);
+    }
+    assert_eq!(
+        result(&edit, &["commit", "show", &first, "--json"], 0)["data"]["commit_id"],
+        first
+    );
+    assert_eq!(
+        result(&edit, &["commit", "show", &old_first, "--json"], 0)["data"]["commit_id"],
+        first
+    );
+    assert_eq!(
+        result(&edit, &["commit", "show", "CMT-invalid", "--json"], 0)["data"]["commit_id"],
+        second
+    );
+    assert_eq!(
+        result(&edit, &["commit", "show", "CMT-malformed", "--json"], 1)["outcome"],
+        "error"
+    );
+    let branch = result(
+        &root,
+        &[
+            "branch",
+            "create",
+            "SNP-0123456789AB",
+            "--from-commit",
+            &first,
+            "--json",
+        ],
+        0,
+    );
+    assert_eq!(branch["data"]["branch_name"], "SNP-0123456789AB");
+    assert_eq!(branch["data"]["head_commit_id"], first);
+    let missing = result(
+        &root,
+        &[
+            "branch",
+            "switch",
+            "literal snapshot line missing",
+            "--json",
+        ],
+        1,
+    );
+    assert_eq!(
+        missing["error"]["message"],
+        "Unknown branch: literal snapshot line missing"
+    );
+    let finish = result(&root, &["task", "finish", task, "--local", "--json"], 0);
+    assert_eq!(finish["outcome"], "ok");
+    assert_eq!(finish["data"]["result_commit_id"], second);
+    assert_eq!(
+        finish["data"]["local_finish"]["landed_snapshot_id"],
+        old_second
+    );
+    assert!(!edit.exists());
+}
+
+#[test]
+fn task_finish_text_uses_public_commit_in_team_handoff_after_cleanup() {
+    let (temp, root) = fixture();
+    let edit = temp.path().canonicalize().unwrap().join("edit");
+    let started = start(&root, &edit);
+    let task = started["task_id"].as_str().unwrap();
+    fs::write(edit.join("literal snapshot line.txt"), "changed\n").unwrap();
+    let captured = result(
+        &edit,
+        &["commit", task, "-m", "literal snapshot line", "--json"],
+        0,
+    );
+    let commit = captured["data"]["commit_id"].as_str().unwrap();
+
+    // Enable the handoff on this isolated repo without starting any team sessions.
+    let config_path = root.join(".ait/config.json");
+    let mut config: JsonValue = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+    config["agent_teams"] = JsonValue::Bool(true);
+    fs::write(config_path, config.to_string()).unwrap();
+
+    let output = run(&root, &["task", "finish", task, "--local"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        output.status.success(),
+        "{text}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        text.contains(&format!("finished: {task} -> main @ {commit}")),
+        "{text}"
+    );
+    assert!(text.contains("closed: task, worktree, branch"), "{text}");
+    assert!(text.contains("\n\nTeam handoff:"), "{text}");
+    assert!(text.contains(&format!("\nCommit: {commit}\n")), "{text}");
+    assert!(!text.contains("\nSnapshot:"), "{text}");
+    assert!(!edit.exists());
+}
+
+#[test]
+fn accepted_abandon_preserves_partial_cleanup_and_retries_only_closeout() {
+    let (temp, root) = fixture();
+    let edit = temp.path().canonicalize().unwrap().join("edit");
+    let started = start(&root, &edit);
+    let task = started["task_id"].as_str().unwrap();
+    let first = result(&root, &["task", "abandon", task, "--local", "--json"], 1);
+    assert_eq!(first["outcome"], "partial");
+    assert_eq!(first["data"]["status"], "abandoned");
+    assert_eq!(first["data"]["bound_worktree_cleanup"]["status"], "failed");
+    assert_eq!(
+        first["data"]["next_action"]["code"],
+        "resume_task_abandon_cleanup"
+    );
+    assert!(edit.exists());
+    let retry = result(&root, &["task", "abandon", task, "--local", "--json"], 1);
+    assert_eq!(retry["outcome"], "partial");
+    assert_eq!(retry["data"]["already_abandoned"], true);
+    assert_eq!(retry["data"]["closed_at"], first["data"]["closed_at"]);
+    let name = started["worktree"]["name"].as_str().unwrap();
+    result(
+        &root,
+        &[
+            "worktree",
+            "remove",
+            name,
+            "--delete-path",
+            "--yes",
+            "--json",
+        ],
+        0,
+    );
+    let recovered = result(&root, &["task", "abandon", task, "--local", "--json"], 0);
+    assert_eq!(recovered["outcome"], "ok");
+    assert_eq!(recovered["data"]["already_abandoned"], true);
+    assert!(!edit.exists());
+}
+
+#[test]
+fn external_update_hydrates_either_exact_prefix_and_writes_a_native_lock() {
+    use ait_core::external::lockfile::{ExternalLockCodec, TomlExternalLockCodec};
+
+    for public_selector in [false, true] {
+        let (temp, root) = fixture();
+        let edit = temp.path().canonicalize().unwrap().join("edit");
+        let started = start(&root, &edit);
+        let task = started["task_id"].as_str().unwrap();
+        let name = "literal snapshot line.txt";
+
+        fs::write(edit.join(name), "old contents\n").unwrap();
+        let old = result(&edit, &["commit", task, "-m", "Old pin", "--json"], 0);
+        let old_public_id = old["data"]["commit_id"].as_str().unwrap();
+        let old_native_id = old_public_id.replacen("CMT-", "SNP-", 1);
+        fs::write(edit.join(name), "new contents\n").unwrap();
+        let new = result(&edit, &["commit", task, "-m", "New pin", "--json"], 0);
+        let new_public_id = new["data"]["commit_id"].as_str().unwrap();
+        let new_native_id = new_public_id.replacen("CMT-", "SNP-", 1);
+        result(&root, &["task", "finish", task, "--local", "--json"], 0);
+
+        let manifest = root.join("ait-external.toml");
+        let lock = root.join("ait-external.lock");
+        fs::write(
+            &manifest,
+            format!(
+                r#"[[external]]
+name = "released-source"
+repo_name = "vocabulary-test"
+repository_index = 0
+remote = "origin"
+line = "main"
+snapshot = "{old_native_id}"
+materialize_to = ".ait-external/released-source"
+license = "Apache-2.0"
+"#
+            ),
+        )
+        .unwrap();
+        result(
+            &root,
+            &["external", "update", "--no-recursive", "--json"],
+            0,
+        );
+        let materialized = root.join(".ait-external/released-source").join(name);
+        assert_eq!(fs::read_to_string(&materialized).unwrap(), "old contents\n");
+        let old_lock = fs::read(&lock).unwrap();
+        assert_eq!(
+            TomlExternalLockCodec
+                .parse_lockfile(&old_lock)
+                .unwrap()
+                .nodes[0]
+                .snapshot,
+            old_native_id
+        );
+
+        let selector = if public_selector {
+            new_public_id
+        } else {
+            &new_native_id
+        };
+        let update = result(
+            &root,
+            &[
+                "external",
+                "update",
+                "released-source",
+                "--to",
+                selector,
+                "--no-recursive",
+                "--json",
+            ],
+            0,
+        );
+        assert_eq!(update["command"], "external.update");
+        assert_eq!(
+            update["data"]["changed_pins"][0]["previous_commit_id"],
+            old_public_id
+        );
+        assert_eq!(
+            update["data"]["changed_pins"][0]["new_commit_id"],
+            new_public_id
+        );
+        assert_eq!(fs::read_to_string(&materialized).unwrap(), "new contents\n");
+        let written = fs::read_to_string(&lock).unwrap();
+        assert!(
+            written.contains(&format!("snapshot = \"{new_native_id}\"")),
+            "{written}"
+        );
+        assert!(!written.contains(new_public_id));
+        assert_eq!(
+            TomlExternalLockCodec
+                .parse_lockfile(written.as_bytes())
+                .unwrap()
+                .nodes[0]
+                .snapshot,
+            new_native_id
+        );
+
+        let text = run(
+            &root,
+            &[
+                "external",
+                "update",
+                "released-source",
+                "--to",
+                new_public_id,
+                "--no-recursive",
+            ],
+        );
+        assert!(
+            text.status.success(),
+            "{}",
+            String::from_utf8_lossy(&text.stderr)
+        );
+        assert!(String::from_utf8(text.stdout)
+            .unwrap()
+            .contains(new_public_id));
+        assert_eq!(fs::read_to_string(&lock).unwrap(), written);
+    }
+}
+
+#[test]
+fn zero_cleanup_limits_reach_the_existing_domain_policy() {
+    let (_temp, root) = fixture();
+    let canonical = result(&root, &["branch", "cleanup", "--limit", "0", "--json"], 1);
+    let legacy = result(&root, &["line", "cleanup", "--limit", "0", "--json"], 1);
+    assert_eq!(canonical, legacy);
+    assert_ne!(canonical["error"]["code"], "INVALID_REQUEST");
+    let preview = result(
+        &root,
+        &["worktree", "cleanup", "--dry-run", "--limit", "0", "--json"],
+        0,
+    );
+    assert_eq!(preview["outcome"], "ok");
+    assert_eq!(preview["data"]["planned_count"], 0);
+}
+
+#[test]
+fn remote_accepted_retry_normalizes_both_pin_spellings_without_another_effect() {
+    for public_first in [true, false] {
+        let fixture = package_fixture::Fixture::new();
+        let edit = fixture.scratch.join("prefix-retry");
+        let started = result(
+            &fixture.root,
+            &[
+                "task",
+                "start",
+                "--title",
+                "Prefix retry",
+                "--intent",
+                "Keep one native identity",
+                "--local",
+                "--edit-root",
+                edit.to_str().unwrap(),
+                "--json",
+            ],
+            0,
+        );
+        let task = started["data"]["task_id"].as_str().unwrap();
+        fs::write(edit.join("prefix.txt"), "same accepted source\n").unwrap();
+        let local = result(
+            &edit,
+            &[
+                "task",
+                "finish",
+                task,
+                "--message",
+                "Prefix candidate",
+                "--local",
+                "--json",
+            ],
+            0,
+        );
+        assert!(local["data"]["result_commit_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("CMT-"));
+        let ready = result(
+            &fixture.root,
+            &[
+                "workflow",
+                "ready",
+                task,
+                "--apply",
+                "--remote",
+                "origin",
+                "--author-mode",
+                package_fixture::MODE,
+                "--summary",
+                "Publish the original prefix candidate",
+                "--json",
+            ],
+            0,
+        );
+        assert_eq!(ready["data"]["next_action"]["code"], "done", "{ready}");
+        let public = ready["data"]["expected_identity"].clone();
+        assert!(public["base_commit_id"]
+            .as_str()
+            .unwrap()
+            .starts_with("CMT-"));
+        assert_eq!(public["worker_job_index"], 0);
+        assert_eq!(public["target_branch"], "main");
+        assert_eq!(public["target_branch_id"], "LNE-00000001");
+        let native = fixture.state.lock().unwrap().batches[0].identity.clone();
+        let mut native_process = native.clone();
+        native_process["target_line"] = public["target_branch"].clone();
+        native_process["target_line_id"] = public["target_branch_id"].clone();
+        let public_path = fixture.identity(&public, "public.identity.json");
+        let native_path = fixture.identity(&native_process, "native.identity.json");
+        if public_first {
+            for phase in ["ready", "finish"] {
+                let preview = run(
+                    &fixture.root,
+                    &[
+                        "workflow",
+                        phase,
+                        task,
+                        "--remote",
+                        "origin",
+                        "--expected-identity",
+                        public_path.to_str().unwrap(),
+                    ],
+                );
+                let text = String::from_utf8(preview.stdout).unwrap();
+                assert!(
+                    preview.status.success(),
+                    "{text}\n{}",
+                    String::from_utf8_lossy(&preview.stderr)
+                );
+                assert!(text.contains("- base branch:"), "{text}");
+                assert!(text.contains("- current branch:"), "{text}");
+                assert!(
+                    !text.contains("- base line:") && !text.contains("- current line:"),
+                    "{text}"
+                );
+            }
+        }
+        let paths = if public_first {
+            [&public_path, &native_path]
+        } else {
+            [&native_path, &public_path]
+        };
+        fixture.state.lock().unwrap().incomplete_response = true;
+        let finish = |pin: &Path, exit| {
+            result(
+                &fixture.root,
+                &[
+                    "workflow",
+                    "finish",
+                    task,
+                    "--apply",
+                    "--remote",
+                    "origin",
+                    "--expected-identity",
+                    pin.to_str().unwrap(),
+                    "--reviewer",
+                    "Faraday",
+                    "--review-message",
+                    package_fixture::REVIEW,
+                    "--json",
+                ],
+                exit,
+            )
+        };
+        let first = finish(paths[0], 1);
+        assert_eq!(
+            first["outcome"],
+            "partial",
+            "{}",
+            ait_core::json_support::json!({
+            "apply_status":first["data"]["apply_status"],"closeout_status":first["data"]["closeout_status"],
+            "completion":first["data"]["completion"],"next_action":first["data"]["next_action"]})
+        );
+        assert!(first["data"]["expected_identity"].is_null(), "{first}");
+        assert_eq!(first["data"]["package_identity_verified"], false);
+        assert_eq!(first["data"]["completion"]["expected_identity"], native);
+        let snapshots = fixture.snapshots();
+        let task_before = fixture.task(task);
+        let request_start = {
+            let mut state = fixture.state.lock().unwrap();
+            assert_eq!(state.batches.len(), 1);
+            assert_eq!(state.finishes.len(), 1);
+            assert_eq!(state.accepted_mutations, 1);
+            state.archive_missing = true;
+            state.requests.len()
+        };
+        let retry = finish(paths[1], 0);
+        assert_eq!(retry["outcome"], "ok");
+        assert_eq!(retry["data"]["expected_identity"], public);
+        assert_eq!(retry["data"]["completion"]["expected_identity"], native);
+        assert_eq!(fixture.snapshots(), snapshots);
+        let task_after = fixture.task(task);
+        for field in ["task_id", "status", "closed_at", "local_finish"] {
+            assert_eq!(task_after[field], task_before[field]);
+        }
+        assert_eq!(task_after["published_task_id"], "RT-0001");
+        let state = fixture.state.lock().unwrap();
+        assert_eq!(state.batches.len(), 1);
+        assert_eq!(state.finishes.len(), 2);
+        assert_eq!(state.accepted_mutations, 1);
+        assert_eq!(state.finishes[0], state.finishes[1]);
+        // Admission may re-read/register the same authority, and explicit
+        // closeout may replay the identical guarded request for its receipt.
+        // The fixture counts the actual accepted mutation separately.
+        assert!(
+            state.requests[request_start..]
+                .iter()
+                .all(|(method, path)| method == "GET"
+                    || (method == "POST"
+                        && (path.ends_with("/task-land")
+                            || path == "/v1/native/repository-authorities"))),
+            "{:?}",
+            state.requests[request_start..]
+                .iter()
+                .filter(|(method, _)| method != "GET")
+                .collect::<Vec<_>>()
+        );
+    }
+}

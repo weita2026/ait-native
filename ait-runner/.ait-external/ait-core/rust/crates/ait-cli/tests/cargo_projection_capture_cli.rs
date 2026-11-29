@@ -1,5 +1,7 @@
 #[path = "support/native_home.rs"]
 mod native_home;
+#[path = "support/cli_result.rs"]
+mod result_reader;
 
 use ait_cli::runtime::RepoRuntime;
 use ait_core::local_snapshot::{LocalSnapshotBlobReadStore, LocalSnapshotTreeReadStore};
@@ -26,7 +28,9 @@ fn json(root: &Path, args: &[&str]) -> Value {
         String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
     );
-    serde_json::from_slice(&result.stdout).unwrap()
+    serde_json::from_slice(&result.stdout)
+        .map(result_reader::data)
+        .unwrap()
 }
 
 fn start(root: &Path, edit: &Path, name: &str) -> (String, PathBuf) {
@@ -45,8 +49,6 @@ fn start(root: &Path, edit: &Path, name: &str) -> (String, PathBuf) {
             "--edit-root",
             edit.to_str().unwrap(),
             "--local",
-            "--json",
-            "--full",
         ],
     );
     (
@@ -56,6 +58,8 @@ fn start(root: &Path, edit: &Path, name: &str) -> (String, PathBuf) {
 }
 
 fn captured_config(root: &Path, snapshot: &str) -> Vec<u8> {
+    let native_snapshot = result_reader::native_id(snapshot);
+    let snapshot = native_snapshot.as_str();
     let repo = RepoRuntime::discover_from_path(root).unwrap();
     let store = repo
         .local_snapshot_operation_store::<1>(&repo.workspace_root())
@@ -79,10 +83,9 @@ fn capture(edit: &Path, task: &str, marker: &str) -> String {
             task,
             "--message",
             "Verify Cargo source bytes",
-            "--json",
         ],
     );
-    result["snapshot_id"].as_str().unwrap().into()
+    result["commit_id"].as_str().unwrap().into()
 }
 
 #[test]
@@ -91,23 +94,17 @@ fn native_task_capture_preserves_source_policy_for_ram_and_ssd_projections() {
     let base = temp.path().canonicalize().unwrap();
     let root = base.join("repo");
     fs::create_dir(&root).unwrap();
-    json(&root, &["init", "--json"]);
+    json(&root, &["init"]);
     json(
         &root,
-        &[
-            "config",
-            "set",
-            "--user-name",
-            "cargo-capture-fixture",
-            "--json",
-        ],
+        &["config", "set", "--user-name", "cargo-capture-fixture"],
     );
     let (seed_task, seed) = start(&root, &base.join("seed"), "cargo-policy-seed");
     fs::create_dir_all(seed.join(".cargo")).unwrap();
     fs::write(seed.join(".cargo/config.toml"), POLICY).unwrap();
     let seeded = capture(&seed, &seed_task, "seed");
     assert_eq!(captured_config(&seed, &seeded), POLICY.as_bytes());
-    json(&root, &["task", "finish", &seed_task, "--local", "--json"]);
+    json(&root, &["task", "finish", &seed_task, "--local"]);
 
     let (task, edit) = start(&root, &base.join("capture"), "cargo-projection-capture");
     let marker: Value =
@@ -139,5 +136,5 @@ fn native_task_capture_preserves_source_policy_for_ram_and_ssd_projections() {
     fs::write(edit.join(".cargo/config.toml"), &revised).unwrap();
     let snapshot = capture(&edit, &task, "authored source policy");
     assert_eq!(captured_config(&edit, &snapshot), revised.as_bytes());
-    json(&root, &["task", "finish", &task, "--local", "--json"]);
+    json(&root, &["task", "finish", &task, "--local"]);
 }

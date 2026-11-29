@@ -16,7 +16,7 @@ fn acting_review_args() -> Vec<&'static str> {
         "RT-1/P-01",
         "--message",
         ACTING_REVIEW_SUMMARY,
-        "--json",
+        
     ]
 }
 
@@ -82,7 +82,7 @@ fn native_acting_reviewers_require_actor_registration_and_interleave_without_tea
                 ],
             );
             assert!(!output.status.success());
-            assert!(String::from_utf8_lossy(&output.stderr)
+            assert!(cli_error_text(&output)
                 .contains("Actor-aware Remote mutation requires effective AIT config user_name"));
             assert!(state.lock().unwrap().recorded_actor_reviews.is_empty());
             assert!(log
@@ -162,10 +162,24 @@ fn native_acting_review_rejects_missing_conflicting_and_developer_callers_before
         );
         assert!(!output.status.success());
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains(reason),
+            cli_error_text(&output).contains(reason),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+    for requested in [None, Some("Einstein")] {
+        let native_state=root.join("no-native-opencode-registration");
+        let mut args = acting_review_args();
+        if let Some(name) = requested { args.extend(["--reviewer", name]); }
+        let output = command_output_with_env(root, &args, &[
+            ("CODEX_THREAD_ID", "einstein-session"),
+            ("CODEX_SESSION_ID", "einstein-session"),
+            ("OPENCODE", "1"),
+            ("OPENCODE_SESSION_ID", "ses_child"),
+            ("XDG_STATE_HOME",native_state.to_str().unwrap()),
+        ]);
+        assert!(!output.status.success());
+        assert!(cli_error_text(&output).contains("OpenCode"));
     }
     assert!(log
         .lock()
@@ -187,7 +201,7 @@ fn native_acting_review_preflights_capability_and_stops_on_untruthful_readback()
     state.lock().unwrap().unsupported_review_actor_identity = true;
     let output = command_output_with_env(root, &args, &[]);
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("review_actor_identity_v1"));
+    assert!(cli_error_text(&output).contains("review_actor_identity_v1"));
     assert!(log.lock().unwrap().iter().all(
         |request| request.method == "GET" || request.url == "/v1/native/repository-authorities"
     ));
@@ -198,7 +212,7 @@ fn native_acting_review_preflights_capability_and_stops_on_untruthful_readback()
     }
     let output = command_output_with_env(root, &args, &[]);
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("reconciliation"));
+    assert!(cli_error_text(&output).contains("reconciliation"));
     let records = state.lock().unwrap().recorded_actor_reviews.clone();
     assert_eq!(
         records.len(),
@@ -219,7 +233,7 @@ fn native_acting_review_keeps_explicit_human_approval_separate() {
     args.extend(["--reviewer", "Einstein"]);
     let rejected = command_output_with_env(root, &args, &[]);
     assert!(!rejected.status.success());
-    assert!(String::from_utf8_lossy(&rejected.stderr).contains("user_name"));
+    assert!(cli_error_text(&rejected).contains("user_name"));
     assert!(state.lock().unwrap().recorded_actor_reviews.is_empty());
     let human_args = [
         "review",
@@ -230,11 +244,11 @@ fn native_acting_review_keeps_explicit_human_approval_separate() {
         "RT-1/P-01",
         "--message",
         "functional checks passed",
-        "--json",
+        
     ];
     let output = command_output_with_env(root, &human_args, &[]);
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("user_name"));
+    assert!(cli_error_text(&output).contains("user_name"));
     assert_eq!(fs::read(root.join(".ait/config.json")).unwrap(), config);
     let config = reviewer_config(root, false, true, true);
     let result = json_output(root, &args);
@@ -242,8 +256,9 @@ fn native_acting_review_keeps_explicit_human_approval_separate() {
     assert_eq!(result["task_review"]["status"], "pending");
     assert_eq!(state.lock().unwrap().recorded_actor_reviews.len(), 1);
     let approval = json_output(root, &human_args);
-    assert_eq!(approval["reviewer"], "Human Approver");
-    assert_eq!(approval["reviewer_kind"], "user");
+    assert_eq!(approval["package_review"], false);
+    assert_eq!(approval["payload"]["reviewer"], "Human Approver");
+    assert_eq!(approval["payload"]["reviewer_kind"], "user");
     assert_eq!(fs::read(root.join(".ait/config.json")).unwrap(), config);
     handle.join().unwrap();
 }
@@ -282,12 +297,14 @@ fn native_acting_reviewer_workflow_stops_for_explicit_human_task_approval() {
             "Einstein",
             "--review-message",
             ACTING_REVIEW_SUMMARY,
-            "--json",
-            "--full",
+            
+            
         ],
         &[],
     );
-    let result = parse_json_bytes(&output.stdout);
+    let result = parse_cli_json_bytes(&output.stdout);
+    assert_eq!(result["native_outcome"], "blocked", "{result}");
+    let result = &result["native_result"];
     assert_eq!(result["apply_status"], "stopped", "{result}");
     assert!(result["apply_stopped_reason"]
         .as_str()
@@ -335,9 +352,11 @@ fn native_required_human_workflow_consumes_only_positive_user_kind_evidence() {
         let result = json_output(
             &worktree,
             &[
-                "workflow", "finish", "RT-1", "--remote", "origin", "--json", "--full",
+                "workflow", "finish", "RT-1", "--remote", "origin",  
             ],
         );
+        assert_eq!(result["native_outcome"], "ok", "{result}");
+        let result = &result["native_result"];
         assert_eq!(
             result["review"]["task_approvals"], expected,
             "required={required} kind={kind} omit={omit}: {result}"

@@ -68,7 +68,7 @@ fn role_prune_preserves_missing_and_malformed_agent_errors() {
     assert!(read_for_role_prune(temp.path(), "fixture").is_err());
     fs::remove_file(authority.join("agents_payload.bin")).unwrap();
     assert!(read_for_role_prune(temp.path(), "fixture").is_err());
-    fs::write(authority.join("agents.bin"), 2u32.to_le_bytes()).unwrap();
+    fs::write(authority.join("agents.bin"), 3u32.to_le_bytes()).unwrap();
     assert!(read_for_role_prune(temp.path(), "fixture")
         .unwrap_err()
         .contains("layout"));

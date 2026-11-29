@@ -1,6 +1,7 @@
 #![cfg(unix)]
 #[path = "support/agent_teams_cli.rs"]
 mod fixture;
+use fixture::cli_result as cli_result_contract;
 use fixture::*;
 use std::fs;
 
@@ -9,11 +10,7 @@ fn not_loaded_bound_session_is_reused_without_reload_or_replacement() {
     let t = fixture();
     fs::write(t.path().join("fake-1.not-loaded"), "").unwrap();
     let before = fs::read_to_string(t.path().join("rpc.log")).unwrap();
-    let ready = run(
-        &t,
-        &["team", "session", "ensure", "--agent", "0", "--json"],
-        true,
-    );
+    let ready = run(&t, &["team", "session", "ensure", "--agent", "0"], true);
     assert_eq!(ready["action"], "reused");
     assert_eq!(ready["session_id"], "fake-1");
     assert_eq!(ready["host_status"], "notLoaded");
@@ -30,26 +27,16 @@ fn not_loaded_bound_session_is_reused_without_reload_or_replacement() {
 #[test]
 fn on_demand_role_assignment_and_reuse() {
     let t = fixture();
-    run(
-        &t,
-        &["team", "session", "ensure", "--agent", "2", "--json"],
-        true,
-    );
+    run(&t, &["team", "session", "ensure", "--agent", "2"], true);
     let first = run(
         &t,
-        &[
-            "team", "session", "ensure", "--agent", "3", "--role", "1", "--json",
-        ],
+        &["team", "session", "ensure", "--agent", "3", "--role", "1"],
         true,
     );
-    let again = run(
-        &t,
-        &["team", "session", "ensure", "--agent", "3", "--json"],
-        true,
-    );
+    let again = run(&t, &["team", "session", "ensure", "--agent", "3"], true);
     assert_eq!(again["session_id"], first["session_id"]);
     assert_eq!(
-        run(&t, &["team", "contacts", "--json"], true)["actual_member_count"],
+        run(&t, &["team", "contacts",], true)["actual_member_count"],
         5
     );
     assert_eq!(
@@ -63,16 +50,12 @@ fn uncertain_prepare_preserves_candidate_without_duplicate_creation() {
     fs::write(t.path().join("fail-prepare"), "").unwrap();
     run(
         &t,
-        &[
-            "team", "session", "ensure", "--agent", "3", "--role", "1", "--json",
-        ],
+        &["team", "session", "ensure", "--agent", "3", "--role", "1"],
         false,
     );
     let retry = run(
         &t,
-        &[
-            "team", "session", "ensure", "--agent", "3", "--role", "1", "--json",
-        ],
+        &["team", "session", "ensure", "--agent", "3", "--role", "1"],
         false,
     );
     assert!(retry["detail"].as_str().unwrap().contains("unknown"));
@@ -81,7 +64,7 @@ fn uncertain_prepare_preserves_candidate_without_duplicate_creation() {
         "2"
     );
     assert_eq!(
-        run(&t, &["team", "contacts", "--json"], true)["actual_member_count"],
+        run(&t, &["team", "contacts",], true)["actual_member_count"],
         4
     );
 }
@@ -99,29 +82,16 @@ fn bound_recovery_preserves_valid_id_and_replaces_only_proven_missing() {
                 index,
                 "--role",
                 if index == "7" { "3" } else { "1" },
-                "--json",
             ],
             true,
         );
     }
-    let reused = run(
-        &t,
-        &["team", "session", "ensure", "--agent", "7", "--json"],
-        true,
-    );
+    let reused = run(&t, &["team", "session", "ensure", "--agent", "7"], true);
     assert_eq!(reused["session_id"], "fake-4");
     fs::write(t.path().join("bound-lost"), "").unwrap();
-    let recovered = run(
-        &t,
-        &["team", "session", "ensure", "--agent", "7", "--json"],
-        true,
-    );
+    let recovered = run(&t, &["team", "session", "ensure", "--agent", "7"], true);
     assert_eq!(recovered["session_id"], "fake-5");
-    let again = run(
-        &t,
-        &["team", "session", "ensure", "--agent", "7", "--json"],
-        true,
-    );
+    let again = run(&t, &["team", "session", "ensure", "--agent", "7"], true);
     assert_eq!(again["session_id"], "fake-5");
     assert_eq!(
         fs::read_to_string(t.path().join("count")).unwrap().trim(),
@@ -134,9 +104,7 @@ fn role_plan_sync_saves_revision_without_host_io_or_loaded_evidence_changes() {
     for id in ["2", "3"] {
         run(
             &t,
-            &[
-                "team", "session", "ensure", "--agent", id, "--role", "1", "--json",
-            ],
+            &["team", "session", "ensure", "--agent", id, "--role", "1"],
             true,
         );
     }
@@ -158,13 +126,7 @@ fn role_plan_sync_saves_revision_without_host_io_or_loaded_evidence_changes() {
 
     let sync = run(
         &t,
-        &[
-            "plan",
-            "sync",
-            "docs/roles/1_Developer.md",
-            "--local",
-            "--json",
-        ],
+        &["plan", "sync", "docs/roles/1_Developer.md", "--local"],
         true,
     );
     assert_eq!(sync["status"], "ok");
@@ -177,35 +139,23 @@ fn role_plan_sync_saves_revision_without_host_io_or_loaded_evidence_changes() {
         fs::read(t.path().join(".ait/binary-db/agents.bin")).unwrap(),
         agents
     );
-    let repeat = run(
-        &t,
-        &["plan", "sync", "docs/roles", "--local", "--json"],
-        true,
-    );
+    let repeat = run(&t, &["plan", "sync", "docs/roles", "--local"], true);
     assert_eq!(repeat["status"], "ok");
     assert!(repeat.get("role_reload").is_none());
     assert_eq!(fs::read_to_string(t.path().join("rpc.log")).unwrap(), "");
 
     // Only Newton's explicit ensure may attempt delivery; a busy host retains evidence.
-    let busy = run(
-        &t,
-        &["team", "session", "ensure", "--agent", "2", "--json"],
-        false,
-    );
+    let busy = run(&t, &["team", "session", "ensure", "--agent", "2"], false);
     assert_eq!(busy["status"], "pending");
     assert_eq!(fs::read(receipt(2)).unwrap(), before[0]);
     fs::remove_file(t.path().join("writer-busy")).unwrap();
-    let refresh = run(
-        &t,
-        &["team", "session", "ensure", "--agent", "2", "--json"],
-        true,
-    );
+    let refresh = run(&t, &["team", "session", "ensure", "--agent", "2"], true);
     assert_eq!(refresh["action"], "reused");
     assert_eq!(refresh["session_id"], "fake-2");
     assert_ne!(fs::read(receipt(2)).unwrap(), before[0]);
     assert_eq!(fs::read(receipt(3)).unwrap(), before[1]);
 
-    let directory = run(&t, &["team", "contacts", "--json"], true);
+    let directory = run(&t, &["team", "contacts"], true);
     let member = |id| {
         directory["members"]
             .as_array()
@@ -227,11 +177,7 @@ fn role_plan_sync_saves_revision_without_host_io_or_loaded_evidence_changes() {
     assert_eq!(member(2)["session_id"], "fake-2");
     assert_eq!(member(3)["session_id"], "fake-3");
     fs::write(t.path().join("rpc.log"), "").unwrap();
-    run(
-        &t,
-        &["team", "session", "ensure", "--agent", "2", "--json"],
-        true,
-    );
+    run(&t, &["team", "session", "ensure", "--agent", "2"], true);
     assert!(!fs::read_to_string(t.path().join("rpc.log"))
         .unwrap()
         .contains("thread/inject_items"));
@@ -244,11 +190,7 @@ fn role_plan_sync_saves_revision_without_host_io_or_loaded_evidence_changes() {
 #[test]
 fn active_session_plan_sync_does_not_interrupt_until_explicit_ensure() {
     let t = fixture();
-    run(
-        &t,
-        &["team", "session", "ensure", "--agent", "2", "--json"],
-        true,
-    );
+    run(&t, &["team", "session", "ensure", "--agent", "2"], true);
     let path = t.path().join("docs/roles/1_Developer.md");
     fs::write(
         &path,
@@ -259,24 +201,14 @@ fn active_session_plan_sync_does_not_interrupt_until_explicit_ensure() {
     fs::write(t.path().join("active-role"), "").unwrap();
     let sync = run(
         &t,
-        &[
-            "plan",
-            "sync",
-            "docs/roles/1_Developer.md",
-            "--local",
-            "--json",
-        ],
+        &["plan", "sync", "docs/roles/1_Developer.md", "--local"],
         true,
     );
     assert_eq!(sync["status"], "ok");
     assert!(sync.get("role_reload").is_none());
     assert!(t.path().join("active-role").exists());
     assert_eq!(fs::read_to_string(t.path().join("rpc.log")).unwrap(), "");
-    let ensured = run(
-        &t,
-        &["team", "session", "ensure", "--agent", "2", "--json"],
-        true,
-    );
+    let ensured = run(&t, &["team", "session", "ensure", "--agent", "2"], true);
     assert_eq!(ensured["action"], "reused");
     assert_eq!(ensured["session_id"], "fake-2");
     let log = fs::read_to_string(t.path().join("rpc.log")).unwrap();
@@ -290,11 +222,7 @@ fn active_session_plan_sync_does_not_interrupt_until_explicit_ensure() {
 #[test]
 fn disabled_role_plan_sync_keeps_solo_route_and_never_calls_host() {
     let t = fixture();
-    run(
-        &t,
-        &["config", "set", "--agent-teams", "disabled", "--json"],
-        true,
-    );
+    run(&t, &["config", "set", "--agent-teams", "disabled"], true);
     let agents = fs::read(t.path().join(".ait/binary-db/agents.bin")).unwrap();
     let file = t.path().join("docs/roles/1_Developer.md");
     fs::write(
@@ -303,11 +231,7 @@ fn disabled_role_plan_sync_keeps_solo_route_and_never_calls_host() {
     )
     .unwrap();
     fs::write(t.path().join("rpc.log"), "").unwrap();
-    let sync = run(
-        &t,
-        &["plan", "sync", "docs/roles", "--local", "--json"],
-        true,
-    );
+    let sync = run(&t, &["plan", "sync", "docs/roles", "--local"], true);
     assert_eq!(sync["status"], "ok");
     assert!(sync.get("role_reload").is_none());
     assert_eq!(fs::read_to_string(t.path().join("rpc.log")).unwrap(), "");
@@ -315,10 +239,7 @@ fn disabled_role_plan_sync_keeps_solo_route_and_never_calls_host() {
         fs::read(t.path().join(".ait/binary-db/agents.bin")).unwrap(),
         agents
     );
-    assert_eq!(
-        run(&t, &["team", "contacts", "--json"], true)["team_enabled"],
-        false
-    );
+    assert_eq!(run(&t, &["team", "contacts",], true)["team_enabled"], false);
     assert!(fs::read_to_string(t.path().join("AGENTS.md"))
         .unwrap()
         .contains("scope=`local`"));
@@ -327,11 +248,7 @@ fn disabled_role_plan_sync_keeps_solo_route_and_never_calls_host() {
 #[test]
 fn contacts_rejects_loaded_evidence_that_changes_during_host_inspection() {
     let t = fixture();
-    run(
-        &t,
-        &["team", "session", "ensure", "--agent", "2", "--json"],
-        true,
-    );
+    run(&t, &["team", "session", "ensure", "--agent", "2"], true);
     let codex = t.path().join("bin/codex");
     let receipt = t
         .path()
@@ -347,13 +264,13 @@ fn contacts_rejects_loaded_evidence_that_changes_during_host_inspection() {
     assert!(source.contains(branch));
     fs::write(&codex, source.replacen(branch, &mutation, 1)).unwrap();
     fs::write(marker, "").unwrap();
-    let changed = run(&t, &["team", "contacts", "--json"], false);
+    let changed = run(&t, &["team", "contacts"], false);
     assert_eq!(changed["status"], "blocked");
     assert!(changed["detail"]
         .as_str()
         .unwrap()
         .contains("Directory changed"));
-    let fresh = run(&t, &["team", "contacts", "--json"], true);
+    let fresh = run(&t, &["team", "contacts"], true);
     let member = fresh["members"]
         .as_array()
         .unwrap()
@@ -372,9 +289,7 @@ fn known_missing_pending_candidate_recovers_automatically_but_inventory_ambiguit
     fs::copy(op.join("agent-0.host"), op.join("agent-3.host")).unwrap();
     fs::write(op.join("agent-3.pending"), "lost").unwrap();
     let before = fs::read(t.path().join(".ait/binary-db/agents.bin")).unwrap();
-    let args = [
-        "team", "session", "ensure", "--agent", "3", "--role", "1", "--json",
-    ];
+    let args = ["team", "session", "ensure", "--agent", "3", "--role", "1"];
     for marker in ["listed-candidate", "archived-candidate", "bad-cursor"] {
         fs::write(t.path().join(marker), "").unwrap();
         run(&t, &args, false);
@@ -413,7 +328,7 @@ fn known_missing_pending_candidate_recovers_automatically_but_inventory_ambiguit
 fn unavailable_archived_mismatched_or_still_listed_bound_session_is_not_replaced() {
     let t = fixture();
     let before = fs::read(t.path().join(".ait/binary-db/agents.bin")).unwrap();
-    let args = ["team", "session", "ensure", "--agent", "0", "--json"];
+    let args = ["team", "session", "ensure", "--agent", "0"];
     for mode in ["denied", "archived", "mismatch"] {
         fs::write(t.path().join("health-mode"), mode).unwrap();
         run(&t, &args, false);
@@ -462,24 +377,16 @@ fn concurrent_ensure_retries_same_identity(t: &tempfile::TempDir, args: &[&str],
     assert!(
         first.status.success(),
         "{}",
-        String::from_utf8_lossy(&first.stderr)
+        cli_result_contract::messages(&first)
     );
-    let first = ait_core::json_support::JsonCodec::parse_slice_with_error_prefix(
-        &first.stdout,
-        "first ensure",
-    )
-    .unwrap();
+    let first = cli_result_contract::output_data(&first);
     assert_eq!(first["session_id"], expected);
     let second = second.unwrap();
     assert!(
         !second.status.success(),
         "concurrent ensure unexpectedly acquired preparation"
     );
-    let second = ait_core::json_support::JsonCodec::parse_slice_with_error_prefix(
-        &second.stdout,
-        "second ensure",
-    )
-    .unwrap();
+    let second = cli_result_contract::output_data(&second);
     assert_eq!(second["status"], "pending");
     assert_eq!(run(t, args, true)["session_id"], expected);
 }
@@ -489,9 +396,7 @@ fn concurrent_creation_then_retry_does_not_create_duplicate() {
     let t = fixture();
     concurrent_ensure_retries_same_identity(
         &t,
-        &[
-            "team", "session", "ensure", "--agent", "3", "--role", "1", "--json",
-        ],
+        &["team", "session", "ensure", "--agent", "3", "--role", "1"],
         "fake-2",
     );
     assert_eq!(
@@ -514,7 +419,6 @@ fn concurrent_missing_recovery_then_retry_does_not_create_duplicate() {
                 index,
                 "--role",
                 if index == "7" { "3" } else { "1" },
-                "--json",
             ],
             true,
         );
@@ -522,7 +426,7 @@ fn concurrent_missing_recovery_then_retry_does_not_create_duplicate() {
     fs::write(t.path().join("bound-lost"), "").unwrap();
     concurrent_ensure_retries_same_identity(
         &t,
-        &["team", "session", "ensure", "--agent", "7", "--json"],
+        &["team", "session", "ensure", "--agent", "7"],
         "fake-5",
     );
     assert_eq!(
@@ -538,12 +442,12 @@ fn removed_recovery_options_are_rejected_without_mutation() {
     for option in ["--recover-session", "--recover-pending"] {
         let output = command(&t)
             .args([
-                "team", "session", "ensure", "--agent", "0", option, "fake-1", "--json",
+                "team", "session", "ensure", "--agent", "0", option, "fake-1",
             ])
             .output()
             .unwrap();
         assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("unexpected argument"));
+        assert!(cli_result_contract::messages(&output).contains("unexpected argument"));
     }
     assert_eq!(
         fs::read(t.path().join(".ait/binary-db/agents.bin")).unwrap(),
@@ -558,19 +462,11 @@ fn removed_recovery_options_are_rejected_without_mutation() {
 #[test]
 fn disabled_ensure_preserves_solo_and_does_not_contact_host() {
     let t = fixture();
-    run(
-        &t,
-        &["config", "set", "--agent-teams", "disabled", "--json"],
-        true,
-    );
+    run(&t, &["config", "set", "--agent-teams", "disabled"], true);
     let before = fs::read(t.path().join(".ait/binary-db/agents.bin")).unwrap();
     fs::write(t.path().join("rpc.log"), "").unwrap();
     assert_eq!(
-        run(
-            &t,
-            &["team", "session", "ensure", "--agent", "0", "--json"],
-            false
-        )["status"],
+        run(&t, &["team", "session", "ensure", "--agent", "0",], false)["status"],
         "pending"
     );
     assert_eq!(fs::read_to_string(t.path().join("rpc.log")).unwrap(), "");
@@ -592,11 +488,7 @@ fn unavailable_host_preserves_binding_without_new_pending_candidate() {
         t.path().join("bin/codex-unavailable"),
     )
     .unwrap();
-    let result = run(
-        &t,
-        &["team", "session", "ensure", "--agent", "0", "--json"],
-        false,
-    );
+    let result = run(&t, &["team", "session", "ensure", "--agent", "0"], false);
     assert_eq!(result["status"], "pending");
     assert_eq!(
         fs::read(t.path().join(".ait/binary-db/agents.bin")).unwrap(),

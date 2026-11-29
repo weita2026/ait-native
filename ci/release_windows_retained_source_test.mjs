@@ -627,8 +627,19 @@ foreach ($item in @(Rows $entries $null)) {
     assert.match(program, /-pvr -pd -noshell -netsyms:no/);
     assert.doesNotMatch(program, /-pv -p /, "stack capture must not suspend the owned target");
     checkStackAttribution(program);
-    const simulation = `const fs=require('node:fs');fs.writeSync(2,'[native-observe] ready root=${rootId} watcher='+process.pid+'\\n');setInterval(()=>{if(fs.existsSync(${JSON.stringify(stop)})){fs.writeSync(2,'[native-observe] stopped root=${rootId} watcher='+process.pid+'\\n');process.exit(0)}},10);`;
-    const child = spawn(process.execPath, ["-e", simulation], options);
+    const simulation = `
+      const fs = require("node:fs");
+      const [rootId, stop] = process.argv.slice(1);
+      const identity = " root=" + rootId + " watcher=" + process.pid + "\\n";
+      fs.writeSync(2, "[native-observe] ready" + identity);
+      setInterval(() => {
+        if (fs.existsSync(stop)) {
+          fs.writeSync(2, "[native-observe] stopped" + identity);
+          process.exit(0);
+        }
+      }, 10);
+    `;
+    const child = spawn(process.execPath, ["-e", simulation, "--", String(rootId), stop], options);
     const kill = child.kill.bind(child); child.kill = signal => { forcedObserverStops++; return kill(signal); };
     observers.push({ child, closed: new Promise(resolve => child.once("close", resolve)) });
     return child;

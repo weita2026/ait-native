@@ -1368,73 +1368,15 @@ test("real closeout HTTP adapter preserves receipt filtering, compact statement 
   });
 });
 
-test("real runtime and manifest normalizers retain schemas, issues and retirement boundaries", () => {
+test("real language binding metadata and repository retirement blockers preserve native shape", () => {
   const runtime = new NativeRuntime();
   assert.deepEqual(runtime.languageBindingInfo(), runtime.bindingInfo());
-  const state = runtime.runtimeBindingStateDefaultPayload();
-  assert.equal(typeof state.surface_bindings, "object");
-  const normalized = runtime.runtimeBindingStateNormalizeDocument({ version: 2, chats: { legacy: { session_id: "retired" } }, surface_bindings: {} });
-  assert.equal(normalized.ir_version, runtime.runtimeBindingStateIrVersion());
-  assert.equal(normalized.state.chats, undefined);
-  assert.equal(typeof runtime.runtimeBindingStateSchema(), "object");
-  assert.deepEqual(runtime.workerManifestDefaultConfig(), { version: 1, workers: {} });
-  assert.equal(runtime.workerManifestSchema().properties.ir_version.const, runtime.workerManifestIrVersion());
-  const malformed = runtime.workerManifestNormalizeDocument({ version: "bad", workers: {
-    "telegram/main": { kind: 123, token: 99 },
-  } }, "/fixture/manifest.json");
-  assert.equal(malformed.ir_version, runtime.workerManifestIrVersion());
-  assert.equal(malformed.config.workers["telegram/main"].token, null);
-  assert.ok(malformed.issues.length > 0);
-  assert.equal(runtime.workerManifestSelectTelegramWorker({ workers: {
-    "telegram/main": { name: "main" }, "telegram/side": { name: "side" },
-  } }, "side").name, "side");
-  assert.equal(runtime.workerManifestSelectTelegramWorker({ workers: {} }, "missing"), null);
   assert.deepEqual(runtime.projectRepoRetireRuntimeBlockers({
     active_agent_runtime_rows: [{ runtime_kind: "agent_run", status: "active" }, { runtime_kind: "agent_run", status: "active", count: 2 }],
     active_planning_runtime_rows: [{ status: "active" }],
   }), { active_agent_runtime_groups: [{ runtime_kind: "agent_run", status: "active", count: 3 }],
     active_planning_runtime_groups: [{ status: "active", count: 1 }] });
   assert.throws(() => runtime.projectRepoRetireRuntimeBlockers([]), nativeFailure);
-  const addon = runtime.loadAddon();
-  for (const name of [
-    "aitAgentWebRuntimeExecute", "aitAgentEnvFileLoad", "aitAgentTelegramWorkflowNotificationFormat",
-    "aitAgentTelegramTurnInputPlan", "aitAgentTelegramMessageDeliveryExecute", "aitAgentTelegramWorkflowQueryPlan",
-  ]) assert.equal(name in addon, false);
-});
-
-test("real transport data helpers preserve native identity, signed message IDs and compaction", () => {
-  const runtime = new NativeRuntime();
-  assert.equal(runtime.transportEnvelopeIrVersion(), "ait.transport_envelope.v2");
-  const schema = runtime.encodeJson(runtime.transportEnvelopeSchema());
-  assert.match(schema, /conversation_key/);
-  assert.doesNotMatch(schema, /session_metadata|shared_session/);
-  const binding = runtime.transportEnvelopeBuildBindingMetadata({
-    transport: "discord", surfaceId: "C123", conversationKey: "discord:C123:TH999", threadId: "TH999",
-    replyTarget: { channel_id: "C123", thread_id: "TH999" }, metadataExtra: { tenant: "fixture", transport: "cannot-override" },
-  });
-  assert.equal(binding.transport, "discord");
-  assert.equal(binding.conversation_key, "discord:C123:TH999");
-  assert.equal(binding.tenant, "fixture");
-  const ids = [9007199254740993n, 9223372036854775807n];
-  const event = runtime.transportEnvelopeBuildEventEnvelope({
-    transport: "telegram", actorIdentity: "telegram:fixture", channelId: "123", text: "Metadata fixture",
-    messageId: ids[0], messageIds: [...ids, ids[0], 0, 9223372036854775808n],
-    attachments: [{ media_kind: "music", file_id: "fixture-file", duration: 42 }],
-  });
-  assert.deepEqual(event.message.message_ids, ids);
-  assert.equal(event.message.attachments[0].kind, "music");
-  const compactEvent = runtime.transportEnvelopeCompactEventEnvelope(event);
-  assert.deepEqual(compactEvent.message.message_ids, ids);
-  assert.equal(compactEvent.channel.channel_id, "123");
-  const reply = runtime.transportEnvelopeBuildReplyEnvelope({
-    transport: "slack", channelId: "C123", text: "Metadata fixture", threadId: "T456",
-    replyToMessageId: ids[0], replyToMessageIds: [...ids, ids[0]], metadata: { marker: "fixture" },
-  });
-  assert.equal(reply.delivery_kind, "chat_reply");
-  assert.deepEqual(reply.reply_to.message_ids, ids);
-  const compactReply = runtime.transportEnvelopeCompactReplyEnvelope(reply);
-  assert.equal(compactReply.target.thread_id, "T456");
-  assert.deepEqual(compactReply.reply_to.message_ids, ids);
 });
 
 test("real usage helpers extract and aggregate temporary JSONL with native scope and file errors", async (context) => {

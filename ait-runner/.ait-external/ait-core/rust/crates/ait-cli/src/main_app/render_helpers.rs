@@ -101,7 +101,7 @@ pub(crate) fn compact_status_payload(payload: &JsonValue) -> JsonValue {
         },
         "worktree": worktree,
         "next_action": next_action,
-        "evidence": compact_evidence("ait status --json --full"),
+        "evidence": compact_evidence("ait status"),
     })
 }
 
@@ -113,7 +113,7 @@ fn compact_evidence(command: impl Into<String>) -> JsonValue {
 
 fn compact_evidence_for_id(prefix: &str, id: Option<&str>) -> JsonValue {
     match id.map(str::trim).filter(|value| !value.is_empty()) {
-        Some(id) => compact_evidence(format!("{prefix} {id} --json")),
+        Some(id) => compact_evidence(format!("{prefix} {id}")),
         None => JsonValue::Null,
     }
 }
@@ -179,7 +179,7 @@ pub(crate) fn compact_snapshot_create_payload(payload: &JsonValue) -> JsonValue 
         "parent_snapshot_id": cloned_field(payload, "parent_snapshot_id"),
         "message": cloned_field(payload, "message"),
         "evidence": compact_evidence_for_id(
-            "ait snapshot show",
+            "ait commit show",
             payload.get("snapshot_id").and_then(JsonValue::as_str),
         ),
     })
@@ -348,19 +348,6 @@ fn compact_post_finish_hooks(payload: &JsonValue) -> JsonValue {
     summary
 }
 
-fn print_bounded_evidence(
-    rows: &[JsonValue],
-    columns: &[&str],
-    show_all: bool,
-    limit: usize,
-    all_command: &str,
-) {
-    println!(
-        "{}",
-        bounded_evidence_text(rows, columns, show_all, limit, all_command)
-    );
-}
-
 fn bounded_evidence_text(
     rows: &[JsonValue],
     columns: &[&str],
@@ -506,13 +493,13 @@ fn agent_list_json_payload(
     JsonValue::Array(selected)
 }
 
-fn scoped_all_command(base: &str, local: bool, remote: Option<&str>) -> String {
+pub(crate) fn scoped_all_command(base: &str, local: bool, remote: Option<&str>) -> String {
     let mut command = format!("{base} --all");
     if local {
         command.push_str(" --local");
     } else if let Some(remote) = remote.filter(|value| !value.trim().is_empty()) {
         command.push_str(" --remote ");
-        command.push_str(remote);
+        command.push_str(&shell_quote_text(remote));
     }
     command
 }
@@ -637,14 +624,43 @@ pub(crate) fn result_text(
     payload: &JsonValue,
     fields: &[&str],
 ) -> Result<String, String> {
-    let obj = payload
+    let command = crate::cli_result::legacy_title_command(title);
+    let public = command
+        .map(|command| crate::cli_result::project_owned_data(command, payload))
+        .transpose()?;
+    let obj = public
+        .as_ref()
+        .unwrap_or(payload)
         .as_object()
         .ok_or_else(|| format!("{title} payload must decode to an object."))?;
     let rows = fields
         .iter()
-        .map(|field| (*field, string_field(obj.get(*field))))
+        .map(|field| {
+            (
+                command
+                    .map(|command| crate::cli_result::public_field_name(command, field))
+                    .unwrap_or(field),
+                string_field(
+                    obj.get(
+                        command
+                            .map(|command| crate::cli_result::public_field_name(command, field))
+                            .unwrap_or(field),
+                    ),
+                ),
+            )
+        })
         .collect::<Vec<_>>();
-    Ok(crate::render::key_values_text(title, &rows))
+    let canonical_title = command.map(|command| {
+        if command == crate::cli_result::CliCommandId::CommitCreate {
+            "ait commit".into()
+        } else {
+            format!("ait {}", command.as_str().replace('.', " "))
+        }
+    });
+    Ok(crate::render::key_values_text(
+        canonical_title.as_deref().unwrap_or(title),
+        &rows,
+    ))
 }
 
 fn emit_result(
@@ -673,7 +689,9 @@ pub(crate) fn status_result_text(payload: &JsonValue) -> Result<String, String> 
         .as_object()
         .ok_or_else(|| "status payload must decode to an object.".to_string())?;
     let current_line = string_field(obj.get("current_line"));
-    let head_snapshot = string_field(obj.get("head_snapshot_id"));
+    let head_snapshot =
+        crate::commit_identity::public_commit_id(&string_field(obj.get("head_snapshot_id")))
+            .into_owned();
     let line = if current_line.is_empty() {
         head_snapshot
     } else if head_snapshot.is_empty() {
@@ -694,7 +712,7 @@ pub(crate) fn status_result_text(payload: &JsonValue) -> Result<String, String> 
     let mut rows = vec![
         ("repo", string_field(obj.get("repo_name"))),
         ("worktree", string_field(obj.get("worktree_name"))),
-        ("line", line),
+        ("branch", line),
         ("workspace", workspace),
     ];
 
@@ -1020,6 +1038,9 @@ fn emit_task_audit_result(
 }
 
 pub(crate) fn task_audit_result_text(task_id: &str, payload: &JsonValue) -> Result<String, String> {
+    let public =
+        crate::cli_result::public_text_data(crate::cli_result::CliCommandId::TaskAudit, payload)?;
+    let payload = &public;
     let change_rows = payload.get("changes").and_then(JsonValue::as_array);
     let active = change_rows.map_or(0, |rows| {
         rows.iter()
@@ -1125,7 +1146,7 @@ pub(crate) fn task_audit_result_text(task_id: &str, payload: &JsonValue) -> Resu
     if active > 1 {
         output.push('\n');
         output.push_str("\nmultiple internal work records: no public selector is available");
-        output.push_str(&format!("\nevidence: ait task audit {task_id} --json"));
+        output.push_str(&format!("\nevidence: ait task audit {task_id}"));
     }
     Ok(output)
 }
@@ -1168,27 +1189,11 @@ pub(crate) fn review_code_submit_text(payload: &JsonValue) -> Result<String, Str
     ))
 }
 
-fn emit_review_code_template_result(payload: &JsonValue, json_output: bool) -> Result<(), String> {
-    if json_output {
-        return print_json(payload);
-    }
-    println!("{}", review_code_template_text(payload)?);
-    Ok(())
-}
-
 pub(crate) fn review_code_template_text(payload: &JsonValue) -> Result<String, String> {
     let obj = payload
         .as_object()
         .ok_or_else(|| "review code template payload must decode to an object.".to_string())?;
     Ok(string_field(obj.get("template")))
-}
-
-fn emit_review_show_result(payload: &JsonValue, json_output: bool) -> Result<(), String> {
-    if json_output {
-        return print_json(&compact_review_show_payload(payload));
-    }
-    println!("{}", review_show_text(payload)?);
-    Ok(())
 }
 
 pub(crate) fn review_show_text(payload: &JsonValue) -> Result<String, String> {
@@ -1239,14 +1244,6 @@ pub(crate) fn review_show_text(payload: &JsonValue) -> Result<String, String> {
         ));
     }
     Ok(output)
-}
-
-fn emit_policy_show_result(payload: &JsonValue, json_output: bool) -> Result<(), String> {
-    if json_output {
-        return print_json(&compact_policy_show_payload(payload));
-    }
-    println!("{}", policy_show_text(payload)?);
-    Ok(())
 }
 
 pub(crate) fn policy_show_text(payload: &JsonValue) -> Result<String, String> {
@@ -1406,6 +1403,9 @@ pub(crate) fn task_start_progress_line(payload: &JsonValue) -> Option<String> {
 }
 
 pub(crate) fn task_start_result_text(payload: &JsonValue) -> Result<String, String> {
+    let public =
+        crate::cli_result::public_text_data(crate::cli_result::CliCommandId::TaskStart, payload)?;
+    let payload = &public;
     let obj = payload
         .as_object()
         .ok_or_else(|| "task start payload must decode to an object.".to_string())?;
@@ -1464,7 +1464,7 @@ fn emit_snapshot_create_result(
         };
     }
     emit_result(
-        "ait-cli snapshot create",
+        "ait-cli commit",
         payload,
         false,
         &[
@@ -1532,6 +1532,10 @@ fn emit_worktree_status_result(
 }
 
 pub(crate) fn worktree_status_text(payload: &JsonValue, verbose: bool) -> Result<String, String> {
+    let payload = crate::cli_result::public_text_data(
+        crate::cli_result::CliCommandId::WorktreeStatus,
+        payload,
+    )?;
     let mut output = Vec::new();
     let obj = payload
         .as_object()
@@ -1551,7 +1555,7 @@ pub(crate) fn worktree_status_text(payload: &JsonValue, verbose: bool) -> Result
     };
     let mut rows = vec![
         ("worktree", string_field(obj.get("worktree_name"))),
-        ("line", line),
+        ("branch", line),
         (
             "workspace",
             if changed_count == 0 {
@@ -1565,7 +1569,10 @@ pub(crate) fn worktree_status_text(payload: &JsonValue, verbose: bool) -> Result
         rows.extend([
             ("root", string_field(obj.get("workspace_root"))),
             ("baseline source", string_field(obj.get("baseline_source"))),
-            ("baseline line", string_field(obj.get("baseline_line_name"))),
+            (
+                "baseline branch",
+                string_field(obj.get("baseline_line_name")),
+            ),
         ]);
     }
     output.push(crate::render::key_values_text("ait worktree status", &rows));
@@ -1581,28 +1588,11 @@ pub(crate) fn worktree_status_text(payload: &JsonValue, verbose: bool) -> Result
                 DEFAULT_AGENT_TEXT_LIST_LIMIT,
                 changed_paths.len()
             ));
-            output.push("more: ait worktree status --json".to_string());
+            output.push("more: ait worktree status".to_string());
         }
         output.push("next: ait diff".to_string());
     }
     Ok(output.join("\n"))
-}
-
-fn emit_line_list_result(
-    payload: &JsonValue,
-    json_output: bool,
-    show_all: bool,
-    remote: Option<&str>,
-    current_line: &str,
-) -> Result<(), String> {
-    if json_output {
-        return print_json(payload);
-    }
-    println!(
-        "{}",
-        line_list_text(payload, show_all, remote, current_line)?
-    );
-    Ok(())
 }
 
 pub(crate) fn line_list_text(
@@ -1629,10 +1619,17 @@ pub(crate) fn line_list_text(
             }
         }
     }
-    let all_command = scoped_all_command("ait line list", false, remote);
+    let public = crate::cli_result::project_owned_data(
+        crate::cli_result::CliCommandId::BranchList,
+        &json!({"items":rows}),
+    )?;
+    let rows = public["items"]
+        .as_array()
+        .ok_or("Branch inventory presentation must contain rows")?;
+    let all_command = scoped_all_command("ait branch list", false, remote);
     Ok(agent_list_text(
-        &rows,
-        &["line_name", "status", "head_snapshot_id"],
+        rows,
+        &["branch_name", "status", "head_commit_id"],
         show_all,
         &[],
         None,
@@ -1666,6 +1663,14 @@ fn emit_line_cleanup_result(
     Ok(())
 }
 
+fn branch_text_rows(rows: &[JsonValue]) -> Result<Vec<JsonValue>, String> {
+    rows.iter()
+        .map(|row| {
+            crate::cli_result::project_owned_data(crate::cli_result::CliCommandId::BranchShow, row)
+        })
+        .collect()
+}
+
 pub(crate) fn line_cleanup_text(
     payload: &JsonValue,
     show_all: bool,
@@ -1679,7 +1684,7 @@ pub(crate) fn line_cleanup_text(
         .as_object()
         .ok_or_else(|| "line cleanup payload must decode to an object.".to_string())?;
     blocks.push(crate::render::key_values_text(
-        "ait-cli line cleanup",
+        "ait-cli branch cleanup",
         &[
             ("mode", string_field(obj.get("mode"))),
             ("idle_for", string_field(obj.get("idle_for"))),
@@ -1691,7 +1696,7 @@ pub(crate) fn line_cleanup_text(
             ("archived_count", string_field(obj.get("archived_count"))),
         ],
     ));
-    let mut all_command = format!("ait line cleanup --idle-for {idle_for}");
+    let mut all_command = format!("ait branch cleanup --idle-for {idle_for}");
     if let Some(kind) = cleanup_kind.filter(|value| !value.trim().is_empty()) {
         all_command.push_str(&format!(" --kind {kind}"));
     }
@@ -1714,22 +1719,23 @@ pub(crate) fn line_cleanup_text(
     };
     if let Some(rows) = obj.get(rows_key).and_then(JsonValue::as_array) {
         if !rows.is_empty() {
+            let display_rows = branch_text_rows(rows)?;
             blocks.push(String::new());
             blocks.push(
                 if applied {
-                    "archived lines"
+                    "archived branches"
                 } else {
                     "cleanup candidates"
                 }
                 .to_string(),
             );
             blocks.push(bounded_evidence_text(
-                rows,
+                &display_rows,
                 if applied {
-                    &["line_name", "status", "head_snapshot_id", "archived_at"]
+                    &["branch_name", "status", "head_commit_id", "archived_at"]
                 } else {
                     &[
-                        "line_name",
+                        "branch_name",
                         "lifecycle_kind",
                         "cleanup_policy",
                         "last_activity_at",
@@ -1783,10 +1789,11 @@ pub(crate) fn line_cleanup_text(
                             .cmp(&string_field(right.get("line_name")))
                     })
             });
+            let protected_rows = branch_text_rows(&protected_rows)?;
             blocks.push(String::new());
             blocks.push("protected examples".to_string());
             let columns = [
-                "line_name",
+                "branch_name",
                 "lifecycle_kind",
                 "cleanup_policy",
                 "protected_reason",
@@ -1823,7 +1830,7 @@ pub(crate) fn line_cleanup_text(
         .unwrap_or(0);
     if protected_count > 0 && !include_protected {
         let mut inspect_command =
-            format!("ait line cleanup --idle-for {idle_for} --include-protected");
+            format!("ait branch cleanup --idle-for {idle_for} --include-protected");
         if let Some(kind) = cleanup_kind.filter(|value| !value.trim().is_empty()) {
             inspect_command.push_str(&format!(" --kind {kind}"));
         }

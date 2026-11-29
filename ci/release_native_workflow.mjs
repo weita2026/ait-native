@@ -1,4 +1,8 @@
 // Consume native workflow results. These checks add no workflow authority.
+import { createHash } from "node:crypto";
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
+import { gzipSync, gunzipSync, inflateRawSync } from "node:zlib";
 import { nativeCommitId } from "./release_runner_dependency.mjs";
 
 const SNAPSHOT = /^SNP-[0-9A-F]{12}$/;
@@ -9,6 +13,63 @@ const PUBLIC_TARGET_KEYS = ["target_branch", "target_branch_id"];
 const PUBLIC_PACKAGE_KEYS = ["repository_index", "package_hash", "worker_job_index", "base_commit_id", "revision_commit_id"];
 const isVocabularyEnvelope = value => typeof value?.contract === "string" && value.contract.startsWith("ait-cli-result/");
 const CLI_METADATA_BEGIN = Buffer.from("AIT_CLI_METADATA_V1_BEGIN\0");
+export const CLI_INVENTORY_PATHS = Object.freeze({
+  core: "rust/crates/ait-cli/tests/fixtures/language_cli_inventory.json",
+  node: "lib/cli-control-metadata.json",
+  python: "src/ait_python/_cli_metadata.json.gz",
+});
+const MAX_CLI_INVENTORY_BYTES = 32 * 1024 * 1024;
+const CLI_INVENTORY_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+export function cliInventoryText(bytes, compressed) {
+  if (!compressed) return CLI_INVENTORY_UTF8.decode(bytes);
+  // The packed Python inventory has one gzip member with a fixed header.
+  if (bytes.length <= 18 || !bytes.subarray(0, 8).equals(Buffer.from("1f8b080000000000", "hex"))) {
+    throw new Error("Python CLI inventory has an unexpected gzip header");
+  }
+  const payload = bytes.subarray(10, -8);
+  const { engine } = inflateRawSync(payload, { info: true, maxOutputLength: MAX_CLI_INVENTORY_BYTES });
+  if (engine.bytesWritten !== payload.length) throw new Error("Python CLI inventory has extra gzip data");
+  return CLI_INVENTORY_UTF8.decode(gunzipSync(bytes, { maxOutputLength: MAX_CLI_INVENTORY_BYTES }));
+}
+
+export function projectCliInventoryAsset(bytes, from, to, compressed) {
+  const text = cliInventoryText(bytes, compressed);
+  const projected = projectCoreCliInventoryVersion(text, from, to);
+  if (projected === text) return bytes;
+  if (!compressed) return Buffer.from(projected);
+  const encoded = gzipSync(projected, { level: 6 });
+  return Buffer.concat([bytes.subarray(0, 10), encoded.subarray(10)]);
+}
+
+export function projectCoreCliInventoryVersion(text, from, to) {
+  const metadata = JSON.parse(text);
+  const control = metadata?.controls?.version;
+  const result = control?.result;
+  if (metadata?.schema !== "ait.language-cli-inventory/v1" ||
+      metadata.source_path !== "rust/crates/ait-cli/src/main_app/cli_args.rs" ||
+      !/^[0-9a-f]{64}$/.test(metadata.source_sha256 ?? "") ||
+      !Array.isArray(metadata.commands) ||
+      control?.exit_code !== 0 || result?.contract !== metadata.result_contract ||
+      !["ait-cli-result/v1", "ait-cli-result/v2"].includes(result?.contract) ||
+      result.command !== "version" || result.outcome !== "ok" || result.data?.program !== "ait" ||
+      ![from, to].includes(result.data.version)) {
+    throw new Error("Core CLI inventory version authority differs");
+  }
+  // The generated result surrounds the version value with its CLI result
+  // contract and program. Replace only these bytes, preserving the asset.
+  const authority = /("command"\s*:\s*"version"\s*,\s*"contract"\s*:\s*"ait-cli-result\/v[12]"\s*,\s*"data"\s*:\s*\{\s*"program"\s*:\s*"ait"\s*,\s*"version"\s*:\s*")([^"\\]+)(")/g;
+  const matches = [...text.matchAll(authority)];
+  if (matches.length !== 1 || matches[0][2] !== result.data.version) {
+    throw new Error("Core CLI inventory version field is missing or ambiguous");
+  }
+  const projected = text.replace(authority, (_match, prefix, _version, suffix) => prefix + to + suffix);
+  result.data.version = to;
+  if (!isDeepStrictEqual(JSON.parse(projected), metadata)) {
+    throw new Error("Core CLI inventory projection changed data outside the version authority");
+  }
+  return projected;
+}
 
 // Read an explicitly versioned public result without projecting its data or
 // changing embedded native objects. Pre-envelope readers remain source-bound.
@@ -293,6 +354,51 @@ export function workflowResult(value, command, expected = null, { readonly = fal
     throw new Error("Native execution belongs to another package/Job");
   }
   return identity;
+}
+
+const executableDigest = file => createHash("sha256").update(readFileSync(file)).digest("hex");
+
+export function writePinnedReadyLaunch(log, argv, cwd) {
+  const pinPath = argv[argv.indexOf("--expected-identity") + 1];
+  const canonicalPin = realpathSync(pinPath);
+  const launch = { argv, cwd: realpathSync(cwd), executable_sha256: executableDigest(argv[0]), canonical_pin: canonicalPin,
+    expected_identity: packageIdentity(JSON.parse(readFileSync(canonicalPin, "utf8")), { targetBound: true }) };
+  writeFileSync(log + ".argv", JSON.stringify(launch) + "\n", { flag: "wx", mode: 0o600 });
+  return launch;
+}
+
+// The retained compact result can omit both invocation labels. Its original
+// argv and selector, captured before launch, bind it to the native readbacks.
+export function capturedPinnedReady(result, invocation, options, launch = null) {
+  const envelope = workflowEnvelope(result, "ready", options);
+  const data = envelope?.data;
+  const omitsCompactPin = options.targetBound && envelope?.contract === "ait-cli-result/v2" &&
+    !Object.hasOwn(data, "expected_identity_path");
+  if (omitsCompactPin && !launch) throw new Error("Captured Ready without a selector path requires its original launch record");
+  let original = invocation.expectedIdentity;
+  if (launch) {
+    const argv = [invocation.ait, "workflow", "ready", invocation.task, "--apply", "--remote", invocation.remote,
+      "--expected-identity", invocation.pinPath];
+    if (!Array.isArray(launch.argv) || launch.argv.length !== argv.length || !argv.every((arg, index) => launch.argv[index] === arg) ||
+        launch.cwd !== realpathSync(invocation.cwd) || launch.executable_sha256 !== executableDigest(invocation.ait) ||
+        launch.canonical_pin !== realpathSync(invocation.pinPath)) {
+      throw new Error("Captured Ready launch differs from the selected executable, workspace, remote or pin path");
+    }
+    original = packageIdentity(launch.expected_identity, options);
+  }
+  if (launch && options.targetBound && envelope?.contract === "ait-cli-result/v2" &&
+      data.mode === "workflow_package" && data.native_contract === "ait-agent-action/v1" &&
+      data.task_id === invocation.task && data.requested_reference === invocation.task &&
+      !["remote_name", "binding"].some(key => Object.hasOwn(data, key)) &&
+      (omitsCompactPin || data.expected_identity_path === launch.canonical_pin)) {
+    const selected = workflowResult(result, "ready", null, options);
+    if (!selected) throw new Error("Captured Ready has no verified package");
+    if (!samePackage(selected, original, options)) repreparedPackageIdentity(original, selected, options);
+    return selected;
+  }
+  return workflowResult(result, "ready", null, {
+    ...options, invocation: { ...invocation, pinPath: launch?.canonical_pin ?? invocation.pinPath, expectedIdentity: original },
+  });
 }
 
 function nativePackageIdentity(identity, options) {

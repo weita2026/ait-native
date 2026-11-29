@@ -1,5 +1,7 @@
 use super::*;
-use crate::workflow_expected_identity::PackageWorkflowExpectedIdentity;
+use crate::workflow_expected_identity::{
+    PackageWorkflowExpectedIdentity, WorkflowProcessPackageExpectedIdentity,
+};
 use crate::workflow_package::{EncodedWorkflowPackage, WorkflowPackageManifest};
 
 impl PlanHttpClientManager {
@@ -111,6 +113,9 @@ impl PlanHttpClientManager {
         package: &EncodedWorkflowPackage,
         recovery: Option<&PackageWorkflowExpectedIdentity>,
     ) -> PlanHttpClientResult<Value> {
+        // Validate before Actor registration or any other persistent effect.
+        crate::patchset_summary::require_aggregate_summary(manifest.summary.as_deref())
+            .map_err(PlanHttpClientError::Invalid)?;
         let actor = self.ensure_request_actor()?;
         let spec = build_prepare_workflow_package_request_spec(
             &self.config,
@@ -181,6 +186,60 @@ impl PlanHttpClientManager {
     ) -> PlanHttpClientResult<Value> {
         let actor = self.ensure_request_actor()?;
         let spec = build_workflow_package_evidence_request_spec(
+            &self.config,
+            identity,
+            operation,
+            idempotency_key,
+            actor,
+            payload,
+        )?;
+        self.execute_package_mutation(spec)
+    }
+
+    pub fn finish_workflow_package_with_target(
+        &mut self,
+        identity: &WorkflowProcessPackageExpectedIdentity,
+        mode: &str,
+    ) -> PlanHttpClientResult<Value> {
+        build_finish_workflow_package_with_target_request_spec(&self.config, identity, mode, 0)?;
+        let actor = self.ensure_request_actor()?;
+        let spec = build_finish_workflow_package_with_target_request_spec(
+            &self.config,
+            identity,
+            mode,
+            actor,
+        )?;
+        self.execute_package_mutation(spec)
+    }
+
+    pub fn abandon_workflow_package_with_target(
+        &mut self,
+        identity: &WorkflowProcessPackageExpectedIdentity,
+    ) -> PlanHttpClientResult<Value> {
+        build_abandon_workflow_package_with_target_request_spec(&self.config, identity, 0)?;
+        let actor = self.ensure_request_actor()?;
+        let spec =
+            build_abandon_workflow_package_with_target_request_spec(&self.config, identity, actor)?;
+        self.execute_package_mutation(spec)
+    }
+
+    pub fn record_workflow_package_evidence_with_target(
+        &mut self,
+        identity: &WorkflowProcessPackageExpectedIdentity,
+        operation: &str,
+        idempotency_key: &str,
+        payload: Value,
+    ) -> PlanHttpClientResult<Value> {
+        build_workflow_package_evidence_with_target_request_spec(
+            &self.config,
+            identity,
+            operation,
+            idempotency_key,
+            0,
+            payload.clone(),
+        )?;
+        let actor = self.ensure_request_actor()?;
+        let spec = build_workflow_package_evidence_with_target_request_spec(
             &self.config,
             identity,
             operation,

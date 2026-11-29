@@ -57,24 +57,13 @@ fn expected_source_fingerprint(root: &Path, inputs: Vec<(PathBuf, Vec<u8>)>) -> 
 fn seed_core_repo(root: &Path) {
     write(&root.join("rust/Cargo.toml"), "[workspace]\n");
     write(&root.join("rust/Cargo.lock"), "version = 4\n");
-    write(
-        &root.join("rust/crates/ait-agent-core/Cargo.toml"),
-        "[package]\n",
-    );
-    write(
-        &root.join("rust/crates/ait-agent-worker/Cargo.toml"),
-        "[package]\n",
-    );
+    write(&root.join("rust/crates/ait-napi/Cargo.toml"), "[package]\n");
     write(&root.join("rust/crates/ait-cli/Cargo.toml"), "[package]\n");
     write(&root.join("rust/crates/ait-core/Cargo.toml"), "[package]\n");
     write(&root.join("rust/crates/ait-py/Cargo.toml"), "[package]\n");
     write(
-        &root.join("rust/crates/ait-agent-core/src/lib.rs"),
-        "pub fn agent_core() {}\n",
-    );
-    write(
-        &root.join("rust/crates/ait-agent-worker/src/lib.rs"),
-        "pub fn agent_worker() {}\n",
+        &root.join("rust/crates/ait-napi/src/lib.rs"),
+        "pub fn node_binding() {}\n",
     );
     write(
         &root.join("rust/crates/ait-cli/src/main.rs"),
@@ -769,15 +758,13 @@ fn source_fingerprint_reads_inputs_through_source_store_trait_object() {
     let cli_ignore = cli_src.join("README.txt");
     let cli_nested = cli_src.join("nested");
     let cli_nested_lib = cli_nested.join("lib.rs");
-    let agent_core_src = root.join("rust/crates/ait-agent-core/src");
-    let agent_worker_src = root.join("rust/crates/ait-agent-worker/src");
+    let napi_src = root.join("rust/crates/ait-napi/src");
     let core_src = root.join("rust/crates/ait-core/src");
     let py_src = root.join("rust/crates/ait-py/src");
     let store = FakeCurrentSourceNativeCacheSourceStore {
         exists: BTreeMap::from_iter([(path_text(&cargo_toml), true), (path_text(&cli_toml), true)]),
         directories: BTreeMap::from_iter([
-            (path_text(&agent_core_src), false),
-            (path_text(&agent_worker_src), false),
+            (path_text(&napi_src), false),
             (path_text(&cli_src), true),
             (path_text(&core_src), false),
             (path_text(&py_src), false),
@@ -836,11 +823,7 @@ fn source_fingerprint_reads_inputs_through_source_store_trait_object() {
             format!("exists:{}", path_text(&root.join("rust/Cargo.lock"))),
             format!(
                 "exists:{}",
-                path_text(&root.join("rust/crates/ait-agent-core/Cargo.toml"))
-            ),
-            format!(
-                "exists:{}",
-                path_text(&root.join("rust/crates/ait-agent-worker/Cargo.toml"))
+                path_text(&root.join("rust/crates/ait-napi/Cargo.toml"))
             ),
             format!(
                 "exists:{}",
@@ -854,8 +837,7 @@ fn source_fingerprint_reads_inputs_through_source_store_trait_object() {
                 "exists:{}",
                 path_text(&root.join("rust/crates/ait-py/Cargo.toml"))
             ),
-            format!("is-dir:{}", path_text(&agent_core_src)),
-            format!("is-dir:{}", path_text(&agent_worker_src)),
+            format!("is-dir:{}", path_text(&napi_src)),
             format!("is-dir:{}", path_text(&cli_src)),
             format!("read-dir:{}", path_text(&cli_src)),
             format!("read-dir:{}", path_text(&cli_nested)),
@@ -936,18 +918,18 @@ fn core_source_fingerprint_changes_with_rust_inputs_only() {
     let changed_core = current_core_source_fingerprint(&core).unwrap();
     assert_ne!(changed_core, nested);
     write(
-        &core.join("rust/crates/ait-agent-core/src/runtime.rs"),
-        "pub fn changed_agent_core() {}\n",
+        &core.join("rust/crates/ait-napi/src/runtime.rs"),
+        "pub fn changed_node_binding() {}\n",
     );
-    let changed_agent_core = current_core_source_fingerprint(&core).unwrap();
-    assert_ne!(changed_agent_core, changed_core);
+    let changed_node_binding = current_core_source_fingerprint(&core).unwrap();
+    assert_ne!(changed_node_binding, changed_core);
     write(
-        &core.join("rust/crates/ait-agent-worker/src/runner.rs"),
-        "pub fn changed_agent_worker() {}\n",
+        &core.join("rust/crates/ait-py/src/lib.rs"),
+        "pub fn changed_python_binding() {}\n",
     );
     assert_ne!(
         current_core_source_fingerprint(&core).unwrap(),
-        changed_agent_core
+        changed_node_binding
     );
     fs::remove_dir_all(root).unwrap();
 }
@@ -1681,17 +1663,19 @@ fn canonical_core_build_refreshes_every_consumer_artifact_after_cargo_succeeds()
         .find("refresh_build_artifact_mtimes() {")
         .expect("artifact refresh function");
     let function_end = script[function_start..]
-        .find("\n}\n\ncargo_target_size()")
+        .find("\n}\n\nresolve_native_artifact()")
         .map(|offset| function_start + offset)
         .expect("artifact refresh function end");
     let refresh_function = &script[function_start..function_end];
 
     for artifact in [
         "ait-cli",
-        "ait-agent",
-        "ait-agent.exe",
-        "ait-agent-worker",
-        "ait-agent-worker.exe",
+        "ait-cli.exe",
+        "aitk",
+        "aitk.exe",
+        "libait_napi.dylib",
+        "libait_napi.so",
+        "ait_napi.dll",
         "libait_py.dylib",
         "libait_py.so",
         "ait_py.dll",

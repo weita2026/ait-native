@@ -21,6 +21,79 @@ fn seed_line_and_snapshots(store: &Workflow) -> (String, String) {
     ids
 }
 
+#[test]
+fn pure_noop_inventory_never_discards_genuine_or_deleted_source_rows() {
+    for kind in ["empty", "owned", "deleted", "change"] {
+        let temp = tempfile::TempDir::new().unwrap();
+        let store = fixture(&temp);
+        let (base, _) = seed_line_and_snapshots(&store);
+        let task = TaskStore::create_task(
+            &store,
+            "fixture",
+            "No-op",
+            "Keep source authority",
+            Some("C"),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let id = task["task_id"].as_str().unwrap();
+        if kind == "change" {
+            ChangeStore::create_change(
+                &store,
+                id,
+                "fixture",
+                "Actual revision",
+                "main",
+                Some("C"),
+                Some(&base),
+            )
+            .unwrap();
+        }
+        if kind == "owned" || kind == "deleted" || kind == "change" {
+            let binding = SnapshotWorkflowBinding {
+                task_id: id.into(),
+                change_id: if kind == "change" {
+                    "C-01".into()
+                } else {
+                    String::new()
+                },
+                line_name: "main".into(),
+            };
+            let mut tx =
+                BinaryDbWriteTxn::begin(store.db(), BinaryDbCommandScope::SnapshotWrite).unwrap();
+            store
+                .record_snapshot_link_in_write(&mut tx, &binding, &base, 1)
+                .unwrap();
+            if kind == "deleted" {
+                let file = Workflow::snapshot_link_file();
+                let mut link = Link::decode(&tx.read_record(file.clone(), 0).unwrap()).unwrap();
+                link.meta |= 0x80;
+                tx.overwrite_record(file, 0, &link.encode().unwrap())
+                    .unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        store
+            .finish_local_task(id, &base, "main", Some(&base), None, None)
+            .unwrap();
+        let reopened = fixture(&temp);
+        let result = reopened.completed_task_source_snapshots(id);
+        if kind == "empty" {
+            assert!(result.unwrap().is_empty());
+        } else if kind == "owned" {
+            assert_eq!(result.unwrap()[0].0, base);
+        } else if kind == "change" {
+            let rows = result.unwrap();
+            assert_eq!(rows[0].0, base);
+            assert_eq!(rows[0].1.change_id, "C-01");
+        } else {
+            assert!(result.is_err(), "discarded {kind} source");
+        }
+    }
+}
+
 fn source_owner(
     store: &Workflow,
     base: &str,

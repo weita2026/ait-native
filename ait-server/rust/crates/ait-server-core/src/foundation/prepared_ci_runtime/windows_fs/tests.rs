@@ -90,7 +90,45 @@ fn windows_owned_source_pins_paths_and_archive_until_validation_finishes() {
 
 #[test]
 fn windows_acl_foreign_owner_and_reparse_paths_are_held() {
+    assert!(bounded_ace_bytes(&[]).is_err());
+    for size in [0_u16, 3, 8] {
+        let mut header = vec![ACCESS_ALLOWED_ACE_TYPE as u8, 0];
+        header.extend(size.to_ne_bytes());
+        assert!(bounded_ace_bytes(&header).is_err());
+    }
+    let mut ace = vec![ACCESS_ALLOWED_ACE_TYPE as u8, 0];
+    ace.extend(16_u16.to_ne_bytes());
+    ace.resize(20, 0);
+    assert_eq!(bounded_ace_bytes(&ace).unwrap(), &ace[..16]);
     let (_temporary, root, job) = fixture();
+    let file = OpenOptions::new()
+        .access_mode(READ_CONTROL | WRITE_DAC | SYNCHRONIZE)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&root)
+        .unwrap();
+    // A native NULL DACL is accepted by Windows but must never admit a runtime root.
+    assert_eq!(
+        unsafe {
+            SetSecurityInfo(
+                file.as_raw_handle(),
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        },
+        ERROR_SUCCESS
+    );
+    let error = owned(&file, &Principals::current().unwrap(), None)
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("DACL"), "{error}");
+    assert!(verify_managed_runtime_source(&root, &job).is_err());
+    private_acl(&root, "");
+    drop(file);
     private_acl(&root, "(A;OICI;FR;;;WD)");
     assert!(verify_managed_runtime_source(&root, &job).is_ok());
     private_acl(job.parent().unwrap(), "(A;OICI;FW;;;WD)");

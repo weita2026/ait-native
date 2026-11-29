@@ -1,5 +1,7 @@
 #[path = "support/native_home.rs"]
 mod native_home;
+#[path = "support/cli_result.rs"]
+mod result_reader;
 
 use ait_cli::init_surface::{init_repo, InitRequest};
 use serde_json::{json, Value};
@@ -130,14 +132,7 @@ fn run(root: &Path, action: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_ait-cli"))
         .env("CODEX_HOME", native_home::path())
         .current_dir(root)
-        .args([
-            "change",
-            action,
-            "RT-1/C-01",
-            "--remote",
-            "origin",
-            "--json",
-        ])
+        .args(["change", action, "RT-1/C-01", "--remote", "origin"])
         .output()
         .unwrap()
 }
@@ -154,7 +149,9 @@ fn cli_resolves_each_configured_actor_and_preserves_change_readback() {
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
-        let payload: Value = serde_json::from_slice(&result.stdout).unwrap();
+        let payload: Value = serde_json::from_slice(&result.stdout)
+            .map(result_reader::data)
+            .unwrap();
         assert_eq!(payload["actor_key_index"], actor);
         assert_eq!(payload["change_ref"], "RT-1/C-01");
         assert_eq!(
@@ -197,10 +194,13 @@ fn cli_missing_identity_keeps_reads_available_and_blocks_mutation_before_http() 
         "{}",
         String::from_utf8_lossy(&read.stderr)
     );
-    assert!(serde_json::from_slice::<Value>(&read.stdout).unwrap()["actor_key_index"].is_null());
+    assert!(serde_json::from_slice::<Value>(&read.stdout)
+        .map(result_reader::data)
+        .unwrap()["actor_key_index"]
+        .is_null());
     let result = run(repo.path(), "close");
     assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("user_name"));
+    assert!(result_reader::error_text(&result).contains("user_name"));
     let requests = server.requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].0, "GET");
@@ -212,6 +212,6 @@ fn cli_rejects_registration_actor_overflow_before_domain_mutation() {
     let repo = repository(&server.url, Some(("Alice", "A@Example")));
     let result = run(repo.path(), "close");
     assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("plus-one bounds"));
+    assert!(result_reader::error_text(&result).contains("plus-one bounds"));
     assert_eq!(server.requests.lock().unwrap().len(), 2);
 }

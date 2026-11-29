@@ -554,10 +554,81 @@ fn native_task_land_recovery_passes_thirty_seeded_bounded_jitter_repetitions() {
     assert_eq!(fixture_roots.len(), 30);
 }
 
+const CLOSEOUT_FIXTURE_REPLY_LIMIT: usize = 1024 * 1024;
+
+fn read_closeout_fixture_reply(reader: impl std::io::Read) -> Result<(u16, JsonValue), String> {
+    use std::io::Read;
+    // A fixture reply contains one closeout result. Bound the socket read before
+    // allocating or decoding JSON, including when the peer never closes.
+    let mut response = Vec::new();
+    reader
+        .take((CLOSEOUT_FIXTURE_REPLY_LIMIT + 1) as u64)
+        .read_to_end(&mut response)
+        .map_err(|error| error.to_string())?;
+    if response.len() > CLOSEOUT_FIXTURE_REPLY_LIMIT {
+        return Err("closeout fixture reply is too large".into());
+    }
+    let separator = response
+        .windows(4)
+        .position(|part| part == b"\r\n\r\n")
+        .ok_or("closeout fixture reply has no header separator")?;
+    let header = std::str::from_utf8(&response[..separator])
+        .map_err(|_| "closeout fixture reply has invalid headers")?;
+    let status = header
+        .split_whitespace()
+        .nth(1)
+        .ok_or("closeout fixture reply has no status")?
+        .parse()
+        .map_err(|_| "closeout fixture reply has an invalid status")?;
+    let value =
+        JsonCodec::parse_slice_with_error_prefix(&response[separator + 4..], "Invalid JSON")
+            .map_err(|error| error.to_string())?;
+    Ok((status, value))
+}
+
+#[test]
+fn native_closeout_fixture_reply_bounds_input_and_rejects_invalid_json() {
+    use std::io::Cursor;
+    let expected = json!({"replayed": false, "extension": ["第二行", 7, null]});
+    let response = format!(
+        "HTTP/1.1 503 Service Unavailable\r\n\r\n{}",
+        encode_json(&expected)
+    );
+    assert_eq!(
+        read_closeout_fixture_reply(Cursor::new(response)).unwrap(),
+        (503, expected)
+    );
+
+    let mut exact_limit = b"HTTP/1.1 200 OK\r\n\r\nnull".to_vec();
+    exact_limit.resize(CLOSEOUT_FIXTURE_REPLY_LIMIT, b' ');
+    assert_eq!(
+        read_closeout_fixture_reply(Cursor::new(exact_limit)).unwrap(),
+        (200, JsonValue::Null)
+    );
+
+    let mut oversized = Cursor::new(vec![b' '; CLOSEOUT_FIXTURE_REPLY_LIMIT + 100]);
+    assert_eq!(
+        read_closeout_fixture_reply(&mut oversized).unwrap_err(),
+        "closeout fixture reply is too large"
+    );
+    assert_eq!(
+        oversized.position(),
+        (CLOSEOUT_FIXTURE_REPLY_LIMIT + 1) as u64
+    );
+
+    for invalid in [b"{".as_slice(), b"\xff", b"null trailing"] {
+        let mut response = b"HTTP/1.1 200 OK\r\n\r\n".to_vec();
+        response.extend_from_slice(invalid);
+        assert!(read_closeout_fixture_reply(Cursor::new(response))
+            .unwrap_err()
+            .starts_with("Invalid JSON:"));
+    }
+    assert!(read_closeout_fixture_reply(Cursor::new(b"null")).is_err());
+}
+
 #[test]
 fn native_closeout_fixture_isolates_delayed_response_and_in_flight_iterations() {
     fn atomic_reply(base_url: &str, request: &JsonValue) -> (u16, JsonValue) {
-        use std::io::Read;
         let mut stream =
             std::net::TcpStream::connect(base_url.strip_prefix("http://").unwrap()).unwrap();
         stream
@@ -570,15 +641,7 @@ fn native_closeout_fixture_isolates_delayed_response_and_in_flight_iterations() 
         write!(stream,
             "POST /v1/native/repository-authorities/7/task-land HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
             body.len(), body).unwrap();
-        let mut response = Vec::new();
-        stream.read_to_end(&mut response).unwrap();
-        let separator = response
-            .windows(4)
-            .position(|part| part == b"\r\n\r\n")
-            .unwrap();
-        let header = std::str::from_utf8(&response[..separator]).unwrap();
-        let status = header.split_whitespace().nth(1).unwrap().parse().unwrap();
-        (status, parse_json_bytes(&response[separator + 4..]))
+        read_closeout_fixture_reply(stream).unwrap()
     }
 
     for boundary in [

@@ -1,4 +1,8 @@
 //! Native host boundary for provisioning idle threads, never executing work.
+use super::native_session::{
+    Capabilities, HostIdentity, NativeSessionHost, Observation, Provider, SessionError,
+    SessionIdentity, SessionState,
+};
 use ait_core::json_support::{json, JsonValue};
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
@@ -87,19 +91,28 @@ pub struct CodexSessionHost {
 }
 impl CodexSessionHost {
     pub fn connect() -> Result<Self, String> {
-        Self::connect_with_deadline(None)
+        Self::connect_with_executable(Path::new("codex"))
+    }
+    pub(crate) fn connect_with_executable(executable: &Path) -> Result<Self, String> {
+        Self::connect_with_deadline(executable, None)
     }
     pub(crate) fn connect_for_contacts() -> Result<Self, String> {
-        Self::connect_with_deadline(Some(Instant::now() + Duration::from_secs(10)))
+        Self::connect_with_deadline(
+            Path::new("codex"),
+            Some(Instant::now() + Duration::from_secs(10)),
+        )
     }
-    fn connect_with_deadline(query_deadline: Option<Instant>) -> Result<Self, String> {
+    fn connect_with_deadline(
+        executable: &Path,
+        query_deadline: Option<Instant>,
+    ) -> Result<Self, String> {
         let home = std::env::var_os("CODEX_HOME")
             .map(std::path::PathBuf::from)
             .or_else(|| {
                 std::env::var_os("HOME").map(|p| std::path::PathBuf::from(p).join(".codex"))
             })
             .ok_or("Cannot identify native Codex home")?;
-        let mut child = Command::new("codex")
+        let mut child = Command::new(executable)
             .env("CODEX_HOME", &home)
             .args(["app-server", "--stdio"])
             .stdin(Stdio::piped())
@@ -266,6 +279,66 @@ impl CodexSessionHost {
     }
 }
 
+fn native_state(thread: &JsonValue) -> SessionState {
+    if thread["archived"] == true {
+        return SessionState::Archived;
+    }
+    match thread["status"]["type"].as_str() {
+        Some("idle") => SessionState::Idle,
+        Some("active") => SessionState::Busy,
+        Some("notLoaded") => SessionState::NotLoaded,
+        _ => SessionState::Unknown,
+    }
+}
+
+impl NativeSessionHost for CodexSessionHost {
+    fn identity(&self) -> HostIdentity {
+        HostIdentity {
+            provider: Provider::Codex,
+            scope: self.recovery_scope.clone().unwrap_or_default(),
+        }
+    }
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            read: true,
+            ..Capabilities::default()
+        }
+    }
+    fn read_native(&mut self, target: &SessionIdentity) -> Result<Observation, SessionError> {
+        // Existing provider JSON-RPC is the sole wire boundary. No AIT message
+        // wrapper, persisted address or competing session writer is introduced.
+        let result = self
+            .rpc(
+                "thread/read",
+                json!({"threadId":target.session_id,"includeTurns":false}),
+            )
+            .map_err(SessionError::Unknown)?;
+        let thread = &result["thread"];
+        let id = thread["id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| SessionError::Unknown("Incomplete native session identity".into()))?;
+        let cwd = thread["cwd"]
+            .as_str()
+            .ok_or_else(|| SessionError::Unknown("Incomplete native repository identity".into()))?;
+        let mut state = native_state(thread);
+        if id == target.session_id
+            && Path::new(cwd) == target.cwd
+            && self.contact_archived(id).map_err(SessionError::Unknown)?
+        {
+            state = SessionState::Archived;
+        }
+        Ok(Observation {
+            source: SessionIdentity {
+                host: self.identity(),
+                session_id: id.into(),
+                cwd: cwd.into(),
+            },
+            state,
+        })
+    }
+}
+
 fn contact_read_health(read: &JsonValue, id: &str, cwd: &Path) -> JsonValue {
     let thread = &read["thread"];
     if thread["id"].as_str().is_none() || thread["cwd"].as_str().is_none() {
@@ -277,10 +350,10 @@ fn contact_read_health(read: &JsonValue, id: &str, cwd: &Path) -> JsonValue {
     if thread["archived"] == json!(true) {
         return json!({"availability":"archived","host_status":"archived"});
     }
-    match thread["status"]["type"].as_str() {
-        Some(state @ ("idle" | "active" | "notLoaded")) => {
-            json!({"availability":"available","host_status":state})
-        }
+    match native_state(thread) {
+        SessionState::Idle => json!({"availability":"available","host_status":"idle"}),
+        SessionState::Busy => json!({"availability":"available","host_status":"active"}),
+        SessionState::NotLoaded => json!({"availability":"available","host_status":"notLoaded"}),
         _ => {
             json!({"availability":"unknown","host_status":"unknown","detail":"Session exists but its runtime state is unknown"})
         }

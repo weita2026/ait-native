@@ -958,12 +958,11 @@ refresh_build_artifact_mtimes() {
   for artifact in \
     "${target_dir}/${profile_dir}/ait-cli" \
     "${target_dir}/${profile_dir}/ait-cli.exe" \
-    "${target_dir}/${profile_dir}/ait-agent" \
-    "${target_dir}/${profile_dir}/ait-agent.exe" \
-    "${target_dir}/${profile_dir}/ait-agent-worker" \
-    "${target_dir}/${profile_dir}/ait-agent-worker.exe" \
     "${target_dir}/${profile_dir}/aitk" \
     "${target_dir}/${profile_dir}/aitk.exe" \
+    "${target_dir}/${profile_dir}/libait_napi.dylib" \
+    "${target_dir}/${profile_dir}/libait_napi.so" \
+    "${target_dir}/${profile_dir}/ait_napi.dll" \
     "${target_dir}/${profile_dir}/libait_py.dylib" \
     "${target_dir}/${profile_dir}/libait_py.so" \
     "${target_dir}/${profile_dir}/ait_py.dll"; do
@@ -987,6 +986,84 @@ resolve_native_artifact() {
   printf 'Missing native release artifact: %s/%s[.exe]\n' \
     "${artifact_dir}" "${name}" >&2
   return 2
+}
+
+native_cli_metadata_matches() {
+  local executable="$1"
+  local sidecar="$2"
+  [[ -f "${sidecar}" && ! -L "${sidecar}" && -s "${sidecar}" ]] || return 1
+  # Read the candidate as bytes. JSON::PP and Encode are Perl core modules.
+  # Keep frame recognition aligned with cli_metadata_asset::validate.
+  perl - "${executable}" "${sidecar}" <<'PERL'
+use strict;
+use warnings;
+use Encode qw(decode FB_CROAK LEAVE_SRC);
+use JSON::PP;
+use POSIX qw(isfinite);
+
+sub read_bytes {
+    my ($path) = @_;
+    open my $file, '<:raw', $path or die "Cannot read $path: $!\n";
+    local $/;
+    return <$file> // '';
+}
+
+sub finite_numbers {
+    my ($bytes) = @_;
+    # Check number tokens after decoding has validated their syntax. Reading
+    # the original tokens also catches overflow in a replaced duplicate key.
+    while ($bytes =~ /"(?:[^"\\]++|\\.)*"|(-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)/g) {
+        return 0 if defined($1) && !isfinite(0 + $1);
+    }
+    return 1;
+}
+
+my $decoder = JSON::PP->new->allow_bignum->max_depth(127);
+sub valid_inventory {
+    my ($bytes) = @_;
+    my $value = eval { $decoder->decode(decode('UTF-8', $bytes, FB_CROAK | LEAVE_SRC)) };
+    return 0 unless ref($value) eq 'HASH';
+    my $controls = $value->{controls};
+    my $hash = $value->{source_sha256};
+    return ($value->{schema} // '') eq 'ait.language-cli-inventory/v1'
+        && ($value->{result_contract} // '') eq 'ait-cli-result/v2'
+        && ($value->{source_path} // '') eq 'rust/crates/ait-cli/src/main_app/cli_args.rs'
+        && defined($hash) && !ref($hash) && $hash =~ /\A[0-9a-f]{64}\z/
+        && ref($value->{commands}) eq 'ARRAY'
+        && ref($controls) eq 'HASH'
+        && ref($controls->{help}) eq 'HASH'
+        && ref($controls->{version}) eq 'HASH'
+        && ref($controls->{usage}) eq 'HASH'
+        && finite_numbers($bytes);
+}
+
+my ($executable, $sidecar) = map { read_bytes($_) } @ARGV;
+my $begin = "AIT_CLI_METADATA_V1_BEGIN\0";
+my $end = "\0AIT_CLI_METADATA_V1_END";
+my ($offset, $selected) = (0, undef);
+while ((my $opening = index($executable, $begin, $offset)) >= 0) {
+    my $start = $opening + length($begin);
+    my $close = index($executable, $end, $start);
+    last if $close < 0;
+
+    # An intervening opening marker contributes a NUL to the preceding frame.
+    my $next = index($executable, $begin, $start);
+    if ($next >= 0 && $next < $close) {
+        $offset = $next;
+        next;
+    }
+    $offset = $close + length($end);
+    my $candidate = substr($executable, $start, $close - $start);
+    next if defined($selected) && $selected eq $candidate;
+    next unless valid_inventory($candidate);
+    if (defined($selected)) {
+        print STDERR "The selected executable contains conflicting CLI metadata assets.\n";
+        exit 1;
+    }
+    $selected = $candidate;
+}
+exit(defined($selected) && $selected eq $sidecar ? 0 : 1);
+PERL
 }
 
 install_native_core_commands() {
@@ -1013,8 +1090,6 @@ Usage:
 Build and install the ait-core-owned native commands:
 
   ait-cli            -> ait
-  ait-agent          -> ait-agent
-  ait-agent-worker   -> ait-agent-worker
   aitk               -> aitk
 
 The default destination is AIT_NATIVE_BIN_DIR when set, otherwise
@@ -1054,57 +1129,53 @@ EOF
   local target_dir
   local profile_dir
   local artifact_dir
+  local metadata_artifact
   target_dir="$(cargo_target_dir)"
   profile_dir="$(cargo_profile_dir)"
   artifact_dir="${target_dir}/${profile_dir}"
+  metadata_artifact="$(cargo_build_dir)/${profile_dir}/ait-cli-metadata.json"
 
   local cli_artifact
-  local agent_artifact
-  local worker_artifact
   local aitk_artifact
   cli_artifact="$(resolve_native_artifact "${artifact_dir}" ait-cli)"
-  agent_artifact="$(resolve_native_artifact "${artifact_dir}" ait-agent)"
-  worker_artifact="$(resolve_native_artifact "${artifact_dir}" ait-agent-worker)"
   aitk_artifact="$(resolve_native_artifact "${artifact_dir}" aitk)"
+  if ! native_cli_metadata_matches "${cli_artifact}" "${metadata_artifact}"; then
+    printf 'CLI metadata is missing or differs from the selected executable: %s\n' "${metadata_artifact}" >&2
+    return 2
+  fi
 
   local command_suffix=""
-  local agent_suffix=""
-  local worker_suffix=""
   local aitk_suffix=""
   if [[ "${cli_artifact}" == *.exe ]]; then
     command_suffix=".exe"
   fi
-  if [[ "${agent_artifact}" == *.exe ]]; then
-    agent_suffix=".exe"
-  fi
-  if [[ "${worker_artifact}" == *.exe ]]; then
-    worker_suffix=".exe"
-  fi
   if [[ "${aitk_artifact}" == *.exe ]]; then
     aitk_suffix=".exe"
   fi
-  if [[ "${agent_suffix}" != "${command_suffix}" ||
-    "${worker_suffix}" != "${command_suffix}" ||
-    "${aitk_suffix}" != "${command_suffix}" ]]; then
+  if [[ "${aitk_suffix}" != "${command_suffix}" ]]; then
     printf 'Native release artifacts use inconsistent executable suffixes.\n' >&2
     return 2
   fi
 
   mkdir -p "${bin_dir}"
   bin_dir="$(cd "${bin_dir}" && pwd -P)"
+  if [[ -d "${bin_dir}/ait-cli-metadata.json" ]]; then
+    printf 'CLI metadata destination is a directory: %s\n' "${bin_dir}/ait-cli-metadata.json" >&2
+    return 2
+  fi
   local staging_dir
   staging_dir="$(mktemp -d "${bin_dir}/.ait-native-install.XXXXXX")"
 
   if ! install -m 0755 "${cli_artifact}" "${staging_dir}/ait${command_suffix}" ||
-    ! install -m 0755 "${agent_artifact}" "${staging_dir}/ait-agent${command_suffix}" ||
-    ! install -m 0755 "${worker_artifact}" "${staging_dir}/ait-agent-worker${command_suffix}" ||
-    ! install -m 0755 "${aitk_artifact}" "${staging_dir}/aitk${command_suffix}"; then
+    ! install -m 0755 "${aitk_artifact}" "${staging_dir}/aitk${command_suffix}" ||
+    ! install -m 0644 "${metadata_artifact}" "${staging_dir}/ait-cli-metadata.json" ||
+    ! native_cli_metadata_matches "${staging_dir}/ait${command_suffix}" "${staging_dir}/ait-cli-metadata.json"; then
     rm -rf -- "${staging_dir}"
     return 2
   fi
 
   local command_name
-  for command_name in ait ait-agent ait-agent-worker aitk; do
+  for command_name in ait aitk; do
     command_name="${command_name}${command_suffix}"
     if ! mv -f -- "${staging_dir}/${command_name}" "${bin_dir}/${command_name}"; then
       rm -rf -- "${staging_dir}"
@@ -1112,6 +1183,10 @@ EOF
     fi
     printf 'Installed %s\n' "${bin_dir}/${command_name}"
   done
+  if ! mv -f -- "${staging_dir}/ait-cli-metadata.json" "${bin_dir}/ait-cli-metadata.json"; then
+    rm -rf -- "${staging_dir}"
+    return 2
+  fi
   rmdir "${staging_dir}"
 }
 

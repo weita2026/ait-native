@@ -121,9 +121,15 @@ fn stash_source_line_guard_rejects_cross_line_restore_for_every_operation() {
             error.contains(&format!("Cannot {operation} stash STH-0001")),
             "{error}"
         );
-        assert!(error.contains("saved from Line feature/source"), "{error}");
-        assert!(error.contains("current Line is feature/current"), "{error}");
+        assert!(
+            error.contains("saved from branch feature/source"),
+            "{error}"
+        );
+        assert!(
+            error.contains("current branch is feature/current"),
+            "{error}"
+        );
         assert!(error.contains("--force only overwrites"), "{error}");
-        assert!(error.contains("cannot bypass this Line check"), "{error}");
+        assert!(error.contains("cannot bypass this branch check"), "{error}");
     }
 }

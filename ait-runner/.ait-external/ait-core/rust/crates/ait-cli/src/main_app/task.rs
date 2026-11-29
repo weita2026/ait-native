@@ -1,9 +1,12 @@
 fn run_task(repo: RepoRuntime, command: TaskCommand) -> Result<ExitCode, String> {
+    if task_json_requested(&command) {
+        return run_task_json(&repo, command);
+    }
     match command {
         TaskCommand::Start(args) => {
             let emit_human_progress = !args.json && std::io::stdout().is_terminal();
             let mut emit_progress = crate::binding_services::emit_task_start_progress;
-            let payload = crate::binding_services::start_task(
+            let payload = crate::binding_services::start_task_with_target(
                 &repo,
                 &crate::binding_services::TaskStartRequest {
                     title: args.title.clone(),
@@ -13,6 +16,7 @@ fn run_task(repo: RepoRuntime, command: TaskCommand) -> Result<ExitCode, String>
                     remote_name: args.remote.clone(),
                     edit_root: args.edit_root.clone(),
                 },
+                args.target_branch.as_deref(),
                 emit_human_progress.then_some(&mut emit_progress),
             )?;
             emit_task_start_result(&payload, args.json, args.full)?;
@@ -21,7 +25,7 @@ fn run_task(repo: RepoRuntime, command: TaskCommand) -> Result<ExitCode, String>
         TaskCommand::Quick(args) => {
             let emit_human_progress = !args.json && std::io::stdout().is_terminal();
             let mut emit_progress = crate::binding_services::emit_task_start_progress;
-            let payload = crate::binding_services::quick_task(
+            let payload = crate::binding_services::quick_task_with_target(
                 &repo,
                 &crate::binding_services::TaskQuickRequest {
                     title: args.title.clone(),
@@ -30,6 +34,7 @@ fn run_task(repo: RepoRuntime, command: TaskCommand) -> Result<ExitCode, String>
                     remote_name: args.remote.clone(),
                     edit_root: args.edit_root.clone(),
                 },
+                args.target_branch.as_deref(),
                 emit_human_progress.then_some(&mut emit_progress),
             )?;
             if args.json {
@@ -103,13 +108,16 @@ fn run_task(repo: RepoRuntime, command: TaskCommand) -> Result<ExitCode, String>
                     "Failed to encode Task finish diagnostic",
                 ) {
                     use std::io::Write as _;
-                    let _ = writeln!(std::io::stderr().lock(), "Task finish failure reply:\n{detail}");
+                    let _ = writeln!(
+                        std::io::stderr().lock(),
+                        "Task finish failure reply:\n{detail}"
+                    );
                 }
             }
             Ok(ExitCode::from(exit_code))
         }
         TaskCommand::Abandon(args) => {
-            let result = crate::binding_services::abandon_task(
+            let result = crate::binding_services::abandon_task_with_closeout(
                 &repo,
                 &args.task_id,
                 &crate::binding_services::PlanScope {
@@ -134,6 +142,7 @@ pub(crate) fn task_abandon_service(
     repo: &RepoRuntime,
     task_id: &str,
     scope: &crate::binding_services::PlanScope,
+    structured_closeout: bool,
 ) -> Result<crate::binding_services::WorkflowOperationResult, String> {
     if task_id.starts_with('@') {
         if scope.local
@@ -148,11 +157,17 @@ pub(crate) fn task_abandon_service(
         }
         let identity = read_package_review_identity(task_id)?
             .ok_or("Package abandonment requires an exact identity file")?;
-        let payload = crate::primitives::workflow_package_abandon(
-            repo,
-            scope.remote_name.as_deref().expect("explicit remote"),
-            &identity,
-        )?;
+        use ait_core::workflow_expected_identity::WorkflowProcessExpectedIdentityInput as Expected;
+        let remote = scope.remote_name.as_deref().expect("explicit remote");
+        let payload = match identity {
+            Expected::Package(identity) => {
+                crate::primitives::workflow_package_abandon(repo, remote, &identity)
+            }
+            Expected::PackageBound(identity) => {
+                crate::primitives::workflow_package_abandon_with_target(repo, remote, &identity)
+            }
+            _ => unreachable!("package selector validated"),
+        }?;
 
         let exit_code = u8::from(payload["complete"].as_bool() != Some(true));
         return Ok(crate::binding_services::WorkflowOperationResult { payload, exit_code });
@@ -169,8 +184,17 @@ pub(crate) fn task_abandon_service(
         repo.clone()
     };
     let operation = || {
-        let mut payload = task_abandon(repo, task_id, scope.local, scope.remote_name.as_deref())?;
-        let reconciliation = if use_local_scope && payload["already_abandoned"] == true {
+        // The raw SDK reports local cleanup failure as an error. The CLI needs
+        // the completed Task and the separately retryable cleanup state.
+        let abandon = if structured_closeout {
+            crate::primitives::task_abandon_with_closeout
+        } else {
+            crate::primitives::task_abandon
+        };
+        let mut payload = abandon(repo, task_id, scope.local, scope.remote_name.as_deref())?;
+        let reconciliation = if use_local_scope && payload["closeout_status"] == "partial" {
+            json!({"status":"skipped","reason":"abandon_cleanup_incomplete","mutated":false})
+        } else if use_local_scope && payload["already_abandoned"] == true {
             json!({"status":"skipped","reason":"already_abandoned_cleanup_only","mutated":false})
         } else {
             workflow_reconcile_automatic_best_effort(
@@ -194,8 +218,6 @@ pub(crate) fn task_abandon_service(
         run_locked_workspace_command(repo, "ait-cli task abandon", operation)?
     };
 
-    Ok(crate::binding_services::WorkflowOperationResult {
-        payload,
-        exit_code: 0,
-    })
+    let exit_code = u8::from(payload["closeout_status"].as_str() == Some("partial"));
+    Ok(crate::binding_services::WorkflowOperationResult { payload, exit_code })
 }

@@ -8,6 +8,14 @@ export const RUNNER_CORE_PATH = ".ait-external/ait-core";
 export const SOURCE_CACHE_EVIDENCE = "source-cache.evidence.json";
 const HASH = /^[0-9a-f]{64}$/;
 const OPERATIONAL = new Set([".ait", ".ait-external", ".ait-runtime", ".ait-worktree-links", ".git"]);
+const CORE_RETIRED_PACKAGES = ["ait-agent-core", "ait-agent-worker"];
+const CORE_RETIRED_SOURCE = [
+  "rust/crates/ait-agent-core",
+  "rust/crates/ait-agent-worker",
+  "rust/crates/ait-cli/src/bin/ait-agent.rs",
+  "rust/crates/ait-cli/src/agent_surface",
+  "rust/crates/ait-cli/tests/agent_cli.rs",
+];
 
 // Normalize typed AIT commit references before comparing or writing an
 // existing shared format. Tag names and arbitrary strings are outside this boundary.
@@ -25,6 +33,27 @@ function sameCommitId(actual, expected) {
 function regular(file) {
   assert(lstatSync(file).isFile() && !lstatSync(file).isSymbolicLink(), `dependency input is not a regular file: ${file}`);
   return readFileSync(file, "utf8");
+}
+
+export function legacyCoreAgentPackages(root) {
+  const file = path.join(root, "rust/Cargo.lock");
+  const lock = existsSync(file) ? regular(file) : "";
+  const names = new Set([...lock.matchAll(/^\[\[package\]\]\r?\nname = "([^"]+)"\r?$/gm)]
+    .map(match => match[1]));
+  const legacy = CORE_RETIRED_PACKAGES.filter(name => names.has(name));
+  assert(legacy.length !== 1, "Core Cargo lock contains a partial retired agent build");
+  if (legacy.length === 0) {
+    for (const relative of CORE_RETIRED_SOURCE) {
+      assert(!lstatSync(path.join(root, relative), { throwIfNoEntry: false }),
+        `Core source retains a retired agent build path: ${relative}`);
+    }
+  }
+  return legacy;
+}
+
+function validateRunnerCoreBuildLayout(mainCore, runnerCore) {
+  if (legacyCoreAgentPackages(mainCore).length > 0) return;
+  assert.equal(legacyCoreAgentPackages(runnerCore).length, 0, "Runner Core dependency still contains the retired agent build");
 }
 
 function directCoreRow(file, table) {
@@ -79,6 +108,9 @@ export function validateReleaseDependencyGraph(root, status) {
     assert(marker.format === "ait.external.materialized" && marker.repo_name === "ait-core" &&
       sameCommitId(marker.snapshot, expected) && marker.repository_index === 0 && marker.parent_path === parent &&
       marker.materialize_to === row.materialize_to, `${owner} Core materialization differs from the declared Snapshot`);
+    if (owner === "ait-runner") {
+      validateRunnerCoreBuildLayout(path.join(root, core[0].materialize_to), path.join(root, row.materialize_to));
+    }
   }
 }
 
@@ -127,6 +159,7 @@ export function validateRunnerDependencySource(runner, mainCore) {
     evidence.license === "Apache-2.0" && evidence.source_authority === "ait_remote_snapshot_boundary" &&
     evidence.workspace_clean === true && evidence.remote_coordinates_embedded === false && evidence.public_publish === false,
   "Runner's immutable Core source provenance differs from its declaration");
+  validateRunnerCoreBuildLayout(mainCore, source);
   const equivalent = dependencyTreeDigest(source) === dependencyTreeDigest(mainCore);
   const cargo = regular(path.join(runner, "Cargo.toml"));
   const matches = [...cargo.matchAll(/^ait-core\s*=\s*\{[^\n]*\bpath\s*=\s*"([^"]+)"[^\n]*\}\s*$/gm)];

@@ -11,19 +11,18 @@ fn native_tag_namespace_stores_message_and_resolves_snapshot_refs() {
             "stable/baseline",
             "--message",
             "known good regression baseline",
-            "--json",
         ],
     );
     assert_eq!(created["name"].as_str(), Some("stable/baseline"));
     assert_eq!(
-        created["snapshot_id"].as_str(),
-        Some(FIXTURE_BASE_SNAPSHOT_ID)
+        created["commit_id"].as_str(),
+        Some(public_id(FIXTURE_BASE_SNAPSHOT_ID).as_str())
     );
     assert_eq!(
         created["message"].as_str(),
         Some("known good regression baseline")
     );
-    assert_eq!(created["source_line"].as_str(), Some("feature/lt-0001"));
+    assert_eq!(created["source_branch"].as_str(), Some("feature/lt-0001"));
 
     let tag_path = repo_root.join(".ait/binary-db/tag.bin");
     let tag_bytes = fs::read(&tag_path).unwrap();
@@ -38,43 +37,43 @@ fn native_tag_namespace_stores_message_and_resolves_snapshot_refs() {
         .any(|v| v == b"known good regression baseline"));
     assert!(!repo_root.join(".ait/refs/tags").exists());
 
-    let shown = json_output(&worktree, &["tag", "show", "stable/baseline", "--json"]);
+    let shown = json_output(&worktree, &["tag", "show", "stable/baseline"]);
     assert_eq!(
-        shown["snapshot_id"].as_str(),
-        Some(FIXTURE_BASE_SNAPSHOT_ID)
+        shown["commit_id"].as_str(),
+        Some(public_id(FIXTURE_BASE_SNAPSHOT_ID).as_str())
     );
 
-    let listed = json_output(&worktree, &["tag", "list", "--json"]);
-    assert_eq!(listed.as_array().unwrap().len(), 1);
-    assert_eq!(listed[0]["name"].as_str(), Some("stable/baseline"));
+    let listed = json_output(&worktree, &["tag", "list"]);
+    assert_eq!(listed["items"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["items"][0]["name"].as_str(), Some("stable/baseline"));
 
-    let snapshot = json_output(
-        &worktree,
-        &["snapshot", "show", "stable/baseline", "--json"],
-    );
+    let snapshot = json_output(&worktree, &["snapshot", "show", "stable/baseline"]);
     assert_eq!(
-        snapshot["snapshot_id"].as_str(),
-        Some(FIXTURE_BASE_SNAPSHOT_ID)
+        snapshot["commit_id"].as_str(),
+        Some(public_id(FIXTURE_BASE_SNAPSHOT_ID).as_str())
     );
 
     write_file(
         &worktree.join("src/lib.rs"),
         "pub fn worktree_version() -> &'static str { \"after baseline\" }\n",
     );
-    let next = json_output(&worktree, &["snapshot", "create", started["task_id"].as_str().unwrap(), "--message", "after baseline", "--json"]);
-    let next_snapshot_id = next["snapshot_id"].as_str().unwrap();
-    let diff = json_output(
+    let next = json_output(
         &worktree,
         &[
             "snapshot",
-            "diff",
-            "stable/baseline",
-            next_snapshot_id,
-            "--json",
+            "create",
+            started["task_id"].as_str().unwrap(),
+            "--message",
+            "after baseline",
         ],
     );
+    let next_snapshot_id = next["commit_id"].as_str().unwrap();
+    let diff = json_output(
+        &worktree,
+        &["snapshot", "diff", "stable/baseline", next_snapshot_id],
+    );
     assert_eq!(
-        diff["modified"].as_array().unwrap()[0].as_str(),
+        diff_paths(&diff, "modified").as_array().unwrap()[0].as_str(),
         Some("src/lib.rs")
     );
 
@@ -86,7 +85,6 @@ fn native_tag_namespace_stores_message_and_resolves_snapshot_refs() {
             "stable/baseline",
             "--message",
             "duplicate baseline",
-            "--json",
         ])
         .output()
         .unwrap();
@@ -94,14 +92,14 @@ fn native_tag_namespace_stores_message_and_resolves_snapshot_refs() {
         !duplicate.status.success(),
         "stdout:\n{}\n\nstderr:\n{}",
         String::from_utf8_lossy(&duplicate.stdout),
-        String::from_utf8_lossy(&duplicate.stderr)
+        cli_result_contract::messages(&duplicate)
     );
-    assert!(String::from_utf8_lossy(&duplicate.stderr).contains("already exists"));
+    assert!(cli_result_contract::messages(&duplicate).contains("already exists"));
 
-    let preserved = json_output(&worktree, &["tag", "show", "stable/baseline", "--json"]);
+    let preserved = json_output(&worktree, &["tag", "show", "stable/baseline"]);
     assert_eq!(
-        preserved["snapshot_id"].as_str(),
-        Some(FIXTURE_BASE_SNAPSHOT_ID)
+        preserved["commit_id"].as_str(),
+        Some(public_id(FIXTURE_BASE_SNAPSHOT_ID).as_str())
     );
     assert_eq!(
         preserved["message"].as_str(),
@@ -119,34 +117,31 @@ fn native_tag_namespace_stores_message_and_resolves_snapshot_refs() {
             "--message",
             "updated regression baseline",
             "--force",
-            "--json",
         ])
         .output()
         .unwrap();
     assert!(!retired_force.status.success());
-    assert!(
-        String::from_utf8_lossy(&retired_force.stderr).contains("unexpected argument '--force'")
-    );
+    assert!(cli_result_contract::messages(&retired_force).contains("unexpected argument '--force'"));
 
-    let deleted = json_output(&worktree, &["tag", "delete", "stable/baseline", "--json"]);
+    let deleted = json_output(&worktree, &["tag", "delete", "stable/baseline"]);
     assert_eq!(deleted["deleted"].as_bool(), Some(true));
     assert_eq!(
-        deleted["snapshot_id"].as_str(),
-        Some(FIXTURE_BASE_SNAPSHOT_ID)
+        deleted["commit_id"].as_str(),
+        Some(public_id(FIXTURE_BASE_SNAPSHOT_ID).as_str())
     );
 
     let missing = cargo_bin()
         .current_dir(&worktree)
-        .args(["tag", "show", "stable/baseline", "--json"])
+        .args(["tag", "show", "stable/baseline"])
         .output()
         .unwrap();
     assert!(
         !missing.status.success(),
         "stdout:\n{}\n\nstderr:\n{}",
         String::from_utf8_lossy(&missing.stdout),
-        String::from_utf8_lossy(&missing.stderr)
+        cli_result_contract::messages(&missing)
     );
-    assert!(String::from_utf8_lossy(&missing.stderr).contains("Unknown tag"));
+    assert!(cli_result_contract::messages(&missing).contains("Unknown tag"));
 
     let tombstone = fs::read(&tag_path).unwrap();
     assert_eq!(tombstone.len(), tag_bytes.len());
@@ -161,13 +156,11 @@ fn native_tag_namespace_stores_message_and_resolves_snapshot_refs() {
             FIXTURE_BASE_SNAPSHOT_ID,
             "--message",
             "recreated",
-            "--json",
         ],
     );
     let recreated = fs::read(&tag_path).unwrap();
     assert_eq!(recreated.len(), tag_bytes.len());
     assert_eq!(recreated[4], 0);
-
 }
 
 #[test]
@@ -184,7 +177,7 @@ fn native_tag_create_requires_single_line_message_and_existing_snapshot() {
             "stable/bad-message",
             "--message",
             "line one\nline two",
-            "--json",
+            
         ])
         .output()
         .unwrap();
@@ -194,7 +187,7 @@ fn native_tag_create_requires_single_line_message_and_existing_snapshot() {
         String::from_utf8_lossy(&multiline.stdout),
         String::from_utf8_lossy(&multiline.stderr)
     );
-    assert!(String::from_utf8_lossy(&multiline.stderr).contains("message must be a single line"));
+    assert!(cli_error_text(&multiline).contains("message must be a single line"));
 
     let unknown_snapshot = cargo_bin()
         .current_dir(root)
@@ -206,7 +199,7 @@ fn native_tag_create_requires_single_line_message_and_existing_snapshot() {
             "SNP-000000000000",
             "--message",
             "missing snapshot baseline",
-            "--json",
+            
         ])
         .output()
         .unwrap();
@@ -216,7 +209,7 @@ fn native_tag_create_requires_single_line_message_and_existing_snapshot() {
         String::from_utf8_lossy(&unknown_snapshot.stdout),
         String::from_utf8_lossy(&unknown_snapshot.stderr)
     );
-    assert!(String::from_utf8_lossy(&unknown_snapshot.stderr).contains("Unknown snapshot"));
+    assert!(cli_error_text(&unknown_snapshot).contains("Unknown commit"));
 
     handle.join().unwrap();
 }

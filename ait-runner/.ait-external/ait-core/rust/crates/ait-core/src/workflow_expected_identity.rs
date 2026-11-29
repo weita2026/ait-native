@@ -3,8 +3,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod package;
+mod process;
 pub use package::{
     PackageReadySelection, PackageWorkflowExpectedIdentity, WorkflowExpectedIdentityInput,
+};
+pub use process::{
+    WorkflowProcessExpectedIdentityInput, WorkflowProcessPackageExpectedIdentity,
+    WorkflowProcessPatchsetExpectedIdentity, WorkflowTargetIdentity,
 };
 
 pub const GUARDED_TASK_LAND_CONTRACT: &str = "task-land-atomic-guarded/v2";

@@ -157,6 +157,12 @@ pub struct SnapshotDiffOptions {
     pub max_bytes: Option<JsonInput>,
 }
 
+#[napi(object)]
+#[derive(Default)]
+pub struct CliSnapshotDiffOptions {
+    pub max_bytes: Option<JsonInput>,
+}
+
 #[napi]
 pub fn task_workflow_snapshot_diff(
     root: String,

@@ -32,7 +32,7 @@ fn path(spec: PlanHttpRequestSpec) -> String {
     address[address.find('/').unwrap()..].into()
 }
 
-fn completed(
+pub(super) fn completed(
     fixture: &Fixture,
     name: &str,
     parent: &str,
@@ -298,7 +298,7 @@ impl ReplayFixture {
             json!({"repository_index":0,"task_id":mapped,"patchset_id":patchset,"base_snapshot_id":local.base,"revision_snapshot_id":local.target}));
         rows.insert(
             path(build_get_line_request_spec(&config, "fixture", "main").unwrap()),
-            json!({"line_name":"main","head_snapshot_id":local.target}),
+            json!({"repo_name":"fixture","line_name":"main","line_id":"LNE-00000001","head_snapshot_id":local.target,"status":"active","archived_at":null}),
         );
         Self {
             local,
@@ -1081,7 +1081,14 @@ fn accepted_correction_fresh_cli_runs_new_native_ci_and_finishes_only_the_suffix
 
 #[test]
 fn accepted_correction_replays_only_frozen_suffix_and_recovers_exact_retry() {
-    let fixture = ReplayFixture::new(false);
+    let mut fixture = ReplayFixture::new(false);
+    // Native ownership and the real accepted finish remain sufficient when
+    // old provenance descriptions and their former classification are absent.
+    for path in &fixture.receipt_paths {
+        let row = fixture.rows.get_mut(path).unwrap();
+        row["summary"] = JsonValue::Null;
+        row["source_kind"] = JsonValue::Null;
+    }
     let repo = &fixture.local.repo;
     let tasks = repo.task_store().unwrap();
     let before = tasks.list_completed_tasks_with_landed_changes().unwrap();
@@ -1224,7 +1231,6 @@ fn accepted_correction_replays_only_frozen_suffix_and_recovers_exact_retry() {
 fn conflict_missing_foreign_and_unaccepted_prefix_hold_without_snapshot_writes() {
     for case in [
         "conflict",
-        "missing",
         "missing_checkpoint",
         "foreign",
         "unaccepted",
@@ -1233,15 +1239,9 @@ fn conflict_missing_foreign_and_unaccepted_prefix_hold_without_snapshot_writes()
     ] {
         let mut fixture = ReplayFixture::new(case == "conflict");
         match case {
-            "missing" => {
-                fixture.rows.get_mut(&fixture.receipt_paths[0]).unwrap()["summary"] =
-                    json!("No imported receipt");
-                fixture.rows.get_mut(&fixture.receipt_paths[0]).unwrap()["source_kind"] =
-                    json!("manual");
-            }
             "foreign" => {
-                fixture.rows.get_mut(&fixture.receipt_paths[0]).unwrap()["task_id"] =
-                    json!("RT-9999");
+                fixture.rows.get_mut(&fixture.checkpoint_path).unwrap()["workflow_owner"]
+                    ["task_id"] = json!("RT-9999");
             }
             "missing_checkpoint" => {
                 fixture.rows.get_mut(&fixture.checkpoint_path).unwrap()["workflow_owner"] =
@@ -1292,9 +1292,8 @@ fn conflict_missing_foreign_and_unaccepted_prefix_hold_without_snapshot_writes()
                     .ok_or("invalid proof unexpectedly prepared")?;
                 let expected = match case {
                     "conflict" => "Fresh history replay held",
-                    "missing" => "lacks its exact original Remote receipt",
                     "missing_checkpoint" => "Snapshot mapping is incomplete",
-                    "foreign" => "foreign owner",
+                    "foreign" => "original publication authority",
                     "unaccepted" => "no exact accepted Remote finish",
                     "contradictory" => "finish projections conflict",
                     "advanced" => "Remote target advanced",

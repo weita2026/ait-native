@@ -55,9 +55,90 @@ fn assert_capture_test_no_secrets(output: &Output) {
     ] {
         assert!(
             !text.contains(secret),
-            "disclosed private capture authority: {secret}"
+            "disclosed private capture authority"
         );
     }
+}
+
+fn assert_capture_test_status(output: &Output, expected_success: bool) {
+    assert_capture_test_no_secrets(output);
+    assert!(
+        output.status.success() == expected_success,
+        "capture authority show returned unexpected status: {}",
+        output.status
+    );
+}
+
+fn assert_capture_test_unchanged<T: PartialEq + ?Sized>(
+    actual: &T,
+    expected: &T,
+    kind: &'static str,
+) {
+    assert!(actual == expected, "capture authority show changed {kind}");
+}
+
+fn capture_test_json_output(root: &Path, args: &[&str]) -> JsonValue {
+    let owned_args = fixture_snapshot_args(root, args);
+    let borrowed = owned_args.iter().map(String::as_str).collect::<Vec<_>>();
+    let output = command_output_with_env(root, &borrowed, &[]);
+    assert_capture_test_status(&output, true);
+    parse_cli_json_bytes(&output.stdout)
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn native_worktree_capture_authority_failure_diagnostics_do_not_echo_contents() {
+    fn failure_message(action: impl FnOnce() + std::panic::UnwindSafe) -> String {
+        let panic = std::panic::catch_unwind(action).expect_err("expected diagnostic failure");
+        panic
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panic.downcast_ref::<&str>().map(|text| text.to_string()))
+            .expect("text diagnostic")
+    }
+
+    let sentinel = "capture-diagnostic-sentinel";
+    #[cfg(unix)]
+    let status = {
+        use std::os::unix::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw(7 << 8)
+    };
+    #[cfg(windows)]
+    let status = {
+        use std::os::windows::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw(7)
+    };
+    let output = Output {
+        status,
+        stdout: sentinel.as_bytes().to_vec(),
+        stderr: sentinel.as_bytes().to_vec(),
+    };
+    let message = failure_message(|| assert_capture_test_status(&output, true));
+    assert!(message.contains("capture authority show returned unexpected status"));
+    assert!(message.contains(&status.to_string()));
+    assert!(!message.contains(sentinel));
+
+    let message = failure_message(|| {
+        assert_capture_test_unchanged(sentinel.as_bytes(), b"expected", "repository config")
+    });
+    assert!(message.contains("changed repository config"));
+    assert!(!message.contains(sentinel));
+
+    let actual = json!({"capture_remote_url": sentinel});
+    let expected = json!({"capture_remote_url": "expected"});
+    let message =
+        failure_message(|| assert_capture_test_unchanged(&actual, &expected, "capture pin"));
+    assert!(message.contains("changed capture pin"));
+    assert!(!message.contains(sentinel));
+
+    let disclosed = Output {
+        stdout: CAPTURE_TEST_URL.as_bytes().to_vec(),
+        ..output
+    };
+    let message = failure_message(|| assert_capture_test_status(&disclosed, true));
+    assert!(message.contains("disclosed private capture authority"));
+    assert!(!message.contains(CAPTURE_TEST_URL));
+    assert!(!message.contains(sentinel));
 }
 
 #[test]
@@ -82,8 +163,8 @@ fn native_worktree_capture_authority_show_ordinary_json_selects_named_and_curren
     config["default_remote"] = json!("unrelated-default");
     write_file(&config_path, &encode_json_pretty(&config));
     set_capture_test_pin(root, &capture_test_pin());
-    let before_snapshots = json_output(root, &["snapshot", "list", ])["items"].clone();
-    let before_lines = json_output(root, &["line", "list", "--all", ])["items"].clone();
+    let before_snapshots = capture_test_json_output(root, &["snapshot", "list", ])["items"].clone();
+    let before_lines = capture_test_json_output(root, &["line", "list", "--all", ])["items"].clone();
     let before_config = fs::read(root.join(".ait/config.json")).unwrap();
     for (cwd, args) in [
         (root, vec!["worktree", "show", "capture-selected", ]),
@@ -95,12 +176,7 @@ fn native_worktree_capture_authority_show_ordinary_json_selects_named_and_curren
     ] {
         // Call the executable directly: no helper may add --full or bypass stdout rendering.
         let output = command_output_with_env(cwd, &args, &[]);
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_capture_test_no_secrets(&output);
+        assert_capture_test_status(&output, true);
         let payload = parse_cli_json_bytes(&output.stdout);
         assert_eq!(payload["name"], json!("capture-selected"));
         assert_eq!(
@@ -116,30 +192,31 @@ fn native_worktree_capture_authority_show_ordinary_json_selects_named_and_curren
         );
         assert!(payload.get("bound_task_id").is_some());
     }
-    let other_payload = json_output(&other, &["worktree", "show", ]);
+    let other_payload = capture_test_json_output(&other, &["worktree", "show", ]);
     assert_eq!(other_payload["name"], json!("capture-other"));
     assert!(other_payload
         .as_object()
         .unwrap()
         .contains_key("capture_authority"));
     assert_eq!(other_payload["capture_authority"], JsonValue::Null);
-    let list = json_output(root, &["worktree", "list", ])["items"].clone();
+    let list = capture_test_json_output(root, &["worktree", "list", ])["items"].clone();
     assert!(list
         .as_array()
         .unwrap()
         .iter()
         .all(|row| row.get("capture_authority").is_none()));
     assert_eq!(
-        json_output(root, &["snapshot", "list", ])["items"].clone(),
+        capture_test_json_output(root, &["snapshot", "list", ])["items"].clone(),
         before_snapshots
     );
     assert_eq!(
-        json_output(root, &["line", "list", "--all", ])["items"].clone(),
+        capture_test_json_output(root, &["line", "list", "--all", ])["items"].clone(),
         before_lines
     );
-    assert_eq!(
-        fs::read(root.join(".ait/config.json")).unwrap(),
-        before_config
+    assert_capture_test_unchanged(
+        &fs::read(root.join(".ait/config.json")).unwrap(),
+        &before_config,
+        "repository config",
     );
     let metadata = parse_json_file(root.join(".ait/worktrees/capture-selected.json"));
     assert!(metadata.get("capture_pending").is_none());
@@ -200,14 +277,14 @@ fn native_worktree_capture_authority_show_rejects_partial_and_malformed_pins() {
             &["worktree", "show", "capture-selected", ],
             &[],
         );
-        assert!(!output.status.success(), "accepted malformed pin: {pin}");
+        assert_capture_test_status(&output, false);
         assert_eq!(parse_json_bytes(&output.stdout)["outcome"], "error");
         assert!(output.stderr.is_empty());
         assert_capture_test_no_secrets(&output);
         assert!(cli_error_text(&output).contains("Verify its pinned authority"));
         let stored = parse_json_file(root.join(".ait/worktrees/capture-selected.json"));
         for (key, value) in pin.as_object().unwrap() {
-            assert_eq!(&stored[key], value, "read command repaired {key}");
+            assert_capture_test_unchanged(&stored[key], value, "capture pin");
         }
     }
 }
@@ -225,7 +302,7 @@ fn native_worktree_capture_authority_show_rejects_selected_identity_mismatch() {
         &["worktree", "show", "capture-selected", ],
         &[],
     );
-    assert!(!output.status.success());
+    assert_capture_test_status(&output, false);
     assert_eq!(parse_json_bytes(&output.stdout)["outcome"], "error");
     assert!(output.stderr.is_empty());
     assert!(cli_error_text(&output).contains("Repository identity does not match"));
@@ -250,7 +327,7 @@ fn native_worktree_capture_authority_show_rejects_authority_mismatches_and_accep
         pin[key] = mismatch;
         set_capture_test_pin(root, &pin);
         let output = command_output_with_env(&selected, &["worktree", "show", ], &[]);
-        assert!(!output.status.success());
+        assert_capture_test_status(&output, false);
         assert_eq!(parse_json_bytes(&output.stdout)["outcome"], "error");
         assert!(output.stderr.is_empty());
         assert_capture_test_no_secrets(&output);
@@ -262,7 +339,7 @@ fn native_worktree_capture_authority_show_rejects_authority_mismatches_and_accep
     let mut pin = capture_test_pin();
     pin["capture_repository_index"] = json!(0);
     set_capture_test_pin(root, &pin);
-    let payload = json_output(root, &["worktree", "show", "capture-selected", ]);
+    let payload = capture_test_json_output(root, &["worktree", "show", "capture-selected", ]);
     assert_eq!(
         payload["capture_authority"],
         json!({"remote_name": "origin", "repository_index": 0})
@@ -274,7 +351,7 @@ fn native_worktree_capture_authority_show_rejects_authority_mismatches_and_accep
         &["worktree", "show", "capture-selected", ],
         &[],
     );
-    assert!(!output.status.success());
+    assert_capture_test_status(&output, false);
     assert_capture_test_no_secrets(&output);
 }
 
@@ -316,11 +393,7 @@ fn native_worktree_capture_authority_show_has_no_remote_requests() {
     );
     stopped.store(true, Ordering::SeqCst);
     worker.join().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_capture_test_status(&output, true);
     assert!(
         !requested.load(Ordering::SeqCst),
         "show contacted remote authority"

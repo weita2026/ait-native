@@ -5,6 +5,8 @@ mod cli_binary;
 mod native_home;
 #[path = "support/workflow_package_fixture.rs"]
 mod package_fixture;
+#[path = "support/cli_result.rs"]
+mod result_reader;
 use ait_core::json_support::{json, JsonValue};
 use ait_core::local_snapshot::LocalSnapshotTreeReadStore;
 use package_fixture::*;
@@ -60,15 +62,15 @@ fn fixture_local_finish_closes_the_worktree_with_one_apply_receipt() {
         let snapshots = fixture.snapshots();
         fixture_phase("finish_once.snapshots_read");
 
-        let repeated = cli(
-            &fixture.root,
-            &["task", "finish", &task, "--local", "--json", "--full"],
-        );
+        let repeated = cli(&fixture.root, &["task", "finish", &task, "--local"]);
         fixture_phase("finish_once.repeat_returned");
 
         assert_eq!(repeated["local_finish"], receipt);
-        assert_eq!(repeated["landed_snapshot_id"], snapshot);
-        assert!(repeated["auto_snapshot"].is_null());
+        assert_eq!(
+            repeated["result_commit_id"],
+            result_reader::public_id(&snapshot)
+        );
+        assert!(repeated["auto_commit"].is_null());
         assert_eq!(fixture.snapshots(), snapshots);
         fixture_phase("finish_once.final_snapshot_read");
         assert!(!edit.exists());
@@ -112,10 +114,7 @@ fn fixture_local_finish_preserves_nonempty_failed_cleanup() {
         drop(held);
         fixture_phase("nonempty_cleanup.proof_released");
 
-        let retry = run(
-            &fixture.root,
-            &["task", "finish", &task, "--local", "--json", "--full"],
-        );
+        let retry = run(&fixture.root, &["task", "finish", &task, "--local"]);
         fixture_phase("nonempty_cleanup.retry_returned");
         assert!(!retry.status.success());
         let retry = output_json(&retry);
@@ -150,11 +149,11 @@ fn defaults(fixture: &Fixture, teams: bool, mode: &str) {
 }
 
 fn ready(fixture: &Fixture, task: &str, pin: Option<&Path>, mode: Option<&str>) -> Output {
-    let mut args = vec![
-        "workflow", "ready", task, "--apply", "--remote", "origin", "--json", "--full",
-    ];
+    let mut args = vec!["workflow", "ready", task, "--apply", "--remote", "origin"];
     if let Some(pin) = pin {
         args.extend(["--expected-identity", pin.to_str().unwrap()]);
+    } else {
+        args.extend(["--summary", "Publish the selected Local fixture history"]);
     }
     if let Some(mode) = mode {
         args.extend(["--author-mode", mode]);
@@ -163,9 +162,7 @@ fn ready(fixture: &Fixture, task: &str, pin: Option<&Path>, mode: Option<&str>) 
 }
 
 fn finish(fixture: &Fixture, task: &str, pin: Option<&Path>) -> Output {
-    let mut args = vec![
-        "workflow", "finish", task, "--apply", "--remote", "origin", "--json", "--full",
-    ];
+    let mut args = vec!["workflow", "finish", task, "--apply", "--remote", "origin"];
     if let Some(pin) = pin {
         args.extend(["--expected-identity", pin.to_str().unwrap()]);
     }
@@ -173,9 +170,7 @@ fn finish(fixture: &Fixture, task: &str, pin: Option<&Path>) -> Output {
 }
 
 fn observe_finish(fixture: &Fixture, task: &str, pin: Option<&Path>) -> Output {
-    let mut args = vec![
-        "workflow", "finish", task, "--remote", "origin", "--json", "--full",
-    ];
+    let mut args = vec!["workflow", "finish", task, "--remote", "origin"];
     if let Some(pin) = pin {
         args.extend(["--expected-identity", pin.to_str().unwrap()]);
     }
@@ -184,9 +179,11 @@ fn observe_finish(fixture: &Fixture, task: &str, pin: Option<&Path>) -> Output {
 
 fn accepted(output: &Output, identity: &JsonValue) -> JsonValue {
     let value = output_json(output);
-    assert_eq!(value["expected_identity"], *identity, "{value}");
+    assert!(value["expected_identity"].is_null(), "{value}");
+    assert_eq!(value["package_identity_verified"], false, "{value}");
     assert_eq!(
-        value["completion"]["expected_identity"], *identity,
+        value["completion"]["expected_identity"],
+        result_reader::native_pin(identity),
         "{value}"
     );
     assert_eq!(value["completion"]["outcome"], "incomplete", "{value}");
@@ -196,6 +193,33 @@ fn accepted(output: &Output, identity: &JsonValue) -> JsonValue {
     assert_eq!(value["apply_status"], "partial");
     assert_eq!(value["closeout_status"], "partial");
     assert_eq!(value["next_action"]["code"], "restore_publication_mappings");
+    value
+}
+
+fn accepted_without_pin(output: &Output, identity: &JsonValue) -> JsonValue {
+    let value = output_json(output);
+    assert!(value["expected_identity"].is_null(), "{value}");
+    assert_eq!(value["package_identity_verified"], false, "{value}");
+    assert_eq!(value["apply_status"], "partial", "{value}");
+    assert_eq!(value["closeout_status"], "partial", "{value}");
+    assert_eq!(
+        value["next_action"]["code"], "restore_publication_mappings",
+        "{value}"
+    );
+    let native = result_reader::native_pin(identity);
+    assert_eq!(
+        value["native_expected_identity"],
+        json!({"repository_index":native["repository_index"], "patchset_id":value["patchset_id"],
+            "base_snapshot_id":native["base_snapshot_id"], "revision_snapshot_id":native["revision_snapshot_id"]}),
+        "{value}"
+    );
+    assert!(value["patchset_id"].is_string(), "{value}");
+    assert!(value["submission_id"].is_string(), "{value}");
+    assert_eq!(
+        value["native_receipt"]["submission_id"],
+        value["submission_id"]
+    );
+    assert!(value["source_history"].is_null());
     value
 }
 
@@ -233,7 +257,6 @@ fn explicit_accepted_finish_reconciles_only_the_original_mappings() {
     let (batch, request_start) = {
         let mut state = fixture.state.lock().unwrap();
         state.archive_missing = true;
-        state.omit_membership = true;
         (state.batches[0].clone(), state.requests.len())
     };
     let observed = run(
@@ -246,8 +269,6 @@ fn explicit_accepted_finish_reconciles_only_the_original_mappings() {
             "origin",
             "--expected-identity",
             pin.to_str().unwrap(),
-            "--json",
-            "--full",
         ],
     );
     accepted(&observed, &identity);
@@ -261,8 +282,9 @@ fn explicit_accepted_finish_reconciles_only_the_original_mappings() {
     assert!(fixture.state.lock().unwrap().requests[request_start..]
         .iter()
         .all(|(method, _)| method == "GET"));
-    for selected_pin in [Some(pin.as_path()), None] {
-        let result = finish(&fixture, &task, selected_pin);
+    accepted_without_pin(&finish(&fixture, &task, None), &identity);
+    {
+        let result = finish(&fixture, &task, Some(&pin));
         assert!(
             result.status.success(),
             "{}\n{}",
@@ -287,7 +309,7 @@ fn explicit_accepted_finish_reconciles_only_the_original_mappings() {
     let state = fixture.state.lock().unwrap();
     assert_eq!(state.batches.len(), 1);
     assert_eq!(state.uploads.len(), 1);
-    assert_eq!(state.finishes.len(), 3);
+    assert_eq!(state.finishes.len(), 2);
     assert!(state
         .finishes
         .iter()
@@ -318,7 +340,6 @@ fn accepted_reconciliation_requires_the_exact_full_result_and_cleanup() {
     let batch = {
         let mut state = fixture.state.lock().unwrap();
         state.archive_missing = true;
-        state.omit_membership = true;
         state.batches[0].clone()
     };
     let full = batch.accepted.clone().unwrap();
@@ -454,34 +475,40 @@ fn accepted_ready_and_finish_keep_the_original_batch_without_pin_after_newer_hea
     let (request_start, batch) = {
         let mut state = fixture.state.lock().unwrap();
         state.archive_missing = true;
-        state.omit_membership = true;
         (state.requests.len(), state.batches[0].clone())
     };
     for explicit in [false, true] {
         let selected_pin = explicit.then_some(pin.as_path());
-        let ready_result = accepted(&ready(&fixture, selected, selected_pin, None), &identity);
-        let finish_result = accepted(&observe_finish(&fixture, selected, selected_pin), &identity);
+        let read = if explicit {
+            accepted
+        } else {
+            accepted_without_pin
+        };
+        let ready_result = read(&ready(&fixture, selected, selected_pin, None), &identity);
+        let finish_result = read(&observe_finish(&fixture, selected, selected_pin), &identity);
         assert_eq!(ready_result["completion"], finish_result["completion"]);
         for field in ["patchset_id", "submission_id"] {
-            assert_eq!(
-                ready_result["completion"][field],
-                batch.accepted.as_ref().unwrap()[field]
-            );
+            assert_eq!(ready_result[field], batch.accepted.as_ref().unwrap()[field]);
         }
     }
     let compact = run(
         &fixture.root,
         &[
-            "workflow", "ready", selected, "--apply", "--remote", "origin", "--json",
+            "workflow", "ready", selected, "--apply", "--remote", "origin",
         ],
     );
-    accepted(&compact, &identity);
+    accepted_without_pin(&compact, &identity);
     let text = run(
         &fixture.root,
         &["workflow", "finish", selected, "--remote", "origin"],
     );
+    let status = text.status;
+    let stderr = String::from_utf8_lossy(&text.stderr).into_owned();
     let text = String::from_utf8(text.stdout).unwrap();
-    assert!(text.contains("accepted"));
+    assert!(
+        text.contains("native successful finish"),
+        "status={status}; stderr={stderr}; stdout={text}"
+    );
     assert!(text.contains(
         batch.accepted.as_ref().unwrap()["patchset_id"]
             .as_str()
@@ -532,11 +559,10 @@ fn accepted_partial_and_lost_responses_resolve_the_original_candidate_without_lo
         let request_start = {
             let mut state = fixture.state.lock().unwrap();
             state.archive_missing = true;
-            state.omit_membership = true;
             state.requests.len()
         };
-        accepted(&ready(&fixture, selected, None, None), &identity);
-        accepted(&observe_finish(&fixture, selected, None), &identity);
+        accepted_without_pin(&ready(&fixture, selected, None, None), &identity);
+        accepted_without_pin(&observe_finish(&fixture, selected, None), &identity);
         assert_eq!(fixture.snapshots(), snapshots);
         assert_eq!(
             tasks.iter().map(|id| fixture.task(id)).collect::<Vec<_>>(),
@@ -564,14 +590,16 @@ fn conflicting_identity_or_failed_formal_reads_hold_without_borrowing_success_or
     for field in [
         "package_hash",
         "worker_job_index",
-        "base_snapshot_id",
-        "revision_snapshot_id",
+        "base_commit_id",
+        "revision_commit_id",
+        "target_branch_id",
     ] {
         let mut wrong = identity.clone();
         wrong[field] = match field {
             "package_hash" => json!("00".repeat(32)),
             "worker_job_index" => json!(99),
-            _ => json!("SNP-FFFFFFFFFFFF"),
+            "target_branch_id" => json!("LNE-00000002"),
+            _ => json!("CMT-FFFFFFFFFFFF"),
         };
         let path = fixture.identity(&wrong, "wrong.identity.json");
         let value = output_json(&finish(&fixture, selected, Some(&path)));
@@ -595,12 +623,8 @@ fn conflicting_identity_or_failed_formal_reads_hold_without_borrowing_success_or
     }
     fixture.state.lock().unwrap().fail_formal_reads = false;
     fixture.state.lock().unwrap().corrupt_key = true;
-    let value = output_json(&finish(&fixture, selected, Some(&pin)));
-    assert_eq!(
-        value["next_action"]["code"], "completion_unknown",
-        "{value}"
-    );
-    assert!(value["completion"]["patchset_id"].is_null());
+    accepted(&observe_finish(&fixture, selected, Some(&pin)), &identity);
+    accepted_without_pin(&observe_finish(&fixture, selected, None), &identity);
     assert_eq!(fixture.snapshots(), snapshots);
     assert_eq!(
         tasks.iter().map(|id| fixture.task(id)).collect::<Vec<_>>(),
@@ -626,7 +650,7 @@ fn accepted_mode_is_immutable_and_verified_precommit_mode_ignores_changed_defaul
     let before = fixture.state.lock().unwrap().requests.len();
     let conflict = ready(&fixture, selected, Some(&pin), Some("human_only"));
     assert!(!conflict.status.success());
-    assert!(String::from_utf8_lossy(&conflict.stderr).contains("sealed package"));
+    assert!(result_reader::error_text(&conflict).contains("sealed package"));
     {
         let mut state = fixture.state.lock().unwrap();
         assert!(state.requests[before..]
@@ -662,10 +686,13 @@ fn accepted_mode_is_immutable_and_verified_precommit_mode_ignores_changed_defaul
         state.archive_missing = true;
         state.requests.len()
     };
-    accepted(&ready(&fixture, selected, None, None), &identity);
+    accepted_without_pin(&ready(&fixture, selected, None, None), &identity);
     let conflict = ready(&fixture, selected, None, Some("human_only"));
-    assert!(!conflict.status.success());
-    assert!(String::from_utf8_lossy(&conflict.stderr).contains("sealed mode"));
+    let conflict = accepted_without_pin(&conflict, &identity);
+    assert!(conflict["package_identity_error"]
+        .as_str()
+        .unwrap()
+        .contains("author mode"));
     let state = fixture.state.lock().unwrap();
     assert_eq!(state.batches.len(), 1);
     assert_eq!(state.batches[0].manifest["author_mode"], MODE);
@@ -689,7 +716,7 @@ fn preformal_mode_read_holds_without_exact_authority_even_with_an_explicit_mode(
     let snapshots = fixture.snapshots();
     let head = fixture.head();
     let request_start = fixture.state.lock().unwrap().requests.len();
-    let execution = json!({"expected_identity":identity,"ci_state":"passed","availability":"available","recoverable":true,"author_mode":MODE});
+    let execution = json!({"expected_identity":result_reader::native_pin(&identity),"ci_state":"passed","availability":"available","recoverable":true,"author_mode":MODE});
     let mut missing = execution.clone();
     missing.as_object_mut().unwrap().remove("author_mode");
     let mut variants = vec![missing, JsonValue::Null];
@@ -712,8 +739,8 @@ fn preformal_mode_read_holds_without_exact_authority_even_with_an_explicit_mode(
         ("repository_index", json!(1)),
         ("worker_job_index", json!(1)),
         ("package_hash", json!("00".repeat(32))),
-        ("base_snapshot_id", json!("SNP-FFFFFFFFFFFF")),
-        ("revision_snapshot_id", json!("SNP-FFFFFFFFFFFF")),
+        ("base_commit_id", json!("SNP-FFFFFFFFFFFF")),
+        ("revision_commit_id", json!("SNP-FFFFFFFFFFFF")),
     ] {
         let mut value = execution.clone();
         value["expected_identity"][field] = wrong;
@@ -786,8 +813,6 @@ fn retained_reset_reprepare_preserves_source_and_joins_ack_loss_and_passed_repla
             "origin",
             "--summary",
             "original sealed summary",
-            "--json",
-            "--full",
         ],
     ));
     assert_eq!(initial["next_action"]["code"], "done", "{initial}");
@@ -815,8 +840,6 @@ fn retained_reset_reprepare_preserves_source_and_joins_ack_loss_and_passed_repla
             "origin",
             "--expected-identity",
             original_pin.to_str().unwrap(),
-            "--json",
-            "--full",
         ],
     ));
     assert_ne!(readonly["next_action"]["code"], "done");
@@ -851,8 +874,8 @@ fn retained_reset_reprepare_preserves_source_and_joins_ack_loss_and_passed_repla
     for field in [
         "repository_index",
         "package_hash",
-        "base_snapshot_id",
-        "revision_snapshot_id",
+        "base_commit_id",
+        "revision_commit_id",
     ] {
         assert_eq!(replacement[field], original_identity[field]);
     }
@@ -877,7 +900,7 @@ fn retained_reset_reprepare_preserves_source_and_joins_ack_loss_and_passed_repla
     assert_eq!(fixture.head(), later_head);
     let new_pin = fixture.identity(&replacement, "replacement.identity.json");
     fixture.finish(selected, &new_pin);
-    accepted(&ready(&fixture, selected, None, None), &replacement);
+    accepted_without_pin(&ready(&fixture, selected, None, None), &replacement);
     let old_finish = output_json(&finish(&fixture, selected, Some(&original_pin)));
     assert_ne!(old_finish["next_action"]["code"], "done");
     let state = fixture.state.lock().unwrap();
@@ -899,7 +922,7 @@ fn retained_reprepare_requires_matching_known_mode_and_validates_every_returned_
     let conflict = ready(&fixture, selected, Some(&pin), Some("human_only"));
     assert!(!conflict.status.success());
     assert!(fixture.state.lock().unwrap().reprepare_requests.is_empty());
-    let mut replacement = identity.clone();
+    let mut replacement = result_reader::native_pin(&identity);
     replacement["worker_job_index"] = json!(1);
     for (field, wrong) in [
         ("repository_index", json!(1)),
@@ -914,7 +937,7 @@ fn retained_reprepare_requires_matching_known_mode_and_validates_every_returned_
             Some(json!({"expected_identity":bad,"ci_state":"passed","reused":true}));
         let output = ready(&fixture, selected, Some(&pin), Some(MODE));
         assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("same sealed"));
+        assert!(result_reader::error_text(&output).contains("same sealed"));
         let state = fixture.state.lock().unwrap();
         assert_eq!(state.batches.len(), 2);
         assert!(state.batches[1].evidence.is_empty());
@@ -923,7 +946,10 @@ fn retained_reprepare_requires_matching_known_mode_and_validates_every_returned_
     fixture.state.lock().unwrap().reprepare_response_override = None;
     let resumed = output_json(&ready(&fixture, selected, Some(&pin), Some(MODE)));
     assert_eq!(resumed["next_action"]["code"], "done", "{resumed}");
-    assert_eq!(resumed["expected_identity"], replacement);
+    assert_eq!(
+        result_reader::native_pin(&resumed["expected_identity"]),
+        replacement
+    );
     assert_eq!(fixture.state.lock().unwrap().batches.len(), 2);
 }
 
@@ -939,7 +965,7 @@ fn fresh_team_default_uses_independent_review_and_real_policy_still_blocks_human
     assert_eq!(config["default_author_mode"], "ai_with_human_review");
     let missing = finish(&fixture, selected, Some(&pin));
     assert!(!missing.status.success());
-    assert!(String::from_utf8_lossy(&missing.stderr).contains("independent Reviewer assignment"));
+    assert!(result_reader::error_text(&missing).contains("independent Reviewer assignment"));
     {
         let state = fixture.state.lock().unwrap();
         assert_eq!(state.batches[0].manifest["author_mode"], MODE);
@@ -980,7 +1006,7 @@ fn cleanup_pending_and_unknown_never_erase_independently_proven_acceptance() {
         let value = accepted(&fixture.finish_output(selected, &pin), &identity);
         assert!(value.to_string().contains(code), "{value}");
         let request_start = fixture.state.lock().unwrap().requests.len();
-        accepted(&observe_finish(&fixture, selected, None), &identity);
+        accepted_without_pin(&observe_finish(&fixture, selected, None), &identity);
         let state = fixture.state.lock().unwrap();
         assert_eq!(state.finishes.len(), 1);
         assert_eq!(state.batches.len(), 1);
@@ -1020,7 +1046,7 @@ fn accepted_retry_does_not_require_materializable_local_source() {
         .snapshot_tree_file_rows(Some(&original_final))
         .is_err());
     let request_start = fixture.state.lock().unwrap().requests.len();
-    accepted(&ready(&fixture, selected, None, None), &identity);
+    accepted_without_pin(&ready(&fixture, selected, None, None), &identity);
     accepted(&observe_finish(&fixture, selected, Some(&pin)), &identity);
     assert!(!path.exists());
     assert_eq!(fixture.snapshots(), snapshots);

@@ -187,51 +187,6 @@ fn ait_agent_telegram_message_delivery_execute_py(
     Err(PyValueError::new_err(CHAT_INTEGRATIONS_RETIRED_MESSAGE))
 }
 
-// Retain historical payload validation for its internal contract tests.
-#[cfg(test)]
-fn validate_telegram_message_delivery_export(payload: &JsonValue) -> Result<(), &'static str> {
-    const INVALID: &str = "Rust Telegram message delivery returned an invalid export contract.";
-    let object = payload.as_object().ok_or(INVALID)?;
-    if object.get("contract").and_then(JsonValue::as_str)
-        != Some("ait_agent_core.event_loop.TelegramMessageDeliveryExecution.v1")
-        || object.get("migration_stage").and_then(JsonValue::as_str)
-            != Some("rust_agent_telegram_message_delivery_execution")
-        || object.get("stage").and_then(JsonValue::as_str) != Some("execute")
-        || object
-            .get("python_message_delivery_allowed")
-            .and_then(JsonValue::as_bool)
-            != Some(false)
-        || object
-            .get("python_message_formatting_allowed")
-            .and_then(JsonValue::as_bool)
-            != Some(false)
-        || object
-            .get("raw_api_result_exposed")
-            .and_then(JsonValue::as_bool)
-            != Some(false)
-        || object
-            .get("telegram_description_exposed")
-            .and_then(JsonValue::as_bool)
-            != Some(false)
-        || object
-            .get("token_bearing_url_exposed")
-            .and_then(JsonValue::as_bool)
-            != Some(false)
-        || object.get("chat_id_exposed").and_then(JsonValue::as_bool) != Some(false)
-        || object
-            .get("formatted_text_exposed")
-            .and_then(JsonValue::as_bool)
-            != Some(false)
-        || object
-            .get("plain_text_exposed")
-            .and_then(JsonValue::as_bool)
-            != Some(false)
-    {
-        return Err(INVALID);
-    }
-    Ok(())
-}
-
 #[pyfunction(name = "ait_agent_telegram_workflow_query_plan")]
 fn ait_agent_telegram_workflow_query_plan_py(
     py: Python<'_>,

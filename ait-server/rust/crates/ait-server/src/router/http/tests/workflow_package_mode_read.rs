@@ -61,12 +61,39 @@ async fn sealed_mode_read_returns_original_mode_pending_running_and_done_without
         let identity = &prepared["expected_identity"];
         let job = identity["worker_job_index"].as_u64().unwrap();
         let path = format!("{ROUTE}/worker-jobs/{job}");
-        let (_, queued) = call(&app, "GET", &path, None).await;
+        let (_, legacy) = call(&app, "GET", &path, None).await;
+        assert!(legacy["package_execution"]
+            .get("sealed_selection")
+            .is_none());
+        let (_, queued) = read_selection(&app, &path).await;
         assert_eq!(queued["package_execution"]["expected_identity"], *identity);
         assert_eq!(queued["package_execution"]["author_mode"], mode);
         assert_eq!(queued["package_execution"]["ci_state"], "queued");
         assert_eq!(queued["package_execution"]["availability"], "available");
         assert_eq!(queued["package_execution"]["recoverable"], true);
+        let selection = json!({"target_line":"main","target_line_id":"LNE-00000001",
+            "source_members":[{"local_task_id":"LSET-0001","changes":[],
+                "snapshots":[{"snapshot_id":REVISION,"local_change_ref":null}]}]});
+        assert_eq!(queued["package_execution"]["sealed_selection"], selection);
+        let mut unextended = queued["package_execution"].clone();
+        unextended
+            .as_object_mut()
+            .unwrap()
+            .remove("sealed_selection");
+        assert_eq!(unextended, legacy["package_execution"]);
+        assert_eq!(identity.as_object().unwrap().len(), 5);
+        ait_server_core::foundation::workflow_package_contract::PackageExpectedIdentity::parse(
+            &queued["package_execution"]["expected_identity"],
+        )
+        .unwrap();
+        let (status, foreign) = call(
+            &app,
+            "GET",
+            &format!("/v1/native/repository-authorities/0/worker-jobs/{job}"),
+            None,
+        )
+        .await;
+        assert!(status.is_client_error(), "{foreign}");
         assert_eq!(
             download(&app, job, &hash, &[]).await.status(),
             StatusCode::BAD_REQUEST
@@ -94,15 +121,17 @@ async fn sealed_mode_read_returns_original_mode_pending_running_and_done_without
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{claim}");
-        let (_, running) = call(&app, "GET", &path, None).await;
+        let (_, running) = read_selection(&app, &path).await;
         assert_eq!(running["package_execution"]["author_mode"], mode);
         assert_eq!(running["package_execution"]["ci_state"], "running");
+        assert_eq!(running["package_execution"]["sealed_selection"], selection);
         complete_claimed(&app, job, "pass", &claim["claimed_job"]).await;
-        let (_, done) = call(&app, "GET", &path, None).await;
+        let (_, done) = read_selection(&app, &path).await;
         assert_eq!(done["package_execution"]["author_mode"], mode);
         assert_eq!(done["package_execution"]["expected_identity"], *identity);
         assert_eq!(done["package_execution"]["ci_state"], "passed");
         assert_eq!(done["package_execution"]["recoverable"], true);
+        assert_eq!(done["package_execution"]["sealed_selection"], selection);
         assert_eq!(
             state
                 .operational_binary
@@ -142,8 +171,7 @@ async fn sealed_mode_read_missing_or_corrupt_source_is_null_without_erasing_ci()
             "source-missing" => fs::remove_dir_all(source.sources()).unwrap(),
             _ => unreachable!(),
         }
-        let (status, observed) =
-            call(&app, "GET", &format!("{ROUTE}/worker-jobs/{job}"), None).await;
+        let (status, observed) = read_selection(&app, &format!("{ROUTE}/worker-jobs/{job}")).await;
         assert_eq!(status, StatusCode::OK, "{observed}");
         let execution = &observed["package_execution"];
         assert!(execution.is_object(), "{case}: {observed}");
@@ -151,6 +179,7 @@ async fn sealed_mode_read_missing_or_corrupt_source_is_null_without_erasing_ci()
         assert_eq!(execution["availability"], "unavailable");
         assert_eq!(execution["recoverable"], false);
         assert_eq!(execution["ci_state"], "passed");
+        assert!(execution.get("sealed_selection").is_none(), "{case}");
         assert_eq!(jobs.get(job as u32).unwrap(), original);
         no_publication(&state);
     }
@@ -165,6 +194,7 @@ async fn sealed_mode_read_rejects_incomplete_native_binding_and_invalid_manifest
         "job-path",
         "hash-path",
         "repository",
+        "target-pin",
         "mode-missing",
         "mode-null",
         "mode-unknown",
@@ -243,17 +273,91 @@ async fn sealed_mode_read_rejects_incomplete_native_binding_and_invalid_manifest
         assert_eq!(injected.key.worker_job_index, job);
         let path = format!("{ROUTE}/worker-jobs/{job}");
         let before = jobs.list().unwrap();
-        let (status, observed) = call(&app, "GET", &path, None).await;
+        let (status, observed) = read_selection(&app, &path).await;
         assert_eq!(status, StatusCode::OK, "{case}: {observed}");
         let execution = &observed["package_execution"];
         assert!(execution.is_object(), "{case}: {observed}");
-        assert!(
-            execution.get("author_mode").unwrap().is_null(),
-            "{case}: {observed}"
-        );
-        assert_eq!(execution["availability"], "unavailable", "{case}");
-        assert_eq!(execution["recoverable"], false, "{case}");
+        if case == "target-pin" {
+            assert_eq!(execution["author_mode"], "ai_with_human_review");
+            assert_eq!(execution["availability"], "available");
+            assert_eq!(execution["recoverable"], true);
+        } else {
+            assert!(
+                execution.get("author_mode").unwrap().is_null(),
+                "{case}: {observed}"
+            );
+            assert_eq!(execution["availability"], "unavailable", "{case}");
+            assert_eq!(execution["recoverable"], false, "{case}");
+        }
+        assert!(execution.get("sealed_selection").is_none(), "{case}");
         assert_eq!(jobs.list().unwrap(), before);
         no_publication(&state);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sealed_selection_read_omits_superseded_job_without_rebinding_its_source() {
+    let root = TestDirectory::new("sealed-selection-replaced");
+    let (state, app, raw, hash) = fixture(root.path()).await;
+    let original = prepare_package(&app, &raw, &hash).await;
+    let old_job = original["expected_identity"]["worker_job_index"]
+        .as_u64()
+        .unwrap();
+    complete(&app, old_job, "pass").await;
+    let replacement = prepare_package(&app, &raw, &hash).await;
+    let new_job = replacement["expected_identity"]["worker_job_index"]
+        .as_u64()
+        .unwrap();
+    assert_ne!(new_job, old_job);
+    let (jobs, _) = state
+        .operational_binary
+        .repository_worker_runtime(1)
+        .unwrap();
+    let before = jobs.list().unwrap();
+    let (_, old) = read_selection(&app, &format!("{ROUTE}/worker-jobs/{old_job}")).await;
+    assert_eq!(
+        old["package_execution"]["expected_identity"],
+        original["expected_identity"]
+    );
+    assert_eq!(old["package_execution"]["availability"], "available");
+    assert_eq!(old["package_execution"]["recoverable"], false);
+    assert!(old["package_execution"].get("sealed_selection").is_none());
+    let (_, selected) = read_selection(&app, &format!("{ROUTE}/worker-jobs/{new_job}")).await;
+    assert_eq!(
+        selected["package_execution"]["expected_identity"],
+        replacement["expected_identity"]
+    );
+    assert!(selected["package_execution"]["sealed_selection"].is_object());
+    assert_eq!(jobs.list().unwrap(), before);
+    no_publication(&state);
+}
+
+#[tokio::test]
+async fn sealed_selection_read_rejects_unknown_and_duplicate_opt_in_without_mutation() {
+    let root = TestDirectory::new("sealed-selection-header");
+    let (state, app, raw, hash) = fixture(root.path()).await;
+    let prepared = prepare_package(&app, &raw, &hash).await;
+    let path = format!(
+        "{ROUTE}/worker-jobs/{}",
+        prepared["expected_identity"]["worker_job_index"]
+    );
+    let (jobs, _) = state
+        .operational_binary
+        .repository_worker_runtime(1)
+        .unwrap();
+    let before = jobs.list().unwrap();
+    for values in [vec!["v2"], vec![""], vec!["v1", "v1"], vec!["v1", "v2"]] {
+        let mut request = Request::builder().uri(&path);
+        for value in values {
+            request = request.header("x-ait-sealed-selection", value);
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(jobs.list().unwrap(), before);
+    no_publication(&state);
 }

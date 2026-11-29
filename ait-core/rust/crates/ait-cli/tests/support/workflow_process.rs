@@ -15,6 +15,7 @@ use tempfile::TempDir;
 
 const COMMAND_LIMIT: Duration = Duration::from_secs(30);
 const PEER_LIMIT: Duration = Duration::from_secs(60);
+const PEER_MESSAGE_LIMIT: usize = 1024 * 1024;
 const WORKER_ADDRESS: &str = "AIT_WORKFLOW_ACCEPTANCE_ADDRESS";
 const GITLESS_STAGE: &str = "AIT_WORKFLOW_GITLESS_STAGE";
 const GITLESS_ROOT: &str = "AIT_WORKFLOW_GITLESS_ROOT";
@@ -422,12 +423,70 @@ fn send(peer: &mut BufReader<TcpStream>, value: &Value) {
 }
 
 fn receive(peer: &mut BufReader<TcpStream>) -> Value {
+    read_peer_message(peer).expect("invalid workflow peer message")
+}
+
+fn read_peer_message(reader: impl BufRead) -> std::io::Result<Value> {
     let mut line = String::new();
-    assert!(
-        peer.read_line(&mut line).unwrap() > 0,
-        "worker disconnected"
+    // Limit the read itself so a missing newline cannot grow the buffer forever.
+    let count = reader
+        .take((PEER_MESSAGE_LIMIT + 1) as u64)
+        .read_line(&mut line)?;
+    if count > PEER_MESSAGE_LIMIT {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "workflow peer message is too large",
+        ));
+    }
+    if count == 0 || !line.ends_with('\n') {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "workflow peer disconnected before completing a message",
+        ));
+    }
+    serde_json::from_str(&line).map_err(|_| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "workflow peer message is not valid JSON",
+        )
+    })
+}
+
+#[test]
+fn workflow_peer_messages_are_bounded_and_preserve_frames() {
+    use std::io::{Cursor, ErrorKind};
+
+    let request = json!({"operation": "write", "text": "first\n第二行", "append": false});
+    let mut frames = Cursor::new(format!("{request}\n\"run\"\n"));
+    assert_eq!(read_peer_message(&mut frames).unwrap(), request);
+    assert_eq!(read_peer_message(&mut frames).unwrap(), "run");
+    assert_eq!(
+        read_peer_message(&mut frames).unwrap_err().kind(),
+        ErrorKind::UnexpectedEof
     );
-    serde_json::from_str(&line).unwrap()
+
+    let mut exact_limit = b"null".to_vec();
+    exact_limit.resize(PEER_MESSAGE_LIMIT - 1, b' ');
+    exact_limit.push(b'\n');
+    assert!(read_peer_message(Cursor::new(exact_limit))
+        .unwrap()
+        .is_null());
+
+    let mut oversized = Cursor::new(vec![b' '; PEER_MESSAGE_LIMIT + 100]);
+    let error = read_peer_message(&mut oversized).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidData);
+    assert_eq!(oversized.position(), (PEER_MESSAGE_LIMIT + 1) as u64);
+
+    for invalid in [b"{\n".as_slice(), b"\xff\n", b"[\n"] {
+        assert_eq!(
+            read_peer_message(Cursor::new(invalid)).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+    }
+    assert_eq!(
+        read_peer_message(Cursor::new(b"null")).unwrap_err().kind(),
+        ErrorKind::UnexpectedEof
+    );
 }
 
 fn peer(stream: TcpStream) -> BufReader<TcpStream> {

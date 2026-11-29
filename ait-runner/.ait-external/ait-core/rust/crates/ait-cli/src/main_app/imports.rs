@@ -6,7 +6,7 @@ use ait_cli::auth_surface::{
     auth_bindings as auth_bindings_cmd, auth_grant as auth_grant_cmd,
     auth_whoami as auth_whoami_cmd, AuthGrantRequest, AuthRemoteRequest,
 };
-use ait_cli::blame_surface::{blame as blame_cmd, render_human_blame, BlameRequest};
+use ait_cli::blame_surface::{blame as blame_cmd, BlameRequest};
 use ait_cli::config_surface::{
     config_show as config_show_cmd, config_unset as config_unset_cmd, ConfigSetRequest,
     ConfigUnsetKey,
@@ -16,9 +16,9 @@ use ait_cli::doctor_surface::{
     doctor_runtime_root, render_doctor_text,
 };
 use ait_cli::external_surface::{
-    external_link as external_link_cmd,
-    external_status as external_status_cmd, external_unlink as external_unlink_cmd,
-    external_update as external_update_cmd, render_external_text,
+    external_link as external_link_cmd, external_status as external_status_cmd,
+    external_unlink as external_unlink_cmd, external_update as external_update_cmd,
+    render_external_text,
 };
 #[cfg(test)]
 use ait_cli::init_surface::init_repo as init_cmd;
@@ -29,7 +29,7 @@ use ait_cli::post_finish_hooks::{
     POST_FINISH_HOOKS_PAYLOAD_KEY,
 };
 use ait_cli::primitives::{
-    attest_put, attest_show as attest_show_cmd, change_list as change_list_cmd, line_archive,
+    attest_put, attest_show as attest_show_cmd, line_archive,
     line_cleanup, line_create, line_delete, line_merge, line_rename, line_show, line_show_remote,
     line_switch, patchset_ci_status as patchset_ci_status_cmd,
     patchset_rerun_ci as patchset_rerun_ci_cmd, patchset_select as patchset_select_cmd,
@@ -37,8 +37,8 @@ use ait_cli::primitives::{
     plan_markdown_materialization_text_lines, plan_markdown_presync_text_lines,
     plan_sync_root_path, policy_eval, policy_show, policy_waive,
     queue_summary as queue_summary_cmd, repo_status as repo_status_cmd,
-    resolve_task_scoped_execution_repo, review_code_template, run_task_scoped_workspace_command,
-    snapshot_list, stash_list, stash_show, task_abandon, task_audit, task_list, task_show,
+    resolve_task_scoped_execution_repo, run_task_scoped_workspace_command,
+    snapshot_list, stash_list, stash_show, task_audit, task_list, task_show,
     validate_workflow_expected_identity, workflow_finish_apply_guarded_with_reviewer,
     workflow_identity_payload, workflow_land_payload,
     workflow_ready_apply_guarded_with_ci_wait_hook, workflow_ready_payload,
@@ -47,7 +47,6 @@ use ait_cli::primitives::{
     AutomaticReconciliationTrigger, DEFAULT_PUBLIC_SNAPSHOT_ANCESTRY_LIMIT,
     DEFAULT_PUBLIC_SNAPSHOT_ANCESTRY_MAX_DEPTH,
 };
-
 
 use ait_cli::remote_surface::{
     remote_add as remote_add_cmd, remote_list as remote_list_cmd, RemoteAddRequest,

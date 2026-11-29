@@ -12,6 +12,23 @@ where
 }
 
 fn parse_json_body<T: DeserializeOwned>(bytes: &[u8], context: &str) -> Result<T, ApiError> {
+    parse_json_body_with_limit(
+        bytes,
+        context,
+        ait_server_core::foundation::request_json::CONTROL_JSON_MAX_BYTES,
+    )
+}
+
+fn parse_json_body_with_limit<T: DeserializeOwned>(
+    bytes: &[u8],
+    context: &str,
+    limit: usize,
+) -> Result<T, ApiError> {
+    if bytes.len() > limit {
+        return Err(ApiError::bad_request(format!(
+            "{context} exceeds its JSON body limit of {limit} bytes"
+        )));
+    }
     serde_json::from_slice(bytes)
         .map_err(|error| ApiError::bad_request(format!("{context} must be valid JSON: {error}")))
 }
@@ -187,7 +204,11 @@ pub(super) async fn native_repository_authority_zstd_bulk_commit(
         )
             .into_response());
     }
-    let request = parse_json_body::<JsonValue>(&body, "zstd bulk commit payload")?;
+    let request = parse_json_body_with_limit::<JsonValue>(
+        &body,
+        "zstd bulk commit payload",
+        NATIVE_ZSTD_BULK_BODY_LIMIT_BYTES,
+    )?;
     let runtime = state.runtime_service.clone();
     let result = task::spawn_blocking(move || {
         runtime.commit_repository_zstd_bulk(&repository_index, &request)
@@ -481,4 +502,38 @@ pub(super) async fn native_get_snapshot_tail(
     let mut payload = payload;
     payload["workflow_owner"] = owner;
     Ok(ok_json(payload).into_response())
+}
+
+#[cfg(test)]
+mod request_bounds_tests {
+    use super::*;
+
+    #[test]
+    fn repository_control_decode_keeps_defaults_and_the_bulk_transport_budget() {
+        let normal: LineUpdateRequest =
+            parse_json_body(br#"{"head_snapshot_id":null}"#, "Line update payload").unwrap();
+        assert!(normal.head_snapshot_id.is_none());
+        assert!(normal.expected_head_snapshot_id.is_none());
+        assert!(parse_json_body::<LineUpdateRequest>(
+            br#"{"head_snapshot_id":3}"#,
+            "Line update payload"
+        )
+        .is_err());
+        let large = serde_json::to_vec(&json!({"head_snapshot_id":"x".repeat(
+            ait_server_core::foundation::request_json::CONTROL_JSON_MAX_BYTES)}))
+        .unwrap();
+        assert!(parse_json_body::<LineUpdateRequest>(&large, "Line update payload").is_err());
+        // The same valid JSON remains accepted under the pre-existing bulk
+        // transport ceiling; archive/pack compatibility is not narrowed.
+        let bulk: JsonValue = parse_json_body_with_limit(
+            &large,
+            "zstd bulk commit payload",
+            NATIVE_ZSTD_BULK_BODY_LIMIT_BYTES,
+        )
+        .unwrap();
+        assert_eq!(
+            bulk["head_snapshot_id"].as_str().unwrap().len(),
+            ait_server_core::foundation::request_json::CONTROL_JSON_MAX_BYTES
+        );
+    }
 }

@@ -7,7 +7,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Component, Path, PathBuf};
-use std::ptr::{null, null_mut};
+use std::ptr::{null, null_mut, NonNull};
 use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
 use windows_sys::Wdk::Storage::FileSystem::{
     NtCreateFile, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT,
@@ -131,9 +131,106 @@ impl Drop for Descriptor {
     }
 }
 
+struct Acl<'descriptor> {
+    pointer: NonNull<ACL>,
+    information: ACL_SIZE_INFORMATION,
+    _descriptor: &'descriptor Descriptor,
+}
+
+impl Descriptor {
+    fn acl(&self) -> io::Result<Acl<'_>> {
+        if self.0.is_null() {
+            return Err(refused("Managed runtime security descriptor is absent"));
+        }
+        let mut present = 0;
+        let mut defaulted = 0;
+        let mut pointer = null_mut();
+        // SAFETY: self owns the live native descriptor and the outputs are writable.
+        if unsafe { GetSecurityDescriptorDacl(self.0, &mut present, &mut pointer, &mut defaulted) }
+            == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        // A null DACL permits everybody. An empty DACL permits nobody.
+        let pointer = NonNull::new(pointer)
+            .filter(|_| present != 0)
+            .ok_or_else(|| refused("Managed runtime DACL is absent or invalid"))?;
+        if unsafe { IsValidAcl(pointer.as_ptr()) } == 0 {
+            return Err(refused("Managed runtime DACL is absent or invalid"));
+        }
+        let mut information = ACL_SIZE_INFORMATION::default();
+        // SAFETY: the ACL belongs to self; information is a typed output buffer.
+        if unsafe {
+            GetAclInformation(
+                pointer.as_ptr(),
+                (&mut information as *mut ACL_SIZE_INFORMATION).cast(),
+                size_of::<ACL_SIZE_INFORMATION>() as u32,
+                AclSizeInformation,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let bytes = information.AclBytesInUse as usize;
+        if bytes < size_of::<ACL>()
+            || bytes > usize::from(u16::MAX)
+            || information.AceCount as usize > (bytes - size_of::<ACL>()) / size_of::<ACE_HEADER>()
+        {
+            return Err(refused("Managed runtime DACL has invalid native bounds"));
+        }
+        Ok(Acl {
+            pointer,
+            information,
+            _descriptor: self,
+        })
+    }
+}
+
+fn bounded_ace_bytes(bytes: &[u8]) -> io::Result<&[u8]> {
+    let header = bytes
+        .get(..size_of::<ACE_HEADER>())
+        .ok_or_else(|| refused("Managed runtime ACE header is truncated"))?;
+    let size = usize::from(u16::from_ne_bytes([header[2], header[3]]));
+    if size < size_of::<ACE_HEADER>() {
+        return Err(refused("Managed runtime ACE size is invalid"));
+    }
+    bytes
+        .get(..size)
+        .ok_or_else(|| refused("Managed runtime ACE exceeds its DACL"))
+}
+
+impl Acl<'_> {
+    fn ace(&self, index: u32) -> io::Result<&[u8]> {
+        if index >= self.information.AceCount {
+            return Err(refused("Managed runtime ACE index is out of range"));
+        }
+        let mut pointer = null_mut();
+        // SAFETY: the ACL remains owned by the borrowed descriptor.
+        if unsafe { GetAce(self.pointer.as_ptr(), index, &mut pointer) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let pointer = NonNull::new(pointer.cast::<u8>())
+            .ok_or_else(|| refused("Managed runtime ACE pointer is absent"))?;
+        let offset = pointer
+            .as_ptr()
+            .addr()
+            .checked_sub(self.pointer.as_ptr().addr())
+            .filter(|offset| *offset >= size_of::<ACL>())
+            .ok_or_else(|| refused("Managed runtime ACE is outside its DACL"))?;
+        let remaining = (self.information.AclBytesInUse as usize)
+            .checked_sub(offset)
+            .filter(|remaining| *remaining >= size_of::<ACE_HEADER>())
+            .ok_or_else(|| refused("Managed runtime ACE is outside its DACL"))?;
+        // SAFETY: GetAce returned an entry in this live ACL; both its offset and
+        // the complete remaining extent have been checked against native bounds.
+        // The returned borrow cannot outlive self or its owning descriptor.
+        let bytes = unsafe { std::slice::from_raw_parts(pointer.as_ptr(), remaining) };
+        bounded_ace_bytes(bytes)
+    }
+}
+
 fn owned(file: &File, principals: &Principals, expected: Option<&Sid>) -> io::Result<Sid> {
     let mut owner = null_mut();
-    let mut acl = null_mut();
     let mut descriptor = null_mut();
     // SAFETY: file owns a live handle; output pointers are valid for this call.
     let result = unsafe {
@@ -143,7 +240,7 @@ fn owned(file: &File, principals: &Principals, expected: Option<&Sid>) -> io::Re
             OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
             &mut owner,
             null_mut(),
-            &mut acl,
+            null_mut(),
             null_mut(),
             &mut descriptor,
         )
@@ -151,7 +248,8 @@ fn owned(file: &File, principals: &Principals, expected: Option<&Sid>) -> io::Re
     if result != ERROR_SUCCESS {
         return Err(io::Error::from_raw_os_error(result as i32));
     }
-    let _descriptor = Descriptor(descriptor);
+    let descriptor = Descriptor(descriptor);
+    let acl = descriptor.acl()?;
     // SAFETY: owner belongs to the live returned descriptor.
     let owner_copy = unsafe { Sid::copy(owner) }?;
     if !principals.user.equals(owner) && !principals.owner.equals(owner)
@@ -160,10 +258,6 @@ fn owned(file: &File, principals: &Principals, expected: Option<&Sid>) -> io::Re
         return Err(refused(
             "Managed runtime owner differs from the Server token/root",
         ));
-    }
-    // A null DACL permits everybody. An empty DACL permits nobody.
-    if acl.is_null() || unsafe { IsValidAcl(acl) } == 0 {
-        return Err(refused("Managed runtime DACL is absent or invalid"));
     }
     let mutable = FILE_WRITE_DATA
         | FILE_APPEND_DATA
@@ -176,34 +270,29 @@ fn owned(file: &File, principals: &Principals, expected: Option<&Sid>) -> io::Re
         | GENERIC_WRITE
         | GENERIC_ALL
         | MAXIMUM_ALLOWED;
-    // SAFETY: IsValidAcl validated the ACL header and native GetAce validates entries.
-    for index in 0..unsafe { (*acl).AceCount } {
-        let mut ace = null_mut();
-        if unsafe { GetAce(acl, u32::from(index), &mut ace) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let header = unsafe { ace.cast::<ACE_HEADER>().read_unaligned() };
-        if u32::from(header.AceType) == ACCESS_DENIED_ACE_TYPE {
+    for index in 0..acl.information.AceCount {
+        let ace = acl.ace(index)?;
+        if u32::from(ace[0]) == ACCESS_DENIED_ACE_TYPE {
             continue;
         }
-        if u32::from(header.AceType) != ACCESS_ALLOWED_ACE_TYPE || header.AceSize < 16 {
+        if u32::from(ace[0]) != ACCESS_ALLOWED_ACE_TYPE || ace.len() < 16 {
             return Err(refused("Managed runtime has an unverifiable grant ACE"));
         }
-        let mask = unsafe { ace.cast::<ACCESS_ALLOWED_ACE>().read_unaligned() }.Mask;
+        let mask = u32::from_ne_bytes([ace[4], ace[5], ace[6], ace[7]]);
         if mask & mutable == 0 {
             continue;
         }
-        let sid = unsafe { ace.cast::<u8>().add(8).cast::<c_void>() };
-        let sub_authorities = unsafe { *sid.cast::<u8>().add(1) };
+        let sid = ace[8..].as_ptr().cast_mut().cast::<c_void>();
+        let sub_authorities = ace[9];
         if sub_authorities > 15
-            || 16 + 4 * u16::from(sub_authorities) > header.AceSize
+            || 16 + 4 * usize::from(sub_authorities) > ace.len()
             || unsafe { IsValidSid(sid) } == 0
-            || unsafe { GetLengthSid(sid) } + 8 > u32::from(header.AceSize)
+            || unsafe { GetLengthSid(sid) } as usize + 8 > ace.len()
         {
             return Err(refused("Managed runtime grant SID is invalid"));
         }
-        let inherited_owner = u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0
-            && principals.creator_owner.equals(sid);
+        let inherited_owner =
+            u32::from(ace[1]) & INHERIT_ONLY_ACE != 0 && principals.creator_owner.equals(sid);
         if !principals.trusted(sid) && !inherited_owner {
             return Err(refused(
                 "Managed runtime grants mutation to a foreign principal",

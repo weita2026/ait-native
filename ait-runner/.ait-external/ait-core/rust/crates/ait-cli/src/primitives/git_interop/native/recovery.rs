@@ -526,7 +526,7 @@ mod tests {
         assert_eq!(fs::read(&plan_path).unwrap().len(), complete_plans.len());
         fs::rename(source.join(".git"), temp.path().join("original-odb.hidden")).unwrap();
         let target = temp.path().join("recovered.git");
-        exports::current(&fresh, target.to_str().unwrap(), true, false).unwrap();
+        exports::current(&fresh, target.to_str().unwrap(), false).unwrap();
         assert_eq!(git(&target, &["rev-parse", "HEAD"]), oid);
         for (oid, body) in raw {
             assert_eq!(git(&target, &["cat-file", "-p", &oid]), body);

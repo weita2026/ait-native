@@ -380,13 +380,29 @@ pub(super) async fn native_operational_worker_job(
         )
             .into_response());
     }
-    let result =
-        task::spawn_blocking(move || runtime.worker_job(repository_index, worker_job_index))
-            .await
-            .map_err(|error| {
-                ApiError::internal(format!("Binary Worker Job read worker failed: {error}"))
-            })?;
-    map_operational_result(result).map(IntoResponse::into_response)
+    let mut selection_headers = headers.get_all("x-ait-sealed-selection").iter();
+    let include_sealed_selection = match selection_headers.next() {
+        None => false,
+        Some(value) if value == "v1" && selection_headers.next().is_none() => true,
+        Some(_) => {
+            return Err(ApiError::bad_request(
+                "Sealed selection read requires one X-Ait-Sealed-Selection: v1 header",
+            ))
+        }
+    };
+    let result = task::spawn_blocking(move || {
+        runtime.worker_job(repository_index, worker_job_index, include_sealed_selection)
+    })
+    .await
+    .map_err(|error| {
+        ApiError::internal(format!("Binary Worker Job read worker failed: {error}"))
+    })?;
+    let mut response = map_operational_result(result)?.into_response();
+    response.headers_mut().append(
+        header::VARY,
+        axum::http::HeaderValue::from_static("X-Ait-Sealed-Selection"),
+    );
+    Ok(response)
 }
 
 fn package_download_header<'a>(

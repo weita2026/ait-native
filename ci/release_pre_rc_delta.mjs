@@ -2,6 +2,7 @@
 
 import { execFileSync } from "node:child_process";
 import path from "node:path";
+import { CLI_INVENTORY_PATHS, cliInventoryText, projectCoreCliInventoryVersion } from "./release_native_workflow.mjs";
 
 function fail(message) {
   process.stderr.write(`${message}\n`);
@@ -426,12 +427,46 @@ const changed = git(["diff", "--name-only", "-z", qualifiedCommit, releaseCommit
   .filter(Boolean);
 if (changed.length === 0) fail("release delta is empty");
 
+const cliInventories = new Map(Object.entries(CLI_INVENTORY_PATHS).map(([component, relative]) =>
+  [`ait-${component}/${relative}`, component === "python"]));
+const inventoryModeAt = (commit, relative) => {
+  const entry = git(["ls-tree", commit, "--", relative]).trim();
+  if (!entry) return null;
+  const match = /^(100644|100755) blob [0-9a-f]{40}\t(.+)$/.exec(entry);
+  if (match?.[2] !== relative) fail(`invalid CLI inventory Git tree entry: ${relative}`);
+  return match[1];
+};
+for (const [relative, compressed] of cliInventories) {
+  const qualifiedMode = inventoryModeAt(qualifiedCommit, relative);
+  if (qualifiedMode !== inventoryModeAt(releaseCommit, relative)) {
+    fail(`release delta adds, removes, or changes the mode of a CLI inventory: ${relative}`);
+  }
+  if (qualifiedMode === null) continue;
+  const before = git(["show", `${qualifiedCommit}:${relative}`], null);
+  const after = git(["show", `${releaseCommit}:${relative}`], null);
+  try {
+    const original = cliInventoryText(before, compressed);
+    const projected = projectCoreCliInventoryVersion(original, oldVersion, newVersion);
+    if (projected === original || !Buffer.from(projected).equals(compressed
+      ? Buffer.from(cliInventoryText(after, true)) : after) ||
+      (compressed && !before.subarray(0, 10).equals(after.subarray(0, 10)))) {
+      fail(`release delta must advance only the Core CLI inventory version field: ${relative}`);
+    }
+  } catch (error) {
+    fail(`${relative}: ${error.message}`);
+  }
+}
+
 const normalizedPaths = [];
 for (const relativePath of changed) {
   if (relativePath.startsWith("ait-runner/.ait-external/ait-core/")) {
     fail(`release version-only delta changes immutable Runner Core source: ${relativePath}`);
   }
   if (structuralAuthorityPaths.has(relativePath)) continue;
+  if (cliInventories.has(relativePath)) {
+    normalizedPaths.push(relativePath);
+    continue;
+  }
   let before;
   let after;
   try {

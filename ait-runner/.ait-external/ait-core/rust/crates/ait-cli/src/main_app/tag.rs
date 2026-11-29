@@ -9,38 +9,26 @@ fn run_tag(repo: RepoRuntime, command: TagCommand) -> Result<(), String> {
                     message: args.message,
                 },
             )?;
-            if args.json {
+            {
                 print_json(&payload)
-            } else {
-                println!("{}", crate::binding_output::format_tag_create(&payload)?);
-                Ok(())
             }
         }
-        TagCommand::List(args) => {
+        TagCommand::List(_) => {
             let payload = tag_list_cmd(&repo)?;
-            if args.json {
+            {
                 print_json(&payload)
-            } else {
-                println!("{}", crate::binding_output::format_tag_list(&payload)?);
-                Ok(())
             }
         }
         TagCommand::Show(args) => {
             let payload = tag_show_cmd(&repo, &args.name)?;
-            if args.json {
+            {
                 print_json(&payload)
-            } else {
-                println!("{}", crate::binding_output::format_tag_show(&payload)?);
-                Ok(())
             }
         }
         TagCommand::Delete(args) => {
             let payload = tag_delete_cmd(&repo, &args.name)?;
-            if args.json {
+            {
                 print_json(&payload)
-            } else {
-                println!("{}", crate::binding_output::format_tag_delete(&payload)?);
-                Ok(())
             }
         }
     }

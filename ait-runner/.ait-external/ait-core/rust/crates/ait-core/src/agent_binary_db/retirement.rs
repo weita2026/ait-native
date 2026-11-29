@@ -74,7 +74,10 @@ impl TeamMetadataRetirement {
             source,
             target,
             dependencies: vec![
-                (agents_file(), read_rows(&read, agents_file())?),
+                (
+                    agents_file_for_read(&read)?,
+                    read_rows(&read, agents_file_for_read(&read)?)?,
+                ),
                 (roles_file(), roles),
                 (file, members),
             ],

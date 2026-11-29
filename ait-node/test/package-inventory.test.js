@@ -118,7 +118,7 @@ test("installed archive inspection rejects a real executable renamed as its JS l
 
 test("native images cannot occupy declarations, documentation or JavaScript slots", async (context) => {
   const root = await fixture(context, ENVELOPE_FILES);
-  for (const name of ["src/index.d.ts", "README.md", "src/agent.js"]) {
+  for (const name of ["src/index.d.ts", "README.md", "src/runtime.js"]) {
     for (const bytes of [elf({ type: 2 }), mach({ type: 2 }), pe({ dll: false }), elf()]) {
       await writeFile(path.join(root, name), bytes);
       await assert.rejects(assertPackageFiles(root, ENVELOPE_FILES), /native image is forbidden in packaged text/);

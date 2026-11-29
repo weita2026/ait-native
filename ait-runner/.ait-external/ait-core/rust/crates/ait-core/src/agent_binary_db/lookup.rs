@@ -66,7 +66,10 @@ pub fn ensure_lookup_configurations(
         return Err(invalid("Existing Team catalog differs from lookup scope"));
     }
     let dependencies = [
-        (agents_file(), read_rows(&read, agents_file())?),
+        (
+            agents_file_for_read(&read)?,
+            read_rows(&read, agents_file_for_read(&read)?)?,
+        ),
         (roles_file(), roles),
     ];
     let mut expected_members = 1u32.to_le_bytes().to_vec();

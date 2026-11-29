@@ -803,13 +803,20 @@ pub(in crate::primitives) fn remove_one_worktree_after_local_task_finish(
 ) -> Result<JsonValue, String> {
     // A local receipt does not waive workspace inspection. CLI process
     // context is released independently, after that inspection and locking.
-    remove_one_worktree_with_policy(
+    // Admission readers finish without a workspace writer. Take configuration
+    // before metadata retirement; administrative writers still fail fast.
+    let mut configuration = crate::config_surface::begin_local_finish_cleanup_mutation(repo)?;
+    remove_one_worktree_with_policy_observed(
         repo,
         name,
         true,
         false,
-        WorktreeRemovalWorkspaceStatusPolicy::Inspect,
-        WorktreeRemovalCwdPolicy::ReleaseCliOwned,
+        (
+            WorktreeRemovalWorkspaceStatusPolicy::Inspect,
+            WorktreeRemovalCwdPolicy::ReleaseCliOwned,
+        ),
+        &mut configuration,
+        |_| {},
     )
 }
 
@@ -1534,15 +1541,9 @@ mod tests {
                     .collect();
                 assert_eq!(crate::main_app::entry_with_args(argv), 0, "{args:?}");
             };
-            run(&["init", "--json"]);
-            run(&[
-                "config",
-                "set",
-                "--user-name",
-                "closeout-regression",
-                "--json",
-            ]);
-            run(&["config", "set", "--sprint", "off", "--json"]);
+            run(&["init"]);
+            run(&["config", "set", "--user-name", "closeout-regression"]);
+            run(&["config", "set", "--sprint", "off"]);
             let repo = RepoRuntime::discover_from_path(&authority).unwrap();
             let edit_root = root.join("edit");
             let started = crate::binding_services::start_task(
@@ -1580,8 +1581,6 @@ mod tests {
                 "--message",
                 "CWD closeout",
                 "--local",
-                "--json",
-                "--full",
             ]);
             #[cfg(windows)]
             assert_eq!(
@@ -1615,6 +1614,186 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn local_finish_waits_for_an_admission_reader_without_reapplying_or_removing_peer_work() {
+        use crate::binding_services::{
+            finish_task, quick_task, TaskFinishRequest, TaskQuickRequest,
+        };
+        use ait_core::repo_state_json::RootConfigLease;
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        let temp = tempdir().unwrap();
+        let base = temp.path().canonicalize().unwrap();
+        let root = base.join("repo");
+        fs::create_dir(&root).unwrap();
+        init_repo(&InitRequest {
+            root: root.clone(),
+            name: Some("fixture-ait".into()),
+            default_line: "main".into(),
+            policy_profile: "prototype".into(),
+            default_author_mode: "ai_with_human_review".into(),
+            default_model: None,
+            repair_existing: false,
+        })
+        .unwrap();
+        let repo = RepoRuntime::discover_from_path(&root).unwrap();
+        crate::config_surface::config_set(
+            &repo,
+            &crate::config_surface::ConfigSetRequest {
+                user_name: Some("closeout-regression".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        update_root_config(&repo, |config| {
+            config.insert(
+                "task_worktree".into(),
+                json!({"ephemeral_root":base.join("managed")}),
+            );
+        })
+        .unwrap();
+        let repo = RepoRuntime::discover_from_path(&root).unwrap();
+        let start = |name: &str| {
+            quick_task(
+                &repo,
+                &TaskQuickRequest {
+                    title: Some(name.into()),
+                    intent: name.into(),
+                    local: true,
+                    remote_name: None,
+                    edit_root: Some(base.join(name)),
+                },
+                None,
+            )
+            .unwrap()
+        };
+        let owner = start("finishing-owner");
+        let task = required_string_field(&owner, "task_id").unwrap();
+        let edit = required_path_field(&owner["worktree"], "path").unwrap();
+        fs::write(edit.join("accepted.rs"), "fn accepted() {}\n").unwrap();
+        let candidate = snapshot_create_for_reference(
+            &RepoRuntime::discover_from_path(&edit).unwrap(),
+            &task,
+            Some("frozen owner candidate"),
+        )
+        .unwrap();
+        let peer = start("active-peer");
+        let peer_edit = required_path_field(&peer["worktree"], "path").unwrap();
+        fs::write(peer_edit.join("unsaved.rs"), "fn peer() {}\n").unwrap();
+        let store = repo.task_store().unwrap();
+        // Runtime admission owns this shared lease only while reading metadata,
+        // before it can wait on either Task or canonical workspace writers.
+        let reader = RootConfigLease::read(&root.join(".ait/config.json")).unwrap();
+        let request = TaskFinishRequest {
+            task_id: task.clone(),
+            local: true,
+            remote_name: None,
+            message: None,
+            sync_plan_markdown: false,
+        };
+        let worker_request = request.clone();
+        let (sent, received) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let execution = RepoRuntime::discover_from_path(&edit).unwrap();
+            sent.send(finish_task(&execution, &worker_request)).unwrap();
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut early = None;
+        let applied = loop {
+            if store.local_task_receipt(&task).unwrap().is_some() {
+                break true;
+            }
+            if let Ok(result) = received.try_recv() {
+                early = Some(result);
+                break false;
+            }
+            if Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        if early.is_none() {
+            early = received.recv_timeout(Duration::from_millis(100)).ok();
+        }
+        let waited = early.is_none();
+        drop(reader);
+        let result = early
+            .unwrap_or_else(|| received.recv_timeout(Duration::from_secs(10)).unwrap())
+            .unwrap();
+        worker.join().unwrap();
+        assert!(applied, "finish must reach its apply-once receipt");
+        assert!(
+            waited,
+            "cleanup did not wait for admission: {}",
+            result["bound_worktree_cleanup"]
+        );
+        assert_eq!(result["bound_worktree_cleanup"]["status"], "removed");
+        assert_eq!(result["landed_snapshot_id"], candidate["snapshot_id"]);
+        assert!(!required_path_field(&owner["worktree"], "path")
+            .unwrap()
+            .exists());
+        assert_eq!(
+            fs::read_to_string(peer_edit.join("unsaved.rs")).unwrap(),
+            "fn peer() {}\n"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("accepted.rs")).unwrap(),
+            "fn accepted() {}\n"
+        );
+        let receipt_bytes = fs::read(root.join(".ait/binary-db/land.bin")).unwrap();
+        let head = local_line_row(&repo, "main").unwrap()["head_snapshot_id"].clone();
+        let recovered = finish_task(&repo, &request).unwrap();
+        assert_eq!(recovered["execution_status"], "already_landed");
+        assert_eq!(
+            fs::read(root.join(".ait/binary-db/land.bin")).unwrap(),
+            receipt_bytes
+        );
+        assert_eq!(
+            local_line_row(&repo, "main").unwrap()["head_snapshot_id"],
+            head
+        );
+        // A lease owned by this same operation is a real blocker, not a reader
+        // to wait for. Its partial result must still recover the same receipt.
+        let blocked = start("blocked-owner");
+        let blocked_task = required_string_field(&blocked, "task_id").unwrap();
+        let blocked_edit = required_path_field(&blocked["worktree"], "path").unwrap();
+        fs::write(blocked_edit.join("blocked.rs"), "fn blocked() {}\n").unwrap();
+        let blocked_repo = RepoRuntime::discover_from_path(&blocked_edit).unwrap();
+        snapshot_create_for_reference(&blocked_repo, &blocked_task, Some("blocked owner")).unwrap();
+        let blocked_request = TaskFinishRequest {
+            task_id: blocked_task,
+            ..request
+        };
+        let same_thread = RootConfigLease::read(&root.join(".ait/config.json")).unwrap();
+        let partial = finish_task(&blocked_repo, &blocked_request).unwrap();
+        drop(same_thread);
+        assert_eq!(partial["execution_status"], "applied");
+        assert_eq!(partial["bound_worktree_cleanup"]["status"], "failed");
+        assert!(partial["bound_worktree_cleanup"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("operation_busy"));
+        let compact =
+            crate::cli_result::complete_native(Some("task.finish"), Some(partial), 0, None);
+        assert_eq!(compact.result["outcome"], "partial");
+        assert!(blocked_edit.join(WORKTREE_CONFIG_NAME).is_file());
+        let blocked_receipts = fs::read(root.join(".ait/binary-db/land.bin")).unwrap();
+        let blocked_head = local_line_row(&repo, "main").unwrap()["head_snapshot_id"].clone();
+        let recovered = finish_task(&repo, &blocked_request).unwrap();
+        assert_eq!(recovered["execution_status"], "already_landed");
+        assert_eq!(recovered["bound_worktree_cleanup"]["status"], "removed");
+        assert_eq!(
+            fs::read(root.join(".ait/binary-db/land.bin")).unwrap(),
+            blocked_receipts
+        );
+        assert_eq!(
+            local_line_row(&repo, "main").unwrap()["head_snapshot_id"],
+            blocked_head
+        );
+        assert!(peer_edit.join(WORKTREE_CONFIG_NAME).is_file());
     }
 
     #[test]

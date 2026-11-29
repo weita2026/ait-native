@@ -147,7 +147,13 @@ pub(super) fn try_snapshot_diff_from_tree_reader<
             blob_reader,
             &tree_result.old_rows,
             &tree_result.new_rows,
-            &tree_result.modified,
+            &tree_result
+                .modified
+                .iter()
+                .chain(&tree_result.added)
+                .chain(&tree_result.deleted)
+                .cloned()
+                .collect::<Vec<_>>(),
         )?
     } else {
         BTreeMap::new()
@@ -295,14 +301,12 @@ pub(super) fn collect_blob_bytes_for_modified_rows<B: BlobReader + ?Sized>(
 ) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let mut blob_ids = BTreeSet::new();
     for path in modified_paths {
-        let old_row = old_rows
-            .get(path)
-            .ok_or_else(|| format!("missing modified path `{path}` in old snapshot tree"))?;
-        let new_row = new_rows
-            .get(path)
-            .ok_or_else(|| format!("missing modified path `{path}` in new snapshot tree"))?;
-        insert_row_blob_id(&mut blob_ids, old_row);
-        insert_row_blob_id(&mut blob_ids, new_row);
+        if let Some(old_row) = old_rows.get(path) {
+            insert_row_blob_id(&mut blob_ids, old_row);
+        }
+        if let Some(new_row) = new_rows.get(path) {
+            insert_row_blob_id(&mut blob_ids, new_row);
+        }
     }
     collect_blob_bytes_by_id(blob_reader, blob_ids)
 }
@@ -375,15 +379,27 @@ pub(super) fn collect_blob_bytes_for_modified_snapshot_manifests<B: BlobReader +
     let old_map = coerce_snapshot_manifest(old_files)?;
     let new_map = coerce_snapshot_manifest(new_files)?;
     let mut blob_ids = BTreeSet::new();
-    for (path, old_row) in &old_map {
-        let Some(new_row) = new_map.get(path) else {
-            continue;
+    let paths = old_map
+        .keys()
+        .chain(new_map.keys())
+        .collect::<BTreeSet<_>>();
+    for path in paths {
+        let old_row = old_map.get(path);
+        let new_row = new_map.get(path);
+        let content_changed = match (old_row, new_row) {
+            (Some(old), Some(new)) => {
+                old.blob_id != new.blob_id || size_bytes_changed(old.size_bytes, new.size_bytes)
+            }
+            _ => true,
         };
-        let content_changed = old_row.blob_id != new_row.blob_id
-            || size_bytes_changed(old_row.size_bytes, new_row.size_bytes);
-        if content_changed {
-            insert_row_blob_id(&mut blob_ids, old_row);
-            insert_row_blob_id(&mut blob_ids, new_row);
+        if !content_changed {
+            continue;
+        }
+        if let Some(row) = old_row {
+            insert_row_blob_id(&mut blob_ids, row);
+        }
+        if let Some(row) = new_row {
+            insert_row_blob_id(&mut blob_ids, row);
         }
     }
     collect_blob_bytes_by_id(blob_reader, blob_ids)

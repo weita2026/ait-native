@@ -103,12 +103,10 @@ test("the native CLI inventory and packaged Core controls are from the same sour
   }
 });
 
-test("compatibility symbols remain exported while old task publish operations stay absent", () => {
+test("old task publish operations stay absent", () => {
   const runtime = new NativeRuntime();
   const addon = runtime.loadAddon();
 
-  assert.equal(typeof runtime.agentManagement, "function");
-  assert.equal(typeof addon.agentManagementJson, "function");
   for (const name of [
     "taskWorkflowTaskPublish",
     "task_workflow_task_publish",
@@ -139,7 +137,7 @@ test("binding payload validation is explicit", () => {
   assert.throws(() => runtime.bindingInfo(), NativeProtocolError);
 });
 
-test("core metadata validation does not call retired capability exports", () => {
+test("core metadata validation requires the supported Core surface", () => {
   const runtime = new NativeRuntime();
   const info = {
     contract: "ait.language.binding.v1",
@@ -154,7 +152,7 @@ test("core metadata validation does not call retired capability exports", () => 
     return JSON.stringify(info);
   };
   assert.deepEqual(runtime.bindingInfo(), info);
-  for (const surfaces of [undefined, [], ["ait-core", "ait-agent"], ["ait-agent-worker"]]) {
+  for (const surfaces of [undefined, [], ["ait-core", "unsupported"], ["unsupported"]]) {
     info.supported_surfaces = surfaces;
     assert.throws(() => runtime.bindingInfo(), /retained ait-core surface/);
   }

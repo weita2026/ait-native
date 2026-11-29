@@ -33,6 +33,7 @@ pub mod python_reference_deletion_guard;
 pub mod remote_actor_metadata;
 pub mod remote_binary_db;
 pub mod repo_ci_runtime;
+pub mod request_json;
 pub mod revision_trees;
 pub mod route_payload_contract;
 pub mod scheduler;

@@ -2261,22 +2261,6 @@ mod tests {
             json!({"kind": "wheel", "path": "dist/ait-1.2.3.whl"}),
             json!({"kind": "manifest", "path": "dist/ait-release-1.2.3.manifest.json"}),
             json!({"kind": "checksum", "path": "dist/ait-release-1.2.3.sha256"}),
-            json!({
-                "kind": "native-command",
-                "command": "ait-agent",
-                "runtime_authority": "rust",
-                "python_fallback": false,
-                "cargo_profile": "release",
-                "path": "dist/ait-agent-1.2.3"
-            }),
-            json!({
-                "kind": "native-command",
-                "command": "ait-agent-worker",
-                "runtime_authority": "rust",
-                "python_fallback": false,
-                "cargo_profile": "release",
-                "path": "dist/ait-agent-worker-1.2.3"
-            }),
         ]);
         record["artifacts"] = JsonValue::Array(artifacts);
         record["checks"] = json!([{"check_id": "fixture", "blocking": false}]);
@@ -2423,32 +2407,10 @@ mod tests {
     }
 
     #[test]
-    fn malformed_paths_partial_agent_pairs_and_manifest_modes_fail_closed() {
+    fn malformed_paths_and_manifest_modes_fail_closed() {
         assert!(validate_archive_path("../bin/ait").is_err());
         assert!(validate_archive_path("/bin/ait").is_err());
         assert!(validate_archive_path("bin\\ait").is_err());
-
-        let partial = vec![
-            NativeCommandInput {
-                public_identity: "ait".to_string(),
-                source_binary_identity: "ait-cli".to_string(),
-                archive_path: "bin/ait".to_string(),
-                data: b"ait".to_vec(),
-                mode: 0o755,
-            },
-            NativeCommandInput {
-                public_identity: "ait-agent".to_string(),
-                source_binary_identity: "ait-agent".to_string(),
-                archive_path: "bin/ait-agent".to_string(),
-                data: b"agent".to_vec(),
-                mode: 0o755,
-            },
-        ];
-        assert!(
-            validate_command_membership(&partial, NativeCommandProfile::CliWithAgent)
-                .unwrap_err()
-                .contains("command membership")
-        );
 
         let temp = tempfile::TempDir::new().unwrap();
         let (mut record, _) = build_complete_fixture(temp.path());

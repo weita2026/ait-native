@@ -6,34 +6,30 @@ fn run_stash(repo: RepoRuntime, command: StashCommand) -> Result<(), String> {
                 args.message.as_deref(),
                 args.keep_workspace,
             )?;
-            emit_stash_record("ait-cli stash save", &payload, args.json)?;
+            emit_stash_record("ait-cli stash save", &payload, true)?;
         }
-        StashCommand::List(args) => {
+        StashCommand::List(_) => {
             let payload = stash_list(&repo)?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!("{}", crate::binding_output::format_stash_list(&payload)?);
             }
         }
         StashCommand::Show(args) => {
             let payload = stash_show(&repo, &args.stash_id)?;
-            emit_stash_record("ait-cli stash show", &payload, args.json)?;
+            emit_stash_record("ait-cli stash show", &payload, true)?;
         }
         StashCommand::Apply(args) => {
             let payload = crate::binding_services::apply_stash(&repo, &args.stash_id, args.force)?;
-            emit_stash_restore("ait-cli stash apply", &payload, args.json)?;
+            emit_stash_restore("ait-cli stash apply", &payload, true)?;
         }
         StashCommand::Pop(args) => {
             let payload = crate::binding_services::pop_stash(&repo, &args.stash_id, args.force)?;
-            emit_stash_restore("ait-cli stash pop", &payload, args.json)?;
+            emit_stash_restore("ait-cli stash pop", &payload, true)?;
         }
         StashCommand::Drop(args) => {
             let payload = crate::binding_services::drop_stash(&repo, &args.stash_id)?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!("{}", crate::binding_output::format_stash_drop(&payload)?);
             }
         }
     }

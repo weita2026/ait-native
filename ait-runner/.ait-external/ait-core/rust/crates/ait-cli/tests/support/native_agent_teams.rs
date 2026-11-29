@@ -16,7 +16,7 @@ impl Fixture {
         fs::create_dir(&repo).unwrap();
         fs::create_dir(&home).unwrap();
         let f = Self { temp, repo, home };
-        let init = f.run(&["init", "--json"], true);
+        let init = f.run(&["init"], true);
         assert_eq!(init["agent_team_bootstrap"]["status"], "ready", "{init}");
         f
     }
@@ -26,6 +26,7 @@ impl Fixture {
             .current_dir(&self.repo)
             .env_remove("CODEX_THREAD_ID")
             .env_remove("CODEX_SESSION_ID")
+            .env_remove("CLAUDE_CODE_HOST_SESSION_ID")
             .env("CODEX_HOME", &self.home)
             .args(args)
             .output()

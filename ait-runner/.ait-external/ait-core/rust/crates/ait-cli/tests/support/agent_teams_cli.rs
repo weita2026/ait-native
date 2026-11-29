@@ -1,7 +1,10 @@
 #![cfg(unix)]
 #![allow(dead_code)]
-use ait_core::json_support::{JsonCodec, JsonValue};
+#[path = "cli_result.rs"]
+pub mod cli_result;
+use ait_core::json_support::JsonValue;
 use assert_cmd::prelude::*;
+pub use cli_result::output_data;
 use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 use tempfile::TempDir;
 pub fn command(temp: &TempDir) -> Command {
@@ -9,6 +12,7 @@ pub fn command(temp: &TempDir) -> Command {
     c.current_dir(temp.path())
         .env_remove("CODEX_THREAD_ID")
         .env_remove("CODEX_SESSION_ID")
+        .env_remove("CLAUDE_CODE_HOST_SESSION_ID")
         .env("CODEX_HOME", temp.path().join("native-home"))
         .env(
             "PATH",
@@ -25,11 +29,11 @@ pub fn run(temp: &TempDir, args: &[&str], success: bool) -> JsonValue {
         String::from_utf8_lossy(&o.stdout),
         String::from_utf8_lossy(&o.stderr)
     );
-    JsonCodec::parse_slice_with_error_prefix(&o.stdout, "CLI JSON").unwrap()
+    output_data(&o)
 }
 pub fn fixture() -> TempDir {
     let temp = uninitialized_fixture();
-    let init = run(&temp, &["init", "--json"], true);
+    let init = run(&temp, &["init"], true);
     assert_eq!(init["agent_team_bootstrap"]["status"], "ready");
     temp
 }

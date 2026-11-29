@@ -9,7 +9,7 @@ import { CORE_BINDING_SNAPSHOT } from "../src/contract.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const VERSION = "1.2.0";
-const CORE_SNAPSHOT = "SNP-75997D091452";
+const CORE_SNAPSHOT = "SNP-502CE067AEE3";
 const PACKAGE_NAME = "@wa120/ait-native";
 const PRODUCT_DESCRIPTION =
   "AIT is a local-first version control system for teams of coding agents.";
@@ -193,8 +193,7 @@ test("source build is locked to the restored ait-core binding", async () => {
 
 test("published runtime loads an addon directly and has no process relay", async () => {
   const runtime = await readFile(path.join(ROOT, "src", "runtime.js"), "utf8");
-  const agent = await readFile(path.join(ROOT, "src", "agent.js"), "utf8");
-  const source = `${runtime}\n${agent}`;
+  const source = runtime;
 
   assert.match(runtime, /require\(addonPath\)/);
   assert.match(runtime, /process\.platform/);
@@ -232,7 +231,7 @@ async function copySourceReader(nodeRoot) {
   return (await import(pathToFileURL(script).href)).resolveNativeManifest;
 }
 
-test("current public source validation compares source IDs across spellings and excludes retired components", async (context) => {
+test("current public source validation compares source IDs across spellings", async (context) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "ait-node-public-source-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const nodeRoot = path.join(root, "ait-node");
@@ -276,16 +275,6 @@ test("current public source validation compares source IDs across spellings and 
     await writeMetadata();
     await assert.rejects(resolveFixture(), /public family Snapshots differ/);
   }
-  family.components[0].source_snapshot = CORE_SNAPSHOT;
-  for (const retired of ["ait-agent", "ait-agent-worker"]) {
-    family.components.push({ id: retired, source_repository: "ait-core", source_snapshot: CORE_SNAPSHOT });
-    await writeMetadata();
-    await assert.rejects(resolveFixture(), /public family Snapshots differ/);
-    family.components.pop();
-  }
-  mapping.subtrees[0].components.push("ait-agent");
-  await writeMetadata();
-  await assert.rejects(resolveFixture(), /public family Snapshots differ/);
 });
 
 test("the external source reader accepts equivalent SNP and CMT pins without rewriting the lock", async (context) => {

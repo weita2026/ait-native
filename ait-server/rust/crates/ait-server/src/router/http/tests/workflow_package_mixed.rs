@@ -147,6 +147,23 @@ async fn mixed_package_negotiates_exact_bytes_and_only_applies_its_main_land() {
         "ai_only_experimental"
     );
     assert_eq!(queued["package_execution"]["expected_identity"], identity);
+    assert!(queued["package_execution"]
+        .get("sealed_selection")
+        .is_none());
+    let (_, selected) = read_selection(&f.app, &format!("{ROUTE}/worker-jobs/{job}")).await;
+    assert_eq!(selected["package_execution"]["expected_identity"], identity);
+    assert_eq!(
+        selected["package_execution"]["sealed_selection"],
+        json!({
+            "target_line":"main","target_line_id":"LNE-00000001",
+            "source_members":[
+                {"local_task_id":"LSET-0003","changes":[],"snapshots":[{"snapshot_id":MERGE,"local_change_ref":null}]},
+                {"local_task_id":"LSET-0004","changes":[],"snapshots":[{"snapshot_id":FINAL,"local_change_ref":null}]},
+                {"local_task_id":"LSET-0002","changes":[{"local_change_id":"C-01","local_change_ref":"LSET-0002/C-01"}],
+                    "snapshots":[{"snapshot_id":SIDE,"local_change_ref":"LSET-0002/C-01"}]}
+            ]
+        })
+    );
 
     let v1 = prepare_package(&f.app, &f.v1, &f.v1_hash).await;
     let v1_job = v1["expected_identity"]["worker_job_index"]

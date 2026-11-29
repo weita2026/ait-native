@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import builtins
-import importlib
 import importlib.util
 from pathlib import Path
 import sys
@@ -27,8 +26,8 @@ def test_generic_call_uses_installed_ait_py_export() -> None:
     runtime = NativeRuntime()
 
     assert runtime.call("language_binding_info") == runtime.binding_info()
-    assert callable(runtime.resolve_callable("ait_agent_management"))
-    assert callable(runtime.resolve_callable("ait_agent_worker_transaction"))
+    assert callable(runtime.resolve_callable("language_binding_info"))
+    assert callable(runtime.resolve_callable("transport_envelope_ir_version"))
 
 
 def test_missing_module_and_export_fail_closed() -> None:
@@ -49,26 +48,7 @@ def test_binding_payload_validation_is_explicit(
         runtime.binding_info()
 
 
-@pytest.mark.parametrize(
-    ("method", "args"),
-    [
-        ("agent_capabilities", ()),
-        ("agent_management", ({"operation": "start"},)),
-        ("agent_worker_transaction", ({"operation": "reply-provider"},)),
-    ],
-)
-def test_retired_runtime_helpers_do_not_load_an_extension(
-    monkeypatch: pytest.MonkeyPatch, method: str, args: tuple[object, ...]
-) -> None:
-    def unexpected_import(*_args: object, **_kwargs: object) -> object:
-        raise AssertionError("retired helper imported an extension")
-
-    monkeypatch.setattr(importlib, "import_module", unexpected_import)
-    with pytest.raises(RuntimeError, match=r"Chat integrations are retired in AIT 1\.2\.0"):
-        getattr(NativeRuntime(), method)(*args)
-
-
-def test_facade_import_does_not_probe_native_chat(
+def test_facade_import_does_not_load_native_binding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import ait_python
@@ -90,7 +70,6 @@ def test_facade_import_does_not_probe_native_chat(
     try:
         spec.loader.exec_module(module)
         assert module.NativeRuntime().module_name == "ait_py"
-        assert callable(module.AgentCapabilities.from_payload)
     finally:
         for name in tuple(sys.modules):
             if name.startswith(package_name + "."):

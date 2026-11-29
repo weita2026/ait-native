@@ -8,7 +8,7 @@
       "plane": "patchset",
       "default_blocking": true,
       "mode": "gate",
-      "purpose": "Validate the Python bridge and ait-agent compatibility surface before remote land.",
+      "purpose": "Validate the Python CLI, native binding and ABI3 packaging before origin delivery.",
       "runner": {
         "kind": "command_bundle",
         "commands": [

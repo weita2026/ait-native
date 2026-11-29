@@ -129,6 +129,7 @@ where
     C: TaskWorkflowPatchsetPublisher + ?Sized,
 {
     let _range = perfetto_range!("ait.workflow_ready.publish.remote_flow.detail");
+    ait_core::patchset_summary::validate_patchset_summary(summary)?;
     guard_capture_publication_target_name(repo, remote_name)?;
     let (line_name, revision_snapshot_id) = {
         let _range = perfetto_range!("ait.workflow_ready.publish.local_context");
@@ -236,6 +237,7 @@ pub fn patchset_publish(
     author_mode: Option<&str>,
     remote_name: Option<&str>,
 ) -> Result<JsonValue, String> {
+    ait_core::patchset_summary::validate_patchset_summary(summary)?;
     guard_no_planning_only_artifact_drift(repo, "ait patchset publish")?;
     let (remote_row, repo_name) = remote_context(repo, remote_name, None)?;
     guard_capture_publication_target(repo, &remote_row)?;
@@ -268,6 +270,7 @@ pub fn patchset_publish_explicit(
     remote_name: Option<&str>,
     repo_name_override: Option<&str>,
 ) -> Result<JsonValue, String> {
+    ait_core::patchset_summary::validate_patchset_summary(summary)?;
     guard_no_planning_only_artifact_drift(repo, "ait patchset publish")?;
     let (remote_row, repo_name) = remote_context(repo, remote_name, repo_name_override)?;
     guard_capture_publication_target(repo, &remote_row)?;
@@ -298,6 +301,7 @@ pub(in crate::primitives) fn patchset_publish_with_closeout_remote<R>(
 where
     R: TaskWorkflowPatchsetPublisher + ?Sized,
 {
+    ait_core::patchset_summary::validate_patchset_summary(summary)?;
     ensure_patchset_not_empty(change_id, base_snapshot_id, revision_snapshot_id)?;
     closeout_remote
         .publish_patchset(

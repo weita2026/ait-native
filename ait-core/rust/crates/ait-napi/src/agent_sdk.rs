@@ -45,7 +45,7 @@ pub fn project_repo_retire_runtime_blockers(payload: JsonInput) -> Result<JsonVa
 }
 #[napi]
 pub fn language_binding_info() -> JsonValue {
-    ait_agent_core::language_binding_info_json()
+    ait_cli::language_binding_info::language_binding_info_json()
 }
 #[napi]
 pub fn transport_envelope_ir_version() -> String {

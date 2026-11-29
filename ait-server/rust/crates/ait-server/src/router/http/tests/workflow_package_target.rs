@@ -200,6 +200,19 @@ async fn advance_line(state: &ServerState, app: &Router, name: &str, id: &str, p
 async fn sealed_branch_rejects_redirects_then_finishes_and_replays_on_original_target() {
     let root = TestDirectory::new("sealed-branch-finish");
     let (state, app, seal, _) = branch_fixture(root.path()).await;
+    let (_, observed) = read_selection(
+        &app,
+        &format!("{ROUTE}/worker-jobs/{}", seal["worker_job_index"]),
+    )
+    .await;
+    assert_eq!(
+        observed["package_execution"]["sealed_selection"],
+        json!({
+            "target_line":"branch-a","target_line_id":seal["target_line_id"],
+            "source_members":[{"local_task_id":"LSET-0001","changes":[],
+                "snapshots":[{"snapshot_id":REVISION,"local_change_ref":null}]}]
+        })
+    );
     let mut redirected = branch_finish(&seal);
     redirected["target_line"] = json!("main");
     let mut wrong_id = branch_finish(&seal);
@@ -337,6 +350,21 @@ async fn prepared_branch_rejects_archive_delete_and_same_name_replacement() {
                 lines.create_line("branch-a", 1, 301).unwrap();
             }
         }
+        let (_, observed) = read_selection(
+            &app,
+            &format!("{ROUTE}/worker-jobs/{}", seal["worker_job_index"]),
+        )
+        .await;
+        // This reports the original prepared pair, including after a rename,
+        // replacement or head move. It never grants authority to finish.
+        assert_eq!(
+            observed["package_execution"]["sealed_selection"]["target_line"],
+            "branch-a"
+        );
+        assert_eq!(
+            observed["package_execution"]["sealed_selection"]["target_line_id"],
+            seal["target_line_id"]
+        );
         let (status, result) = call(
             &app,
             "POST",

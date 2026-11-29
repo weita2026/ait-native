@@ -5,7 +5,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REQUIRED_SUITES = Object.freeze([
   "test/runtime.test.js",
-  "test/agent.test.js",
   "test/core.test.js",
   "test/api-boundary.test.js",
   "test/package-inventory.test.js",
@@ -15,6 +14,13 @@ const REQUIRED_SUITES = Object.freeze([
   "test/payload-package.test.js",
   "test/release-adapter.test.js",
 ]);
+
+// TAP escapes literal backslashes and Node's displayed control sequences.
+const TAP_LABEL_ESCAPES = Object.freeze({
+  "\\": "\\\\", "#": "\\#",
+  "\b": "\\\\b", "\f": "\\\\f", "\t": "\\\\t",
+  "\n": "\\\\n", "\r": "\\\\r", "\v": "\\\\v",
+});
 
 function count(output, name) {
   const matches = [...output.matchAll(new RegExp(`^# ${name} (\\d+)\\s*$`, "gm"))];
@@ -51,15 +57,7 @@ export function runRequiredSuites(files, {
     const fileNames = new Set([
       file, path.resolve(cwd, file), path.basename(file),
       pathToFileURL(path.resolve(cwd, file)).href,
-    ].map((name) => name
-      .replaceAll("\b", "\\b")
-      .replaceAll("\f", "\\f")
-      .replaceAll("\t", "\\t")
-      .replaceAll("\n", "\\n")
-      .replaceAll("\r", "\\r")
-      .replaceAll("\v", "\\v")
-      .replaceAll("\\", "\\\\")
-      .replaceAll("#", "\\#")));
+    ].map((name) => name.replace(/[\b\f\t\n\r\v\\#]/g, (character) => TAP_LABEL_ESCAPES[character])));
     // Node may count an empty module as a successful file test. Require an
     // explicitly registered case/suite in addition to non-skipped test counts.
     // Known file identities use the same escaping as the TAP reporter.

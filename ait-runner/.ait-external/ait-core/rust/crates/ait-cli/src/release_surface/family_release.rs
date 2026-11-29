@@ -335,13 +335,14 @@ fn family_distribution_identity(
 
 fn family_snapshot_id(value: Option<&JsonValue>, context: &str) -> Result<String, String> {
     let text = family_text(value, context)?;
+    let text = crate::commit_identity::native_commit_id(&text)?;
     let suffix = text.strip_prefix("SNP-").unwrap_or_default();
     if suffix.len() < 12
         || suffix.len() > 64
         || !suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
         return Err(format!(
-            "{context} must be an exact SNP- prefixed hexadecimal Snapshot identity."
+            "{context} must be an exact CMT- or historical SNP- hexadecimal commit identity."
         ));
     }
     Ok(text)
@@ -4518,7 +4519,7 @@ mod tests {
         bad_snapshot["components"][0]["source_snapshot"] = json!("main");
         assert!(parse_family_release_manifest(&bad_snapshot)
             .unwrap_err()
-            .contains("Snapshot identity"));
+            .contains("commit identity"));
 
         let mut unknown = manifest("1.0.0-rc.1", "rc", "1.0.0rc1");
         unknown["registry"] = json!("latest");

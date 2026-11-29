@@ -45,48 +45,31 @@ const GITHUB_NATIVE_COMPONENTS = Object.freeze([
   "ait-server",
   "ait-runner",
 ]);
-const RETIRED_CHAT_COMMANDS = ["ait-agent", "ait-agent-worker"];
-const CHAT_RETIREMENT_MESSAGE = "Chat integrations are retired in AIT 1.2.0";
-
-function requiresRelease120(version) {
+export function requiresLanguageCli(version) {
   const parts = /^(\d+)\.(\d+)\.\d+(?:-rc\.\d+)?$/.exec(version);
   if (!parts) throw new Error("binding qualification requires an exact release version");
   return Number(parts[1]) > 1 || (Number(parts[1]) === 1 && Number(parts[2]) >= 2);
 }
 
-export function requiresChatRetirement(version) { return requiresRelease120(version); }
-export function requiresLanguageCli(version) { return requiresRelease120(version); }
-
-export function validateRetiredBindingMetadata(payload, version) {
-  // Apply the selected release's qualification contract. Historical records
-  // retain their original metadata and functioning old chat surfaces.
-  if (!requiresChatRetirement(version)) return;
+export function validateCoreBindingMetadata(payload, version) {
+  if (!requiresLanguageCli(version)) return;
   if (payload.contract !== "ait.language.binding.v1" || !Array.isArray(payload.supported_surfaces) ||
-      !payload.supported_surfaces.includes("ait-core") ||
-      RETIRED_CHAT_COMMANDS.some(surface => payload.supported_surfaces.includes(surface))) {
-    throw new Error("current binding metadata must retain ait-core without advertising retired chat surfaces");
+      payload.supported_surfaces.length !== 1 || payload.supported_surfaces[0] !== "ait-core") {
+    throw new Error("current binding metadata must declare the expected ait-core surface");
   }
 }
 
-export function captureRetiredCommands(origin, suffix = "") {
-  return RETIRED_CHAT_COMMANDS.flatMap(name => {
-    const file = path.join(origin, name + suffix);
-    const stat = lstatSync(file, { throwIfNoEntry: false });
-    if (!stat) return [];
-    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("retired manual origin is not a regular file");
-    return [{ file, sha256: createHash("sha256").update(readFileSync(file)).digest("hex") }];
+export function captureManualPackageFiles(origin) {
+  return readdirSync(origin).sort().map(name => {
+    const file = path.join(origin, name);
+    requireRegularFile(file, "GitHub native package file");
+    return { file, sha256: sha256Bytes(readFileSync(file)) };
   });
 }
 
-export function verifyManualUpgradeDisposition(priorOrigin, candidateOrigin, priorFiles, suffix = "") {
+export function verifyManualUpgradeDisposition(priorOrigin, candidateOrigin, priorFiles) {
   if (realpathSync(priorOrigin) === realpathSync(candidateOrigin)) throw new Error("manual side-by-side origins must be distinct");
-  if (captureRetiredCommands(candidateOrigin, suffix).length) throw new Error("new candidate contains a retired chat executable");
-  for (const row of priorFiles) {
-    if (path.dirname(row.file) !== priorOrigin || !existsSync(row.file) || lstatSync(row.file).isSymbolicLink() ||
-        createHash("sha256").update(readFileSync(row.file)).digest("hex") !== row.sha256) {
-      throw new Error("manual upgrade changed an unowned legacy executable");
-    }
-  }
+  assert.deepEqual(captureManualPackageFiles(priorOrigin), priorFiles, "manual upgrade changed the prior package contents");
   return { scope: "side_by_side_manual_origins", prior_origin: priorOrigin, candidate_origin: candidateOrigin, retained_legacy_files: priorFiles };
 }
 
@@ -1497,10 +1480,10 @@ function pythonContext(recorder, root, pythonVersion, upgrade = false, candidate
   const languageCli = requiresLanguageCli(nativeVersion);
   requireRegularFile(aitPath, "PyPI ait command");
   if (languageCli) {
-    for (const name of ["ait-server", "ait-runner", ...RETIRED_CHAT_COMMANDS]) {
-      if (existsSync(path.join(paths.scripts, name + suffix))) {
-        fail(`PyPI language package exposed a standalone native command: ${name}`);
-      }
+    const unexpectedCommand = readdirSync(paths.scripts).find(name =>
+      /^ait(?:-.+)?(?:\.exe)?$/i.test(name) && name !== path.basename(aitPath));
+    if (unexpectedCommand) {
+      fail(`PyPI language package exposed a standalone native command: ${unexpectedCommand}`);
     }
   } else {
     requireRegularFile(serverPath, "PyPI ait-server command");
@@ -1527,7 +1510,7 @@ function pythonContext(recorder, root, pythonVersion, upgrade = false, candidate
       ) {
         fail("PyPI direct binding metadata is not Rust/PyO3 authority");
       }
-      validateRetiredBindingMetadata(payload, nativeVersion);
+      validateCoreBindingMetadata(payload, nativeVersion);
       if (languageCli) {
         recorder.run(paths.python, ["-c", [
           "from importlib.metadata import distribution",
@@ -1545,21 +1528,6 @@ function pythonContext(recorder, root, pythonVersion, upgrade = false, candidate
           "assert Path(argv[1]).resolve() in owned, 'Python language launcher must be package-owned'",
           "print('Python language CLI entrypoint is package-owned')",
         ].join("\n"), aitPath], { label: "PyPI language CLI entrypoint" });
-      }
-      if (requiresChatRetirement(nativeVersion)) {
-        recorder.run(paths.python, ["-c", [
-          "from ait_python import NativeRuntime",
-          "runtime = NativeRuntime()",
-          `retired = ${JSON.stringify(CHAT_RETIREMENT_MESSAGE)}`,
-          "for name, args in [('agent_capabilities', ()), ('agent_management', ({},)), ('agent_worker_transaction', ({},))]:",
-          "    try:",
-          "        getattr(runtime, name)(*args)",
-          "    except Exception as error:",
-          "        if retired not in str(error): raise",
-          "    else:",
-          "        raise RuntimeError(name + ' did not report retirement')",
-          "print('PyPI retained chat facades report explicit retirement')",
-        ].join("\n")], { label: "PyPI explicit chat retirement errors" });
       }
     },
     uninstall() {
@@ -1708,17 +1676,7 @@ function nodeContext(recorder, prefix, version, row, candidateStage = null) {
       ) {
         fail("npm direct binding metadata is not exact Rust Node-API authority");
       }
-      validateRetiredBindingMetadata(payload, version);
-      if (requiresChatRetirement(version)) {
-        const retirementProbe = "import {pathToFileURL} from 'node:url';" +
-          "const m=await import(pathToFileURL(process.argv[1]).href);const r=new m.NativeRuntime();" +
-          `const retired=${JSON.stringify(CHAT_RETIREMENT_MESSAGE)};` +
-          "for(const [name,args] of [['agentCapabilities',[]],['agentManagement',[{}]],['agentWorkerTransaction',[{}]]]){" +
-          "let rejected=false;try{r[name](...args);}catch(error){if(!String(error.message).includes(retired))throw error;rejected=true;}" +
-          "if(!rejected)throw new Error(name+' did not report retirement');}" +
-          "process.stdout.write('npm retained chat facades report explicit retirement\\n');";
-        recorder.run(node, ["--input-type=module", "-e", retirementProbe, index], { label: "npm explicit chat retirement errors" });
-      }
+      validateCoreBindingMetadata(payload, version);
       const inProcess = requiresLanguageCli(version) ? recorder.run(
         node, [entry, "--version"], { label: "npm typed-binding language CLI" },
       ) : recorder.run(
@@ -2963,7 +2921,7 @@ async function executeUpgrade({ options, config, status, row, checks, recorder, 
     candidate: false,
   });
   exactContextVersion(prior, priorRow, options["prior-version"], recorder);
-  const priorManualChat = row.channel === "github" ? captureRetiredCommands(prior.origin, row.executable_suffix) : [];
+  const priorManualFiles = row.channel === "github" ? captureManualPackageFiles(prior.origin) : [];
   exerciseBinding(prior, priorRow);
   mark(checks, "prior_exact_install");
   let priorState = null;
@@ -2997,7 +2955,7 @@ async function executeUpgrade({ options, config, status, row, checks, recorder, 
   });
   mark(checks, "candidate_upgrade");
   if (row.channel === "github") {
-    recorder.observations.github_upgrade_disposition = verifyManualUpgradeDisposition(prior.origin, candidate.origin, priorManualChat, row.executable_suffix);
+    recorder.observations.github_upgrade_disposition = verifyManualUpgradeDisposition(prior.origin, candidate.origin, priorManualFiles);
   }
   assertInstalledOrigin(candidate, row);
   mark(checks, "installed_origin");

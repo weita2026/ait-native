@@ -1,6 +1,26 @@
 //! Local Task finish selects the frozen Task head; a Change never selects content.
 use super::*;
 
+// Adapt only the native incorporation diagnostic generated for this exact
+// Task/candidate. The native store and its wire error remain unchanged.
+fn public_incorporation_detail(task: &str, candidate: &str, detail: &str) -> Option<String> {
+    let remaining = detail.strip_prefix(&format!("Task {task} selected revision `"))?;
+    let (selected, remaining) =
+        remaining.split_once("` is not incorporated in final Snapshot `")?;
+    let guidance = remaining.strip_prefix(candidate)?.strip_prefix("`. ")?;
+    let guidance = match guidance {
+        "The current Line already matches the target; inspect and restore the complete reviewed Task work before finishing." =>
+            "The current branch already matches the target; inspect and restore the complete reviewed Task work before finishing.",
+        "Restore the complete reviewed Task candidate before finishing." => guidance,
+        _ => return None,
+    };
+    Some(format!(
+        "Task {task} selected revision `{}` is not incorporated in final commit `{}`. {guidance}",
+        crate::commit_identity::public_commit_id(selected),
+        crate::commit_identity::public_commit_id(candidate),
+    ))
+}
+
 pub(super) fn payload(
     repo: &RepoRuntime,
     reference: &str,
@@ -35,14 +55,12 @@ pub(super) fn payload(
             "Task {task_id} is {status} and cannot receive another finish"
         ));
     }
-    let target = receipt
-        .as_ref()
-        .and_then(|r| string_field(r, "target_line"))
-        .unwrap_or_else(|| "main".into());
+    let binding = local_task_target_binding(repo, &task_id)?;
+    let target = required_string_field(&binding, "target_line")?;
     Ok(Some(
         json!({"mode":"local","status":if receipt.is_some(){"finished_closeout_recovery"}else{"ready"},
         "task_id":task_id,"task_status":status,"task":task,"target_line":target,"line_name":target,
-        "already_landed":receipt.is_some(),"receipt":receipt,
+        "already_landed":receipt.is_some(),"receipt":receipt,"binding":binding,
         "next_action":{"code":"finish_task","command":format!("ait task finish {task_id} --local"),"summary":"Finish the Task's complete frozen Snapshot once, then resume only unfinished closeout phases."}}),
     ))
 }
@@ -137,11 +155,24 @@ fn apply_locked(
         if metadata.bound_task_id.as_deref() != Some(task_id.as_str()) {
             return Err("Task finish is outside its exact bound worktree".into());
         }
+        let bound_target = required_string_field(&initial["binding"], "target_line")?;
+        if normalized_text(target).is_some_and(|requested| requested != bound_target) {
+            return Err("Finish target differs from the original bound worktree target; finish cannot retarget a Task".into());
+        }
         let clean = workflow_workspace_status(repo, None, None)?["clean"]
             .as_bool()
             .unwrap_or(false);
         if !clean {
-            let message=normalized_text(message).ok_or_else(||format!("Workspace is dirty; pass --message to `ait task finish {task_id} --local` or capture a Snapshot first"))?;
+            let message = normalized_text(message).ok_or_else(|| {
+                // Presentation only: an unverified caller keeps the original
+                // diagnostic, and --message retains its existing semantics.
+                let reviewer = crate::agent_teams::enabled(repo)
+                    && crate::agent_teams::opencode_reviewer_name(repo, None)
+                        .ok()
+                        .flatten()
+                        .is_some();
+                dirty_finish_guidance(&task_id, reviewer)
+            })?;
             automatic = Some(snapshot_create_for_reference(
                 repo,
                 reference,
@@ -151,13 +182,13 @@ fn apply_locked(
         let line = repo.current_line_name()?;
         let candidate = string_field(&local_line_row(repo, &line)?, "head_snapshot_id")
             .ok_or("Task Line has no final Snapshot")?;
-        let target = normalized_text(target).unwrap_or_else(|| "main".into());
+        let target = bound_target;
         if metadata
             .target_base_line
             .as_deref()
             .is_some_and(|line| line != target)
         {
-            return Err("Finish target differs from the bound worktree target; rebase onto that target before finish".into());
+            return Err("Finish target differs from the bound worktree target; recover the original binding before finish".into());
         }
         let pre = string_field(&local_line_row(repo, &target)?, "head_snapshot_id");
         let ownership = store
@@ -203,15 +234,19 @@ fn apply_locked(
                 ));
             }
             let detail = error.to_string();
+            if let Some(detail) = public_incorporation_detail(&task_id, &candidate, &detail) {
+                return Err(detail);
+            }
             if detail.contains("target changed") || detail.contains("expected target history") {
                 let line = repo.current_line_name()?;
                 let target_head = string_field(&local_line_row(repo, &target)?, "head_snapshot_id")
                     .unwrap_or_else(|| "<empty>".into());
-                return Err(format!("{detail}\nCandidate selection: {}\nCurrent Line `{line}` head: {candidate}\nTarget Line `{target}` head: {target_head}\nRun `ait worktree rebase --onto {target}` before retrying the frozen Task candidate.",if automatic.is_some(){"new workspace Snapshot"}else{"complete Task Line Snapshot"}));
+                return Err(format!("{detail}\nCandidate selection: {}\nCurrent branch `{line}` head: {}\nTarget branch `{target}` head: {}\nRun `ait worktree rebase --onto {target}` before retrying the frozen Task candidate.",if automatic.is_some(){"new workspace commit"}else{"complete Task branch commit"},crate::commit_identity::public_commit_id(&candidate),crate::commit_identity::public_commit_id(&target_head)));
             }
             return Err(detail);
         }
     };
+    let binding = local_task_target_binding(repo, &task_id)?;
     let task = workflow_local_task_read_with_task_store(&store, &task_id)?;
     let change = association
         .as_ref()
@@ -246,8 +281,27 @@ fn apply_locked(
         "change_id":association.as_deref().and_then(|r|r.rsplit_once('/').map(|(_,id)|id)),"change_ref":association,
         "change_status":change.as_ref().and_then(|row|string_field(row,"status")),"change":change,
         "target_line":target,"line_name":target,"landed_snapshot_id":candidate,"previous_target_head_snapshot_id":pre,
-        "local_finish":receipt,"auto_snapshot":automatic,"current_line":root.current_line_name()?,
+        "local_finish":receipt,"binding":binding,"auto_snapshot":automatic,"current_line":root.current_line_name()?,
         "workspace_action":restore["status"],"repo_root_restore":restore,"bound_worktree_cleanup":cleanup,"open_peer_change_count":0});
     task_land_attach_bound_line_closeout(&root, &mut output, true, None, captured);
     Ok(Some(output))
+}
+
+fn dirty_finish_guidance(task_id: &str, verified_opencode_reviewer: bool) -> String {
+    if verified_opencode_reviewer {
+        return format!("Workspace is dirty while reviewing Task {task_id}. Return authored changes to the Developer for a new candidate, then independently review that exact candidate before finishing.");
+    }
+    format!("Workspace is dirty; pass --message to `ait task finish {task_id} --local` or capture a Snapshot first")
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn dirty_finish_hint_returns_reviewer_authorship_to_the_developer() {
+        let reviewer = super::dirty_finish_guidance("LT-0002", true);
+        assert!(reviewer.contains("Developer for a new candidate"));
+        assert!(!reviewer.contains("--message"));
+        assert_eq!(super::dirty_finish_guidance("LT-0002", false),
+            "Workspace is dirty; pass --message to `ait task finish LT-0002 --local` or capture a Snapshot first");
+    }
 }

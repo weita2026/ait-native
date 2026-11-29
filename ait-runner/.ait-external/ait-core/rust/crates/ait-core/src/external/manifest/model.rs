@@ -26,6 +26,10 @@ pub struct ExternalDeclaration {
     pub repository_index: u32,
     pub remote: String,
     pub line: String,
+    #[serde(
+        deserialize_with = "crate::commit_identity::deserialize_native_commit_id",
+        serialize_with = "crate::commit_identity::serialize_native_commit_id"
+    )]
     pub snapshot: String,
     pub materialize_to: String,
     pub license: String,

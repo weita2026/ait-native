@@ -261,7 +261,7 @@ pub(super) fn resolve_native_agent_command_source_dir(
         {
             continue;
         }
-        if REQUIRED_NATIVE_AGENT_COMMANDS.iter().all(|command| {
+        if HISTORICAL_NATIVE_AGENT_COMMANDS.iter().all(|command| {
             directory
                 .join(format!("{command}{}", std::env::consts::EXE_SUFFIX))
                 .is_file()
@@ -296,7 +296,7 @@ pub(super) fn copy_native_agent_command_artifacts_from_dir(
         ));
     }
     let mut artifacts = Vec::new();
-    for command in REQUIRED_NATIVE_AGENT_COMMANDS {
+    for command in HISTORICAL_NATIVE_AGENT_COMMANDS {
         let source = source_dir.join(format!("{command}{}", std::env::consts::EXE_SUFFIX));
         if !source.is_file() {
             return Err(format!(
@@ -368,14 +368,14 @@ pub(super) fn assert_native_agent_artifact_pair(artifacts: &[JsonValue]) -> Resu
             ));
         }
     }
-    let missing = REQUIRED_NATIVE_AGENT_COMMANDS
+    let missing = HISTORICAL_NATIVE_AGENT_COMMANDS
         .iter()
         .filter(|command| !commands.contains(**command))
         .copied()
         .collect::<Vec<_>>();
     let unexpected = commands
         .iter()
-        .filter(|command| !REQUIRED_NATIVE_AGENT_COMMANDS.contains(&command.as_str()))
+        .filter(|command| !HISTORICAL_NATIVE_AGENT_COMMANDS.contains(&command.as_str()))
         .cloned()
         .collect::<Vec<_>>();
     if !missing.is_empty() || !unexpected.is_empty() {
@@ -392,6 +392,30 @@ pub(super) fn assert_native_agent_artifact_pair(artifacts: &[JsonValue]) -> Resu
                 unexpected.join(", ")
             }
         ));
+    }
+    Ok(())
+}
+
+pub(super) fn assert_historical_native_agent_artifacts(
+    record: &JsonValue,
+    artifacts: &[JsonValue],
+) -> Result<(), String> {
+    let declared = record["metadata"]["build"]["native_commands"]
+        .as_array()
+        .is_some_and(|commands| {
+            commands.iter().any(|command| {
+                command
+                    .as_str()
+                    .is_some_and(|command| HISTORICAL_NATIVE_AGENT_COMMANDS.contains(&command))
+            })
+        });
+    let retained = artifacts.iter().any(|artifact| {
+        string_field(artifact, "command")
+            .as_deref()
+            .is_some_and(|command| HISTORICAL_NATIVE_AGENT_COMMANDS.contains(&command))
+    });
+    if declared || retained {
+        assert_native_agent_artifact_pair(artifacts)?;
     }
     Ok(())
 }
@@ -423,14 +447,26 @@ pub fn release_build_with_native_inputs(
         artifact_info(repo, &sdist_path)?,
         artifact_info(repo, &wheel_path)?,
     ];
-    let native_source_dir = resolve_native_agent_command_source_dir(repo, native_command_dir)?;
-    let native_commands = copy_native_agent_command_artifacts_from_dir(
-        repo,
-        &native_source_dir,
-        &dist_dir,
-        &required_string_field(&record, "version")?,
-    )?;
-    assert_native_agent_artifact_pair(&native_commands)?;
+    // Historical source packages can still declare the former command pair.
+    // Current source packages no longer require or search for those artifacts.
+    let mut native_source_dir = None;
+    let native_commands = if HISTORICAL_NATIVE_AGENT_COMMANDS
+        .iter()
+        .any(|command| package.scripts.contains_key(*command))
+    {
+        let source = resolve_native_agent_command_source_dir(repo, native_command_dir)?;
+        let commands = copy_native_agent_command_artifacts_from_dir(
+            repo,
+            &source,
+            &dist_dir,
+            &required_string_field(&record, "version")?,
+        )?;
+        assert_native_agent_artifact_pair(&commands)?;
+        native_source_dir = Some(source);
+        commands
+    } else {
+        Vec::new()
+    };
     artifacts.extend(native_commands.clone());
     let (native_bundles, native_distribution) = build_native_distribution(
         repo,
@@ -493,7 +529,7 @@ pub fn release_build_with_native_inputs(
     fs::write(&checksum_path, checksum_text).map_err(io_error)?;
     artifacts.push(artifact_info(repo, &checksum_path)?);
     artifacts.sort_by_key(|row| required_string_field(row, "kind").unwrap_or_default());
-    assert_native_agent_artifact_pair(&artifacts)?;
+    assert_historical_native_agent_artifacts(&record, &artifacts)?;
     assert_release_artifact_paths_are_publishable(release_id, &artifacts)?;
 
     let mut metadata = record
@@ -515,8 +551,8 @@ pub fn release_build_with_native_inputs(
             "built_at": current_timestamp(),
             "source_date_epoch": epoch,
             "builder": "ait_rust_internal_sdist_and_wheel",
-            "native_command_source_dir": native_source_dir.to_string_lossy(),
-            "native_commands": REQUIRED_NATIVE_AGENT_COMMANDS,
+            "native_command_source_dir": native_source_dir.as_ref().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default(),
+            "native_commands": native_commands.iter().filter_map(|row| string_field(row, "command")).collect::<Vec<_>>(),
             "rust_release_profile": rust_release_profile_contract(),
             "rust_ci_profile": rust_ci_profile_contract(),
         }),
@@ -979,7 +1015,8 @@ pub(super) fn run_compileall_check(bundle: &ReleaseBundle) -> JsonValue {
             for target in targets {
                 command.arg(target);
             }
-            let output = command.current_dir(source_dir).output();
+            let output =
+                crate::child_output::output(command.current_dir(source_dir), "release_validation");
             match output {
                 Ok(output) if output.status.success() => check_result(
                     "compileall",
@@ -1040,11 +1077,9 @@ pub(super) fn run_tests_check(
     match materialize_bundle_to_temp(bundle, "ait-release-tests-") {
         Ok(temp_root) => {
             let source_dir = temp_root.source_dir();
-            let output = Command::new("sh")
-                .arg("-c")
-                .arg(&command_text)
-                .current_dir(source_dir)
-                .output();
+            let mut command = Command::new("sh");
+            command.arg("-c").arg(&command_text).current_dir(source_dir);
+            let output = crate::child_output::output(&mut command, "release_tests");
             match output {
                 Ok(output) if output.status.success() => check_result(
                     "tests",
@@ -1742,7 +1777,7 @@ pub(super) fn release_require_external_readiness(repo: &RepoRuntime) -> Result<(
         return Ok(());
     }
     Err(format!(
-        "Cannot create release candidate because external readiness failed. Run `ait external update --locked` and `ait external doctor --json` before release. {}",
+        "Cannot create release candidate because external readiness failed. Run `ait external update --locked` and `ait external doctor` before release. {}",
         external_readiness_blocker_details(&readiness)
     ))
 }

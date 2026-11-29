@@ -138,7 +138,6 @@ jobs:
           import { runSingleCargoCase } from "./ci/release_windows_retained_source.mjs";
           const manifest = ["--manifest-path", "ait-core/rust/Cargo.toml", "-p", "ait-cli"];
           runSingleCargoCase([...manifest, "--lib"], "main_app::tests::root_command_inventory_is_frozen");
-          runSingleCargoCase([...manifest, "--test", "agent_cli"], "root_ait_agent_namespace_is_absent");
           NODE
 
       - name: Run the single reviewed Unix foreign-owner negative as real root

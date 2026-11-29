@@ -3,11 +3,12 @@
 //! valid prefixes (roles -> agents -> team -> memberships), so retries never
 //! truncate records or recycle physical keys.
 use crate::binary_db::{
-    BinaryDbCommandScope, BinaryDbReadTxn, BinaryDbWriteTxn, BinaryFileId, BinaryPayloadFileId,
-    LocalBinaryDbFs, StoreResult,
+    BinaryDb, BinaryDbCommandScope, BinaryDbErrorKind, BinaryDbFsyncPolicy, BinaryDbReadTxn,
+    BinaryDbWriteTxn, BinaryFileId, BinaryPayloadFileId, LocalBinaryDbFs, StoreResult,
 };
 use crate::plan_binary_db::{PlanRevisionCodec, PLAN_REVISION_RECORD_SIZE};
 use std::collections::BTreeSet;
+mod provider_layout;
 pub mod single_team;
 
 pub const NAMES: [&str; 7] = [
@@ -15,7 +16,28 @@ pub const NAMES: [&str; 7] = [
 ];
 pub const ROLE_INDEXES: [u32; 7] = [0, 2, 1, 1, 1, 1, 1];
 pub fn agents_file() -> BinaryFileId {
-    BinaryFileId::new("agents.bin", 1, 16)
+    BinaryFileId::new("agents.bin", 2, 16)
+}
+fn select_agents_file(layout: StoreResult<u32>) -> StoreResult<BinaryFileId> {
+    let layout = match layout {
+        Ok(layout) => layout,
+        Err(error) if error.kind() == BinaryDbErrorKind::MissingData => 2,
+        Err(error) => return Err(error),
+    };
+    match layout {
+        1 | 2 => Ok(BinaryFileId::new("agents.bin", layout, 16)),
+        _ => Err(invalid("Unsupported Agent file layout")),
+    }
+}
+fn agents_file_for_read<B: BinaryDb + ?Sized>(
+    read: &BinaryDbReadTxn<'_, B>,
+) -> StoreResult<BinaryFileId> {
+    select_agents_file(read.layout_id(agents_file()))
+}
+fn agents_file_for_write<B: BinaryDb + ?Sized, F: BinaryDbFsyncPolicy>(
+    write: &BinaryDbWriteTxn<'_, B, F>,
+) -> StoreResult<BinaryFileId> {
+    select_agents_file(write.db().layout_id(agents_file()))
 }
 pub fn roles_file() -> BinaryFileId {
     BinaryFileId::new("agent_roles.bin", 1, 8)
@@ -39,18 +61,48 @@ fn u32_at(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum SessionProvider {
+    Codex = 1,
+    Claude = 2,
+    OpenCode = 3,
+}
+
+/// Native executable selection only; not host/session authentication.
+pub fn provider_for_executable(executable: &std::path::Path) -> Option<SessionProvider> {
+    let name = executable.file_name()?.to_str()?;
+    #[cfg(windows)]
+    let name = name.to_ascii_lowercase();
+    #[cfg(windows)]
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    match name {
+        "codex" => Some(SessionProvider::Codex),
+        "claude" => Some(SessionProvider::Claude),
+        "opencode" => Some(SessionProvider::OpenCode),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Agent {
     pub archived: bool,
     pub role: Option<u32>,
     pub name: String,
     pub session: String,
+    pub provider: SessionProvider,
 }
 impl Agent {
-    pub fn decode(row: &[u8], payload: &[u8]) -> StoreResult<Self> {
-        if row.len() != 16 || row[0] & 127 != 0 || row[1] & 254 != 0 || payload.len() < 2 {
+    pub fn decode(layout: u32, row: &[u8], payload: &[u8]) -> StoreResult<Self> {
+        if row.len() != 16 || row[0] & 127 != 0 || payload.len() < 2 {
             return Err(invalid("Invalid Agent record or payload"));
         }
+        let provider = match (layout, row[1]) {
+            (1 | 2, 0 | 1) => SessionProvider::Codex,
+            (1, 3) | (2, 2) => SessionProvider::Claude,
+            (2, 3) => SessionProvider::OpenCode,
+            _ => return Err(invalid("Invalid Agent provider or file layout")),
+        };
         if usize::from(u16::from_le_bytes(row[2..4].try_into().unwrap())) != payload.len() {
             return Err(invalid("Agent payload length mismatch"));
         }
@@ -64,7 +116,7 @@ impl Agent {
         let session = std::str::from_utf8(&payload[2 + name_len..])
             .map_err(|_| invalid("Invalid session UTF-8"))?
             .to_owned();
-        if (row[1] & 1 != 0) == session.is_empty() {
+        if (row[1] != 0) == session.is_empty() {
             return Err(invalid("Agent session flag mismatch"));
         }
         Ok(Self {
@@ -72,6 +124,7 @@ impl Agent {
             role: u32_at(row, 12).checked_sub(1),
             name,
             session,
+            provider,
         })
     }
     fn payload(&self) -> StoreResult<Vec<u8>> {
@@ -80,22 +133,32 @@ impl Agent {
         let mut out = name_len.to_le_bytes().to_vec();
         out.extend(self.name.as_bytes());
         out.extend(self.session.as_bytes());
-        if self.name.is_empty() || out.len() > usize::from(u16::MAX) {
+        if self.name.is_empty()
+            || out.len() > usize::from(u16::MAX)
+            || (self.session.is_empty() && self.provider != SessionProvider::Codex)
+        {
             return Err(invalid("Invalid Agent payload size"));
         }
         Ok(out)
     }
-    fn encode(&self, offset: u64, len: u16) -> StoreResult<Vec<u8>> {
+    fn encode(&self, layout: u32, offset: u64, len: u16) -> StoreResult<Vec<u8>> {
+        if self.session.is_empty() && self.provider != SessionProvider::Codex {
+            return Err(invalid("Unbound Agent cannot preselect a provider"));
+        }
         let role = match self.role {
             Some(i) => i
                 .checked_add(1)
                 .ok_or_else(|| invalid("Agent role overflow"))?,
             None => 0,
         };
-        let mut out = vec![
-            if self.archived { 128 } else { 0 },
-            u8::from(!self.session.is_empty()),
-        ];
+        let session_meta = match (layout, self.session.is_empty(), self.provider) {
+            (1 | 2, true, SessionProvider::Codex) => 0,
+            (1, false, SessionProvider::Codex) => 1,
+            (1, false, SessionProvider::Claude) => 3,
+            (2, false, provider) => provider as u8,
+            _ => return Err(invalid("Agent provider requires the declared layout 2")),
+        };
+        let mut out = vec![if self.archived { 128 } else { 0 }, session_meta];
         out.extend(len.to_le_bytes());
         out.extend(offset.to_le_bytes());
         out.extend(role.to_le_bytes());
@@ -118,11 +181,16 @@ pub fn decode_role(row: &[u8]) -> StoreResult<u32> {
 }
 pub fn read_agents(db: &LocalBinaryDbFs) -> StoreResult<Vec<Agent>> {
     let read = BinaryDbReadTxn::new(db);
-    (0..read.record_count(agents_file())?)
+    let file = agents_file_for_read(&read)?;
+    (0..read.record_count(file.clone())?)
         .map(|i| {
-            let row = read.read_record(agents_file(), i)?;
+            let row = read.read_record(file.clone(), i)?;
             let (offset, len) = locator(&row)?;
-            Agent::decode(&row, &read.read_payload(payload_file(), offset, len)?)
+            Agent::decode(
+                file.layout_id(),
+                &row,
+                &read.read_payload(payload_file(), offset, len)?,
+            )
         })
         .collect()
 }
@@ -167,23 +235,28 @@ pub fn ensure_default(db: &LocalBinaryDbFs, pins: [u32; 3]) -> StoreResult<()> {
     }
 
     let mut write = BinaryDbWriteTxn::begin(db, BinaryDbCommandScope::General)?;
-    let count = write.record_count(agents_file())?;
+    let file = agents_file_for_write(&write)?;
+    let count = write.record_count(file.clone())?;
     if count != 0 && count != 7 {
         return Err(invalid("Default bootstrap requires zero or seven Agents"));
     }
-    let mut bytes = 1_u32.to_le_bytes().to_vec();
+    let mut bytes = file.layout_id().to_le_bytes().to_vec();
     let mut sessions = BTreeSet::new();
     for (i, name) in NAMES.into_iter().enumerate() {
         if count != 0 {
-            let row = write.read_record(agents_file(), i as u32)?;
+            let row = write.read_record(file.clone(), i as u32)?;
             let (offset, len) = locator(&row)?;
-            let agent = Agent::decode(&row, &write.read_payload(payload_file(), offset, len)?)?;
+            let agent = Agent::decode(
+                file.layout_id(),
+                &row,
+                &write.read_payload(payload_file(), offset, len)?,
+            )?;
             if agent.archived || agent.name != name || agent.role != Some(ROLE_INDEXES[i]) {
                 return Err(invalid(
                     "Existing Agents do not match default team; no records changed",
                 ));
             }
-            if !agent.session.is_empty() && !sessions.insert(agent.session) {
+            if !agent.session.is_empty() && !sessions.insert((agent.provider, agent.session)) {
                 return Err(invalid("Duplicate Agent session binding"));
             }
         } else {
@@ -192,14 +265,19 @@ pub fn ensure_default(db: &LocalBinaryDbFs, pins: [u32; 3]) -> StoreResult<()> {
                 role: Some(ROLE_INDEXES[i]),
                 name: name.into(),
                 session: String::new(),
+                provider: SessionProvider::Codex,
             };
             let payload = agent.payload()?;
             let range = write.append_payload(payload_file(), &payload)?;
-            bytes.extend(agent.encode(range.payload_offset, payload.len() as u16)?);
+            bytes.extend(agent.encode(
+                file.layout_id(),
+                range.payload_offset,
+                payload.len() as u16,
+            )?);
         }
     }
     if count == 0 {
-        write.commit_with_atomic_file_replacement(agents_file(), &bytes, "agents")?;
+        write.commit_with_atomic_file_replacement(file, &bytes, "agents")?;
     } else {
         write.commit()?;
     }
@@ -326,7 +404,12 @@ impl TeamBindingPrecondition {
         let read = BinaryDbReadTxn::new(db);
         let mut records = Vec::new();
         let members = membership_file_for_read(&read)?;
-        for file in [agents_file(), roles_file(), teams_file(), members] {
+        for file in [
+            agents_file_for_read(&read)?,
+            roles_file(),
+            teams_file(),
+            members,
+        ] {
             let rows = (0..read.record_count(file.clone())?)
                 .map(|i| read.read_record(file.clone(), i))
                 .collect::<StoreResult<Vec<_>>>()?;
@@ -415,21 +498,29 @@ fn bind_inner(
             }
         }
     }
-    let count = write.record_count(agents_file())?;
+    let file = agents_file_for_write(&write)?;
+    let count = write.record_count(file.clone())?;
     if index >= count {
         return Err(invalid("Agent index out of range"));
     }
     let mut rows = Vec::new();
     let mut target = None;
     for i in 0..count {
-        let row = write.read_record(agents_file(), i)?;
+        let row = write.read_record(file.clone(), i)?;
         let (offset, len) = locator(&row)?;
-        let agent = Agent::decode(&row, &write.read_payload(payload_file(), offset, len)?)?;
-        if i != index && agent.session == session {
+        let agent = Agent::decode(
+            file.layout_id(),
+            &row,
+            &write.read_payload(payload_file(), offset, len)?,
+        )?;
+        if i != index && agent.provider == SessionProvider::Codex && agent.session == session {
             return Err(invalid("Session already belongs to another Agent"));
         }
         if i == index {
-            if agent.archived || agent.session != expected {
+            if agent.archived
+                || agent.provider != SessionProvider::Codex
+                || agent.session != expected
+            {
                 return Err(invalid("Agent binding changed; reconcile before retrying"));
             }
             target = Some(agent);
@@ -440,12 +531,13 @@ fn bind_inner(
     agent.session = session.into();
     let payload = agent.payload()?;
     let range = write.append_payload(payload_file(), &payload)?;
-    rows[index as usize] = agent.encode(range.payload_offset, payload.len() as u16)?;
-    let mut bytes = 1_u32.to_le_bytes().to_vec();
+    rows[index as usize] =
+        agent.encode(file.layout_id(), range.payload_offset, payload.len() as u16)?;
+    let mut bytes = file.layout_id().to_le_bytes().to_vec();
     for row in rows {
         bytes.extend(row);
     }
-    write.commit_with_atomic_file_replacement(agents_file(), &bytes, "agent-session")?;
+    write.commit_with_atomic_file_replacement(file, &bytes, "agent-session")?;
     Ok(())
 }
 
@@ -585,27 +677,34 @@ mod tests {
             role: Some(0),
             name: "Curie".into(),
             session: "abc".into(),
+            provider: SessionProvider::Codex,
         };
         let p = a.payload().unwrap();
-        let r = a.encode(4, p.len() as u16).unwrap();
+        let r = a.encode(2, 4, p.len() as u16).unwrap();
         assert_eq!(r.len(), 16);
         assert_eq!(r[12..], [1, 0, 0, 0]);
-        assert_eq!(Agent::decode(&r, &p).unwrap(), a);
+        assert_eq!(Agent::decode(2, &r, &p).unwrap(), a);
         let mut corrupt = r.clone();
         corrupt[0] = 1;
-        assert!(Agent::decode(&corrupt, &p).is_err());
+        assert!(Agent::decode(2, &corrupt, &p).is_err());
         corrupt = r.clone();
         corrupt[1] = 0;
-        assert!(Agent::decode(&corrupt, &p).is_err());
+        assert!(Agent::decode(2, &corrupt, &p).is_err());
         let mut malformed = p.clone();
         malformed[2] = 255;
-        assert!(Agent::decode(&r, &malformed).is_err());
-        assert!(Agent::decode(&r, &p[..p.len() - 1]).is_err());
+        assert!(Agent::decode(2, &r, &malformed).is_err());
+        assert!(Agent::decode(2, &r, &p[..p.len() - 1]).is_err());
         assert!(decode_role(&[0; 7]).is_err());
     }
 }
 
 mod layout;
+#[cfg(test)]
+mod pool_tests;
+#[cfg(test)]
+mod provider_conversion_tests;
+#[cfg(test)]
+mod provider_tests;
 use layout::{legacy_members_file, membership_file_for_read};
 pub use layout::{validate_team_metadata, LegacyMembershipMigration, Membership};
 mod lookup;

@@ -697,6 +697,22 @@ impl<B: BinaryDb, const L: u32> BinaryDbWorkflowStore<B, L> {
         let (links, _, _) = self
             .snapshot_links(read, rows, true)
             .map_err(storage_error)?;
+        let receipt = self
+            .receipt_at(read, index)
+            .map_err(storage_error)?
+            .ok_or_else(|| PlanStoreError::Invalid("Original Task receipt is missing".into()))?;
+        if receipt.pre_land_target_snapshot_index_plus1 == receipt.landed_snapshot_index_plus1
+            && receipt.change_ordinal_plus1 == 0
+            && !links.iter().any(|(link, _)| link.task == index)
+            && !rows
+                .changes
+                .values()
+                .any(|change| change["task_id"].as_str() == Some(task_id))
+        {
+            // A pure no-op accepts another Task's anchor without authoring it.
+            // Deleted links and genuine Changes still require exact recovery.
+            return Ok(Vec::new());
+        }
         let receipt_index = snapshot_index_by_id(read, receipt_id)
             .map_err(storage_error)?
             .ok_or_else(|| {

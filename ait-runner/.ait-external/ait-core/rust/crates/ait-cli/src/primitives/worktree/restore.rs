@@ -36,7 +36,7 @@ pub(in crate::primitives) fn worktree_restore_unlocked(
     let baseline_snapshot_id = string_field(&current_line_row, "head_snapshot_id");
     let target_line_name = normalized_text(line_name).unwrap_or_else(|| current_line_name.clone());
     let target_snapshot_id = match normalized_text(snapshot_id) {
-        Some(value) => Some(value),
+        Some(value) => Some(crate::commit_identity::native_commit_id(&value)?),
         None => local_line_head_snapshot_id(&target_repo, &target_line_name)?,
     };
     if !paths.is_empty() && target_snapshot_id.is_none() {

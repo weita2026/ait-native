@@ -34,14 +34,14 @@ fn native_status_and_diff_filter_markdown_without_status_manifest_cache() {
     write_file(&root.join("README.md"), "# Readme\n");
     assert!(!root.join(".ait/workspace/status-manifests").exists());
 
-    let status = json_output(root, &["status", "--json"]);
+    let status = json_output(root, &["status"]);
     assert_eq!(status["workspace_status"].as_str(), Some("clean"));
     assert_eq!(status["workspace_changed_paths_sample"], json!([]));
     assert_eq!(status["workspace_missing_count"].as_i64(), Some(0));
 
-    let diff = json_output(root, &["diff", "--json"]);
+    let diff = json_output(root, &["diff"]);
     assert_eq!(diff["clean"].as_bool(), Some(true));
-    assert_eq!(diff["changed_paths"], json!([]));
+    assert_eq!(diff_paths(&diff, "changed_paths"), json!([]));
     assert_eq!(diff["files"], json!([]));
     assert!(!root.join(".ait/workspace/status-manifests").exists());
 }
@@ -51,13 +51,13 @@ fn native_status_reports_repo_summary_with_contract_json() {
     let temp = init_repo("https://example.test");
     let root = temp.path();
 
-    let status = json_output(root, &["status", "--json"]);
+    let status = json_output(root, &["status", ]);
 
     assert_eq!(status["repo_name"].as_str(), Some("fixture-ait"));
-    assert_eq!(status["current_line"].as_str(), Some("main"));
+    assert_eq!(status["current_branch"].as_str(), Some("main"));
     assert_eq!(
-        status["head_snapshot_id"].as_str(),
-        Some(FIXTURE_BASE_SNAPSHOT_ID)
+        status["head_commit_id"].as_str(),
+        Some(public_id(FIXTURE_BASE_SNAPSHOT_ID).as_str())
     );
     assert_eq!(status["workspace_status"].as_str(), Some("clean"));
     assert_eq!(status["workspace_dirty"].as_bool(), Some(false));
@@ -65,14 +65,14 @@ fn native_status_reports_repo_summary_with_contract_json() {
     assert_eq!(status["workspace_changed_count"].as_u64(), Some(0));
     assert_eq!(status["remote_count"].as_u64(), Some(1));
     assert_eq!(status["default_remote"].as_str(), Some("origin"));
-    assert!(status["snapshot_count"].as_u64().unwrap_or(0) >= 1);
+    assert!(status["commit_count"].as_u64().unwrap_or(0) >= 1);
     assert_eq!(status["reconciliation"]["state"], json!("never_observed"));
     assert_eq!(
         status["reconciliation"]["next_command"],
         json!("ait workflow reconcile --remote origin --apply --safe-only")
     );
     assert!(status.get("ignore_policy").is_none());
-    assert!(status.get("phase_timings_ms").is_none());
+
     assert!(status.get("pack_count").is_none());
 }
 
@@ -83,25 +83,15 @@ fn native_status_and_worktree_text_default_to_agent_decision_facts() {
 
     let compact = command_output_with_env(root, &["status"], &[]);
     assert!(compact.status.success());
-    let compact = String::from_utf8_lossy(&compact.stdout);
-    assert!(compact.starts_with("ait status\n"));
-    assert!(compact.contains("repo: fixture-ait"));
-    assert!(compact.contains(&format!("line: main @ {FIXTURE_BASE_SNAPSHOT_ID}")));
-    assert!(compact.contains("workspace: clean"));
-    assert!(!compact.contains("snapshots:"));
-    assert!(!compact.contains("packed blobs:"));
-    assert!(!compact.contains("operational roots:"));
-    assert!(!compact.contains("ait-cli"));
-
-    let worktree = command_output_with_env(root, &["worktree", "status"], &[]);
-    assert!(worktree.status.success());
-    let worktree = String::from_utf8_lossy(&worktree.stdout);
-    assert!(worktree.starts_with("ait worktree status\n"));
-    assert!(worktree.contains(&format!("line: main @ {FIXTURE_BASE_SNAPSHOT_ID}")));
-    assert!(worktree.contains("workspace: clean"));
-    assert!(!worktree.contains("worktree_name:"));
-    assert!(!worktree.contains("root:"));
-    assert!(!worktree.contains("ait-cli"));
+    let compact = cli_result_contract::output_data(&compact);
+    assert_eq!(compact["repo_name"], "fixture-ait");
+    assert_eq!(compact["current_branch"], "main");
+    assert_eq!(compact["head_commit_id"], public_id(FIXTURE_BASE_SNAPSHOT_ID));
+    assert_eq!(compact["workspace_dirty"], false);
+    let worktree = json_output(root, &["worktree", "status"]);
+    assert_eq!(worktree["current_branch"], "main");
+    assert_eq!(worktree["baseline_commit_id"], public_id(FIXTURE_BASE_SNAPSHOT_ID));
+    assert_eq!(worktree["clean"], true);
 }
 
 #[test]
@@ -117,16 +107,20 @@ fn native_dirty_status_exposes_truncation_and_skips_the_redundant_status_round_t
 
     let status = command_output_with_env(root, &["status"], &[]);
     assert!(status.status.success());
-    let status = String::from_utf8_lossy(&status.stdout);
-    assert!(status.contains("workspace: dirty (12 changed)"));
-    assert!(status.contains("shown: 10/12 changed paths"));
-    assert!(status.contains("next: ait diff"));
-    assert!(!status.contains("next: ait worktree status"));
-
-    let worktree = command_output_with_env(root, &["worktree", "status"], &[]);
-    assert!(worktree.status.success());
-    let worktree = String::from_utf8_lossy(&worktree.stdout);
-    assert!(worktree.contains("next: ait diff"));
+    let status = cli_result_contract::output_data(&status);
+    assert_eq!(status["workspace_dirty"], true);
+    assert_eq!(status["workspace_changed_count"], 12);
+    assert_eq!(
+        status["workspace_changed_paths_sample"]
+            .as_array()
+            .unwrap()
+            .len(),
+        10
+    );
+    let worktree = json_output(root, &["worktree", "status"]);
+    assert_eq!(worktree["changed_count"], 12);
+    let diff = json_output(root, &["diff"]);
+    assert_eq!(diff["files"].as_array().unwrap().len(), 12);
 }
 
 #[test]
@@ -143,8 +137,8 @@ fn native_status_reports_line_hygiene_without_cleanup_scan() {
         Some("after_remote_land"),
     );
 
-    let payload = json_output(root, &["status", "--json"]);
-    let line_hygiene = &payload["line_hygiene"];
+    let payload = json_output(root, &["status", ]);
+    let line_hygiene = &payload["branch_hygiene"];
 
     assert_eq!(line_hygiene["mode"].as_str(), Some("metadata_only"));
     assert_eq!(line_hygiene["idle_for"], JsonValue::Null);
@@ -154,7 +148,7 @@ fn native_status_reports_line_hygiene_without_cleanup_scan() {
     assert_eq!(line_hygiene["inspected_count"].as_i64(), Some(2));
     assert_eq!(
         line_hygiene["detail_command"].as_str(),
-        Some("ait line cleanup --include-protected")
+        Some("ait branch cleanup --include-protected")
     );
 }
 
@@ -163,12 +157,12 @@ fn native_line_cleanup_preview_projects_line_usage_contract() {
     let (temp, _worktree) = init_worktree_repo("http://127.0.0.1:1");
     let root = temp.path();
 
-    let payload = json_output(root, &["line", "cleanup", "--include-protected", "--json"]);
+    let payload = json_output(root, &["line", "cleanup", "--include-protected", ]);
     let row = payload["protected"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["line_name"].as_str() == Some("feature/rt-1"))
+        .find(|row| row["branch_name"].as_str() == Some("feature/rt-1"))
         .unwrap();
     let usage = &row["usage"];
 
@@ -201,7 +195,7 @@ fn native_worktree_cleanup_candidates_project_binding_contract() {
             "worktree",
             "cleanup-candidates",
             "--include-protected",
-            "--json",
+            
         ],
     );
     let protected_rows = payload["protected"].as_array().unwrap();
@@ -252,12 +246,12 @@ fn native_worktree_removal_surfaces_share_yes_and_dry_run_contract() {
         )
     };
 
-    let cleanup_error = failed(&["worktree", "cleanup", "--json"]);
+    let cleanup_error = failed(&["worktree", "cleanup", ]);
     assert!(
         cleanup_error.contains(confirmation_error),
         "{cleanup_error}"
     );
-    let cleanup_preview = json_output(root, &["worktree", "cleanup", "--dry-run", "--json"]);
+    let cleanup_preview = json_output(root, &["worktree", "cleanup", "--dry-run", ]);
     assert_eq!(cleanup_preview["dry_run"].as_bool(), Some(true));
 
     let prune_path = init_registered_worktree(
@@ -271,13 +265,13 @@ fn native_worktree_removal_surfaces_share_yes_and_dry_run_contract() {
     );
     fs::remove_dir_all(&prune_path).unwrap();
     let prune_registry = root.join(".ait/worktrees/rt-prune-confirm.json");
-    let prune_error = failed(&["worktree", "prune-stale", "--json"]);
+    let prune_error = failed(&["worktree", "prune-stale", ]);
     assert!(prune_error.contains(confirmation_error), "{prune_error}");
     assert!(prune_registry.is_file());
-    let prune_preview = json_output(root, &["worktree", "prune-stale", "--dry-run", "--json"]);
+    let prune_preview = json_output(root, &["worktree", "prune-stale", "--dry-run", ]);
     assert_eq!(prune_preview["dry_run"].as_bool(), Some(true));
     assert!(prune_registry.is_file());
-    let pruned = json_output(root, &["worktree", "prune-stale", "--yes", "--json"]);
+    let pruned = json_output(root, &["worktree", "prune-stale", "--yes", ]);
     assert_eq!(pruned["pruned_count"].as_i64(), Some(1));
     assert!(!prune_registry.exists());
 
@@ -297,7 +291,7 @@ fn native_worktree_removal_surfaces_share_yes_and_dry_run_contract() {
         "rt-remove-confirm",
         "--delete-path",
         "--force",
-        "--json",
+        
     ]);
     assert!(remove_error.contains(confirmation_error), "{remove_error}");
     assert!(remove_path.is_dir());
@@ -311,7 +305,7 @@ fn native_worktree_removal_surfaces_share_yes_and_dry_run_contract() {
             "--delete-path",
             "--force",
             "--dry-run",
-            "--json",
+            
         ],
     );
     assert_eq!(remove_preview["dry_run"].as_bool(), Some(true));
@@ -326,7 +320,7 @@ fn native_worktree_removal_surfaces_share_yes_and_dry_run_contract() {
             "--delete-path",
             "--force",
             "--yes",
-            "--json",
+            
         ],
     );
     assert_eq!(removed["removed_count"].as_i64(), Some(1));
@@ -344,7 +338,7 @@ fn native_worktree_removal_surfaces_share_yes_and_dry_run_contract() {
     );
     fs::remove_dir_all(&all_stale_path).unwrap();
     let all_stale_registry = root.join(".ait/worktrees/rt-all-stale-confirm.json");
-    let all_stale_error = failed(&["worktree", "remove", "--all-stale", "--json"]);
+    let all_stale_error = failed(&["worktree", "remove", "--all-stale", ]);
     assert!(
         all_stale_error.contains(confirmation_error),
         "{all_stale_error}"
@@ -352,13 +346,13 @@ fn native_worktree_removal_surfaces_share_yes_and_dry_run_contract() {
     assert!(all_stale_registry.is_file());
     let all_stale_preview = json_output(
         root,
-        &["worktree", "remove", "--all-stale", "--dry-run", "--json"],
+        &["worktree", "remove", "--all-stale", "--dry-run", ],
     );
     assert_eq!(all_stale_preview["dry_run"].as_bool(), Some(true));
     assert!(all_stale_registry.is_file());
     let all_stale_removed = json_output(
         root,
-        &["worktree", "remove", "--all-stale", "--yes", "--json"],
+        &["worktree", "remove", "--all-stale", "--yes", ],
     );
     assert_eq!(all_stale_removed["pruned_count"].as_i64(), Some(1));
     assert!(!all_stale_registry.exists());
@@ -385,7 +379,7 @@ fn native_worktree_doctor_defaults_to_metadata_and_refreshes_on_demand() {
     let before: JsonValue = parse_json_file(&metadata_path);
     assert!(before.get("workspace_status_cache").is_none());
 
-    let metadata_payload = json_output(root, &["worktree", "doctor", "--json"]);
+    let metadata_payload = json_output(root, &["worktree", "doctor", ]);
     assert_eq!(metadata_payload["refresh_status"].as_bool(), Some(false));
     assert_eq!(metadata_payload["status_mode"].as_str(), Some("metadata"));
     let metadata_row = metadata_payload["rows"]
@@ -399,7 +393,7 @@ fn native_worktree_doctor_defaults_to_metadata_and_refreshes_on_demand() {
     let after_metadata: JsonValue = parse_json_file(&metadata_path);
     assert!(after_metadata.get("workspace_status_cache").is_none());
 
-    let refreshed_payload = json_output(root, &["worktree", "doctor", "--refresh", "--json"]);
+    let refreshed_payload = json_output(root, &["worktree", "doctor", "--refresh", ]);
     assert_eq!(refreshed_payload["refresh_status"].as_bool(), Some(true));
     assert_eq!(refreshed_payload["status_mode"].as_str(), Some("verified"));
     let refreshed_row = refreshed_payload["rows"]
@@ -430,7 +424,8 @@ fn native_worktree_refresh_reports_missing_registered_paths() {
     fs::create_dir_all(root.join(".venv")).unwrap();
     fs::remove_dir_all(&worktree_path).unwrap();
 
-    let list_payload = json_output(root, &["worktree", "list", "--refresh", "--json"]);
+    let list_payload =
+        json_output(root, &["worktree", "list", "--refresh", ])["items"].clone();
     let missing_row = list_payload
         .as_array()
         .unwrap()
@@ -441,7 +436,7 @@ fn native_worktree_refresh_reports_missing_registered_paths() {
     assert_eq!(missing_row["status_source"].as_str(), Some("verified"));
     assert_eq!(missing_row["workspace_status"].as_str(), Some("missing"));
 
-    let doctor_payload = json_output(root, &["worktree", "doctor", "--refresh", "--json"]);
+    let doctor_payload = json_output(root, &["worktree", "doctor", "--refresh", ]);
     assert_eq!(doctor_payload["refresh_status"].as_bool(), Some(true));
     assert_eq!(doctor_payload["missing_count"].as_i64(), Some(1));
     assert_eq!(doctor_payload["stale_count"].as_i64(), Some(1));
@@ -453,12 +448,12 @@ fn native_worktree_refresh_reports_missing_registered_paths() {
         .unwrap();
     assert_eq!(stale_row["workspace_status"].as_str(), Some("missing"));
 
-    let cleanup_payload = json_output(root, &["worktree", "cleanup", "--dry-run", "--json"]);
+    let cleanup_payload = json_output(root, &["worktree", "cleanup", "--dry-run", ]);
     assert_eq!(cleanup_payload["dry_run"].as_bool(), Some(true));
     assert_eq!(cleanup_payload["candidate_count"].as_i64(), Some(0));
     assert_eq!(cleanup_payload["planned_count"].as_i64(), Some(0));
 
-    let prune_payload = json_output(root, &["worktree", "prune-stale", "--dry-run", "--json"]);
+    let prune_payload = json_output(root, &["worktree", "prune-stale", "--dry-run", ]);
     assert_eq!(prune_payload["dry_run"].as_bool(), Some(true));
     assert_eq!(prune_payload["pruned_count"].as_i64(), Some(1));
     let pruned_row = prune_payload["pruned_rows"]
@@ -488,7 +483,8 @@ fn native_worktree_refresh_treats_status_cache_persistence_as_best_effort() {
     metadata["name"] = json!("rt-cache-missing-key");
     write_file(&metadata_path, &(encode_json_pretty(&metadata) + "\n"));
 
-    let list_payload = json_output(root, &["worktree", "list", "--refresh", "--json"]);
+    let list_payload =
+        json_output(root, &["worktree", "list", "--refresh", ])["items"].clone();
     let cached_row = list_payload
         .as_array()
         .unwrap()
@@ -531,7 +527,7 @@ fn native_worktree_recreate_accepts_dangling_alias_for_registered_target() {
 
     let recreate = json_output(
         root,
-        &["worktree", "recreate", "rt-recreate", "--dry-run", "--json"],
+        &["worktree", "recreate", "rt-recreate", "--dry-run", ],
     );
 
     assert_eq!(recreate["name"].as_str(), Some("rt-recreate"));
@@ -554,35 +550,22 @@ fn native_status_json_ignores_the_retired_debug_environment() {
     fs::create_dir_all(root.join("local-secrets")).unwrap();
     write_file(&root.join("local-secrets/.env"), "secret\n");
 
-    let normal = command_output_with_env(root, &["status", "--json"], &[]);
+    let normal = command_output_with_env(root, &["status", ], &[]);
     let retired = command_output_with_env(
         root,
-        &["status", "--json"],
+        &["status", ],
         &[(concat!("AIT_JSON_", "MODE"), "debug")],
     );
     assert!(normal.status.success());
     assert!(retired.status.success());
     assert_eq!(normal.stdout, retired.stdout);
-    let status = parse_json_bytes(&retired.stdout);
-
-    assert_eq!(status["contract"], json!("ait-agent-action/v1"));
-    assert_eq!(status["command"], json!("status"));
-    assert_eq!(status["workspace"]["dirty"].as_bool(), Some(true));
-    assert_eq!(status["workspace"]["changed_count"].as_u64(), Some(1));
-    assert_eq!(status["next_action"]["command"], json!("ait diff"));
-    for internal in [
-        "pack_count",
-        "packed_blob_count",
-        "ignore_policy",
-        "phase_timings_ms",
-        "workspace_changed_paths_sample",
-        "reconciliation",
-        "binary_db_authority_root",
-        "objects_path",
-        "refs_path",
-    ] {
-        assert!(status.get(internal).is_none(), "unexpected {internal}");
-    }
+    let envelope = parse_json_bytes(&retired.stdout);
+    assert_eq!(envelope["contract"], "ait-cli-result/v2");
+    assert_eq!(envelope["command"], "status");
+    let status = &envelope["data"];
+    assert_eq!(status["workspace_dirty"], true);
+    assert_eq!(status["workspace_changed_count"], 1);
+    assert_eq!(status["current_branch"], "main");
 }
 
 #[cfg(feature = "perfetto-tracing")]
@@ -596,10 +579,11 @@ fn native_status_perfetto_trace_names_cover_cache_walk_and_compare() {
 
     let status = json_output_with_env(
         root,
-        &["status", "--json"],
+        &["status", ],
         &[("AIT_PERFETTO_TRACE", trace_text.as_str())],
     );
-    assert!(status.get("phase_timings_ms").is_none());
+
+    assert_eq!(status["current_branch"], "main");
     let trace = parse_json_bytes(&fs::read(&trace_path).expect("status Perfetto trace"));
     let names = trace["traceEvents"]
         .as_array()
@@ -630,8 +614,8 @@ fn native_status_treats_exact_generated_worktree_cargo_projection_as_parent_sour
     write_file(&worktree.join(".cargo/config.toml"), source_config);
 
     let snapshot_id = seed_snapshot(&worktree, "source-level cargo config");
-    let worktrees = json_output(temp.path(), &["worktree", "list", "--refresh", "--json"]);
-    let row = worktrees
+    let worktrees = json_output(temp.path(), &["worktree", "list", "--refresh"]);
+    let row = worktrees["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -649,27 +633,27 @@ fn native_status_treats_exact_generated_worktree_cargo_projection_as_parent_sour
     assert!(generated_config
         .contains("[alias]\nmanaged-test = [\"test\", \"--profile\", \"ait-ci\"]\n"));
 
-    let status = json_output(&worktree, &["status", "--json"]);
+    let status = json_output(&worktree, &["status"]);
 
     assert_eq!(
-        status["head_snapshot_id"].as_str(),
-        Some(snapshot_id.as_str())
+        status["head_commit_id"].as_str(),
+        Some(public_id(&snapshot_id).as_str())
     );
     assert_eq!(status["workspace_status"].as_str(), Some("clean"));
     assert_eq!(status["workspace_dirty"].as_bool(), Some(false));
     assert_eq!(status["workspace_changed_paths_sample"], json!([]));
     assert_eq!(status["workspace_changed_count"].as_u64(), Some(0));
 
-    let diff = json_output(&worktree, &["diff", "--json"]);
+    let diff = json_output(&worktree, &["diff"]);
     assert_eq!(diff["clean"].as_bool(), Some(true));
-    assert_eq!(diff["changed_paths"], json!([]));
+    assert_eq!(diff_paths(&diff, "changed_paths"), json!([]));
     assert_eq!(diff["files"], json!([]));
 
     write_file(
         &cargo_config_path,
         &generated_config.replace("managed-test", "manually-edited-test"),
     );
-    let edited = json_output(&worktree, &["status", "--json"]);
+    let edited = json_output(&worktree, &["status"]);
     assert_eq!(edited["workspace_dirty"].as_bool(), Some(true));
     assert_eq!(edited["workspace_modified_count"].as_u64(), Some(1));
     assert_eq!(
@@ -683,7 +667,7 @@ fn native_status_treats_exact_generated_worktree_cargo_projection_as_parent_sour
 
         write_file(&cargo_config_path, &generated_config);
         fs::set_permissions(&cargo_config_path, fs::Permissions::from_mode(0o600)).unwrap();
-        let mode_drift = json_output(&worktree, &["status", "--json"]);
+        let mode_drift = json_output(&worktree, &["status"]);
         assert_eq!(mode_drift["workspace_dirty"].as_bool(), Some(true));
         assert_eq!(mode_drift["workspace_modified_count"].as_u64(), Some(1));
         assert_eq!(
@@ -700,8 +684,8 @@ fn native_remote_list_reports_configured_remotes() {
     let temp = init_repo("https://example.test");
     let root = temp.path();
 
-    let remotes = json_output(root, &["remote", "list", "--json"]);
-    let rows = remotes.as_array().unwrap();
+    let remotes = json_output(root, &["remote", "list", ]);
+    let rows = remotes["items"].as_array().unwrap();
 
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["name"].as_str(), Some("origin"));
@@ -763,7 +747,7 @@ fn native_remote_add_default_persists_remote_config_and_validates_fixed_server_a
 
     let added = json_output(
         root,
-        &["remote", "add", "mirror", &base_url, "--default", "--json"],
+        &["remote", "add", "mirror", &base_url, "--default", ],
     );
 
     assert_eq!(added["name"].as_str(), Some("mirror"));
@@ -776,16 +760,27 @@ fn native_remote_add_default_persists_remote_config_and_validates_fixed_server_a
     assert_eq!(added["is_default_pull"].as_i64(), Some(1));
     assert_eq!(added["patch_ci"]["status"], json!("deferred_to_workflow"));
     assert_eq!(added["patch_ci"]["required"], json!(false));
-    assert_eq!(added["patch_ci"]["delivery_policy_default_requires_tests"], json!(true));
+    assert_eq!(
+        added["patch_ci"]["delivery_policy_default_requires_tests"],
+        json!(true)
+    );
     assert_eq!(added["agent_harness"]["status"], json!("synced"));
     assert_eq!(added["agent_harness"]["scope"], json!("local"));
+    for name in ["AGENTS.md", "CLAUDE.md"] {
+        let body = fs::read_to_string(root.join(name)).unwrap();
+        assert_eq!(
+            body.matches("For this registered AIT Server repository")
+                .count(),
+            1
+        );
+    }
     assert_eq!(
         added["agent_harness"]["plan_sync"]["results"][0]["artifact_path"],
         json!("AGENTS.md")
     );
 
-    let remotes = json_output(root, &["remote", "list", "--json"]);
-    let rows = remotes.as_array().unwrap();
+    let remotes = json_output(root, &["remote", "list", ]);
+    let rows = remotes["items"].as_array().unwrap();
     let origin = rows.iter().find(|row| row["name"] == "origin").unwrap();
     let mirror = rows.iter().find(|row| row["name"] == "mirror").unwrap();
     assert_eq!(origin["is_default_push"].as_i64(), Some(0));
@@ -825,11 +820,43 @@ fn native_remote_add_without_ci_preserves_required_delivery_tests() {
         &root.join(".ait/policy.yaml"),
         "version: 1\npolicy_id: prototype\ndefaults:\n  require_tests: true\n",
     );
+    for name in ["AGENTS.md", "CLAUDE.md"] {
+        let path = root.join(name);
+        let body = fs::read_to_string(&path).unwrap();
+        write_file(
+            &path,
+            &format!("{body}\nCustom registration instructions.\n"),
+        );
+    }
 
-    let added = json_output(root, &["remote", "add", "mirror", &base_url, "--json"]);
+    let added = json_output(root, &["remote", "add", "mirror", &base_url, ]);
 
+    assert_eq!(added["agent_harness"]["status"], json!("synced"));
+    assert_eq!(
+        added["agent_harness"]["plan_syncs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    for name in ["AGENTS.md", "CLAUDE.md"] {
+        let body = fs::read_to_string(root.join(name)).unwrap();
+        assert_eq!(
+            body.matches("For this registered AIT Server repository")
+                .count(),
+            1
+        );
+        assert!(body.ends_with("Custom registration instructions.\n"));
+    }
+    let config = parse_json_file(root.join(".ait/config.json"));
+    assert_eq!(config["default_remote"], "origin");
+    assert_eq!(added["is_default_push"], 0);
+    assert_eq!(added["is_default_pull"], 0);
     assert_eq!(added["patch_ci"]["status"], json!("deferred_to_workflow"));
-    assert_eq!(added["patch_ci"]["delivery_policy_default_requires_tests"], json!(true));
+    assert_eq!(
+        added["patch_ci"]["delivery_policy_default_requires_tests"],
+        json!(true)
+    );
     assert_eq!(added["patch_ci"]["required"], json!(false));
     assert_eq!(added["repo_name"], json!(repo_directory_name));
     assert!(!root.join("ci/patch_ci.json").exists());
@@ -852,15 +879,25 @@ fn native_remote_add_preserves_invalid_disk_ci_without_head_admission() {
     write_file(&path, "invalid user-owned CI\n");
     let stamp = fs::metadata(&path).unwrap().modified().unwrap();
     let policy = fs::read(root.join(".ait/policy.yaml")).unwrap();
-    let head = json_output(root, &["status", "--json"])["head_snapshot_id"].clone();
-    let added = json_output(root, &["remote", "add", "mirror", &base_url, "--json"]);
+    let head = json_output(root, &["status", ])["head_commit_id"].clone();
+    let added = json_output(root, &["remote", "add", "mirror", &base_url, ]);
     assert_eq!(added["patch_ci"]["status"], json!("deferred_to_workflow"));
-    assert_eq!(added["patch_ci"]["delivery_policy_default_requires_tests"], json!(true));
+    assert_eq!(
+        added["patch_ci"]["delivery_policy_default_requires_tests"],
+        json!(true)
+    );
     assert_eq!(fs::read(&path).unwrap(), b"invalid user-owned CI\n");
     assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), stamp);
     assert_eq!(fs::read(root.join(".ait/policy.yaml")).unwrap(), policy);
-    assert_eq!(json_output(root, &["status", "--json"])["head_snapshot_id"], head);
-    assert!(log.lock().unwrap().iter().any(|row| row.method == "GET" && row.url == "/v1/native/repository-authorities/7"));
+    assert_eq!(
+        json_output(root, &["status", ])["head_commit_id"],
+        head
+    );
+    assert!(log
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|row| row.method == "GET" && row.url == "/v1/native/repository-authorities/7"));
     handle.join().unwrap();
 }
 
@@ -877,6 +914,11 @@ fn native_remote_add_does_not_persist_when_server_ensure_fails() {
         .unwrap()
         .to_string();
     configure_remote_patch_ci_snapshot(root);
+    let config_path = root.join(".ait/config.json");
+    let mut config = parse_json_file(&config_path);
+    config.as_object_mut().unwrap().remove("repository_index");
+    write_file(&config_path, &encode_json_pretty(&config));
+    let guidance = ["AGENTS.md", "CLAUDE.md"].map(|name| fs::read(root.join(name)).unwrap());
 
     let mut command = cargo_bin();
     let output = command
@@ -887,12 +929,12 @@ fn native_remote_add_does_not_persist_when_server_ensure_fails() {
             "mirror",
             "http://127.0.0.1:1",
             "--default",
-            "--json",
+            
         ])
         .output()
         .unwrap();
     assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = cli_error_text(&output);
     assert!(
         stderr.contains(&format!(
             "Remote repository {repo_directory_name} could not be ensured"
@@ -900,8 +942,8 @@ fn native_remote_add_does_not_persist_when_server_ensure_fails() {
         "{stderr}"
     );
 
-    let remotes = json_output(root, &["remote", "list", "--json"]);
-    let rows = remotes.as_array().unwrap();
+    let remotes = json_output(root, &["remote", "list", ]);
+    let rows = remotes["items"].as_array().unwrap();
     assert!(rows
         .iter()
         .all(|row| row["name"].as_str() != Some("mirror")));
@@ -911,6 +953,13 @@ fn native_remote_add_does_not_persist_when_server_ensure_fails() {
 
     let config: JsonValue = parse_json_file(root.join(".ait/config.json"));
     assert_eq!(config["default_remote"].as_str(), Some("origin"));
+    assert!(config.get("repository_index").is_none());
+    for (name, body) in ["AGENTS.md", "CLAUDE.md"].into_iter().zip(guidance) {
+        assert_eq!(fs::read(root.join(name)).unwrap(), body);
+        assert!(!String::from_utf8(body)
+            .unwrap()
+            .contains("For this registered AIT Server repository"));
+    }
 }
 
 #[test]
@@ -919,7 +968,7 @@ fn native_repo_show_uses_fixed_authority() {
     let temp = init_repo(&base_url);
     let root = temp.path();
 
-    let shown = json_output(root, &["repo", "show", "--json"]);
+    let shown = json_output(root, &["repo", "show", ]);
     assert_eq!(
         shown["contract"].as_str(),
         Some("ait.server.repository-authority.v1")
@@ -960,31 +1009,29 @@ fn native_repository_text_is_decision_complete_without_inline_json() {
 
     let repo = command_output_with_env(root, &["repo", "show"], &[]);
     assert!(repo.status.success());
-    let repo = String::from_utf8_lossy(&repo.stdout);
-    assert!(repo.contains("ait repo show\n"));
-    assert!(repo.contains("repository: fixture-ait (#7)"));
-    assert!(repo.contains("storage: valid (0 errors)"));
-    assert!(repo.contains("details: ait repo show --json"));
-    assert!(!repo.contains("{\""));
-
-    let capabilities = command_output_with_env(root, &["repo", "ci-capabilities"], &[]);
-    assert!(capabilities.status.success());
-    let capabilities = String::from_utf8_lossy(&capabilities.stdout);
-    assert!(capabilities.contains("remote sync: 2/2 required ready"));
-    assert!(capabilities.contains("pull manifest unavailable (optional)"));
-    assert!(
-        capabilities.contains("decision: Patchset CI submission and zstd remote sync are ready")
+    let repo = cli_result_contract::output_data(&repo);
+    assert_eq!(repo["repository"]["repository_index"], 7);
+    assert_eq!(repo["repository"]["repository_name"], "fixture-ait");
+    assert_eq!(repo["pack_storage"]["validation"]["state"], "valid");
+    assert_eq!(repo["pack_storage"]["validation"]["error_count"], 0);
+    let capabilities = json_output(root, &["repo", "ci-capabilities"]);
+    assert_eq!(capabilities["handshake"]["ready"], true);
+    assert_eq!(
+        capabilities["ci_capabilities"]["remote_sync_capabilities"]["zstd_pack_bulk"],
+        true
     );
-    assert!(capabilities.contains("details: ait repo ci-capabilities --json"));
-    assert!(!capabilities.contains("{\""));
-
-    let jobs = command_output_with_env(root, &["repo", "jobs"], &[]);
-    assert!(jobs.status.success());
-    let jobs = String::from_utf8_lossy(&jobs.stdout);
-    assert!(jobs.contains("state: all returned jobs succeeded"));
-    assert!(jobs.contains("#77\tpatchset.ci\tsucceeded"));
-    assert!(jobs.contains("details: ait repo jobs --limit 50 --json"));
-    assert!(!jobs.contains("{\""));
+    assert_eq!(
+        capabilities["ci_capabilities"]["remote_sync_capabilities"]["zstd_pack_bulk_download"],
+        true
+    );
+    assert_eq!(
+        capabilities["ci_capabilities"]["native_runner"]["repository_entrypoint"],
+        "ci/run"
+    );
+    let jobs = json_output(root, &["repo", "jobs"]);
+    assert_eq!(jobs["jobs"][0]["worker_job_index"], 77);
+    assert_eq!(jobs["jobs"][0]["job_type"], "patchset.ci");
+    assert_eq!(jobs["jobs"][0]["state"], "succeeded");
 
     handle.join().unwrap();
 }
@@ -996,7 +1043,7 @@ fn native_auth_whoami_local_fallback_exposes_identity_only() {
 
     let whoami = json_output(
         root,
-        &["auth", "whoami", "--repo", "fixture-auth", "--json"],
+        &["auth", "whoami", "--repo", "fixture-auth", ],
     );
 
     assert_eq!(whoami["identity"].as_str(), Some("fixture@example.com"));
@@ -1015,7 +1062,7 @@ fn native_queue_summary_json_covers_empty_local_inventory() {
     let root = temp.path();
     disable_default_remote(root);
 
-    let payload = json_output(root, &["queue", "summary", "--json"]);
+    let payload = json_output(root, &["queue", "summary", ]);
 
     assert_eq!(payload["repo_name"].as_str(), Some("fixture-ait"));
     assert!(payload.get("query").is_none());
@@ -1045,7 +1092,7 @@ fn native_queue_summary_json_reports_local_binary_workflow_authority_with_remote
     let root = temp.path();
     disable_default_remote(root);
 
-    let payload = json_output(root, &["queue", "summary", "--json"]);
+    let payload = json_output(root, &["queue", "summary", ]);
 
     assert_eq!(payload["local"]["available"].as_bool(), Some(true));
     assert_eq!(
@@ -1084,7 +1131,7 @@ fn native_queue_summary_json_falls_back_when_remote_bundle_is_missing() {
     let temp = init_repo(&base_url);
     let root = temp.path();
 
-    let payload = json_output(root, &["queue", "summary", "--json"]);
+    let payload = json_output(root, &["queue", "summary", ]);
 
     assert_eq!(payload["remote"]["configured"].as_bool(), Some(true));
     assert_eq!(payload["remote"]["remote_name"].as_str(), Some("origin"));
@@ -1121,7 +1168,7 @@ fn native_pull_line_imports_remote_snapshot_and_moves_local_line_head() {
     let remote_source = "pub fn example() -> &'static str { \"pulled\" }\n";
     json_output(
         remote_root,
-        &["line", "create", "pulled", "--switch", "--json"],
+        &["line", "create", "pulled", "--switch", ],
     );
     write_file(&remote_root.join("src/lib.rs"), remote_source);
     let remote_snapshot_id = seed_snapshot(remote_root, "remote pulled update");
@@ -1133,26 +1180,25 @@ fn native_pull_line_imports_remote_snapshot_and_moves_local_line_head() {
     assert_fixture_repo_is_zstd_only_compatible(root);
     let workspace_before = fs::read_to_string(root.join("src/lib.rs")).unwrap();
 
-    let pulled = json_output(root, &["pull", "--line", "pulled", "--json"]);
+    let pulled = json_output(root, &["pull", "--line", "pulled", ]);
 
     assert_eq!(pulled["mode"].as_str(), Some("line"));
-    assert_eq!(pulled["line"].as_str(), Some("pulled"));
+    assert_eq!(pulled["branch"].as_str(), Some("pulled"));
     assert_eq!(pulled["relationship"].as_str(), Some("new_remote_line"));
     assert_eq!(pulled["action"].as_str(), Some("fast_forward"));
     assert_eq!(
-        pulled["head_snapshot_id"].as_str(),
-        Some(remote_snapshot_id.as_str())
+        pulled["head_commit_id"].as_str(),
+        Some(public_id(&(remote_snapshot_id)).as_str())
     );
-    assert_eq!(pulled["imported_snapshots"].as_i64(), Some(1));
+    assert_eq!(pulled["imported_commits"].as_i64(), Some(1));
     assert_eq!(
-        pulled["imported_snapshot_ids"],
-        json!([remote_snapshot_id.clone()])
+        pulled["imported_commit_ids"],
+        json!([public_id(&(remote_snapshot_id.clone()))])
     );
-    assert_eq!(pulled["local_line_present"].as_bool(), Some(false));
-    assert_eq!(pulled["line_head_updated"].as_bool(), Some(true));
+    assert_eq!(pulled["local_branch_present"].as_bool(), Some(false));
+    assert_eq!(pulled["branch_head_updated"].as_bool(), Some(true));
     assert_eq!(pulled["workspace_restored"].as_bool(), Some(false));
-    assert!(pulled.get("phase_timings_ms").is_none());
-    assert!(pulled.get("remote_sync_metrics").is_none());
+
     assert_eq!(
         local_line_head(root, "pulled").as_deref(),
         Some(remote_snapshot_id.as_str())
@@ -1161,10 +1207,10 @@ fn native_pull_line_imports_remote_snapshot_and_moves_local_line_head() {
         fs::read_to_string(root.join("src/lib.rs")).unwrap(),
         workspace_before
     );
-    let line = json_output(root, &["line", "show", "pulled", "--json"]);
+    let line = json_output(root, &["line", "show", "pulled", ]);
     assert_eq!(
-        line["head_snapshot_id"].as_str(),
-        Some(remote_snapshot_id.as_str())
+        line["head_commit_id"].as_str(),
+        Some(public_id(&(remote_snapshot_id)).as_str())
     );
     let logged = log.lock().unwrap().clone();
     assert!(logged
@@ -1182,7 +1228,7 @@ fn native_pull_json_ignores_the_retired_debug_environment() {
     let remote_root = remote_temp.path();
     json_output(
         remote_root,
-        &["line", "create", "pulled", "--switch", "--json"],
+        &["line", "create", "pulled", "--switch", ],
     );
     write_file(
         &remote_root.join("src/lib.rs"),
@@ -1195,12 +1241,11 @@ fn native_pull_json_ignores_the_retired_debug_environment() {
     let temp = init_repo(&base_url);
     let output = json_output_with_env(
         temp.path(),
-        &["pull", "--line", "pulled", "--json"],
+        &["pull", "--line", "pulled", ],
         &[(concat!("AIT_JSON_", "MODE"), "debug")],
     );
-    assert_eq!(output["line"].as_str(), Some("pulled"));
-    assert!(output.get("phase_timings_ms").is_none());
-    assert!(output.get("remote_sync_metrics").is_none());
+    assert_eq!(output["branch"].as_str(), Some("pulled"));
+
     handle.join().unwrap();
 }
 
@@ -1211,7 +1256,7 @@ fn native_pull_perfetto_trace_names_cover_import_download_and_head_movement() {
     let remote_root = remote_temp.path();
     json_output(
         remote_root,
-        &["line", "create", "pulled", "--switch", "--json"],
+        &["line", "create", "pulled", "--switch", ],
     );
     write_file(
         &remote_root.join("src/lib.rs"),
@@ -1228,7 +1273,7 @@ fn native_pull_perfetto_trace_names_cover_import_download_and_head_movement() {
     let trace_text = trace_path.to_string_lossy().to_string();
     let _ = json_output_with_env(
         root,
-        &["pull", "--line", "pulled", "--json"],
+        &["pull", "--line", "pulled", ],
         &[("AIT_PERFETTO_TRACE", trace_text.as_str())],
     );
     handle.join().unwrap();
@@ -1263,7 +1308,7 @@ fn native_pull_line_with_restore_materializes_workspace_and_switches_line() {
     let remote_source = "pub fn example() -> &'static str { \"restored pull\" }\n";
     json_output(
         remote_root,
-        &["line", "create", "pulled", "--switch", "--json"],
+        &["line", "create", "pulled", "--switch", ],
     );
     write_file(&remote_root.join("src/lib.rs"), remote_source);
     let remote_snapshot_id = seed_snapshot(remote_root, "remote restored pull");
@@ -1274,29 +1319,29 @@ fn native_pull_line_with_restore_materializes_workspace_and_switches_line() {
     let root = temp.path();
     assert_fixture_repo_is_zstd_only_compatible(root);
 
-    let pulled = json_output(root, &["pull", "--line", "pulled", "--restore", "--json"]);
+    let pulled = json_output(root, &["pull", "--line", "pulled", "--restore", ]);
 
     assert_eq!(pulled["mode"].as_str(), Some("line"));
-    assert_eq!(pulled["line"].as_str(), Some("pulled"));
+    assert_eq!(pulled["branch"].as_str(), Some("pulled"));
     assert_eq!(pulled["workspace_restored"].as_bool(), Some(true));
     assert_eq!(pulled["restore_applied"].as_bool(), Some(true));
     assert_eq!(
-        pulled["head_snapshot_id"].as_str(),
-        Some(remote_snapshot_id.as_str())
+        pulled["head_commit_id"].as_str(),
+        Some(public_id(&(remote_snapshot_id)).as_str())
     );
     assert_eq!(
-        pulled["restore"]["target_snapshot_id"].as_str(),
-        Some(remote_snapshot_id.as_str())
+        pulled["restore"]["target_commit_id"].as_str(),
+        Some(public_id(&(remote_snapshot_id)).as_str())
     );
     assert_eq!(
-        pulled["restore"]["baseline_snapshot_id"].as_str(),
-        Some(FIXTURE_BASE_SNAPSHOT_ID)
+        pulled["restore"]["baseline_commit_id"].as_str(),
+        Some(public_id(FIXTURE_BASE_SNAPSHOT_ID).as_str())
     );
     assert_eq!(
-        pulled["restore"]["current_line_before"].as_str(),
+        pulled["restore"]["current_branch_before"].as_str(),
         Some("main")
     );
-    assert_eq!(pulled["restore"]["current_line"].as_str(), Some("pulled"));
+    assert_eq!(pulled["restore"]["current_branch"].as_str(), Some("pulled"));
     assert_eq!(
         local_line_head(root, "pulled").as_deref(),
         Some(remote_snapshot_id.as_str())
@@ -1305,8 +1350,8 @@ fn native_pull_line_with_restore_materializes_workspace_and_switches_line() {
         fs::read_to_string(root.join("src/lib.rs")).unwrap(),
         remote_source
     );
-    let status = json_output(root, &["status", "--json"]);
-    assert_eq!(status["current_line"].as_str(), Some("pulled"));
+    let status = json_output(root, &["status", ]);
+    assert_eq!(status["current_branch"].as_str(), Some("pulled"));
     let logged = log.lock().unwrap().clone();
     assert_zstd_snapshot_download_logged(&logged, &remote_snapshot_id);
     handle.join().unwrap();
@@ -1331,15 +1376,16 @@ fn native_pull_restore_rejects_dirty_workspace_without_moving_line_head() {
 
     let output = cargo_bin()
         .current_dir(root)
-        .args(["pull", "--line", "main", "--restore", "--json"])
+        .args(["pull", "--line", "main", "--restore", ])
         .output()
         .unwrap();
 
     assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = cli_error_text(&output);
     assert!(
         stderr.contains(&format!(
-            "Workspace has unsaved changes relative to {FIXTURE_BASE_SNAPSHOT_ID}"
+            "Workspace has unsaved changes relative to {}",
+            public_id(FIXTURE_BASE_SNAPSHOT_ID)
         )),
         "stderr:\n{stderr}"
     );
@@ -1373,14 +1419,14 @@ fn native_pull_restore_force_overwrites_dirty_workspace() {
 
     let pulled = json_output(
         root,
-        &["pull", "--line", "main", "--restore", "--force", "--json"],
+        &["pull", "--line", "main", "--restore", "--force", ],
     );
 
     assert_eq!(pulled["workspace_restored"].as_bool(), Some(true));
     assert_eq!(pulled["restore"]["force"].as_bool(), Some(true));
     assert_eq!(
-        pulled["restore"]["target_snapshot_id"].as_str(),
-        Some(remote_snapshot_id.as_str())
+        pulled["restore"]["target_commit_id"].as_str(),
+        Some(public_id(&(remote_snapshot_id)).as_str())
     );
     assert_eq!(
         local_line_head(root, "main").as_deref(),

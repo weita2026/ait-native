@@ -1,5 +1,7 @@
 #[path = "support/native_home.rs"]
 mod native_home;
+#[path = "support/cli_result.rs"]
+mod result_reader;
 use ait_core::json_support::{JsonCodec, JsonValue};
 use assert_cmd::prelude::*;
 use predicates::prelude::*;
@@ -11,7 +13,8 @@ fn cargo_bin() -> Command {
     let mut c = Command::cargo_bin("ait-cli").unwrap();
     c.env("CODEX_HOME", native_home::path())
         .env_remove("CODEX_THREAD_ID")
-        .env_remove("CODEX_SESSION_ID");
+        .env_remove("CODEX_SESSION_ID")
+        .env_remove("CLAUDE_CODE_HOST_SESSION_ID");
     c
 }
 
@@ -23,7 +26,9 @@ fn output_json(command: &mut Command) -> JsonValue {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    JsonCodec::parse_slice_with_error_prefix(&output.stdout, "Invalid init CLI JSON").unwrap()
+    JsonCodec::parse_slice_with_error_prefix(&output.stdout, "Invalid init CLI JSON")
+        .map(result_reader::data)
+        .unwrap()
 }
 
 #[test]
@@ -37,7 +42,7 @@ fn init_cli_detects_linux_language_once_and_config_clear_does_not_redetect() {
             .env_remove("LC_MESSAGES")
             .env("LANG", "en_US.UTF-8")
             .env("LANGUAGE", "ja_JP:ko_KR")
-            .args(["init", "--json"]),
+            .args(["init"]),
     );
     assert_eq!(initialized["plan_language"]["value"], "ja-JP");
     let reinitialized = output_json(
@@ -45,7 +50,7 @@ fn init_cli_detects_linux_language_once_and_config_clear_does_not_redetect() {
             .current_dir(temp.path())
             .env("LC_ALL", "ko_KR")
             .env("LANGUAGE", "ko_KR")
-            .args(["init", "--json"]),
+            .args(["init"]),
     );
     assert_eq!(reinitialized["plan_language"]["value"], "ja-JP");
     let unset = output_json(
@@ -53,7 +58,7 @@ fn init_cli_detects_linux_language_once_and_config_clear_does_not_redetect() {
             .current_dir(temp.path())
             .env("LC_ALL", "zh_TW.UTF-8")
             .env("LANGUAGE", "zh_TW")
-            .args(["config", "unset", "plan-language", "--json"]),
+            .args(["config", "unset", "plan-language"]),
     );
     assert_eq!(unset["plan_language"]["value"], "en");
     assert_eq!(unset["plan_language"]["source"], "built_in");
@@ -63,7 +68,7 @@ fn init_cli_detects_linux_language_once_and_config_clear_does_not_redetect() {
             .current_dir(c_locale.path())
             .env("LC_ALL", "C.UTF-8")
             .env("LANGUAGE", "zh_TW")
-            .args(["init", "--json"]),
+            .args(["init"]),
     );
     assert_eq!(initialized["plan_language"]["value"], "en");
 }
@@ -77,11 +82,7 @@ fn init_cli_creates_then_reinitializes_the_agent_contract() {
         .and_then(|value| value.to_str())
         .unwrap()
         .to_string();
-    let initialized = output_json(
-        cargo_bin()
-            .current_dir(temp.path())
-            .args(["init", "--json"]),
-    );
+    let initialized = output_json(cargo_bin().current_dir(temp.path()).args(["init"]));
 
     assert_eq!(initialized["action"], "initialized");
     assert_eq!(initialized["repo_name"], expected_repo_name);
@@ -111,18 +112,14 @@ fn init_cli_creates_then_reinitializes_the_agent_contract() {
     assert!(!claude.contains("@AGENTS.md"));
     for guidance in [&agents, &claude] {
         assert!(guidance.contains("review `.aitignore`\nin `edit_root`"));
-        assert!(guidance.contains("first build/test or Snapshot-producing finish"));
+        assert!(guidance.contains("first build/test or commit-producing finish"));
     }
     assert!(temp.path().join("docs/sprints").is_dir());
     for path in ["ait-native.md", "docs/plan.md", "docs/milestone.md"] {
         assert!(!temp.path().join(path).exists(), "unexpected {path}");
     }
 
-    let reinitialized = output_json(
-        cargo_bin()
-            .current_dir(temp.path())
-            .args(["init", "--json"]),
-    );
+    let reinitialized = output_json(cargo_bin().current_dir(temp.path()).args(["init"]));
 
     assert_eq!(reinitialized["action"], "reinitialized");
     assert_eq!(reinitialized["repo_name"], expected_repo_name);
@@ -168,18 +165,10 @@ fn init_cli_preserves_empty_ignore_and_does_not_scaffold_on_reinit() {
     let temp = TempDir::new().unwrap();
     let ignore = temp.path().join(".aitignore");
     fs::write(&ignore, b"").unwrap();
-    output_json(
-        cargo_bin()
-            .current_dir(temp.path())
-            .args(["init", "--json"]),
-    );
+    output_json(cargo_bin().current_dir(temp.path()).args(["init"]));
     assert!(fs::read(&ignore).unwrap().is_empty());
     fs::remove_file(&ignore).unwrap();
-    let result = output_json(
-        cargo_bin()
-            .current_dir(temp.path())
-            .args(["init", "--json"]),
-    );
+    let result = output_json(cargo_bin().current_dir(temp.path()).args(["init"]));
     assert_eq!(result["action"], "reinitialized");
     assert!(!ignore.exists());
 }
@@ -191,12 +180,12 @@ fn fresh_init_ignore_scaffold_survives_the_first_task_worktree_and_finish() {
     let root = parent.join("repo");
     let edit_root = parent.join("task");
     fs::create_dir(&root).unwrap();
-    output_json(cargo_bin().current_dir(&root).args(["init", "--json"]));
+    output_json(cargo_bin().current_dir(&root).args(["init"]));
     let ignore = fs::read(root.join(".aitignore")).unwrap();
     output_json(
         cargo_bin()
             .current_dir(&root)
-            .args(["config", "set", "--sprint", "off", "--json"]),
+            .args(["config", "set", "--sprint", "off"]),
     );
     let started = output_json(cargo_bin().current_dir(&root).args([
         "task",
@@ -208,7 +197,6 @@ fn fresh_init_ignore_scaffold_survives_the_first_task_worktree_and_finish() {
         "--edit-root",
         edit_root.to_str().unwrap(),
         "--local",
-        "--json",
     ]));
     assert_eq!(fs::read(edit_root.join(".aitignore")).unwrap(), ignore);
     fs::write(edit_root.join("data.csv"), "input,value\nfirst,1\n").unwrap();
@@ -219,7 +207,6 @@ fn fresh_init_ignore_scaffold_survives_the_first_task_worktree_and_finish() {
         "--message",
         "Keep project data with comment-only ignore rules",
         "--local",
-        "--json",
     ]));
     assert_eq!(fs::read(root.join(".aitignore")).unwrap(), ignore);
     assert_eq!(

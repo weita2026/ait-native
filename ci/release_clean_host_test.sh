@@ -286,7 +286,7 @@ fn native_lifecycle_preserves_content_history_and_cleanup_without_git() {
     assert_eq!(2 + 2, 4);
 }
 RUST
-CARGO_TARGET_DIR="${temporary_root}/libtest-target" cargo test --offline \
+CARGO_TARGET_DIR="${temporary_root}/libtest-target" CARGO_BUILD_BUILD_DIR="${temporary_root}/libtest-build" cargo test --offline \
   --manifest-path "${libtest_root}/Cargo.toml" --test selected \
   native_lifecycle_preserves_content_history_and_cleanup_without_git -- \
   --exact --test-threads=1 --nocapture >"${temporary_root}/libtest-selector.stdout"
@@ -540,9 +540,8 @@ for (const compactFixture of [false, true]) {
 
 // Exercise current and historical installed-package consumers. These fixtures
 // test package/entrypoint guards, not the pending real extension or API gates.
-const versionSource = source.slice(source.indexOf("function requiresRelease120("), source.indexOf("\nexport function requiresChatRetirement"));
-const aliases = source.match(/^export function requires(?:ChatRetirement|LanguageCli)\(version\).+$/gm)
-  .map(line => line.replace(/^export /, "")).join("\n");
+const bindingMetadataSource = source.slice(source.indexOf("export function requiresLanguageCli("),
+  source.indexOf("export function captureManualPackageFiles(")).replace(/^export /gm, "");
 // Run actual firstLand against the retained native result shapes. The command
 // boundary is simulated; the lifecycle, authority and cleanup checks are real.
 const firstLandStart = source.indexOf("export function firstLand(");
@@ -713,7 +712,7 @@ function exerciseFirstLand({ platform = "linux", initial = finishResult(), resum
     },
   });
   sandbox.FIRST_LAND_CAPTURE_LIMIT = firstLandCaptureLimit;
-  vm.runInContext(versionSource + "\n" + aliases + "\n" + finishHelperSource + "\n" + firstLandSource +
+  vm.runInContext(bindingMetadataSource + finishHelperSource + "\n" + firstLandSource +
     "\nthis.firstLand = firstLand;", sandbox);
   let error;
   try { sandbox.firstLand(recorder, {}, root, expectedText, null, null, version); } catch (failure) { error = failure; }
@@ -846,13 +845,12 @@ const entrypoint = path.join(pyMetadata, "entry_points.txt"), record = path.join
 const ownedFiles = "ait_python/__init__.py,,\nait_python/cli.py,,\n../bin/ait,,\n";
 writeFileSync(entrypoint, "[console_scripts]\nait = ait_python.cli:main\n"); writeFileSync(record, ownedFiles);
 const pythonCalls = [];
-const pythonVm = vm.createContext({ path, existsSync, process: { platform: "linux" }, CHAT_RETIREMENT_MESSAGE: "retired",
-  RETIRED_CHAT_COMMANDS: ["ait-agent", "ait-agent-worker"],
+const pythonVm = vm.createContext({ path, existsSync, readdirSync, process: { platform: "linux" },
   venvPaths: () => ({ python: "python3", scripts: pyScripts }), pipInstall() {},
   requireRegularFile(file) { if (!existsSync(file) || !statSync(file).isFile()) throw new Error("missing installed file"); },
-  commandSpec: file => ({ command: file }), fail(message) { throw new Error(message); }, validateRetiredBindingMetadata() {},
+  commandSpec: file => ({ command: file }), fail(message) { throw new Error(message); },
 });
-vm.runInContext(versionSource + "\n" + aliases + "\n" + pythonSource + "\nthis.pythonContext = pythonContext;", pythonVm);
+vm.runInContext(bindingMetadataSource + pythonSource + "\nthis.pythonContext = pythonContext;", pythonVm);
 function pythonPackage(version) {
   return pythonVm.pythonContext({ run(command, args, options) {
     pythonCalls.push(options.label);
@@ -861,7 +859,8 @@ function pythonPackage(version) {
         env: { ...process.env, PYTHONPATH: pySite, PYTHONNOUSERSITE: "1" } });
       assert.equal(result.status, 0, result.stderr); return result;
     }
-    return { stdout: JSON.stringify({ runtime_authority: "rust", python_binding: "pyo3", process_transport_allowed: false, version }) };
+    return { stdout: JSON.stringify({ contract: "ait.language.binding.v1", supported_surfaces: ["ait-core"],
+      runtime_authority: "rust", python_binding: "pyo3", process_transport_allowed: false, version }) };
   } }, pyRoot, version);
 }
 const pythonCurrent = pythonPackage("1.2.0"); assert.equal(pythonCurrent.server, undefined); pythonCurrent.binding();
@@ -890,19 +889,20 @@ mkdirSync(npmPlatform); writeFileSync(path.join(npmPlatform, "ait.node"), "loada
 writeFileSync(npmEntry, "// JavaScript frontend fixture\n"); writeFileSync(path.join(npmPackage, "src/index.js"), "");
 writeFileSync(npmMetadata, JSON.stringify({ bin: { ait: "bin/ait.mjs" } })); symlinkSync(npmEntry, npmShim);
 const nodeVm = vm.createContext({ path, process: { platform: "linux" }, existsSync, lstatSync, readdirSync, realpathSync, readFileSync, JSON,
-  CHAT_RETIREMENT_MESSAGE: "retired", npmInstall() {},
+  npmInstall() {},
   npmPackageRoot: (prefix, name) => prefix === npmRoot ? name === "@wa120/ait-native" ? npmPackage : npmPlatform : path.join(prefix, "lib/node_modules", name),
   npmTargetSuffix: () => "linux-x64-gnu",
   requireRegularFile(file) { if (!existsSync(file) || !statSync(file).isFile()) throw new Error("missing installed file"); },
   requireCommand: name => name, commandSpec: (command, argsPrefix = []) => ({ command, argsPrefix }),
-  fail(message) { throw new Error(message); }, validateRetiredBindingMetadata() {},
+  fail(message) { throw new Error(message); },
 });
-vm.runInContext(versionSource + "\n" + aliases + "\n" + nodeSource + "\nthis.nodeContext = nodeContext;", nodeVm);
+vm.runInContext(bindingMetadataSource + nodeSource + "\nthis.nodeContext = nodeContext;", nodeVm);
 function nodePackage(version, prefix = npmRoot) {
   const calls = [];
   const installed = nodeVm.nodeContext({ run(command, args, options) {
     calls.push({ args: Array.from(args), label: options.label });
-    return { stdout: options.label === "npm direct Node-API addon" ? JSON.stringify({ runtime_authority: "rust",
+    return { stdout: options.label === "npm direct Node-API addon" ? JSON.stringify({
+      contract: "ait.language.binding.v1", supported_surfaces: ["ait-core"], runtime_authority: "rust",
       node_binding: "napi", process_transport_allowed: false, version }) : `ait ${version}\n` };
   } }, prefix, version, {});
   installed.binding(); return calls;
@@ -913,7 +913,7 @@ assert.equal(nodeCurrent.some(call => call.args.some(arg => arg.includes(".runCl
 assert(nodePackage("1.1.4").some(call => call.args.some(arg => arg.includes(".runCli("))), "historical probe remains unchanged");
 for (const installedRoot of [npmPackage, npmPlatform]) {
   const nested = path.join(installedRoot, "native", "bin"); mkdirSync(nested, { recursive: true });
-  for (const command of ["ait", "ait-cli.exe", "ait-server", "ait-runner.exe", "ait-agent", "AIT-AGENT-WORKER.EXE"]) {
+  for (const command of ["ait", "ait-cli.exe", "ait-server", "ait-runner.exe"]) {
     const payload = path.join(nested, command); writeFileSync(payload, "standalone command fixture");
     assert.throws(() => nodePackage("1.2.0"), /standalone command payload/);
     nodePackage("1.1.4"); rmSync(payload);
@@ -1040,10 +1040,6 @@ assert.ok(
 assert.ok(
   source.includes("for (const component of githubNativeComponents)"),
   "GitHub installation must consume its shaped native component inventory",
-);
-assert.ok(
-  /row\.channel === "github"[\s\S]*?version === "1\.0\.0-rc\.6"[\s\S]*?components = \[\s*"ait",\s*"ait-agent",\s*"ait-server",\s*"ait-runner",\s*"ait-python",\s*"ait-node",\s*\]/.test(source),
-  "the exact rc.6 GitHub prior row must match its signed historical family manifest",
 );
 assert.ok(
   /if \(priorState\?\.available === true\) \{[\s\S]*?\} else \{\s*generatedWorkflowCurrent\(agents, publicVocabulary\);\s*\}/.test(source),
@@ -1623,7 +1619,7 @@ active_matrix_revision=$(jq -er '
     select(.role == "product" and
       (.channel == "homebrew" or .channel == "apt" or .channel == "winget")) |
     (.components | index("ait-runner") != null)] |
-  if all and ([$family.components[].id] | index("ait-agent") == null and index("ait-agent-worker") == null) then
+  if all and ($family.family.version | split(".") | .[:2] | map(tonumber) >= [1, 2]) then
     if $family.family == ($family.family + {version: "1.2.0", channel: "stable", tag: "v1.2.0"})
     then "distribution-target-120-24-mac-runtime-deferred-2026-10-31.1"
     else "distribution-target-120-32-2026-10-24.1" end

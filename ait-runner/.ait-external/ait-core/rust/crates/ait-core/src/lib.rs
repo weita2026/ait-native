@@ -1,4 +1,5 @@
 #![recursion_limit = "256"]
+pub mod commit_identity;
 
 #[cfg(test)]
 #[path = "../../../test_support.rs"]
@@ -53,6 +54,7 @@ pub mod object_diff;
 pub mod object_diff_ports;
 pub mod pack_substrate;
 pub mod patchset_json;
+pub mod patchset_summary;
 pub mod plan_filesystem;
 pub mod plan_foundation;
 pub mod plan_http_client;

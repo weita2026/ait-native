@@ -54,7 +54,6 @@ for required in \
   'architecture: ${{ matrix.node_arch }}' \
   'Retain original Windows regression diagnostics' \
   'root_command_inventory_is_frozen' \
-  'root_ait_agent_namespace_is_absent' \
   'ait.release.pre-rc-qualification/v1' \
   'core_quality: "pass"' \
   'immutable_release_tag_created: false' \
@@ -189,7 +188,7 @@ const inventory = regression.split("          node --input-type=module <<'NODE'\
 const inventoried = initialize("pass", inventory, path.join(lifecycle, "source"));
 assert.equal(inventoried.status, 0, inventoried.stderr);
 assert.deepEqual(inventoried.calls.map(args => args[args.indexOf("--") - 1]), [
-  "main_app::tests::root_command_inventory_is_frozen", "root_ait_agent_namespace_is_absent",
+  "main_app::tests::root_command_inventory_is_frozen",
 ]);
 assert(inventoried.calls[0].includes("--lib"));
 for (const args of inventoried.calls) assert(args.includes("--exact") && args.includes("--locked"));
@@ -197,7 +196,7 @@ for (const mode of ["zero", "ignored", "wrong", "failure", "partial", "multiple"
   const stopped = initialize(mode, inventory, path.join(lifecycle, "source"), "main_app::tests::root_command_inventory_is_frozen");
   assert.notEqual(stopped.status, 0, mode); assert.equal(stopped.calls.length, 1, mode);
 }
-console.log("All five native single-case filters require actual exact execution and stop on failure: pass");
+console.log("Current native single-case filters require actual exact execution and stop on failure: pass");
 NODE
 
 fixture=${temporary_root}/fixture
@@ -752,5 +751,78 @@ immutable_release=$(git -C "${fixture}" rev-parse HEAD)
 expect_failure immutable-runner-core node "${delta}" --repository "${fixture}" \
   --qualified-commit "${immutable_qualified}" --release-commit "${immutable_release}"
 grep -F 'changes immutable Runner Core source' "${temporary_root}/immutable-runner-core.stderr" >/dev/null
+
+git -C "${fixture}" checkout -q --detach "${stable_base_commit}"
+write_family 1.2.0 1.2.0 SNP-AAAAAAAAAAAA
+inventory_path=ait-core/rust/crates/ait-cli/tests/fixtures/language_cli_inventory.json
+inventory=${fixture}/${inventory_path}
+node_inventory=${fixture}/ait-node/lib/cli-control-metadata.json
+python_inventory=${fixture}/ait-python/src/ait_python/_cli_metadata.json.gz
+mkdir -p "$(dirname -- "${inventory}")" "$(dirname -- "${node_inventory}")" "$(dirname -- "${python_inventory}")"
+write_inventory_mirrors() {
+  cp "${inventory}" "${node_inventory}"
+  gzip -n -6 -c "${inventory}" >"${python_inventory}"
+}
+write_active_core_lock() {
+  for package in ait-cli ait-napi ait-py; do
+    printf '[[package]]\nname = "%s"\nversion = "%s"\n' "${package}" "$1"
+  done >"${fixture}/ait-core/rust/Cargo.lock"
+}
+jq -S -n '{
+  schema: "ait.language-cli-inventory/v1",
+  source_path: "rust/crates/ait-cli/src/main_app/cli_args.rs",
+  source_sha256: ("ab" * 32), result_contract: "ait-cli-result/v2",
+  commands: [{example: {version: "1.2.0"}}],
+  controls: {version: {exit_code: 0, result: {
+    command: "version", contract: "ait-cli-result/v2", outcome: "ok", data: {program: "ait", version: "1.2.0"}
+  }}}
+}' >"${inventory}"
+write_inventory_mirrors
+write_active_core_lock 1.2.0
+git -C "${fixture}" add -A
+git -C "${fixture}" commit -qm 'qualified Core CLI inventory'
+inventory_qualified=$(git -C "${fixture}" rev-parse HEAD)
+write_family 1.2.1 1.2.1 SNP-AAAAAAAAAAAA
+write_active_core_lock 1.2.1
+jq -S '.controls.version.result.data.version = "1.2.1"' "${inventory}" >"${inventory}.tmp"
+mv "${inventory}.tmp" "${inventory}"
+write_inventory_mirrors
+git -C "${fixture}" add -A
+git -C "${fixture}" commit -qm 'advance the Core CLI inventory version field'
+inventory_release=$(git -C "${fixture}" rev-parse HEAD)
+node "${delta}" --repository "${fixture}" --qualified-commit "${inventory_qualified}" \
+  --release-commit "${inventory_release}" >"${temporary_root}/core-cli-delta.json"
+jq -e --arg inventory "${inventory_path}" '
+  .decision == "pass" and (.normalized_version_paths | index($inventory) != null) and
+  (.normalized_version_paths | index("ait-node/lib/cli-control-metadata.json") != null) and
+  (.normalized_version_paths | index("ait-python/src/ait_python/_cli_metadata.json.gz") != null)
+' \
+  "${temporary_root}/core-cli-delta.json" >/dev/null
+
+for drift in missing-advance neighboring-example parser-fingerprint; do
+  git -C "${fixture}" checkout -q --detach "${inventory_qualified}"
+  git -C "${fixture}" checkout "${inventory_release}" -- .
+  case "${drift}" in
+    missing-advance) expression='.controls.version.result.data.version = "1.2.0"' ;;
+    neighboring-example) expression='.commands[0].example.version = "1.2.1"' ;;
+    parser-fingerprint) expression='.source_sha256 = ("cd" * 32)' ;;
+  esac
+  jq -S "${expression}" "${inventory}" >"${inventory}.tmp"
+  mv "${inventory}.tmp" "${inventory}"
+  git -C "${fixture}" add -A
+  git -C "${fixture}" commit -qm "forbidden CLI inventory drift ${drift}"
+  expect_failure "${drift}" node "${delta}" --repository "${fixture}" \
+    --qualified-commit "${inventory_qualified}" --release-commit "$(git -C "${fixture}" rev-parse HEAD)"
+  grep -F 'advance only the Core CLI inventory version field' "${temporary_root}/${drift}.stderr" >/dev/null
+done
+
+git -C "${fixture}" checkout -q --detach "${inventory_qualified}"
+git -C "${fixture}" checkout "${inventory_release}" -- .
+printf '' | gzip -n -6 -c >>"${python_inventory}"
+git -C "${fixture}" add -A
+git -C "${fixture}" commit -qm 'forbidden extra gzip inventory member'
+expect_failure extra-inventory-member node "${delta}" --repository "${fixture}" \
+  --qualified-commit "${inventory_qualified}" --release-commit "$(git -C "${fixture}" rev-parse HEAD)"
+grep -F 'extra gzip data' "${temporary_root}/extra-inventory-member.stderr" >/dev/null
 
 printf 'pre-RC qualification contract: pass\n'

@@ -1299,7 +1299,6 @@ if not __debug__:
 from importlib.metadata import distribution, version
 from pathlib import Path
 import sys
-import ait_py
 import ait_py.ait_py as native
 import ait_python
 from ait_python._cli_control import metadata as cli_metadata
@@ -1320,24 +1319,6 @@ assert cli_metadata() == runtime.call('cli_command_inventory'), 'Packaged CLI me
 assert runtime.call('transport_envelope_ir_version')
 assert isinstance(runtime.call('runtime_binding_state_default_payload'), dict)
 assert isinstance(runtime.call('worker_manifest_default_config'), dict)
-for name, error_type in (
-    ('ait_agent_worker_capabilities', RuntimeError),
-    ('ait_agent_management', RuntimeError),
-    ('ait_agent_worker_transaction', RuntimeError),
-    ('ait_agent_web_runtime_execute', ValueError),
-    ('ait_agent_env_file_load', ValueError),
-    ('ait_agent_telegram_workflow_notification_format', ValueError),
-    ('ait_agent_telegram_turn_input_plan', ValueError),
-    ('ait_agent_telegram_message_delivery_execute', ValueError),
-    ('ait_agent_telegram_workflow_query_plan', ValueError),
-):
-    args = () if name == 'ait_agent_worker_capabilities' else ({{}},)
-    try:
-        getattr(ait_py, name)(*args)
-    except error_type as error:
-        assert 'Chat integrations are retired in AIT 1.2.0' in str(error)
-    else:
-        raise AssertionError(f'Retired native export {{name}} returned success')
 """
 
 

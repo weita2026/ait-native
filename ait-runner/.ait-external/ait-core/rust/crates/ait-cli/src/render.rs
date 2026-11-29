@@ -2,6 +2,9 @@ use crate::json_support::{encode_value_or, encode_value_pretty};
 use ait_core::json_support::JsonValue;
 
 pub fn print_json(value: &JsonValue) -> Result<(), String> {
+    if crate::cli_result::retain_payload(value) {
+        return Ok(());
+    }
     println!("{}", encode_value_pretty(value, "Failed to encode JSON")?);
     Ok(())
 }

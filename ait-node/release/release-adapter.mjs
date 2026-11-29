@@ -480,21 +480,6 @@ async function smokeAddon(target, payload) {
     assert.equal(info.process_transport_allowed, false);
     assert.deepEqual(info.supported_surfaces, ["ait-core"]);
     assert.equal(exposesCli, false);
-    run(process.execPath, [
-      "-e",
-      [
-        "const assert = require('node:assert/strict');",
-        "const addon = require(process.argv[1]);",
-        "for (const [name, args] of [",
-        "  ['agentWorkerCapabilitiesJson', []],",
-        "  ['agentManagementJson', ['{}']],",
-        "  ['agentWorkerTransactionJson', ['{}']],",
-        "]) {",
-        "  assert.throws(() => addon[name](...args), (error) => error instanceof Error && error.message.includes('Chat integrations are retired in AIT 1.2.0'));",
-        "}",
-      ].join("\n"),
-      packageRoot,
-    ]);
     const repository = path.join(temporaryRoot, "repository with spaces");
     await mkdir(repository);
     run(process.execPath, [

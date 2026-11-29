@@ -97,7 +97,6 @@ getrandom	0.2.17	MIT OR Apache-2.0	The Rand Project Developers	https://github.co
 getrandom	0.4.3	MIT OR Apache-2.0	The Rand Project Developers	https://github.com/rust-random/getrandom
 hashbrown	0.17.1	MIT OR Apache-2.0		https://github.com/rust-lang/hashbrown
 heck	0.5.0	MIT OR Apache-2.0		https://github.com/withoutboats/heck
-hmac	0.12.1	MIT OR Apache-2.0	RustCrypto Developers	https://github.com/RustCrypto/MACs
 hmac	0.13.0	MIT OR Apache-2.0	RustCrypto Developers	https://github.com/RustCrypto/MACs
 http	1.4.2	MIT OR Apache-2.0	Alex Crichton <alex@alexcrichton.com>, Carl Lerche <me@carllerche.com>, Sean McArthur <sean@seanmonstar.com>	https://github.com/hyperium/http
 http-body	1.1.0	MIT	Carl Lerche <me@carllerche.com>, Lucio Franco <luciofranco14@gmail.com>, Sean McArthur <sean@seanmonstar.com>	https://github.com/hyperium/http-body
@@ -7577,7 +7576,6 @@ THE SOFTWARE.
 --- SHA-256 9e0dfd2dd4173a530e238cb6adb37aa78c34c6bc7444e0e10c1ab5d8881f63ba ---
 Used by:
 - digest 0.10.7 (LICENSE-MIT)
-- hmac 0.12.1 (LICENSE-MIT)
 - hmac 0.13.0 (LICENSE-MIT)
 
 Copyright (c) 2017 Artyom Pavlov
@@ -8314,7 +8312,6 @@ Used by:
 - crypto-common 0.2.2 (LICENSE-APACHE)
 - digest 0.10.7 (LICENSE-APACHE)
 - digest 0.11.3 (LICENSE-APACHE)
-- hmac 0.12.1 (LICENSE-APACHE)
 - hmac 0.13.0 (LICENSE-APACHE)
 - hybrid-array 0.4.15 (LICENSE-APACHE)
 - inout 0.2.5 (LICENSE-APACHE)

@@ -191,6 +191,13 @@ fn workflow_repo_root_restore_after_finish(
         payload["reason"] = JsonValue::String("target_not_default_line".to_string());
         return Ok(payload);
     }
+    let current_line = root_repo.current_line_name()?;
+    if current_line != target_line {
+        payload["status"] = json!("skipped");
+        payload["reason"] = json!("target_not_current_line");
+        payload["current_line"] = json!(current_line);
+        return Ok(payload);
+    }
     let previous = normalized_text(previous_head_snapshot_id);
     let landed_diff_paths = if let Some(target) = normalized_text(target_snapshot_id) {
         let workspace_root = root_repo.workspace_root();

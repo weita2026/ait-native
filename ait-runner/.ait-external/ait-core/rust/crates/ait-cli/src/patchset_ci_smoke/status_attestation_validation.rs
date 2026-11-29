@@ -410,9 +410,9 @@ pub(super) fn format_broken_links(issues: &[LinkIssue]) -> String {
 
 pub(super) fn assert_public_plan_contract(repo_root: &Path) -> Result<(), String> {
     let plan_help = command_output(repo_root, &["plan", "--help"])?;
-    let (_, commands) = help_inventory(&plan_help.stdout);
+    let (_, commands) = help_inventory(&plan_help.stdout)?;
     let (sync_options, _) =
-        help_inventory(&command_output(repo_root, &["plan", "sync", "--help"])?.stdout);
+        help_inventory(&command_output(repo_root, &["plan", "sync", "--help"])?.stdout)?;
     if commands.contains("create") || commands.contains("revise") {
         return Err("plan help still exposes create/revise".to_string());
     }
@@ -591,15 +591,12 @@ pub(super) fn assert_plan_sync_stays_lineage_only() -> Result<(), String> {
     )
     .map_err(|err| err.to_string())?;
 
-    json_output(&repo, &["init", "--json"])?;
+    json_output(&repo, &["init"])?;
     seed_snapshot_head(&repo, "main", FIXTURE_BASE_SNAPSHOT_ID)?;
-    let line_before = json_output(&repo, &["line", "show", "main", "--json"])?;
+    let line_before = json_output(&repo, &["line", "show", "main"])?;
     let sync_help = command_output(&repo, &["plan", "sync", "--help"])?;
-    let sync_payload = json_output(
-        &repo,
-        &["plan", "sync", "docs/sprints/contract.md", "--json"],
-    )?;
-    let line_after = json_output(&repo, &["line", "show", "main", "--json"])?;
+    let sync_payload = json_output(&repo, &["plan", "sync", "docs/sprints/contract.md"])?;
+    let line_after = json_output(&repo, &["line", "show", "main"])?;
 
     for forbidden in [
         "line_sync",
@@ -616,9 +613,7 @@ pub(super) fn assert_plan_sync_stays_lineage_only() -> Result<(), String> {
             return Err(format!("plan sync payload still exposes `{forbidden}`"));
         }
     }
-    if string_field(&line_after, "head_snapshot_id")
-        != string_field(&line_before, "head_snapshot_id")
-    {
+    if string_field(&line_after, "head_commit_id") != string_field(&line_before, "head_commit_id") {
         return Err("plan sync moved the line head instead of staying lineage-only".to_string());
     }
     Ok(())
@@ -635,9 +630,9 @@ pub(super) fn assert_plan_sync_bypasses_root_worktree_guard() -> Result<(), Stri
     )
     .map_err(|err| err.to_string())?;
 
-    json_output(&repo, &["init", "--json"])?;
+    json_output(&repo, &["init"])?;
     seed_snapshot_head(&repo, "main", FIXTURE_BASE_SNAPSHOT_ID)?;
-    json_output(&repo, &["config", "set", "--sprint", "off", "--json"])?;
+    json_output(&repo, &["config", "set", "--sprint", "off"])?;
     let task_id = "RT-ROOT-GUARD";
     let worktree_name = "rt-root-guard";
     let worktree_path = repo.join("task-worktrees").join(worktree_name);
@@ -688,10 +683,7 @@ pub(super) fn assert_plan_sync_bypasses_root_worktree_guard() -> Result<(), Stri
     {
         return Err("snapshot create no longer trips the root worktree guard".to_string());
     }
-    let sync_out = command_output(
-        &repo,
-        &["plan", "sync", "docs/sprints/root_guard.md", "--json"],
-    )?;
+    let sync_out = command_output(&repo, &["plan", "sync", "docs/sprints/root_guard.md"])?;
     if sync_out.status != 0 {
         return Err(format!(
             "plan sync failed under root worktree guard: {}",
@@ -793,8 +785,8 @@ pub(super) fn assert_init_establishes_agent_contract() -> Result<(), String> {
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).map_err(|err| err.to_string())?;
     let init_help = command_output(&repo, &["init", "--help"])?;
-    let (init_options, _) = help_inventory(&init_help.stdout);
-    let expected_options = ["--policy-profile", "--repair-existing", "--json", "--help"]
+    let (init_options, _) = help_inventory(&init_help.stdout)?;
+    let expected_options = ["--policy-profile", "--repair-existing", "--help"]
         .into_iter()
         .map(str::to_string)
         .collect::<HashSet<_>>();
@@ -804,7 +796,7 @@ pub(super) fn assert_init_establishes_agent_contract() -> Result<(), String> {
             init_options
         ));
     }
-    let init_payload = json_output(&repo, &["init", "--json"])?;
+    let init_payload = json_output(&repo, &["init"])?;
     if init_payload["action"].as_str() != Some("initialized") {
         return Err("init did not report the initialized action".to_string());
     }
@@ -839,7 +831,7 @@ pub(super) fn assert_init_establishes_agent_contract() -> Result<(), String> {
         fs::write(path, format!("{body}{unmanaged}")).map_err(|err| err.to_string())?;
     }
     let assert_contract = |setting: &str, author_mode: &str, teams_enabled: bool| {
-        let config = json_output(&repo, &["config", "show", "--json"])?;
+        let config = json_output(&repo, &["config", "show"])?;
         if config["default_author_mode"] != "ai_with_human_review"
             || config["effective_author_mode"] != author_mode
             || config["agent_teams"] != teams_enabled
@@ -869,10 +861,7 @@ pub(super) fn assert_init_establishes_agent_contract() -> Result<(), String> {
         Ok(())
     };
     assert_contract("enabled", "ai_only_experimental", true)?;
-    json_output(
-        &repo,
-        &["config", "set", "--agent-teams", "disabled", "--json"],
-    )?;
+    json_output(&repo, &["config", "set", "--agent-teams", "disabled"])?;
     assert_contract("disabled", "ai_with_human_review", false)?;
     if !repo.join("docs/sprints").is_dir() {
         return Err("sprint-on init did not create docs/sprints/".to_string());
@@ -966,15 +955,33 @@ pub(super) fn command_output(repo_root: &Path, args: &[&str]) -> Result<CommandO
 }
 
 pub(super) fn json_output(repo_root: &Path, args: &[&str]) -> Result<JsonValue, String> {
+    use crate::cli_result::{
+        read_diagnostics, read_public_result, read_result, CliCommandId, CliResultVersion,
+    };
     let output = command_output(repo_root, args)?;
-    if output.status != 0 {
+    let value = read_result(output.stdout.as_bytes())?;
+    read_diagnostics(output.stderr.as_bytes())?;
+    if output.status != 0 || value["outcome"] == "error" {
         return Err(format!(
             "command failed: ait-cli {}\n{}",
             args.join(" "),
             combined_output(&output)
         ));
     }
-    parse_value_error_string(&output.stdout)
+    let root = match args.first().copied().unwrap_or_default() {
+        "snapshot" => "commit",
+        "line" => "branch",
+        root => root,
+    };
+    let path = std::iter::once(root)
+        .chain(args.iter().copied().skip(1).take(2))
+        .collect::<Vec<_>>();
+    let command = (1..=path.len())
+        .rev()
+        .find_map(|length| CliCommandId::from_canonical(&path[..length].join(".")))
+        .or_else(|| (root == "commit").then_some(CliCommandId::CommitCreate))
+        .ok_or_else(|| format!("Unknown smoke command: {}", args.join(" ")))?;
+    read_public_result(CliResultVersion::V2, command, &value).cloned()
 }
 
 pub(super) fn combined_output(output: &CommandOutput) -> String {
@@ -986,46 +993,35 @@ pub(super) fn combined_output(output: &CommandOutput) -> String {
     }
 }
 
-pub(super) fn help_inventory(help_text: &str) -> (HashSet<String>, HashSet<String>) {
+pub(super) fn help_inventory(
+    help_text: &str,
+) -> Result<(HashSet<String>, HashSet<String>), String> {
+    let result = crate::cli_result::read_result(help_text.as_bytes())?;
+    if result["command"] != "help" || result["outcome"] != "ok" {
+        return Err("Expected successful structured CLI help.".into());
+    }
     let mut options = HashSet::new();
     let mut commands = HashSet::new();
-    let mut section = "";
-    for raw_line in help_text.lines() {
-        let line = raw_line.trim_end();
-        if line == "Commands:" {
-            section = "commands";
-            continue;
-        }
-        if line == "Options:" {
-            section = "options";
-            continue;
-        }
-        if line.is_empty() {
-            continue;
-        }
-        let trimmed = line.trim_start();
-        match section {
-            "commands" => {
-                if let Some(token) = trimmed.split_whitespace().next() {
-                    if token
-                        .chars()
-                        .all(|ch| ch.is_ascii_lowercase() || ch == '-' || ch.is_ascii_digit())
-                    {
-                        commands.insert(token.to_string());
-                    }
-                }
-            }
-            "options" => {
-                for token in trimmed.split(|ch: char| ch.is_whitespace() || ch == ',') {
-                    if token.starts_with("--") && token.len() > 2 {
-                        options.insert(token.to_string());
-                    }
-                }
-            }
-            _ => {}
+    for argument in result["data"]["arguments"]
+        .as_array()
+        .ok_or("Help arguments are missing.")?
+    {
+        if let Some(name) = argument["long"].as_str() {
+            options.insert(format!("--{name}"));
         }
     }
-    (options, commands)
+    for child in result["data"]["children"]
+        .as_array()
+        .ok_or("Help children are missing.")?
+    {
+        commands.insert(
+            child["name"]
+                .as_str()
+                .ok_or("Help child name is missing.")?
+                .to_string(),
+        );
+    }
+    Ok((options, commands))
 }
 
 #[cfg(test)]

@@ -1,5 +1,3 @@
-use ait_agent_core::language_binding_info_json;
-use ait_agent_core::language_bindings::CHAT_INTEGRATIONS_RETIRED_MESSAGE;
 use ait_cli::auth_surface::{
     auth_bindings as rust_task_workflow_auth_bindings, auth_grant as rust_task_workflow_auth_grant,
     auth_whoami as rust_task_workflow_auth_whoami, AuthGrantRequest, AuthRemoteRequest,
@@ -14,6 +12,9 @@ use ait_cli::doctor_surface::{
     doctor_runtime_root as rust_task_workflow_doctor_runtime_root,
 };
 use ait_cli::init_surface::{init_repo as rust_task_workflow_init, InitRequest};
+use ait_cli::language_binding_info::{
+    language_binding_info_json, CHAT_INTEGRATIONS_RETIRED_MESSAGE,
+};
 use ait_cli::primitives as task_workflow_primitives;
 use ait_cli::release_surface as task_workflow_release_surface;
 use ait_cli::remote_surface::{
@@ -279,6 +280,8 @@ include!("workflow_policy.rs");
 include!("plan_filesystem_storage.rs");
 include!("render_parse.rs");
 include!("registration.rs");
+include!("cli_result.rs");
+include!("binding_cli_completions.rs");
 
 #[cfg(test)]
 mod callback_boundary_tests {
@@ -351,17 +354,9 @@ mod callback_boundary_tests {
     }
 
     #[test]
-    fn retired_callback_abi_cannot_return() {
+    fn binding_sources_keep_readers_and_progress_in_rust() {
         for (path, source) in EXPORT_SOURCES {
             for forbidden in [
-                "DeferredReplyClientEpollRuntime",
-                "DeferredReplyClientEpollWatchScheduler",
-                "PyDeferredReplyRuntimeCallbacks",
-                "PyTelegramDispatchFutureForgetCallback",
-                "ait_agent_telegram_dispatch_runtime_execute",
-                "ait_agent_telegram_submission_runtime_execute",
-                "ait_agent_telegram_logical_turn_runtime_execute",
-                "ait_agent_telegram_submission_callback_slot",
                 "resolve_base_blob",
                 "progress_callback",
                 "task_start_with_progress",
@@ -403,132 +398,5 @@ mod callback_boundary_tests {
                 "task_workflow.rs lost required direct Rust read/drop export `{retained}`"
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod telegram_message_delivery_export_tests {
-    use super::{json, validate_telegram_message_delivery_export};
-
-    #[test]
-    fn telegram_message_delivery_export_rejects_exposure_flags_and_wrong_identity() {
-        let delivery = json!({
-            "contract": "ait_agent_core.event_loop.TelegramMessageDeliveryExecution.v1",
-            "migration_stage": "rust_agent_telegram_message_delivery_execution",
-            "stage": "execute",
-            "python_message_delivery_allowed": false,
-            "python_message_formatting_allowed": false,
-            "raw_api_result_exposed": false,
-            "telegram_description_exposed": false,
-            "token_bearing_url_exposed": false,
-            "chat_id_exposed": false,
-            "formatted_text_exposed": false,
-            "plain_text_exposed": false,
-        });
-        assert!(validate_telegram_message_delivery_export(&delivery).is_ok());
-
-        let mut wrong_identity = delivery.clone();
-        wrong_identity["migration_stage"] = json!("python-delivery-secret");
-        assert!(validate_telegram_message_delivery_export(&wrong_identity).is_err());
-        let mut leaked_text = delivery;
-        leaked_text["plain_text_exposed"] = json!(true);
-        assert!(validate_telegram_message_delivery_export(&leaked_text).is_err());
-    }
-}
-
-#[cfg(test)]
-mod chat_binding_retirement_tests {
-    use super::*;
-    use pyo3::types::PyDict;
-    use std::ffi::CString;
-
-    #[test]
-    fn registered_chat_exports_reject_without_request_conversion_or_effects() {
-        Python::initialize();
-        Python::attach(|py| {
-            let module = PyModule::new(py, "ait_py").expect("native module");
-            register_agent_runtime(py, &module).expect("register native exports");
-            let locals = PyDict::new(py);
-            locals.set_item("binding", module).expect("binding local");
-            let script = CString::new(
-                r#"
-import inspect
-import pathlib
-import socket
-import tempfile
-
-message = "Chat integrations are retired in AIT 1.2.0"
-metadata = binding.language_binding_info()
-assert metadata["contract"] == "ait.language.binding.v1"
-assert metadata["supported_surfaces"] == ["ait-core"]
-assert metadata["runtime_authority"] == "rust"
-assert metadata["process_transport_allowed"] is False
-assert binding.transport_envelope_ir_version()
-assert binding.transport_envelope_schema()
-assert binding.runtime_binding_state_default_payload()
-assert binding.worker_manifest_default_config()
-
-class Unconvertible:
-    def __str__(self):
-        raise AssertionError("retired call converted its request")
-
-with tempfile.TemporaryDirectory(prefix="ait-chat-retired-") as directory:
-    root = pathlib.Path(directory)
-    user_data = root / "user-data"
-    user_data.write_bytes(b"preserve user data\x00")
-    env_file = root / "chat.env"
-    env_file.write_text("AIT_TEST_SECRET=retired-test\n")
-    worker = root / "worker"
-    worker.write_text('#!/bin/sh\nprintf invoked > "$0.called"\n')
-    worker.chmod(0o700)
-    before = {p.name: p.read_bytes() for p in root.iterdir()}
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        listener.listen()
-        listener.setblocking(False)
-        request = {
-            "operation": "start", "name": "retired", "transport": "telegram",
-            "repo_root": directory, "cwd": directory,
-            "manifest_path": str(root / "workers.json"),
-            "worker_binary": str(worker), "path": str(env_file),
-            "env_file": str(env_file), "state_path": str(user_data),
-            "url": "http://127.0.0.1:%d/" % listener.getsockname()[1],
-        }
-        for name, error_type in [
-            ("ait_agent_worker_capabilities", RuntimeError),
-            ("ait_agent_management", RuntimeError),
-            ("ait_agent_worker_transaction", RuntimeError),
-            ("ait_agent_web_runtime_execute", ValueError),
-            ("ait_agent_env_file_load", ValueError),
-            ("ait_agent_telegram_workflow_notification_format", ValueError),
-            ("ait_agent_telegram_turn_input_plan", ValueError),
-            ("ait_agent_telegram_message_delivery_execute", ValueError),
-            ("ait_agent_telegram_workflow_query_plan", ValueError),
-        ]:
-            function = getattr(binding, name)
-            inputs = [None] if name.endswith("capabilities") else [request, Unconvertible()]
-            for value in inputs:
-                args = {} if name.endswith("capabilities") else {"request": value}
-                inspect.signature(function).bind(**args)
-                try:
-                    function(**args)
-                except error_type as error:
-                    assert str(error) == message, (name, error)
-                else:
-                    raise AssertionError(name + " unexpectedly succeeded")
-        try:
-            connection, _ = listener.accept()
-        except BlockingIOError:
-            pass
-        else:
-            connection.close()
-            raise AssertionError("retired chat export used network")
-    assert {p.name: p.read_bytes() for p in root.iterdir()} == before
-"#,
-            )
-            .expect("test script");
-            py.run(script.as_c_str(), Some(&locals), Some(&locals))
-                .expect("native retirement contract");
-        });
     }
 }

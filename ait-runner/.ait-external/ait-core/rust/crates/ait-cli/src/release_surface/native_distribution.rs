@@ -382,9 +382,9 @@ fn rustc_evidence(request: &NativeSourceRequest) -> Result<JsonValue, String> {
             rustc_path.display()
         ));
     }
-    let output = Command::new(&rustc_path)
-        .arg("--version")
-        .output()
+    let mut command = Command::new(&rustc_path);
+    command.arg("--version");
+    let output = crate::child_output::output(&mut command, "native_toolchain_probe")
         .map_err(|err| format!("Failed to execute {} ({err}).", rustc_path.display()))?;
     let stdout = String::from_utf8(output.stdout.clone())
         .map_err(|_| "rustc --version emitted non-UTF-8 stdout.".to_string())?;
@@ -420,12 +420,13 @@ fn run_native_smoke_command(
     for name in [names::AIT_REPO_ROOT, "PYTHONPATH"] {
         command.env_remove(name);
     }
-    let output = command.output().map_err(|err| {
-        format!(
-            "Native smoke {check_id} could not execute {} ({err}).",
-            executable.display()
-        )
-    })?;
+    let output =
+        crate::child_output::output(&mut command, "native_release_smoke").map_err(|err| {
+            format!(
+                "Native smoke {check_id} could not execute {} ({err}).",
+                executable.display()
+            )
+        })?;
     if !output.status.success() {
         return Err(format!(
             "Native smoke {check_id} failed for {} with exit code {:?}: {}",
@@ -434,15 +435,44 @@ fn run_native_smoke_command(
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    if require_json_stdout {
+    let cli_result = if check_id.starts_with("ait.") {
+        let result = crate::cli_result::read_result(&output.stdout)?;
+        crate::cli_result::read_diagnostics(&output.stderr)?;
+        if result["outcome"] != "ok" {
+            return Err(format!(
+                "Native smoke {check_id} did not complete: {}",
+                result["error"]
+            ));
+        }
+        Some(result)
+    } else {
+        None
+    };
+    if require_json_stdout && cli_result.is_none() {
         parse_slice_value(
             &output.stdout,
             &format!("Native smoke {check_id} must emit valid JSON"),
         )?;
     }
     if let Some(expected) = expected_stdout {
-        let observed = String::from_utf8(output.stdout.clone())
-            .map_err(|_| format!("Native smoke {check_id} emitted non-UTF-8 stdout."))?;
+        let observed = if check_id == "ait.version" {
+            let result = cli_result.as_ref().unwrap();
+            if result["command"] != "version" {
+                return Err("Native ait version command identity differs.".into());
+            }
+            format!(
+                "{} {}",
+                result["data"]["program"]
+                    .as_str()
+                    .ok_or("Missing version program.")?,
+                result["data"]["version"]
+                    .as_str()
+                    .ok_or("Missing Core version.")?
+            )
+        } else {
+            String::from_utf8(output.stdout.clone())
+                .map_err(|_| format!("Native smoke {check_id} emitted non-UTF-8 stdout."))?
+        };
         if observed.trim() != expected {
             return Err(format!(
                 "Native smoke {check_id} stdout mismatch: expected {expected:?}, observed {:?}.",
@@ -458,7 +488,7 @@ fn run_native_smoke_command(
         "stderr_channel_captured": true,
         "stdout_nonempty": !output.stdout.is_empty(),
         "stderr_nonempty": !output.stderr.is_empty(),
-        "stdout_json_valid": require_json_stdout,
+        "stdout_json_valid": require_json_stdout||cli_result.is_some(),
         "stdout_identity_valid": expected_stdout.is_some(),
         "passed": true,
     }))
@@ -501,7 +531,7 @@ fn run_native_source_smoke(
         &ait,
         smoke_root.path(),
         "ait.init",
-        &["init", "--json"],
+        &["init"],
         None,
         true,
     )?);
@@ -509,7 +539,7 @@ fn run_native_source_smoke(
         &ait,
         smoke_root.path(),
         "ait.status",
-        &["status", "--json"],
+        &["status"],
         None,
         true,
     )?);
@@ -517,7 +547,7 @@ fn run_native_source_smoke(
         &ait,
         smoke_root.path(),
         "ait.plan-list",
-        &["plan", "list", "--json"],
+        &["plan", "list"],
         None,
         true,
     )?);
@@ -821,6 +851,36 @@ fn source_command_inputs(
             ));
         }
         let data = fs::read(&source).map_err(io_error)?;
+        if *public_identity == "ait" {
+            // The selected executable is the source authority. A sidecar is
+            // optional at Cargo's staging boundary, but any supplied copy
+            // must match before a descriptor or bundle can be produced.
+            let embedded = crate::cli_metadata_asset::extract_embedded_metadata(&data)?;
+            let sidecar_path = source_dir.join("ait-cli-metadata.json");
+            match fs::symlink_metadata(&sidecar_path) {
+                Ok(metadata) if !metadata.file_type().is_file() => {
+                    return Err(format!(
+                        "Native CLI metadata must be a regular non-symlink file: {}.",
+                        sidecar_path.display()
+                    ));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(io_error(error)),
+            }
+            match fs::read(&sidecar_path) {
+                Ok(sidecar) if sidecar != embedded => {
+                    return Err(format!(
+                        "Target {} metadata sidecar differs from its selected executable: {}.",
+                        target.triple,
+                        sidecar_path.display()
+                    ));
+                }
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(io_error(error)),
+            }
+        }
         if let Some(descriptor) = descriptor.as_ref() {
             let row = descriptor_command(descriptor, public_identity).ok_or_else(|| {
                 format!(
@@ -967,11 +1027,7 @@ fn validate_native_source_smoke(
                 target.triple
             ));
         }
-        if matches!(
-            check_id.as_str(),
-            "ait.init" | "ait.status" | "ait.plan-list"
-        ) && !bool_field(check, "stdout_json_valid")
-        {
+        if check_id.starts_with("ait.") && !bool_field(check, "stdout_json_valid") {
             return Err(format!(
                 "Target {} source smoke check {check_id} did not return valid JSON.",
                 target.triple
@@ -1142,6 +1198,16 @@ fn build_native_bundle_archive(
             command.archive_path.clone(),
             (command.data.clone(), command.mode),
         );
+        if command.public_identity == "ait" {
+            let metadata = crate::cli_metadata_asset::extract_embedded_metadata(&command.data)?;
+            let path = Path::new(&command.archive_path)
+                .parent()
+                .ok_or("Native command archive path has no parent directory.")?
+                .join("ait-cli-metadata.json")
+                .to_string_lossy()
+                .replace('\\', "/");
+            archive_entries.insert(path, (metadata.to_vec(), 0o644));
+        }
     }
     archive_entries.extend(licenses.clone());
     archive_entries.insert(
@@ -1845,7 +1911,10 @@ mod tests {
     fn write_target_source(root: &Path, target: &NativeTarget, version: &str) {
         let source_dir = root.join(&target.triple).join("release");
         fs::create_dir_all(&source_dir).unwrap();
-        let data = format!("native ait {} {version}\n", target.triple).into_bytes();
+        let mut data = format!("native ait {} {version}\n", target.triple).into_bytes();
+        data.extend_from_slice(crate::cli_metadata_asset::METADATA_BEGIN);
+        data.extend_from_slice(crate::cli_metadata_asset::embedded_metadata_bytes());
+        data.extend_from_slice(crate::cli_metadata_asset::METADATA_END);
         let command_path = source_dir.join(format!("ait-cli{}", target.executable_suffix));
         fs::write(&command_path, &data).unwrap();
         set_filesystem_mode(&command_path, 0o755).unwrap();
@@ -1887,8 +1956,8 @@ mod tests {
                 "native_execution": true,
                 "passed": true,
                 "checks": [
-                    fixture_smoke_check("ait.version", false),
-                    fixture_smoke_check("ait.help", false),
+                    fixture_smoke_check("ait.version", true),
+                    fixture_smoke_check("ait.help", true),
                     fixture_smoke_check("ait.init", true),
                     fixture_smoke_check("ait.status", true),
                     fixture_smoke_check("ait.plan-list", true),
@@ -2051,16 +2120,25 @@ mod tests {
             .entries()
             .unwrap()
             .map(|entry| {
-                let entry = entry.unwrap();
+                let mut entry = entry.unwrap();
                 assert!(entry.header().entry_type().is_file());
+                if entry.path().unwrap() == Path::new("bin/ait-cli-metadata.json") {
+                    let mut bytes = Vec::new();
+                    std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+                    assert_eq!(bytes, crate::cli_metadata_asset::embedded_metadata_bytes());
+                }
                 (
                     entry.path().unwrap().to_string_lossy().to_string(),
                     entry.header().mode().unwrap(),
                 )
             })
             .collect::<BTreeMap<_, _>>();
-        assert_eq!(archive_entries.len(), 5);
+        assert_eq!(archive_entries.len(), 6);
         assert_eq!(archive_entries.get("bin/ait"), Some(&0o755));
+        assert_eq!(
+            archive_entries.get("bin/ait-cli-metadata.json"),
+            Some(&0o644)
+        );
         assert_eq!(
             archive_entries.get(NATIVE_BUNDLE_MANIFEST_PATH),
             Some(&0o644)
@@ -2183,22 +2261,6 @@ mod tests {
             json!({"kind": "wheel", "path": "dist/ait-1.2.3.whl"}),
             json!({"kind": "manifest", "path": "dist/ait-release-1.2.3.manifest.json"}),
             json!({"kind": "checksum", "path": "dist/ait-release-1.2.3.sha256"}),
-            json!({
-                "kind": "native-command",
-                "command": "ait-agent",
-                "runtime_authority": "rust",
-                "python_fallback": false,
-                "cargo_profile": "release",
-                "path": "dist/ait-agent-1.2.3"
-            }),
-            json!({
-                "kind": "native-command",
-                "command": "ait-agent-worker",
-                "runtime_authority": "rust",
-                "python_fallback": false,
-                "cargo_profile": "release",
-                "path": "dist/ait-agent-worker-1.2.3"
-            }),
         ]);
         record["artifacts"] = JsonValue::Array(artifacts);
         record["checks"] = json!([{"check_id": "fixture", "blocking": false}]);
@@ -2345,32 +2407,10 @@ mod tests {
     }
 
     #[test]
-    fn malformed_paths_partial_agent_pairs_and_manifest_modes_fail_closed() {
+    fn malformed_paths_and_manifest_modes_fail_closed() {
         assert!(validate_archive_path("../bin/ait").is_err());
         assert!(validate_archive_path("/bin/ait").is_err());
         assert!(validate_archive_path("bin\\ait").is_err());
-
-        let partial = vec![
-            NativeCommandInput {
-                public_identity: "ait".to_string(),
-                source_binary_identity: "ait-cli".to_string(),
-                archive_path: "bin/ait".to_string(),
-                data: b"ait".to_vec(),
-                mode: 0o755,
-            },
-            NativeCommandInput {
-                public_identity: "ait-agent".to_string(),
-                source_binary_identity: "ait-agent".to_string(),
-                archive_path: "bin/ait-agent".to_string(),
-                data: b"agent".to_vec(),
-                mode: 0o755,
-            },
-        ];
-        assert!(
-            validate_command_membership(&partial, NativeCommandProfile::CliWithAgent)
-                .unwrap_err()
-                .contains("command membership")
-        );
 
         let temp = tempfile::TempDir::new().unwrap();
         let (mut record, _) = build_complete_fixture(temp.path());

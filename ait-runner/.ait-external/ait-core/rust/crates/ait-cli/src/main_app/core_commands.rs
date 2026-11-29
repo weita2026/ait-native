@@ -8,37 +8,32 @@ fn run_init(args: InitArgs) -> Result<(), String> {
         default_model: None,
         repair_existing: args.repair_existing,
     })?;
-    if args.json {
+    {
         print_json(&payload)?;
-    } else {
-        println!(
-            "{}",
-            crate::binding_output::format_initialize_repository(&payload)
-        );
     }
     Ok(())
 }
 
 fn run_doctor(command: DoctorCommand) -> Result<ExitCode, String> {
     match command {
-        DoctorCommand::MemoryRoot(args) => {
+        DoctorCommand::MemoryRoot(_) => {
             let repo = RepoRuntime::discover()?;
             let payload = doctor_memory_root(&repo)?;
-            emit_doctor_result("ait-cli doctor memory-root", &payload, args.json)?;
+            emit_doctor_result("ait-cli doctor memory-root", &payload, true)?;
         }
-        DoctorCommand::RuntimeRoot(args) => {
+        DoctorCommand::RuntimeRoot(_) => {
             let repo = RepoRuntime::discover()?;
             let payload = doctor_runtime_root(&repo.authoritative_repo_root())?;
-            emit_doctor_result("ait-cli doctor runtime-root", &payload, args.json)?;
+            emit_doctor_result("ait-cli doctor runtime-root", &payload, true)?;
         }
-        DoctorCommand::PlanAuthority(args) => {
+        DoctorCommand::PlanAuthority(_) => {
             let repo = RepoRuntime::discover().ok();
             let repo_root = repo.as_ref().map(RepoRuntime::authoritative_repo_root);
             let payload = match repo_root.as_deref() {
                 Some(repo_root) => doctor_plan_authority_for_repository(repo_root)?,
                 None => doctor_plan_authority()?,
             };
-            emit_doctor_result("ait-cli doctor plan-authority", &payload, args.json)?;
+            emit_doctor_result("ait-cli doctor plan-authority", &payload, true)?;
         }
     }
     Ok(ExitCode::SUCCESS)
@@ -46,22 +41,22 @@ fn run_doctor(command: DoctorCommand) -> Result<ExitCode, String> {
 
 fn run_gc(repo: RepoRuntime, command: GcCommand) -> Result<ExitCode, String> {
     match command {
-        GcCommand::Stats(args) => {
+        GcCommand::Stats(_) => {
             let _command_range = perfetto_range!("ait.cli.gc.stats.command");
             let payload = crate::binding_maintenance::gc_stats(&repo)?;
             let _range = perfetto_range!("ait.cli.gc.stats.render");
-            emit_gc_payload("ait-cli gc stats", &payload, args.json)?;
+            emit_gc_payload("ait-cli gc stats", &payload, true)?;
             Ok(ExitCode::SUCCESS)
         }
-        GcCommand::Validate(args) => {
+        GcCommand::Validate(_) => {
             let payload = crate::binding_maintenance::gc_validate(&repo)?;
             let code = crate::binding_maintenance::gc_validate_exit_code(&payload)?;
-            emit_gc_payload("ait-cli gc validate", &payload, args.json)?;
+            emit_gc_payload("ait-cli gc validate", &payload, true)?;
             Ok(ExitCode::from(code))
         }
         GcCommand::Prune(args) => {
             let payload = crate::binding_maintenance::gc_prune(&repo, args.apply)?;
-            emit_gc_payload("ait-cli gc prune", &payload, args.json)?;
+            emit_gc_payload("ait-cli gc prune", &payload, true)?;
             Ok(ExitCode::SUCCESS)
         }
     }
@@ -231,7 +226,7 @@ fn run_current_source_cache(command: CurrentSourceCacheCommand) -> Result<(), St
             emit_current_source_cache_payload(
                 "ait-cli current-source-cache contract",
                 &payload,
-                args.json,
+                true,
             )
         }
         CurrentSourceCacheCommand::MarkBuilding(args) => {
@@ -243,7 +238,7 @@ fn run_current_source_cache(command: CurrentSourceCacheCommand) -> Result<(), St
             emit_current_source_cache_payload(
                 "ait-cli current-source-cache mark-building",
                 &payload,
-                args.json,
+                true,
             )
         }
         CurrentSourceCacheCommand::Activate(args) => {
@@ -257,7 +252,7 @@ fn run_current_source_cache(command: CurrentSourceCacheCommand) -> Result<(), St
             emit_current_source_cache_payload(
                 "ait-cli current-source-cache activate",
                 &payload,
-                args.json,
+                true,
             )
         }
         CurrentSourceCacheCommand::ReleaseLease(args) => {
@@ -269,7 +264,7 @@ fn run_current_source_cache(command: CurrentSourceCacheCommand) -> Result<(), St
             emit_current_source_cache_payload(
                 "ait-cli current-source-cache release-lease",
                 &payload,
-                args.json,
+                true,
             )
         }
         CurrentSourceCacheCommand::Prune(args) => {
@@ -282,11 +277,7 @@ fn run_current_source_cache(command: CurrentSourceCacheCommand) -> Result<(), St
                     max_bytes: args.max_bytes,
                     remove_unleased_ready: args.remove_unleased_ready,
                 })?;
-            emit_current_source_cache_payload(
-                "ait-cli current-source-cache prune",
-                &payload,
-                args.json,
-            )
+            emit_current_source_cache_payload("ait-cli current-source-cache prune", &payload, true)
         }
         CurrentSourceCacheCommand::SeedCanonical(args) => {
             let payload = crate::binding_source_cache::seed_canonical(
@@ -298,7 +289,7 @@ fn run_current_source_cache(command: CurrentSourceCacheCommand) -> Result<(), St
             emit_current_source_cache_payload(
                 "ait-cli current-source-cache seed-canonical",
                 &payload,
-                args.json,
+                true,
             )
         }
         CurrentSourceCacheCommand::ExtensionFresh(args) => {
@@ -312,7 +303,7 @@ fn run_current_source_cache(command: CurrentSourceCacheCommand) -> Result<(), St
             emit_current_source_cache_payload(
                 "ait-cli current-source-cache extension-fresh",
                 &payload,
-                args.json,
+                true,
             )
         }
         CurrentSourceCacheCommand::BinaryFresh(args) => {
@@ -330,7 +321,7 @@ fn run_current_source_cache(command: CurrentSourceCacheCommand) -> Result<(), St
             emit_current_source_cache_payload(
                 "ait-cli current-source-cache binary-fresh",
                 &payload,
-                args.json,
+                true,
             )
         }
         CurrentSourceCacheCommand::CoreFingerprint(args) => {
@@ -338,7 +329,7 @@ fn run_current_source_cache(command: CurrentSourceCacheCommand) -> Result<(), St
             emit_current_source_cache_payload(
                 "ait-cli current-source-cache core-fingerprint",
                 &payload,
-                args.json,
+                true,
             )
         }
         CurrentSourceCacheCommand::ServerFingerprint(args) => {
@@ -346,7 +337,7 @@ fn run_current_source_cache(command: CurrentSourceCacheCommand) -> Result<(), St
             emit_current_source_cache_payload(
                 "ait-cli current-source-cache server-fingerprint",
                 &payload,
-                args.json,
+                true,
             )
         }
         CurrentSourceCacheCommand::CoreMtime(args) => {
@@ -354,7 +345,7 @@ fn run_current_source_cache(command: CurrentSourceCacheCommand) -> Result<(), St
             emit_current_source_cache_payload(
                 "ait-cli current-source-cache core-mtime",
                 &payload,
-                args.json,
+                true,
             )
         }
         CurrentSourceCacheCommand::ServerMtime(args) => {
@@ -362,7 +353,7 @@ fn run_current_source_cache(command: CurrentSourceCacheCommand) -> Result<(), St
             emit_current_source_cache_payload(
                 "ait-cli current-source-cache server-mtime",
                 &payload,
-                args.json,
+                true,
             )
         }
     }
@@ -449,33 +440,25 @@ fn run_blame(repo: RepoRuntime, args: BlameArgs) -> Result<(), String> {
     };
     {
         let _range = perfetto_range!("ait.cli.blame.render");
-        if args.json {
+        {
             print_json(&payload)?;
-        } else {
-            render_human_blame(&payload);
         }
     }
     Ok(())
 }
 
-fn run_line(repo: RepoRuntime, command: LineCommand) -> Result<(), String> {
+fn run_line(repo: RepoRuntime, command: LineCommand) -> Result<ExitCode, String> {
+    if branch_json_requested(&command) {
+        return run_branch_json(&repo, command);
+    }
     match command {
         LineCommand::List(args) => {
-            let inventory = crate::binding_services::line_inventory(
-                &repo,
-                args.include_all,
-                args.archived,
-                args.remote.as_deref(),
-            )?;
-            let current_line = string_field(inventory.get("current_line"));
-            let payload = &inventory["payload"];
-            emit_line_list_result(
-                payload,
-                args.json,
-                args.include_all || args.archived,
-                args.remote.as_deref(),
-                &current_line,
-            )?;
+            crate::cli_result::retain_completion(crate::cli_result::cli_branch_list(
+                &repo.root,
+                crate::cli_result::requests::BranchListRequest {
+                    all: args.include_all, archived: args.archived, remote_name: args.remote,
+                },
+            ));
         }
         LineCommand::Create(args) => {
             let payload = line_create(
@@ -484,18 +467,14 @@ fn run_line(repo: RepoRuntime, command: LineCommand) -> Result<(), String> {
                 args.from_snapshot.as_deref(),
                 args.switch,
             )?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!("{}", crate::binding_output::format_line_create(&payload)?);
             }
         }
         LineCommand::Switch(args) => {
             let payload = line_switch(&repo, &args.name, args.restore, args.force)?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!("{}", crate::binding_output::format_line_switch(&payload)?);
             }
         }
         LineCommand::Show(args) => {
@@ -504,34 +483,26 @@ fn run_line(repo: RepoRuntime, command: LineCommand) -> Result<(), String> {
             } else {
                 line_show(&repo, args.name.as_deref())?
             };
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!("{}", crate::binding_output::format_line_show(&payload)?);
             }
         }
         LineCommand::Archive(args) => {
             let payload = line_archive(&repo, &args.name, args.remote.as_deref())?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!("{}", crate::binding_output::format_line_archive(&payload)?);
             }
         }
         LineCommand::Rename(args) => {
             let payload = line_rename(&repo, &args.old, &args.new, args.remote.as_deref())?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!("{}", crate::binding_output::format_line_rename(&payload)?);
             }
         }
         LineCommand::Delete(args) => {
             let payload = line_delete(&repo, &args.name, args.remote.as_deref(), args.yes)?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!("{}", crate::binding_output::format_line_delete(&payload)?);
             }
         }
         LineCommand::Merge(args) => {
@@ -542,10 +513,8 @@ fn run_line(repo: RepoRuntime, command: LineCommand) -> Result<(), String> {
                 args.continue_merge,
                 args.abort_merge,
             )?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!("{}", crate::binding_output::format_line_merge(&payload)?);
             }
         }
         LineCommand::Cleanup(args) => {
@@ -559,7 +528,7 @@ fn run_line(repo: RepoRuntime, command: LineCommand) -> Result<(), String> {
             )?;
             emit_line_cleanup_result(
                 &payload,
-                args.json,
+                true,
                 args.all,
                 args.include_protected,
                 &args.idle_for,
@@ -568,7 +537,7 @@ fn run_line(repo: RepoRuntime, command: LineCommand) -> Result<(), String> {
             )?;
         }
     }
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run_queue(repo: RepoRuntime, command: QueueCommand) -> Result<ExitCode, String> {
@@ -581,7 +550,7 @@ fn run_queue(repo: RepoRuntime, command: QueueCommand) -> Result<ExitCode, Strin
             };
             {
                 let _range = perfetto_range!("ait.cli.queue.render");
-                emit_queue_summary_result(&payload, args.json)?;
+                emit_queue_summary_result(&payload, true)?;
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -599,11 +568,11 @@ fn run_remote(repo: RepoRuntime, command: RemoteCommand) -> Result<(), String> {
                     make_default: args.default,
                 },
             )?;
-            emit_remote_add_result(&payload, args.json)?;
+            emit_remote_add_result(&payload, true)?;
         }
-        RemoteCommand::List(args) => {
+        RemoteCommand::List(_) => {
             let payload = remote_list_cmd(&repo)?;
-            emit_remote_list_result(&payload, args.json)?;
+            emit_remote_list_result(&payload, true)?;
         }
         RemoteCommand::RecoverHead(_) => {
             unreachable!("remote recover-head is handled before normal repository admission")
@@ -622,14 +591,8 @@ fn run_remote_head_recovery(args: RemoteRecoverHeadArgs) -> Result<(), String> {
             apply: args.apply,
         },
     )?;
-    if args.json {
+    {
         print_json(&payload)
-    } else {
-        println!(
-            "{}",
-            ait_cli::binding_output::format_remote_recover_head(&payload)?
-        );
-        Ok(())
     }
 }
 
@@ -644,7 +607,7 @@ fn run_release(repo: RepoRuntime, command: ReleaseCommand) -> Result<(), String>
                     &args.line_name,
                     args.target.as_deref(),
                 )?,
-                args.json,
+                true,
             ),
             ReleaseAdapterCommand::Build(args) => (
                 service::build_release_adapter(
@@ -653,7 +616,7 @@ fn run_release(repo: RepoRuntime, command: ReleaseCommand) -> Result<(), String>
                     &args.line_name,
                     args.target.as_deref(),
                 )?,
-                args.json,
+                true,
             ),
         },
         ReleaseCommand::Candidate {
@@ -669,7 +632,7 @@ fn run_release(repo: RepoRuntime, command: ReleaseCommand) -> Result<(), String>
                     public_source_root: args.public_source_root,
                 },
             )?,
-            args.json,
+            true,
         ),
         ReleaseCommand::Check(args) => (
             service::check_release(
@@ -682,7 +645,7 @@ fn run_release(repo: RepoRuntime, command: ReleaseCommand) -> Result<(), String>
                     skip_tests_reason: args.skip_tests_reason,
                 },
             )?,
-            args.json,
+            true,
         ),
         ReleaseCommand::Build(args) => (
             service::build_release(
@@ -695,7 +658,7 @@ fn run_release(repo: RepoRuntime, command: ReleaseCommand) -> Result<(), String>
                     native_command_dir: args.native_command_dir,
                 },
             )?,
-            args.json,
+            true,
         ),
         ReleaseCommand::NativeSource(args) => (
             service::capture_release_native_source(
@@ -710,11 +673,11 @@ fn run_release(repo: RepoRuntime, command: ReleaseCommand) -> Result<(), String>
                     rustc_path: args.rustc_path,
                 },
             )?,
-            args.json,
+            true,
         ),
         ReleaseCommand::NativeBundle(args) => (
             service::bundle_release_native(&repo, &args.release_id, &args.native_matrix_dir)?,
-            args.json,
+            true,
         ),
         ReleaseCommand::Package(args) => (
             service::package_release(
@@ -723,7 +686,7 @@ fn run_release(repo: RepoRuntime, command: ReleaseCommand) -> Result<(), String>
                 &args.channel,
                 args.public_source_root.as_deref(),
             )?,
-            args.json,
+            true,
         ),
         ReleaseCommand::Formula(args) => (
             service::generate_release_formula(
@@ -732,7 +695,7 @@ fn run_release(repo: RepoRuntime, command: ReleaseCommand) -> Result<(), String>
                 &args.name,
                 &args.python_formula,
             )?,
-            args.json,
+            true,
         ),
         ReleaseCommand::Show(args) => (
             service::show_release(
@@ -743,11 +706,11 @@ fn run_release(repo: RepoRuntime, command: ReleaseCommand) -> Result<(), String>
                     public_source_root: args.public_source_root,
                 },
             )?,
-            args.json,
+            true,
         ),
         ReleaseCommand::Publish(args) => (
             service::publish_release(&repo, &args.release_id, args.remote.as_deref())?,
-            args.json,
+            true,
         ),
         ReleaseCommand::Promote(args) => (
             service::promote_release(
@@ -756,7 +719,7 @@ fn run_release(repo: RepoRuntime, command: ReleaseCommand) -> Result<(), String>
                 &args.channel,
                 args.public_source_root.as_deref(),
             )?,
-            args.json,
+            true,
         ),
     };
     if json_output {
@@ -781,19 +744,16 @@ fn run_repo(repo: RepoRuntime, command: RepoCommand) -> Result<(), String> {
 
 fn build_repo_command_request(command: RepoCommand) -> Result<RepoCommandRequest, String> {
     match command {
-        RepoCommand::Show(args) => Ok(repo_request("show", args.remote, args.json, JsonMap::new())),
+        RepoCommand::Show(args) => Ok(repo_request("show", args.remote, true, JsonMap::new())),
         RepoCommand::Retire(args) => Ok(repo_request(
             "retire",
             args.remote,
-            args.json,
+            true,
             JsonMap::from_iter([("abort".to_string(), json!(args.abort))]),
         )),
-        RepoCommand::Restore(args) => Ok(repo_request(
-            "restore",
-            args.remote,
-            args.json,
-            JsonMap::new(),
-        )),
+        RepoCommand::Restore(args) => {
+            Ok(repo_request("restore", args.remote, true, JsonMap::new()))
+        }
         RepoCommand::Jobs(args) => {
             let mut data = JsonMap::new();
             if let Some(worker_job_index) = args.worker_job_index {
@@ -802,12 +762,12 @@ fn build_repo_command_request(command: RepoCommand) -> Result<RepoCommandRequest
                 data.insert("state".to_string(), json!(args.state));
                 data.insert("limit".to_string(), json!(args.limit));
             }
-            Ok(repo_request("jobs", args.remote, args.json, data))
+            Ok(repo_request("jobs", args.remote, true, data))
         }
         RepoCommand::CiCapabilities(args) => Ok(repo_request(
             "ci-capabilities",
             args.remote,
-            args.json,
+            true,
             JsonMap::new(),
         )),
     }

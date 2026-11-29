@@ -8,10 +8,8 @@ fn run_auth(repo: RepoRuntime, command: AuthCommand) -> Result<(), String> {
                     repo_name: args.repo,
                 },
             )?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!("{}", crate::binding_output::format_auth_whoami(&payload)?);
             }
         }
         AuthCommand::Grant(args) => {
@@ -24,10 +22,8 @@ fn run_auth(repo: RepoRuntime, command: AuthCommand) -> Result<(), String> {
                     roles: args.role,
                 },
             )?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!("{}", crate::binding_output::format_auth_grant(&payload)?);
             }
         }
         AuthCommand::Bindings(args) => {
@@ -38,7 +34,7 @@ fn run_auth(repo: RepoRuntime, command: AuthCommand) -> Result<(), String> {
                     repo_name: args.repo,
                 },
             )?;
-            emit_auth_bindings_result(&payload, args.json)?;
+            emit_auth_bindings_result(&payload, true)?;
         }
     }
     Ok(())
@@ -46,9 +42,9 @@ fn run_auth(repo: RepoRuntime, command: AuthCommand) -> Result<(), String> {
 
 fn run_config(repo: RepoRuntime, command: ConfigCommand) -> Result<(), String> {
     match command {
-        ConfigCommand::Show(args) => {
+        ConfigCommand::Show(_) => {
             let payload = config_show_cmd(&repo)?;
-            emit_config_show_result(&payload, args.json)?;
+            emit_config_show_result(&payload, true)?;
         }
         ConfigCommand::Set(args) => {
             let request = ConfigSetRequest {
@@ -69,15 +65,9 @@ fn run_config(repo: RepoRuntime, command: ConfigCommand) -> Result<(), String> {
                 user_email: args.user_email,
                 post_finish_hooks: args.post_finish_hooks,
             };
-            let keys = request.updated_keys();
             let payload = crate::config_surface::config_set_with_team_bootstrap(&repo, &request)?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!(
-                    "{}",
-                    crate::binding_output::format_configuration_with_keys(&payload, &keys)?
-                );
             }
             if let Some(error) = crate::config_surface::team_setup_error(&payload) {
                 return Err(error);
@@ -86,12 +76,7 @@ fn run_config(repo: RepoRuntime, command: ConfigCommand) -> Result<(), String> {
         ConfigCommand::Unset(args) => {
             let key = args.key.into_config_key();
             let payload = config_unset_cmd(&repo, key)?;
-            emit_config_mutation_result(
-                "ait-cli config unset",
-                &payload,
-                args.json,
-                &[key.as_str()],
-            )?;
+            emit_config_mutation_result("ait-cli config unset", &payload, true, &[key.as_str()])?;
         }
     }
     Ok(())
@@ -236,14 +221,14 @@ fn config_effective_value(payload: &JsonValue, key: &str) -> String {
     }
 }
 
-fn run_status(repo: RepoRuntime, args: StatusArgs) -> Result<(), String> {
+fn run_status(repo: RepoRuntime, _: StatusArgs) -> Result<(), String> {
     let _command_range = perfetto_range!("ait.cli.status.command");
     let payload = {
         let _range = perfetto_range!("ait.cli.status.compute");
         repo_status_cmd(&repo)?
     };
     let _range = perfetto_range!("ait.cli.status.render");
-    emit_status_result(&payload, args.json, args.full)
+    emit_status_result(&payload, true, true)
 }
 
 fn run_diff(repo: RepoRuntime, args: DiffArgs) -> Result<(), String> {
@@ -253,21 +238,7 @@ fn run_diff(repo: RepoRuntime, args: DiffArgs) -> Result<(), String> {
         workspace_dirty_diff(&repo, &args.paths, DEFAULT_SNAPSHOT_DIFF_MAX_BYTES)?
     };
     let _range = perfetto_range!("ait.cli.diff.render");
-    if args.json {
-        return print_json(&payload);
-    }
-    if args.name_only {
-        return emit_diff_name_only(&payload);
-    }
-    if args.stat {
-        return emit_diff_stat(&payload);
-    }
-    emit_diff_text(&payload)
-}
-
-fn emit_diff_name_only(payload: &JsonValue) -> Result<(), String> {
-    print!("{}", workspace_diff_name_only_stdout(payload)?);
-    Ok(())
+    print_json(&payload)
 }
 
 pub(crate) fn workspace_diff_name_only_stdout(payload: &JsonValue) -> Result<String, String> {
@@ -283,11 +254,6 @@ pub(crate) fn workspace_diff_name_only_stdout(payload: &JsonValue) -> Result<Str
         }
     }
     Ok(output)
-}
-
-fn emit_diff_stat(payload: &JsonValue) -> Result<(), String> {
-    print!("{}", workspace_diff_stat_stdout(payload)?);
-    Ok(())
 }
 
 pub(crate) fn workspace_diff_stat_stdout(payload: &JsonValue) -> Result<String, String> {
@@ -316,11 +282,6 @@ pub(crate) fn workspace_diff_stat_stdout(payload: &JsonValue) -> Result<String, 
         ));
     }
     Ok(output)
-}
-
-fn emit_diff_text(payload: &JsonValue) -> Result<(), String> {
-    print!("{}", workspace_diff_text_stdout(payload)?);
-    Ok(())
 }
 
 pub(crate) fn workspace_diff_text_stdout(payload: &JsonValue) -> Result<String, String> {
@@ -365,11 +326,8 @@ fn run_pull(repo: RepoRuntime, args: PullArgs) -> Result<(), String> {
             force: args.force,
         },
     )?;
-    if args.json {
-        print_json(&crate::binding_output::project_remote_sync(&payload))
-    } else {
-        println!("{}", crate::binding_output::format_pull(&payload)?);
-        Ok(())
+    {
+        print_json(&payload)
     }
 }
 
@@ -381,10 +339,7 @@ fn run_push(repo: RepoRuntime, args: PushArgs) -> Result<(), String> {
             line_name: args.line,
         },
     )?;
-    if args.json {
-        print_json(&crate::binding_output::project_remote_sync(&payload))
-    } else {
-        println!("{}", crate::binding_output::format_push(&payload)?);
-        Ok(())
+    {
+        print_json(&payload)
     }
 }

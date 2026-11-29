@@ -24,6 +24,8 @@ pub use execution::{
 
 pub const WORKFLOW_PACKAGE_CONTRACT: &str = "workflow-package/v1";
 pub const WORKFLOW_PACKAGE_MEDIA_TYPE: &str = "application/vnd.ait.workflow-package.v1+zstd";
+pub const MIXED_WORKFLOW_PACKAGE_CONTRACT: &str = "workflow-package/v2";
+pub const MIXED_WORKFLOW_PACKAGE_MEDIA_TYPE: &str = "application/vnd.ait.workflow-package.v2+zstd";
 
 /// Inspect the leading manifest without extracting files. This does not verify
 /// the remaining archive inventory or pack bodies; Server validation still owns
@@ -52,8 +54,13 @@ pub fn inspect_workflow_package_manifest(bytes: &[u8]) -> Result<Value, String> 
         .read_to_end(&mut body)
         .map_err(error)?;
     let value: Value = serde_json::from_slice(&body).map_err(|error| error.to_string())?;
-    if value["contract"].as_str() != Some(WORKFLOW_PACKAGE_CONTRACT) {
-        return Err("Unsupported workflow package manifest contract".into());
+    match value["contract"].as_str() {
+        Some(WORKFLOW_PACKAGE_CONTRACT) if value.get("side_history").is_none() => {}
+        Some(MIXED_WORKFLOW_PACKAGE_CONTRACT)
+            if value["side_history"]
+                .as_array()
+                .is_some_and(|groups| !groups.is_empty()) => {}
+        _ => return Err("Unsupported or inconsistent workflow package manifest contract".into()),
     }
     Ok(value)
 }
@@ -67,7 +74,16 @@ pub struct WorkflowPackageManifest {
     pub author_mode: String,
     pub summary: Option<String>,
     pub history_entries: Vec<Value>,
+    pub side_history: Vec<WorkflowPackageSideHistory>,
     pub content: ZstdBulkCommitRequest,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkflowPackageSideHistory {
+    pub local_line_index: u32,
+    pub local_line_name: String,
+    pub history_entries: Vec<Value>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -77,7 +93,16 @@ pub struct EncodedWorkflowPackage {
 }
 
 impl WorkflowPackageManifest {
+    pub fn media_type(&self) -> &'static str {
+        if self.side_history.is_empty() {
+            WORKFLOW_PACKAGE_MEDIA_TYPE
+        } else {
+            MIXED_WORKFLOW_PACKAGE_MEDIA_TYPE
+        }
+    }
+
     pub fn to_value(&self) -> Result<Value, String> {
+        let summary = crate::patchset_summary::require_aggregate_summary(self.summary.as_deref())?;
         for (field, value) in [
             ("target_line", &self.target_line),
             ("author_mode", &self.author_mode),
@@ -94,8 +119,18 @@ impl WorkflowPackageManifest {
                 return Err("Workflow package requires existing Snapshot ID syntax".into());
             }
         }
-        validate_package_source_count(self.history_entries.len())?;
-        validate_history(&self.history_entries)?;
+        if self.history_entries.is_empty() {
+            return Err("Workflow package requires its main receipt chain".into());
+        }
+        validate_package_source_count(
+            self.history_entries.len()
+                + self
+                    .side_history
+                    .iter()
+                    .map(|group| group.history_entries.len())
+                    .sum::<usize>(),
+        )?;
+        validate_history(&self.history_entries, false)?;
         let mut content = self.content.clone();
         if content.contract.is_some()
             || content.generation_key.is_some()
@@ -137,65 +172,11 @@ impl WorkflowPackageManifest {
             .iter()
             .map(|row| (row.snapshot_id.as_str(), row.parent_snapshot_ids.as_slice()))
             .collect::<BTreeMap<_, _>>();
-        let mut previous = None;
-        for entry in &self.history_entries {
-            let start = entry["pre_land_target_snapshot_id"]
-                .as_str()
-                .expect("validated receipt base");
-            let end = entry["landed_snapshot_id"]
-                .as_str()
-                .expect("validated receipt revision");
-            if let Some(previous) = previous {
-                require_package_ancestry(&graph, previous, start)?;
-            }
-            require_package_ancestry(&graph, start, end)?;
-            previous = Some(end);
-            for change in entry["changes"].as_array().expect("validated Changes") {
-                if !graph.contains_key(
-                    change["change"]["fork_snapshot_id"]
-                        .as_str()
-                        .expect("validated fork"),
-                ) {
-                    return Err("Package is missing an original Change fork Snapshot".into());
-                }
-            }
-        }
         require_package_ancestry(&graph, &self.base_snapshot_id, &self.revision_snapshot_id)?;
-        let mut history = self.history_entries.clone();
-        for entry in &mut history {
-            let snapshots = entry["snapshots"]
-                .as_array_mut()
-                .expect("validated Snapshot inventory");
-            let mut remaining = snapshots
-                .iter()
-                .map(|row| {
-                    row["snapshot_id"]
-                        .as_str()
-                        .expect("validated Snapshot")
-                        .to_string()
-                })
-                .collect::<BTreeSet<_>>();
-            if remaining.iter().any(|id| !graph.contains_key(id.as_str())) {
-                return Err("Package is missing governed Snapshot content".into());
-            }
-            // Each array has its own canonical domain. Parents outside this
-            // entry do not delay its independent roots as global content can.
-            let mut order = BTreeMap::new();
-            while !remaining.is_empty() {
-                let next = remaining
-                    .iter()
-                    .find(|id| {
-                        graph[id.as_str()]
-                            .iter()
-                            .all(|parent| !remaining.contains(parent))
-                    })
-                    .cloned()
-                    .ok_or("Workflow package owned Snapshot ancestry contains a cycle")?;
-                order.insert(next.clone(), order.len());
-                remaining.remove(&next);
-            }
-            snapshots
-                .sort_by_key(|row| order[row["snapshot_id"].as_str().expect("validated Snapshot")]);
+        let history = canonical_history(&self.history_entries, &graph)?;
+        let mut side = self.side_history.clone();
+        if !side.is_empty() {
+            validate_mixed_history(self, &graph, &mut side)?;
         }
         let mut content_value = ZstdBulkCommitRequestJson::stateless().encode_value(&content)?;
         content_value["capture_binding"] = Value::Null;
@@ -209,11 +190,10 @@ impl WorkflowPackageManifest {
             "history_entries":history,
             "content":content_value,
         });
-        if let Some(summary) = &self.summary {
-            if summary.trim().is_empty() || summary.len() > usize::from(u16::MAX) {
-                return Err("Package summary must contain 1..65535 UTF-8 bytes".into());
-            }
-            manifest["summary"] = Value::String(summary.clone());
+        manifest["summary"] = Value::String(summary.to_string());
+        if !side.is_empty() {
+            manifest["contract"] = json!(MIXED_WORKFLOW_PACKAGE_CONTRACT);
+            manifest["side_history"] = json!(side);
         }
         canonical_json(&manifest)
     }
@@ -271,6 +251,196 @@ impl WorkflowPackageManifest {
     }
 }
 
+fn validate_mixed_history(
+    manifest: &WorkflowPackageManifest,
+    graph: &BTreeMap<&str, &[String]>,
+    side: &mut [WorkflowPackageSideHistory],
+) -> Result<(), String> {
+    if manifest.target_line != "main" {
+        return Err("Mixed workflow packages require the existing main integration target".into());
+    }
+    let introduced = mixed_side_snapshot_introductions(
+        graph,
+        &manifest.base_snapshot_id,
+        &manifest.revision_snapshot_id,
+    )?;
+    side.sort_by_key(|group| group.local_line_index);
+    let mut lines = BTreeSet::new();
+    let mut names = BTreeSet::new();
+    let mut tasks = BTreeSet::new();
+    let mut snapshots = BTreeSet::new();
+    for (position, entries) in std::iter::once(&manifest.history_entries)
+        .chain(side.iter().map(|group| &group.history_entries))
+        .enumerate()
+    {
+        validate_history(entries, position != 0)?;
+        for entry in entries {
+            if !tasks.insert(entry["local_task_id"].as_str().expect("validated Task ID"))
+                || entry["snapshots"]
+                    .as_array()
+                    .expect("validated ownership")
+                    .iter()
+                    .any(|row| {
+                        !snapshots
+                            .insert(row["snapshot_id"].as_str().expect("validated Snapshot ID"))
+                    })
+            {
+                return Err("Mixed package repeats a Task or an owned Snapshot".into());
+            }
+        }
+    }
+    for group in side {
+        if group.local_line_name.is_empty()
+            || group.local_line_name.trim() != group.local_line_name
+            || group.local_line_name == manifest.target_line
+            || !names.insert(group.local_line_name.clone())
+            || !lines.insert(group.local_line_index)
+            || group.history_entries.is_empty()
+        {
+            return Err("Mixed package requires distinct original side branches and nonempty receipt groups".into());
+        }
+        if group.history_entries.iter().all(|entry| {
+            entry["snapshots"]
+                .as_array()
+                .expect("validated ownership")
+                .is_empty()
+        }) {
+            return Err(
+                "Mixed package requires an admitted advancing side receipt for every branch".into(),
+            );
+        }
+        for entry in &group.history_entries {
+            let landed = entry["landed_snapshot_id"]
+                .as_str()
+                .expect("validated side result");
+            let sources = entry["snapshots"].as_array().expect("validated ownership");
+            if !sources.is_empty()
+                && (introduced.get(landed) != Some(&1)
+                    || !sources.iter().any(|row| row["snapshot_id"] == landed))
+            {
+                return Err(format!("Mixed source {landed} needs one introducing secondary parent and exact receipt-result ownership"));
+            }
+        }
+        group.history_entries = canonical_history(&group.history_entries, graph)?;
+    }
+    Ok(())
+}
+
+/// Count the non-primary edges on the tested first-parent interval that
+/// introduce each reachable Snapshot. Multiple introducing edges are ambiguous.
+pub fn mixed_side_snapshot_introductions<'a>(
+    graph: &BTreeMap<&'a str, &'a [String]>,
+    base: &'a str,
+    tested: &'a str,
+) -> Result<BTreeMap<&'a str, usize>, String> {
+    fn ancestors<'a>(graph: &BTreeMap<&'a str, &'a [String]>, head: &'a str) -> BTreeSet<&'a str> {
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![head];
+        while let Some(id) = pending.pop() {
+            if seen.insert(id) {
+                if let Some(parents) = graph.get(id) {
+                    pending.extend(parents.iter().map(String::as_str));
+                }
+            }
+        }
+        seen
+    }
+    let base_history = ancestors(graph, base);
+    let mut cursor = tested;
+    let mut spine = BTreeSet::new();
+    let mut introduced = BTreeMap::new();
+    while cursor != base {
+        if !spine.insert(cursor) {
+            return Err("Mixed package first-parent chain contains a cycle".into());
+        }
+        let (primary, secondary) = graph
+            .get(cursor)
+            .and_then(|parents| parents.split_first())
+            .ok_or("Mixed package base is missing from the tested first-parent chain")?;
+        if !secondary.is_empty() {
+            let primary_history = ancestors(graph, primary);
+            for parent in secondary {
+                if !graph.contains_key(parent.as_str()) {
+                    return Err("Mixed package has no evidence for a secondary parent".into());
+                }
+                for &id in ancestors(graph, parent).difference(&primary_history) {
+                    if !base_history.contains(id) && graph.contains_key(id) {
+                        *introduced.entry(id).or_insert(0) += 1;
+                    }
+                }
+            }
+        }
+        cursor = primary;
+    }
+    Ok(introduced)
+}
+
+fn canonical_history(
+    entries: &[Value],
+    graph: &BTreeMap<&str, &[String]>,
+) -> Result<Vec<Value>, String> {
+    let mut previous = None;
+    for entry in entries {
+        let start = entry["pre_land_target_snapshot_id"]
+            .as_str()
+            .expect("validated receipt base");
+        let end = entry["landed_snapshot_id"]
+            .as_str()
+            .expect("validated receipt revision");
+        if let Some(previous) = previous {
+            require_package_ancestry(graph, previous, start)?;
+        }
+        require_package_ancestry(graph, start, end)?;
+        previous = Some(end);
+        for change in entry["changes"].as_array().expect("validated Changes") {
+            if !graph.contains_key(
+                change["change"]["fork_snapshot_id"]
+                    .as_str()
+                    .expect("validated fork"),
+            ) {
+                return Err("Package is missing an original Change fork Snapshot".into());
+            }
+        }
+    }
+    let mut history = entries.to_vec();
+    for entry in &mut history {
+        let snapshots = entry["snapshots"]
+            .as_array_mut()
+            .expect("validated Snapshot inventory");
+        let mut remaining = snapshots
+            .iter()
+            .map(|row| {
+                row["snapshot_id"]
+                    .as_str()
+                    .expect("validated Snapshot")
+                    .to_string()
+            })
+            .collect::<BTreeSet<_>>();
+        if remaining.iter().any(|id| !graph.contains_key(id.as_str())) {
+            return Err("Package is missing governed Snapshot content".into());
+        }
+        // Each array has its own canonical domain. Parents outside this
+        // entry do not delay its independent roots as global content can.
+        let mut order = BTreeMap::new();
+        while !remaining.is_empty() {
+            let next = remaining
+                .iter()
+                .find(|id| {
+                    graph[id.as_str()]
+                        .iter()
+                        .all(|parent| !remaining.contains(parent))
+                })
+                .cloned()
+                .ok_or("Workflow package owned Snapshot ancestry contains a cycle")?;
+            order.insert(next.clone(), order.len());
+            remaining.remove(&next);
+        }
+        snapshots
+            .sort_by_key(|row| order[row["snapshot_id"].as_str().expect("validated Snapshot")]);
+    }
+    Ok(history)
+}
+
 /// Package capacity is independent of Repository Task-key capacity.
 pub fn validate_package_source_count(count: usize) -> Result<(), String> {
     if !(1..=64).contains(&count) {
@@ -325,7 +495,7 @@ fn is_package_change_id(id: &str) -> bool {
         .is_some_and(|ordinal| (1..=64).contains(&ordinal) && id == format!("C-{ordinal:02}"))
 }
 
-fn validate_history(entries: &[Value]) -> Result<(), String> {
+fn validate_history(entries: &[Value], allow_trailing_noop: bool) -> Result<(), String> {
     fn exact<'a>(
         value: &'a Value,
         keys: &[&str],
@@ -354,7 +524,7 @@ fn validate_history(entries: &[Value]) -> Result<(), String> {
     let mut tasks = BTreeSet::new();
     let mut snapshots = BTreeSet::new();
     let mut previous_time = 0;
-    for entry in entries {
+    for (position, entry) in entries.iter().enumerate() {
         exact(
             entry,
             &[
@@ -417,8 +587,21 @@ fn validate_history(entries: &[Value]) -> Result<(), String> {
         }
         let source = entry["snapshots"]
             .as_array()
-            .filter(|rows| !rows.is_empty())
             .ok_or("Package history requires owned Snapshot inventory")?;
+        if source.is_empty()
+            && !(changes.is_empty()
+                && entry["pre_land_target_snapshot_id"] == entry["landed_snapshot_id"]
+                && entries
+                    .get(position + 1)
+                    .map_or(allow_trailing_noop, |next| {
+                        next["pre_land_target_snapshot_id"] == entry["landed_snapshot_id"]
+                    })
+                && position.checked_sub(1).is_none_or(|previous| {
+                    entries[previous]["landed_snapshot_id"] == entry["landed_snapshot_id"]
+                }))
+        {
+            return Err("Package history requires owned Snapshot inventory except for a pure intermediate no-op at its chain anchor".into());
+        }
         for snapshot in source {
             exact(
                 snapshot,

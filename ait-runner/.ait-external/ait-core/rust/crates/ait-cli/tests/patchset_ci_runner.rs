@@ -36,7 +36,7 @@ fn init_repo(temp: &TempDir) -> std::path::PathBuf {
     fs::create_dir_all(&root).unwrap();
     let output = cargo_bin()
         .current_dir(&root)
-        .args(["init", "--json"])
+        .args(["init"])
         .output()
         .unwrap();
     assert!(
@@ -135,7 +135,7 @@ impl PackageSmokeFixture {
         let output = cargo_bin()
             .current_dir(&repo_root)
             .env("AIT_REPO_ROOT", &repo_root)
-            .args(["init", "--json"])
+            .args(["init"])
             .output()
             .map_err(|error| {
                 format!(
@@ -434,10 +434,6 @@ fn repo_patch_ci_manifest_uses_sharded_runner_without_command_bundle() {
             "-p",
             "ait-cli",
             "-p",
-            "ait-agent-core",
-            "-p",
-            "ait-agent-worker",
-            "-p",
             "ait-benchmark",
             "-p",
             "ait-napi",
@@ -506,15 +502,7 @@ fn expected_native_ci_test_invocations() -> Vec<Vec<String>> {
     ];
     let mut libraries = base.clone();
     libraries.extend(["--locked", "--all-features"]);
-    for package in [
-        "ait-core",
-        "ait-cli",
-        "ait-agent-core",
-        "ait-agent-worker",
-        "ait-benchmark",
-        "ait-napi",
-        "ait-py",
-    ] {
+    for package in ["ait-core", "ait-cli", "ait-benchmark", "ait-napi", "ait-py"] {
         libraries.extend(["-p", package]);
     }
     libraries.push("--lib");
@@ -1080,8 +1068,7 @@ fn repo_native_ci_entrypoints_cover_workspace_and_guard_lineage_schema() {
 #[test]
 fn repository_quality_workflow_and_binding_metadata_are_release_complete() {
     let root = repo_root_for_patch_ci_manifest();
-    let workflow =
-        fs::read_to_string(root.join(".github/workflows/ait-agent-worker-platforms.yml")).unwrap();
+    let workflow = fs::read_to_string(root.join(".github/workflows/native-platforms.yml")).unwrap();
     for required in [
         "cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets --all-features --locked -- -D warnings",
         "cargo test --manifest-path rust/Cargo.toml --workspace --all-targets --all-features --locked",
@@ -1110,6 +1097,9 @@ fn repository_quality_workflow_and_binding_metadata_are_release_complete() {
             "{crate_name} must inherit the workspace license"
         );
     }
+
+    let cli_manifest = fs::read_to_string(root.join("rust/crates/ait-cli/Cargo.toml")).unwrap();
+    assert!(cli_manifest.contains("autobins = false"));
 
     let gitignore = fs::read_to_string(root.join(".gitignore")).unwrap();
     assert!(
@@ -1261,15 +1251,7 @@ impl CiControlFixture {
             )
             .unwrap();
         }
-        let packages = [
-            "ait-core",
-            "ait-cli",
-            "ait-agent-core",
-            "ait-agent-worker",
-            "ait-benchmark",
-            "ait-napi",
-            "ait-py",
-        ];
+        let packages = ["ait-core", "ait-cli", "ait-benchmark", "ait-napi", "ait-py"];
         fs::create_dir_all(root.join("rust")).unwrap();
         fs::write(root.join("rust/Cargo.toml"), format!(
             "[workspace]\nresolver = \"2\"\nmembers = {:?}\n[profile.ait-ci]\ninherits = \"dev\"\ndebug = 0\n", packages
@@ -1396,7 +1378,7 @@ fn ci_control_test_body() -> &'static str {
     let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
     file.write_all(format!("{label}\n").as_bytes()).unwrap();
     let failure = std::env::var("AIT_CI_CONTROL_FAILURE").unwrap_or_default();
-    if failure == "targets" && (label == "ait-agent-core/lib" || label == "ait-cli/server_source_ownership") {
+    if failure == "targets" && (label == "ait-core/lib" || label == "ait-cli/server_source_ownership") {
         println!("CONTROL stdout {label}");
         eprintln!("CONTROL stderr {label}");
         panic!("injected ordinary target failure {label}");
@@ -1463,15 +1445,7 @@ fn exercise_ci_driver_collection(powershell: bool) {
             missing.push("strict aggregate exit".to_string());
         }
         if ["pass", "repo-pass", "format", "targets", "all-targets"].contains(&case) {
-            for package in [
-                "ait-core",
-                "ait-cli",
-                "ait-agent-core",
-                "ait-agent-worker",
-                "ait-benchmark",
-                "ait-napi",
-                "ait-py",
-            ] {
+            for package in ["ait-core", "ait-cli", "ait-benchmark", "ait-napi", "ait-py"] {
                 if !executed.contains(&format!("{package}/lib")) {
                     missing.push(format!("library {package}"));
                 }

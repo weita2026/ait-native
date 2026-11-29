@@ -11,6 +11,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek};
 use std::path::Path;
 use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
 
 const CONFIG_BUSY: &str =
     "operation_busy: Repository configuration is in use; retry after preparation completes";
@@ -105,6 +106,52 @@ impl RootConfigLease {
         }
         fs2::FileExt::lock_exclusive(&file).map_err(|error| error.to_string())?;
         Self::register(file, path).map_err(|error| error.to_string())
+    }
+
+    /// Local finish cleanup may overlap admission's short shared read. Wait
+    /// only for readers, before taking metadata locks, and bound that wait.
+    /// Exclusive preparation/admin owners and this thread's own lease must
+    /// stay Busy: either can depend on an operation the caller already owns.
+    pub fn acquire_mutation_waiting_for_readers(
+        path: &Path,
+        timeout: Duration,
+    ) -> Result<Self, String> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .map_err(|error| error.to_string())?;
+        let identity = config_file_identity(&file, path).map_err(|error| error.to_string())?;
+        if Self::current_owner(&identity).is_some() {
+            return Err(CONFIG_BUSY.to_string());
+        }
+        let contended = |error: &io::Error| {
+            error.kind() == io::ErrorKind::WouldBlock
+                || error.raw_os_error() == fs2::lock_contended_error().raw_os_error()
+        };
+        let started = Instant::now();
+        loop {
+            match fs2::FileExt::try_lock_exclusive(&file) {
+                Ok(()) => {
+                    return Self::register(file, path).map_err(|error| error.to_string());
+                }
+                Err(error) if contended(&error) => {}
+                Err(error) => return Err(error.to_string()),
+            }
+            if started.elapsed() >= timeout {
+                return Err(CONFIG_BUSY.to_string());
+            }
+            // A shared probe distinguishes admission readers from an exclusive
+            // writer. Never retain the probe while waiting or block on a writer.
+            match fs2::FileExt::try_lock_shared(&file) {
+                Ok(()) => fs2::FileExt::unlock(&file).map_err(|error| error.to_string())?,
+                Err(error) if contended(&error) => return Err(CONFIG_BUSY.to_string()),
+                Err(error) => return Err(error.to_string()),
+            }
+            std::thread::sleep(
+                Duration::from_millis(5).min(timeout.saturating_sub(started.elapsed())),
+            );
+        }
     }
 
     fn current_owner(identity: &ConfigFileIdentity) -> Option<Rc<HeldConfigFile>> {
@@ -278,6 +325,99 @@ mod config_lease_tests {
     }
 
     #[test]
+    fn finish_cleanup_reader_wait_acquires_after_the_reader_releases() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.json");
+        std::fs::write(&path, b"{}").unwrap();
+        let reader = RootConfigLease::read(&path).unwrap();
+        let (started, entering) = std::sync::mpsc::sync_channel(0);
+        let (sent, received) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            started.send(()).unwrap();
+            let result = RootConfigLease::acquire_mutation_waiting_for_readers(
+                &path,
+                Duration::from_secs(5),
+            );
+            sent.send(result.map(drop)).unwrap();
+        });
+        entering.recv().unwrap();
+        let early = received.recv_timeout(Duration::from_millis(50)).ok();
+        drop(reader);
+        let waited = early.is_none();
+        let result =
+            early.unwrap_or_else(|| received.recv_timeout(Duration::from_secs(1)).unwrap());
+        worker.join().unwrap();
+        assert!(waited, "cleanup must preserve the admission reader's lease");
+        result.unwrap();
+    }
+
+    #[test]
+    fn finish_cleanup_reader_wait_rejects_exclusive_writers_without_waiting() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.json");
+        std::fs::write(&path, b"{}").unwrap();
+        let writer = RootConfigLease::try_acquire(&path, true, true).unwrap();
+        let (started, entering) = std::sync::mpsc::sync_channel(0);
+        let (sent, received) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            started.send(()).unwrap();
+            let result = RootConfigLease::acquire_mutation_waiting_for_readers(
+                &path,
+                Duration::from_secs(5),
+            );
+            sent.send(result.map(drop)).unwrap();
+        });
+        entering.recv().unwrap();
+        let early = received.recv_timeout(Duration::from_secs(1)).ok();
+        drop(writer);
+        let refused_without_release = early.is_some();
+        let result =
+            early.unwrap_or_else(|| received.recv_timeout(Duration::from_secs(1)).unwrap());
+        worker.join().unwrap();
+        assert!(
+            refused_without_release,
+            "never wait for a configuration writer"
+        );
+        assert_eq!(result.unwrap_err(), CONFIG_BUSY);
+    }
+
+    #[test]
+    fn finish_cleanup_reader_wait_is_bounded_and_preserves_io_errors() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("config.json");
+        std::fs::write(&path, b"{}").unwrap();
+        let reader = RootConfigLease::read(&path).unwrap();
+        let worker_path = path.clone();
+        let (sent, received) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let result = RootConfigLease::acquire_mutation_waiting_for_readers(
+                &worker_path,
+                Duration::from_millis(40),
+            );
+            sent.send(result.map(drop)).unwrap();
+        });
+        let before_release = received.recv_timeout(Duration::from_secs(1)).ok();
+        drop(reader);
+        let bounded = before_release.is_some();
+        let result = before_release
+            .unwrap_or_else(|| received.recv_timeout(Duration::from_secs(1)).unwrap());
+        worker.join().unwrap();
+        assert!(
+            bounded,
+            "a persistent reader must leave cleanup recoverable"
+        );
+        assert_eq!(result.unwrap_err(), CONFIG_BUSY);
+        assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+        let missing = RootConfigLease::acquire_mutation_waiting_for_readers(
+            &temp.path().join("missing.json"),
+            Duration::from_secs(5),
+        )
+        .err()
+        .expect("missing configuration is a real I/O error");
+        assert!(!missing.contains("operation_busy"), "{missing}");
+    }
+
+    #[test]
     fn nested_reads_preserve_outer_ownership_and_other_thread_exclusion() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("config.json");
@@ -309,6 +449,17 @@ mod config_lease_tests {
                 .err()
                 .unwrap()
                 .contains("operation_busy"));
+            let started = Instant::now();
+            assert_eq!(
+                RootConfigLease::acquire_mutation_waiting_for_readers(
+                    &path,
+                    Duration::from_secs(5)
+                )
+                .err()
+                .unwrap(),
+                CONFIG_BUSY
+            );
+            assert!(started.elapsed() < Duration::from_secs(1));
             std::thread::scope(|scope| {
                 scope
                     .spawn(|| {
