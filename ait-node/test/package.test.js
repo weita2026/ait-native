@@ -8,7 +8,7 @@ import { resolveNativeManifest } from "../scripts/native-build.mjs";
 import { CORE_BINDING_SNAPSHOT } from "../src/contract.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const VERSION = "1.2.0";
+const VERSION = "1.2.1";
 const CORE_SNAPSHOT = "SNP-4B658F524393";
 const PACKAGE_NAME = "@wa120/ait-native";
 const PRODUCT_DESCRIPTION =
@@ -312,7 +312,7 @@ test("cross-platform CI uses one logical runner and builds the addon first", asy
   const windows = await readFile(path.join(ROOT, "ci", "run.ps1"), "utf8");
   for (const source of [unix, windows]) {
     assert.match(source, /native:build/);
-    assert.match(source, /1\.2\.0/);
+    assert.match(source, /1\.2\.1/);
     assert.match(source, /ait-external/);
     assert.doesNotMatch(source, /1\.1\.0-rc\.1(?!\d)/);
   }
