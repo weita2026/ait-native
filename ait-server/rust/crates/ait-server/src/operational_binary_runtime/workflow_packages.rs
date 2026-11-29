@@ -1,12 +1,13 @@
 use super::*;
+use ait_server_core::foundation::native_repositories::NativeRepositoryService;
 use ait_server_core::foundation::prepared_ci_runtime::{
     ManagedCiPackage, ManagedCiPackagePaths, PreparedCiTarget,
 };
 use ait_server_core::foundation::remote_binary_db::sync_filesystem_file;
-use ait_server_core::foundation::workflow_package::WorkflowPackage;
+use ait_server_core::foundation::workflow_package::{WorkflowPackage, WorkflowPackageManifest};
 use ait_server_core::foundation::workflow_package_contract::parse_package_hash;
 use ait_server_core::foundation::workflow_package_contract::{
-    PackageAbandonRequest, PackageEvidenceRequest, PackageFinishRequest,
+    LineTargetPin, PackageAbandonRequest, PackageEvidenceRequest, PackageFinishRequest,
 };
 
 #[path = "workflow_packages/cleanup.rs"]
@@ -15,6 +16,73 @@ mod cleanup;
 mod reset;
 
 impl OperationalBinaryRuntime {
+    pub(super) fn read_managed_package_manifest(
+        source: &ManagedCiPackage,
+    ) -> StoreResult<WorkflowPackageManifest> {
+        source.verify()?;
+        let raw = fs::read(source.package())
+            .map_err(|error| BinaryDbError::io("read sealed package manifest", error))?;
+        let manifest = WorkflowPackage::read_sealed_manifest(
+            &raw,
+            source.sha256(),
+            source.repository_index(),
+            usize::MAX,
+        )
+        .map_err(invalid)?;
+        manifest.require_format(source.format()).map_err(invalid)?;
+        let target = source.target();
+        if manifest.target_line != target.target_line
+            || manifest.base_snapshot_id != target.base_snapshot_id
+            || manifest.revision_snapshot_id != target.revision_snapshot_id
+        {
+            return Err(invalid(
+                "Sealed manifest differs from the selected managed target",
+            ));
+        }
+        Ok(manifest)
+    }
+
+    fn package_target_index(
+        &self,
+        repository: &OperationalRepositoryRuntime,
+        target: &str,
+    ) -> StoreResult<u32> {
+        let line = repository
+            .native
+            .get_line(&repository.entry.repo_name, target)
+            .map_err(|error| invalid(error.to_string()))?;
+        if line["status"] != "active" {
+            return Err(invalid("TARGET_LINE_UNAVAILABLE: target Line is archived"));
+        }
+        let id = line["line_id"].as_str().ok_or_else(|| {
+            invalid("TARGET_BINDING_UNAVAILABLE: target Line has no native identity")
+        })?;
+        ait_server_core::foundation::server_content_binary_db::server_line_index_from_id(id)
+    }
+
+    fn validate_package_target(
+        &self,
+        repository: &OperationalRepositoryRuntime,
+        source: &ManagedCiPackage,
+        pin: Option<&LineTargetPin>,
+    ) -> StoreResult<u32> {
+        let target = &source.target().target_line;
+        if target != "main" && (pin.is_none() || source.target_line_index().is_none()) {
+            return Err(invalid("TARGET_BINDING_UNAVAILABLE: non-main package requires its original prepared target identity"));
+        }
+        let current = self.package_target_index(repository, target)?;
+        let original = source.target_line_index().unwrap_or(current);
+        if original != current {
+            return Err(invalid(
+                "EXPECTED_TARGET_MISMATCH: original prepared target Line was renamed or replaced",
+            ));
+        }
+        if let Some(pin) = pin {
+            pin.require(target, original).map_err(invalid)?;
+        }
+        Ok(original)
+    }
+
     pub(crate) fn abandon_workflow_package(
         &self,
         repository_index: u32,
@@ -72,6 +140,12 @@ impl OperationalBinaryRuntime {
         payload: &JsonValue,
     ) -> StoreResult<JsonValue> {
         let request = PackageFinishRequest::parse(payload).map_err(invalid)?;
+        let target_pin = LineTargetPin::from_request(payload).map_err(invalid)?;
+        if request.target_line != "main" && target_pin.is_none() {
+            return Err(invalid(
+                "TARGET_IDENTITY_REQUIRED: non-main finish requires its original target seal",
+            ));
+        }
         if request.expected_identity.repository_index != repository_index {
             return Err(invalid("Package finish Repository differs"));
         }
@@ -99,10 +173,19 @@ impl OperationalBinaryRuntime {
         // Immutable acceptance wins over missing temporary state. Hash here is
         // caller input; formal state proves the exact original Job/P/Land.
         if let Some(result) = workflow
-            .lookup_workflow_package_finish(job, &request, None)
+            .lookup_workflow_package_finish_with_target(job, &request, target_pin.as_ref())
             .map_err(invalid)?
         {
             let execution = repository.jobs.prepared_ci_runtime();
+            if let Some(source) = execution.committed_source(job.key)? {
+                if source.expected_identity(job.key).map_err(invalid)? != request.expected_identity
+                    || source.target().target_line != request.target_line
+                {
+                    return Err(invalid(
+                        "Package finish differs from its retained original source",
+                    ));
+                }
+            }
             let result = match execution
                 .committed_result(job.key)
                 .map_err(cleanup::committed_cleanup_error)?
@@ -148,6 +231,8 @@ impl OperationalBinaryRuntime {
         {
             return Err(invalid("Package finish differs from the selected source"));
         }
+        let target_index =
+            self.validate_package_target(&repository, &source, target_pin.as_ref())?;
         source.verify().map_err(|error| {
             invalid(format!(
                 "Original package source is unavailable for finish: {error}"
@@ -174,6 +259,10 @@ impl OperationalBinaryRuntime {
             usize::MAX,
         )
         .map_err(invalid)?;
+        package
+            .manifest
+            .require_format(source.format())
+            .map_err(invalid)?;
         let history = workflow
             .prepare_workflow_package_history(&package.manifest, &request.expected_identity)
             .map_err(invalid)?;
@@ -199,7 +288,7 @@ impl OperationalBinaryRuntime {
                     )
                     .map_err(|error| invalid(error.to_string()))?;
                 workflow
-                    .publish_workflow_package_in_write(
+                    .publish_workflow_package_with_target_in_write(
                         tx,
                         history,
                         &request.expected_identity,
@@ -207,6 +296,7 @@ impl OperationalBinaryRuntime {
                         context.evidence,
                         &context.actions,
                         &request.mode,
+                        Some(target_index),
                     )
                     .map_err(invalid)
             },
@@ -231,6 +321,7 @@ impl OperationalBinaryRuntime {
         payload: &JsonValue,
     ) -> StoreResult<JsonValue> {
         let request = PackageEvidenceRequest::parse(payload).map_err(invalid)?;
+        let target_pin = LineTargetPin::from_request(payload).map_err(invalid)?;
         if request.expected_identity.repository_index != repository_index
             || request.expected_identity.worker_job_index != worker_job_index
         {
@@ -250,16 +341,8 @@ impl OperationalBinaryRuntime {
         }
         let runtime = repository.jobs.prepared_ci_runtime();
         let source = runtime.source(job.key)?;
-        source.verify()?;
-        let raw = fs::read(source.package())
-            .map_err(|error| BinaryDbError::io("read sealed package evidence identity", error))?;
-        let manifest = WorkflowPackage::read_sealed_manifest(
-            &raw,
-            source.sha256(),
-            repository_index,
-            usize::MAX,
-        )
-        .map_err(invalid)?;
+        self.validate_package_target(&repository, &source, target_pin.as_ref())?;
+        let manifest = Self::read_managed_package_manifest(&source)?;
         let workflow = BinaryDbServerWorkflowV0Store::new_remote_frozen(
             repository.authority.db().clone(),
             &namespace_text(repository.entry.record.namespace_ascii),
@@ -290,9 +373,10 @@ impl OperationalBinaryRuntime {
         actor_key_index: u32,
         hash_text: &str,
         selected_job: Option<u32>,
-        raw: &[u8],
+        packet: (&[u8], Option<PackageFormat>),
         manifest_limit: usize,
     ) -> StoreResult<(JsonValue, bool)> {
+        let (raw, requested_format) = packet;
         // Use the same ordering as finish/abandon: operation, then Queue.
         // This also protects hash-parent removal against parent/child creation.
         let _operation = self
@@ -316,11 +400,11 @@ impl OperationalBinaryRuntime {
         workflow
             .validate_workflow_package_actor(actor_key_index)
             .map_err(invalid)?;
-        for job in repository.jobs.list()? {
+        if let Some(index) = selected_job {
+            let job = repository.jobs.get(index)?;
             if workflow
-                .lookup_accepted_workflow_package(job, hash_text, actor_key_index)
+                .selected_package_job_is_accepted(job)
                 .map_err(invalid)?
-                .is_some()
             {
                 return Err(invalid("Final Remote Task is terminal; whole published batch requires exact readback, not new CI/finish"));
             }
@@ -396,6 +480,10 @@ impl OperationalBinaryRuntime {
                             manifest_limit,
                         )
                         .map_err(invalid)?;
+                        let format = package.manifest.format().map_err(invalid)?;
+                        if let Some(requested) = requested_format {
+                            package.manifest.require_format(requested).map_err(invalid)?;
+                        }
                         let identity = ait_server_core::foundation::workflow_package_contract::PackageExpectedIdentity {
                             repository_index, worker_job_index: key.worker_job_index,
                             package_hash: hash_text.to_string(), base_snapshot_id: package.manifest.base_snapshot_id.clone(),
@@ -407,6 +495,7 @@ impl OperationalBinaryRuntime {
                         if let Err(error) = content_result { failures.push(format!("content: {error}")); }
                         if let Err(error) = history_result { failures.push(format!("history: {error}")); }
                         if !failures.is_empty() { return Err(invalid(failures.join("; "))); }
+                        let target_index = self.package_target_index(&repository, &package.manifest.target_line)?;
                         let source = worktree.join("source");
                         repository
                             .native
@@ -435,7 +524,7 @@ impl OperationalBinaryRuntime {
                                 base_snapshot_id: package.manifest.base_snapshot_id,
                                 revision_snapshot_id: package.manifest.revision_snapshot_id,
                             },
-                        )
+                        )?.with_format(format).bind_target_line(target_index)
                     })();
                     result.map_err(|error| {
                         self.preparation_cleanup_error(
@@ -446,6 +535,12 @@ impl OperationalBinaryRuntime {
                 },
             )?
         };
+        if let Some(requested) = requested_format {
+            let source = repository.jobs.prepared_ci_runtime().source(job.key)?;
+            if source.format() != requested {
+                return Err(invalid("Package media type differs from the original Job"));
+            }
+        }
         if let Some(origin) = reprepare_origin {
             repository
                 .jobs

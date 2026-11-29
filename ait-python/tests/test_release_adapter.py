@@ -33,7 +33,7 @@ def test_release_adapter_maps_all_six_targets_to_exact_abi3_wheels() -> None:
     component = manifest["components"][0]
 
     assert manifest["package"]["name"] == component["id"] == "ait-python"
-    assert manifest["package"]["version"] == "1.2.1"
+    assert manifest["package"]["version"] == "1.2.0"
     assert manifest["package"]["license_files"] == [
         {"path": "LICENSE", "role": "license"},
         {"path": "NOTICE", "role": "notice"},
@@ -44,7 +44,7 @@ def test_release_adapter_maps_all_six_targets_to_exact_abi3_wheels() -> None:
         artifact["target"]: artifact["path"]
         for artifact in component["artifacts"]
     } == {
-        target: f"dist/wheels/{expected_wheel_name(target, '1.2.1')}"
+        target: f"dist/wheels/{expected_wheel_name(target, '1.2.0')}"
         for target in targets
     }
     assert {artifact["kind"] for artifact in component["artifacts"]} == {
@@ -184,6 +184,24 @@ materialize_to = ".ait-external/ait-core"
     )
     assert validate_layout(internal_path, internal_root) == internal_manifest
 
+    # The historical lock and either spelling of its materialization marker
+    # identify the same Core source. Verify a real mismatch is still rejected.
+    marker = json.loads(marker_path.read_text(encoding="utf-8"))
+    for selected, valid in (("CMT-111111111111", True), ("CMT-222222222222", False), ("CMT-11111111111G", False)):
+        marker["snapshot"] = selected
+        marker_path.write_text(json.dumps(marker), encoding="utf-8")
+        if valid:
+            assert validate_layout(internal_path, internal_root) == internal_manifest
+        else:
+            with pytest.raises(error_type, match="field 'snapshot' does not match"):
+                validate_layout(internal_path, internal_root)
+    lock_path = internal_root / "ait-external.lock"
+    lock_path.write_text(lock_path.read_text(encoding="utf-8").replace("SNP-111111111111", "CMT-111111111111"),
+                         encoding="utf-8")
+    marker["snapshot"] = "SNP-111111111111"
+    marker_path.write_text(json.dumps(marker), encoding="utf-8")
+    assert validate_layout(internal_path, internal_root) == internal_manifest
+
     public_root = tmp_path / "public" / "ait-native"
     python_root = public_root / "ait-python"
     python_root.mkdir(parents=True)
@@ -251,6 +269,13 @@ materialize_to = ".ait-external/ait-core"
     family_path.write_text(json.dumps(family), encoding="utf-8")
     assert validate_layout(public_path, python_root).resolve() == public_manifest
 
+    mapping["coordinator_snapshot"] = "CMT-AAAAAAAAAAAA"
+    mapping["subtrees"][0]["source_snapshot"] = "CMT-BBBBBBBBBBBB"
+    family["components"][1]["source_snapshot"] = "CMT-CCCCCCCCCCCC"
+    mapping_path.write_text(json.dumps(mapping), encoding="utf-8")
+    family_path.write_text(json.dumps(family), encoding="utf-8")
+    assert validate_layout(public_path, python_root).resolve() == public_manifest
+
     for retired in ("ait-agent", "ait-agent-worker"):
         mapping["subtrees"][0]["components"] = ["ait", retired]
         mapping_path.write_text(json.dumps(mapping), encoding="utf-8")
@@ -270,7 +295,7 @@ materialize_to = ".ait-external/ait-core"
             validate_layout(public_path, python_root)
         family["components"].pop()
 
-    family["components"][0]["source_snapshot"] = "SNP-DDDDDDDDDDDD"
+    family["components"][0]["source_snapshot"] = "CMT-DDDDDDDDDDDD"
     family_path.write_text(json.dumps(family), encoding="utf-8")
     with pytest.raises(error_type, match="Snapshots differ"):
         validate_layout(public_path, python_root)
@@ -465,6 +490,32 @@ def test_wheel_verification_requires_exact_repository_legal_material(
     normalize_wheel(altered_wheel, "1.1.4", timestamp)
     with pytest.raises(error_type, match="NOTICE differs"):
         verify_wheel(altered_wheel, target, "1.1.4")
+
+
+@pytest.mark.parametrize("member, original, replacement, reason", [
+    ("METADATA", b"Version: 1.1.4\n", b"Version: 1.1.5\n", "Version: 1.1.4"),
+    ("METADATA", b"Name: ait-python\n", b"Name: ait-native\n", "Name: ait-python"),
+    ("METADATA", b"Requires-Python: >=3.11\n", b"Requires-Python: >=3.12\n", "Requires-Python: >=3.11"),
+    ("WHEEL", b"Tag: cp311-abi3-macosx_11_0_arm64\n",
+     b"Tag: cp311-cp311-macosx_11_0_arm64\n", "exact tag"),
+])
+def test_wheel_verification_rejects_wrong_release_metadata_with_valid_record(
+    tmp_path: Path, member: str, original: bytes, replacement: bytes, reason: str,
+) -> None:
+    adapter = release_adapter_namespace()
+    wheel = tmp_path / adapter["expected_wheel_name"]("aarch64-apple-darwin", "1.1.4")
+    write_fixture_wheel(wheel, "/private/tmp/ait-release-adapter/source",
+                        "2026-08-03T12:00:00.000000000Z", (2026, 8, 3, 12, 0, 0))
+    with zipfile.ZipFile(wheel) as archive:
+        entries = [(info, archive.read(info)) for info in archive.infolist()]
+    path = f"ait_python-1.1.4.dist-info/{member}"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for info, data in entries:
+            archive.writestr(info, data.replace(original, replacement) if info.filename == path else data)
+    _, timestamp = adapter["parse_source_date_epoch"]("1785761092")
+    adapter["normalize_wheel"](wheel, "1.1.4", timestamp)
+    with pytest.raises(adapter["ReleaseAdapterError"], match=reason):
+        adapter["verify_wheel"](wheel, "aarch64-apple-darwin", "1.1.4")
 
 
 def test_release_epoch_and_wheel_controls_fail_closed(

@@ -229,6 +229,10 @@ fn planning_only_guard_rejects_tracked_markdown_drift() {
     let err = guard_no_planning_only_artifact_drift(&repo, "ait snapshot create")
         .expect_err("dirty tracked markdown should block workflow authoring");
     assert_markdown_guard_error("shared guard", err);
+    let err = land_show(&repo, "SUB-0001", None, None)
+        .expect_err("submission inspection should preserve the Markdown guard");
+    assert!(err.contains("submission inspection"), "{err}");
+    assert_markdown_guard_error("submission inspection", err);
 }
 
 #[test]

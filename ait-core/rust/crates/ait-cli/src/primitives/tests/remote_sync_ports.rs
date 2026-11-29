@@ -1309,7 +1309,7 @@ fn remote_sync_push_missing_feature_line_with_present_head_uses_line_update_only
 }
 
 #[test]
-fn remote_sync_push_stale_feature_line_with_present_head_uses_line_update_only() {
+fn remote_sync_push_blocks_initialized_feature_advance_even_when_content_is_present() {
     let repo_tmp = tempdir().expect("repo tempdir");
     let repo_root = repo_tmp.path();
     init_repo(&InitRequest {
@@ -1364,7 +1364,7 @@ fn remote_sync_push_stale_feature_line_with_present_head_uses_line_update_only()
         ..FakeLineSnapshotRemote::default()
     };
 
-    let pushed = remote_sync::push_line_to_remote_with_task_remote_and_capabilities(
+    let error = remote_sync::push_line_to_remote_with_task_remote_and_capabilities(
         &repo,
         &mut remote,
         "origin",
@@ -1372,31 +1372,26 @@ fn remote_sync_push_stale_feature_line_with_present_head_uses_line_update_only()
         "feature/rt-1",
         &zstd_only_capabilities(),
     )
-    .expect("present snapshot should allow stale feature line update");
-
-    assert_eq!(pushed["remote"], json!("origin"));
-    assert_eq!(pushed["repo_name"], json!("fixture-ait"));
-    assert_eq!(pushed["line"], json!("feature/rt-1"));
-    assert_eq!(pushed["head_snapshot_id"], json!(feature_snapshot_id));
-    assert_eq!(pushed["checked_snapshots"], json!(1));
-    assert_eq!(pushed["uploaded_snapshots"], json!(0));
-    assert_eq!(pushed["skipped_snapshots"], json!(1));
-    assert_eq!(pushed["pushed_snapshots"], json!(0));
-    assert_eq!(pushed["sync_scope"], json!("line_only"));
-    assert_eq!(
-        pushed["sync_reason"],
-        json!("remote_line_stale_head_snapshot_present")
-    );
-    assert_eq!(pushed["remote_head_snapshot_id"], json!(base_snapshot_id));
-    assert_eq!(
-        pushed["remote_line"]["head_snapshot_id"],
-        json!(feature_snapshot_id)
-    );
-    assert_eq!(remote.line_update_calls, 1);
+    .expect_err("content presence does not authorize initialized branch advancement");
+    assert!(error.contains("target Line `feature/rt-1`"));
+    assert_eq!(remote.lines[0]["head_snapshot_id"], json!(base_snapshot_id));
+    assert_eq!(remote.line_update_calls, 0);
     assert_eq!(remote.zstd_plan_requests.len(), 0);
     assert_eq!(remote.zstd_commit_requests.len(), 0);
     assert_eq!(remote.uploaded_zstd_object_packs.len(), 0);
     assert_eq!(remote.uploaded_zstd_tree_packs.len(), 0);
+    remote.lines[0]["head_snapshot_id"] = json!(feature_snapshot_id);
+    let same_head = remote_sync::push_line_to_remote_with_task_remote_and_capabilities(
+        &repo,
+        &mut remote,
+        "origin",
+        "fixture-ait",
+        "feature/rt-1",
+        &zstd_only_capabilities(),
+    )
+    .unwrap();
+    assert_eq!(same_head["head_snapshot_id"], json!(feature_snapshot_id));
+    assert_eq!(remote.line_update_calls, 0);
 }
 
 #[test]
@@ -1577,6 +1572,94 @@ fn remote_sync_local_push_rejects_null_default_line_initialization() {
     assert_eq!(remote.zstd_plan_requests.len(), 0);
     assert_eq!(remote.zstd_commit_requests.len(), 0);
     assert!(remote.lines[0]["head_snapshot_id"].is_null());
+}
+
+#[test]
+fn remote_sync_local_push_rejects_null_branch_task_only_receipt_without_change() {
+    let temp = tempdir().unwrap();
+    init_repo(&InitRequest {
+        root: temp.path().into(),
+        name: Some("fixture-ait".into()),
+        default_line: "main".into(),
+        policy_profile: "prototype".into(),
+        default_author_mode: "ai_with_human_review".into(),
+        default_model: None,
+        repair_existing: false,
+    })
+    .unwrap();
+    fs::write(temp.path().join("source.txt"), "base").unwrap();
+    let base = create_local_snapshot(
+        temp.path().to_str().unwrap(),
+        "fixture-ait",
+        "main",
+        Some("accepted fork"),
+        false,
+    )
+    .unwrap();
+    let base = required_string_field(&base, "snapshot_id").unwrap();
+    let repo = RepoRuntime::discover_from_path(temp.path()).unwrap();
+    remote_sync::set_or_create_local_line_head(&repo, "A", Some(&base)).unwrap();
+    remote_sync::set_or_create_local_line_head(&repo, "feature/source", Some(&base)).unwrap();
+    let tasks = repo.task_store().unwrap();
+    let task = ait_core::task_store::TaskStore::create_task(
+        &tasks,
+        "fixture-ait",
+        "A source",
+        "Require package CI before remote A",
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let id = required_string_field(&task, "task_id").unwrap();
+    fs::write(temp.path().join("source.txt"), "A completed work").unwrap();
+    let binding = ait_core::workflow_binary_db::SnapshotWorkflowBinding {
+        task_id: id.clone(),
+        change_id: String::new(),
+        line_name: "feature/source".into(),
+    };
+    let snapshot = repo
+        .local_content_maintenance_store::<1>()
+        .unwrap()
+        .create_snapshot_content_with_workflow_binding(
+            "fixture-ait",
+            "feature/source",
+            std::slice::from_ref(&base),
+            Some("Task-only source"),
+            true,
+            ait_core::local_snapshot::SnapshotAuthoringOptions::default(),
+            Some((&binding, "")),
+        )
+        .unwrap();
+    let head = required_string_field(&snapshot, "snapshot_id").unwrap();
+    tasks
+        .finish_local_task(&id, &head, "A", Some(&base), None, None)
+        .unwrap();
+    let mut remote = FakeLineSnapshotRemote {
+        lines: vec![
+            json!({"repo_name":"fixture-ait","line_name":"A","status":"active","head_snapshot_id":null}),
+        ],
+        ..Default::default()
+    };
+    let error = remote_sync::push_line_to_remote_with_task_remote_and_capabilities(
+        &repo,
+        &mut remote,
+        "origin",
+        "fixture-ait",
+        "A",
+        &zstd_only_capabilities(),
+    )
+    .unwrap_err();
+    assert!(error.contains("Refusing to initialize null"), "{error}");
+    assert!(error.contains(&id), "{error}");
+    assert_eq!(remote.line_update_calls, 0);
+    assert!(remote.zstd_plan_requests.is_empty());
+    assert!(remote.zstd_commit_requests.is_empty());
+    assert_eq!(
+        local_line_head_snapshot_id(&repo, "main").unwrap(),
+        Some(base)
+    );
 }
 
 fn rewrite_repo_packs_as_zstd(repo_root: &Path, _snapshot_id: &str) {
@@ -2965,11 +3048,7 @@ fn converted_zstd_repository_stress_covers_push_hydrate_pull_land_materialize_ma
         "main",
     )
     .expect("land-bound zstd patchset snapshot sync");
-    assert_eq!(land_sync["line_updated"], json!(true));
-    assert_eq!(
-        land_sync["sync_reason"],
-        json!("remote_line_missing_head_snapshot_present")
-    );
+    assert_eq!(land_sync["line_updated"], json!(false));
     assert_eq!(land_sync["checked_snapshots"], json!(1));
     assert_eq!(land_sync["uploaded_snapshots"], json!(0));
     assert_eq!(land_sync["skipped_snapshots"], json!(1));
@@ -2978,11 +3057,10 @@ fn converted_zstd_repository_stress_covers_push_hydrate_pull_land_materialize_ma
         remote.zstd_commit_requests.len(),
         commit_count_before_land_sync
     );
-    assert!(remote.lines.iter().any(|line| {
-        line.get("line_name").and_then(JsonValue::as_str) == Some("feature/stress-land")
-            && line.get("head_snapshot_id").and_then(JsonValue::as_str)
-                == Some(fixture.child_id.as_str())
-    }));
+    assert!(remote
+        .lines
+        .iter()
+        .all(|line| line["line_name"] != "feature/stress-land"));
 }
 
 #[test]
@@ -3443,7 +3521,7 @@ fn remote_sync_zstd_bulk_push_plans_only_requested_lineage() {
 }
 
 #[test]
-fn remote_sync_zstd_bulk_push_excludes_bounded_remote_head_ancestors_from_plan() {
+fn remote_sync_zstd_bulk_content_upload_excludes_bounded_ancestors_without_advancing_line() {
     let repo_tmp = tempdir().expect("repo tempdir");
     let repo_root = repo_tmp.path();
     init_repo(&InitRequest {
@@ -3532,12 +3610,12 @@ fn remote_sync_zstd_bulk_push_excludes_bounded_remote_head_ancestors_from_plan()
         ..Default::default()
     };
 
-    let pushed = remote_sync::push_line_to_remote_with_task_remote_and_capabilities(
+    let pushed = remote_sync::upload_snapshot_chain_to_remote_with_task_remote_and_capabilities(
         &repo,
         &mut remote,
-        "origin",
         "fixture-ait",
-        "feature/bounded",
+        &main_head_id,
+        Some("feature/bounded"),
         &zstd_only_capabilities(),
     )
     .expect("zstd backend should skip already bounded remote ancestors");
@@ -3573,7 +3651,8 @@ fn remote_sync_zstd_bulk_push_excludes_bounded_remote_head_ancestors_from_plan()
         boundary_only_blob_ids.is_disjoint(&committed_blob_ids),
         "bounded ancestor-only blobs {boundary_only_blob_ids:?} leaked into committed blobs {committed_blob_ids:?}"
     );
-    assert_eq!(remote.lines[0]["head_snapshot_id"], json!(main_head_id));
+    assert_eq!(remote.lines[0]["head_snapshot_id"], json!(main_base_id));
+    assert_eq!(remote.line_update_calls, 0);
 }
 
 #[test]
@@ -3992,7 +4071,7 @@ fn remote_sync_patchset_revision_snapshot_accepts_line_and_snapshot_remote_trait
     assert_eq!(base_sync["line_updated"], json!(false));
     assert_eq!(
         base_sync["line_update_skipped_reason"],
-        json!("current line is the change base line")
+        json!("current branch is the Change base branch")
     );
     assert_eq!(base_sync["head_snapshot_id"], json!(snapshot_id));
     assert_eq!(base_sync["checked_snapshots"], json!(1));
@@ -4032,7 +4111,7 @@ fn remote_sync_patchset_revision_snapshot_accepts_line_and_snapshot_remote_trait
     assert_eq!(default_line_sync["line_updated"], json!(false));
     assert_eq!(
         default_line_sync["line_update_skipped_reason"],
-        json!("current line is the default integration line")
+        json!("current branch is the default integration branch")
     );
     assert_eq!(default_line_sync["checked_snapshots"], json!(0));
     assert_eq!(default_line_sync["uploaded_snapshots"], json!(0));
@@ -4050,24 +4129,24 @@ fn remote_sync_patchset_revision_snapshot_accepts_line_and_snapshot_remote_trait
         &snapshot_id,
         "main",
     )
-    .expect("feature line snapshot sync should reuse push line flow");
+    .expect("feature snapshot sync must transfer content without moving a ref");
 
     assert_eq!(feature_sync["remote"], json!("origin"));
     assert_eq!(feature_sync["line"], json!("feature/sync"));
-    assert_eq!(feature_sync["line_updated"], json!(true));
-    assert!(feature_sync["line_update_skipped_reason"].is_null());
+    assert_eq!(feature_sync["line_updated"], json!(false));
+    assert_eq!(
+        feature_sync["line_update_skipped_reason"],
+        "Task publication uploads content without moving a branch"
+    );
     assert_eq!(feature_sync["head_snapshot_id"], json!(snapshot_id));
     assert_eq!(feature_sync["checked_snapshots"], json!(1));
     assert_eq!(feature_sync["uploaded_snapshots"], json!(0));
     assert_eq!(feature_sync["skipped_snapshots"], json!(1));
-    assert_eq!(
-        feature_sync["sync_reason"],
-        json!("remote_line_missing_head_snapshot_present")
-    );
-    assert_eq!(
-        feature_sync["remote_line"]["head_snapshot_id"],
-        json!(snapshot_id)
-    );
+    assert!(feature_sync.get("remote_line").is_none());
+    assert!(remote
+        .lines
+        .iter()
+        .all(|line| line["line_name"] != "feature/sync"));
     assert_eq!(remote.zstd_plan_requests.len(), 1);
     assert_eq!(remote.zstd_commit_requests.len(), 1);
 }
@@ -4134,7 +4213,7 @@ fn remote_sync_patchset_revision_snapshot_uses_remote_zstd_capabilities() {
     assert_eq!(base_sync["line_updated"], json!(false));
     assert_eq!(
         base_sync["line_update_skipped_reason"],
-        json!("current line is the change base line")
+        json!("current branch is the Change base branch")
     );
     assert_eq!(base_sync["head_snapshot_id"], json!(snapshot_id));
     assert_eq!(remote.zstd_plan_requests.len(), 1);

@@ -1500,7 +1500,7 @@ fn build_reconciliation_inventory(
                             }),
                             "repair_task_change_binding",
                             format!(
-                                "ait worktree show {} --json",
+                                "ait worktree show {}",
                                 name.clone().unwrap_or_else(|| "<worktree>".to_string())
                             ),
                             "The worktree Task binding disagrees with the authoritative Change owner.",
@@ -1605,7 +1605,7 @@ fn build_reconciliation_inventory(
                 ]),
                 json!({"line_status": string_field(line, "status")}),
                 "identify_or_archive_orphan_feature_line",
-                "ait line cleanup --include-protected".to_string(),
+                "ait branch cleanup --include-protected".to_string(),
                 "An active feature line has no Task in local or selected-remote inventory.",
             );
             continue;

@@ -71,3 +71,19 @@ pub fn format_external_link(payload: JsonInput) -> Result<String> {
 pub fn format_external_unlink(payload: JsonInput) -> Result<String> {
     external::render_external_unlink_text(&payload).map_err(Error::from_reason)
 }
+
+/// Complete the native external.doctor operation once with shared process control.
+#[napi]
+pub fn cli_external_doctor(root: String, fail_on_blocking: Option<bool>) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("external.doctor", || {
+        external_doctor(root, fail_on_blocking)
+    }))
+}
+
+/// Complete the native external.link operation once with shared process control.
+#[napi]
+pub fn cli_external_link(root: String, name: String, path: String) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("external.link", || {
+        external_link(root, name, path)
+    }))
+}

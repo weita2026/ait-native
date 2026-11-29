@@ -5,13 +5,14 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolveNativeManifest } from "../scripts/native-build.mjs";
+import { CORE_BINDING_SNAPSHOT } from "../src/contract.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const VERSION = "1.2.1";
-const CORE_SNAPSHOT = "SNP-F6544D8EFE10";
+const VERSION = "1.2.0";
+const CORE_SNAPSHOT = "SNP-75997D091452";
 const PACKAGE_NAME = "@wa120/ait-native";
 const PRODUCT_DESCRIPTION =
-  "Agent-first, language-neutral workflow for verified repository changes";
+  "AIT is a local-first version control system for teams of coding agents.";
 const OFFICIAL_WEBSITE = "https://ait-native.dev/";
 const REPOSITORY = {
   type: "git",
@@ -209,7 +210,8 @@ test("published runtime loads an addon directly and has no process relay", async
 test("native build validates the locked external and public monorepo layouts", async () => {
   const build = await readFile(path.join(ROOT, "scripts", "native-build.mjs"), "utf8");
 
-  assert.match(build, /SNP-F6544D8EFE10/);
+  assert.equal(CORE_BINDING_SNAPSHOT, CORE_SNAPSHOT);
+  assert.match(build, /CORE_BINDING_SNAPSHOT/);
   assert.match(build, /\.ait-external-marker\.json/);
   assert.match(build, /ait-monorepo-source\.json/);
   assert.match(build, /ait-release-family\.json/);
@@ -218,13 +220,23 @@ test("native build validates the locked external and public monorepo layouts", a
   assert.doesNotMatch(build, /language.*detect|project.*detect/i);
 });
 
-test("current public source validation excludes retired chat components", async (context) => {
+async function copySourceReader(nodeRoot) {
+  await mkdir(path.join(nodeRoot, "scripts"), { recursive: true });
+  await mkdir(path.join(nodeRoot, "src"));
+  await writeFile(path.join(nodeRoot, "package.json"), '{"type":"module"}');
+  for (const name of ["contract.js", "cli-metadata.js", "errors.js"]) {
+    await copyFile(path.join(ROOT, "src", name), path.join(nodeRoot, "src", name));
+  }
+  const script = path.join(nodeRoot, "scripts", "native-build.mjs");
+  await copyFile(path.join(ROOT, "scripts", "native-build.mjs"), script);
+  return (await import(pathToFileURL(script).href)).resolveNativeManifest;
+}
+
+test("current public source validation compares source IDs across spellings and excludes retired components", async (context) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "ait-node-public-source-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const nodeRoot = path.join(root, "ait-node");
-  await mkdir(path.join(nodeRoot, "scripts"), { recursive: true });
-  const script = path.join(nodeRoot, "scripts", "native-build.mjs");
-  await copyFile(path.join(ROOT, "scripts", "native-build.mjs"), script);
+  const resolveFixture = await copySourceReader(nodeRoot);
   const coreManifest = path.join(root, "ait-core", "rust", "crates", "ait-napi", "Cargo.toml");
   await mkdir(path.dirname(coreManifest), { recursive: true });
   await writeFile(coreManifest, "# source-resolution fixture\n");
@@ -237,7 +249,7 @@ test("current public source validation excludes retired chat components", async 
     subtrees: repositories.map((repository, index) => ({
       source_repository: repository,
       path: repository,
-      source_snapshot: repository === "ait-core" ? CORE_SNAPSHOT : "SNP-FIXTURE",
+      source_snapshot: repository === "ait-core" ? CORE_SNAPSHOT : "SNP-000000000001",
       license: "Apache-2.0",
       components: [components[index]],
     })),
@@ -248,7 +260,7 @@ test("current public source validation excludes retired chat components", async 
     components: repositories.map((repository, index) => ({
       id: components[index],
       source_repository: repository,
-      source_snapshot: repository === "ait-core" ? CORE_SNAPSHOT : "SNP-FIXTURE",
+      source_snapshot: repository === "ait-core" ? `CMT-${CORE_SNAPSHOT.slice(4)}` : "CMT-000000000001",
     })),
   };
   const writeMetadata = async () => {
@@ -256,10 +268,15 @@ test("current public source validation excludes retired chat components", async 
     await writeFile(path.join(root, "ait-release-family.json"), JSON.stringify(family));
   };
   await writeMetadata();
-  const { resolveNativeManifest: resolveFixture } = await import(pathToFileURL(script).href);
   const source = await resolveFixture();
   assert.equal(source.layout, "public-monorepo");
   assert.equal(await realpath(source.manifestPath), await realpath(coreManifest));
+  for (const invalid of ["CMT-000000000000", "CMT-0123456789AZ", "CMT-0123456789A", "0123456789AB"]) {
+    family.components[0].source_snapshot = invalid;
+    await writeMetadata();
+    await assert.rejects(resolveFixture(), /public family Snapshots differ/);
+  }
+  family.components[0].source_snapshot = CORE_SNAPSHOT;
   for (const retired of ["ait-agent", "ait-agent-worker"]) {
     family.components.push({ id: retired, source_repository: "ait-core", source_snapshot: CORE_SNAPSHOT });
     await writeMetadata();
@@ -271,6 +288,32 @@ test("current public source validation excludes retired chat components", async 
   await assert.rejects(resolveFixture(), /public family Snapshots differ/);
 });
 
+test("the external source reader accepts equivalent SNP and CMT pins without rewriting the lock", async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ait-node-source-pin-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const resolveFixture = await copySourceReader(root);
+  const coreRoot = path.join(root, ".ait-external", "ait-core");
+  const manifest = path.join(coreRoot, "rust", "crates", "ait-napi", "Cargo.toml");
+  await mkdir(path.dirname(manifest), { recursive: true });
+  await writeFile(manifest, "# source-resolution fixture\n");
+  const marker = path.join(coreRoot, ".ait-external-marker.json");
+  const lock = path.join(root, "ait-external.lock");
+  const saved = await readFile(path.join(ROOT, "ait-external.lock"), "utf8");
+  const current = `CMT-${CORE_SNAPSHOT.slice(4)}`;
+  for (const [lockId, markerId] of [[CORE_SNAPSHOT, current], [current, CORE_SNAPSHOT]]) {
+    const text = saved.replace(CORE_SNAPSHOT, lockId);
+    await writeFile(lock, text);
+    await writeFile(marker, JSON.stringify({
+      name: "ait-core", repo_name: "ait-core", repository_index: 0,
+      snapshot: markerId, materialize_to: ".ait-external/ait-core",
+    }));
+    assert.equal((await resolveFixture()).layout, "materialized-external");
+    assert.equal(await readFile(lock, "utf8"), text);
+  }
+  await writeFile(lock, saved.replace(CORE_SNAPSHOT, "CMT-000000000000"));
+  await assert.rejects(resolveFixture(), /node\.snapshot must identify/);
+});
+
 test("cross-platform CI uses one logical runner and builds the addon first", async () => {
   const catalog = await json("ci/patch_ci.json");
   assert.deepEqual(catalog.suites[0].runner.commands, ["./ci/run"]);
@@ -280,7 +323,7 @@ test("cross-platform CI uses one logical runner and builds the addon first", asy
   const windows = await readFile(path.join(ROOT, "ci", "run.ps1"), "utf8");
   for (const source of [unix, windows]) {
     assert.match(source, /native:build/);
-    assert.match(source, /1\.2\.1/);
+    assert.match(source, /1\.2\.0/);
     assert.match(source, /ait-external/);
     assert.doesNotMatch(source, /1\.1\.0-rc\.1(?!\d)/);
   }

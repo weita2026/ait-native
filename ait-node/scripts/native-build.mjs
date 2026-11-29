@@ -1,23 +1,27 @@
 #!/usr/bin/env node
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   copyFile,
   lstat,
   mkdir,
   readFile,
   realpath,
+  writeFile,
 } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { CORE_BINDING_SNAPSHOT, sameSourceCommit } from "../src/contract.js";
+import { validateCliMetadata } from "../src/cli-metadata.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const CORE_SNAPSHOT = "SNP-F6544D8EFE10";
 const INTERNAL_CORE_ROOT = path.join(ROOT, ".ait-external", "ait-core");
 const PUBLIC_CORE_ROOT = path.resolve(ROOT, "..", "ait-core");
 const MANIFEST_RELATIVE = path.join("rust", "crates", "ait-napi", "Cargo.toml");
 const TARGET_ROOT = path.join(ROOT, ".ait-native-target");
 const INSTALLED_ADDON = path.join(ROOT, "native", "ait_napi.node");
+const CLI_METADATA = path.join(ROOT, "lib", "cli-control-metadata.json");
 
 export const TARGETS = new Map([
   ["aarch64-apple-darwin", { platform: "darwin", arch: "arm64", library: "libait_napi.dylib", deployment: "11.0" }],
@@ -88,12 +92,14 @@ function assertLockedNode(lock) {
     name: "ait-core",
     repo_name: "ait-core",
     repository_index: 0,
-    snapshot: CORE_SNAPSHOT,
     parent_path: "",
     materialize_to: ".ait-external/ait-core",
     license: "Apache-2.0",
-    version: "1.2.1",
+    version: "1.2.0",
   };
+  if (!sameSourceCommit(lock.node.snapshot, CORE_BINDING_SNAPSHOT)) {
+    fail(`ait-external.lock node.snapshot must identify ${CORE_BINDING_SNAPSHOT}`);
+  }
   const expectedBinding = {
     language: "rust",
     kind: "cargo-path",
@@ -121,11 +127,13 @@ async function validateInternalCore(manifestPath) {
     path.join(INTERNAL_CORE_ROOT, ".ait-external-marker.json"),
     "external materialization marker",
   );
+  if (!sameSourceCommit(marker.snapshot, lock.node.snapshot)) {
+    fail("external marker field snapshot does not match ait-external.lock");
+  }
   for (const [field, expected] of Object.entries({
     name: "ait-core",
     repo_name: "ait-core",
     repository_index: 0,
-    snapshot: CORE_SNAPSHOT,
     materialize_to: ".ait-external/ait-core",
   })) {
     if (marker[field] !== expected) {
@@ -185,7 +193,7 @@ async function validatePublicCore(manifestPath) {
   if (
     rows.size !== 5 ||
     core?.path !== "ait-core" ||
-    core?.source_snapshot !== CORE_SNAPSHOT ||
+    !sameSourceCommit(core?.source_snapshot, CORE_BINDING_SNAPSHOT) ||
     core?.license !== "Apache-2.0" ||
     node?.path !== "ait-node" ||
     node?.license !== "Apache-2.0" ||
@@ -202,7 +210,7 @@ async function validatePublicCore(manifestPath) {
   if (
     nodeComponents?.length !== 1 ||
     nodeComponents[0].source_repository !== "ait-node" ||
-    nodeComponents[0].source_snapshot !== node.source_snapshot ||
+    !sameSourceCommit(nodeComponents[0].source_snapshot, node.source_snapshot) ||
     !Array.isArray(coreComponents) ||
     coreComponents.length !== 1 ||
     coreComponents[0].id !== "ait" ||
@@ -210,7 +218,7 @@ async function validatePublicCore(manifestPath) {
     family.components.some((component) =>
       component?.id === "ait-agent" || component?.id === "ait-agent-worker"
     ) ||
-    coreComponents.some((component) => component.source_snapshot !== CORE_SNAPSHOT)
+    !sameSourceCommit(coreComponents[0].source_snapshot, core.source_snapshot)
   ) {
     fail("public family Snapshots differ from the source mapping");
   }
@@ -238,6 +246,32 @@ export async function resolveNativeManifest() {
   await regularFile(publicManifest, "public monorepo ait-napi manifest");
   await validatePublicCore(publicManifest);
   return { layout: "public-monorepo", manifestPath: publicManifest };
+}
+
+async function selectedCliMetadata(manifestPath) {
+  const coreRoot = path.resolve(path.dirname(manifestPath), "..", "..", "..");
+  const source = path.join(coreRoot, "rust", "crates", "ait-cli", "tests", "fixtures", "language_cli_inventory.json");
+  await regularFile(source, "selected Core CLI metadata");
+  const bytes = await readFile(source);
+  const metadata = validateCliMetadata(JSON.parse(bytes.toString("utf8")));
+  const parser = await readFile(path.join(coreRoot, metadata.source_path));
+  if (createHash("sha256").update(parser).digest("hex") !== metadata.source_sha256) {
+    fail("selected Core CLI metadata does not match its parser source");
+  }
+  for (const [relative, expected] of Object.entries(metadata.native_requests.sources)) {
+    const sourceBytes = await readFile(path.join(coreRoot, relative));
+    if (createHash("sha256").update(sourceBytes).digest("hex") !== expected) {
+      fail(`selected Core native request metadata does not match ${relative}`);
+    }
+  }
+  return { source, bytes };
+}
+
+export async function verifyCliControlMetadata() {
+  const selected = await resolveNativeManifest();
+  const metadata = await selectedCliMetadata(selected.manifestPath);
+  const packaged = await readFile(CLI_METADATA);
+  if (!packaged.equals(metadata.bytes)) fail("packaged CLI controls do not match the selected Core source");
 }
 
 export function hostTarget() {
@@ -284,6 +318,7 @@ export async function nativeBuild(action = "build", selectedTarget = hostTarget(
   }
   const spec = requireNativeTarget(selectedTarget);
   const source = await resolveNativeManifest();
+  const metadata = await selectedCliMetadata(source.manifestPath);
   const args = [
     action,
     "--release",
@@ -321,6 +356,7 @@ export async function nativeBuild(action = "build", selectedTarget = hostTarget(
   await mkdir(path.dirname(INSTALLED_ADDON), { recursive: true });
   await copyFile(builtAddon, INSTALLED_ADDON);
   await regularFile(INSTALLED_ADDON, "installed ait-napi addon");
+  await writeFile(CLI_METADATA, metadata.bytes);
   return {
     action,
     addonPath: INSTALLED_ADDON,
@@ -332,9 +368,14 @@ export async function nativeBuild(action = "build", selectedTarget = hostTarget(
 }
 
 async function main() {
+  if (process.argv.length === 3 && process.argv[2] === "verify-source") {
+    const { layout } = await resolveNativeManifest();
+    if (layout !== "materialized-external") fail("CI requires a materialized ait-core dependency");
+    return;
+  }
   const [action = "build", target = hostTarget()] = process.argv.slice(2);
   if (process.argv.length > 4) {
-    fail("usage: node scripts/native-build.mjs {check|build} [target]");
+    fail("usage: node scripts/native-build.mjs {check|build} [target] or verify-source");
   }
   const result = await nativeBuild(action, target);
   process.stdout.write(`${JSON.stringify(result)}\n`);

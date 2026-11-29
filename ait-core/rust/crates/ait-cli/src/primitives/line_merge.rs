@@ -54,7 +54,7 @@ pub fn line_merge(
             }
             (false, false) => {
                 let source_line_name = normalized_text(source_line_name).ok_or_else(|| {
-                    "A source line is required unless --continue or --abort is used.".to_string()
+                    "A source branch is required unless --continue or --abort is used.".to_string()
                 })?;
                 start_line_merge_unlocked(repo, &source_line_name, message)
             }
@@ -68,7 +68,9 @@ fn start_line_merge_unlocked(
     message: Option<&str>,
 ) -> Result<JsonValue, String> {
     if source_line_name == repo.current_line_name()? {
-        return Err(format!("Cannot merge line {source_line_name} into itself."));
+        return Err(format!(
+            "Cannot merge branch {source_line_name} into itself."
+        ));
     }
     let source_line = local_line_row(repo, source_line_name)?;
     require_active_line(&source_line, source_line_name)?;
@@ -91,18 +93,18 @@ pub(in crate::primitives) fn start_line_merge_from_snapshot_unlocked(
     target_line_name: Option<&str>,
     message: Option<&str>,
 ) -> Result<JsonValue, String> {
-    guard_current_worktree_task_bound_authoring(repo, "line merge")?;
-    guard_no_planning_only_artifact_drift(repo, "ait line merge")?;
+    guard_current_worktree_task_bound_authoring(repo, "branch merge")?;
+    guard_no_planning_only_artifact_drift(repo, "ait branch merge")?;
     let current_line_name = repo.current_line_name()?;
     let target_line_name =
         normalized_text(target_line_name).unwrap_or_else(|| current_line_name.clone());
     if target_line_name != current_line_name {
         return Err(format!(
-            "Merge target {target_line_name} is not the current line {current_line_name}. Switch with `ait line switch {target_line_name} --restore` before merging."
+            "Merge target {target_line_name} is not the current branch {current_line_name}. Switch with `ait branch switch {target_line_name} --restore` before merging."
         ));
     }
     if source_verification_line == Some(target_line_name.as_str()) {
-        return Err(format!("Cannot merge line {source_label} into itself."));
+        return Err(format!("Cannot merge branch {source_label} into itself."));
     }
     let worktree_name = require_merge_worktree(repo)?;
     let metadata = worktree_metadata_with_defaults(&load_worktree_metadata(repo, &worktree_name)?);
@@ -199,7 +201,7 @@ pub(in crate::primitives) fn start_line_merge_from_snapshot_unlocked(
     )?;
     if merge_base_snapshot_ids.is_empty() {
         return Err(format!(
-            "Line {target_line_name} and source {source_label} have unrelated Snapshot histories; an ordinary merge requires at least one common base."
+            "Branch {target_line_name} and source {source_label} have unrelated commit histories; an ordinary merge requires at least one common base."
         ));
     }
     guard_current_worktree_merge_capture(repo)?;
@@ -311,8 +313,8 @@ fn continue_line_merge_unlocked(
     repo: &RepoRuntime,
     message: Option<&str>,
 ) -> Result<JsonValue, String> {
-    guard_current_worktree_task_bound_authoring(repo, "line merge --continue")?;
-    guard_no_planning_only_artifact_drift(repo, "ait line merge --continue")?;
+    guard_current_worktree_task_bound_authoring(repo, "branch merge --continue")?;
+    guard_no_planning_only_artifact_drift(repo, "ait branch merge --continue")?;
     let worktree_name = require_merge_worktree(repo)?;
     let metadata = load_worktree_metadata(repo, &worktree_name)?;
     if !matches!(
@@ -320,7 +322,7 @@ fn continue_line_merge_unlocked(
         Some("conflicted" | "applying")
     ) {
         return Err(format!(
-            "Worktree {worktree_name} has no conflicted line merge to continue."
+            "Worktree {worktree_name} has no conflicted branch merge to continue."
         ));
     }
     let target_line_name = required_metadata_string(&metadata, "merge_target_line")?;
@@ -333,7 +335,7 @@ fn continue_line_merge_unlocked(
     let conflict_kinds = metadata_string_map(&metadata, "merge_conflict_kinds");
     if repo.current_line_name()? != target_line_name {
         return Err(format!(
-            "Conflicted merge targets line {target_line_name}; switch back to that line before continuing."
+            "Conflicted merge targets branch {target_line_name}; switch back to that branch before continuing."
         ));
     }
     verify_merge_parent_heads(
@@ -350,13 +352,13 @@ fn continue_line_merge_unlocked(
         .collect::<Vec<_>>();
     if !unresolved.is_empty() {
         return Err(format!(
-            "Merge conflicts remain unresolved: {}. Remove every AIT merge marker after choosing the intended content, then rerun `ait line merge --continue`.",
+            "Merge conflicts remain unresolved: {}. Remove every AIT merge marker after choosing the intended content, then rerun `ait branch merge --continue`.",
             summarize_path_sample(&unresolved)
         ));
     }
     let resolved_message = normalized_text(message)
         .or_else(|| metadata_string(&metadata, "merge_message"))
-        .unwrap_or_else(|| format!("Merge line {source_line_name} into {target_line_name}"));
+        .unwrap_or_else(|| format!("Merge branch {source_line_name} into {target_line_name}"));
     guard_current_worktree_merge_capture(repo)?;
     let store = current_worktree_snapshot_store(repo)?;
     let parents = vec![target_snapshot_id.clone(), source_snapshot_id.clone()];
@@ -399,7 +401,7 @@ pub(super) fn validate_resumed_line_merge_capture(
     let snapshot = repo
         .local_snapshot_operation_store::<1>(&repo.workspace_root())?
         .snapshot_by_id(id)?
-        .ok_or("Resumed merge Snapshot is missing")?;
+        .ok_or("Resumed merge commit is missing")?;
     let parents = vec![
         required_metadata_string(&metadata, "merge_target_snapshot_id")?,
         required_metadata_string(&metadata, "merge_source_snapshot_id")?,
@@ -418,7 +420,7 @@ fn abort_line_merge_unlocked(repo: &RepoRuntime) -> Result<JsonValue, String> {
     let merge_state = metadata_string(&metadata, "merge_state").unwrap_or_else(|| "idle".into());
     if !matches!(merge_state.as_str(), "conflicted" | "applying") {
         return Err(format!(
-            "Worktree {worktree_name} has no active line merge to abort."
+            "Worktree {worktree_name} has no active branch merge to abort."
         ));
     }
     let target_line_name = required_metadata_string(&metadata, "merge_target_line")?;
@@ -427,13 +429,13 @@ fn abort_line_merge_unlocked(repo: &RepoRuntime) -> Result<JsonValue, String> {
     let source_snapshot_id = required_metadata_string(&metadata, "merge_source_snapshot_id")?;
     if repo.current_line_name()? != target_line_name {
         return Err(format!(
-            "Active merge targets line {target_line_name}; switch back before aborting."
+            "Active merge targets branch {target_line_name}; switch back before aborting."
         ));
     }
     let current_target_head = local_line_head_snapshot_id(repo, &target_line_name)?;
     if current_target_head.as_deref() != Some(target_snapshot_id.as_str()) {
         return Err(format!(
-            "Cannot abort merge because target line {target_line_name} moved from {target_snapshot_id} to {}.",
+            "Cannot abort merge because target branch {target_line_name} moved from {target_snapshot_id} to {}.",
             current_target_head.as_deref().unwrap_or("none")
         ));
     }
@@ -831,7 +833,7 @@ pub(super) fn write_workspace_bytes(
     }
     fs::write(&abs_path, bytes).map_err(|error| error.to_string())?;
     let mode = snapshot_mode_bits(mode)
-        .ok_or_else(|| format!("Invalid Snapshot mode {mode:?} for {path}."))?;
+        .ok_or_else(|| format!("Invalid commit mode {mode:?} for {path}."))?;
     set_portable_mode(&abs_path, mode & 0o777).map_err(|error| error.to_string())
 }
 
@@ -996,7 +998,7 @@ fn snapshot_file_row_json(row: &SnapshotFileRow) -> JsonValue {
 
 fn require_merge_worktree(repo: &RepoRuntime) -> Result<String, String> {
     resolve_runtime_worktree_name(repo, None).map_err(|_| {
-        "Divergent Line merge requires a managed worktree so conflicts can be resumed or aborted safely. Start or enter a Task worktree first.".to_string()
+        "Divergent branch merge requires a managed worktree so conflicts can be resumed or aborted safely. Start or enter a Task worktree first.".to_string()
     })
 }
 
@@ -1016,7 +1018,7 @@ pub(in crate::primitives) fn guard_no_active_line_merge(
         return Ok(());
     }
     Err(format!(
-        "Worktree {resolved_worktree_name} has an active line merge in state {merge_state}. Run `ait line merge --continue` or `ait line merge --abort` before {operation}."
+        "Worktree {resolved_worktree_name} has an active branch merge in state {merge_state}. Run `ait branch merge --continue` or `ait branch merge --abort` before {operation}."
     ))
 }
 
@@ -1026,7 +1028,7 @@ fn guard_idle_merge_and_rebase_state(
 ) -> Result<(), String> {
     if metadata_string(metadata, "merge_state").is_some_and(|state| state != "idle") {
         return Err(format!(
-            "Worktree {worktree_name} already has an active line merge. Use `ait line merge --continue` or `--abort`."
+            "Worktree {worktree_name} already has an active branch merge. Use `ait branch merge --continue` or `--abort`."
         ));
     }
     if metadata_string(metadata, "rebase_state").as_deref() == Some("conflicted") {
@@ -1041,7 +1043,7 @@ fn require_active_line(row: &JsonValue, line_name: &str) -> Result<(), String> {
     let status = string_field(row, "status").unwrap_or_else(|| "active".to_string());
     if status == "archived" {
         Err(format!(
-            "Line {line_name} is archived and cannot be merged."
+            "Branch {line_name} is archived and cannot be merged."
         ))
     } else {
         Ok(())
@@ -1050,7 +1052,7 @@ fn require_active_line(row: &JsonValue, line_name: &str) -> Result<(), String> {
 
 fn required_line_head(row: &JsonValue, line_name: &str) -> Result<String, String> {
     string_field(row, "head_snapshot_id")
-        .ok_or_else(|| format!("Line {line_name} has no head Snapshot to merge."))
+        .ok_or_else(|| format!("Branch {line_name} has no head commit to merge."))
 }
 
 fn require_clean_merge_workspace(
@@ -1067,7 +1069,7 @@ fn require_clean_merge_workspace(
     }
     let paths = json_string_list(workspace.get("changed_paths"));
     Err(format!(
-        "Line merge requires a clean workspace at target head {target_snapshot_id}; changed paths: {}.",
+        "Branch merge requires a clean workspace at target head {target_snapshot_id}; changed paths: {}.",
         summarize_path_sample(&paths)
     ))
 }
@@ -1087,7 +1089,7 @@ fn verify_merge_parent_heads(
         let actual = local_line_head_snapshot_id(repo, line_name)?;
         if actual.as_deref() != Some(expected) {
             return Err(format!(
-                "Cannot continue merge because line {line_name} moved from {expected} to {}.",
+                "Cannot continue merge because branch {line_name} moved from {expected} to {}.",
                 actual.as_deref().unwrap_or("none")
             ));
         }

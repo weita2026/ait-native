@@ -683,22 +683,19 @@ fn cas_head_bytes(git_dir: &Path, expected: &[u8], wanted: &[u8]) -> Result<(), 
 pub(super) fn current(
     repo: &RepoRuntime,
     target: &str,
-    all: bool,
     dry_run: bool,
 ) -> Result<JsonValue, String> {
-    current_with_control(repo, target, all, dry_run, false)
+    current_with_control(repo, target, dry_run, false)
 }
 pub(super) fn current_with_control(
     repo: &RepoRuntime,
     target: &str,
-    all: bool,
     dry_run: bool,
     stop_after_objects: bool,
 ) -> Result<JsonValue, String> {
     current_with_publication_control(
         repo,
         target,
-        all,
         dry_run,
         PublicationControl {
             stop_after_objects,
@@ -710,7 +707,6 @@ pub(super) fn current_with_control(
 fn current_with_publication_control(
     repo: &RepoRuntime,
     target: &str,
-    all: bool,
     dry_run: bool,
     control: PublicationControl,
 ) -> Result<JsonValue, String> {
@@ -718,7 +714,7 @@ fn current_with_publication_control(
     if target.object_format != "sha1" {
         return Err("Git export requires SHA-1 target".into());
     }
-    let selected = selected_export_refs(repo, all)?;
+    let selected = selected_export_refs(repo)?;
     if selected.is_empty() {
         return Err("Git export selected no AIT lines or tags with Snapshot heads.".into());
     }
@@ -866,8 +862,7 @@ fn current_with_publication_control(
                                 .insert((*name).to_string(), (anchor.clone(), row.clone()));
                         }
                     }
-                } else if all
-                    && name.starts_with("refs/tags/")
+                } else if name.starts_with("refs/tags/")
                     && !bound_names.contains(&(i as u32, name.as_str()))
                 {
                     raw_only.push((g.source_repository_index, name.clone(), row.clone()));
@@ -1052,7 +1047,7 @@ fn current_with_publication_control(
         closure,
         commits,
         intent: format!(
-            "current all={all}\n{}",
+            "current all=true\n{}",
             selected
                 .iter()
                 .map(|r| format!("{} {}", r.git_ref_name, r.snapshot_id))
@@ -1444,7 +1439,7 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn unselected_annotated_tag_proofs_do_not_add_private_fsck_roots() {
+    fn explicit_source_closure_excludes_unselected_annotated_tag_proofs() {
         let (root, repo, target) = fixture("main");
         let source = root.path().join("source");
         git(
@@ -1460,9 +1455,16 @@ mod tests {
         );
         let tag = git(&source, &["rev-parse", "refs/tags/private-work"]);
         let head = git(&source, &["rev-parse", "main"]);
-        git_import(&repo, source.to_str().unwrap(), true, false).unwrap();
+        let imported = git_import(&repo, source.to_str().unwrap(), true, false).unwrap();
         fs::rename(source.join(".git"), root.path().join("source-odb.offline")).unwrap();
-        current(&repo, target.to_str().unwrap(), false, false).unwrap();
+        super::source(
+            &repo,
+            target.to_str().unwrap(),
+            imported["generation_id"].as_str(),
+            Some(&head),
+            false,
+        )
+        .unwrap();
         assert_eq!(git(&target, &["rev-parse", "HEAD"]), head);
         assert!(!Command::new("git")
             .arg("-C")
@@ -1501,7 +1503,7 @@ mod tests {
                 &new_tag_record("native-alias", &id, "native tag", "2026-10-15T00:00:00Z").unwrap(),
             )
             .unwrap();
-        let error = current(&repo, target.to_str().unwrap(), true, true).unwrap_err();
+        let error = current(&repo, target.to_str().unwrap(), true).unwrap_err();
         assert!(error.contains("source anchor ambiguity"), "{error}");
     }
 
@@ -1669,7 +1671,6 @@ mod tests {
         current_with_publication_control(
             &repo,
             root.join("export.git").to_str().unwrap(),
-            true,
             false,
             PublicationControl {
                 pause_after_refs: true,
@@ -1692,7 +1693,7 @@ mod tests {
             }
         }
         let (root, repo, target) = fixture("main");
-        current(&repo, target.to_str().unwrap(), true, false).unwrap();
+        current(&repo, target.to_str().unwrap(), false).unwrap();
         let source = root.path().join("source");
         fs::write(
             source.join("main-advance.txt"),
@@ -1740,13 +1741,13 @@ mod tests {
             .enumerate()
             .any(|(i, g)| g.export && !pending.generation_is_complete(i as u32).unwrap()));
         drop(pending);
-        let resumed = current(&repo, target.to_str().unwrap(), true, false).unwrap();
+        let resumed = current(&repo, target.to_str().unwrap(), false).unwrap();
         assert_eq!(resumed["status"], json!("completed"));
         assert_eq!(resumed["resumed"], json!(true));
         assert_eq!(git(&target, &["symbolic-ref", "HEAD"]), "refs/heads/work");
         assert_eq!(before, read_native_file(&repo, "git_commit_mapping.bin"));
         assert_eq!(
-            current(&repo, target.to_str().unwrap(), true, false).unwrap()["status"],
+            current(&repo, target.to_str().unwrap(), false).unwrap()["status"],
             json!("no_op")
         );
         git(&target, &["fsck", "--strict", "--full"]);
@@ -1760,7 +1761,7 @@ mod tests {
     #[test]
     fn publication_rejects_same_oid_foreign_head_before_ref_changes() {
         let (root, repo, target) = fixture("work");
-        current(&repo, target.to_str().unwrap(), true, false).unwrap();
+        current(&repo, target.to_str().unwrap(), false).unwrap();
         let old = git(&target, &["rev-parse", "refs/heads/work"]);
         git(&target, &["update-ref", "refs/heads/foreign", &old]);
         git(&target, &["symbolic-ref", "HEAD", "refs/heads/foreign"]);
@@ -1774,7 +1775,7 @@ mod tests {
             &target,
             &["for-each-ref", "--format=%(refname) %(objectname)"],
         );
-        let error = current(&repo, target.to_str().unwrap(), true, false).unwrap_err();
+        let error = current(&repo, target.to_str().unwrap(), false).unwrap_err();
         assert!(error.contains("changed symbolic HEAD binding"), "{error}");
         assert_eq!(
             before,
@@ -1788,7 +1789,7 @@ mod tests {
             "refs/heads/foreign"
         );
         git(&target, &["symbolic-ref", "HEAD", "refs/heads/work"]);
-        current(&repo, target.to_str().unwrap(), true, false).unwrap();
+        current(&repo, target.to_str().unwrap(), false).unwrap();
     }
 
     #[test]

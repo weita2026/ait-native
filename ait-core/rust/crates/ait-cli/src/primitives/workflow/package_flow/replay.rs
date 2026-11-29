@@ -10,7 +10,7 @@ fn stale() -> String {
     "BASE_STALE: No exact accepted publication prefix permits fresh replay. Reconcile Local history explicitly; sealed candidates retain their original history.".into()
 }
 
-/// Original imported receipts and fixed Remote owners prove the source maps.
+/// Canonical Local publication fields and fixed Remote owners prove source maps.
 /// The final prefix Task's successful native finish proves acceptance, rather
 /// than a prepared/failed candidate or an equal-content Snapshot.
 fn accepted_prefix(
@@ -29,7 +29,7 @@ fn accepted_prefix(
     )?;
     let mut client = package_client(repo, remote, &repo_name)?;
     let tasks = repo.task_store()?;
-    for entry in prefix {
+    for (position, entry) in prefix.iter().enumerate() {
         let mapped = required_string_field(&entry["task"], "published_task_id")?;
         if !mapped.starts_with(&format!("{namespace}T-"))
             || entry["already_published"].as_bool() != Some(true)
@@ -46,18 +46,13 @@ fn accepted_prefix(
                 .ok_or("Published prefix Change mapping is incomplete")?;
             mapped_changes.insert(required_string_field(&change, "change_id")?, reference);
         }
-        if authority::published_receipt(&mut client, &repo_name, repository as u32, entry, &mapped)?
-            .is_none()
-        {
-            return Err("Published prefix lacks its exact original Remote receipt".into());
-        }
         // Ordinary publication may bring missing original checkpoints into an
         // already mapped Task. Excluding that Task is stricter: every original
         // fixed source at its receipt cutoff must already have its exact owner.
         let sources = tasks
             .completed_task_source_snapshots(&required_string_field(entry, "local_task_id")?)
             .map_err(|error| error.to_string())?;
-        if sources.is_empty() {
+        if sources.is_empty() && !intermediate_noop(entry, prefix.get(position + 1)) {
             return Err("Published prefix has no original source inventory".into());
         }
         for (id, owner) in sources {
@@ -221,18 +216,22 @@ pub(super) fn prepare_fresh_suffix(
         let start = required_string_field(original_receipt, "pre_land_target_snapshot_id")?;
         let (proof, _) =
             local_completion::workflow_local_history_entries(repo, &id, target, &start, common)?;
-        let sources = BTreeMap::from([(
-            id.clone(),
-            tasks
-                .completed_task_source_snapshots(&id)
-                .map_err(|error| error.to_string())?,
-        )]);
+        let sources = proof
+            .iter()
+            .map(|entry| {
+                let id = required_string_field(entry, "local_task_id")?;
+                let sources = tasks
+                    .completed_task_source_snapshots(&id)
+                    .map_err(|error| error.to_string())?;
+                Ok((id, sources))
+            })
+            .collect::<Result<BTreeMap<_, _>, String>>()?;
         verify_published_source_authority(repo, remote, &proof, &sources)?;
         prefix = proof;
     }
     accepted_prefix(repo, remote, target, base, &prefix, ancestry)?;
     entries.drain(..split);
-    preflight_source_entries(repo, &entries)?;
+    preflight_source_entries(repo, &entries, false)?;
     let snapshots = repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(
         &repo.workspace_root(),
     )?;

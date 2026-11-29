@@ -195,3 +195,82 @@ plan_text! {
     (format_plan_inspect, ait_cli::binding_output::format_plan_inspect),
     (format_plan_sync, ait_cli::binding_output::format_plan_sync),
 }
+
+/// Complete the native plan.list operation once with shared process control.
+#[napi]
+pub fn cli_plan_list(root: String, options: Option<ScopeOptions>) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("plan.list", || {
+        plan_list(root, options)
+    }))
+}
+
+/// Complete the native plan.show operation once with shared process control.
+#[napi]
+pub fn cli_plan_show(
+    root: String,
+    plan_id: String,
+    options: Option<PlanQueryOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("plan.show", || {
+        plan_show(root, plan_id, options)
+    }))
+}
+
+/// Complete the native plan.revisions operation once with shared process control.
+#[napi]
+pub fn cli_plan_revisions(
+    root: String,
+    plan_id: String,
+    options: Option<ScopeOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("plan.revisions", || {
+        plan_revisions(root, plan_id, options)
+    }))
+}
+
+/// Complete the native plan.items operation once with shared process control.
+#[napi]
+pub fn cli_plan_items(
+    root: String,
+    plan_id: String,
+    options: Option<PlanQueryOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("plan.items", || {
+        plan_items(root, plan_id, options)
+    }))
+}
+
+/// Complete the native plan.inspect operation once with shared process control.
+#[napi]
+pub fn cli_plan_inspect(
+    root: String,
+    plan_id: String,
+    options: Option<PlanQueryOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("plan.inspect", || {
+        plan_inspect(root, plan_id, options)
+    }))
+}
+
+/// Complete the native plan.candidates operation once with shared process control.
+#[napi]
+pub fn cli_plan_candidates(
+    root: String,
+    options: Option<PlanCandidatesOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("plan.candidates", || {
+        plan_candidates(root, options)
+    }))
+}
+
+/// Complete the native plan.sync operation once with shared process control.
+#[napi]
+pub fn cli_plan_sync(
+    root: String,
+    target: String,
+    options: Option<PlanSyncOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("plan.sync", || {
+        plan_sync(root, target, options)
+    }))
+}

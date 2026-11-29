@@ -593,113 +593,34 @@ jobs:
           import { readFileSync, writeFileSync, realpathSync, lstatSync, statSync, existsSync } from 'node:fs';
           import { spawnSync } from 'node:child_process';
           import path from 'node:path';
+          import { embeddedCliContract, parseNativeCliResult } from './control/ci/release_native_workflow.mjs';
+          import { validateMacSeedCloseout } from './control/ci/release_clean_host_phase.mjs';
+          import { nativeCommitId } from './control/ci/release_runner_dependency.mjs';
           const digest = bytes => createHash('sha256').update(bytes).digest('hex');
           const equal = assert.equal, same = assert.deepEqual;
           const commandText = (command, args) => [command, ...args].map(value =>
             /^[A-Za-z0-9_./:@%+=,-]+$/.test(value) ? value : JSON.stringify(value)).join(' ');
-          function response(command) {
+          function decodeOutput(stdout, stderr, contract, operation, status) {
+            if (contract) {
+              const result = parseNativeCliResult(stdout, operation, stderr, contract);
+              equal(result.outcome, status === 2 ? 'partial' : 'ok');
+              if (status === 0) equal(result.error, undefined);
+              return result.data;
+            }
+            const value = JSON.parse(stdout);
+            assert(!value?.contract?.startsWith('ait-cli-result/'), 'original executable has no typed result contract');
+            return value;
+          }
+          function response(command, contract, operation) {
             equal(command.stdout_sha256, digest(command.stdout_tail), 'complete original stdout required');
-            equal(command.stderr_tail, '');
-            return JSON.parse(command.stdout_tail);
+            if (contract) equal(command.stderr_sha256, digest(command.stderr_tail), 'complete original stderr required');
+            else equal(command.stderr_tail, '');
+            return decodeOutput(command.stdout_tail, command.stderr_tail, contract, operation, command.exit_status);
           }
-          function validateCloseout(value, accepted, recovery, failedSeed = true) {
-            const { task, snapshot, target, receipt, repository, seed } = accepted;
-            equal(value.task_id, task);
-            equal(value.task?.task_id, task);
-            equal(value.task_status, 'completed');
-            equal(value.task.status, 'completed');
-            equal(value.apply_status, 'done');
-            equal(value.target_line, target);
-            equal(value.current_line, target);
-            equal(value.line_name, target);
-            equal(value.landed_snapshot_id, snapshot);
-            for (const field of ['change', 'change_id', 'change_ref', 'change_status']) equal(value[field], null);
-            same(value.local_finish, receipt);
-            same(value.task.local_finish, receipt);
-            equal(receipt.status, 'succeeded');
-            equal(receipt.task_id, task);
-            equal(receipt.landed_snapshot_id, snapshot);
-            equal(receipt.target_line, target);
-            equal(receipt.change_ref, null);
-            equal(value.execution_status, recovery ? 'already_landed' : 'applied');
-            if (recovery) equal(value.auto_snapshot, null);
-            else {
-              equal(value.auto_snapshot?.snapshot_id, snapshot);
-              equal(value.auto_snapshot.newly_created, true);
-            }
-            const reconcile = value.automatic_reconciliation;
-            equal(reconcile?.status, 'completed');
-            equal(reconcile.mutated, false);
-            equal(reconcile.receipt_store_mutated, false);
-            same(reconcile.actions, []);
-            same(reconcile.findings, []);
-            equal(reconcile.summary?.remaining_count, 0);
-            const restore = value.repo_root_restore;
-            equal(value.workspace_action, 'restored');
-            equal(restore?.status, 'restored');
-            equal(restore.target_snapshot_id, snapshot);
-            equal(restore.workspace_root, repository);
-            same(restore.dirty_outside_paths, []);
-            if (recovery) {
-              equal(restore.plan?.write_count, 0);
-              equal(restore.plan?.remove_count, 0);
-            }
-            const cleanup = value.bound_worktree_cleanup;
-            equal(cleanup?.task_id, task);
-            if (recovery) {
-              equal(cleanup.status, 'skipped');
-              equal(cleanup.reason, 'no_bound_worktree');
-            } else {
-              equal(cleanup.status, 'removed');
-              equal(cleanup.worktree?.removed, true);
-              equal(cleanup.worktree?.deleted_path, true);
-              equal(cleanup.worktree?.workspace_status, 'clean');
-            }
-            const line = value.bound_line_closeout;
-            assert(['archived', 'already_archived'].includes(line?.status));
-            assert(['archived', 'already_archived'].includes(line.local?.status));
-            equal(line.task_id, task);
-            equal(line.task_status, 'completed');
-            equal(line.target_line, target);
-            equal(line.expected_revision_snapshot_id, snapshot);
-            equal(line.local.line?.head_snapshot_id, snapshot);
-            equal(line.local.line?.status, 'archived');
-            equal(value.plan_checklist_closeout?.status, 'synced');
-            equal(value.plan_checklist_closeout.sync?.status, 'ok');
-            equal(value.plan_markdown_materialization?.status, 'in_sync');
-            same(value.plan_markdown_materialization.drift, []);
-            same(value.plan_markdown_materialization.skipped, []);
-            if (recovery) equal(value.plan_checklist_closeout.updated, false);
-            const sync = value.main_seed_sync;
-            equal(sync?.path, seed);
-            equal(sync.name, 'main-seed');
-            equal(sync.line_name, target);
-            equal(sync.root_source, 'macos_ram_volume');
-            equal(sync.seed_snapshot_id, snapshot);
-            equal(sync.baseline_seed_snapshot_id, null);
-            equal(sync.refresh_strategy, 'full_snapshot_materialization');
-            equal(sync.fallback_used, true);
-            equal(sync.fallback_reason, 'task_worktree_promotion_unavailable');
-            equal(sync.copy_error, null);
-            equal(sync.copy_strategy, null);
-            assert(sync.materialized_write_count > 0);
-            if (failedSeed) {
-              equal(value.closeout_status, 'partial');
-              equal(sync.status, 'failed');
-              const prefix = 'Failed to install staged main seed ';
-              const suffix = ` at ${seed}: Permission denied (os error 13)`;
-              assert(sync.error?.startsWith(prefix) && sync.error.endsWith(suffix));
-              const staged = sync.error.slice(prefix.length, -suffix.length);
-              equal(path.dirname(staged), path.dirname(seed));
-              assert.match(path.basename(staged), /^\.main-seed\.tmp-[0-9]+-[0-9]{8}T[0-9]{6}Z$/);
-              equal(value.closeout_recovery?.idempotent, true);
-              equal(value.closeout_recovery.command, `ait task finish ${task} --local`);
-            } else {
-              equal(value.closeout_status, 'complete');
-              equal(sync.status, 'refreshed');
-            }
+          function outputArgs(args, contract, full = false) {
+            return contract ? args : [...args, '--json', ...(full ? ['--full'] : [])];
           }
-          function selectOriginal(phase, row) {
+          function selectOriginal(phase, row, contract) {
             equal(phase.contract, 'ait.release.clean-host.phase/v1');
             equal(phase.phase, 'install');
             equal(phase.status, 'fail');
@@ -725,35 +646,53 @@ jobs:
               if (command.label === 'server inactive process check') equal(command.exit_status, 1);
               else if (command.label !== 'explicit foreground server lifecycle') equal(command.exit_status, 0);
             }
-            const started = response(start), landed = response(first), resumed = response(resume);
+            const current = contract === 'ait-cli-result/v2';
+            const initialized = response(init, contract, 'init');
+            const started = response(start, contract, 'task.start');
+            const landed = response(first, contract, 'task.finish'), resumed = response(resume, contract, 'task.finish');
             const repository = init.cwd;
             assert(path.isAbsolute(repository));
             equal(path.basename(repository), 'candidate-repository');
             const cli = path.join(path.dirname(repository), 'github-bin', 'ait');
-            const task = started.task_id, snapshot = landed.landed_snapshot_id, target = landed.target_line;
+            const task = started.task_id;
+            const snapshot = current ? nativeCommitId(landed.result_commit_id) : landed.landed_snapshot_id;
+            const target = current ? landed.target_branch : landed.target_line;
+            const worktree = current ? started.worktree?.path : started.edit_root;
+            const baseline = current ? nativeCommitId(started.worktree?.head_commit_id) : started.head_snapshot_id;
             assert.match(task, /^LT-[0-9]{4,}$/);
             assert.match(snapshot, /^SNP-[0-9A-F]{12}$/);
+            assert.match(baseline, /^SNP-[0-9A-F]{12}$/);
             equal(target, 'main');
-            equal(started.edit_root_source, 'managed');
-            assert.match(started.edit_root, /^\/Volumes\/AIT_RAM\/\.ait-repos\/[a-f0-9]+\/candidate-repository\/lt-[0-9]+$/);
-            equal(first.cwd, started.edit_root);
+            if (current) {
+              equal(initialized.repo_root, repository);
+              equal(started.worktree?.creation_kind, 'task_auto_created');
+              equal(started.worktree?.root_source, 'macos_ram_volume');
+              equal(started.worktree?.repo_root, repository);
+            } else equal(started.edit_root_source, 'managed');
+            assert.match(worktree, /^\/Volumes\/AIT_RAM\/\.ait-repos\/[a-f0-9]+\/candidate-repository\/lt-[0-9]+$/);
+            equal(first.cwd, worktree);
             equal(start.cwd, repository);
             equal(resume.cwd, repository);
-            equal(init.command, commandText(cli, ['init', '--json']));
-            equal(start.command, commandText(cli, ['task', 'start', '--from',
-              'docs/sprints/clean_host.md#clean-host/first-land', '--intent', 'Prove exact clean-host first land', '--json']));
-            equal(first.command, commandText(cli, ['task', 'finish', task, '--message',
-              'Clean-host first Snapshot', '--local', '--json', '--full']));
-            equal(resume.command, commandText(cli, ['task', 'finish', task, '--local', '--json', '--full']));
-            const accepted = { task, snapshot, target, repository, cli, receipt: landed.local_finish,
-              seed: path.join(path.dirname(started.edit_root), '.ait-internal', 'main-seed') };
-            validateCloseout(landed, accepted, false);
-            validateCloseout(resumed, accepted, true);
-            equal(landed.bound_worktree_cleanup.worktree.path, started.edit_root);
-            const shown = response(one('candidate integrated Snapshot show'));
-            equal(shown.snapshot_id, snapshot);
-            equal(shown.parent_snapshot_id, started.head_snapshot_id);
-            same(shown.files, landed.auto_snapshot.files);
+            equal(init.command, commandText(cli, outputArgs(['init'], contract)));
+            equal(start.command, commandText(cli, outputArgs(['task', 'start', '--from',
+              'docs/sprints/clean_host.md#clean-host/first-land', '--intent', 'Prove exact clean-host first land'], contract)));
+            equal(first.command, commandText(cli, outputArgs(['task', 'finish', task, '--message',
+              'Clean-host first Snapshot', '--local'], contract, true)));
+            equal(resume.command, commandText(cli, outputArgs(['task', 'finish', task, '--local'], contract, true)));
+            const accepted = { task, snapshot, target, repository, cli, contract, receipt: landed.local_finish,
+              seed: path.join(path.dirname(worktree), '.ait-internal', 'main-seed') };
+            validateMacSeedCloseout(landed, accepted, false);
+            validateMacSeedCloseout(resumed, accepted, true);
+            equal(landed.bound_worktree_cleanup.worktree.path, worktree);
+            const show = one('candidate integrated Snapshot show');
+            if (current) {
+              equal(show.cwd, repository);
+              equal(show.command, commandText(cli, ['commit', 'show', snapshot]));
+            }
+            const shown = response(show, contract, 'commit.show');
+            equal(current ? nativeCommitId(shown.commit_id) : shown.snapshot_id, snapshot);
+            equal(current ? nativeCommitId(shown.parent_commit_id) : shown.parent_snapshot_id, baseline);
+            same(shown.files, (current ? landed.auto_commit : landed.auto_snapshot).files);
             equal(resumed.repo_root_restore.plan.unchanged_count, shown.files.filter(file => file.path === 'first-land.txt').length);
             return { ...accepted, shown, original: resumed };
           }
@@ -828,19 +767,22 @@ jobs:
               run_attempt: environment.GITHUB_RUN_ATTEMPT, job: environment.GITHUB_JOB,
               image_version: environment.ImageVersion, image_os: environment.ImageOS,
               runner_name: environment.RUNNER_NAME, label: row.runner })) equal(phase.runner[field], expected);
-            const accepted = selectOriginal(phase, row);
+            const assetName = `ait-${authority.release.version}-${row.target}`;
+            const frozenCli = readFileSync(path.join('candidate/assets', assetName));
+            const contract = embeddedCliContract(frozenCli);
+            const current = contract === 'ait-cli-result/v2';
+            const accepted = selectOriginal(phase, row, contract);
             const { repository, cli, seed, task, snapshot, shown } = accepted;
             const parent = realpathSync(environment.RUNNER_TEMP);
             equal(path.dirname(path.dirname(repository)), parent);
             assert.match(path.basename(path.dirname(repository)), /^ait-clean-host-install-[a-zA-Z0-9]+$/);
             equal(realpathSync(repository), repository);
             equal(realpathSync(cli), cli);
-            const assetName = `ait-${authority.release.version}-${row.target}`;
             const assets = phase.observations.github_assets.filter(asset => asset.name === assetName);
             equal(assets.length, 1);
             equal(assets[0].source, 'frozen_candidate_stage');
             equal(assets[0].digest, 'sha256:' + digest(readFileSync(cli)));
-            equal(digest(readFileSync(path.join('candidate/assets', assetName))), digest(readFileSync(cli)));
+            equal(digest(frozenCli), digest(readFileSync(cli)));
             for (const [command, args] of [['/usr/bin/id', []], ['/usr/bin/uname', ['-a']],
               ['/usr/bin/sw_vers', []], ['/usr/bin/hdiutil', ['info']]]) probe('host-before', command, args);
             const mounts = probe('host-before', '/sbin/mount', []).stdout;
@@ -855,7 +797,10 @@ jobs:
             const planPath = path.join(repository, 'docs/sprints/clean_host.md');
             const frozenConfig = readFileSync(configPath), frozenPlan = readFileSync(planPath);
             equal(frozenPlan.toString(), '# Clean Host First Land [plan-ref: clean-host/root]\n\n## Work\n\n- [x] Materialize the exact clean-host file. [ref: clean-host/first-land]\n');
-            const cliJson = args => JSON.parse(probe('commands', cli, args, repository, [0], environment).stdout);
+            function cliJson(operation, args, full = false) {
+              const result = probe('commands', cli, outputArgs(args, contract, full), repository, [0], environment);
+              return decodeOutput(result.stdout, result.stderr, contract, operation, result.status);
+            }
             function unchangedCase() {
               same(readFileSync(configPath), frozenConfig);
               same(readFileSync(planPath), frozenPlan);
@@ -869,23 +814,33 @@ jobs:
                 equal(metadata.mode & 0o777, Number.parseInt(file.mode.slice(2), 8));
                 equal(digest(readFileSync(selected)), file.sha256);
               }
-              const state = cliJson(['status', '--json', '--full']);
-              equal(state.current_line, 'main'); equal(state.head_snapshot_id, snapshot);
+              const state = cliJson('status', ['status'], true);
+              equal(current ? state.current_branch : state.current_line, 'main');
+              equal(current ? nativeCommitId(state.head_commit_id) : state.head_snapshot_id, snapshot);
               equal(state.workspace_dirty, false); equal(state.is_worktree, false);
-              const line = cliJson(['line', 'show', 'main', '--json']);
-              equal(line.head_snapshot_id, snapshot);
-              const current = cliJson(['task', 'show', task, '--local', '--json']);
-              equal(current.status, 'completed'); same(current.local_finish, accepted.receipt);
-              const reconciliation = cliJson(['workflow', 'reconcile', '--task', task, '--dry-run', '--json']);
+              const line = cliJson('branch.show', [current ? 'branch' : 'line', 'show', 'main']);
+              if (current) equal(line.branch_name, 'main');
+              equal(current ? nativeCommitId(line.head_commit_id) : line.head_snapshot_id, snapshot);
+              const taskState = cliJson('task.show', ['task', 'show', task, '--local']);
+              if (current) equal(taskState.task_id, task);
+              equal(taskState.status, 'completed'); same(taskState.local_finish, accepted.receipt);
+              const reconciliation = cliJson('workflow.reconcile', ['workflow', 'reconcile', '--task', task, '--dry-run']);
               equal(reconciliation.status, 'completed'); equal(reconciliation.mutated, false);
-              same(reconciliation.actions ?? [], []);
+              if (current) {
+                equal(reconciliation.mode, 'dry_run');
+                equal(reconciliation.task_filter, task);
+                equal(reconciliation.receipts_created, 0);
+                if (Object.hasOwn(reconciliation, 'actions')) same(reconciliation.actions, []);
+              } else same(reconciliation.actions ?? [], []);
               same(reconciliation.findings, []); equal(reconciliation.summary.remaining_count, 0);
               equal(reconciliation.summary.total_finding_count, 0);
               equal(reconciliation.sources.workspace_lock.active, false);
               equal(reconciliation.inventory.interrupted_operation_count, 0);
               equal(reconciliation.inventory.worktree_count, 0);
               equal(reconciliation.inventory.selected_change_count, 0);
-              return state.snapshot_count;
+              const count = current ? state.commit_count : state.snapshot_count;
+              assert(Number.isSafeInteger(count) && count > 0, 'history count is unavailable');
+              return count;
             }
             const count = unchangedCase();
             probe('compile', '/usr/bin/clang', ['-dynamiclib', '-Wall', '-Wextra', '-o',
@@ -916,11 +871,12 @@ jobs:
             const ordinaryDiscovery = discovery('discovery-ordinary-parent', environment, repository);
             const observerDiscovery = discovery('discovery-observer-parent', observerEnvironment, repository);
             assert(ordinaryDiscovery && observerDiscovery, 'parent RAM discovery differs or is unavailable; see discovery logs');
-            const result = probe('commands', cli, ['task', 'finish', task, '--local', '--json', '--full'], repository, [0, 2], observerEnvironment);
-            const closeout = JSON.parse(result.stdout);
+            const result = probe('commands', cli, outputArgs(['task', 'finish', task, '--local'], contract, true),
+              repository, [0, 2], observerEnvironment);
+            const closeout = decodeOutput(result.stdout, result.stderr, contract, 'task.finish', result.status);
             assert(closeout.main_seed_sync?.reason !== 'managed_ephemeral_root_unavailable',
               'both parent discovery probes passed; actual CLI-child root selection/create error remains unobserved');
-            validateCloseout(closeout, accepted, true, result.status === 2);
+            validateMacSeedCloseout(closeout, accepted, true, result.status === 2);
             equal(unchangedCase(), count, 'diagnostic recovery created a Snapshot');
             assert(existsSync(path.join(diagnostic, 'rename.log')), 'observer injection unavailable');
             validateObservation(readFileSync(path.join(diagnostic, 'rename.log'), 'utf8'), result.pid, cli, seed);

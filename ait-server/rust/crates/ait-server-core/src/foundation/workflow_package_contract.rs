@@ -4,9 +4,121 @@ use serde_json::{Map, Value};
 
 pub const PACKAGE_CONTENT_TYPE: &str = "application/vnd.ait.workflow-package.v1+zstd";
 pub const PACKAGE_MANIFEST_CONTRACT: &str = "workflow-package/v1";
+pub const PACKAGE_V2_CONTENT_TYPE: &str = "application/vnd.ait.workflow-package.v2+zstd";
+pub const PACKAGE_V2_MANIFEST_CONTRACT: &str = "workflow-package/v2";
+pub const PACKAGE_V2_RUNNER_CONTRACT: &str = "ait.runner.workflow-package.v2";
 pub const PACKAGE_FINISH_CONTRACT: &str = "task-land-package-guarded/v1";
 pub const PACKAGE_EVIDENCE_CONTRACT: &str = "workflow-package-evidence/v1";
 pub const PACKAGE_ABANDON_CONTRACT: &str = "workflow-package-abandon/v1";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PackageFormat {
+    V1,
+    V2,
+}
+
+impl PackageFormat {
+    pub fn from_manifest_contract(contract: &str) -> Result<Self, String> {
+        match contract {
+            PACKAGE_MANIFEST_CONTRACT => Ok(Self::V1),
+            PACKAGE_V2_MANIFEST_CONTRACT => Ok(Self::V2),
+            _ => Err("Unsupported workflow package manifest contract".into()),
+        }
+    }
+
+    pub fn from_media_type(media_type: &str) -> Option<Self> {
+        match media_type {
+            PACKAGE_CONTENT_TYPE => Some(Self::V1),
+            PACKAGE_V2_CONTENT_TYPE => Some(Self::V2),
+            _ => None,
+        }
+    }
+
+    pub fn media_type(self) -> &'static str {
+        match self {
+            Self::V1 => PACKAGE_CONTENT_TYPE,
+            Self::V2 => PACKAGE_V2_CONTENT_TYPE,
+        }
+    }
+
+    pub fn source_kind(self) -> &'static str {
+        match self {
+            Self::V1 => "workflow_package",
+            Self::V2 => "workflow_package_v2",
+        }
+    }
+
+    pub fn supported_by_runner(self, contracts: &[String]) -> bool {
+        self == Self::V1
+            || contracts
+                .iter()
+                .any(|value| value == PACKAGE_V2_RUNNER_CONTRACT)
+    }
+}
+
+/// Request-only target seal. Existing response identities remain unchanged.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LineTargetPin {
+    pub target_line: String,
+    pub line_index: u32,
+}
+
+impl LineTargetPin {
+    pub fn from_expected_identity(value: &Value) -> Result<Option<Self>, String> {
+        let object = value
+            .as_object()
+            .ok_or("expected_identity must be an object")?;
+        match (object.get("target_line"), object.get("target_line_id")) {
+            (None, None) => Ok(None),
+            (Some(Value::String(name)), Some(Value::String(id)))
+                if !name.is_empty() && name.trim() == name =>
+            {
+                let line_index =
+                    crate::foundation::server_content_binary_db::server_line_index_from_id(id)
+                        .map_err(|error| error.to_string())?;
+                Ok(Some(Self {
+                    target_line: name.clone(),
+                    line_index,
+                }))
+            }
+            _ => Err(
+                "Guarded target requires paired target_line and native target_line_id strings"
+                    .into(),
+            ),
+        }
+    }
+
+    pub fn from_request(value: &Value) -> Result<Option<Self>, String> {
+        Self::from_expected_identity(
+            value
+                .get("expected_identity")
+                .ok_or("Missing expected_identity")?,
+        )
+    }
+
+    pub fn require(&self, target_line: &str, line_index: u32) -> Result<(), String> {
+        if self.target_line != target_line || self.line_index != line_index {
+            return Err(
+                "EXPECTED_TARGET_MISMATCH: original target Line name or identity differs".into(),
+            );
+        }
+        Ok(())
+    }
+}
+
+fn package_request_with_original_identity(value: &Value) -> Result<Value, String> {
+    LineTargetPin::from_request(value)?;
+    let mut request = value.clone();
+    let identity = request
+        .get_mut("expected_identity")
+        .and_then(Value::as_object_mut)
+        .ok_or("expected_identity must be an object")?;
+    identity.remove("target_line");
+    identity.remove("target_line_id");
+    // The original strict decoder still rejects foreign/extra candidate fields.
+    PackageExpectedIdentity::parse(&Value::Object(identity.clone()))?;
+    Ok(request)
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -75,8 +187,13 @@ pub struct PackageFinishRequest {
 
 impl PackageFinishRequest {
     pub fn parse(value: &Value) -> Result<Self, String> {
-        let request: Self = serde_json::from_value(value.clone())
+        let request: Self = serde_json::from_value(package_request_with_original_identity(value)?)
             .map_err(|error| format!("Invalid package finish request: {error}"))?;
+        if let Some(pin) = LineTargetPin::from_request(value)? {
+            if pin.target_line != request.target_line {
+                return Err("EXPECTED_TARGET_MISMATCH: finish target differs from its seal".into());
+            }
+        }
         request.expected_identity.validate()?;
         if request.contract != PACKAGE_FINISH_CONTRACT
             || request.idempotency_key != request.expected_identity.idempotency_key()
@@ -105,11 +222,15 @@ pub struct PackageAbandonRequest {
     pub actor_key_index: u32,
     pub expected_identity: PackageExpectedIdentity,
     pub idempotency_key: String,
+    #[serde(skip)]
+    pub(crate) target_pin: Option<LineTargetPin>,
 }
 impl PackageAbandonRequest {
     pub fn parse(value: &Value) -> Result<Self, String> {
-        let request: Self = serde_json::from_value(value.clone())
-            .map_err(|error| format!("Invalid package abandonment request: {error}"))?;
+        let mut request: Self =
+            serde_json::from_value(package_request_with_original_identity(value)?)
+                .map_err(|error| format!("Invalid package abandonment request: {error}"))?;
+        request.target_pin = LineTargetPin::from_request(value)?;
         request.expected_identity.validate()?;
         if request.contract != PACKAGE_ABANDON_CONTRACT
             || request.idempotency_key
@@ -138,7 +259,7 @@ pub struct PackageEvidenceRequest {
 
 impl PackageEvidenceRequest {
     pub fn parse(value: &Value) -> Result<Self, String> {
-        let request: Self = serde_json::from_value(value.clone())
+        let request: Self = serde_json::from_value(package_request_with_original_identity(value)?)
             .map_err(|error| format!("Invalid package evidence request: {error}"))?;
         request.expected_identity.validate()?;
         if request.contract != PACKAGE_EVIDENCE_CONTRACT

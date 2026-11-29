@@ -38,6 +38,45 @@ fn affected_bytes(state: &ServerState) -> BTreeMap<String, Option<Vec<u8>>> {
 }
 
 #[tokio::test]
+async fn summary_content_http_rejects_json_before_domain_effects() {
+    let root = TestDirectory::new("summary-content-invalid");
+    let state = fresh_state(root.path());
+    let app = build_router_with_state(state.clone());
+    register(&app, request_for(&state, 1)).await;
+    let base = "/v1/native/repository-authorities/1";
+    let (status, task) = call(&app, "POST", &format!("{base}/tasks"), Some(json!({"actor_key_index":0,"title":"Descriptions","intent":"Validate decoded description content"}))).await;
+    assert!(status.is_success(), "{task}");
+    let task_id = task["task_id"].as_str().unwrap();
+    let (status, change) = call(&app, "POST", &format!("{base}/changes"), Some(json!({"actor_key_index":0,"task_id":task_id,"title":"Description boundary","base_line":"main"}))).await;
+    assert!(status.is_success(), "{change}");
+    let path = format!(
+        "{base}/changes/{}/patchsets",
+        change["change_ref"].as_str().unwrap().replace('/', "%2F")
+    );
+    let before = affected_bytes(&state);
+    for summary in [
+        "{}",
+        "[1]",
+        "42",
+        "true",
+        "null",
+        "\"description\"",
+        "  ait-history-promotion-stage/v1 {}",
+    ] {
+        let (status, result) = call(&app, "POST", &path, Some(json!({"actor_key_index":0,"base_snapshot_id":"SNP-00000000FFFF","revision_snapshot_id":"SNP-00000000FFFE","summary":summary,"author_mode":"ai_with_human_review"}))).await;
+        assert!(!status.is_success(), "{result}");
+        assert!(result.to_string().contains("Patchset summary"), "{result}");
+        assert_eq!(affected_bytes(&state), before);
+    }
+    let (_, result) = call(&app, "POST", &path, Some(json!({"actor_key_index":0,"base_snapshot_id":"SNP-00000000FFFF","revision_snapshot_id":"SNP-00000000FFFE","summary":"  Original 原始描述\n","author_mode":"ai_with_human_review"}))).await;
+    assert!(
+        result.to_string().contains("Unknown base Snapshot"),
+        "{result}"
+    );
+    assert_eq!(affected_bytes(&state), before);
+}
+
+#[tokio::test]
 async fn actor_workflow_rejects_missing_and_invalid_actor_before_domain_effects() {
     let root = TestDirectory::new("actor-workflow-invalid");
     let state = fresh_state(root.path());

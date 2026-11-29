@@ -2,16 +2,20 @@
 
 [English](README.md) · **[简体中文](README_CN.md)** · [繁體中文](README_ZH.md)
 
+**AIT 是为多个 coding agent 协作设计的本地优先版本控制系统。**
+
+对话结束后，维护者仍能从 main 上的一项变更，查到最初的需求，以及通过审查的 commit。
+
 **当前稳定版：1.2.0。**
 
 **开发目标：1.2.1。** 源代码、依赖组件兼容性与最终产物仍在验证中。
 1.2.1 软件包与渠道可用性须待实际发布；下方安装示例选用已发布的 1.2.0。
 
-**将多个并行的 coding agent 对话，变成经过验证、可追溯的 Task。**
+**1.2.1 验收实例 Task `LT-0003`**
 
-AIT 是以本地工作为主的 CLI，适合将代码修改交给 agent、并对结果负责的个人开发者与维护者。
-它将每个需求关联到独立 worktree、通过检查的确切版本，以及发生回归时需要的历史记录。
-使用你自己的 coding agent，由你掌握任务意图与验收。
+- **Codex 审查。** 审查者对修改提出意见。
+- **OpenCode 修正。** 开发者在同一个 Task 里修改。
+- **同一个 commit。** 通过审查的是 `CMT-64E7D06BD661`，本地完成任务时应用的也是它。
 
 [![最新稳定版本](https://img.shields.io/github/v/release/weita2026/ait-native?label=stable)](https://github.com/weita2026/ait-native/releases)
 [![文档](https://img.shields.io/badge/docs-ait--native.dev-0ea5e9)](https://ait-native.dev/)
@@ -42,6 +46,27 @@ AIT 是以本地工作为主的 CLI，适合将代码修改交给 agent、并对
 - **聊天集成退役，源代码保留。** 1.2.0 不再提供独立的 `ait-agent` 与
   `ait-agent-worker`；Agent Teams 与核心 Python/Node 绑定继续支持，
   源代码、许可与历史发行保留。
+
+### 规划中的 commit 与 branch 命令
+
+匹配的开发版本将以 `commit` 与 `branch` 作为公开用语。以下示例仍属准备内容，
+已发布的稳定版仍为 1.2.0。请以实际返回的值替换 `TASK_ID` 与 `COMMIT_ID`；
+新版 CLI 以 `CMT-` 加上原有的 12 位十六进制数字显示提交 ID。
+`CMT-` 与 `SNP-` 都指向同一条提交。共享锁文件仍使用 `SNP-`。
+
+```sh
+ait commit TASK_ID -m "Keep snapshot and line literally"
+ait commit show COMMIT_ID
+ait branch create demo/snapshot-line --from-commit COMMIT_ID
+ait branch switch demo/snapshot-line
+ait branch switch main --restore
+```
+
+`branch switch` 选择分支。加上 `--restore` 即可还原文件。
+扩展后的 1.2.1 目标会在 stdout 输出一份 `ait-cli-result/v2` JSON 结果。
+执行时省略 `--json`、`--full` 和 `--include-text`，符合条件的文本差异会默认输出。
+已有捕获保留生成时的契约。`snapshot`、`line` 等兼容输入保留至公告的 breaking release。
+消费端切换与发布须先完成同一来源的 Core、Node、Python 验收。
 
 ## Agent Teams 如何运作
 
@@ -75,10 +100,11 @@ Teams 开启时，由 Developer rebase 并解决范围内冲突，Reviewer 在 f
 
 ## 走完一个 AIT 任务
 
-[![AIT Task 实际录制：初始化、开始隔离工作、测试、完成并追溯结果](https://ait-native.dev/public/tour/ait-task-tour.gif)](https://ait-native.dev/zh-cn/demo/#in-action)
+[![LT-0003：OpenCode 修改、Codex 审查与同一个本地应用 commit](https://ait-native.dev/public/tour/1.2.1/zh-cn/ait-task-tour.gif)](https://ait-native.dev/zh-cn/demo/#in-action)
 
-这是 2026-09-07 实际执行 AIT 命令的录制，剪辑成 33 秒的回放，展示一个 Task 如何完成下方可下载的同一个示例。
-路径已简化；播放时间不是性能测量。
+这是上述 LT-0003 审查与本地完成记录的编辑后回放：通过审查与本地应用的是同一个 commit。
+1.2.1 回放仍属分期准备，可用性根据实际发布与网站部署更新。播放时间不是性能测量。
+下方已发布的 1.2.0 第一个 Task 教程保留其原有版本和范围。
 [观看附字幕与完整文字记录的版本](https://ait-native.dev/zh-cn/demo/#in-action)。
 
 若要了解多个 Task，请查看另外提供的
@@ -288,11 +314,18 @@ Coding agent 负责实现及选定的检查；AIT 管理任务生命周期，并
 
 Agent Teams、sprint 绑定与 Local/Remote 范围各自独立。
 全新 `ait init` 默认启用 Agent Teams；已有仓库保留原设置，仍需受支持的 agent host 准备可用对话。
-`ait team contacts --json` 提供绑定与原生可用性；`ait team session ensure` 准备已有成员，
+`ait team contacts` 提供绑定与原生可用性；`ait team session ensure` 准备已有成员，
 不等于派发工作，也不提供桌面执行状态。准备 Reviewer 对话需要 server registration。
 
 自动 session 准备与检查目前使用原生 Codex host。AIT 也会生成 `CLAUDE.md` 仓库指引；
-实际 Claude host 编排、混合 provider 派送与移动工作流仍推迟且未通过资格验证。
+1.2.1 准备中，一组隔离的 Codex/OpenCode 对话已完成指定范围的双向消息交换与 Local Task。
+此证据仅涵盖该组对话与操作。
+
+一组隔离的 Claude/OpenCode 对话使用同一个 Core 候选版本（`CMT-75997D091452`）完成一次原生双向消息交换。
+原 Claude 对话也使用同一候选版本，分别通过已有绑定沿用与角色确认检查。角色确认返回 `instructions: null`。
+首次启用仍待验证。
+
+external-PM 回程尚未实现。一般的 live Claude host 编排与移动工作流仍未通过资格验证。
 生成指引与未完成的 benchmark 不能证明 Claude host 已通过验证。
 
 Agent Teams 与配置参考：
@@ -302,7 +335,7 @@ Agent Teams 与配置参考：
 保留已发布版本的范围。目前生成的 Claude 指引要求明确指定安全的 `--edit-root`，
 AGENTS 指引则可使用返回的目录。请遵循实际安装版本的 harness 说明。
 
-依生成指示执行 `ait task start`、`ait snapshot create` 检查点、`ait plan sync` Markdown 沿革，
+已发布的 1.2.0 依生成指示执行 `ait task start`、`ait snapshot create` 检查点、`ait plan sync` Markdown 沿革，
 以及适用的 `ait task finish` 或 `ait workflow finish`。团队所需的独立审查与 finish 由指派的 Reviewer 负责。
 Remote `ait workflow ready` 只读检查 readiness；加 `--apply` 才准备 candidate，后续 CI 与 guarded finish
 保留实际返回的确切 identity。Server 在 formal acceptance 前重启后，可经明确的 ready apply
@@ -313,7 +346,7 @@ Remote `ait workflow ready` 只读检查 readiness；加 `--apply` 才准备 can
 - [Python CLI/API](https://ait-native.dev/zh-cn/technical/1.2.1/integrations/python/)与[Node.js CLI/API](https://ait-native.dev/zh-cn/technical/1.2.1/integrations/node/)
 - [组件](https://ait-native.dev/zh-cn/components/)与[发行状态](https://ait-native.dev/zh-cn/proof/)
 
-源代码目标：**v1.2.1**。`ait-monorepo-source.json` 记录导出的组件 Snapshot。
+源代码目标：**v1.2.0**。`ait-monorepo-source.json` 记录导出的组件 Snapshot。
 软件包渠道可用性请参阅[发行状态](https://ait-native.dev/zh-cn/proof/)。
 
 <details>

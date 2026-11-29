@@ -123,7 +123,7 @@ pub fn land_show(
     remote_name: Option<&str>,
     repo_name_override: Option<&str>,
 ) -> Result<JsonValue, String> {
-    guard_no_planning_only_artifact_drift(repo, "ait land retry")?;
+    guard_no_planning_only_artifact_drift(repo, "submission inspection")?;
     let (remote_row, repo_name) = remote_context(repo, remote_name, repo_name_override)?;
     let mut closeout_remote = http_closeout_remote(repo, &remote_row)?;
     land_show_with_closeout_remote(&mut closeout_remote, submission_id, &repo_name)

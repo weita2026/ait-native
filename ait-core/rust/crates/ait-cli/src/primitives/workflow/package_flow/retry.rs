@@ -14,6 +14,7 @@ struct LocalAnchor {
     target: String,
     original_final: String,
     mapped: Option<String>,
+    mapped_remote: Option<String>,
 }
 
 struct Candidate {
@@ -46,6 +47,7 @@ fn local_anchor(repo: &RepoRuntime, reference: &str) -> Result<Option<LocalAncho
         target: required_string_field(&receipt, "target_line")?,
         original_final: required_string_field(&receipt, "landed_snapshot_id")?,
         mapped: string_field(&task, "published_task_id"),
+        mapped_remote: string_field(&task, "published_remote_name"),
     }))
 }
 
@@ -118,53 +120,84 @@ fn verify_known_original_metadata(
     Ok(())
 }
 
-fn candidate_from_task(
+pub(super) fn native_accepted_without_packet(
     client: &mut PlanHttpClientManager,
     repo_name: &str,
     repository: u32,
+    reference: &str,
     task_id: &str,
     task: JsonValue,
-) -> Result<Candidate, String> {
+    requested_mode: Option<&str>,
+) -> Result<JsonValue, String> {
     let receipt = receipt(&task, task_id, repository)?;
     let patchset_id = required_string_field(&receipt, "patchset_id")?;
-    let patchset = client
-        .get_patchset(&patchset_id, Some(repo_name), None)
-        .map_err(|error| error.to_string())?;
-    let row = package_response_data(&patchset)?;
-    let summary = required_string_field(row, "summary")?;
-    let raw = summary
-        .strip_prefix("ait-history-promotion/v1 ")
-        .ok_or("Original aggregate manifest is unavailable")?;
-    let manifest = crate::json_support::parse_value(raw, "Invalid original aggregate manifest")?;
-    let key = required_string_field(&manifest, "idempotency_key")?;
-    let key = key
-        .strip_prefix("workflow-package:")
-        .ok_or("The successful receipt is not an original package execution")?;
-    let (hash, job) = key
-        .split_once(':')
-        .ok_or("Original package key is malformed")?;
-    let worker_job_index = job
-        .parse::<u32>()
-        .map_err(|_| "Original package Job is invalid")?;
-    if worker_job_index.to_string() != job {
-        return Err("Original package Job is not canonical".into());
-    }
-    let identity = PackageWorkflowExpectedIdentity {
+    let submission_id = required_string_field(&receipt, "submission_id")?;
+    let formal = ait_core::workflow_expected_identity::WorkflowExpectedIdentity {
         repository_index: repository,
-        package_hash: hash.into(),
-        worker_job_index,
+        patchset_id: patchset_id.clone(),
         base_snapshot_id: required_string_field(&receipt, "base_snapshot_id")?,
         revision_snapshot_id: required_string_field(&receipt, "revision_snapshot_id")?,
     };
-    identity.validate()?;
-    Ok(Candidate {
-        identity,
-        target: required_string_field(&receipt, "target_line")?,
-        job: None,
-        snapshot: None,
-        task: Some(task),
-        patchset: Some(patchset),
-    })
+    let patchset = client
+        .get_patchset(&patchset_id, Some(repo_name), None)
+        .map_err(|error| error.to_string())?;
+    let patchset = package_response_data(&patchset)?;
+    formal.validate_patchset(repository, patchset)?;
+    if patchset["task_id"].as_str() != Some(task_id)
+        || ["change_id", "change_ref"].iter().any(|field| {
+            patchset
+                .get(field)
+                .is_some_and(|value| Some(value) != receipt.get(field))
+        })
+    {
+        return Err("Native accepted Patchset owner differs from its successful receipt".into());
+    }
+    ait_core::workflow_expected_identity::validate_patchset_reference_owner(
+        &patchset_id,
+        task_id,
+        None,
+    )?;
+    let land = client
+        .get_land(&submission_id, Some(repo_name))
+        .map_err(|error| error.to_string())?;
+    let land = package_response_data(&land)?;
+    for field in [
+        "task_id",
+        "patchset_id",
+        "submission_id",
+        "status",
+        "target_line",
+        "target_line_index",
+        "base_snapshot_id",
+        "revision_snapshot_id",
+        "pre_land_target_snapshot_id",
+        "landed_snapshot_id",
+        "mode",
+        "change_ref",
+    ] {
+        if land.get(field) != receipt.get(field) {
+            return Err("Native successful receipt and Land identity differ".into());
+        }
+    }
+    if land["repository_index"].as_u64() != Some(u64::from(repository)) {
+        return Err("Native successful Land belongs to another Repository".into());
+    }
+    let mut output = apply::state(reference, None, "restore_publication_mappings",
+        "The mapped Remote Task has a proven native successful finish. Original packet identity, complete source mapping and cleanup are not established. Preserve that acceptance; do not prepare, rerun CI, apply again or infer missing Local mappings.");
+    output["apply_status"] = json!("partial");
+    output["closeout_status"] = json!("partial");
+    output["expected_identity"] = JsonValue::Null;
+    output["package_identity_verified"] = json!(false);
+    output["package_identity_error"] = json!("The original package hash and Job cannot be reconstructed from description text or a native result tuple.");
+    if requested_mode.is_some_and(|mode| patchset["author_mode"].as_str() != Some(mode)) {
+        output["package_identity_error"] = json!("The requested author mode does not match a proven original mode. Native acceptance remains confirmed; no replacement is authorized.");
+    }
+    output["remote_task_id"] = json!(task_id);
+    output["patchset_id"] = json!(patchset_id);
+    output["submission_id"] = json!(submission_id);
+    output["native_expected_identity"] = json!(formal);
+    output["native_receipt"] = receipt;
+    Ok(output)
 }
 
 fn cached(value: &Option<JsonValue>, field: &str, id: &str) -> Option<JsonValue> {
@@ -180,6 +213,7 @@ fn lookup(
     client: &mut PlanHttpClientManager,
     repo_name: &str,
     candidate: &mut Candidate,
+    target: Option<&WorkflowTargetIdentity>,
 ) -> PackageCompletion {
     let identity = candidate.identity.clone();
     lookup_package_completion(
@@ -222,9 +256,29 @@ fn lookup(
                     candidate.task = Some(value.clone());
                     Ok(value)
                 }
-                PackageReadResource::Land(id) => client
-                    .get_land(&id, Some(repo_name))
-                    .map_err(|error| error.to_string()),
+                PackageReadResource::Land(id) => {
+                    let value = client
+                        .get_land(&id, Some(repo_name))
+                        .map_err(|error| error.to_string())?;
+                    if let Some(target) = target {
+                        let row = package_response_data(&value)?;
+                        let index = row["target_line_index"]
+                            .as_u64()
+                            .and_then(|index| u32::try_from(index).ok())
+                            .ok_or("Successful Land lacks its native target index")?;
+                        let recorded = WorkflowTargetIdentity::from_native_index(
+                            required_string_field(row, "target_line")?,
+                            index,
+                        )?;
+                        if &recorded != target {
+                            return Err(
+                                "The successful Land has a different original target identity"
+                                    .into(),
+                            );
+                        }
+                    }
+                    Ok(value)
+                }
                 PackageReadResource::Patchset(id) => {
                     if let Some(value) = cached(&candidate.patchset, "patchset_id", &id) {
                         return Ok(value);
@@ -246,6 +300,64 @@ pub(crate) fn workflow_package_accepted_retry(
     reference: &str,
     remote_name: Option<&str>,
     expected: Option<&PackageWorkflowExpectedIdentity>,
+    explicit_author_mode: Option<&str>,
+    allow_ready_reprepare: bool,
+    apply_accepted_finish: bool,
+) -> Result<Option<JsonValue>, String> {
+    let mut result = workflow_package_accepted_retry_impl(
+        repo,
+        reference,
+        remote_name,
+        expected,
+        None,
+        explicit_author_mode,
+        allow_ready_reprepare,
+        apply_accepted_finish,
+    )?;
+    if let Some(result) = result.as_mut() {
+        source_history_unavailable(result);
+    }
+    Ok(result)
+}
+
+pub fn workflow_package_accepted_retry_with_target(
+    repo: &RepoRuntime,
+    reference: &str,
+    remote_name: Option<&str>,
+    expected: &WorkflowProcessPackageExpectedIdentity,
+    explicit_author_mode: Option<&str>,
+    allow_ready_reprepare: bool,
+    apply_accepted_finish: bool,
+) -> Result<Option<JsonValue>, String> {
+    expected.validate()?;
+    let target = expected.target_identity();
+    let mut result = workflow_package_accepted_retry_impl(
+        repo,
+        reference,
+        remote_name,
+        Some(&expected.native_identity()),
+        Some(&target),
+        explicit_author_mode,
+        allow_ready_reprepare,
+        apply_accepted_finish,
+    )?;
+    if let Some(result) = result.as_mut() {
+        target::project_process_identity(result, Some(&target))?;
+        source_history_unavailable(result);
+    }
+    Ok(result)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "retry keeps target pins distinct from native package identity and recovery intent"
+)]
+fn workflow_package_accepted_retry_impl(
+    repo: &RepoRuntime,
+    reference: &str,
+    remote_name: Option<&str>,
+    expected: Option<&PackageWorkflowExpectedIdentity>,
+    target_identity: Option<&WorkflowTargetIdentity>,
     explicit_author_mode: Option<&str>,
     allow_ready_reprepare: bool,
     apply_accepted_finish: bool,
@@ -293,7 +405,7 @@ pub(crate) fn workflow_package_accepted_retry(
             "Selected origin returned a different or unavailable Repository authority.",
         ));
     }
-    let candidate = if let Some(identity) = expected {
+    let candidate: Result<Candidate, String> = if let Some(identity) = expected {
         identity.validate()?;
         let mut candidate = Candidate {
             identity: identity.clone(),
@@ -379,15 +491,35 @@ pub(crate) fn workflow_package_accepted_retry(
                 Err(error) => Err(format!("Original source authority is unavailable: {error}")),
             }
         ;
-        owner.and_then(|(owner, snapshot)| {
+        let native = owner.and_then(|(owner, _snapshot)| {
             let task = client
                 .get_task(&owner, Some(&repo_name))
                 .map_err(|error| error.to_string())?;
-            let mut candidate =
-                candidate_from_task(&mut client, &repo_name, repository, &owner, task)?;
-            candidate.snapshot = snapshot;
-            Ok(candidate)
-        })
+            // Mapping a side source during main publication does not land
+            // the side branch. Only fresh ready may use this open owner.
+            if allow_ready_reprepare
+                && anchor.target != "main"
+                && anchor.mapped.as_deref() == Some(owner.as_str())
+                && anchor.mapped_remote.as_deref() == Some(remote.name.as_str())
+                && authority::unlanded_mapping(&task, &owner, repository, &repo_name)?
+            {
+                return Ok(None);
+            }
+            native_accepted_without_packet(
+                &mut client,
+                &repo_name,
+                repository,
+                reference,
+                &owner,
+                task,
+                explicit_author_mode,
+            )
+            .map(Some)
+        });
+        return match native {
+            Ok(result) => Ok(result),
+            Err(error) => Ok(stopped(None, &error)),
+        };
     };
     let mut candidate = match candidate {
         Ok(candidate) => candidate,
@@ -402,7 +534,12 @@ pub(crate) fn workflow_package_accepted_retry(
             "The original Local receipt and formal candidate target different Lines.",
         ));
     }
-    let completion = lookup(&mut client, &repo_name, &mut candidate);
+    if let Some(target) = target_identity {
+        if target.target_line != candidate.target && !candidate.target.is_empty() {
+            return Ok(stopped(Some(&candidate.identity), "EXPECTED_CANDIDATE_MISMATCH: original receipt and supplied target pair disagree; no target lookup or mutation was attempted."));
+        }
+    }
+    let completion = lookup(&mut client, &repo_name, &mut candidate, target_identity);
     if !completion.is_accepted() {
         // This permits only the explicit ready handler to ask Server to check
         // reset/source eligibility. Null execution itself grants no allocation.
@@ -479,8 +616,15 @@ pub(crate) fn workflow_package_accepted_retry(
         }
     }
     if apply_accepted_finish {
-        return apply::reconcile_accepted_finish(repo, reference, &remote, &repo_name, &completion)
-            .map(Some);
+        return apply::reconcile_accepted_finish(
+            repo,
+            reference,
+            &remote,
+            &repo_name,
+            &completion,
+            target_identity,
+        )
+        .map(Some);
     }
     let mut output = apply::accepted_mapping_pending(reference, &completion)
         .expect("formal GET proves acceptance without complete source membership");

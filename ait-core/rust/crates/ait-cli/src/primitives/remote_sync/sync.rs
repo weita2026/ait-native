@@ -1998,7 +1998,7 @@ where
         None => repo.current_line_name()?,
     };
     if resolved_line_name.is_empty() {
-        return Err("Current line is not configured; pass --line.".to_string());
+        return Err("Current branch is not configured; pass --line.".to_string());
     }
     backend.pull_line(
         repo,
@@ -2097,7 +2097,7 @@ where
         let remote_flag = format!("--remote {remote_name}");
         let tracking_line = format!("remote/{remote_name}/{line_name}");
         return Err(format!(
-            "Local line {line_name} at {} and remote {remote_name}/{line_name} at {} have diverged. Imported {imported_snapshots} missing Snapshot(s); no line or workspace was moved. Choose merge: `ait pull {remote_flag} --line {line_name} --merge --restore`; or rebase: `ait line create {tracking_line} --from-snapshot {}` then `ait worktree rebase --onto {tracking_line}`.",
+            "Local branch {line_name} at {} and remote {remote_name}/{line_name} at {} have diverged. Imported {imported_snapshots} missing commit(s); no branch or workspace was moved. Choose merge: `ait pull {remote_flag} --branch {line_name} --merge --restore`; or rebase: `ait branch create {tracking_line} --from-commit {}` then `ait worktree rebase --onto {tracking_line}`.",
             previous_line_head_snapshot_id.as_deref().unwrap_or("none"),
             head_snapshot_id.as_deref().unwrap_or("none"),
             head_snapshot_id.as_deref().unwrap_or("none"),
@@ -2364,7 +2364,7 @@ where
         None => repo.current_line_name()?,
     };
     if resolved_line_name.is_empty() {
-        return Err("Current line is not configured; pass --line.".to_string());
+        return Err("Current branch is not configured; pass --line.".to_string());
     }
     backend.push_line(repo, &remote_row, &repo_name, &resolved_line_name)
 }
@@ -2632,22 +2632,22 @@ where
     )
 }
 
-fn default_line_push_governed_change_ref(
+fn line_push_governed_source_ref(
     repo: &RepoRuntime,
+    line_name: &str,
     local_head_snapshot_id: Option<&str>,
 ) -> Result<Option<String>, String> {
     let Some(local_head_snapshot_id) = normalized_text(local_head_snapshot_id) else {
         return Ok(None);
     };
     let change_store = repo.change_store()?;
-    let default_line_name = repo.default_line_name();
     let mut matching_changes = Vec::new();
     for change in list_changes_with_change_store(&change_store).map_err(|err| err.to_string())? {
         if string_field(&change, "status").as_deref() != Some("landed")
             || string_field(&change, "target_line")
                 .or_else(|| string_field(&change, "base_line"))
                 .as_deref()
-                != Some(default_line_name.as_str())
+                != Some(line_name)
         {
             continue;
         }
@@ -2670,6 +2670,25 @@ fn default_line_push_governed_change_ref(
             .unwrap_or(change_id);
         matching_changes.push((distance, change_ref));
     }
+    let tasks = repo.task_store()?;
+    for task in
+        ait_core::task_store::TaskStore::list_tasks(&tasks).map_err(|error| error.to_string())?
+    {
+        let receipt = &task["local_finish"];
+        if task["status"].as_str() != Some("completed")
+            || receipt["target_line"].as_str() != Some(line_name)
+        {
+            continue;
+        }
+        let Some(result) = receipt["landed_snapshot_id"].as_str() else {
+            continue;
+        };
+        if let Some(distance) =
+            snapshot_distance_if_ancestor(repo, Some(result), Some(&local_head_snapshot_id))?
+        {
+            matching_changes.push((distance, required_string_field(&task, "task_id")?));
+        }
+    }
     matching_changes.sort();
     Ok(matching_changes
         .into_iter()
@@ -2677,18 +2696,18 @@ fn default_line_push_governed_change_ref(
         .map(|(_, change_ref)| change_ref))
 }
 
-fn require_default_line_push_authority(
+fn require_line_push_authority(
     repo: &RepoRuntime,
     remote_name: &str,
     line_name: &str,
     local_head_snapshot_id: Option<&str>,
     remote_head_snapshot_id: Option<&str>,
 ) -> Result<(), String> {
-    if line_name != repo.default_line_name() || remote_head_snapshot_id == local_head_snapshot_id {
+    if remote_head_snapshot_id == local_head_snapshot_id {
         return Ok(());
     }
     let governed_change_ref = if remote_head_snapshot_id.is_none() {
-        default_line_push_governed_change_ref(repo, local_head_snapshot_id)?
+        line_push_governed_source_ref(repo, line_name, local_head_snapshot_id)?
     } else {
         None
     };
@@ -2712,7 +2731,7 @@ fn require_default_line_push_authority(
         local_head = local_head_snapshot_id.unwrap_or("none"),
         governed_task = governed_change_ref
             .as_deref()
-            .and_then(|change_ref| change_ref.split_once('/').map(|(task_id, _)| task_id))
+            .and_then(|reference| reference.split('/').next())
             .map(|task_id| format!(" Local head contains finished Task {task_id}; use that Task as the governed promotion subject"))
             .unwrap_or_default(),
     ))
@@ -2749,7 +2768,7 @@ where
     let expected_remote_head_snapshot_id = expected_remote_line
         .as_ref()
         .and_then(|line| string_field(line, "head_snapshot_id"));
-    require_default_line_push_authority(
+    require_line_push_authority(
         repo,
         remote_name,
         line_name,
@@ -3003,65 +3022,46 @@ where
     };
     let remote_sync_capabilities =
         RemoteSyncCapabilities::from_server_payload(Some(&remote_repository));
-    let (line_updated, skipped_reason, mut sync) = if line_name == base_line {
-        (
-            false,
-            Some("current line is the change base line"),
-            upload_snapshot_chain_to_remote_with_task_remote_and_capabilities(
-                repo,
-                task_remote,
-                repo_name,
-                revision_snapshot_id,
-                Some(line_name),
-                &remote_sync_capabilities,
-            )?,
-        )
+    let authoring_line = line_name != base_line && line_name != repo.default_line_name();
+    let skipped_reason = if line_name == base_line {
+        "current branch is the Change base branch"
     } else if line_name == repo.default_line_name() {
-        (
-            false,
-            Some("current line is the default integration line"),
-            upload_snapshot_chain_to_remote_with_task_remote_and_capabilities(
-                repo,
-                task_remote,
-                repo_name,
-                revision_snapshot_id,
-                Some(line_name),
-                &remote_sync_capabilities,
-            )?,
-        )
+        "current branch is the default integration branch"
     } else {
-        let remote_base_head_snapshot_id = {
-            let _range = perfetto_range!("ait.workflow_ready.publish.base_head");
-            remote_sync_line_head_with_task_remote(task_remote, repo_name, base_line)?
-        };
-        let zstd_bulk_boundary_snapshot_id = {
-            let _range = perfetto_range!("ait.workflow_ready.publish.bulk_boundary");
-            normalized_text(remote_base_head_snapshot_id.as_deref())
-        };
-        (
-            true,
-            None,
-            push_line_to_remote_with_task_remote_and_capabilities_and_zstd_boundary(
-                repo,
-                task_remote,
-                remote_name,
-                repo_name,
-                line_name,
-                &remote_sync_capabilities,
-                zstd_bulk_boundary_snapshot_id.as_deref(),
-            )?,
-        )
+        "Task publication uploads content without moving a branch"
+    };
+    // Native Task capture owns Snapshot membership. Publishing a candidate
+    // transfers immutable content and never advances an integration/authoring ref.
+    let existing_head = authoring_line
+        && remote_sync_present_snapshot_ids_with_task_remote(
+            task_remote,
+            repo_name,
+            &[revision_snapshot_id.to_string()],
+        )?
+        .contains(revision_snapshot_id);
+    let mut sync = if existing_head {
+        json!({"repo_name":repo_name,"checked_snapshots":1,"uploaded_snapshots":0,"skipped_snapshots":1,"sync_scope":"snapshot_content_only","sync_reason":"head_snapshot_already_present"})
+    } else {
+        upload_snapshot_chain_to_remote_with_task_remote_and_capabilities(
+            repo,
+            task_remote,
+            repo_name,
+            revision_snapshot_id,
+            Some(line_name),
+            &remote_sync_capabilities,
+        )?
     };
     let payload = sync
         .as_object_mut()
         .ok_or_else(|| "patchset snapshot sync payload is malformed".to_string())?;
     payload.insert("line".to_string(), json!(line_name));
-    payload.insert("line_updated".to_string(), json!(line_updated));
+    if authoring_line {
+        payload.insert("remote".to_string(), json!(remote_name));
+    }
+    payload.insert("line_updated".to_string(), json!(false));
     payload.insert(
         "line_update_skipped_reason".to_string(),
-        skipped_reason
-            .map(JsonValue::from)
-            .unwrap_or(JsonValue::Null),
+        json!(skipped_reason),
     );
     payload.insert("head_snapshot_id".to_string(), json!(revision_snapshot_id));
     payload.insert("remote_repository".to_string(), remote_repository);

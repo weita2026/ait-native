@@ -138,13 +138,14 @@ def read_project() -> dict[str, object]:
 
 
 def snapshot_id(value: object) -> str | None:
+    """Return the native identity for a typed release or dependency reference."""
     if (
         isinstance(value, str)
         and len(value) == 16
-        and value.startswith("SNP-")
+        and value.startswith(("SNP-", "CMT-"))
         and all(character in "0123456789ABCDEF" for character in value[4:])
     ):
-        return value
+        return "SNP-" + value[4:]
     return None
 
 
@@ -293,13 +294,15 @@ def validate_external_materialization(root: Path, manifest_path: Path) -> None:
         "name",
         "repo_name",
         "repository_index",
-        "snapshot",
         "materialize_to",
     ):
         if marker.get(field) != node.get(field):
             raise ReleaseAdapterError(
                 f"external marker field {field!r} does not match ait-external.lock"
             )
+    locked_snapshot = snapshot_id(node.get("snapshot"))
+    if locked_snapshot is None or snapshot_id(marker.get("snapshot")) != locked_snapshot:
+        raise ReleaseAdapterError("external marker field 'snapshot' does not match ait-external.lock")
     if not manifest_path.is_file() or manifest_path.is_symlink():
         raise ReleaseAdapterError("locked ait-py Cargo.toml is missing")
 
@@ -1291,12 +1294,15 @@ def verify_wheel(wheel: Path, target: str, version: str, *, distribution: str = 
 
 def installed_smoke_code(version: str, *, distribution: str = "ait-python") -> str:
     return f"""
+if not __debug__:
+    raise RuntimeError('Python wheel smoke requires assertions; unset PYTHONOPTIMIZE and omit -O')
 from importlib.metadata import distribution, version
 from pathlib import Path
 import sys
 import ait_py
 import ait_py.ait_py as native
 import ait_python
+from ait_python._cli_control import metadata as cli_metadata
 
 assert version({distribution!r}) == {version!r}
 assert ait_python.__version__ == {version!r}
@@ -1306,9 +1312,11 @@ assert {{entry.name: entry.value for entry in distribution({distribution!r}).ent
         if entry.group == 'console_scripts'}} == {{'ait': 'ait_python.cli:main'}}
 runtime = ait_python.NativeRuntime()
 info = runtime.binding_info()
+assert info['version'] == {version!r}, 'Installed Core version does not match the release'
 assert info['runtime_authority'] == 'rust'
 assert info['supported_surfaces'] == ['ait-core']
 assert info['process_transport_allowed'] is False
+assert cli_metadata() == runtime.call('cli_command_inventory'), 'Packaged CLI metadata does not match installed Core inventory'
 assert runtime.call('transport_envelope_ir_version')
 assert isinstance(runtime.call('runtime_binding_state_default_payload'), dict)
 assert isinstance(runtime.call('worker_manifest_default_config'), dict)
@@ -1367,7 +1375,7 @@ def smoke_release(target: str, version: str) -> dict[str, object]:
     cli_environment = environment.copy()
     cli_environment["PATH"] = str(console.parent)
     run_command([str(console), "--version"], cli_environment)
-    run_command([str(console), "doctor", "plan-authority", "--json"], cli_environment)
+    run_command([str(console), "doctor", "plan-authority"], cli_environment)
     run_command([str(python), "-m", "pip", "check"], environment)
     return {
         "action": "smoke",

@@ -1,3 +1,5 @@
+#[path = "support/cli_result.rs"]
+mod cli_result_contract;
 use std::fs;
 use std::path::Path;
 #[cfg(unix)]
@@ -288,7 +290,9 @@ fn root_ait_agent_namespace_is_absent() {
         .args(["agent", "--help"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("unrecognized subcommand 'agent'"));
+        .stdout(cli_result_contract::error_message(
+            predicate::str::contains("unrecognized subcommand 'agent'"),
+        ));
 }
 
 #[test]

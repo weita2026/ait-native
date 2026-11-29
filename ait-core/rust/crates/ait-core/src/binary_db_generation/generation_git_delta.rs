@@ -128,13 +128,15 @@ fn resume_repack(
         fs::File::open(&root)
             .and_then(|f| f.sync_all())
             .map_err(|e| e.to_string())?;
-        eprintln!("whole-pack reset: restored {} original locators; all prior packs/member/index slots retained", baseline.rewritten.len());
+        crate::native_diagnostic!("info","binary_db_maintenance","whole-pack reset: restored {} original locators; all prior packs/member/index slots retained", baseline.rewritten.len());
         baseline.rewritten.clear();
         baseline.delta_members = 0;
         baseline.added_pack_bytes = 0;
     }
     baseline.guard_seconds = started.elapsed().as_secs_f64();
-    eprintln!(
+    crate::native_diagnostic!(
+        "info",
+        "binary_db_maintenance",
         "delta-resume guard passed: recovered_locators={} seconds={:.3}",
         baseline.rewritten.len(),
         baseline.guard_seconds
@@ -329,7 +331,7 @@ fn repack_captured_generation(
             added_pack_bytes += stored;
         }
         if (group_number + 1).is_multiple_of(10) {
-            eprintln!("whole-pack repack groups={} objects={processed}/{} locators={} deltas={delta_members} added_bytes={added_pack_bytes} seconds={:.3}", group_number+1, rows.len(), rewritten.len(), started.elapsed().as_secs_f64());
+            crate::native_diagnostic!("info","binary_db_maintenance","whole-pack repack groups={} objects={processed}/{} locators={} deltas={delta_members} added_bytes={added_pack_bytes} seconds={:.3}", group_number+1, rows.len(), rewritten.len(), started.elapsed().as_secs_f64());
         }
     }
     let after = fs::read(local.join("blob.bin")).map_err(|e| e.to_string())?;
@@ -371,7 +373,7 @@ fn repack_captured_generation(
     if let Some(b) = &baseline {
         verify_source_unchanged(b)?;
     }
-    eprintln!("delta-repack complete: objects={processed} locators={} deltas={delta_members} seconds={repack_seconds:.3}; sealing", rewritten.len());
+    crate::native_diagnostic!("info","binary_db_maintenance","delta-repack complete: objects={processed} locators={} deltas={delta_members} seconds={repack_seconds:.3}; sealing", rewritten.len());
     #[cfg(test)]
     if let Some(marker) = std::env::var_os("AIT_GIT_DELTA_STAGE_PAUSE") {
         fs::write(marker, b"inactive replacement locators ready before seal")

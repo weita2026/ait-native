@@ -6,34 +6,76 @@ pub fn task_abandon(
     local: bool,
     remote_name: Option<&str>,
 ) -> Result<JsonValue, String> {
+    let task = task_abandon_with_closeout(repo, task_id, local, remote_name)?;
+    if task["closeout_status"].as_str() == Some("partial") {
+        return Err(format!("Task {task_id} is abandoned, but owned worktree cleanup is incomplete: {}. Retry `ait task abandon {task_id} --local` after resolving the blocker.",
+            task["bound_worktree_cleanup"]["error"].as_str().unwrap_or("Cleanup did not complete")));
+    }
+    Ok(task)
+}
+
+pub(crate) fn task_abandon_with_closeout(
+    repo: &RepoRuntime,
+    task_id: &str,
+    local: bool,
+    remote_name: Option<&str>,
+) -> Result<JsonValue, String> {
     if repo.task_uses_local_scope(local, remote_name)? {
         let root = crate::primitives::workflow::workflow_root_repo(repo)?;
         let _root_writer =
             crate::workspace_lock::WorkspaceCommandLock::try_acquire(&root, "ait task abandon")?;
         let task_store = root.task_store()?;
         let change_store = root.change_store()?;
-        let already_abandoned = task_abandon_preflight(
-            &task_local_read_with_task_store(&task_store, task_id)?,
-            task_id,
-        )?;
+        let original = task_local_read_with_task_store(&task_store, task_id)?;
+        let already_abandoned = task_abandon_preflight(&original, task_id)?;
         if !already_abandoned {
             guard_task_pending_finish(&root, task_id)?;
         }
-        let cleanup = super::abandon_cleanup::prepare(&root, repo, task_id)?;
+        let cleanup = match super::abandon_cleanup::prepare(&root, repo, task_id) {
+            Ok(cleanup) => cleanup,
+            Err(error) if already_abandoned => {
+                return Ok(abandoned_task_result(original, Err(error), true))
+            }
+            Err(error) => return Err(error),
+        };
         if already_abandoned {
-            cleanup.guard_pending_finish(&root)?;
+            if let Err(error) = cleanup.guard_pending_finish(&root) {
+                return Ok(abandoned_task_result(original, Err(error), true));
+            }
         }
-        let mut task = task_abandon_local_with_stores(&task_store, &change_store, task_id)?;
-        task["bound_worktree_cleanup"] = cleanup.finish(&root).map_err(|error| format!(
-            "Task {task_id} is abandoned, but owned worktree cleanup is incomplete: {error}. Retry `ait task abandon {task_id} --local` after resolving the blocker."
-        ))?;
-        task["already_abandoned"] = json!(already_abandoned);
-        return Ok(task);
+        let task = task_abandon_local_with_stores(&task_store, &change_store, task_id)?;
+        return Ok(abandoned_task_result(
+            task,
+            cleanup.finish(&root),
+            already_abandoned,
+        ));
     }
     let (remote_row, repo_name) = remote_context(repo, remote_name, None)?;
     let mut task_remote = http_task_remote(repo, &remote_row)?;
     let mut closeout_remote = http_closeout_remote(repo, &remote_row)?;
     task_abandon_remote_with_remotes(&mut task_remote, &mut closeout_remote, &repo_name, task_id)
+}
+
+fn abandoned_task_result(
+    mut task: JsonValue,
+    cleanup: Result<JsonValue, String>,
+    already_abandoned: bool,
+) -> JsonValue {
+    let cleanup = match cleanup {
+        Ok(result) => result,
+        Err(error) => {
+            task["closeout_status"] = json!("partial");
+            task["next_action"] = json!({
+                "code":"resume_task_abandon_cleanup",
+                "command":format!("ait task abandon {} --local", task["task_id"].as_str().unwrap_or("<task-id>")),
+                "summary":"The Task is already abandoned. Resolve the cleanup blocker, then retry only its retained closeout.",
+            });
+            json!({"status":"failed","error":error})
+        }
+    };
+    task["bound_worktree_cleanup"] = cleanup;
+    task["already_abandoned"] = json!(already_abandoned);
+    task
 }
 
 fn task_abandon_preflight(task: &JsonValue, task_id: &str) -> Result<bool, String> {

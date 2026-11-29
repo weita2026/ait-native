@@ -1,5 +1,8 @@
 //! Current package HTTP contract for disposable native smoke repositories.
 use super::*;
+use ait_core::workflow_expected_identity::{
+    PackageWorkflowExpectedIdentity, WorkflowProcessPackageExpectedIdentity, WorkflowTargetIdentity,
+};
 use sha2::{Digest, Sha256};
 
 fn reply(status: u16, value: JsonValue) -> Response<std::io::Cursor<Vec<u8>>> {
@@ -66,8 +69,18 @@ pub(super) fn response(
             "package_execution":if locked.package_completion.is_some() { JsonValue::Null } else { json!({"expected_identity":identity,"ci_state":"passed","availability":"available","recoverable":true}) }}),
         ));
     }
+    let bound_identity = WorkflowProcessPackageExpectedIdentity::bind(
+        PackageWorkflowExpectedIdentity::from_value(&identity).expect("fixture package identity"),
+        WorkflowTargetIdentity {
+            target_line: "main".into(),
+            target_line_id: FIXTURE_MAIN_LINE_ID.into(),
+        },
+    )
+    .expect("fixture target-bound package identity");
+    let identity_matches = parsed["expected_identity"] == identity
+        || parsed["expected_identity"] == json!(bound_identity);
     if method != "POST"
-        || parsed["expected_identity"] != identity
+        || !identity_matches
         || !parsed["actor_key_index"]
             .as_u64()
             .and_then(|key| u32::try_from(key).ok())

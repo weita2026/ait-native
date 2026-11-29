@@ -1,3 +1,5 @@
+#[path = "support/cli_result.rs"]
+mod result_reader;
 use ait_core::json_support::{JsonCodec, JsonValue};
 use std::fs;
 use std::path::Path;
@@ -32,12 +34,14 @@ fn run_json(root: &Path, args: &[&str]) -> JsonValue {
         .get_output()
         .stdout
         .clone();
-    JsonCodec::parse_slice_with_error_prefix(&output, "Invalid CLI JSON").unwrap()
+    JsonCodec::parse_slice_with_error_prefix(&output, "Invalid CLI JSON")
+        .map(result_reader::data)
+        .unwrap()
 }
 
 fn init_authoring_worktree(root: &Path) -> std::path::PathBuf {
-    run_json(root, &["init", "--json"]);
-    run_json(root, &["config", "set", "--sprint", "off", "--json"]);
+    run_json(root, &["init"]);
+    run_json(root, &["config", "set", "--sprint", "off"]);
     let started = run_json(
         root,
         &[
@@ -47,7 +51,6 @@ fn init_authoring_worktree(root: &Path) -> std::path::PathBuf {
             "fixture authoring",
             "--intent",
             "fixture authoring",
-            "--json",
         ],
     );
     assert_eq!(started["task_id"], "LT-0001");
@@ -86,17 +89,10 @@ fn gc_binary_runtime_exposes_only_supported_maintenance_operations() {
 
     run_json(
         worktree,
-        &[
-            "snapshot",
-            "create",
-            "LT-0001",
-            "--message",
-            "base",
-            "--json",
-        ],
+        &["snapshot", "create", "LT-0001", "--message", "base"],
     );
 
-    let validate = run_json(root, &["gc", "validate", "--json"]);
+    let validate = run_json(root, &["gc", "validate"]);
     assert_eq!(validate["state"], "packed_full_only");
     assert_eq!(validate["recommended_action"], "none");
     assert_eq!(validate["next_actions"].as_array().unwrap().len(), 0);
@@ -104,17 +100,10 @@ fn gc_binary_runtime_exposes_only_supported_maintenance_operations() {
     write_update(&app);
     run_json(
         worktree,
-        &[
-            "snapshot",
-            "create",
-            "LT-0001",
-            "--message",
-            "update",
-            "--json",
-        ],
+        &["snapshot", "create", "LT-0001", "--message", "update"],
     );
 
-    let stats = run_json(root, &["gc", "stats", "--json"]);
+    let stats = run_json(root, &["gc", "stats"]);
     assert!(stats["snapshot_count"].as_i64().unwrap() >= 2);
     assert!(stats.get("inventory_included").is_none());
     assert_eq!(stats["reachability_summary"]["computed"], false);
@@ -126,7 +115,7 @@ fn gc_binary_runtime_exposes_only_supported_maintenance_operations() {
     assert!(stats.get("packs").is_none());
     assert!(stats.get("tree_packs").is_none());
 
-    let preview = run_json(root, &["gc", "prune", "--json"]);
+    let preview = run_json(root, &["gc", "prune"]);
     assert_eq!(preview["mode"], "preview");
     assert_eq!(preview["applied"], false);
     assert!(preview["candidate_orphan_pack_count"].as_i64().is_some());
@@ -136,13 +125,14 @@ fn gc_binary_runtime_exposes_only_supported_maintenance_operations() {
         .args(["gc", "prune"])
         .assert()
         .success()
-        .stdout(predicates::str::contains("mode: preview"))
-        .stdout(predicates::str::contains("applied: false"))
-        .stdout(predicates::str::contains(
-            "candidate_verified_fallback_blob_count:",
+        .stdout(result_reader::data_field("/mode", "preview"))
+        .stdout(result_reader::data_field("/applied", false))
+        .stdout(result_reader::data_field(
+            "/candidate_verified_fallback_blob_count",
+            0,
         ));
 
-    let applied = run_json(root, &["gc", "prune", "--apply", "--json"]);
+    let applied = run_json(root, &["gc", "prune", "--apply"]);
     assert_eq!(applied["mode"], "apply");
     assert_eq!(applied["applied"], true);
     assert!(applied["removed_orphan_pack_count"].as_i64().is_some());
@@ -154,21 +144,27 @@ fn gc_binary_runtime_exposes_only_supported_maintenance_operations() {
             .args(["gc", removed])
             .assert()
             .failure()
-            .stderr(predicates::str::contains("unrecognized subcommand"));
+            .stdout(result_reader::error_message(predicates::str::contains(
+                "unrecognized subcommand",
+            )));
     }
     ait_cli()
         .current_dir(root)
         .args(["gc", "prune", "--prune-unreferenced"])
         .assert()
         .failure()
-        .stderr(predicates::str::contains("unexpected argument"));
+        .stdout(result_reader::error_message(predicates::str::contains(
+            "unexpected argument",
+        )));
     for removed in ["--deep", "--include-inventory"] {
         ait_cli()
             .current_dir(root)
             .args(["gc", "stats", removed])
             .assert()
             .failure()
-            .stderr(predicates::str::contains("unexpected argument"));
+            .stdout(result_reader::error_message(predicates::str::contains(
+                "unexpected argument",
+            )));
     }
 }
 
@@ -180,14 +176,7 @@ fn gc_validate_emits_attention_result_before_returning_failure() {
     fs::write(worktree.join("app.txt"), "content requiring a pack\n").unwrap();
     run_json(
         worktree.as_path(),
-        &[
-            "snapshot",
-            "create",
-            "LT-0001",
-            "--message",
-            "base",
-            "--json",
-        ],
+        &["snapshot", "create", "LT-0001", "--message", "base"],
     );
 
     let pack_path = fs::read_dir(root.join(".ait/objects/packs"))
@@ -200,14 +189,13 @@ fn gc_validate_emits_attention_result_before_returning_failure() {
 
     let output = ait_cli()
         .current_dir(root)
-        .args(["gc", "validate", "--json"])
+        .args(["gc", "validate"])
         .assert()
         .code(1)
         .get_output()
         .stdout
         .clone();
-    let payload =
-        JsonCodec::parse_slice_with_error_prefix(&output, "Invalid validation JSON").unwrap();
+    let payload = result_reader::result_bytes(&output, b"")["data"].clone();
     assert_eq!(payload["state"], "attention_required");
     assert_eq!(payload["needs_attention"], true);
     assert!(payload["issues"]
@@ -223,17 +211,10 @@ fn task_governed_repo_root_rejects_authoring_surfaces() {
     fs::write(worktree.join("seed.txt"), "seed\n").unwrap();
     run_json(
         worktree.as_path(),
-        &[
-            "snapshot",
-            "create",
-            "LT-0001",
-            "--message",
-            "seed",
-            "--json",
-        ],
+        &["snapshot", "create", "LT-0001", "--message", "seed"],
     );
 
-    let task_line = run_json(worktree.as_path(), &["status", "--json"])["current_line"]
+    let task_line = run_json(worktree.as_path(), &["status"])["current_branch"]
         .as_str()
         .unwrap()
         .to_string();
@@ -241,17 +222,10 @@ fn task_governed_repo_root_rejects_authoring_surfaces() {
     // Any Task adopts governance: the repo root stops being an authoring surface.
     fs::write(root.join("root.txt"), "root drift\n").unwrap();
     for args in [
-        vec![
-            "snapshot",
-            "create",
-            "LT-0001",
-            "--message",
-            "root",
-            "--json",
-        ],
-        vec!["stash", "save", "--message", "root", "--json"],
-        vec!["line", "merge", task_line.as_str(), "--json"],
-        vec!["change", "create", "LT-0001", "--title", "root", "--json"],
+        vec!["snapshot", "create", "LT-0001", "--message", "root"],
+        vec!["stash", "save", "--message", "root"],
+        vec!["line", "merge", task_line.as_str()],
+        vec!["change", "create", "LT-0001", "--title", "root"],
     ] {
         let output = ait_cli()
             .current_dir(root)
@@ -259,9 +233,8 @@ fn task_governed_repo_root_rejects_authoring_surfaces() {
             .assert()
             .failure()
             .get_output()
-            .stderr
             .clone();
-        let error = String::from_utf8(output).unwrap();
+        let error = result_reader::error_text(&output);
         assert!(
             error.contains("repository-root authoring is forbidden")
                 || error.contains("not an authoring workspace once tasks govern")
@@ -283,7 +256,6 @@ fn task_governed_repo_root_rejects_authoring_surfaces() {
             "--title",
             "root-routed control command",
             "--local",
-            "--json",
         ],
     );
     assert_eq!(change["task_id"], "LT-0001");

@@ -50,6 +50,7 @@ pub fn workspace_diff_from_entries(
         "untracked": untracked,
         "changed_paths": entries.iter().map(|entry| entry.path.clone()).collect::<Vec<_>>(),
         "files": files,
+        "text_max_bytes":if include_text {Some(max_bytes)} else {None},
         "summary": {
             "files_changed": entries.len(),
             "insertions": total_insertions,

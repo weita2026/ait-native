@@ -35,3 +35,27 @@ pub fn format_gc_validate(payload: JsonInput) -> Result<String> {
 pub fn format_gc_prune(payload: JsonInput) -> Result<String> {
     ait_cli::binding_output::format_gc_prune(&payload).map_err(Error::from_reason)
 }
+
+/// Complete the native gc.stats operation once with shared process control.
+#[napi]
+pub fn cli_gc_stats(root: String) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("gc.stats", || {
+        gc_stats(root)
+    }))
+}
+
+/// Complete the native gc.validate operation once with shared process control.
+#[napi]
+pub fn cli_gc_validate(root: String) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("gc.validate", || {
+        gc_validate(root)
+    }))
+}
+
+/// Complete the native gc.prune operation once with shared process control.
+#[napi]
+pub fn cli_gc_prune(root: String, apply: Option<bool>) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("gc.prune", || {
+        gc_prune(root, apply)
+    }))
+}

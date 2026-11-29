@@ -1,5 +1,5 @@
 //! Pure native presentation shared with language frontends; no operation executes here.
-use ait_core::json_support::JsonValue;
+use ait_core::json_support::{json, JsonValue};
 
 pub const SNAPSHOT_QUERY_ERROR_EXIT_CODE: u8 = 2;
 
@@ -43,13 +43,19 @@ pub fn format_patchset_list(payload: &JsonValue) -> Result<String, String> {
     let rows = payload
         .as_array()
         .ok_or("Patchset inventory must be an array.")?;
+    let public = crate::cli_result::project_owned_data(
+        crate::cli_result::CliCommandId::PatchsetList,
+        &json!({"items":rows}),
+    )?;
     Ok(crate::render::list_text(
-        rows,
+        public["items"]
+            .as_array()
+            .ok_or("Public Patchset inventory must be an array")?,
         &[
             "patchset_id",
             "patchset_number",
-            "base_snapshot_id",
-            "revision_snapshot_id",
+            "base_commit_id",
+            "revision_commit_id",
             "publish_state",
             "evaluation_state",
         ],
@@ -81,11 +87,17 @@ pub fn format_snapshot_list(payload: &JsonValue, all: bool) -> Result<String, St
 }
 
 pub fn format_snapshot_show(inspection: &JsonValue, files: bool) -> Result<String, String> {
-    let payload = inspection
+    let mut payload = inspection
         .get("payload")
-        .ok_or("Snapshot inspection is missing payload.")?;
-    let delta = inspection.get("delta").filter(|value| !value.is_null());
-    let mut text = crate::main_app::format_snapshot_identity_text(payload, delta, !files)?;
+        .ok_or("Commit inspection is missing payload.")?
+        .clone();
+    if let Some(delta) = inspection.get("delta").filter(|value| !value.is_null()) {
+        payload["delta"] = delta.clone();
+    }
+    let payload =
+        crate::cli_result::public_text_data(crate::cli_result::CliCommandId::CommitShow, &payload)?;
+    let delta = payload.get("delta").filter(|value| !value.is_null());
+    let mut text = crate::main_app::format_snapshot_identity_text(&payload, delta, !files)?;
     if files {
         if let Some(rows) = payload.get("files").and_then(JsonValue::as_array) {
             text.push_str("\n\nfiles\n");
@@ -111,6 +123,10 @@ pub fn format_snapshot_is_ancestor(payload: &JsonValue) -> Result<String, String
 }
 
 pub fn format_snapshot_merge_base(payload: &JsonValue) -> Result<String, String> {
+    let payload = crate::cli_result::public_text_data(
+        crate::cli_result::CliCommandId::CommitMergeBase,
+        payload,
+    )?;
     let ids = payload
         .get("merge_base_snapshot_ids")
         .and_then(JsonValue::as_array)
@@ -408,6 +424,15 @@ pub fn format_task_audit(payload: &JsonValue, task_id: &str) -> Result<String, S
 pub fn format_task_abandon(payload: &JsonValue, task_id: &str) -> Result<String, String> {
     let fields: &[&str] = if task_id.starts_with('@') {
         &["state", "expected_identity", "detail"]
+    } else if payload["closeout_status"] == "partial" {
+        &[
+            "task_id",
+            "status",
+            "published_task_id",
+            "closeout_status",
+            "bound_worktree_cleanup",
+            "next_action",
+        ]
     } else {
         &["task_id", "status", "published_task_id"]
     };
@@ -442,7 +467,7 @@ pub fn project_snapshot_capture(payload: &JsonValue, full: bool) -> JsonValue {
 
 pub fn format_snapshot_capture(payload: &JsonValue) -> Result<String, String> {
     crate::main_app::result_text(
-        "ait-cli snapshot create",
+        "ait-cli commit",
         payload,
         &[
             "snapshot_id",
@@ -461,7 +486,7 @@ macro_rules! fixed_result_text {
 }
 
 fixed_result_text! {
-    (format_line_create, "ait-cli line create", &[
+    (format_line_create, "ait-cli branch create", &[
                     "line_id",
                     "line_name",
                     "status",
@@ -469,14 +494,14 @@ fixed_result_text! {
                     "current_line",
                     "switched",
                 ]),
-    (format_line_switch, "ait-cli line switch", &[
+    (format_line_switch, "ait-cli branch switch", &[
                     "line_id",
                     "line_name",
                     "status",
                     "head_snapshot_id",
                     "current_line",
                 ]),
-    (format_line_show, "ait-cli line show", &[
+    (format_line_show, "ait-cli branch show", &[
                     "line_id",
                     "line_name",
                     "status",
@@ -485,14 +510,14 @@ fixed_result_text! {
                     "created_at",
                     "updated_at",
                 ]),
-    (format_line_archive, "ait-cli line archive", &[
+    (format_line_archive, "ait-cli branch archive", &[
                     "line_id",
                     "line_name",
                     "status",
                     "head_snapshot_id",
                     "archived_at",
                 ]),
-    (format_line_rename, "ait-cli line rename", &[
+    (format_line_rename, "ait-cli branch rename", &[
                     "contract",
                     "operation",
                     "line_id",
@@ -501,7 +526,7 @@ fixed_result_text! {
                     "head_snapshot_id",
                     "remote",
                 ]),
-    (format_line_delete, "ait-cli line delete", &[
+    (format_line_delete, "ait-cli branch delete", &[
                     "contract",
                     "operation",
                     "line_id",
@@ -513,7 +538,7 @@ fixed_result_text! {
                     "snapshots_deleted",
                     "remote",
                 ]),
-    (format_line_merge, "ait-cli line merge", &[
+    (format_line_merge, "ait-cli branch merge", &[
                     "status",
                     "target_line_name",
                     "source_line_name",
@@ -576,7 +601,7 @@ fixed_result_text! {
 }
 
 fixed_result_text! {
-    (format_snapshot_restore_lines, "ait-cli snapshot restore-lines", &[
+    (format_snapshot_restore_lines, "ait-cli commit restore-lines", &[
                     "mode",
                     "snapshot_id",
                     "path",
@@ -591,14 +616,14 @@ fixed_result_text! {
                     "creates_snapshot",
                     "applied",
                 ]),
-    (format_snapshot_revert, "ait-cli snapshot revert", &[
+    (format_snapshot_revert, "ait-cli commit revert", &[
                     "snapshot_id",
                     "parent_snapshot_id",
                     "current_line",
                     "applied",
                     "affected_path_count",
                 ]),
-    (format_snapshot_replay, "ait-cli snapshot replay", &[
+    (format_snapshot_replay, "ait-cli commit replay", &[
                     "snapshot_id",
                     "parent_snapshot_id",
                     "onto_line",
@@ -625,12 +650,18 @@ pub fn format_stash_list(payload: &JsonValue) -> Result<String, String> {
     let rows = payload
         .as_array()
         .ok_or("stash list payload must decode to a list.")?;
+    let public = crate::cli_result::project_owned_data(
+        crate::cli_result::CliCommandId::StashList,
+        &json!({"items":rows}),
+    )?;
     Ok(crate::render::list_text(
-        rows,
+        public["items"]
+            .as_array()
+            .ok_or("Public stash inventory must be an array")?,
         &[
             "stash_id",
-            "source_line_name",
-            "snapshot_id",
+            "source_branch_name",
+            "commit_id",
             "file_count",
             "created_at",
             "message",
@@ -667,9 +698,15 @@ pub fn format_tag_list(payload: &JsonValue) -> Result<String, String> {
     let rows = payload
         .as_array()
         .ok_or("tag list payload must decode to a list.")?;
+    let public = crate::cli_result::project_owned_data(
+        crate::cli_result::CliCommandId::TagList,
+        &json!({"items":rows}),
+    )?;
     Ok(crate::render::list_text(
-        rows,
-        &["name", "snapshot_id", "message", "created_at"],
+        public["items"]
+            .as_array()
+            .ok_or("Public Tag inventory must be an array")?,
+        &["name", "commit_id", "message", "created_at"],
     ))
 }
 

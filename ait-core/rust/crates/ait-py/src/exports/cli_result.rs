@@ -1,0 +1,653 @@
+macro_rules! cli_vocabulary_facade {
+    ($function:ident, $name:literal, $request:ty, $command:ident, $operation:ident) => {
+        #[pyfunction(name = $name)]
+        fn $function(py: Python<'_>, root: &str, request: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+            let value = parse_json_value(request, "CLI semantic request")?;
+            let result = match <$request>::from_value(&value) {
+                Ok(request) => py.detach(|| ait_cli::cli_result::$operation(root, request)),
+                Err(error) => ait_cli::cli_result::CliCompletion::invalid_request(
+                    ait_cli::cli_result::CliCommandId::$command,
+                    error,
+                ),
+            };
+            render_json_value(py, result.to_value())
+        }
+    };
+}
+cli_vocabulary_facade!(
+    cli_commit_create_py,
+    "cli_commit_create",
+    ait_cli::cli_result::requests::CommitCreateRequest,
+    CommitCreate,
+    cli_commit_create
+);
+cli_vocabulary_facade!(
+    cli_commit_list_py,
+    "cli_commit_list",
+    ait_cli::cli_result::requests::CommitListRequest,
+    CommitList,
+    cli_commit_list
+);
+cli_vocabulary_facade!(
+    cli_commit_show_py,
+    "cli_commit_show",
+    ait_cli::cli_result::requests::CommitShowRequest,
+    CommitShow,
+    cli_commit_show
+);
+cli_vocabulary_facade!(
+    cli_commit_diff_py,
+    "cli_commit_diff",
+    ait_cli::cli_result::requests::CommitDiffRequest,
+    CommitDiff,
+    cli_commit_diff
+);
+cli_vocabulary_facade!(
+    cli_commit_restore_lines_py,
+    "cli_commit_restore_lines",
+    ait_cli::cli_result::requests::CommitRestoreLinesRequest,
+    CommitRestoreLines,
+    cli_commit_restore_lines
+);
+cli_vocabulary_facade!(
+    cli_commit_revert_py,
+    "cli_commit_revert",
+    ait_cli::cli_result::requests::CommitRevertRequest,
+    CommitRevert,
+    cli_commit_revert
+);
+cli_vocabulary_facade!(
+    cli_commit_replay_py,
+    "cli_commit_replay",
+    ait_cli::cli_result::requests::CommitReplayRequest,
+    CommitReplay,
+    cli_commit_replay
+);
+cli_vocabulary_facade!(
+    cli_commit_ancestry_py,
+    "cli_commit_ancestry",
+    ait_cli::cli_result::requests::CommitAncestryRequest,
+    CommitAncestry,
+    cli_commit_ancestry
+);
+cli_vocabulary_facade!(
+    cli_commit_is_ancestor_py,
+    "cli_commit_is_ancestor",
+    ait_cli::cli_result::requests::CommitIsAncestorRequest,
+    CommitIsAncestor,
+    cli_commit_is_ancestor
+);
+cli_vocabulary_facade!(
+    cli_commit_merge_base_py,
+    "cli_commit_merge_base",
+    ait_cli::cli_result::requests::CommitMergeBaseRequest,
+    CommitMergeBase,
+    cli_commit_merge_base
+);
+cli_vocabulary_facade!(
+    cli_branch_list_py,
+    "cli_branch_list",
+    ait_cli::cli_result::requests::BranchListRequest,
+    BranchList,
+    cli_branch_list
+);
+cli_vocabulary_facade!(
+    cli_branch_show_py,
+    "cli_branch_show",
+    ait_cli::cli_result::requests::BranchShowRequest,
+    BranchShow,
+    cli_branch_show
+);
+cli_vocabulary_facade!(
+    cli_branch_create_py,
+    "cli_branch_create",
+    ait_cli::cli_result::requests::BranchCreateRequest,
+    BranchCreate,
+    cli_branch_create
+);
+cli_vocabulary_facade!(
+    cli_branch_switch_py,
+    "cli_branch_switch",
+    ait_cli::cli_result::requests::BranchSwitchRequest,
+    BranchSwitch,
+    cli_branch_switch
+);
+cli_vocabulary_facade!(
+    cli_branch_archive_py,
+    "cli_branch_archive",
+    ait_cli::cli_result::requests::BranchArchiveRequest,
+    BranchArchive,
+    cli_branch_archive
+);
+cli_vocabulary_facade!(
+    cli_branch_rename_py,
+    "cli_branch_rename",
+    ait_cli::cli_result::requests::BranchRenameRequest,
+    BranchRename,
+    cli_branch_rename
+);
+cli_vocabulary_facade!(
+    cli_branch_delete_py,
+    "cli_branch_delete",
+    ait_cli::cli_result::requests::BranchDeleteRequest,
+    BranchDelete,
+    cli_branch_delete
+);
+cli_vocabulary_facade!(
+    cli_branch_merge_py,
+    "cli_branch_merge",
+    ait_cli::cli_result::requests::BranchMergeRequest,
+    BranchMerge,
+    cli_branch_merge
+);
+cli_vocabulary_facade!(
+    cli_branch_cleanup_py,
+    "cli_branch_cleanup",
+    ait_cli::cli_result::requests::BranchCleanupRequest,
+    BranchCleanup,
+    cli_branch_cleanup
+);
+
+cli_vocabulary_facade!(
+    cli_task_start_py,
+    "cli_task_start",
+    ait_cli::cli_result::requests::TaskStartRequest,
+    TaskStart,
+    cli_task_start
+);
+cli_vocabulary_facade!(
+    cli_task_quick_py,
+    "cli_task_quick",
+    ait_cli::cli_result::requests::TaskQuickRequest,
+    TaskQuick,
+    cli_task_quick
+);
+cli_vocabulary_facade!(
+    cli_task_list_py,
+    "cli_task_list",
+    ait_cli::cli_result::requests::TaskListRequest,
+    TaskList,
+    cli_task_list
+);
+cli_vocabulary_facade!(
+    cli_task_show_py,
+    "cli_task_show",
+    ait_cli::cli_result::requests::TaskReferenceRequest,
+    TaskShow,
+    cli_task_show
+);
+cli_vocabulary_facade!(
+    cli_task_audit_py,
+    "cli_task_audit",
+    ait_cli::cli_result::requests::TaskReferenceRequest,
+    TaskAudit,
+    cli_task_audit
+);
+cli_vocabulary_facade!(
+    cli_task_finish_py,
+    "cli_task_finish",
+    ait_cli::cli_result::requests::TaskFinishRequest,
+    TaskFinish,
+    cli_task_finish
+);
+cli_vocabulary_facade!(
+    cli_task_abandon_py,
+    "cli_task_abandon",
+    ait_cli::cli_result::requests::TaskReferenceRequest,
+    TaskAbandon,
+    cli_task_abandon
+);
+cli_vocabulary_facade!(
+    cli_workflow_ready_py,
+    "cli_workflow_ready",
+    ait_cli::cli_result::requests::WorkflowReadyRequest,
+    WorkflowReady,
+    cli_workflow_ready
+);
+cli_vocabulary_facade!(
+    cli_workflow_finish_py,
+    "cli_workflow_finish",
+    ait_cli::cli_result::requests::WorkflowFinishRequest,
+    WorkflowFinish,
+    cli_workflow_finish
+);
+
+cli_vocabulary_facade!(
+    cli_status_py,
+    "cli_status",
+    ait_cli::cli_result::requests::EmptyRequest,
+    Status,
+    cli_status
+);
+cli_vocabulary_facade!(
+    cli_diff_py,
+    "cli_diff",
+    ait_cli::cli_result::requests::WorkspaceDiffRequest,
+    Diff,
+    cli_diff
+);
+cli_vocabulary_facade!(
+    cli_blame_py,
+    "cli_blame",
+    ait_cli::cli_result::requests::PublicBlameRequest,
+    Blame,
+    cli_blame
+);
+cli_vocabulary_facade!(
+    cli_pull_py,
+    "cli_pull",
+    ait_cli::cli_result::requests::PublicPullRequest,
+    Pull,
+    cli_pull
+);
+cli_vocabulary_facade!(
+    cli_push_py,
+    "cli_push",
+    ait_cli::cli_result::requests::PublicPushRequest,
+    Push,
+    cli_push
+);
+cli_vocabulary_facade!(
+    cli_tag_create_py,
+    "cli_tag_create",
+    ait_cli::cli_result::requests::PublicTagCreateRequest,
+    TagCreate,
+    cli_tag_create
+);
+cli_vocabulary_facade!(
+    cli_tag_list_py,
+    "cli_tag_list",
+    ait_cli::cli_result::requests::EmptyRequest,
+    TagList,
+    cli_tag_list
+);
+cli_vocabulary_facade!(
+    cli_tag_show_py,
+    "cli_tag_show",
+    ait_cli::cli_result::requests::TagNameRequest,
+    TagShow,
+    cli_tag_show
+);
+cli_vocabulary_facade!(
+    cli_tag_delete_py,
+    "cli_tag_delete",
+    ait_cli::cli_result::requests::TagNameRequest,
+    TagDelete,
+    cli_tag_delete
+);
+cli_vocabulary_facade!(
+    cli_stash_save_py,
+    "cli_stash_save",
+    ait_cli::cli_result::requests::StashSaveRequest,
+    StashSave,
+    cli_stash_save
+);
+cli_vocabulary_facade!(
+    cli_stash_list_py,
+    "cli_stash_list",
+    ait_cli::cli_result::requests::EmptyRequest,
+    StashList,
+    cli_stash_list
+);
+cli_vocabulary_facade!(
+    cli_stash_show_py,
+    "cli_stash_show",
+    ait_cli::cli_result::requests::StashReferenceRequest,
+    StashShow,
+    cli_stash_show
+);
+cli_vocabulary_facade!(
+    cli_stash_apply_py,
+    "cli_stash_apply",
+    ait_cli::cli_result::requests::StashRestoreRequest,
+    StashApply,
+    cli_stash_apply
+);
+cli_vocabulary_facade!(
+    cli_stash_pop_py,
+    "cli_stash_pop",
+    ait_cli::cli_result::requests::StashRestoreRequest,
+    StashPop,
+    cli_stash_pop
+);
+cli_vocabulary_facade!(
+    cli_stash_drop_py,
+    "cli_stash_drop",
+    ait_cli::cli_result::requests::StashReferenceRequest,
+    StashDrop,
+    cli_stash_drop
+);
+
+cli_vocabulary_facade!(
+    cli_worktree_status_py,
+    "cli_worktree_status",
+    ait_cli::cli_result::requests::WorktreeStatusRequest,
+    WorktreeStatus,
+    cli_worktree_status
+);
+cli_vocabulary_facade!(
+    cli_worktree_restore_py,
+    "cli_worktree_restore",
+    ait_cli::cli_result::requests::PublicWorktreeRestoreRequest,
+    WorktreeRestore,
+    cli_worktree_restore
+);
+cli_vocabulary_facade!(
+    cli_worktree_show_py,
+    "cli_worktree_show",
+    ait_cli::cli_result::requests::WorktreeNameRequest,
+    WorktreeShow,
+    cli_worktree_show
+);
+cli_vocabulary_facade!(
+    cli_worktree_path_py,
+    "cli_worktree_path",
+    ait_cli::cli_result::requests::WorktreeNameRequest,
+    WorktreePath,
+    cli_worktree_path
+);
+cli_vocabulary_facade!(
+    cli_worktree_doctor_py,
+    "cli_worktree_doctor",
+    ait_cli::cli_result::requests::WorktreeRefreshRequest,
+    WorktreeDoctor,
+    cli_worktree_doctor
+);
+cli_vocabulary_facade!(
+    cli_worktree_cleanup_candidates_py,
+    "cli_worktree_cleanup_candidates",
+    ait_cli::cli_result::requests::WorktreeCleanupCandidatesRequest,
+    WorktreeCleanupCandidates,
+    cli_worktree_cleanup_candidates
+);
+cli_vocabulary_facade!(
+    cli_worktree_cleanup_py,
+    "cli_worktree_cleanup",
+    ait_cli::cli_result::requests::PublicWorktreeCleanupRequest,
+    WorktreeCleanup,
+    cli_worktree_cleanup
+);
+cli_vocabulary_facade!(
+    cli_worktree_prune_stale_py,
+    "cli_worktree_prune_stale",
+    ait_cli::cli_result::requests::WorktreePruneRequest,
+    WorktreePruneStale,
+    cli_worktree_prune_stale
+);
+cli_vocabulary_facade!(
+    cli_worktree_list_py,
+    "cli_worktree_list",
+    ait_cli::cli_result::requests::WorktreeRefreshRequest,
+    WorktreeList,
+    cli_worktree_list
+);
+cli_vocabulary_facade!(
+    cli_worktree_sync_py,
+    "cli_worktree_sync",
+    ait_cli::cli_result::requests::PublicWorktreeSyncRequest,
+    WorktreeSync,
+    cli_worktree_sync
+);
+cli_vocabulary_facade!(
+    cli_worktree_recreate_py,
+    "cli_worktree_recreate",
+    ait_cli::cli_result::requests::WorktreeNamePreviewRequest,
+    WorktreeRecreate,
+    cli_worktree_recreate
+);
+cli_vocabulary_facade!(
+    cli_worktree_recover_task_py,
+    "cli_worktree_recover_task",
+    ait_cli::cli_result::requests::WorktreeRecoverTaskRequest,
+    WorktreeRecoverTask,
+    cli_worktree_recover_task
+);
+cli_vocabulary_facade!(
+    cli_worktree_restore_owned_head_py,
+    "cli_worktree_restore_owned_head",
+    ait_cli::cli_result::requests::WorktreeNamePreviewRequest,
+    WorktreeRestoreOwnedHead,
+    cli_worktree_restore_owned_head
+);
+cli_vocabulary_facade!(
+    cli_worktree_rebase_py,
+    "cli_worktree_rebase",
+    ait_cli::cli_result::requests::PublicWorktreeRebaseRequest,
+    WorktreeRebase,
+    cli_worktree_rebase
+);
+cli_vocabulary_facade!(
+    cli_worktree_remove_py,
+    "cli_worktree_remove",
+    ait_cli::cli_result::requests::PublicWorktreeRemoveRequest,
+    WorktreeRemove,
+    cli_worktree_remove
+);
+
+cli_vocabulary_facade!(
+    cli_external_status_py,
+    "cli_external_status",
+    ait_cli::cli_result::requests::EmptyRequest,
+    ExternalStatus,
+    cli_external_status
+);
+cli_vocabulary_facade!(
+    cli_external_update_py,
+    "cli_external_update",
+    ait_cli::cli_result::requests::PublicExternalUpdateRequest,
+    ExternalUpdate,
+    cli_external_update
+);
+cli_vocabulary_facade!(
+    cli_external_unlink_py,
+    "cli_external_unlink",
+    ait_cli::cli_result::requests::TagNameRequest,
+    ExternalUnlink,
+    cli_external_unlink
+);
+
+cli_vocabulary_facade!(
+    cli_change_create_py,
+    "cli_change_create",
+    ait_cli::cli_result::requests::PublicChangeCreateRequest,
+    ChangeCreate,
+    cli_change_create
+);
+cli_vocabulary_facade!(
+    cli_change_list_py,
+    "cli_change_list",
+    ait_cli::cli_result::requests::TaskListRequest,
+    ChangeList,
+    cli_change_list
+);
+cli_vocabulary_facade!(
+    cli_change_show_py,
+    "cli_change_show",
+    ait_cli::cli_result::requests::ChangeReferenceRequest,
+    ChangeShow,
+    cli_change_show
+);
+cli_vocabulary_facade!(
+    cli_change_revert_py,
+    "cli_change_revert",
+    ait_cli::cli_result::requests::ChangeMutationRequest,
+    ChangeRevert,
+    cli_change_revert
+);
+cli_vocabulary_facade!(
+    cli_change_replay_py,
+    "cli_change_replay",
+    ait_cli::cli_result::requests::ChangeReplayRequest,
+    ChangeReplay,
+    cli_change_replay
+);
+cli_vocabulary_facade!(
+    cli_change_close_py,
+    "cli_change_close",
+    ait_cli::cli_result::requests::ChangeReferenceRequest,
+    ChangeClose,
+    cli_change_close
+);
+cli_vocabulary_facade!(
+    cli_change_publish_py,
+    "cli_change_publish",
+    ait_cli::cli_result::requests::ChangePublishRequest,
+    ChangePublish,
+    cli_change_publish
+);
+cli_vocabulary_facade!(
+    cli_patchset_publish_py,
+    "cli_patchset_publish",
+    ait_cli::cli_result::requests::PatchsetPublishRequest,
+    PatchsetPublish,
+    cli_patchset_publish
+);
+cli_vocabulary_facade!(
+    cli_patchset_list_py,
+    "cli_patchset_list",
+    ait_cli::cli_result::requests::ChangePublishRequest,
+    PatchsetList,
+    cli_patchset_list
+);
+cli_vocabulary_facade!(
+    cli_patchset_show_py,
+    "cli_patchset_show",
+    ait_cli::cli_result::requests::PatchsetReferenceRequest,
+    PatchsetShow,
+    cli_patchset_show
+);
+cli_vocabulary_facade!(
+    cli_patchset_select_py,
+    "cli_patchset_select",
+    ait_cli::cli_result::requests::PatchsetReferenceRequest,
+    PatchsetSelect,
+    cli_patchset_select
+);
+cli_vocabulary_facade!(
+    cli_patchset_ci_status_py,
+    "cli_patchset_ci_status",
+    ait_cli::cli_result::requests::PatchsetReferenceRequest,
+    PatchsetCiStatus,
+    cli_patchset_ci_status
+);
+cli_vocabulary_facade!(
+    cli_patchset_rerun_ci_py,
+    "cli_patchset_rerun_ci",
+    ait_cli::cli_result::requests::PatchsetReferenceRequest,
+    PatchsetRerunCi,
+    cli_patchset_rerun_ci
+);
+
+cli_vocabulary_facade!(
+    cli_queue_summary_py,
+    "cli_queue_summary",
+    ait_cli::cli_result::requests::RemoteOnlyRequest,
+    QueueSummary,
+    cli_queue_summary
+);
+
+#[pyfunction(name = "cli_format_result")]
+#[pyo3(signature = (result, options=None))]
+fn cli_format_result_py(
+    result: Bound<'_, PyAny>,
+    options: Option<Bound<'_, PyAny>>,
+) -> PyResult<String> {
+    let result = parse_json_value(result, "CLI result")?;
+    let options = options
+        .map(|options| parse_json_value(options, "CLI text options"))
+        .transpose()?
+        .map(|options| ait_cli::cli_result::requests::CliTextOptions::from_value(&options))
+        .transpose()
+        .map_err(PyValueError::new_err)?
+        .unwrap_or_default();
+    ait_cli::cli_result::cli_format_result_with_options(&result, &options)
+        .map_err(PyValueError::new_err)
+}
+#[pyfunction(name = "cli_command_inventory")]
+fn cli_command_inventory_py(py: Python<'_>) -> PyResult<Py<PyAny>> {
+    render_json_value(py, ait_cli::cli_result::cli_command_inventory())
+}
+
+fn register_cli_vocabulary(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    macro_rules! register { ($($name:ident),* $(,)?) => { $(module.add_function(wrap_pyfunction!($name, module)?)?;)* }; }
+    register!(
+        cli_commit_create_py,
+        cli_commit_list_py,
+        cli_commit_show_py,
+        cli_commit_diff_py,
+        cli_commit_restore_lines_py,
+        cli_commit_revert_py,
+        cli_commit_replay_py,
+        cli_commit_ancestry_py,
+        cli_commit_is_ancestor_py,
+        cli_commit_merge_base_py,
+        cli_branch_list_py,
+        cli_branch_show_py,
+        cli_branch_create_py,
+        cli_branch_switch_py,
+        cli_branch_archive_py,
+        cli_branch_rename_py,
+        cli_branch_delete_py,
+        cli_branch_merge_py,
+        cli_branch_cleanup_py,
+        cli_task_start_py,
+        cli_task_quick_py,
+        cli_task_list_py,
+        cli_task_show_py,
+        cli_task_audit_py,
+        cli_task_finish_py,
+        cli_task_abandon_py,
+        cli_workflow_ready_py,
+        cli_workflow_finish_py,
+        cli_format_result_py,
+        cli_queue_summary_py,
+        cli_change_create_py,
+        cli_change_list_py,
+        cli_change_show_py,
+        cli_change_revert_py,
+        cli_change_replay_py,
+        cli_change_close_py,
+        cli_change_publish_py,
+        cli_patchset_publish_py,
+        cli_patchset_list_py,
+        cli_patchset_show_py,
+        cli_patchset_select_py,
+        cli_patchset_ci_status_py,
+        cli_patchset_rerun_ci_py,
+        cli_external_status_py,
+        cli_external_update_py,
+        cli_external_unlink_py,
+        cli_worktree_status_py,
+        cli_worktree_restore_py,
+        cli_worktree_show_py,
+        cli_worktree_path_py,
+        cli_worktree_doctor_py,
+        cli_worktree_cleanup_candidates_py,
+        cli_worktree_cleanup_py,
+        cli_worktree_prune_stale_py,
+        cli_worktree_list_py,
+        cli_worktree_sync_py,
+        cli_worktree_recreate_py,
+        cli_worktree_recover_task_py,
+        cli_worktree_restore_owned_head_py,
+        cli_worktree_rebase_py,
+        cli_worktree_remove_py,
+        cli_status_py,
+        cli_diff_py,
+        cli_blame_py,
+        cli_pull_py,
+        cli_push_py,
+        cli_tag_create_py,
+        cli_tag_list_py,
+        cli_tag_show_py,
+        cli_tag_delete_py,
+        cli_stash_save_py,
+        cli_stash_list_py,
+        cli_stash_show_py,
+        cli_stash_apply_py,
+        cli_stash_pop_py,
+        cli_stash_drop_py,
+        cli_command_inventory_py
+    );
+    Ok(())
+}

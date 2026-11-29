@@ -279,6 +279,8 @@ include!("workflow_policy.rs");
 include!("plan_filesystem_storage.rs");
 include!("render_parse.rs");
 include!("registration.rs");
+include!("cli_result.rs");
+include!("binding_cli_completions.rs");
 
 #[cfg(test)]
 mod callback_boundary_tests {

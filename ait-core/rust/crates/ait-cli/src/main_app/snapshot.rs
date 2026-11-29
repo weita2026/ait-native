@@ -1,4 +1,7 @@
 fn run_snapshot(repo: RepoRuntime, command: SnapshotCommand) -> Result<ExitCode, String> {
+    if commit_json_requested(&command) {
+        return run_commit_json(&repo, command);
+    }
     match command {
         SnapshotCommand::Create(args) => {
             let _command_range = perfetto_range!("ait.cli.snapshot_create.command");
@@ -40,13 +43,10 @@ fn run_snapshot(repo: RepoRuntime, command: SnapshotCommand) -> Result<ExitCode,
                         DEFAULT_AGENT_TEXT_LIST_LIMIT,
                     );
                     print_json(&payload)?;
-                } else if let Some(rows) = payload.as_array() {
-                    print_bounded_evidence(
-                        rows,
-                        &["snapshot_id", "line_name", "message"],
-                        args.all,
-                        DEFAULT_AGENT_TEXT_LIST_LIMIT,
-                        "ait snapshot list --all",
+                } else {
+                    println!(
+                        "{}",
+                        crate::binding_output::format_snapshot_list(&payload, args.all)?
                     );
                 }
             }
@@ -70,7 +70,7 @@ fn run_snapshot(repo: RepoRuntime, command: SnapshotCommand) -> Result<ExitCode,
                 &repo,
                 &args.old_snapshot_id,
                 &args.new_snapshot_id,
-                args.include_text,
+                true,
                 args.max_bytes,
             )?;
             if args.json {
@@ -204,13 +204,11 @@ fn run_snapshot(repo: RepoRuntime, command: SnapshotCommand) -> Result<ExitCode,
             let found = result.exit_code == 0;
             if args.json {
                 print_json(&payload)?;
-            } else if let Some(snapshot_ids) = payload
-                .get("merge_base_snapshot_ids")
-                .and_then(JsonValue::as_array)
-            {
-                for snapshot_id in snapshot_ids.iter().filter_map(JsonValue::as_str) {
-                    println!("{snapshot_id}");
-                }
+            } else if found {
+                println!(
+                    "{}",
+                    crate::binding_output::format_snapshot_merge_base(&payload)?
+                );
             }
             Ok(if found {
                 ExitCode::SUCCESS
@@ -289,10 +287,10 @@ pub(crate) fn format_snapshot_identity_text(
         .map(snapshot_change_summary)
         .unwrap_or_else(|| format!("root tree ({file_count} files)"));
     blocks.push(crate::render::key_values_text(
-        "ait snapshot show",
+        "ait commit show",
         &[
-            ("snapshot", snapshot_id.clone()),
-            ("line", string_field(payload.get("line_name"))),
+            ("commit", snapshot_id.clone()),
+            ("branch", string_field(payload.get("line_name"))),
             ("parents", parents.clone()),
             ("kind", string_field(payload.get("snapshot_kind"))),
             ("files", file_count),
@@ -328,10 +326,10 @@ pub(crate) fn format_snapshot_identity_text(
                 &["status", "path"],
                 false,
                 DEFAULT_AGENT_TEXT_LIST_LIMIT,
-                &format!("ait snapshot diff {delta_parent} {snapshot_id}"),
+                &format!("ait commit diff {delta_parent} {snapshot_id}"),
             ));
         }
-        blocks.push(format!("tree: ait snapshot show {snapshot_id} --files"));
+        blocks.push(format!("tree: ait commit show {snapshot_id} --files"));
         return Ok(blocks.join("\n"));
     }
 
@@ -348,7 +346,7 @@ pub(crate) fn format_snapshot_identity_text(
             &["path", "size_bytes", "mode"],
             false,
             DEFAULT_AGENT_TEXT_LIST_LIMIT,
-            &format!("ait snapshot show {snapshot_id} --files"),
+            &format!("ait commit show {snapshot_id} --files"),
         ));
     }
     Ok(blocks.join("\n"))
@@ -372,6 +370,10 @@ pub(crate) fn format_snapshot_ancestry_text(
     payload: &JsonValue,
     show_all: bool,
 ) -> Result<String, String> {
+    let payload = crate::cli_result::public_text_data(
+        crate::cli_result::CliCommandId::CommitAncestry,
+        payload,
+    )?;
     let mut blocks = Vec::new();
     let query_snapshot_id = string_field(payload.get("query_snapshot_id"));
     let direction = string_field(payload.get("direction"));
@@ -394,7 +396,7 @@ pub(crate) fn format_snapshot_ancestry_text(
         .cloned()
         .unwrap_or_default();
     blocks.push(crate::render::key_values_text(
-        "ait snapshot ancestry",
+        "ait commit ancestry",
         &[
             ("query", query_snapshot_id.clone()),
             ("direction", direction.clone()),
@@ -412,7 +414,7 @@ pub(crate) fn format_snapshot_ancestry_text(
     ));
 
     let mut display_rows = rows.clone();
-    let mut all_command = format!("ait snapshot ancestry {query_snapshot_id} --{direction}");
+    let mut all_command = format!("ait commit ancestry {query_snapshot_id} --{direction}");
     if parent_mode == "first_parent" {
         all_command.push_str(" --first-parent");
     }
@@ -441,6 +443,13 @@ pub(crate) fn format_snapshot_ancestry_text(
         });
     }
     if !display_rows.is_empty() {
+        let public = crate::cli_result::project_owned_data(
+            crate::cli_result::CliCommandId::CommitList,
+            &json!({"items":display_rows}),
+        )?;
+        let display_rows = public["items"]
+            .as_array()
+            .ok_or("Commit ancestry presentation must contain rows")?;
         blocks.push(String::new());
         blocks.push(
             if show_all {
@@ -451,8 +460,8 @@ pub(crate) fn format_snapshot_ancestry_text(
             .to_string(),
         );
         blocks.push(bounded_evidence_text(
-            &display_rows,
-            &["depth", "snapshot_id", "parent_snapshot_ids"],
+            display_rows,
+            &["depth", "commit_id", "parent_commit_ids"],
             show_all,
             DEFAULT_AGENT_TEXT_LIST_LIMIT,
             &all_command,
@@ -460,7 +469,7 @@ pub(crate) fn format_snapshot_ancestry_text(
     }
     if truncated {
         let next_limit = limit.saturating_mul(2).max(limit.saturating_add(1));
-        let mut command = format!("ait snapshot ancestry {query_snapshot_id} --{direction}");
+        let mut command = format!("ait commit ancestry {query_snapshot_id} --{direction}");
         if parent_mode == "first_parent" {
             command.push_str(" --first-parent");
         }

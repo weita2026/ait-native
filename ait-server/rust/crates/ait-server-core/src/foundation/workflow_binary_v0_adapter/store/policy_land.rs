@@ -1085,6 +1085,7 @@ where
                 return Err("Atomic Task Land reference changed during admission".to_string());
             }
         }
+        let accepted = self.task_successful_receipt(tx, requested.task_index)?;
         let lines =
             ServerBinaryDbLineStore::<D, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(self.db.clone());
         let (target_index, line) = lines
@@ -1094,14 +1095,20 @@ where
                 format!("CANONICAL_LINE_MISSING: target Line {target} does not exist")
             })?;
         // A successful receipt is authoritative even if the target or latest candidate subsequently changes.
-        if let Some((land_index, receipt)) =
-            self.task_successful_receipt(tx, requested.task_index)?
-        {
+        if let Some((land_index, receipt)) = accepted {
             let patchset = self
                 .read_patchset(tx, receipt.patchset_index)
                 .map_err(|e| e.to_string())?;
             self.require_patchset_owner(tx, reference, patchset)?;
             self.validate_expected_patchset_in_read(tx, receipt.patchset_index, expected)?;
+            self.validate_finish_target(
+                tx,
+                requested,
+                &target,
+                target_index,
+                receipt.target_line_index_plus1.checked_sub(1),
+                package,
+            )?;
             let original_head = receipt
                 .pre_land_target_snapshot_index_plus1
                 .checked_sub(1)
@@ -1154,6 +1161,10 @@ where
         self.require_current_patchset(tx, patchset_index, patchset)?;
         self.require_active_owner(tx, owner)?;
         self.validate_expected_patchset_in_read(tx, patchset_index, expected)?;
+        self.validate_finish_target(tx, owner, &target, target_index, None, package)?;
+        if line.is_archived() || line.is_tombstone() {
+            return Err("TARGET_LINE_UNAVAILABLE: finish target is not active".into());
+        }
         if requested_patchset
             .as_ref()
             .is_some_and(|id| self.patchset_index_for_id(tx, id).ok() != Some(patchset_index))
@@ -1168,11 +1179,7 @@ where
             &self.patchset_public_id(patchset),
             "Remote acceptance",
         )?;
-        if !atomic
-            && self
-                .history_manifest_for_patchset(tx, patchset_index)?
-                .is_some()
-        {
+        if package && !atomic {
             return Err(
                 "AGGREGATE_ATOMIC_FINISH_REQUIRED: aggregate acceptance requires atomic Task Land"
                     .to_string(),
@@ -1212,26 +1219,8 @@ where
                     .to_string(),
             );
         }
-        if package {
-            self.apply_history_receipts_with_package_mode(
-                tx,
-                patchset_index,
-                owner.task_index,
-                &target,
-                target_index,
-                head,
-                true,
-            )?;
-        } else {
-            self.apply_history_receipts_in_land_write(
-                tx,
-                patchset_index,
-                owner.task_index,
-                &target,
-                target_index,
-                head,
-            )?;
-        }
+        // The package publisher has validated its sealed source and all native
+        // mappings in this transaction. A description supplies no source proof.
         let mut inventory = self.task_inventory(tx, "task_land_index.bin", owner.task_index)?;
         let mut cursor = inventory.latest_index_plus1.checked_sub(1);
         let mut seen = BTreeSet::new();

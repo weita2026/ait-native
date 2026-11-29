@@ -14,23 +14,15 @@ fn known_absent_candidate_recovers_once_and_valid_binding_is_protected() {
     let absent = "00000000-0000-4000-8000-000000000000";
     fs::write(op.join("agent-3.pending"), absent).unwrap();
     let created = f.run(
-        &[
-            "team", "session", "ensure", "--agent", "3", "--role", "1", "--json",
-        ],
+        &["team", "session", "ensure", "--agent", "3", "--role", "1"],
         true,
     );
     let id = created["session_id"].as_str().unwrap();
     assert_ne!(id, absent);
-    let repeat = f.run(
-        &["team", "session", "ensure", "--agent", "3", "--json"],
-        true,
-    );
+    let repeat = f.run(&["team", "session", "ensure", "--agent", "3"], true);
     assert_eq!(repeat["session_id"], id);
     assert_eq!(
-        f.run(
-            &["team", "session", "ensure", "--agent", "3", "--json"],
-            true
-        )["session_id"],
+        f.run(&["team", "session", "ensure", "--agent", "3",], true)["session_id"],
         id
     );
 }
@@ -46,18 +38,12 @@ fn bound_known_absent_session_recovers_with_plain_ensure() {
     ait_core::agent_binary_db::single_team::assign(&db, 3, &agents[3], 1, absent).unwrap();
     let op = f.repo.join(".ait/team-session-bootstrap");
     fs::copy(op.join("agent-0.host"), op.join("agent-3.host")).unwrap();
-    let recovered = f.run(
-        &["team", "session", "ensure", "--agent", "3", "--json"],
-        true,
-    );
+    let recovered = f.run(&["team", "session", "ensure", "--agent", "3"], true);
     assert_eq!(recovered["action"], "recovered");
     let id = recovered["session_id"].as_str().unwrap();
     assert_ne!(id, absent);
     assert_eq!(
-        f.run(
-            &["team", "session", "ensure", "--agent", "3", "--json"],
-            true
-        )["session_id"],
+        f.run(&["team", "session", "ensure", "--agent", "3",], true)["session_id"],
         id
     );
     assert_eq!(

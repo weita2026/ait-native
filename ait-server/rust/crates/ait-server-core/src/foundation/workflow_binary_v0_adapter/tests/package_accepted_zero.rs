@@ -34,9 +34,15 @@ struct Fixture {
     identity: PackageExpectedIdentity,
     request: PackageFinishRequest,
     original: JsonValue,
+    manifest: WorkflowPackageManifest,
+    jobs: ServerOperationalWorkerJobStore,
 }
 
 fn fixture(tasks: usize) -> Fixture {
+    fixture_with_source_change(tasks, false)
+}
+
+fn fixture_with_source_change(tasks: usize, include_source_change: bool) -> Fixture {
     let root = tempfile::tempdir().unwrap();
     let original = initialized_db("accepted-zero");
     let authority = root.path().join("0");
@@ -49,7 +55,7 @@ fn fixture(tasks: usize) -> Fixture {
     );
     seed_content(&db);
     let ids = ["SNP-0000000000A1", "SNP-0000000000A2", "SNP-0000000000A3"];
-    let entries = (0..tasks)
+    let mut entries = (0..tasks)
         .map(|i| {
             json!({
                 "local_task_id":format!("LT-{:04}", i+1), "expected_remote_task_id":null,
@@ -60,10 +66,18 @@ fn fixture(tasks: usize) -> Fixture {
             })
         })
         .collect::<Vec<_>>();
+    if include_source_change {
+        entries[0]["changes"] = json!([{
+            "local_change_id":"C-01","local_change_ref":"LT-0001/C-01",
+            "expected_remote_change_ref":null,
+            "change":{"title":"Original source Change","base_line":"main","fork_snapshot_id":ids[0]}
+        }]);
+        entries[0]["snapshots"][0]["local_change_ref"] = json!("LT-0001/C-01");
+    }
     let manifest: WorkflowPackageManifest = serde_json::from_value(json!({
         "contract":"workflow-package/v1","repository_index":0,"target_line":"main",
         "base_snapshot_id":ids[0],"revision_snapshot_id":ids[tasks],
-        "author_mode":"ai_with_human_review","history_entries":entries,
+        "author_mode":"ai_with_human_review","summary":"Publish original source history","history_entries":entries,
         "content":{"object_packs":[],"tree_packs":[],"blob_locators":[],
             "tree_locators":[],"snapshots":[],"line_update":null,"capture_binding":null}
     }))
@@ -206,6 +220,8 @@ fn fixture(tasks: usize) -> Fixture {
         identity,
         request,
         original: committed.result,
+        manifest,
+        jobs,
     }
 }
 
@@ -230,250 +246,493 @@ fn bytes(f: &Fixture) -> BTreeMap<String, Vec<u8>> {
 
 fn replay(f: &Fixture) -> JsonValue {
     f.workflow
-        .lookup_workflow_package_finish(f.job, &f.request, None)
+        .lookup_workflow_package_finish(f.job, &f.request)
         .unwrap()
         .unwrap()
-}
-
-fn mutate_summary(f: &Fixture, change: impl FnOnce(&mut JsonValue)) {
-    let index = f.job.record.patchset_index_plus1 - 1;
-    let read = BinaryDbReadTxn::new(&f.db);
-    let mut record = WorkflowBinaryV0Codec::decode_frozen_patchset(
-        &read
-            .read_record(WorkflowBinaryV0Codec::patchset_file(), index)
-            .unwrap(),
-    )
-    .unwrap();
-    let raw = read
-        .read_payload(
-            WorkflowBinaryV0Codec::patchset_summary_file(),
-            record.summary_offset,
-            u32::from(record.summary_len),
-        )
-        .unwrap();
-    let raw = std::str::from_utf8(&raw).unwrap();
-    let (prefix, json) = raw.split_once(' ').unwrap();
-    let mut value = serde_json::from_str(json).unwrap();
-    change(&mut value);
-    let updated = format!("{prefix} {}", serde_json::to_string(&value).unwrap());
-    drop(read);
-    let mut tx = BinaryDbWriteTxn::begin(&f.db, BinaryDbCommandScope::ServerWorkflow).unwrap();
-    record.summary_offset = tx
-        .append_payload(
-            WorkflowBinaryV0Codec::patchset_summary_file(),
-            updated.as_bytes(),
-        )
-        .unwrap()
-        .payload_offset;
-    record.summary_len = updated.len().try_into().unwrap();
-    tx.overwrite_record(
-        WorkflowBinaryV0Codec::patchset_file(),
-        index,
-        &WorkflowBinaryV0Codec::encode_frozen_patchset(record).unwrap(),
-    )
-    .unwrap();
-    tx.commit().unwrap();
 }
 
 #[test]
-fn accepted_zero_change_replay_is_complete_ordered_and_read_only_after_reopen_or_head_move() {
+fn accepted_zero_change_replay_preserves_only_native_facts_after_reopen_or_head_move() {
     for tasks in [1, 2] {
         let mut f = fixture(tasks);
-        let lines = ServerBinaryDbLineStore::<_, 1>::new(f.db.clone());
         if tasks == 1 {
-            lines.set_line_head("main", 3, 5000).unwrap();
+            ServerBinaryDbLineStore::<_, 1>::new(f.db.clone())
+                .set_line_head("main", 3, 5000)
+                .unwrap();
         }
         f.workflow = BinaryDbServerWorkflowV0Store::new_remote_frozen(f.db.clone(), "")
             .unwrap()
             .with_repository_index(0);
         let before = bytes(&f);
         for _ in 0..2 {
-            assert_eq!(replay(&f), f.original);
+            let result = replay(&f);
             assert_eq!(
-                f.workflow
-                    .lookup_accepted_workflow_package(
-                        f.job,
-                        &f.identity.package_hash,
-                        f.request.actor_key_index
-                    )
-                    .unwrap()
-                    .unwrap(),
-                f.original
+                result["expected_identity"],
+                serde_json::to_value(&f.identity).unwrap()
             );
+            assert_eq!(result["outcome"], "incomplete");
+            assert_eq!(result["entries"], json!([]));
+            assert_eq!(result["patchset_id"], f.original["patchset_id"]);
+            assert_eq!(result["submission_id"], f.original["submission_id"]);
+            assert!(f.workflow.selected_package_job_is_accepted(f.job).unwrap());
             assert_eq!(bytes(&f), before);
         }
     }
 }
 
 #[test]
-fn accepted_zero_change_requires_complete_durable_task_receipts_and_labels() {
-    for variant in [
-        "empty",
-        "missing",
-        "duplicate",
-        "omitted-prefix",
-        "label",
-        "duplicate-label",
-        "swapped-labels",
-        "receipt",
-        "owner",
-    ] {
-        let f = fixture(2);
-        mutate_summary(&f, |value| match variant {
-            "empty" => value["entries"] = json!([]),
-            "missing" => {
-                value.as_object_mut().unwrap().remove("entries");
-            }
-            "duplicate" => {
-                let row = value["entries"][0].clone();
-                value["entries"].as_array_mut().unwrap().push(row);
-            }
-            "omitted-prefix" => {
-                value["entries"].as_array_mut().unwrap().remove(0);
-            }
-            "label" => {
-                value["entries"][0]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("local_task_id");
-            }
-            "duplicate-label" => {
-                value["entries"][1]["local_task_id"] = value["entries"][0]["local_task_id"].clone()
-            }
-            "swapped-labels" => {
-                let first = value["entries"][0]["local_task_id"].clone();
-                value["entries"][0]["local_task_id"] = value["entries"][1]["local_task_id"].clone();
-                value["entries"][1]["local_task_id"] = first;
-            }
-            "receipt" => value["entries"][0]["receipt_patchset_index"] = json!(u32::MAX),
-            "owner" => value["entries"][0]["task_id"] = json!("RT-0002"),
-            _ => unreachable!(),
-        });
-        let before = bytes(&f);
-        let result = replay(&f);
-        assert_eq!(result["outcome"], "incomplete", "{variant}: {result}");
-        assert_eq!(result["entries"], json!([]), "{variant}");
-        assert_eq!(bytes(&f), before, "{variant}");
-    }
-}
-
-#[test]
-fn accepted_zero_change_never_treats_missing_required_family_or_configured_slots_as_empty() {
-    for variant in ["missing", "truncated", "layout", "configured"] {
-        let f = fixture(1);
-        let path = f.db.authority_root().as_path().join("change.bin");
-        match variant {
-            "missing" => fs::remove_file(path).unwrap(),
-            "truncated" => fs::write(path, [2, 0]).unwrap(),
-            "layout" => fs::write(path, 1_u32.to_le_bytes()).unwrap(),
-            "configured" => {
-                let path =
-                    f.db.authority_root()
-                        .as_path()
-                        .join("task_change_index.bin");
-                let mut raw = fs::read(&path).unwrap();
-                raw[10] = 1;
-                fs::write(path, raw).unwrap();
-            }
-            _ => unreachable!(),
-        }
-        let before = bytes(&f);
-        assert_eq!(replay(&f)["outcome"], "incomplete", "{variant}");
-        assert_eq!(bytes(&f), before, "{variant}");
-    }
-}
-
-#[test]
-fn accepted_zero_change_excludes_foreign_rows_but_includes_retired_source_rows() {
-    for retired_source in [false, true] {
-        let f = fixture(1);
-        let foreign = f.workflow.create_task("repo",&json!({
-            "actor_key_index":0,"title":"Later independent Task","intent":"Keep separate ownership"
-        })).unwrap();
-        f.workflow.create_change("repo",&json!({
-            "actor_key_index":0,"task_id":foreign["task_id"],"title":"Other revision","base_line":"main"
-        })).unwrap();
-        if retired_source {
-            let read = BinaryDbReadTxn::new(&f.db);
-            let mut row = WorkflowBinaryV0Codec::decode_change(
-                &read
-                    .read_record(WorkflowBinaryV0Codec::change_file(), 0)
-                    .unwrap(),
-            )
+fn accepted_zero_change_description_cannot_supply_or_erase_membership() {
+    let f = fixture(2);
+    let path =
+        f.db.resolve_payload_path(&WorkflowBinaryV0Codec::patchset_summary_file())
             .unwrap();
-            drop(read);
-            row.task_index = 0;
-            row.remote_meta |= 1;
-            let mut tx =
-                BinaryDbWriteTxn::begin(&f.db, BinaryDbCommandScope::ServerWorkflow).unwrap();
-            tx.overwrite_record(
-                WorkflowBinaryV0Codec::change_file(),
-                0,
-                &WorkflowBinaryV0Codec::encode_change(row).unwrap(),
-            )
-            .unwrap();
-            tx.commit().unwrap();
-        }
+    let original = fs::read(&path).unwrap();
+    let expected = replay(&f);
+    for description in [b"a human edit".to_vec(), Vec::new(), original] {
+        fs::write(&path, description).unwrap();
         let before = bytes(&f);
-        let result = replay(&f);
-        assert_eq!(
-            result["outcome"],
-            if retired_source {
-                "incomplete"
-            } else {
-                "confirmed"
-            }
-        );
+        assert_eq!(replay(&f), expected);
         assert_eq!(bytes(&f), before);
     }
 }
 
 #[test]
-fn accepted_zero_change_requires_fixed_snapshot_owner_and_acyclic_content_closure() {
-    for variant in ["time", "change-owner", "cycle", "content"] {
-        let f = fixture(1);
-        let mut tx =
-            BinaryDbWriteTxn::begin(&f.db, BinaryDbCommandScope::ServerSnapshotCapture).unwrap();
-        if matches!(variant, "time" | "change-owner") {
-            let mut link = WorkflowBinaryV0Codec::decode_snapshot_link(
-                &tx.read_record(WorkflowBinaryV0Codec::snapshot_link_file(), 0)
-                    .unwrap(),
-            )
-            .unwrap();
-            if variant == "time" {
-                link.created_at_s += 1;
-            } else {
-                link.change_index_plus1 = 1;
-                link.link_meta |= SNAPSHOT_LINK_HAS_CHANGE;
+fn accepted_zero_change_requires_exact_native_job_candidate_and_receipt() {
+    for variant in ["task", "patchset", "base", "revision", "duplicate"] {
+        let f = fixture(2);
+        let mut tx = BinaryDbWriteTxn::begin(&f.db, BinaryDbCommandScope::ServerLand).unwrap();
+        let mut land = WorkflowBinaryV0Codec::decode_land(
+            &tx.read_record(WorkflowBinaryV0Codec::land_file(), 0)
+                .unwrap(),
+        )
+        .unwrap();
+        match variant {
+            "task" => land.task_index = 0,
+            "patchset" => land.patchset_index = 100,
+            "base" => land.pre_land_target_snapshot_index_plus1 = 2,
+            "revision" => land.landed_snapshot_index_plus1 = 1,
+            "duplicate" => {
+                land.land_ordinal += 1;
+                land.previous_task_land_index_plus1 = 1;
+                let index = tx
+                    .append_record(
+                        WorkflowBinaryV0Codec::land_file(),
+                        &WorkflowBinaryV0Codec::encode_land(land).unwrap(),
+                    )
+                    .unwrap();
+                let file = WorkflowBinaryV0Codec::chain_index_file("task_land_index.bin");
+                let mut inventory = WorkflowBinaryV0Codec::decode_inventory_index(
+                    &tx.read_record(file.clone(), land.task_index).unwrap(),
+                )
+                .unwrap();
+                inventory.latest_index_plus1 = index + 1;
+                inventory.count += 1;
+                tx.overwrite_record(
+                    file,
+                    land.task_index,
+                    &WorkflowBinaryV0Codec::encode_inventory_index(inventory).unwrap(),
+                )
+                .unwrap();
             }
+            _ => unreachable!(),
+        }
+        if variant != "duplicate" {
             tx.overwrite_record(
-                WorkflowBinaryV0Codec::snapshot_link_file(),
+                WorkflowBinaryV0Codec::land_file(),
                 0,
-                &WorkflowBinaryV0Codec::encode_snapshot_link(link).unwrap(),
-            )
-            .unwrap();
-        } else {
-            let file = ServerBinarySnapshotCodec::<2>::record_file();
-            let mut snapshot = ServerBinarySnapshotCodec::<2>::decode_record(
-                &tx.read_record(file.clone(), 1).unwrap(),
-            )
-            .unwrap();
-            if variant == "cycle" {
-                snapshot.parent_snapshot_index_plus1 = 2;
-            } else {
-                snapshot.root_tree_pack_index_plus1 = u32::MAX;
-                snapshot.snapshot_meta |= ServerBinarySnapshotRecord::META_HAS_ROOT_LOCATOR;
-            }
-            tx.overwrite_record(
-                file,
-                1,
-                &ServerBinarySnapshotCodec::<2>::encode_record(&snapshot).unwrap(),
+                &WorkflowBinaryV0Codec::encode_land(land).unwrap(),
             )
             .unwrap();
         }
         tx.commit().unwrap();
         let before = bytes(&f);
-        assert_eq!(replay(&f)["outcome"], "incomplete", "{variant}");
-        assert_eq!(bytes(&f), before, "{variant}");
+        assert!(
+            f.workflow
+                .lookup_workflow_package_finish(f.job, &f.request)
+                .is_err(),
+            "{variant}"
+        );
+        assert_eq!(bytes(&f), before);
+    }
+}
+
+// Explicit new Local work is selected by the caller. No correction/v2 digest
+// or failure automatically creates this Task or infers the old source set.
+#[test]
+fn package_explicit_new_correction_task_preserves_terminal_and_active_original_owners() {
+    for legacy_candidate in [false, true] {
+        let f = fixture_with_source_change(2, true);
+        let actor = f.request.actor_key_index;
+        let active = f.original["entries"][0]["remote_task_id"].as_str().unwrap();
+        let terminal = f.original["entries"][1]["remote_task_id"].as_str().unwrap();
+        let snapshots = ServerBinaryDbSnapshotStore::<_, 1>::new(f.db.clone());
+        let read = BinaryDbReadTxn::new(&f.db);
+        let (parent, template) = snapshots
+            .snapshot_by_id(&read, "SNP-0000000000A3")
+            .unwrap()
+            .unwrap();
+        drop(read);
+        let candidate_id = "SNP-0000000000A5";
+        let line = format!("feature/{}", active.to_ascii_lowercase());
+        let line_index = ServerBinaryDbLineStore::<_, 1>::new(f.db.clone())
+            .create_line(&line, parent + 1, 1900)
+            .unwrap();
+        snapshots
+            .append_snapshot(
+                candidate_id,
+                ServerBinarySnapshotRecord {
+                    snapshot_hash48: server_snapshot_hash48_from_id(candidate_id).unwrap(),
+                    parent_snapshot_index_plus1: parent + 1,
+                    line_index_plus1: line_index + 1,
+                    created_at_s: 1900,
+                    ..template.clone()
+                },
+                &ServerBinarySnapshotPayload {
+                    line_name: line.clone(),
+                    message: None,
+                },
+            )
+            .unwrap();
+        let mut capture =
+            BinaryDbWriteTxn::begin(&f.db, BinaryDbCommandScope::ServerSnapshotCapture).unwrap();
+        f.workflow.record_snapshot_capture_in_write(&mut capture, &json!({
+            "contract":"ait.snapshot_capture_binding.v2","repository_index":0,"task_id":active,
+            "change_ref":null,"snapshot_id":candidate_id,"line_name":line,
+        }), false, actor + 1).unwrap();
+        capture.commit().unwrap();
+        let old = f
+            .workflow
+            .publish_patchset(
+                active,
+                &json!({
+                    "actor_key_index":actor,"base_snapshot_id":"SNP-0000000000A3",
+                    "revision_snapshot_id":candidate_id,"author_mode":"ai_with_human_review",
+                    "summary":"Original candidate awaiting correction"
+                }),
+            )
+            .unwrap();
+        assert_eq!(old["patchset_id"], format!("{active}/P-01"));
+        // An ordinary active-Task finding creates its real Change in the same
+        // Task. It is not represented as a fabricated completed Local Change.
+        let correction = f
+            .workflow
+            .create_change(
+                "repo",
+                &json!({
+                    "actor_key_index":actor,"task_id":active,"title":"Address active Task finding",
+                    "base_line":"main","fork_snapshot_id":candidate_id
+                }),
+            )
+            .unwrap();
+        assert_eq!(correction["task_id"], active);
+        assert_eq!(
+            BinaryDbReadTxn::new(&f.db)
+                .record_count(WorkflowBinaryV0Codec::task_file())
+                .unwrap(),
+            2
+        );
+        assert!(f
+            .workflow
+            .create_change(
+                "repo",
+                &json!({
+                    "actor_key_index":actor,"task_id":terminal,"title":"Must not reopen",
+                    "base_line":"main"
+                })
+            )
+            .unwrap_err()
+            .contains("terminal"));
+        if legacy_candidate {
+            // Isolated historical fixture: the native candidate is real and
+            // unaccepted. Its old machine payload cannot qualify new work.
+            let mut tx =
+                BinaryDbWriteTxn::begin(&f.db, BinaryDbCommandScope::ServerWorkflow).unwrap();
+            let mut record = WorkflowBinaryV0Codec::decode_frozen_patchset(
+                &tx.read_record(WorkflowBinaryV0Codec::patchset_file(), 1)
+                    .unwrap(),
+            )
+            .unwrap();
+            let raw = WorkflowBinaryV0Codec::encode_single_text_payload(
+                "ait-history-promotion/v1 {\"entries\":[]}",
+                "legacy fixture",
+            )
+            .unwrap();
+            record.summary_offset = tx
+                .append_payload(WorkflowBinaryV0Codec::patchset_summary_file(), &raw)
+                .unwrap()
+                .payload_offset;
+            record.summary_len = raw.len().try_into().unwrap();
+            tx.overwrite_record(
+                WorkflowBinaryV0Codec::patchset_file(),
+                1,
+                &WorkflowBinaryV0Codec::encode_frozen_patchset(record).unwrap(),
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+        snapshots
+            .append_snapshot(
+                "SNP-0000000000A4",
+                ServerBinarySnapshotRecord {
+                    snapshot_hash48: server_snapshot_hash48_from_id("SNP-0000000000A4").unwrap(),
+                    parent_snapshot_index_plus1: parent + 1,
+                    created_at_s: 2000,
+                    ..template
+                },
+                &ServerBinarySnapshotPayload {
+                    line_name: "main".into(),
+                    message: Some("Explicit new Local correction Task".into()),
+                },
+            )
+            .unwrap();
+        let mut manifest = f.manifest.clone();
+        manifest.base_snapshot_id = "SNP-0000000000A3".into();
+        manifest.revision_snapshot_id = "SNP-0000000000A4".into();
+        manifest.summary =
+            Some("Correct the published source through explicitly selected new work".into());
+        for (entry, mapping) in manifest
+            .history_entries
+            .iter_mut()
+            .zip(f.original["entries"].as_array().unwrap())
+        {
+            entry.expected_remote_task_id =
+                Some(mapping["remote_task_id"].as_str().unwrap().into());
+            for (change, mapped) in entry
+                .changes
+                .iter_mut()
+                .zip(mapping["changes"].as_array().unwrap())
+            {
+                change.expected_remote_change_ref =
+                    Some(mapped["remote_change_ref"].as_str().unwrap().into());
+            }
+        }
+        manifest.history_entries.push(serde_json::from_value(json!({
+            "local_task_id":"LT-0003","expected_remote_task_id":null,
+            "task":{"title":"Explicit correction","intent":"Complete new work on the original Local target"},
+            "pre_land_target_snapshot_id":"SNP-0000000000A3","landed_snapshot_id":"SNP-0000000000A4",
+            "landed_at_s":2100,"changes":[],"snapshots":[{"snapshot_id":"SNP-0000000000A4","created_at_s":2000,"local_change_ref":null}]
+        })).unwrap());
+        let old_bytes = bytes(&f);
+        let preserved_files = [
+            (WorkflowBinaryV0Codec::task_file(), 0),
+            (WorkflowBinaryV0Codec::task_file(), 1),
+            (WorkflowBinaryV0Codec::change_file(), 0),
+            (WorkflowBinaryV0Codec::change_file(), 1),
+        ];
+        let old_owners = preserved_files
+            .iter()
+            .map(|(file, index)| {
+                BinaryDbReadTxn::new(&f.db)
+                    .read_record(file.clone(), *index)
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let path = f._root.path().join("managed/explicit-correction");
+        fs::create_dir_all(path.join("source")).unwrap();
+        fs::write(
+            path.join("package.zst"),
+            b"explicitly selected fresh correction package",
+        )
+        .unwrap();
+        let source = ManagedCiPackage::open(
+            0,
+            ManagedCiPackagePaths {
+                managed_root: f._root.path().join("managed"),
+                sources: path.join("source"),
+                package: path.join("package.zst"),
+                worktree: path,
+            },
+            Sha256::digest(b"explicitly selected fresh correction package").into(),
+            PreparedCiTarget {
+                target_line: "main".into(),
+                base_snapshot_id: manifest.base_snapshot_id.clone(),
+                revision_snapshot_id: manifest.revision_snapshot_id.clone(),
+            },
+        )
+        .unwrap();
+        let job = f.jobs.enqueue_prepared_ci(source.clone(), 1, 2200).unwrap();
+        let identity = source.expected_identity(job.key).unwrap();
+        let ci = WorkerJobCompactCiEvidence {
+            ci_completed_at_s: 2300,
+            ci_run_seq: 1,
+            selected_suite_count: 1,
+            suite_result_count: 1,
+            blocking_failure_count: 0,
+            overall_status: CI_STATUS_PASS,
+            tests_status: CI_STATUS_PASS,
+            lint_status: CI_STATUS_PASS,
+        };
+        f.jobs
+            .with_exclusive_queue(|queue| {
+                let running = queue.replace(
+                    job.key.worker_job_index,
+                    ServerWorkerJobRecord {
+                        state_kind: WORKER_JOB_STATE_RUNNING,
+                        attempt_count: 1,
+                        locked_at_s: 2250,
+                        updated_at_s: 2250,
+                        ..job.record
+                    },
+                )?;
+                f.jobs.commit_prepared_ci_result(running, ci)?;
+                queue.replace(
+                    job.key.worker_job_index,
+                    ServerWorkerJobRecord {
+                        state_kind: WORKER_JOB_STATE_SUCCEEDED,
+                        outcome_kind: WORKER_JOB_OUTCOME_COMPLETED,
+                        locked_at_s: 0,
+                        updated_at_s: 2301,
+                        ..running.record
+                    },
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        // Passing CI alone cannot consume this new Task. Each governance fact
+        // comes from this new selected execution, never the original Job.
+        let prepared = f
+            .workflow
+            .prepare_workflow_package_history(&manifest, &identity)
+            .unwrap();
+        assert!(f
+            .jobs
+            .finish_prepared_ci(
+                &f.db,
+                job.key.worker_job_index,
+                source.sha256(),
+                |tx, context| {
+                    f.workflow
+                        .publish_workflow_package_in_write(
+                            tx,
+                            prepared,
+                            &identity,
+                            actor,
+                            context.evidence,
+                            &context.actions,
+                            "direct",
+                        )
+                        .map_err(BinaryDbError::invalid_domain_data)
+                }
+            )
+            .is_err());
+        assert_eq!(
+            BinaryDbReadTxn::new(&f.db)
+                .record_count(WorkflowBinaryV0Codec::task_file())
+                .unwrap(),
+            2
+        );
+        for (operation, payload, at) in [
+            (
+                "review",
+                json!({"reviewer":"Reviewer","reviewer_kind":"user","action":"approve"}),
+                2401,
+            ),
+            (
+                "review",
+                json!({"reviewer":"Reviewer","reviewer_kind":"user","action":"code_review_summary"}),
+                2402,
+            ),
+            (
+                "review",
+                json!({"reviewer":"Reviewer","reviewer_kind":"user","action":"task_approve"}),
+                2403,
+            ),
+            (
+                "attestation",
+                json!({"author_mode":"ai_with_human_review","verification_state":"pass","require_tests_pass":true,"require_lint_pass":true,"require_human_review":true}),
+                2404,
+            ),
+        ] {
+            let request=PackageEvidenceRequest::parse(&json!({"contract":"workflow-package-evidence/v1","operation":operation,"idempotency_key":format!("explicit-{at}"),"actor_key_index":actor,"expected_identity":identity,"payload":payload})).unwrap();
+            let accepted = f
+                .workflow
+                .validate_package_evidence(&request, &manifest.author_mode)
+                .unwrap();
+            f.jobs
+                .prepared_ci_runtime()
+                .accept_evidence(job.key, request, accepted, at)
+                .unwrap();
+        }
+        let prepared = f
+            .workflow
+            .prepare_workflow_package_history(&manifest, &identity)
+            .unwrap();
+        let committed = f
+            .jobs
+            .finish_prepared_ci(
+                &f.db,
+                job.key.worker_job_index,
+                source.sha256(),
+                |tx, context| {
+                    f.workflow
+                        .publish_workflow_package_in_write(
+                            tx,
+                            prepared,
+                            &identity,
+                            actor,
+                            context.evidence,
+                            &context.actions,
+                            "direct",
+                        )
+                        .map_err(BinaryDbError::invalid_domain_data)
+                },
+            )
+            .unwrap();
+        let result = committed.result;
+        assert_eq!(
+            &result["entries"].as_array().unwrap()[..2],
+            f.original["entries"].as_array().unwrap().as_slice()
+        );
+        assert_eq!(result["patchset_id"], "RT-0003/P-01");
+        let after = bytes(&f);
+        for file in [
+            "patchset.bin",
+            "patchset_summary_payload.bin",
+            "snapshot_link.bin",
+            "land.bin",
+        ] {
+            assert!(
+                after[file].starts_with(&old_bytes[file]),
+                "old {file} changed"
+            );
+        }
+        let read = BinaryDbReadTxn::new(&f.db);
+        for ((file, index), old) in preserved_files.iter().zip(&old_owners) {
+            assert_eq!(&read.read_record(file.clone(), *index).unwrap(), old);
+        }
+        assert_eq!(
+            read.record_count(WorkflowBinaryV0Codec::task_file())
+                .unwrap(),
+            3
+        );
+        assert_eq!(
+            read.record_count(WorkflowBinaryV0Codec::patchset_file())
+                .unwrap(),
+            3
+        );
+        assert_eq!(
+            read.record_count(WorkflowBinaryV0Codec::land_file())
+                .unwrap(),
+            2
+        );
+        assert!(
+            read.record_count(WorkflowBinaryV0Codec::policy_file())
+                .unwrap()
+                >= 2
+        );
+        drop(read);
+        let bound = f.jobs.get(job.key.worker_job_index).unwrap();
+        assert_eq!(bound.record.patchset_index_plus1, 3);
+        let request=PackageFinishRequest::parse(&json!({"contract":"task-land-package-guarded/v1","idempotency_key":identity.idempotency_key(),"actor_key_index":actor,"target_line":"main","mode":"direct","expected_identity":identity})).unwrap();
+        let before_retry = bytes(&f);
+        let replay = f
+            .workflow
+            .lookup_workflow_package_finish(bound, &request)
+            .unwrap()
+            .unwrap();
+        assert_eq!(replay["outcome"], "incomplete");
+        assert_eq!(replay["patchset_id"], result["patchset_id"]);
+        assert_eq!(bytes(&f), before_retry);
+        validate_frozen_server_workflow_v0(&f.db).unwrap();
     }
 }

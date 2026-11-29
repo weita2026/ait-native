@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -22,10 +23,13 @@ import { fileURLToPath } from "node:url";
 import { validateMatrix } from "./release_clean_host.mjs";
 import { runInstalledCoreCases } from "./release_core_installed_cases.mjs";
 import { languageRepository, languageRepositoryNames, runLanguageRepository, seedLanguageRepository, verifyLanguageRepository } from "./release_language_repositories.mjs";
+import { cliCollectionRows, cliResultData, parseNativeCliResult, readVocabularyResult, taskShowData } from "./release_native_workflow.mjs";
+import { nativeCommitId } from "./release_runner_dependency.mjs";
 
 const PHASE_CONTRACT = "ait.release.clean-host.phase/v1";
 const MATRIX_CONTRACT = "ait.release.clean-host.matrix/v1";
 const MAX_CAPTURE = 16 * 1024 * 1024;
+const FIRST_LAND_CAPTURE_LIMIT = 128 * 1024;
 const COMMAND_TIMEOUT_MS = 10 * 60 * 1000;
 const CHECKSUM_ASSET_NAME = /^[A-Za-z0-9][A-Za-z0-9._@+~-]*$/;
 const OCI_SERVER_RUNTIME_ARGS = Object.freeze([
@@ -312,21 +316,26 @@ class Recorder {
       timeout: options.timeout ?? COMMAND_TIMEOUT_MS,
       windowsHide: true,
     });
-    const status = result.status ?? (result.error ? 127 : 0);
+    const signal = result.signal;
+    const error = result.error;
+    const status = result.status ?? (error?.code === "ETIMEDOUT" ? 124 :
+      signal ? 128 + (os.constants.signals[signal] ?? 0) : 127);
     const stdout = result.stdout ?? "";
-    const stderr = result.stderr || result.error?.message || "";
+    const stderr = result.stderr || error?.message || "";
     this.commands.push({
       label: options.label ?? "command",
       command: shellCommandText(command, args),
       cwd: options.cwd ?? null,
       exit_status: status,
+      ...(signal ? { signal } : {}),
+      ...(error ? { spawn_error: { code: error.code ?? null, message: error.message } } : {}),
       stdout_sha256: sha256Bytes(stdout),
       stderr_sha256: sha256Bytes(stderr),
       stdout_tail: tail(stdout, options.captureLimit ?? 4096),
       stderr_tail: tail(stderr, options.captureLimit ?? 4096),
     });
     const allowed = options.allowed ?? [0];
-    if (options.recordOnly !== true && !allowed.includes(status)) {
+    if (options.recordOnly !== true && (result.status === null || error || !allowed.includes(status))) {
       // The head of the output carries the actual error line for commands
       // that append long usage text; keep the head and tail halves of the
       // excerpt budget so the failure stays diagnosable.
@@ -335,9 +344,10 @@ class Recorder {
         text.length <= 1200
           ? text
           : `${text.slice(0, 600)}\n[...]\n${tail(text, 600)}`;
-      fail(`${options.label ?? command} failed with ${status}: ${excerpt}`);
+      const detail = error?.code ?? signal;
+      fail(`${options.label ?? command} failed with ${status}${detail ? ` (${detail})` : ""}: ${excerpt}`);
     }
-    return { status, stdout, stderr };
+    return { status, signal, error, stdout, stderr };
   }
 }
 
@@ -616,13 +626,23 @@ function exactVersion(recorder, spec, component, version) {
     label: `${component} exact version`,
   });
   const expected = `${component} ${version}`;
-  if (result.stdout.trim() !== expected) {
-    fail(`installed ${component} version differs: expected ${expected}, got ${result.stdout.trim()}`);
+  if (result.stdout.trim() === expected) return;
+  if (component === "ait") {
+    const observed = parseNativeCliResult(result.stdout, "version", result.stderr);
+    if (observed.outcome === "ok" && observed.data.program === component && observed.data.version === version) {
+      spec.outputContract = observed.contract;
+      return;
+    }
   }
+  fail(`installed ${component} version differs: expected ${expected}, got ${result.stdout.trim()}`);
 }
 
 function jsonSpec(recorder, spec, args, options = {}) {
-  const result = runSpec(recorder, spec, args, options);
+  const argv = spec.outputContract && args.at(-1) === "--json" ? args.slice(0, -1) : args;
+  const result = runSpec(recorder, spec, argv, options);
+  if (spec.outputContract) {
+    return parseNativeCliResult(result.stdout, options.operation, result.stderr, spec.outputContract);
+  }
   try {
     return JSON.parse(result.stdout);
   } catch {
@@ -630,13 +650,13 @@ function jsonSpec(recorder, spec, args, options = {}) {
   }
 }
 
-function generatedWorkflowCurrent(agents) {
+function generatedWorkflowCurrent(agents, publicVocabulary) {
   for (const forbidden of ["workflow tier", "--profile quick", "workflow local-land"]) {
     if (agents.includes(forbidden)) {
       fail(`generated AGENTS.md retained removed workflow spelling: ${forbidden}`);
     }
   }
-  for (const required of ["ait task start --from", "ait snapshot create", "ait task finish"]) {
+  for (const required of ["ait task start --from", publicVocabulary ? "ait commit " : "ait snapshot create", "ait task finish"]) {
     if (!agents.includes(required)) {
       fail(`generated AGENTS.md is missing current workflow spelling: ${required}`);
     }
@@ -661,6 +681,7 @@ function initializePriorState(recorder, aitSpec, root, priorVersion) {
     jsonSpec(recorder, aitSpec, ["init", "--json"], {
       cwd: root,
       label: "prior ait init",
+      operation: "init",
     });
   } catch (error) {
     if (!knownLegacyWindowsInitRegression(error, priorVersion)) {
@@ -689,27 +710,155 @@ function initializePriorState(recorder, aitSpec, root, priorVersion) {
   };
 }
 
+// Verify only the originally observed failed-seed case or its same-receipt recovery.
+export function validateMacSeedCloseout(value, accepted, recovery, failedSeed = true) {
+  const { equal, deepEqual: same } = assert;
+  const { task, snapshot, target, receipt, repository, seed, contract } = accepted;
+  const current = contract === 'ait-cli-result/v2';
+  equal(value.task_id, task);
+  equal(value.task?.task_id, task);
+  equal(value.task_status, 'completed');
+  equal(value.task.status, 'completed');
+  equal(value.apply_status, 'done');
+  equal(current ? value.target_branch : value.target_line, target);
+  equal(current ? value.current_branch : value.current_line, target);
+  equal(current ? value.branch_name : value.line_name, target);
+  equal(current ? nativeCommitId(value.result_commit_id) : value.landed_snapshot_id, snapshot);
+  for (const field of ['change', 'change_id', 'change_ref', 'change_status']) equal(value[field], null);
+  same(value.local_finish, receipt);
+  same(value.task.local_finish, receipt);
+  equal(receipt.status, 'succeeded');
+  equal(receipt.task_id, task);
+  equal(receipt.landed_snapshot_id, snapshot);
+  equal(receipt.target_line, target);
+  equal(receipt.change_ref, null);
+  equal(value.execution_status, recovery ? 'already_landed' : 'applied');
+  const auto = current ? value.auto_commit : value.auto_snapshot;
+  if (recovery) equal(auto, null);
+  else {
+    equal(current ? nativeCommitId(auto?.commit_id) : auto?.snapshot_id, snapshot);
+    equal(auto.newly_created, true);
+  }
+  const reconcile = value.automatic_reconciliation;
+  equal(reconcile?.status, 'completed');
+  equal(reconcile.mutated, false);
+  equal(reconcile.receipt_store_mutated, false);
+  same(reconcile.actions, []);
+  same(reconcile.findings, []);
+  equal(reconcile.summary?.remaining_count, 0);
+  const restore = value.repo_root_restore;
+  equal(value.workspace_action, 'restored');
+  equal(restore?.status, 'restored');
+  equal(current ? nativeCommitId(restore.target_commit_id) : restore.target_snapshot_id, snapshot);
+  equal(restore.workspace_root, repository);
+  same(restore.dirty_outside_paths, []);
+  if (recovery) {
+    equal(restore.plan?.write_count, 0);
+    equal(restore.plan?.remove_count, 0);
+  }
+  const cleanup = value.bound_worktree_cleanup;
+  equal(cleanup?.task_id, task);
+  if (recovery) {
+    equal(cleanup.status, 'skipped');
+    equal(cleanup.reason, 'no_bound_worktree');
+  } else {
+    equal(cleanup.status, 'removed');
+    equal(cleanup.worktree?.removed, true);
+    equal(cleanup.worktree?.deleted_path, true);
+    equal(cleanup.worktree?.workspace_status, 'clean');
+  }
+  const line = current ? value.bound_branch_closeout : value.bound_line_closeout;
+  assert(['archived', 'already_archived'].includes(line?.status));
+  assert(['archived', 'already_archived'].includes(line.local?.status));
+  equal(line.task_id, task);
+  equal(line.task_status, 'completed');
+  equal(current ? line.target_branch : line.target_line, target);
+  equal(current ? nativeCommitId(line.expected_revision_commit_id) : line.expected_revision_snapshot_id, snapshot);
+  equal(line.local.line?.head_snapshot_id, snapshot);
+  equal(line.local.line?.status, 'archived');
+  equal(value.plan_checklist_closeout?.status, 'synced');
+  equal(value.plan_checklist_closeout.sync?.status, 'ok');
+  equal(value.plan_markdown_materialization?.status, 'in_sync');
+  same(value.plan_markdown_materialization.drift, []);
+  same(value.plan_markdown_materialization.skipped, []);
+  if (recovery) equal(value.plan_checklist_closeout.updated, false);
+  const sync = value.main_seed_sync;
+  equal(sync?.path, seed);
+  equal(sync.name, 'main-seed');
+  equal(current ? sync.branch_name : sync.line_name, target);
+  equal(sync.root_source, 'macos_ram_volume');
+  equal(current ? nativeCommitId(sync.seed_commit_id) : sync.seed_snapshot_id, snapshot);
+  equal(current ? sync.baseline_seed_commit_id : sync.baseline_seed_snapshot_id, null);
+  equal(sync.refresh_strategy, 'full_snapshot_materialization');
+  equal(sync.fallback_used, true);
+  equal(sync.fallback_reason, 'task_worktree_promotion_unavailable');
+  equal(sync.copy_error, null);
+  equal(sync.copy_strategy, null);
+  assert(sync.materialized_write_count > 0);
+  if (failedSeed) {
+    equal(value.closeout_status, 'partial');
+    equal(sync.status, 'failed');
+    const prefix = 'Failed to install staged main seed ';
+    const suffix = ` at ${seed}: Permission denied (os error 13)`;
+    assert(sync.error?.startsWith(prefix) && sync.error.endsWith(suffix));
+    const staged = sync.error.slice(prefix.length, -suffix.length);
+    equal(path.dirname(staged), path.dirname(seed));
+    assert.match(path.basename(staged), /^\.main-seed\.tmp-[0-9]+-[0-9]{8}T[0-9]{6}Z$/);
+    equal(value.closeout_recovery?.idempotent, true);
+    equal(value.closeout_recovery.command, `ait task finish ${task} --local`);
+  } else {
+    equal(value.closeout_status, 'complete');
+    equal(sync.status, 'refreshed');
+  }
+}
+
 function firstTaskFinish(recorder, aitSpec, args, options, currentTaskContract) {
-  if (!currentTaskContract) return jsonSpec(recorder, aitSpec, args, options);
+  if (!currentTaskContract && !aitSpec.outputContract) return jsonSpec(recorder, aitSpec, args, options);
   // Keep the existing full native diagnostics in the command log. The compact
   // view below is internal; the phase evidence continues to use its old fields.
-  const result = runSpec(recorder, aitSpec, [...args, "--full"], {
-    ...options, allowed: [0, 2], captureLimit: 128 * 1024,
+  const argv = aitSpec.outputContract ? args.slice(0, -1) : [...args, "--full"];
+  const result = runSpec(recorder, aitSpec, argv, {
+    ...options, allowed: aitSpec.outputContract ? [0, 1, 2, 3] : [0, 2], captureLimit: FIRST_LAND_CAPTURE_LIMIT,
   });
-  let payload;
-  try { payload = JSON.parse(result.stdout); }
+  let raw;
+  try {
+    raw = aitSpec.outputContract
+      ? parseNativeCliResult(result.stdout, "task.finish", result.stderr, aitSpec.outputContract)
+      : JSON.parse(result.stdout);
+  }
   catch { fail(`${options.label} did not emit one JSON document`); }
+  const envelope = typeof raw?.contract === "string" && raw.contract.startsWith("ait-cli-result/")
+    ? (aitSpec.outputContract ? raw : readVocabularyResult(result.stdout, "task.finish")) : null;
+  const data = envelope?.data ?? cliResultData(raw, "task.finish");
+  if (aitSpec.outputContract && envelope.outcome === "error" && !data.task_land_contract) {
+    fail(`${options.label} failed with ${result.status}: ${JSON.stringify(envelope.error)}`);
+  }
+  // Preserve the phase's native receipt fields and original command capture.
+  const payload = envelope?.contract === "ait-cli-result/v2" ? {
+    ...data,
+    landed_snapshot_id: nativeCommitId(data.result_commit_id),
+    target_line: data.target_branch,
+    local_line_sync: data.local_branch_sync,
+    bound_line_closeout: data.bound_branch_closeout,
+  } : data;
   if (payload.task_land_contract?.version !== "task-land-plan-closeout/v1" ||
       payload.task_land_contract?.scope !== "local") {
     fail("candidate first Task finish did not emit the selected full local contract");
   }
   if (!(options.allowed ?? [0]).includes(result.status) ||
+      envelope && envelope.outcome !== (result.status === 2 ? "partial" : "ok") ||
       (result.status === 2 && payload.closeout_status !== "partial")) {
     const fields = ["local_line_sync", "main_seed_sync", "repo_root_restore",
       "bound_worktree_cleanup", "bound_line_closeout", "plan_checklist_closeout",
       "plan_markdown_materialization", "post_finish_hooks"];
     const diagnostics = Object.fromEntries(fields.filter(key => payload[key] !== undefined)
       .map(key => [key, payload[key]]));
+    if (aitSpec.outputContract) {
+      for (const key of ["apply_status", "closeout_status", "task_status", "result_commit_id", "local_finish"]) {
+        if (data[key] !== undefined) diagnostics[key] = data[key];
+      }
+      if (envelope.error) diagnostics.error = envelope.error;
+    }
     fail(`${options.label} failed with ${result.status}: ${JSON.stringify(diagnostics)}`);
   }
   const components = { worktree_status: "bound_worktree_cleanup", line_status: "bound_line_closeout",
@@ -729,7 +878,7 @@ function firstTaskFinish(recorder, aitSpec, args, options, currentTaskContract) 
   return { ...payload, closeout, next_action: payload.closeout_recovery ?? null };
 }
 
-function firstLand(recorder, aitSpec, root, expectedText, priorState = null, fixture = null, version = null) {
+export function firstLand(recorder, aitSpec, root, expectedText, priorState = null, fixture = null, version = null) {
   const currentTaskContract = version !== null && requiresLanguageCli(version);
   if (!existsSync(root)) {
     mkdirSync(root, { recursive: false, mode: 0o755 });
@@ -749,6 +898,8 @@ function firstLand(recorder, aitSpec, root, expectedText, priorState = null, fix
     jsonSpec(recorder, aitSpec, ["init", "--json"], {
       cwd: root,
       label: "candidate ait init",
+      operation: "init",
+      captureLimit: FIRST_LAND_CAPTURE_LIMIT,
     });
   }
   requireRegularFile(configPath, "candidate repository config");
@@ -769,7 +920,7 @@ function firstLand(recorder, aitSpec, root, expectedText, priorState = null, fix
     "## Work\n\n" +
     "- [ ] Materialize the exact clean-host file. [ref: clean-host/first-land]\n";
   writeFileSync(sprintPath, sprintText, { encoding: "utf8", mode: 0o644 });
-  const started = jsonSpec(
+  const startedResult = jsonSpec(
     recorder,
     aitSpec,
     [
@@ -781,13 +932,16 @@ function firstLand(recorder, aitSpec, root, expectedText, priorState = null, fix
       "Prove exact clean-host first land",
       "--json",
     ],
-    { cwd: root, label: "candidate task start" },
+    { cwd: root, label: "candidate task start", operation: "task.start", captureLimit: FIRST_LAND_CAPTURE_LIMIT },
   );
+  const started = cliResultData(startedResult, "task.start");
+  const publicVocabulary = startedResult?.contract === "ait-cli-result/v2";
   const taskId = started.task_id;
-  const worktree = started.edit_root;
+  const worktree = publicVocabulary ? started.worktree?.path : started.edit_root;
+  const worktreeName = publicVocabulary ? started.worktree?.name : started.worktree_name;
   if (
     !/^LT-[0-9]{4,}$/.test(taskId ?? "") ||
-    !/^[a-z0-9][a-z0-9._-]*$/.test(started.worktree_name ?? "") ||
+    !/^[a-z0-9][a-z0-9._-]*$/.test(worktreeName ?? "") ||
     !path.isAbsolute(worktree ?? "")
   ) {
     fail("candidate task start returned no exact Task or worktree");
@@ -796,16 +950,22 @@ function firstLand(recorder, aitSpec, root, expectedText, priorState = null, fix
     fail("candidate task start did not materialize the existing project file");
   }
   if (fixture) verifyLanguageRepository(worktree, fixture);
-  const baselineId = started.head_snapshot_id;
+  const baselineId = publicVocabulary ? nativeCommitId(started.worktree?.head_commit_id) : started.head_snapshot_id;
   if (!/^SNP-[0-9A-F]{12}$/.test(baselineId ?? "")) {
     fail("candidate task start returned no initial project baseline");
   }
-  const baseline = jsonSpec(
-    recorder,
-    aitSpec,
-    ["snapshot", "show", baselineId, "--json"],
-    { cwd: root, label: "candidate initial project baseline show" },
-  );
+  const readCommit = (id, label) => {
+    const query = aitSpec.outputContract === "ait-cli-result/v2" ? "commit" : "snapshot";
+    const result = jsonSpec(recorder, aitSpec, [query, "show", id, "--json"], {
+      cwd: root, label, operation: "commit.show", captureLimit: FIRST_LAND_CAPTURE_LIMIT,
+    });
+    const data = cliResultData(result, "commit.show");
+    if (result.contract !== "ait-cli-result/v2") return data;
+    return { ...data, snapshot_id: nativeCommitId(data.commit_id),
+      parent_snapshot_id: data.parent_commit_id === null ? null : nativeCommitId(data.parent_commit_id) ?? undefined,
+      line_name: data.branch_name };
+  };
+  const baseline = readCommit(baselineId, "candidate initial project baseline show");
   const existingProjectDigest = sha256Bytes(existingProjectText);
   if (
     baseline.snapshot_id !== baselineId ||
@@ -848,12 +1008,7 @@ function firstLand(recorder, aitSpec, root, expectedText, priorState = null, fix
   }
   const acceptedSnapshot = landed.landed_snapshot_id;
   const acceptedTarget = landed.target_line;
-  const snapshot = jsonSpec(
-    recorder,
-    aitSpec,
-    ["snapshot", "show", landed.landed_snapshot_id, "--json"],
-    { cwd: root, label: "candidate integrated Snapshot show" },
-  );
+  const snapshot = readCommit(acceptedSnapshot, "candidate integrated Snapshot show");
   if (!/^SNP-[0-9A-F]{12}$/.test(snapshot.snapshot_id ?? "") ||
       snapshot.snapshot_id !== acceptedSnapshot) {
     fail("candidate Snapshot identity is invalid");
@@ -861,6 +1016,18 @@ function firstLand(recorder, aitSpec, root, expectedText, priorState = null, fix
   if (snapshot.parent_snapshot_id !== baselineId) {
     fail("clean-host first Task Snapshot did not descend from the Task-start project baseline");
   }
+  const readBranch = (args, label) => {
+    const operation = args[1] === "archive" ? "branch.archive" : "branch.show";
+    const selected = aitSpec.outputContract === "ait-cli-result/v2" ? ["branch", ...args.slice(1)] : args;
+    const result = jsonSpec(recorder, aitSpec, selected, { cwd: root, label, operation });
+    const data = cliResultData(result, operation);
+    return result.contract === "ait-cli-result/v2" ? {
+      ...data, line_name: data.branch_name, head_snapshot_id: nativeCommitId(data.head_commit_id),
+    } : data;
+  };
+  const readWorktrees = label => cliCollectionRows(jsonSpec(recorder, aitSpec, ["worktree", "list", "--json"], {
+    cwd: root, label, operation: "worktree.list",
+  }), "worktree.list");
   const resumeCloseout = () => {
     const resumed = firstTaskFinish(
       recorder,
@@ -907,44 +1074,37 @@ function firstLand(recorder, aitSpec, root, expectedText, priorState = null, fix
       ) {
         fail("Windows partial Task finish did not preserve the exact authoritative closeout state");
       }
-      const task = jsonSpec(
+      const task = taskShowData(jsonSpec(
         recorder,
         aitSpec,
         ["task", "show", taskId, "--local", "--json"],
-        { cwd: root, label: "candidate completed Windows Task readback" },
-      );
-      const change = currentTaskContract ? null : jsonSpec(
+        { cwd: root, label: "candidate completed Windows Task readback", operation: "task.show" },
+      ));
+      const change = currentTaskContract ? null : cliResultData(jsonSpec(
         recorder,
         aitSpec,
         ["change", "show", taskId, "--local", "--json"],
-        { cwd: root, label: "candidate landed Windows Change readback" },
-      );
-      const mainLine = jsonSpec(
-        recorder,
-        aitSpec,
+        { cwd: root, label: "candidate landed Windows Change readback", operation: "change.show" },
+      ), "change.show");
+      const mainLine = readBranch(
         ["line", "show", landed.target_line, "--json"],
-        { cwd: root, label: "candidate landed Windows target Line readback" },
+        "candidate landed Windows target Line readback",
       );
       const featureLineName = snapshot.line_name;
       if (featureLineName !== `feature/${taskId.toLowerCase()}`) {
         fail("Windows partial Task finish returned an unexpected feature Line identity");
       }
-      const featureLine = jsonSpec(
-        recorder,
-        aitSpec,
+      const featureLine = readBranch(
         ["line", "show", featureLineName, "--json"],
-        { cwd: root, label: "candidate landed Windows feature Line readback" },
+        "candidate landed Windows feature Line readback",
       );
-      const worktrees = jsonSpec(recorder, aitSpec, ["worktree", "list", "--json"], {
-        cwd: root,
-        label: "candidate completed Windows worktree inventory",
-      });
+      const worktrees = readWorktrees("candidate completed Windows worktree inventory");
       // A cwd-held delete fails before Core removes the exact registration.
       // Only native recovery from the Repository root may remove that row.
       const retained = Array.isArray(worktrees) && worktrees.length === 1 ? worktrees[0] : null;
-      const retainedRegistrationMatches = retained?.name === started.worktree_name &&
+      const retainedRegistrationMatches = retained?.name === worktreeName &&
         retained.path === worktree && retained.alias_path == null &&
-        retained.bound_task_id === taskId && retained.line_name === featureLineName &&
+        retained.bound_task_id === taskId && (publicVocabulary ? retained.branch_name : retained.line_name) === featureLineName &&
         retained.workspace_status === "detached";
       const firstReceipt = landed.local_finish;
       const receiptFields = ["task_id", "land_ordinal", "landed_snapshot_id", "target_line",
@@ -971,7 +1131,7 @@ function firstLand(recorder, aitSpec, root, expectedText, priorState = null, fix
         !Array.isArray(worktrees) ||
         (currentTaskContract
           ? !retainedRegistrationMatches || !sameReceipt(task.local_finish)
-          : worktrees.some((row) => row.name === started.worktree_name))
+          : worktrees.some((row) => row.name === worktreeName))
       ) {
         fail("Windows partial Task finish authoritative readback is inconsistent");
       }
@@ -985,25 +1145,20 @@ function firstLand(recorder, aitSpec, root, expectedText, priorState = null, fix
             landed.closeout?.status !== "complete" || landed.closeout?.plan_status !== "synced") {
           fail("candidate first land did not complete exact Task and Plan closeout");
         }
-        const recoveredWorktrees = jsonSpec(recorder, aitSpec, ["worktree", "list", "--json"], {
-          cwd: root,
-          label: "candidate recovered Windows worktree inventory",
-        });
+        const recoveredWorktrees = readWorktrees("candidate recovered Windows worktree inventory");
         registrationAbsent = Array.isArray(recoveredWorktrees) && !recoveredWorktrees.some(row =>
-          row.name === started.worktree_name || row.bound_task_id === taskId || row.path === worktree);
+          row.name === worktreeName || row.bound_task_id === taskId || row.path === worktree);
         if (!registrationAbsent || existsSync(worktree)) {
           fail("Windows initial Task closeout recovery left its worktree or registration behind");
         }
       }
-      const archived = jsonSpec(
-        recorder,
-        aitSpec,
+      const archived = readBranch(
         currentTaskContract
           ? ["line", "show", featureLineName, "--json"]
           : ["line", "archive", featureLineName, "--json"],
-        { cwd: root, label: currentTaskContract
+        currentTaskContract
           ? "candidate automatically archived Windows feature Line readback"
-          : "candidate completed Windows feature Line archive" },
+          : "candidate completed Windows feature Line archive",
       );
       if (
         archived.line_name !== featureLineName ||
@@ -1053,7 +1208,7 @@ function firstLand(recorder, aitSpec, root, expectedText, priorState = null, fix
     // The first attempt could not remove the bound worktree while it was
     // the process working directory; the resumed closeout already released
     // the binding, so the leftover directory is orphaned rehearsal debris.
-    if (path.basename(worktree) !== started.worktree_name) {
+    if (path.basename(worktree) !== worktreeName) {
       fail("candidate partial closeout orphan path does not match its exact worktree identity");
     }
     rmSync(worktree, { recursive: true, force: true });
@@ -1074,7 +1229,7 @@ function firstLand(recorder, aitSpec, root, expectedText, priorState = null, fix
       byte_for_byte: true,
     };
   } else {
-    generatedWorkflowCurrent(agents);
+    generatedWorkflowCurrent(agents, publicVocabulary);
   }
   if (!fixture) {
     recorder.observations.task_start_project_baseline = {

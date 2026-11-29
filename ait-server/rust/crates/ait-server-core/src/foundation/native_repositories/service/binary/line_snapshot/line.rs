@@ -22,12 +22,12 @@ where
         self.ensure_repository(repo_name)?;
         let read = BinaryDbReadTxn::new_bounded_for_scope(&self.db, BinaryDbReadScope::CONTENT);
         let mut values = Vec::new();
-        for (_, line_name, record) in self
+        for (index, line_name, record) in self
             .content_lines()
             .all_lines(&read)
             .map_err(binary_native_repository_store_error)?
         {
-            values.push(self.canonical_line_value(&read, &line_name, &record)?);
+            values.push(self.canonical_line_value(&read, index, &line_name, &record)?);
         }
         Ok(values)
     }
@@ -75,19 +75,22 @@ where
         line_name: &str,
     ) -> Result<Option<JsonValue>, NativeRepositoryError> {
         self.ensure_repository(repo_name)?;
-        let Some((_, record)) = self
+        let Some((index, record)) = self
             .content_lines()
             .line_by_name(read, line_name)
             .map_err(binary_native_repository_store_error)?
         else {
             return Ok(None);
         };
-        Ok(Some(self.canonical_line_value(read, line_name, &record)?))
+        Ok(Some(
+            self.canonical_line_value(read, index, line_name, &record)?,
+        ))
     }
 
     pub(in super::super) fn canonical_line_value(
         &self,
         read: &BinaryDbReadTxn<'_, D>,
+        line_index: u32,
         line_name: &str,
         record: &ServerBinaryLineRecord,
     ) -> Result<JsonValue, NativeRepositoryError> {
@@ -110,6 +113,8 @@ where
         Ok(binary_line_payload(
             self.repo_name(),
             self.repo_id(),
+            &crate::foundation::server_content_binary_db::server_line_id_from_index(line_index)
+                .map_err(binary_native_repository_store_error)?,
             line_name,
             head_snapshot_id.as_deref(),
             if record.is_archived() {
@@ -121,6 +126,35 @@ where
             JsonValue::String(timestamp_string(record.created_at_s)?),
             timestamp_string(record.updated_at_s)?,
         ))
+    }
+
+    pub(in super::super) fn require_public_line_update_in_write<F>(
+        &self,
+        tx: &BinaryDbWriteTxn<'_, D, F>,
+        line_name: &str,
+        request: &LineUpdateRequest,
+    ) -> Result<(), NativeRepositoryError>
+    where
+        F: BinaryDbFsyncPolicy,
+    {
+        let current = self
+            .content_lines()
+            .line_by_name_in_write(tx, line_name)
+            .map_err(binary_native_repository_store_error)?;
+        let current_head = current
+            .and_then(|(_, line)| line.head_snapshot_index())
+            .map(|index| {
+                self.content_snapshots()
+                    .snapshot_id_at_in_write(tx, index)
+                    .map_err(binary_native_repository_store_error)
+            })
+            .transpose()?;
+        require_remote_sync_line_update_authority(
+            &self.default_line,
+            line_name,
+            current_head.as_deref(),
+            request.head_snapshot_id.as_deref(),
+        )
     }
 
     pub(in super::super) fn update_line_in_tx<F>(
@@ -137,6 +171,7 @@ where
         let line_name = normalize_required_text(line_name, "line_name")?;
         crate::foundation::workflow_package::require_ordinary_remote_line(&line_name)
             .map_err(NativeRepositoryError::bad_request)?;
+        self.require_public_line_update_in_write(tx, &line_name, request)?;
         let target_snapshot_id = normalize_optional_text(request.head_snapshot_id.clone())
             .ok_or_else(|| {
                 NativeRepositoryError::bad_request(

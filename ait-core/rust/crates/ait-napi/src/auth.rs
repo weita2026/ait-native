@@ -69,3 +69,32 @@ pub fn format_auth_grant(payload: JsonInput) -> Result<String> {
 pub fn format_auth_bindings(payload: JsonInput) -> Result<String> {
     ait_cli::binding_output::format_auth_bindings(&payload).map_err(Error::from_reason)
 }
+
+/// Complete the native auth.whoami operation once with shared process control.
+#[napi]
+pub fn cli_auth_whoami(root: String, options: Option<AuthRemoteOptions>) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("auth.whoami", || {
+        task_workflow_auth_whoami(root, options)
+    }))
+}
+
+/// Complete the native auth.bindings operation once with shared process control.
+#[napi]
+pub fn cli_auth_bindings(root: String, options: Option<AuthRemoteOptions>) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("auth.bindings", || {
+        task_workflow_auth_bindings(root, options)
+    }))
+}
+
+/// Complete the native auth.grant operation once with shared process control.
+#[napi]
+pub fn cli_auth_grant(
+    root: String,
+    actor_identity: String,
+    roles: Vec<String>,
+    options: Option<AuthRemoteOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("auth.grant", || {
+        task_workflow_auth_grant(root, actor_identity, roles, options)
+    }))
+}

@@ -15,7 +15,7 @@ mod registry;
 mod restore;
 mod status;
 
-pub(crate) use bootstrap::task_start_with_progress;
+pub(crate) use bootstrap::task_start_with_target_and_progress;
 pub(in crate::primitives) use bootstrap::*;
 pub use bootstrap::{task_resolve_worktree_location, task_start, worktree_recover_task};
 pub(super) use cleanup::{

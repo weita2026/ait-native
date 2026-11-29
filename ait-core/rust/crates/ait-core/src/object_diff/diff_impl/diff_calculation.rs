@@ -27,7 +27,7 @@ pub(super) fn snapshot_diff_from_tree_result(
                 return Err("snapshot diff file row must be an object".to_string());
             };
             let status = string_field(file_map, "status")?;
-            if status != "modified" {
+            if !matches!(status.as_str(), "modified" | "added" | "deleted") {
                 file_map.insert(
                     "diff".to_string(),
                     text_diff_json(&TextDiffPayload {
@@ -40,15 +40,9 @@ pub(super) fn snapshot_diff_from_tree_result(
                 continue;
             }
             let path = string_field(file_map, "path")?;
-            let old_row = tree_result
-                .old_rows
-                .get(&path)
-                .ok_or_else(|| format!("missing modified path `{path}` in old snapshot tree"))?;
-            let new_row = tree_result
-                .new_rows
-                .get(&path)
-                .ok_or_else(|| format!("missing modified path `{path}` in new snapshot tree"))?;
-            let text_diff = maybe_add_text_diff_from_blob_bytes(
+            let old_row = tree_result.old_rows.get(&path);
+            let new_row = tree_result.new_rows.get(&path);
+            let text_diff = text_diff_for_changed_rows(
                 blob_bytes_by_id,
                 &path,
                 old_row,
@@ -66,6 +60,7 @@ pub(super) fn snapshot_diff_from_tree_result(
     Ok(json!({
         "old_snapshot_id": old_snapshot_id,
         "new_snapshot_id": new_snapshot_id,
+        "text_max_bytes": if include_text {Some(max_bytes)} else {None},
         "added": tree_result.added,
         "deleted": tree_result.deleted,
         "modified": tree_result.modified,
@@ -565,7 +560,7 @@ pub(crate) fn snapshot_diff_from_manifests_impl(
             return Err("snapshot diff file row must be an object".to_string());
         };
         let status = string_field(file_map, "status")?;
-        if status != "modified" {
+        if !matches!(status.as_str(), "modified" | "added" | "deleted") {
             file_map.insert(
                 "diff".to_string(),
                 text_diff_json(&TextDiffPayload {
@@ -578,13 +573,9 @@ pub(crate) fn snapshot_diff_from_manifests_impl(
             continue;
         }
         let path = string_field(file_map, "path")?;
-        let old_row = old_map
-            .get(&path)
-            .ok_or_else(|| format!("missing modified path `{path}` in old snapshot manifest"))?;
-        let new_row = new_map
-            .get(&path)
-            .ok_or_else(|| format!("missing modified path `{path}` in new snapshot manifest"))?;
-        let text_diff = maybe_add_text_diff_from_blob_bytes(
+        let old_row = old_map.get(&path);
+        let new_row = new_map.get(&path);
+        let text_diff = text_diff_for_changed_rows(
             blob_bytes_by_id,
             &path,
             old_row,
@@ -598,6 +589,7 @@ pub(crate) fn snapshot_diff_from_manifests_impl(
         file_map.insert("diff".to_string(), text_diff_json(&text_diff));
     }
 
+    root.insert("text_max_bytes".into(), json!(max_bytes));
     let Some(summary) = root.get_mut("summary").and_then(JsonValue::as_object_mut) else {
         return Err("snapshot diff payload summary must be an object".to_string());
     };

@@ -1,5 +1,7 @@
 #[path = "support/native_home.rs"]
 mod native_home;
+#[path = "support/cli_result.rs"]
+mod result_reader;
 use ait_cli::init_surface::{init_repo as initialize_repo, InitRequest};
 use ait_core::json_support::{json, JsonCodec, JsonValue};
 use assert_cmd::prelude::*;
@@ -106,7 +108,9 @@ fn json_output(root: &Path, args: &[&str]) -> JsonValue {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    JsonCodec::parse_slice_with_error_prefix(&output.stdout, "Invalid CLI JSON").unwrap()
+    JsonCodec::parse_slice_with_error_prefix(&output.stdout, "Invalid CLI JSON")
+        .map(result_reader::data)
+        .unwrap()
 }
 
 fn json_response(status: u16, payload: &JsonValue) -> Response<std::io::Cursor<Vec<u8>>> {
@@ -295,17 +299,17 @@ fn local_plan_commands_work_end_to_end() {
     let temp = init_repo();
     let root = temp.path();
 
-    let sync = json_output(root, &["plan", "sync", "docs/sprints/example.md", "--json"]);
+    let sync = json_output(root, &["plan", "sync", "docs/sprints/example.md"]);
     assert_eq!(sync.get("status").and_then(JsonValue::as_str), Some("ok"));
     let plan_id = sync["results"][0]["plan_id"].as_str().unwrap().to_string();
 
-    let repeated = json_output(root, &["plan", "sync", "docs/sprints/example.md", "--json"]);
+    let repeated = json_output(root, &["plan", "sync", "docs/sprints/example.md"]);
     assert_eq!(repeated["results"][0]["action"].as_str(), Some("unchanged"));
-    let revisions = json_output(root, &["plan", "revisions", &plan_id, "--json"]);
-    assert_eq!(revisions.as_array().unwrap().len(), 1);
+    let revisions = json_output(root, &["plan", "revisions", &plan_id]);
+    assert_eq!(revisions["items"].as_array().unwrap().len(), 1);
 
-    let list = json_output(root, &["plan", "list", "--json"]);
-    let rows = list.as_array().unwrap();
+    let list = json_output(root, &["plan", "list"]);
+    let rows = list["items"].as_array().unwrap();
     assert_eq!(rows.len(), 3);
     assert!(rows.iter().any(|row| {
         row["head_artifact_path"].as_str() == Some("AGENTS.md")
@@ -319,19 +323,19 @@ fn local_plan_commands_work_end_to_end() {
         .iter()
         .any(|row| row["plan_id"].as_str() == Some(plan_id.as_str())));
 
-    let show = json_output(root, &["plan", "show", &plan_id, "--json"]);
+    let show = json_output(root, &["plan", "show", &plan_id]);
     assert_eq!(show["plan_id"].as_str(), Some(plan_id.as_str()));
 
-    let items = json_output(root, &["plan", "items", &plan_id, "--json"]);
+    let items = json_output(root, &["plan", "items", &plan_id]);
     assert_eq!(
         items["items"][0]["plan_item_ref"].as_str(),
         Some("example/build-shell")
     );
 
-    let inspect = json_output(root, &["plan", "inspect", &plan_id, "--json"]);
+    let inspect = json_output(root, &["plan", "inspect", &plan_id]);
     assert_eq!(inspect["plan"]["taskable_item_count"].as_i64(), Some(1));
 
-    let candidates = json_output(root, &["plan", "candidates", "--json"]);
+    let candidates = json_output(root, &["plan", "candidates"]);
     assert_eq!(
         candidates["summary"]["taskable_item_count"].as_i64(),
         Some(1)
@@ -366,7 +370,7 @@ fn local_plan_sync_from_managed_worktree_reads_workspace_directory_end_to_end() 
 
     let sync = json_output(
         worktree_root,
-        &["plan", "sync", "docs/technical", "--local", "--json"],
+        &["plan", "sync", "docs/technical", "--local"],
     );
     assert_eq!(sync["status"].as_str(), Some("ok"), "{sync}");
     assert_eq!(sync["scope"].as_str(), Some("directory"));
@@ -381,8 +385,8 @@ fn local_plan_sync_from_managed_worktree_reads_workspace_directory_end_to_end() 
         ["docs/technical/commands.md", "docs/technical/workflow.md"]
     );
 
-    let plans = json_output(canonical_root, &["plan", "list", "--local", "--json"]);
-    let tracked_paths = plans
+    let plans = json_output(canonical_root, &["plan", "list", "--local"]);
+    let tracked_paths = plans["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -409,8 +413,8 @@ fn local_plan_admission_repairs_uncommitted_empty_payload_before_command_executi
     }
     fs::write(authority.join("plan_payload.bin"), []).unwrap();
 
-    let list = json_output(root, &["plan", "list", "--local", "--json"]);
-    assert_eq!(list, json!([]));
+    let list = json_output(root, &["plan", "list", "--local"]);
+    assert_eq!(list["items"], json!([]));
     assert!(
         !authority.join("plan_payload.bin").exists(),
         "safe recovery removes an unreferenced empty payload instead of preserving invalid authority"
@@ -418,13 +422,7 @@ fn local_plan_admission_repairs_uncommitted_empty_payload_before_command_executi
 
     let sync = json_output(
         root,
-        &[
-            "plan",
-            "sync",
-            "docs/sprints/example.md",
-            "--local",
-            "--json",
-        ],
+        &["plan", "sync", "docs/sprints/example.md", "--local"],
     );
     assert_eq!(sync["status"], "ok");
     for name in [
@@ -449,10 +447,7 @@ fn native_plan_defaults_ignore_old_scope_keys_and_explicit_scopes_are_independen
     for old_scope in ["remote", "local"] {
         write_workflow_config(root, old_scope, "http://127.0.0.1:1");
         let config_before = fs::read(root.join(".ait/config.json")).unwrap();
-        for args in [
-            vec!["plan", "list", "--json"],
-            vec!["plan", "list", "--local", "--json"],
-        ] {
+        for args in [vec!["plan", "list"], vec!["plan", "list", "--local"]] {
             cargo_bin()
                 .current_dir(root)
                 .args(args)
@@ -462,12 +457,12 @@ fn native_plan_defaults_ignore_old_scope_keys_and_explicit_scopes_are_independen
         }
         cargo_bin()
             .current_dir(root)
-            .args(["plan", "list", "--remote", "origin", "--json"])
+            .args(["plan", "list", "--remote", "origin"])
             .assert()
             .failure();
         cargo_bin()
             .current_dir(root)
-            .args(["plan", "list", "--local", "--remote", "origin", "--json"])
+            .args(["plan", "list", "--local", "--remote", "origin"])
             .assert()
             .failure();
         assert_eq!(
@@ -492,21 +487,17 @@ fn remote_plan_sync_failure_retains_local_lineage_and_retry_is_idempotent() {
             "docs/sprints/example.md",
             "--remote",
             "origin",
-            "--json",
         ])
         .output()
         .unwrap();
     assert!(!failed_output.status.success());
-    let failed = JsonCodec::parse_slice_with_error_prefix(
-        &failed_output.stdout,
-        "Invalid failed Plan sync JSON",
-    )
-    .unwrap();
+    let failed = result_reader::output_data(&failed_output);
     assert_eq!(failed["status"], "failed");
     assert_eq!(failed["mode"], "local_publish");
     assert_eq!(failed["results"].as_array().unwrap().len(), 1);
-    assert!(String::from_utf8_lossy(&failed_output.stderr)
-        .contains("failed after saving local Plan history"));
+    assert!(
+        result_reader::messages(&failed_output).contains("failed after saving local Plan history")
+    );
     let first_requests = failing_server.join().unwrap();
     assert!(
         first_requests.iter().any(|(method, url)| {
@@ -515,8 +506,8 @@ fn remote_plan_sync_failure_retains_local_lineage_and_retry_is_idempotent() {
         "{first_requests:?}"
     );
 
-    let local_plans = json_output(root, &["plan", "list", "--local", "--json"]);
-    let plan_id = local_plans
+    let local_plans = json_output(root, &["plan", "list", "--local"]);
+    let plan_id = local_plans["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -524,8 +515,8 @@ fn remote_plan_sync_failure_retains_local_lineage_and_retry_is_idempotent() {
         .and_then(|plan| plan["plan_id"].as_str())
         .unwrap()
         .to_string();
-    let revisions_before = json_output(root, &["plan", "revisions", &plan_id, "--local", "--json"]);
-    assert_eq!(revisions_before.as_array().unwrap().len(), 1);
+    let revisions_before = json_output(root, &["plan", "revisions", &plan_id, "--local"]);
+    assert_eq!(revisions_before["items"].as_array().unwrap().len(), 1);
 
     let (healthy_url, healthy_server) = spawn_plan_sync_server(false);
     write_workflow_config(root, "remote", &healthy_url);
@@ -537,7 +528,6 @@ fn remote_plan_sync_failure_retains_local_lineage_and_retry_is_idempotent() {
             "docs/sprints/example.md",
             "--remote",
             "origin",
-            "--json",
         ],
     );
     assert_eq!(retried["status"], "ok");
@@ -552,8 +542,8 @@ fn remote_plan_sync_failure_retains_local_lineage_and_retry_is_idempotent() {
         "{retry_requests:?}"
     );
 
-    let revisions_after = json_output(root, &["plan", "revisions", &plan_id, "--local", "--json"]);
-    assert_eq!(revisions_after.as_array().unwrap().len(), 1);
+    let revisions_after = json_output(root, &["plan", "revisions", &plan_id, "--local"]);
+    assert_eq!(revisions_after["items"].as_array().unwrap().len(), 1);
 }
 
 #[test]
@@ -565,7 +555,7 @@ fn standalone_plan_sync_preserves_legacy_workflow_while_publishing_actor_aware_h
     let root = temp.path();
     let path = "docs/sprints/example.md";
     // Seed valid existing Plan/content through the actual standalone CLI.
-    let created = json_output(root, &["plan", "sync", path, "--local", "--json"]);
+    let created = json_output(root, &["plan", "sync", path, "--local"]);
     assert_eq!(created["status"], "ok");
     let authority = root.join(".ait/binary-db");
     let legacy_land = [1u32.to_le_bytes().to_vec(), vec![0; 44]].concat();
@@ -595,7 +585,7 @@ fn standalone_plan_sync_preserves_legacy_workflow_while_publishing_actor_aware_h
         }
         fs::create_dir(path).unwrap(); // Any attempt to read/decode it fails.
     }
-    let unchanged = json_output(root, &["plan", "sync", path, "--local", "--json"]);
+    let unchanged = json_output(root, &["plan", "sync", path, "--local"]);
     assert_eq!(unchanged["results"][0]["action"], "unchanged");
     let artifact = root.join(path);
     let updated = fs::read_to_string(&artifact).unwrap().replace(
@@ -603,14 +593,11 @@ fn standalone_plan_sync_preserves_legacy_workflow_while_publishing_actor_aware_h
         "standalone shell with bounded storage.",
     );
     fs::write(&artifact, updated).unwrap();
-    let revised = json_output(root, &["plan", "sync", path, "--local", "--json"]);
+    let revised = json_output(root, &["plan", "sync", path, "--local"]);
     assert_eq!(revised["status"], "ok");
     let (url, server) = spawn_plan_sync_server(false);
     write_workflow_config(root, "remote", &url);
-    let published = json_output(
-        root,
-        &["plan", "sync", path, "--remote", "origin", "--json"],
-    );
+    let published = json_output(root, &["plan", "sync", path, "--remote", "origin"]);
     assert_eq!(published["status"], "ok");
     let observed = server.join().unwrap();
     assert!(observed
@@ -648,12 +635,12 @@ fn standalone_plan_sync_preserves_legacy_workflow_while_publishing_actor_aware_h
     assert!(forbidden.iter().all(|leaf| authority.join(leaf).is_dir()));
     let general = cargo_bin()
         .current_dir(root)
-        .args(["task", "list", "--local", "--json"])
+        .args(["task", "list", "--local"])
         .output()
         .unwrap();
     assert!(!general.status.success());
     assert!(
-        String::from_utf8_lossy(&general.stderr)
+        result_reader::error_text(&general)
             .contains("Local receipt authority must be a direct file"),
         "{}",
         String::from_utf8_lossy(&general.stderr)
@@ -681,7 +668,7 @@ fn role_prune_keeps_binding_protection_without_opening_legacy_workflow() {
         &unbound_role,
         "# Optional\n\nThis role has no bound session.\n",
     );
-    json_output(root, &["plan", "sync", "docs/roles", "--local", "--json"]);
+    json_output(root, &["plan", "sync", "docs/roles", "--local"]);
     let db = LocalBinaryDbFs::new(
         authority.clone(),
         root.to_path_buf(),
@@ -708,28 +695,22 @@ fn role_prune_keeps_binding_protection_without_opening_legacy_workflow() {
     }
     let before_agents = fs::read(authority.join("agents.bin")).unwrap();
     let before_payload = fs::read(authority.join("agents_payload.bin")).unwrap();
-    json_output(root, &["plan", "sync", "docs/roles", "--local", "--json"]);
-    let pruned = json_output(
-        root,
-        &["plan", "sync", "docs/roles", "--prune", "--local", "--json"],
-    );
+    json_output(root, &["plan", "sync", "docs/roles", "--local"]);
+    let pruned = json_output(root, &["plan", "sync", "docs/roles", "--prune", "--local"]);
     assert_eq!(pruned["status"], "ok");
     fs::remove_file(&unbound_role).unwrap();
-    let unbound = json_output(
-        root,
-        &["plan", "sync", "docs/roles", "--prune", "--local", "--json"],
-    );
+    let unbound = json_output(root, &["plan", "sync", "docs/roles", "--prune", "--local"]);
     assert_eq!(unbound["status"], "ok");
 
     fs::remove_file(&role).unwrap();
     let before_plans = fs::read(authority.join("plan.bin")).unwrap();
     let rejected = cargo_bin()
         .current_dir(root)
-        .args(["plan", "sync", "docs/roles", "--prune", "--local", "--json"])
+        .args(["plan", "sync", "docs/roles", "--prune", "--local"])
         .output()
         .unwrap();
     assert!(!rejected.status.success());
-    assert!(String::from_utf8_lossy(&rejected.stderr).contains("Cannot prune a bound role MD"));
+    assert!(result_reader::error_text(&rejected).contains("Cannot prune a bound role MD"));
     assert_eq!(fs::read(authority.join("plan.bin")).unwrap(), before_plans);
     // No Agent file is needed for plain sync, non-role pruning, or the
     // disabled-Teams guard. A directory would fail any Agent read attempt.
@@ -738,7 +719,7 @@ fn role_prune_keeps_binding_protection_without_opening_legacy_workflow() {
         fs::rename(authority.join(leaf), root.join(format!("saved-{leaf}"))).unwrap();
         fs::create_dir(authority.join(leaf)).unwrap();
     }
-    json_output(root, &["plan", "sync", "docs/roles", "--local", "--json"]);
+    json_output(root, &["plan", "sync", "docs/roles", "--local"]);
     json_output(
         root,
         &[
@@ -747,15 +728,11 @@ fn role_prune_keeps_binding_protection_without_opening_legacy_workflow() {
             "docs/sprints/example.md",
             "--prune",
             "--local",
-            "--json",
         ],
     );
     config["agent_teams"] = json!(false);
     fs::write(root.join(".ait/config.json"), config.to_string()).unwrap();
-    json_output(
-        root,
-        &["plan", "sync", "docs/roles", "--prune", "--local", "--json"],
-    );
+    json_output(root, &["plan", "sync", "docs/roles", "--prune", "--local"]);
     for leaf in ["agents.bin", "agents_payload.bin"] {
         fs::remove_dir(authority.join(leaf)).unwrap();
         fs::rename(root.join(format!("saved-{leaf}")), authority.join(leaf)).unwrap();
@@ -785,27 +762,22 @@ fn structured_plan_sync_failure_is_json_and_exits_nonzero() {
     let temp = init_repo();
     let output = cargo_bin()
         .current_dir(temp.path())
-        .args([
-            "plan",
-            "sync",
-            "docs/sprints/missing.md",
-            "--local",
-            "--json",
-        ])
+        .args(["plan", "sync", "docs/sprints/missing.md", "--local"])
         .output()
         .unwrap();
     assert!(!output.status.success());
-    let payload =
-        JsonCodec::parse_slice_with_error_prefix(&output.stdout, "Invalid failure JSON").unwrap();
+    let payload = JsonCodec::parse_slice_with_error_prefix(&output.stdout, "Invalid failure JSON")
+        .map(result_reader::data)
+        .unwrap();
     assert_eq!(payload["status"], "failed");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("Plan sync failed"));
+    assert!(result_reader::error_text(&output).contains("Plan sync failed"));
 }
 
 #[test]
 fn text_list_output_smoke_contains_title() {
     let temp = init_repo();
     let root = temp.path();
-    let _ = json_output(root, &["plan", "sync", "docs/sprints/example.md", "--json"]);
+    let _ = json_output(root, &["plan", "sync", "docs/sprints/example.md"]);
     cargo_bin()
         .current_dir(root)
         .args(["plan", "list"])
@@ -844,7 +816,7 @@ fn plan_sync_waits_for_workspace_lock_release() {
 
     cargo_bin()
         .current_dir(root)
-        .args(["plan", "sync", "docs/sprints/example.md", "--json"])
+        .args(["plan", "sync", "docs/sprints/example.md"])
         .assert()
         .success()
         .stdout(predicate::str::contains("plan_id"));

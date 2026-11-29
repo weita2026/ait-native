@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   copyFile,
+  cp,
   lstat,
   mkdir,
   mkdtemp,
@@ -85,9 +86,9 @@ async function hostPayload() {
   return payloads[0];
 }
 
-function packagerArgs(action, payload, addon, outputRoot) {
+function packagerArgs(action, payload, addon, outputRoot, packager = PACKAGER) {
   return [
-    PACKAGER,
+    packager,
     action,
     "--target",
     payload.target,
@@ -100,15 +101,26 @@ function packagerArgs(action, payload, addon, outputRoot) {
   ];
 }
 
-test("ait-node builds and packages one exact direct addon for its native target", async (context) => {
+test("the packager accepts a CMT source pin and writes the stored SNP identity", async (context) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "ait-node-addon-pack-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const payload = await hostPayload();
   const outputRoot = path.join(root, "output");
+  const source = path.join(root, "source");
+  await mkdir(source);
+  for (const entry of ["release", "scripts", "src", "lib", "package.json", "LICENSE", "NOTICE"]) {
+    await cp(path.join(ROOT, entry), path.join(source, entry), { recursive: true });
+  }
+  const contractPath = path.join(source, "lib", "npm-payload-contract.json");
+  const contract = JSON.parse(await readFile(contractPath, "utf8"));
+  const sourceRow = contract.payloads.find((row) => row.target === payload.target);
+  sourceRow.binding_snapshot = `CMT-${payload.binding_snapshot.slice(4)}`;
+  await writeFile(contractPath, JSON.stringify(contract));
+  const packager = path.join(source, "release", "npm-payload-package.mjs");
 
   const checked = run(
     process.execPath,
-    packagerArgs("check", payload, LOCAL_ADDON, outputRoot),
+    packagerArgs("check", payload, LOCAL_ADDON, outputRoot, packager),
   );
   assert.equal(checked.status, 0, checked.stderr);
   const checkResult = JSON.parse(checked.stdout);
@@ -118,7 +130,7 @@ test("ait-node builds and packages one exact direct addon for its native target"
 
   const built = run(
     process.execPath,
-    packagerArgs("build", payload, LOCAL_ADDON, outputRoot),
+    packagerArgs("build", payload, LOCAL_ADDON, outputRoot, packager),
   );
   assert.equal(built.status, 0, built.stderr);
   const buildResult = JSON.parse(built.stdout);

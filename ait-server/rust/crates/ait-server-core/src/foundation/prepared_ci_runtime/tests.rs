@@ -42,6 +42,162 @@ fn passed(at: u64) -> WorkerJobCompactCiEvidence {
     }
 }
 
+fn abandonment(
+    source: &ManagedCiPackage,
+    job: WorkerJobKey,
+    pinned: bool,
+) -> PackageAbandonRequest {
+    let mut identity = serde_json::to_value(source.expected_identity(job).unwrap()).unwrap();
+    if pinned {
+        identity["target_line"] = serde_json::json!(source.target().target_line);
+        identity["target_line_id"] = serde_json::json!(
+            crate::foundation::server_content_binary_db::server_line_id_from_index(
+                source.target_line_index().unwrap(),
+            )
+            .unwrap()
+        );
+    }
+    PackageAbandonRequest::parse(&serde_json::json!({
+        "contract":"workflow-package-abandon/v1", "actor_key_index":0,
+        "idempotency_key":format!("workflow-package-abandon:{}:{}",identity["package_hash"].as_str().unwrap(),job.worker_job_index),
+        "expected_identity":identity
+    }))
+    .unwrap()
+}
+
+#[test]
+fn abandonment_releases_source_and_evidence_after_stop_and_reader_cleanup_with_exact_retries() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = PreparedCiRuntime::default();
+    let source = source(root.path(), "cancelled", 0, b"sealed")
+        .bind_target_line(0)
+        .unwrap();
+    let job = key(0, 0);
+    let hash = source.sha256();
+    let request = abandonment(&source, job, true);
+    let witness = Arc::downgrade(&source.downloads);
+    let reader = source.pin_download().unwrap();
+    runtime.register(job, source.clone()).unwrap();
+    runtime.record_result(job, passed(100)).unwrap();
+    runtime
+        .accept_evidence(
+            job,
+            review(&source, job, "summary", "code_review_summary"),
+            1,
+            101,
+        )
+        .unwrap();
+    drop(source);
+
+    assert_eq!(
+        runtime.request_abandonment(job, &request, 1).unwrap(),
+        PackageAbandonState::Abandoning
+    );
+    assert!(runtime.cancel_requested(job).unwrap());
+    assert_eq!(
+        runtime
+            .cleanup_abandoned_source(job, |_| panic!("no stop proof"))
+            .unwrap(),
+        PackageAbandonState::Abandoning
+    );
+    runtime.confirm_abandoned_stop(job).unwrap();
+    assert_eq!(
+        runtime
+            .cleanup_abandoned_source(job, |source| source.request_cleanup().unwrap())
+            .unwrap(),
+        PackageAbandonState::Abandoning
+    );
+    assert!(runtime.source(job).unwrap().pin_download().is_err());
+    assert!(root.path().join("cancelled").is_dir());
+    drop(reader);
+    assert_eq!(
+        runtime
+            .cleanup_abandoned_source(job, |source| source.request_cleanup().unwrap())
+            .unwrap(),
+        PackageAbandonState::Abandoned
+    );
+
+    assert!(!root.path().join("cancelled").exists());
+    assert!(
+        witness.upgrade().is_none(),
+        "the cancellation replay state must not retain its managed source"
+    );
+    assert!(runtime.source(job).is_err());
+    assert_eq!(runtime.evidence(job).unwrap(), None);
+    assert!(runtime.execution_hashes(0).unwrap().is_empty());
+    assert_eq!(runtime.selected_job(0, hash).unwrap(), None);
+    assert_eq!(runtime.winner(0, "main", "SNP-000000000001").unwrap(), None);
+    assert_eq!(
+        runtime.request_abandonment(job, &request, 1).unwrap(),
+        PackageAbandonState::Abandoned
+    );
+    assert_eq!(
+        runtime
+            .cleanup_abandoned_source(job, |_| panic!(
+                "completed cleanup must not adopt resources"
+            ))
+            .unwrap(),
+        PackageAbandonState::Abandoned
+    );
+    let mut changed = request.clone();
+    changed.expected_identity.revision_snapshot_id = "SNP-000000000003".into();
+    assert!(runtime.request_abandonment(job, &changed, 1).is_err());
+    changed = request.clone();
+    changed.target_pin.as_mut().unwrap().line_index = 1;
+    assert!(runtime.request_abandonment(job, &changed, 1).is_err());
+    drop(runtime);
+    assert_eq!(
+        PreparedCiRuntime::default()
+            .request_abandonment(job, &request, 1)
+            .unwrap(),
+        PackageAbandonState::Unknown
+    );
+}
+
+#[test]
+fn pending_abandon_retains_cleanup_ownership_then_releases_only_its_old_hash_selection() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = PreparedCiRuntime::default();
+    let old = source(root.path(), "old", 0, b"same");
+    let request = abandonment(&old, key(0, 0), false);
+    let hash = old.sha256();
+    runtime.register(key(0, 0), old).unwrap();
+    runtime.record_result(key(0, 0), passed(100)).unwrap();
+    runtime.request_abandonment(key(0, 0), &request, 1).unwrap();
+    runtime.confirm_abandoned_stop(key(0, 0)).unwrap();
+    assert_eq!(
+        runtime
+            .cleanup_abandoned_source(key(0, 0), |_| false)
+            .unwrap(),
+        PackageAbandonState::Abandoning
+    );
+    runtime.source(key(0, 0)).unwrap().verify().unwrap();
+
+    runtime
+        .register(key(0, 1), source(root.path(), "new", 0, b"same"))
+        .unwrap();
+    assert_eq!(
+        runtime
+            .cleanup_abandoned_source(key(0, 0), |source| source.request_cleanup().unwrap())
+            .unwrap(),
+        PackageAbandonState::Abandoned
+    );
+    assert_eq!(runtime.selected_job(0, hash).unwrap(), Some(key(0, 1)));
+    assert!(runtime.source(key(0, 0)).is_err());
+    runtime.source(key(0, 1)).unwrap().verify().unwrap();
+    assert!(!runtime.cancel_requested(key(0, 1)).unwrap());
+    assert_eq!(runtime.evidence(key(0, 1)).unwrap(), None);
+    runtime.record_result(key(0, 1), passed(200)).unwrap();
+    assert_eq!(
+        runtime.winner(0, "main", "SNP-000000000001").unwrap(),
+        Some(key(0, 1))
+    );
+    assert_eq!(
+        runtime.request_abandonment(key(0, 0), &request, 1).unwrap(),
+        PackageAbandonState::Abandoned
+    );
+}
+
 #[test]
 fn managed_source_verifies_compressed_bytes_and_separates_test_tree() {
     let root = tempfile::tempdir().unwrap();

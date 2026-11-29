@@ -312,7 +312,7 @@ where
         )
         .map_err(|error| Self::error("Land Patchset summary decode", error))?;
         let (source_kind, governance_authority) =
-            history_promotion::source_kind_for_summary(patchset_summary);
+            history_promotion::patchset_governance_projection(patchset_summary);
         let status = match record.land_meta & LAND_STATUS_MASK {
             LAND_STATUS_QUEUED => "queued",
             LAND_STATUS_RUNNING => "running",

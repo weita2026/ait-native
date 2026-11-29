@@ -9,6 +9,8 @@ pub mod artifacts;
 pub mod auth;
 pub mod binary_db;
 pub mod changes;
+mod cli_completion;
+pub mod cli_result;
 pub mod constants;
 pub mod external;
 pub mod filesystem;

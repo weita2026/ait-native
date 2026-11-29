@@ -36,7 +36,7 @@ fn init_repo(temp: &TempDir) -> std::path::PathBuf {
     fs::create_dir_all(&root).unwrap();
     let output = cargo_bin()
         .current_dir(&root)
-        .args(["init", "--json"])
+        .args(["init"])
         .output()
         .unwrap();
     assert!(
@@ -135,7 +135,7 @@ impl PackageSmokeFixture {
         let output = cargo_bin()
             .current_dir(&repo_root)
             .env("AIT_REPO_ROOT", &repo_root)
-            .args(["init", "--json"])
+            .args(["init"])
             .output()
             .map_err(|error| {
                 format!(

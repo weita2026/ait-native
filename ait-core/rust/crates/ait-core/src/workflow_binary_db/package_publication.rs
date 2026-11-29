@@ -62,7 +62,12 @@ impl<B: BinaryDb, const W: u32> BinaryDbWorkflowStore<B, W> {
             .snapshot_owners_with_access(&tx, &rows)
             .map_err(storage_error)?;
         let mut seen = BTreeSet::new();
-        for entry in source {
+        for (position, entry) in source.iter().enumerate() {
+            if entry.snapshots.is_empty() && position + 1 == source.len() {
+                return Err(PlanStoreError::Invalid(
+                    "Final package source requires its exactly owned Snapshot boundary".into(),
+                ));
+            }
             let requested = entry
                 .snapshots
                 .iter()

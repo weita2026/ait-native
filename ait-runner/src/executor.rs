@@ -27,7 +27,7 @@ use crate::protocol::{
     NATIVE_RESULT_CONTRACT, NativeJobRequest, NativeResult, STREAM_TAIL_BYTES, SourceSpec,
     StreamEvidence, SuiteResult, TerminalStatus, TestStatus,
 };
-use crate::workflow_package::{WorkflowPackageReference, materialize_workflow_package};
+use crate::workflow_package::materialize_workflow_package;
 
 const MAX_SOURCE_ENTRIES: u64 = 1_000_000;
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -279,12 +279,8 @@ impl NativeExecutor {
                 (materialized.stats, materialized.environment)
             }
             (
-                SourceSpec::WorkflowPackage {
-                    repository_index,
-                    package_hash,
-                    base_snapshot_id,
-                    revision_snapshot_id,
-                },
+                source
+                @ (SourceSpec::WorkflowPackage { .. } | SourceSpec::WorkflowPackageV2 { .. }),
                 None,
             ) => {
                 let key = key.ok_or_else(|| {
@@ -292,11 +288,11 @@ impl NativeExecutor {
                         "workflow_package requires its original claimed Job context".into(),
                     )
                 })?;
-                if key.repository_index != *repository_index {
-                    return Err(RunnerError::InvalidRequest(
+                let reference = source.workflow_package_reference(key).ok_or_else(|| {
+                    RunnerError::InvalidRequest(
                         "workflow_package Repository does not match the claimed Job".into(),
-                    ));
-                }
+                    )
+                })?;
                 let provider = provider.ok_or_else(|| {
                     RunnerError::InvalidRequest(
                         "workflow_package requires a Job-bound source provider".into(),
@@ -304,12 +300,7 @@ impl NativeExecutor {
                 })?;
                 let materialized = materialize_workflow_package(
                     provider,
-                    &WorkflowPackageReference {
-                        key,
-                        package_hash: package_hash.clone(),
-                        base_snapshot_id: base_snapshot_id.clone(),
-                        revision_snapshot_id: revision_snapshot_id.clone(),
-                    },
+                    &reference,
                     &workspace,
                     &attempt.path.join("package"),
                     &attempt.path.join("packs"),

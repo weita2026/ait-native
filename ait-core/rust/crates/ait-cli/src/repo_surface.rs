@@ -312,13 +312,13 @@ fn repo_show_text(payload: &JsonValue, request: Option<&RepoCommandRequest>) -> 
     } else if !storage_loaded {
         output.push("attention: repository pack inventory is unavailable".to_string());
         output.push(format!(
-            "next: ait repo show{} --json",
+            "next: ait repo show{}",
             request_remote_suffix(request)
         ));
     } else if validation_state != "valid" || error_count > 0 || !zstd_verified {
         output.push("blocker: repository pack storage is not fully valid".to_string());
         output.push(format!(
-            "next: ait repo show{} --json",
+            "next: ait repo show{}",
             request_remote_suffix(request)
         ));
     } else if ready_sync < sync_checks.len() {
@@ -329,7 +329,7 @@ fn repo_show_text(payload: &JsonValue, request: Option<&RepoCommandRequest>) -> 
         ));
     }
     output.push(format!(
-        "details: ait repo show{} --json",
+        "details: ait repo show{}",
         request_remote_suffix(request)
     ));
     output.join("\n")
@@ -411,7 +411,7 @@ fn repo_ci_capabilities_text(payload: &JsonValue, request: Option<&RepoCommandRe
     if !server_ready || runner_contract.is_empty() || ready_sync < sync_checks.len() {
         output.push("blocker: native CI prerequisites are incomplete".to_string());
         output.push(format!(
-            "next: ait repo ci-capabilities{} --json",
+            "next: ait repo ci-capabilities{}",
             request_remote_suffix(request)
         ));
     } else {
@@ -419,7 +419,7 @@ fn repo_ci_capabilities_text(payload: &JsonValue, request: Option<&RepoCommandRe
     }
     if server_ready && !runner_contract.is_empty() && ready_sync == sync_checks.len() {
         output.push(format!(
-            "details: ait repo ci-capabilities{} --json",
+            "details: ait repo ci-capabilities{}",
             request_remote_suffix(request)
         ));
     }
@@ -584,7 +584,7 @@ fn single_job_text(title: &str, job: &JsonValue, request: Option<&RepoCommandReq
     }
     push_key_value(&mut output, "updated", epoch_text(job.get("updated_at_s")));
     output.push(format!(
-        "{}: ait repo jobs --worker-job-index {index}{} --json",
+        "{}: ait repo jobs --worker-job-index {index}{}",
         if job_has_failure(job) || matches!(job_state(job).as_str(), "queued" | "running") {
             "next"
         } else {
@@ -793,7 +793,7 @@ fn repo_jobs_json_command_at_limit(
     }
     command.push_str(&format!(" --limit {requested_limit}"));
     command.push_str(&request_remote_suffix(request));
-    command.push_str(" --json");
+    command.push_str("");
     command
 }
 
@@ -1514,7 +1514,7 @@ mod tests {
         assert!(rendered.contains("repository: repo (#7)"));
         assert!(rendered.contains("storage: valid (0 errors)"));
         assert!(rendered.contains("remote sync: 2/2 required ready; pull manifest available"));
-        assert!(rendered.contains("details: ait repo show --json"));
+        assert!(rendered.contains("details: ait repo show"));
         assert!(!rendered.contains("{\""));
     }
 
@@ -1560,7 +1560,7 @@ mod tests {
             json!(false);
         let rendered = repo_text("ci-capabilities", &incomplete, None);
         assert!(rendered.contains("blocker: native CI prerequisites are incomplete"));
-        assert!(rendered.contains("next: ait repo ci-capabilities --json"));
+        assert!(rendered.contains("next: ait repo ci-capabilities"));
     }
 
     #[test]
@@ -1592,7 +1592,7 @@ mod tests {
         let newest = rendered.find("#21\tpatchset.ci\tsucceeded").unwrap();
         assert!(failed < newest);
         assert!(rendered.contains("shown: 20/21"));
-        assert!(rendered.contains("more: ait repo jobs --limit 21 --json"));
+        assert!(rendered.contains("more: ait repo jobs --limit 21"));
         assert!(!rendered.contains("{\""));
     }
 
@@ -1649,7 +1649,7 @@ mod tests {
         );
         assert!(single.contains("job: #9"));
         assert!(single.contains("state: running"));
-        assert!(single.contains("ait repo jobs --worker-job-index 9 --json"));
+        assert!(single.contains("ait repo jobs --worker-job-index 9"));
         assert!(!single.contains("{\""));
     }
 }

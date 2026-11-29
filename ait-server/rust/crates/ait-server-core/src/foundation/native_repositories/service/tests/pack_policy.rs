@@ -256,20 +256,28 @@ fn remote_sync_commit_json_parses_arrays_and_line_update() {
 }
 
 #[test]
-fn remote_sync_line_authority_allows_bootstrap_replay_and_feature_but_rejects_default_advance() {
+fn remote_sync_line_authority_allows_bootstrap_and_replay_but_rejects_every_initialized_advance() {
     for (line_name, current, requested) in [
         ("main", None, Some("SNP-NEW")),
         ("main", Some("SNP-HEAD"), Some("SNP-HEAD")),
-        ("feature/task", Some("SNP-OLD"), Some("SNP-NEW")),
+        ("branch-a", None, Some("SNP-NEW")),
+        ("feature/task", Some("SNP-HEAD"), Some("SNP-HEAD")),
     ] {
         require_remote_sync_line_update_authority("main", line_name, current, requested)
             .expect("allowed remote-sync Line transition");
     }
 
-    for requested in [Some("SNP-NEW"), None] {
-        let error =
-            require_remote_sync_line_update_authority("main", "main", Some("SNP-OLD"), requested)
-                .expect_err("initialized default Line must require authoritative Land");
+    for (line_name, requested) in ["main", "branch-a", "feature/task"]
+        .into_iter()
+        .flat_map(|line_name| [Some("SNP-NEW"), None].map(|requested| (line_name, requested)))
+    {
+        let error = require_remote_sync_line_update_authority(
+            "main",
+            line_name,
+            Some("SNP-OLD"),
+            requested,
+        )
+        .expect_err("every initialized Line must require authoritative Land");
         assert_eq!(error.kind, NativeRepositoryErrorKind::Conflict);
         assert!(error.message.contains("GOVERNED_TARGET_LINE_REQUIRES_LAND"));
         assert!(error.message.contains("authoritative remote Task Land"));

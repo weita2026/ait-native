@@ -1,3 +1,10 @@
+fn assert_native_retry(replay: &JsonValue, original: &JsonValue) {
+    assert_eq!(replay["outcome"], "incomplete", "{replay}");
+    assert_eq!(replay["patchset_id"], original["patchset_id"]);
+    assert_eq!(replay["submission_id"], original["submission_id"]);
+    assert_eq!(replay["entries"], json!([]));
+}
+
 use super::actor_plan::call;
 use super::actor_registration::{register, request_for};
 use super::*;
@@ -116,10 +123,20 @@ async fn fixture(root: &FsPath) -> (ServerState, Router, Vec<u8>, String) {
 }
 
 async fn upload(app: &Router, raw: &[u8], hash: &str, job: Option<u32>) -> (StatusCode, JsonValue) {
+    upload_media(app, raw, hash, job, PACKAGE_CONTENT_TYPE).await
+}
+
+async fn upload_media(
+    app: &Router,
+    raw: &[u8],
+    hash: &str,
+    job: Option<u32>,
+    media_type: &str,
+) -> (StatusCode, JsonValue) {
     let mut request = Request::builder()
         .method("POST")
         .uri(format!("{ROUTE}/remote-sync/zstd-bulk/commit"))
-        .header(CONTENT_TYPE, PACKAGE_CONTENT_TYPE)
+        .header(CONTENT_TYPE, media_type)
         .header("x-ait-package-sha256", hash)
         .header("x-ait-actor-key-index", "0");
     if let Some(job) = job {
@@ -359,7 +376,7 @@ async fn package_http_keeps_preparation_temporary_and_failed_tests_never_authori
     assert_eq!(result["entries"].as_array().unwrap().len(), 1);
     let (status, replayed) = call(&app, "POST", &format!("{ROUTE}/task-land"), Some(finish)).await;
     assert_eq!(status, StatusCode::OK, "{replayed}");
-    assert_eq!(replayed, result);
+    assert_native_retry(&replayed, &result);
     let abandoned = json!({"contract":"workflow-package-abandon/v1","actor_key_index":0,"expected_identity":identity,"idempotency_key":format!("workflow-package-abandon:{hash}:{new}")});
     assert_eq!(
         call(&app, "POST", &path, Some(abandoned)).await.0,
@@ -433,13 +450,16 @@ async fn package_http_abandonment_waits_for_exact_owned_worker_and_retries_witho
         json!({"job_kind":7,"retryable":true,"error":"cancelled after owned process cleanup"});
     let (status, released) = call(&app, "POST", &format!("{path}:fail"), Some(release)).await;
     assert_eq!(status, StatusCode::OK, "{released}");
+    let (status, stopped) = call(&app, "GET", &path, None).await;
+    assert_eq!(status, StatusCode::OK, "{stopped}");
     let (status, done) = call(&app, "POST", &path, Some(request.clone())).await;
     assert_eq!(status, StatusCode::OK, "{done}");
     assert_eq!(done["state"], "abandoned");
     assert_eq!(call(&app, "POST", &path, Some(request)).await.1, done);
     no_publication(&state);
     let (_, job) = call(&app, "GET", &path, None).await;
-    assert_eq!(job["package_execution"]["availability"], "unavailable");
+    assert!(job["package_execution"].is_null(), "{job}");
+    assert_eq!(job["job"], stopped["job"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

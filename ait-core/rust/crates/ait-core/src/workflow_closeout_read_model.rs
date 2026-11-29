@@ -37,6 +37,19 @@ fn projected_review_with_lane_counts(facts: &JsonValue) -> JsonValue {
     JsonValue::Object(review)
 }
 
+fn projected_native_target(mut projected: JsonValue, facts: &JsonValue) -> JsonValue {
+    if facts["target_line_id"].as_str().is_some()
+        || facts["target_binding_error"].as_str().is_some()
+    {
+        projected["target_line"] = facts["target_line"].clone();
+        projected["target_line_id"] = facts["target_line_id"].clone();
+        if facts["target_binding_error"].as_str().is_some() {
+            projected["target_binding_error"] = facts["target_binding_error"].clone();
+        }
+    }
+    projected
+}
+
 pub fn project_workflow_landed_read_model(
     facts: &JsonValue,
     command_hints: &JsonValue,
@@ -54,52 +67,55 @@ pub fn project_workflow_landed_read_model(
         true,
     );
     let steps = workflow_landed_steps_and_suggested_commands(facts, &next_action);
-    Ok(json!({
-        "change": projected_change_with_effective_land(facts),
-        "task": clone_field(facts, "task"),
-        "patchset": clone_field(facts, "patchset"),
-        "patchset_source": clone_field(facts, "patchset_source"),
-        "workspace": {
-            "clean": bool_field(&field_obj(facts, "workspace"), "clean"),
-            "changed_count": crate::workflow_closeout_model_support::int_field(&field_obj(facts, "workspace"), "changed_count"),
-            "current_line": crate::workflow_closeout_model_support::string_field(facts, "current_line_name"),
-            "head_snapshot_id": optional_string_field(facts, "revision_snapshot_id"),
-            "workspace_status": if bool_field(&field_obj(facts, "workspace"), "clean") { "clean" } else { "dirty" },
-            "workspace_matches_patchset": true,
-        },
-        "base_line": {
-            "line_name": crate::workflow_closeout_model_support::string_field(facts, "target_line"),
-            "head_snapshot_id": JsonValue::Null,
-        },
-        "review": {
-            "approvals": 1,
-            "blocking": 0,
-            "task_approvals": 1,
-            "team_approvals": 0,
-            "current_patchset_id": crate::workflow_closeout_model_support::optional_nonempty_string(facts, "patchset_label"),
-            "reviews": [],
-        },
-        "attestation": JsonValue::Null,
-        "policy": {
-            "decision": "pass",
-            "checks": [],
-            "status_source": "landed_fast_path",
-        },
-        "landing_summary": clone_field(facts, "landing_summary"),
-        "freshness": {
-            "base_is_fresh": true,
-            "preflight_state": "not_required",
-            "recovery_required": false,
-            "worktree_needs_retarget": false,
-            "rebase_state": "idle",
-            "remote_base_snapshot_id": JsonValue::Null,
-            "patchset_base_snapshot_id": JsonValue::Null,
-            "patchset_revision_snapshot_id": clone_field(facts, "patchset_revision_snapshot_id"),
-        },
-        "steps": steps.0,
-        "next_action": next_action,
-        "suggested_commands": steps.1,
-    }))
+    Ok(projected_native_target(
+        json!({
+            "change": projected_change_with_effective_land(facts),
+            "task": clone_field(facts, "task"),
+            "patchset": clone_field(facts, "patchset"),
+            "patchset_source": clone_field(facts, "patchset_source"),
+            "workspace": {
+                "clean": bool_field(&field_obj(facts, "workspace"), "clean"),
+                "changed_count": crate::workflow_closeout_model_support::int_field(&field_obj(facts, "workspace"), "changed_count"),
+                "current_line": crate::workflow_closeout_model_support::string_field(facts, "current_line_name"),
+                "head_snapshot_id": optional_string_field(facts, "revision_snapshot_id"),
+                "workspace_status": if bool_field(&field_obj(facts, "workspace"), "clean") { "clean" } else { "dirty" },
+                "workspace_matches_patchset": true,
+            },
+            "base_line": {
+                "line_name": crate::workflow_closeout_model_support::string_field(facts, "target_line"),
+                "head_snapshot_id": JsonValue::Null,
+            },
+            "review": {
+                "approvals": 1,
+                "blocking": 0,
+                "task_approvals": 1,
+                "team_approvals": 0,
+                "current_patchset_id": crate::workflow_closeout_model_support::optional_nonempty_string(facts, "patchset_label"),
+                "reviews": [],
+            },
+            "attestation": JsonValue::Null,
+            "policy": {
+                "decision": "pass",
+                "checks": [],
+                "status_source": "landed_fast_path",
+            },
+            "landing_summary": clone_field(facts, "landing_summary"),
+            "freshness": {
+                "base_is_fresh": true,
+                "preflight_state": "not_required",
+                "recovery_required": false,
+                "worktree_needs_retarget": false,
+                "rebase_state": "idle",
+                "remote_base_snapshot_id": JsonValue::Null,
+                "patchset_base_snapshot_id": JsonValue::Null,
+                "patchset_revision_snapshot_id": clone_field(facts, "patchset_revision_snapshot_id"),
+            },
+            "steps": steps.0,
+            "next_action": next_action,
+            "suggested_commands": steps.1,
+        }),
+        facts,
+    ))
 }
 
 pub fn project_workflow_land_full_read_model(
@@ -147,51 +163,54 @@ pub fn project_workflow_land_full_read_model(
     let patchset = crate::workflow_closeout_model_support::optional_obj_field(facts, "patchset");
     let worktree_retarget =
         crate::workflow_closeout_model_support::optional_obj_field(facts, "worktree_retarget");
-    Ok(json!({
-        "change": projected_change_with_effective_land(facts),
-        "task": clone_field(facts, "task"),
-        "patchset": clone_field(facts, "patchset"),
-        "patchset_refresh": clone_field(facts, "patchset_refresh"),
-        "patchset_source": if patchset.is_some() { clone_field(facts, "patchset_source") } else { JsonValue::Null },
-        "workspace": {
-            "clean": bool_field(&workspace, "clean"),
-            "changed_count": crate::workflow_closeout_model_support::int_field(&workspace, "changed_count"),
-            "current_line": crate::workflow_closeout_model_support::string_field(facts, "current_line_name"),
-            "head_snapshot_id": clone_field(facts, "revision_snapshot_id"),
-            "workspace_status": if bool_field(&workspace, "clean") { "clean" } else { "dirty" },
-            "workspace_matches_patchset": clone_field(facts, "workspace_matches_patchset"),
-        },
-        "base_line": {
-            "line_name": crate::workflow_closeout_model_support::string_field(facts, "base_line_name"),
-            "head_snapshot_id": clone_field(facts, "remote_base_snapshot_id"),
-        },
-        "review": projected_review_with_lane_counts(facts),
-        "attestation": clone_field(facts, "attestation"),
-        "patchset_ci_status": clone_field(facts, "patchset_ci_status"),
-        "policy": clone_field(facts, "policy"),
-        "task_review": task_review_config.clone(),
-        "landing_summary": clone_field(facts, "landing_summary"),
-        "worktree_retarget": clone_field(facts, "worktree_retarget"),
-        "freshness": {
-            "base_is_fresh": bool_field(facts, "base_is_fresh"),
-            "preflight_state": if bool_field(facts, "base_is_fresh") { "fresh" } else { "stale" },
-            "recovery_required": patchset.is_some() && !bool_field(facts, "base_is_fresh"),
-            "worktree_needs_retarget": worktree_retarget
-                .as_ref()
-                .map(|value| bool_field(value, "needs_retarget"))
-                .unwrap_or(false),
-            "rebase_state": worktree_retarget
-                .as_ref()
-                .and_then(|value| optional_string_field(value, "rebase_state"))
-                .unwrap_or_else(|| "idle".to_string()),
-            "remote_base_snapshot_id": clone_field(facts, "remote_base_snapshot_id"),
-            "patchset_base_snapshot_id": clone_field(facts, "patchset_base_snapshot_id"),
-            "patchset_revision_snapshot_id": clone_field(facts, "patchset_revision_snapshot_id"),
-        },
-        "steps": steps,
-        "next_action": next_action,
-        "suggested_commands": suggested_commands,
-    }))
+    Ok(projected_native_target(
+        json!({
+            "change": projected_change_with_effective_land(facts),
+            "task": clone_field(facts, "task"),
+            "patchset": clone_field(facts, "patchset"),
+            "patchset_refresh": clone_field(facts, "patchset_refresh"),
+            "patchset_source": if patchset.is_some() { clone_field(facts, "patchset_source") } else { JsonValue::Null },
+            "workspace": {
+                "clean": bool_field(&workspace, "clean"),
+                "changed_count": crate::workflow_closeout_model_support::int_field(&workspace, "changed_count"),
+                "current_line": crate::workflow_closeout_model_support::string_field(facts, "current_line_name"),
+                "head_snapshot_id": clone_field(facts, "revision_snapshot_id"),
+                "workspace_status": if bool_field(&workspace, "clean") { "clean" } else { "dirty" },
+                "workspace_matches_patchset": clone_field(facts, "workspace_matches_patchset"),
+            },
+            "base_line": {
+                "line_name": crate::workflow_closeout_model_support::string_field(facts, "base_line_name"),
+                "head_snapshot_id": clone_field(facts, "remote_base_snapshot_id"),
+            },
+            "review": projected_review_with_lane_counts(facts),
+            "attestation": clone_field(facts, "attestation"),
+            "patchset_ci_status": clone_field(facts, "patchset_ci_status"),
+            "policy": clone_field(facts, "policy"),
+            "task_review": task_review_config.clone(),
+            "landing_summary": clone_field(facts, "landing_summary"),
+            "worktree_retarget": clone_field(facts, "worktree_retarget"),
+            "freshness": {
+                "base_is_fresh": bool_field(facts, "base_is_fresh"),
+                "preflight_state": if bool_field(facts, "base_is_fresh") { "fresh" } else { "stale" },
+                "recovery_required": patchset.is_some() && !bool_field(facts, "base_is_fresh"),
+                "worktree_needs_retarget": worktree_retarget
+                    .as_ref()
+                    .map(|value| bool_field(value, "needs_retarget"))
+                    .unwrap_or(false),
+                "rebase_state": worktree_retarget
+                    .as_ref()
+                    .and_then(|value| optional_string_field(value, "rebase_state"))
+                    .unwrap_or_else(|| "idle".to_string()),
+                "remote_base_snapshot_id": clone_field(facts, "remote_base_snapshot_id"),
+                "patchset_base_snapshot_id": clone_field(facts, "patchset_base_snapshot_id"),
+                "patchset_revision_snapshot_id": clone_field(facts, "patchset_revision_snapshot_id"),
+            },
+            "steps": steps,
+            "next_action": next_action,
+            "suggested_commands": suggested_commands,
+        }),
+        facts,
+    ))
 }
 
 pub fn project_workflow_ready_read_model(

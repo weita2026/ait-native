@@ -1,8 +1,10 @@
-#[path = "../support/native_home.rs"]
-mod native_home;
 #[cfg(unix)]
 #[path = "../support/cli_binary.rs"]
 mod cli_binary;
+#[path = "../support/native_home.rs"]
+mod native_home;
+#[path = "../support/cli_result.rs"]
+mod cli_result_contract;
 use ait_cli::init_surface::{init_repo as initialize_repo, InitRequest};
 use ait_cli::primitives::{
     task_land_apply, task_land_payload, workflow_land_apply, workflow_ready_payload,
@@ -84,6 +86,44 @@ fn parse_json(text: &str) -> JsonValue {
 
 fn parse_json_bytes(bytes: &[u8]) -> JsonValue {
     JsonCodec::parse_slice_with_error_prefix(bytes, "Invalid JSON").unwrap()
+}
+
+fn parse_cli_json_bytes(bytes: &[u8]) -> JsonValue {
+    let value = parse_json_bytes(bytes);
+    match value["contract"].as_str() {
+        Some("ait-cli-result/v2") => {
+            assert!(ait_cli::cli_result::CliCommandId::from_canonical(
+                value["command"].as_str().unwrap()
+            )
+            .is_some());
+            value["data"].clone()
+        }
+        Some(contract) if contract.starts_with("ait-cli-result/") => {
+            panic!("unexpected CLI result version: {contract}")
+        }
+        _ => value,
+    }
+}
+
+fn cli_error_text(output: &Output) -> String {
+    if let Ok(result) = JsonCodec::parse_slice_with_error_prefix(&output.stdout, "CLI error") {
+        if result["contract"] == "ait-cli-result/v2" {
+            ait_cli::cli_result::read_diagnostics(&output.stderr).unwrap();
+            return result["error"]["message"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| encode_json(&result["data"]));
+        }
+    }
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn public_id(native: &str) -> String {
+    ait_core::commit_identity::public_commit_id(native).into_owned()
+}
+
+fn native_id(public: &str) -> String {
+    ait_core::commit_identity::native_commit_id(public).unwrap()
 }
 
 fn parse_json_file(path: impl AsRef<Path>) -> JsonValue {
@@ -368,6 +408,8 @@ fn local_line_head(root: &Path, line_name: &str) -> Option<String> {
 }
 
 fn seed_binary_line(root: &Path, line_name: &str, snapshot_id: &str) {
+    let native_snapshot_id = native_id(snapshot_id);
+    let snapshot_id = native_snapshot_id.as_str();
     let repo = RepoRuntime::discover_from_path(root).unwrap();
     let lines = repo.line_store().unwrap();
     if lines.line_by_name(line_name).unwrap().is_none() {
@@ -510,6 +552,8 @@ fn zstd_pack_entry_names_by_blob_id(local_plan: &ZstdBulkLocalPlan) -> BTreeMap<
 }
 
 fn snapshot_blob_ids_for_manifest(repo_root: &Path, snapshot_id: &str) -> BTreeSet<String> {
+    let native_snapshot_id = native_id(snapshot_id);
+    let snapshot_id = native_snapshot_id.as_str();
     let repo = RepoRuntime::discover_from_path(repo_root).unwrap();
     repo.local_snapshot_operation_store::<1>(repo_root)
         .unwrap()
@@ -761,7 +805,7 @@ fn init_cli_local_draft_worktree_repo(base_url: &str) -> (TempDir, PathBuf, Json
             "Native local task",
             "--intent",
             "exercise authoritative local workflow state",
-            "--json",
+            
         ],
     );
     assert_eq!(started["task_id"].as_str(), Some("LT-0001"));
@@ -795,7 +839,7 @@ fn create_local_revision_fixture(worktree: &Path, task_id: &str, title: &str) ->
     write_file(&worktree.join("revision-candidate.txt"), title);
     let candidate = json_output(
         worktree,
-        &["snapshot", "create", task_id, "--message", title, "--json"],
+        &["snapshot", "create", task_id, "--message", title, ],
     );
     json_output(
         worktree,
@@ -807,8 +851,8 @@ fn create_local_revision_fixture(worktree: &Path, task_id: &str, title: &str) ->
             "--title",
             title,
             "--fork-snapshot",
-            candidate["snapshot_id"].as_str().unwrap(),
-            "--json",
+            candidate["commit_id"].as_str().unwrap(),
+            
         ],
     )
 }
@@ -877,6 +921,8 @@ fn init_registered_worktree(
 }
 
 fn snapshot_blob_size(workspace_root: &Path, snapshot_id: &str, path: &str) -> i64 {
+    let native_snapshot_id = native_id(snapshot_id);
+    let snapshot_id = native_snapshot_id.as_str();
     let repo = RepoRuntime::discover_from_path(workspace_root).unwrap();
     repo.local_snapshot_operation_store::<1>(workspace_root)
         .unwrap()
@@ -916,20 +962,7 @@ fn command_output_with_env(root: &Path, args: &[&str], envs: &[(&str, &str)]) ->
 }
 
 fn json_output_with_env(root: &Path, args: &[&str], envs: &[(&str, &str)]) -> JsonValue {
-    // Most native primitive tests assert the complete historical receipts. Keep
-    // those consumers explicit about compatibility mode while dedicated compact
-    // contract tests call `compact_json_output` below.
-    let mut effective_args = args.to_vec();
-    let command = args.first().copied();
-    let subcommand = args.get(1).copied();
-    let agent_action_command = command == Some("status")
-        || (command == Some("task")
-            && (subcommand == Some("start") || subcommand == Some("finish")))
-        || (command == Some("snapshot") && subcommand == Some("create"));
-    if agent_action_command && args.contains(&"--json") && !args.contains(&"--full") {
-        effective_args.push("--full");
-    }
-    let owned_args = fixture_snapshot_args(root, &effective_args);
+    let owned_args = fixture_snapshot_args(root, args);
     let borrowed = owned_args.iter().map(String::as_str).collect::<Vec<_>>();
     let output = command_output_with_env(root, &borrowed, envs);
     assert!(
@@ -938,14 +971,26 @@ fn json_output_with_env(root: &Path, args: &[&str], envs: &[(&str, &str)]) -> Js
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    parse_json_bytes(&output.stdout)
+    parse_cli_json_bytes(&output.stdout)
 }
 
 fn json_output(root: &Path, args: &[&str]) -> JsonValue {
     json_output_with_env(root, args, &[])
 }
 
-fn compact_json_output(root: &Path, args: &[&str]) -> JsonValue {
+fn diff_paths(data: &JsonValue, selection: &str) -> JsonValue {
+    json!(data["files"]
+        .as_array()
+        .expect("complete per-path diff entries")
+        .iter()
+        .filter(|file| selection == "changed_paths"
+            || file["change_kind"] == selection
+            || file["workspace_status"] == selection)
+        .map(|file| file["path"].clone())
+        .collect::<Vec<_>>())
+}
+
+fn raw_cli_json_output(root: &Path, args: &[&str]) -> JsonValue {
     let owned_args = fixture_snapshot_args(root, args);
     let borrowed = owned_args.iter().map(String::as_str).collect::<Vec<_>>();
     let output = command_output_with_env(root, &borrowed, &[]);

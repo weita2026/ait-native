@@ -18,6 +18,18 @@ pub fn binary_db_agent_pool_50(
     )
     .map_err(Error::from_reason)
 }
+
+#[napi]
+pub fn cli_binary_db_agent_pool50(
+    repo_root: String,
+    generation_root: String,
+    activate: Option<bool>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "binary-db.agent-pool50",
+        || binary_db_agent_pool_50(repo_root, generation_root, activate),
+    ))
+}
 #[napi]
 pub fn binary_db_upgrade_u64_seconds(
     repo_root: String,
@@ -40,4 +52,18 @@ pub fn format_binary_db_agent_pool_50(payload: JsonInput) -> String {
 #[napi]
 pub fn format_binary_db_upgrade_u64_seconds(payload: JsonInput) -> String {
     service::format_upgrade_u64_seconds(&payload)
+}
+
+/// Complete the native binary-db.upgrade-u64-seconds operation once with shared process control.
+#[napi]
+pub fn cli_binary_db_upgrade_u64_seconds(
+    repo_root: String,
+    generation_root: String,
+    source_time_width: String,
+    activate: Option<bool>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "binary-db.upgrade-u64-seconds",
+        || binary_db_upgrade_u64_seconds(repo_root, generation_root, source_time_width, activate),
+    ))
 }

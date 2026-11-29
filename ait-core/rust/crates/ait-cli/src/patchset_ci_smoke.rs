@@ -56,6 +56,7 @@ const IGNORED_DIRS: &[&str] = &[
 ];
 
 const FIXTURE_BASE_SNAPSHOT_ID: &str = "SNP-000000000001";
+const FIXTURE_MAIN_LINE_ID: &str = "LNE-00000001";
 const FIXTURE_FINAL_LOCAL_SNAPSHOT_ID: &str = "SNP-000000000003";
 
 thread_local! {

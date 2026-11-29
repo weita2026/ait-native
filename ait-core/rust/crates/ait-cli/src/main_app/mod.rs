@@ -13,6 +13,9 @@ include!("task.rs");
 include!("inventory_output.rs");
 include!("change.rs");
 include!("snapshot.rs");
+include!("public_vocabulary.rs");
+include!("public_worktree_vocabulary.rs");
+include!("public_change_vocabulary.rs");
 include!("stash.rs");
 include!("tag.rs");
 include!("patchset.rs");
@@ -25,6 +28,12 @@ include!("render_helpers.rs");
 
 #[cfg(test)]
 mod cli_binding_inventory;
+pub(crate) mod cli_metadata;
+pub(crate) fn cli_command_inventory() -> JsonValue {
+    crate::cli_metadata_asset::packaged_inventory_ref()
+        .expect("build-verified CLI metadata")
+        .clone()
+}
 #[cfg(test)]
 mod tests;
 

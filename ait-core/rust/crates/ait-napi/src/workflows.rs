@@ -189,3 +189,21 @@ pub fn format_workflow_reconcile(payload: JsonInput) -> Result<String> {
 pub fn format_workflow_guide(payload: JsonInput) -> Result<String> {
     output::format_workflow_guide(&payload).map_err(Error::from_reason)
 }
+
+/// Complete the native workflow.reconcile operation once with shared process control.
+#[napi]
+pub fn cli_workflow_reconcile(
+    root: String,
+    options: Option<WorkflowReconcileOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "workflow.reconcile",
+        || workflow_reconcile(root, options),
+    ))
+}
+
+/// Complete the native workflow.guide operation once with shared process control.
+#[napi]
+pub fn cli_workflow_guide(root: String, topic: Option<String>) -> crate::cli_result::CliCompletion {
+    ait_cli::cli_result::cli_workflow_guide(root, topic.as_deref()).into()
+}

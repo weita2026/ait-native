@@ -110,11 +110,11 @@ for required_workflow_text in \
   'test ! -e "${admission_parent}"' \
   'mkdir -p "${admission_root}"' \
   'cd "${admission_root}"' \
-  '"${AIT_FAMILY_ADMISSION_BIN}" init --json' \
+  '"${AIT_FAMILY_ADMISSION_BIN}" init \' \
   'release show "${release_id}"' \
   'release package "${release_id}"' \
   'release promote "${release_id}"' \
-  'cp "${promotion}" "${dossier}/ait-release.promotion.json"' \
+  "jq '.data' \"\${promotion}\" >\"\${dossier}/ait-release.promotion.json\"" \
   'cp -R "dist/${release_id}/packages" "${dossier}/packages"' \
   '.authorization.granted == false' \
   '.mutation.registry_write == false' \
@@ -349,15 +349,15 @@ expect_projection_rejection wrong-receipt-count '.expected_receipt_count = 30'
 check_record=${temporary_root}/hosted-family-check.json
 build_record=${temporary_root}/hosted-family-build.json
 jq -S -n --arg release_id "${release_id}" --arg commit "${source_commit}" '
-  {
+  {contract: "ait-cli-result/v2", command: "release.check", outcome: "ok", data: {
     release_id: $release_id, status: "checked",
     check_summary: {decision: "pass"},
     component_receipts: [range(31) | {git_commit: $commit}],
     artifacts: [range(31) | {role: "component-artifact"}]
-  }
+  }}
 ' >"${check_record}"
 jq -S -n --arg release_id "${release_id}" '
-  {
+  {contract: "ait-cli-result/v2", command: "release.build", outcome: "ok", data: {
     release_id: $release_id, status: "built",
     check_summary: {decision: "pass"},
     artifacts: (
@@ -366,18 +366,18 @@ jq -S -n --arg release_id "${release_id}" '
       [range(2) | {role: "family-metadata"}]
     ),
     promotion: {authorized: false, performed: false, registry_write: false}
-  }
+  }}
 ' >"${build_record}"
-jq -e '(.artifacts | length) == 43 and
+jq -e '.data | (.artifacts | length) == 43 and
   ([.artifacts[] | select(.role == "component-artifact")] | length) == 31' \
   "${build_record}" >/dev/null
 
 matches_hosted_check() {
-  jq -e --arg release_id "${release_id}" --arg commit "${source_commit}" \
+  jq -se --arg contract ait-cli-result/v2 --arg release_id "${release_id}" --arg commit "${source_commit}" \
     --argjson receipt_count 31 -f "${check_filter}" "$1" >/dev/null
 }
 matches_hosted_build() {
-  jq -e --arg release_id "${release_id}" -f "${build_filter}" "$1" >/dev/null
+  jq -se --arg contract ait-cli-result/v2 --arg release_id "${release_id}" -f "${build_filter}" "$1" >/dev/null
 }
 matches_hosted_check "${check_record}"
 matches_hosted_build "${build_record}"
@@ -386,7 +386,7 @@ expect_check_rejection() {
   local label=$1
   local filter=$2
   local record=${temporary_root}/${label}-check.json
-  jq --arg other "${other_commit}" "${filter}" "${check_record}" >"${record}"
+  jq --arg other "${other_commit}" ".data |= (${filter})" "${check_record}" >"${record}"
   if matches_hosted_check "${record}" 2>"${temporary_root}/${label}.stderr"; then
     printf 'hosted family check accepted %s\n' "${label}" >&2
     return 1
@@ -412,7 +412,7 @@ expect_build_rejection() {
   local label=$1
   local filter=$2
   local record=${temporary_root}/${label}-build.json
-  jq "${filter}" "${build_record}" >"${record}"
+  jq ".data |= (${filter})" "${build_record}" >"${record}"
   if matches_hosted_build "${record}" 2>"${temporary_root}/${label}.stderr"; then
     printf 'hosted family build accepted %s\n' "${label}" >&2
     return 1

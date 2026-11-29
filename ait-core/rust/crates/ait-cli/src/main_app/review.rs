@@ -3,7 +3,7 @@ fn run_review(repo: RepoRuntime, command: ReviewCommand) -> Result<(), String> {
     match command {
         ReviewCommand::Show(args) => {
             let payload = service::inspect_review(&repo, &args.change_id, args.remote.as_deref())?;
-            emit_review_show_result(&payload, args.json)
+            print_json(&payload)
         }
         ReviewCommand::Team { command } => match command {
             ReviewTeamCommand::Request(args) => {
@@ -17,14 +17,8 @@ fn run_review(repo: RepoRuntime, command: ReviewCommand) -> Result<(), String> {
                         remote_name: args.remote,
                     },
                 )?;
-                if args.json {
+                {
                     print_json(&payload)
-                } else {
-                    println!(
-                        "{}",
-                        crate::binding_output::format_review_team_request(&payload)?
-                    );
-                    Ok(())
                 }
             }
             ReviewTeamCommand::Approve(args) => {
@@ -38,14 +32,8 @@ fn run_review(repo: RepoRuntime, command: ReviewCommand) -> Result<(), String> {
                         remote_name: args.remote,
                     },
                 )?;
-                if args.json {
+                {
                     print_json(&payload)
-                } else {
-                    println!(
-                        "{}",
-                        crate::binding_output::format_review_team_approve(&payload)?
-                    );
-                    Ok(())
                 }
             }
             ReviewTeamCommand::RequestChanges(args) => {
@@ -59,14 +47,8 @@ fn run_review(repo: RepoRuntime, command: ReviewCommand) -> Result<(), String> {
                         remote_name: args.remote,
                     },
                 )?;
-                if args.json {
+                {
                     print_json(&payload)
-                } else {
-                    println!(
-                        "{}",
-                        crate::binding_output::format_review_team_request_changes(&payload)?
-                    );
-                    Ok(())
                 }
             }
             ReviewTeamCommand::Comment(args) => {
@@ -80,14 +62,8 @@ fn run_review(repo: RepoRuntime, command: ReviewCommand) -> Result<(), String> {
                         remote_name: args.remote,
                     },
                 )?;
-                if args.json {
+                {
                     print_json(&payload)
-                } else {
-                    println!(
-                        "{}",
-                        crate::binding_output::format_review_team_comment(&payload)?
-                    );
-                    Ok(())
                 }
             }
             ReviewTeamCommand::Defer(args) => {
@@ -101,14 +77,8 @@ fn run_review(repo: RepoRuntime, command: ReviewCommand) -> Result<(), String> {
                         remote_name: args.remote,
                     },
                 )?;
-                if args.json {
+                {
                     print_json(&payload)
-                } else {
-                    println!(
-                        "{}",
-                        crate::binding_output::format_review_team_defer(&payload)?
-                    );
-                    Ok(())
                 }
             }
         },
@@ -121,16 +91,8 @@ fn run_review(repo: RepoRuntime, command: ReviewCommand) -> Result<(), String> {
                     &args.message,
                     args.remote.as_deref(),
                 )?;
-                if args.json {
-                    print_json(&crate::binding_output::project_review_task_operation(
-                        &operation,
-                    )?)
-                } else {
-                    println!(
-                        "{}",
-                        crate::binding_output::format_review_task_approve(&operation)?
-                    );
-                    Ok(())
+                {
+                    print_json(&operation)
                 }
             }
             ReviewTaskCommand::RequestChanges(args) => {
@@ -143,16 +105,8 @@ fn run_review(repo: RepoRuntime, command: ReviewCommand) -> Result<(), String> {
                         remote_name: args.remote,
                     },
                 )?;
-                if args.json {
-                    print_json(&crate::binding_output::project_review_task_operation(
-                        &operation,
-                    )?)
-                } else {
-                    println!(
-                        "{}",
-                        crate::binding_output::format_review_task_request_changes(&operation)?
-                    );
-                    Ok(())
+                {
+                    print_json(&operation)
                 }
             }
             ReviewTaskCommand::Comment(args) => {
@@ -165,16 +119,8 @@ fn run_review(repo: RepoRuntime, command: ReviewCommand) -> Result<(), String> {
                         remote_name: args.remote,
                     },
                 )?;
-                if args.json {
-                    print_json(&crate::binding_output::project_review_task_operation(
-                        &operation,
-                    )?)
-                } else {
-                    println!(
-                        "{}",
-                        crate::binding_output::format_review_task_comment(&operation)?
-                    );
-                    Ok(())
+                {
+                    print_json(&operation)
                 }
             }
             ReviewTaskCommand::Defer(args) => {
@@ -187,16 +133,8 @@ fn run_review(repo: RepoRuntime, command: ReviewCommand) -> Result<(), String> {
                         remote_name: args.remote,
                     },
                 )?;
-                if args.json {
-                    print_json(&crate::binding_output::project_review_task_operation(
-                        &operation,
-                    )?)
-                } else {
-                    println!(
-                        "{}",
-                        crate::binding_output::format_review_task_defer(&operation)?
-                    );
-                    Ok(())
+                {
+                    print_json(&operation)
                 }
             }
         },
@@ -210,19 +148,19 @@ fn run_review(repo: RepoRuntime, command: ReviewCommand) -> Result<(), String> {
                     args.reviewer.as_deref(),
                     args.remote.as_deref(),
                 )?;
-                emit_review_code_submit_result(&payload, args.json)
+                emit_review_code_submit_result(&payload, true)
             }
-            ReviewCodeCommand::Template(args) => {
-                let payload = review_code_template(Some(args.style.as_str()))?;
-                emit_review_code_template_result(&payload, args.json)
-            }
+            ReviewCodeCommand::Template(_) => unreachable!("template uses shared CLI completion"),
         },
     }
 }
 
 pub(crate) fn read_package_review_identity(
     selector: &str,
-) -> Result<Option<ait_core::workflow_expected_identity::PackageWorkflowExpectedIdentity>, String> {
+) -> Result<
+    Option<ait_core::workflow_expected_identity::WorkflowProcessExpectedIdentityInput>,
+    String,
+> {
     let Some(path) = selector.strip_prefix('@') else {
         return Ok(None);
     };
@@ -231,11 +169,9 @@ pub(crate) fn read_package_review_identity(
     }
     let resolved = std::fs::canonicalize(path)
         .map_err(|error| format!("Resolve package review identity: {error}"))?;
-    use ait_core::workflow_expected_identity::WorkflowExpectedIdentityInput as Expected;
+    use ait_core::workflow_expected_identity::WorkflowProcessExpectedIdentityInput as Expected;
     match read_workflow_expected_identity_input(Some(&resolved))? {
-        Some(Expected::Package(identity)) => Ok(Some(identity)),
-        _ => Err(
-            "Package review selector requires only the exact five-field package identity".into(),
-        ),
+        Some(identity @ (Expected::Package(_) | Expected::PackageBound(_))) => Ok(Some(identity)),
+        _ => Err("Package review selector requires an exact package process identity".into()),
     }
 }

@@ -187,7 +187,7 @@ pub(super) fn current_worktree_snapshot_binding(
         }
     }
     if writable.len() != 1 {
-        return Err(format!("Task {task_id} has no unambiguous writable work record for this Snapshot. Inspect `ait task audit {task_id} --json` before creating a checkpoint."));
+        return Err(format!("Task {task_id} has no unambiguous writable work record for this Snapshot. Inspect `ait task audit {task_id}` before creating a checkpoint."));
     }
     validated_snapshot_binding(repo, task_id, &writable[0])
 }
@@ -414,8 +414,13 @@ fn snapshot_create_with_binding(
     message: Option<&str>,
     binding: Option<(ait_core::workflow_binary_db::SnapshotWorkflowBinding, bool)>,
 ) -> Result<JsonValue, String> {
+    let mut target_binding = binding
+        .as_ref()
+        .filter(|(_, local)| *local)
+        .map(|(binding, _)| local_task_target_binding(repo, &binding.task_id))
+        .transpose()?;
     guard_no_active_line_merge(repo, None, "creating a Snapshot")?;
-    guard_no_planning_only_artifact_drift(repo, "ait snapshot create")?;
+    guard_no_planning_only_artifact_drift(repo, "ait commit")?;
     let workspace_root = repo.workspace_root();
     let line_name = repo.current_line_name()?;
     let expected_head = local_line_head_snapshot_id(repo, &line_name)?;
@@ -453,6 +458,10 @@ fn snapshot_create_with_binding(
                 json!(normalized_text(Some(&binding.change_id))),
             );
         }
+    }
+    if let Some(target) = target_binding.as_mut() {
+        target["source_snapshot_id"] = snapshot["snapshot_id"].clone();
+        snapshot["binding"] = target.clone();
     }
     repo.set_worktree_materialized_snapshot(string_field(&snapshot, "snapshot_id").as_deref())
         .map_err(|error| if remote.is_some() { format!("SNAPSHOT_CAPTURE_PARTIAL: remote {} committed; materialized cursor update failed: {error}", snapshot["snapshot_id"]) } else { error })?;
@@ -633,7 +642,7 @@ pub fn snapshot_create_explicit(
         );
     }
     guard_no_active_line_merge(repo, None, "creating a Snapshot")?;
-    guard_no_planning_only_artifact_drift(repo, "ait snapshot create")?;
+    guard_no_planning_only_artifact_drift(repo, "ait commit")?;
     let workspace_root = repo.workspace_root();
     let line_name =
         normalized_text(Some(line_name)).ok_or_else(|| "line_name is required".to_string())?;
@@ -964,7 +973,7 @@ pub(super) fn local_snapshot_chain_segment(
     )?;
     if !revision_lineage.contains(base_snapshot_id) {
         return Err(format!(
-            "Current line head `{revision_snapshot_id}` does not descend from selected base `{base_snapshot_id}`. Rebase, restore, or retarget the bound worktree before running `ait {command_name}`."
+            "Current branch head `{revision_snapshot_id}` does not descend from selected base `{base_snapshot_id}`. Rebase, restore, or retarget the bound worktree before running `ait {command_name}`."
         ));
     }
     let base_lineage = snapshot_ancestor_closure(
@@ -2059,6 +2068,7 @@ pub(super) fn guard_current_worktree_task_bound_authoring(
             Some(&repo.id_namespace_prefix()),
         )?;
         if task_id.starts_with(&format!("{namespace}T-")) {
+            local_task_target_binding(repo, task_id)?;
             repo.task_store()?
                 .guard_no_pending_local_finish(
                     task_id,
@@ -2404,56 +2414,6 @@ pub(crate) fn snapshot_ownership_rows(
     Ok(durable)
 }
 
-#[cfg(test)]
-pub(super) fn bound_worktree_snapshot_ownership_rows_with_snapshot_store<S>(
-    snapshot_store: &S,
-    snapshot_ids: &[String],
-    metadata: &CurrentWorktreeMetadata,
-    line_name: &str,
-) -> Result<Vec<JsonValue>, String>
-where
-    S: SnapshotStore + ?Sized,
-{
-    let Some(task_id) = metadata.bound_task_id.as_deref() else {
-        return Ok(Vec::new());
-    };
-    if metadata.fork_snapshot_id.is_none() {
-        return Ok(Vec::new());
-    }
-    let task_lines = task_feature_line_candidates(task_id)?;
-    if !task_lines.iter().any(|candidate| candidate == line_name) {
-        return Ok(Vec::new());
-    }
-
-    let mut rows = Vec::with_capacity(snapshot_ids.len());
-    for snapshot_id in snapshot_ids {
-        let Some(snapshot) = snapshot_store.snapshot_by_id(snapshot_id)? else {
-            continue;
-        };
-        if snapshot.snapshot_id != *snapshot_id {
-            return Err(format!(
-                "Snapshot lookup for {snapshot_id} returned mismatched id {}.",
-                snapshot.snapshot_id
-            ));
-        }
-        if snapshot.snapshot_kind != "line" || snapshot.line_name != line_name {
-            continue;
-        }
-        rows.push(json!({
-            "snapshot_id": snapshot.snapshot_id,
-            "task_id": task_id,
-            "change_id": JsonValue::Null,
-            "worktree_name": metadata.name.clone(),
-            "line_name": snapshot.line_name,
-            "author_mode": JsonValue::Null,
-            "model_name": JsonValue::Null,
-            "created_at": snapshot.created_at,
-            "ownership_source": "bound_worktree_binary_snapshot_line",
-        }));
-    }
-    Ok(rows)
-}
-
 pub(super) fn filtered_snapshot_tree_delta(
     repo: &RepoRuntime,
     old_snapshot_id: Option<&str>,
@@ -2548,12 +2508,12 @@ pub(super) fn require_current_line_head_snapshot(
     let (current_line_name, current_head_snapshot_id) = current_line_head_snapshot_id(repo)?;
     let Some(current_head_snapshot_id) = current_head_snapshot_id else {
         return Err(format!(
-            "Current line {current_line_name} has no head snapshot to revert from."
+            "Current branch {current_line_name} has no head snapshot to revert from."
         ));
     };
     if current_head_snapshot_id != expected_snapshot_id {
         return Err(format!(
-            "`{command_name}` currently supports reverting only the current line head snapshot. Current line {current_line_name} points at {current_head_snapshot_id}, not {expected_snapshot_id}."
+            "`{command_name}` currently supports reverting only the current branch head snapshot. Current branch {current_line_name} points at {current_head_snapshot_id}, not {expected_snapshot_id}."
         ));
     }
     Ok((current_line_name, current_head_snapshot_id))
@@ -2567,7 +2527,7 @@ pub(super) fn require_current_line_target(
     let (current_line_name, current_head_snapshot_id) = current_line_head_snapshot_id(repo)?;
     if current_line_name != onto_line {
         return Err(format!(
-            "`{command_name}` currently replays only onto the current line workspace. Current line is {current_line_name}, not {onto_line}."
+            "`{command_name}` currently replays only onto the current branch workspace. Current branch is {current_line_name}, not {onto_line}."
         ));
     }
     Ok((current_line_name, current_head_snapshot_id))
@@ -2804,7 +2764,9 @@ pub(super) fn apply_workspace_replay_range(
         },
     });
     if !dirty_selected_paths.is_empty() && !force && !dry_run {
-        let baseline_label = baseline_snapshot_id.unwrap_or("empty workspace");
+        let baseline_label = crate::commit_identity::public_commit_id(
+            baseline_snapshot_id.unwrap_or("empty workspace"),
+        );
         return Err(format!(
             "Selected paths have unsaved changes relative to {baseline_label}: {}",
             summarize_path_sample(&dirty_selected_paths)
@@ -2930,7 +2892,9 @@ pub(super) fn restore_workspace_paths_selected(
         },
     });
     if !dirty_selected_paths.is_empty() && !force && !dry_run {
-        let baseline_label = baseline_snapshot_id.unwrap_or("empty workspace");
+        let baseline_label = crate::commit_identity::public_commit_id(
+            baseline_snapshot_id.unwrap_or("empty workspace"),
+        );
         return Err(format!(
             "Selected paths have unsaved changes relative to {baseline_label}: {}",
             summarize_path_sample(&dirty_selected_paths)
@@ -3042,7 +3006,9 @@ pub(super) fn restore_workspace_all(
             .and_then(|payload| payload.get("changed_paths")),
     );
     if !dirty_changed_paths.is_empty() && !force && !dry_run {
-        let baseline_label = baseline_snapshot_id.unwrap_or("empty workspace");
+        let baseline_label = crate::commit_identity::public_commit_id(
+            baseline_snapshot_id.unwrap_or("empty workspace"),
+        );
         return Err(format!(
             "Workspace has unsaved changes relative to {baseline_label}: {}",
             summarize_path_sample(&dirty_changed_paths)
@@ -3225,7 +3191,7 @@ pub fn workflow_workspace_status(
     };
     let mut baseline_line_name = None::<String>;
     let baseline_snapshot_id = if let Some(snapshot_id) = normalized_text(snapshot_id) {
-        Some(snapshot_id)
+        Some(crate::commit_identity::native_commit_id(&snapshot_id)?)
     } else {
         let resolved_line_name =
             normalized_text(line_name).unwrap_or_else(|| current_line_name.clone());

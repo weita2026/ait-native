@@ -42,7 +42,7 @@ fn direct_exact_response_requires_every_distinct_canonical_change_mapping() {
 }
 
 #[test]
-fn wrong_hash_stops_at_the_immutable_key_before_source_mapping_reads() {
+fn unverifiable_hash_does_not_erase_native_acceptance_or_publish_sources() {
     let mut wrong = identity();
     wrong.package_hash = "cd".repeat(32);
     let result = lookup_package_completion(&wrong, "main", &sources(), |resource| {
@@ -55,7 +55,9 @@ fn wrong_hash_stops_at_the_immutable_key_before_source_mapping_reads() {
         }
         read(resource)
     });
-    assert_eq!(result.outcome, PackageCompletionOutcome::Unknown);
+    assert_accepted_incomplete(&result);
+    assert!(!result.has_verified_package_identity());
+    assert_eq!(result.expected_identity, wrong);
     assert!(result.entries.is_empty());
 }
 
@@ -202,7 +204,7 @@ fn read(resource: PackageReadResource) -> Result<Value, String> {
             let entries=(1..=5).map(|index|json!({"local_task_id":format!("LCT-{index:04}"),"task_id":format!("RCT-{}",1000+index),"local_change_ref":null,"change_ref":null})).collect::<Vec<_>>();
             let manifest = json!({"contract":"ait-history-promotion/v3","idempotency_key":format!("workflow-package:{}:0",identity().package_hash),"target_line":"main","base_snapshot_id":"SNP-000000000001",
                 "revision_snapshot_id":"SNP-000000000002","entries":entries,"aggregate":{"task_id":"RCT-1005","patchset_id":id,"patchset_index":9}});
-            json!({"patchset_id":id,"task_id":"RCT-1005","base_snapshot_id":"SNP-000000000001",
+            json!({"patchset_id":id,"patchset_index":9,"task_id":"RCT-1005","base_snapshot_id":"SNP-000000000001",
                 "revision_snapshot_id":"SNP-000000000002","ci_worker_job_index":99,"summary":format!("ait-history-promotion/v1 {manifest}")})
         }
     })
@@ -241,7 +243,7 @@ fn sealed_execution_availability_does_not_change_independent_formal_acceptance()
 }
 
 #[test]
-fn formal_recovery_requires_the_original_job_index_in_the_immutable_aggregate() {
+fn formal_recovery_requires_the_fixed_job_and_patchset_index_without_summary_authority() {
     for index in [Value::Null, json!(8), json!("9")] {
         let result = lookup_package_completion(&identity(), "main", &sources(), |resource| {
             let mut value = read(resource.clone())?;
@@ -260,7 +262,7 @@ fn formal_recovery_requires_the_original_job_index_in_the_immutable_aggregate() 
             }
             Ok::<_, String>(value)
         });
-        assert_eq!(result.outcome, PackageCompletionOutcome::Unknown, "{index}");
+        assert_accepted_incomplete(&result);
         assert!(result.entries.is_empty());
     }
     for index in [Value::Null, json!(8), json!(9)] {
@@ -643,7 +645,16 @@ fn conflicting_formal_evidence_never_preserves_ids_or_confirms_mapping() {
             }
             Ok::<_, String>(value)
         });
-        assert_unknown(&result);
+        if fault == "summary"
+            || fault.starts_with("key_")
+            || fault.starts_with("manifest_")
+            || fault.starts_with("aggregate_")
+        {
+            assert_accepted_incomplete(&result);
+            assert!(!result.has_verified_package_identity());
+        } else {
+            assert_unknown(&result);
+        }
     }
 }
 

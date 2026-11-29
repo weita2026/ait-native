@@ -6,19 +6,32 @@ import { join } from 'node:path';
 import { createNativePorts } from './native-ports.mjs';
 import { classifyCI } from './workflow-adapter.mjs';
 import { DirectedContextCache } from './context-cache.mjs';
+function publicIdentity(data) {
+  const { base_snapshot_id, revision_snapshot_id, ...identity } = data;
+  const commit = id => typeof id === 'string' ? id.replace(/^SNP-([0-9A-F]{12})$/, 'CMT-$1') : id;
+  return { ...identity, base_commit_id: commit(base_snapshot_id), revision_commit_id: commit(revision_snapshot_id) };
+}
 
-test('native bridge uses named remote JSON/full and optional identity with raw receipts', async () => {
+function wire(command, data, outcome = 'ok') {
+  if (command === 'patchset.ci-status') data = publicIdentity(data);
+  if ((command === 'workflow.ready' || command === 'workflow.finish') && data.identity) {
+    data = { ...data, identity: publicIdentity(data.identity) };
+  }
+  return JSON.stringify({ contract: 'ait-cli-result/v2', command, outcome, data }) + '\n';
+}
+
+test('native bridge uses named remote compact results and optional identity with raw receipts', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'ait-openrig-native-'));
   try {
     const request = { remote: 'review', local_task_id: 'LT-1', identity: { repository_index: 7, patchset_id: 'RT-1/P-01', revision_snapshot_id: 'R', base_snapshot_id: 'B' }, review: { summary: 'Real review supplied by the assigned owner' } };
     const calls = [];
     const ports = createNativePorts({ request, cwd: dir, evidenceDir: dir, verifyDelivery: async () => ({}), execute: async (binary, args) => {
       calls.push({ binary, args });
-      return { exit_code: 0, stderr: '', stdout: JSON.stringify({ identity: request.identity, apply_status: 'stopped', next_action: { code: 'record_review' } }) };
+      return { exit_code: 0, stderr: '', stdout: wire('workflow.finish', { identity: request.identity, apply_status: 'stopped', next_action: { code: 'record_review' } }, 'blocked') };
     } });
     const result = await ports.finish();
     assert.equal(result.apply_status, 'stopped');
-    assert.deepEqual(calls[0].args.slice(0, 8), ['workflow', 'finish', 'LT-1', '--remote', 'review', '--json', '--full', '--apply']);
+    assert.deepEqual(calls[0].args.slice(0, 6), ['workflow', 'finish', 'LT-1', '--remote', 'review', '--apply']);
     assert.ok(calls[0].args.includes('--expected-identity'));
     assert.ok(!calls[0].args.includes('--reviewer'));
     assert.ok(!calls[0].args.includes('--run-ci-once'));
@@ -37,12 +50,40 @@ test('native bridge fails closed when an old CLI emits text despite exit zero', 
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
+test('native partial finish preserves proven apply and recovery without another invocation', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ait-openrig-partial-'));
+  try {
+    let calls = 0;
+    const data = { task_land_contract: {}, apply_status: 'done', closeout_status: 'partial', task_status: 'completed', change_status: 'landed', land_id: 'L-01', closeout_recovery: { code: 'resume_closeout', command: 'ait task finish LT-1 --remote review' } };
+    const ports = createNativePorts({ request: { remote: 'review', local_task_id: 'LT-1', identity: {}, review: { summary: 'Existing review' } }, cwd: dir, evidenceDir: dir, verifyDelivery: async () => ({}), execute: async () => {
+      calls++;
+      return { exit_code: 2, stderr: '', stdout: wire('workflow.finish', data, 'partial') };
+    } });
+    const result = await ports.finish();
+    assert.equal(calls, 1);
+    assert.equal(result.land_id, 'L-01');
+    assert.equal(result.closeout.status, 'partial');
+    assert.equal(result.next_action.code, 'resume_closeout');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('native bridge rejects an unversioned JSON result and preserves handled output errors', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ait-openrig-contract-'));
+  try {
+    let stdout = JSON.stringify({ identity: {} }) + '\n';
+    const ports = createNativePorts({ request: { remote: 'review', local_task_id: 'LT-1', identity: {} }, cwd: dir, evidenceDir: dir, verifyDelivery: async () => ({}), execute: async () => ({ exit_code: 0, stderr: '', stdout }) });
+    await assert.rejects(ports.readIdentity(), { code: 'native_json_required' });
+    stdout = JSON.stringify({ contract: 'ait-cli-result/v2', command: 'workflow.ready', outcome: 'error', data: { native_result: { apply_status: 'done' }, native_exit_code: 0 }, error: { code: 'RESULT_PROJECTION_FAILED', message: 'Original result is retained.' } }) + '\n';
+    await assert.rejects(ports.readIdentity(), error => error.code === 'native_command_failed' && error.evidence.result.data.native_result.apply_status === 'done');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test('native CI provenance is preserved and conflicting Repository or Patchset cannot be overwritten', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'ait-openrig-ci-provenance-'));
   try {
     const identity = { repository_index: 7, patchset_id: 'RT-1/P-01', revision_snapshot_id: 'R', base_snapshot_id: 'B' };
     let ci = { available: true, repository_index: 7, patchset_id: 'RT-1/C-01/P-01', patchset_index: 3, ci_run_seq: 1, latest_job: { repository_index: 7, patchset_index: 3, state: 'running', worker_job_index: 8, patchset_ci: { ci_run_seq: 1, ci_worker_job_index: 8 } } };
-    const ports = createNativePorts({ request: { remote: 'review', local_task_id: 'LT-1', identity }, cwd: dir, evidenceDir: dir, verifyDelivery: async () => ({}), execute: async (binary, args) => ({ exit_code: 0, stderr: '', stdout: JSON.stringify(args[0] === 'patchset' ? ci : { identity, patchset_ci_status: { ci_run_seq: 1 }, next_action: { code: 'waiting_for_ci' } }) }) });
+    const ports = createNativePorts({ request: { remote: 'review', local_task_id: 'LT-1', identity }, cwd: dir, evidenceDir: dir, verifyDelivery: async () => ({}), execute: async (binary, args) => ({ exit_code: 0, stderr: '', stdout: wire(args[0] === 'patchset' ? 'patchset.ci-status' : 'workflow.ready', args[0] === 'patchset' ? ci : { identity, patchset_ci_status: { ci_run_seq: 1 }, next_action: { code: 'waiting_for_ci' } }) }) });
     assert.equal((await ports.readCI()).patchset_index, 3);
     ci = { ...ci, repository_index: 8 };
     await assert.rejects(ports.readCI(), { code: 'candidate_changed' });
@@ -60,11 +101,11 @@ test('captured live embedded pending reads the exact complete native CI job with
     const commands = [];
     const ports = createNativePorts({ request: { remote: 'origin', local_task_id: 'LCT-1058', identity: state.identity }, cwd: dir, evidenceDir: dir, verifyDelivery: async () => ({}), execute: async (binary, args) => {
       commands.push(args);
-      return { exit_code: 0, stderr: '', stdout: JSON.stringify(args[0] === 'patchset' ? ci : state) };
+      return { exit_code: 0, stderr: '', stdout: wire(args[0] === 'patchset' ? 'patchset.ci-status' : 'workflow.ready', args[0] === 'patchset' ? ci : state) };
     } });
     assert.equal(state.patchset_ci_status.latest_job, null);
     assert.equal(classifyCI(await ports.readCI(), state.identity), 'pending');
-    assert.deepEqual(commands[1], ['patchset', 'ci-status', state.identity.patchset_id, '--remote', 'origin', '--json']);
+    assert.deepEqual(commands[1], ['patchset', 'ci-status', state.identity.patchset_id, '--remote', 'origin']);
     assert.ok(commands.every(args => !args.includes('--apply') && !args.includes('rerun-ci')));
     ci = JSON.parse(await readFile(new URL('./fixtures/core-full-ci-pass.json', import.meta.url), 'utf8'));
     assert.equal(classifyCI(await ports.readCI(), state.identity), 'passed');

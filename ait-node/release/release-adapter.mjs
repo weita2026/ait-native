@@ -16,16 +16,17 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createFixturePayloadTarballs } from "../scripts/fixture-payloads.mjs";
-import { hostTarget, nativeBuild, TARGETS } from "../scripts/native-build.mjs";
+import { hostTarget, nativeBuild, TARGETS, verifyCliControlMetadata } from "../scripts/native-build.mjs";
 import { spawnNpmSync } from "../scripts/npm-command.mjs";
 import { ADDON_FILES, assertPackageFiles, ENVELOPE_FILES } from "../scripts/package-inventory.mjs";
+import { CORE_BINDING_SNAPSHOT, sameSourceCommit } from "../src/contract.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PACKAGE_NAME = "@wa120/ait-native";
-const PACKAGE_VERSION = "1.2.1";
+const PACKAGE_VERSION = "1.2.0";
 const PORTABLE_TARGET = "portable";
 const PRODUCT_DESCRIPTION =
-  "Agent-first, language-neutral workflow for verified repository changes";
+  "AIT is a local-first version control system for teams of coding agents.";
 const OFFICIAL_WEBSITE = "https://ait-native.dev/";
 const README_VERSION_TOKEN = "@AIT_NPM_VERSION@";
 const PACKAGE_REPOSITORY = Object.freeze({
@@ -176,7 +177,7 @@ async function validateContract(target, version) {
           payload.version === version &&
           payload.component === "ait-node" &&
           payload.binding_repository === "ait-core" &&
-          payload.binding_snapshot === "SNP-F6544D8EFE10" &&
+          sameSourceCommit(payload.binding_snapshot, CORE_BINDING_SNAPSHOT) &&
           payload.addon === "native/ait_napi.node"
         );
       },
@@ -244,6 +245,7 @@ async function check(target, version) {
 }
 
 async function buildPortable() {
+  await verifyCliControlMetadata();
   await mkdir(path.dirname(TARBALL_PATH), { recursive: true });
   await rm(TARBALL_PATH, { force: true });
   const stagingRoot = await mkdtemp(
@@ -404,7 +406,11 @@ async function smokePortable(payloadContract) {
       path.join(installRoot, "node_modules", PACKAGE_NAME, "bin", "ait.mjs"),
       "--version",
     ]);
-    assert.equal(cli.stdout, `ait ${PACKAGE_VERSION}\n`);
+    const versionResult = JSON.parse(cli.stdout);
+    assert.equal(versionResult.contract, "ait-cli-result/v2");
+    assert.equal(versionResult.command, "version");
+    assert.equal(versionResult.outcome, "ok");
+    assert.deepEqual(versionResult.data, { program: "ait", version: PACKAGE_VERSION });
     assert.equal(cli.stderr, "");
     return {
       action: "smoke",
@@ -446,7 +452,7 @@ async function smokeAddon(target, payload) {
     const packageJson = await readJson(path.join(packageRoot, "package.json"));
     const provenance = await readJson(path.join(packageRoot, "provenance.json"));
     assert.equal(provenance.binding_repository, payload.binding_repository);
-    assert.equal(provenance.binding_snapshot, payload.binding_snapshot);
+    assert.ok(sameSourceCommit(provenance.binding_snapshot, payload.binding_snapshot), "installed binding source differs from the package contract");
     const installedAddon = await readFile(path.join(packageRoot, ...payload.addon.split("/")));
     assert.equal(provenance.source_artifact.sha256, createHash("sha256").update(installedAddon).digest("hex"));
     assert.equal(provenance.source_artifact.size_bytes, installedAddon.length);
@@ -541,7 +547,7 @@ async function main() {
   const [action, target, version] = process.argv.slice(2);
   if (process.argv.length !== 5) {
     throw new Error(
-      "usage: node release/release-adapter.mjs {check|build|smoke} <target|portable> 1.2.1",
+      "usage: node release/release-adapter.mjs {check|build|smoke} <target|portable> 1.2.0",
     );
   }
   const handlers = { build, check, smoke };

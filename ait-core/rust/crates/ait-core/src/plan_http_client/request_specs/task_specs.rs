@@ -114,6 +114,14 @@ pub fn build_prepare_history_promotion_request_spec(
             "Plan HTTP history promotion payload must be an object.".to_string(),
         )
     })?;
+    if let Some(summary) = body.get("summary") {
+        crate::patchset_summary::validate_patchset_summary(summary.as_str().ok_or_else(|| {
+            PlanHttpClientError::Invalid(
+                "History promotion summary must be description text".into(),
+            )
+        })?)
+        .map_err(PlanHttpClientError::Invalid)?;
+    }
     if !matches!(
         body.get("contract").and_then(Value::as_str),
         Some("history-promotion-prepare/v3" | "history-promotion-correction-prepare/v2")

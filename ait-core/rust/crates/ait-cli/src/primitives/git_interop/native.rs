@@ -929,7 +929,7 @@ pub(super) fn export_mirror(
     dry_run: bool,
     stop_after_objects: bool,
 ) -> Result<JsonValue, String> {
-    exports::current_with_control(repo, target, true, dry_run, stop_after_objects)
+    exports::current_with_control(repo, target, dry_run, stop_after_objects)
 }
 pub(super) fn mirror_projection(
     repo: &RepoRuntime,
@@ -1092,10 +1092,9 @@ pub(super) fn export(
 pub(super) fn export_current(
     repo: &RepoRuntime,
     target: &str,
-    all: bool,
     dry_run: bool,
 ) -> Result<JsonValue, String> {
-    exports::current(repo, target, all, dry_run)
+    exports::current(repo, target, dry_run)
 }
 
 fn copy_verified_objects(

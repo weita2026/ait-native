@@ -50,6 +50,7 @@ pub fn prepare_workflow(
     repo: &RepoRuntime,
     request: &WorkflowReadyRequest,
 ) -> Result<WorkflowOperationResult, String> {
+    crate::cli_result::record_requested_apply(request.apply);
     if let Some(author_mode) = request.author_mode.as_deref() {
         ait_core::policy::normalize_author_mode(author_mode)?;
     }
@@ -60,6 +61,7 @@ pub fn finish_workflow(
     repo: &RepoRuntime,
     request: &WorkflowFinishRequest,
 ) -> Result<WorkflowOperationResult, String> {
+    crate::cli_result::record_requested_apply(request.apply);
     crate::main_app::workflow_finish_service(repo, request)
 }
 
@@ -137,7 +139,15 @@ pub fn abandon_task(
     task_id: &str,
     scope: &PlanScope,
 ) -> Result<WorkflowOperationResult, String> {
-    crate::main_app::task_abandon_service(repo, task_id, scope)
+    crate::main_app::task_abandon_service(repo, task_id, scope, false)
+}
+
+pub(crate) fn abandon_task_with_closeout(
+    repo: &RepoRuntime,
+    task_id: &str,
+    scope: &PlanScope,
+) -> Result<WorkflowOperationResult, String> {
+    crate::main_app::task_abandon_service(repo, task_id, scope, true)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -305,7 +315,7 @@ pub fn query_snapshot_ancestry(
     request: &SnapshotAncestryRequest,
 ) -> Result<JsonValue, String> {
     if request.max_depth == 0 || request.limit == 0 {
-        return Err("Snapshot ancestry max_depth and limit must be positive.".into());
+        return Err("Commit ancestry max_depth and limit must be positive.".into());
     }
     let snapshot = crate::tag_surface::resolve_snapshot_ref(repo, &request.selector)?;
     let direction = if request.descendants {
@@ -472,7 +482,11 @@ pub fn drop_stash(repo: &RepoRuntime, stash_id: &str) -> Result<JsonValue, Strin
 
 pub fn emit_task_start_progress(event: &JsonValue) -> Result<(), String> {
     if let Some(line) = crate::main_app::task_start_progress_line(event) {
-        println!("{line}");
+        if ait_core::diagnostics::is_scoped() {
+            crate::cli_result::diagnostic("info", "task_start", &line, Some(event.clone()))?;
+        } else {
+            println!("{line}");
+        }
     }
     Ok(())
 }
@@ -482,16 +496,28 @@ pub fn start_task(
     request: &TaskStartRequest,
     progress: Option<&mut TaskStartProgress<'_>>,
 ) -> Result<JsonValue, String> {
+    start_task_with_target(repo, request, None, progress)
+}
+
+pub(crate) fn start_task_with_target(
+    repo: &RepoRuntime,
+    request: &TaskStartRequest,
+    target_branch: Option<&str>,
+    progress: Option<&mut TaskStartProgress<'_>>,
+) -> Result<JsonValue, String> {
     if request.source.is_some() && request.title.is_some() {
         return Err("Task start accepts a title or Plan source, not both.".into());
     }
-    let automatic_scope =
-        if repo.task_uses_local_scope(request.local, request.remote_name.as_deref())? {
-            AutomaticReconciliationScope::Local
-        } else {
-            AutomaticReconciliationScope::Remote(request.remote_name.clone())
-        };
+    let use_local = repo.task_uses_local_scope(request.local, request.remote_name.as_deref())?;
+    let automatic_scope = if use_local {
+        AutomaticReconciliationScope::Local
+    } else {
+        AutomaticReconciliationScope::Remote(request.remote_name.clone())
+    };
     run_locked_workspace_command(repo, "ait-cli task start", || {
+        if target_branch.is_some() {
+            resolve_task_admission_target_line(repo, target_branch, use_local)?;
+        }
         let reconciliation = workflow_reconcile_automatic_best_effort(
             repo,
             automatic_scope,
@@ -500,12 +526,13 @@ pub fn start_task(
             None,
         );
         let mut payload = if let Some(source) = request.source.as_deref() {
-            task_start_from_with_edit_root_and_progress(
+            task_start_from_with_target_and_edit_root_and_progress(
                 repo,
                 source,
                 &request.intent,
                 request.local,
                 request.remote_name.as_deref(),
+                target_branch,
                 request.edit_root.as_deref(),
                 None,
                 progress,
@@ -515,12 +542,13 @@ pub fn start_task(
                 .title
                 .as_deref()
                 .ok_or_else(|| "`--title` is required unless `--from` is provided.".to_string())?;
-            task_start_with_progress(
+            task_start_with_target_and_progress(
                 repo,
                 title,
                 &request.intent,
                 request.local,
                 request.remote_name.as_deref(),
+                target_branch,
                 None,
                 None,
                 None,
@@ -540,13 +568,25 @@ pub fn quick_task(
     request: &TaskQuickRequest,
     progress: Option<&mut TaskStartProgress<'_>>,
 ) -> Result<JsonValue, String> {
-    let automatic_scope =
-        if repo.task_uses_local_scope(request.local, request.remote_name.as_deref())? {
-            AutomaticReconciliationScope::Local
-        } else {
-            AutomaticReconciliationScope::Remote(request.remote_name.clone())
-        };
+    quick_task_with_target(repo, request, None, progress)
+}
+
+pub(crate) fn quick_task_with_target(
+    repo: &RepoRuntime,
+    request: &TaskQuickRequest,
+    target_branch: Option<&str>,
+    progress: Option<&mut TaskStartProgress<'_>>,
+) -> Result<JsonValue, String> {
+    let use_local = repo.task_uses_local_scope(request.local, request.remote_name.as_deref())?;
+    let automatic_scope = if use_local {
+        AutomaticReconciliationScope::Local
+    } else {
+        AutomaticReconciliationScope::Remote(request.remote_name.clone())
+    };
     run_locked_workspace_command(repo, "ait-cli task quick", || {
+        if target_branch.is_some() {
+            resolve_task_admission_target_line(repo, target_branch, use_local)?;
+        }
         let reconciliation = workflow_reconcile_automatic_best_effort(
             repo,
             automatic_scope,
@@ -554,12 +594,13 @@ pub fn quick_task(
             AutomaticReconciliationTrigger::PreTaskStart,
             None,
         );
-        let mut payload = task_quick_with_edit_root_and_progress(
+        let mut payload = task_quick_with_target_and_edit_root_and_progress(
             repo,
             request.title.as_deref(),
             &request.intent,
             request.local,
             request.remote_name.as_deref(),
+            target_branch,
             request.edit_root.as_deref(),
             progress,
         )?;
@@ -575,7 +616,11 @@ pub fn capture_snapshot(
 ) -> Result<JsonValue, String> {
     run_locked_workspace_command(repo, "ait-cli snapshot create", || {
         if let Some(id) = request.resume_snapshot_id.as_deref() {
-            return resume_remote_snapshot_capture(repo, &request.reference, id);
+            return resume_remote_snapshot_capture(
+                repo,
+                &request.reference,
+                &crate::commit_identity::native_commit_id(id)?,
+            );
         }
         snapshot_create_for_reference(repo, &request.reference, request.message.as_deref())
     })

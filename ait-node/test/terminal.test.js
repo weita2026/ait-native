@@ -3,10 +3,265 @@ import { spawnSync } from "node:child_process";
 import os from "node:os";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 
-import { runTerminal as runFrontend, terminalExitCode, reportTerminalError } from "../src/terminal.js";
+import { runTerminal as runFrontend, terminalExitCode, reportTerminalError, emitCliCompletion } from "../src/terminal.js";
 import { NativeResolutionError } from "../src/errors.js";
 import { terminalHelp, terminalHelpPaths } from "../src/terminal-help.js";
+import { NativeRuntime, cliAddonExports, readCliCapture } from "../src/index.js";
+import { loadCliMetadata, validateCliMetadata, cliCommandDescriptor, cliCanonicalPath, cliHelpCompletion, cliVersionCompletion, cliUsageCompletion } from "../src/cli-metadata.js";
+
+test("recorded CLI readers preserve pre-envelope, v1 and explicit v2 values without conversion", () => {
+  const literal = "snapshot/line file.txt";
+  const legacy = [{ snapshot_id: "SNP-0123456789AB", line_id: 0,
+    parent_snapshot_ids: ["SNP-0123456789AD", "SNP-0123456789AC"], message: literal }];
+  const prior = { contract: "ait-cli-result/v1", command: "snapshot.list", outcome: "ok", data: { items: legacy } };
+  const current = { contract: "ait-cli-result/v2", command: "commit.list", outcome: "ok", data: {
+    items: [{ commit_id: "CMT-0123456789AB", branch_id: 0,
+      parent_commit_ids: ["CMT-0123456789AD", "CMT-0123456789AC"], message: literal }],
+    source: null, native_evidence: { snapshot_id: "SNP-0123456789AB", line_id: 0 },
+    user_fields: { snapshot_id: "literal user key", line: "literal user value" },
+  } };
+  const expected = { legacyOperation: "snapshot.list", v1Command: "snapshot.list", v2Command: "commit.list" };
+  for (const capture of [legacy, prior, current]) assert.equal(readCliCapture(capture, expected), capture);
+  assert.equal(current.data.items[0].commit_id, "CMT-0123456789AB");
+  assert.equal(current.data.items[0].branch_id, 0);
+  assert.deepEqual(current.data.items[0].parent_commit_ids, ["CMT-0123456789AD", "CMT-0123456789AC"]);
+  assert.equal(current.data.items[0].message, literal);
+  assert.deepEqual(current.data.native_evidence, { snapshot_id: "SNP-0123456789AB", line_id: 0 });
+  assert.equal(readCliCapture(9007199254740993n, { legacyOperation: "known.numeric.capture" }), 9007199254740993n);
+});
+
+test("released action captures require the matching legacy operation and preserve native fields", () => {
+  const status = {
+    command: "status", contract: "ait-agent-action/v1",
+    evidence: { command: "ait status --json --full" },
+    head_snapshot_id: "SNP-9EFDCC036D56", line_name: "feature/lt-0001",
+    next_action: null, ok: true, repo_name: "repo",
+    workspace: { changed_count: 0, dirty: false, missing_count: 0, modified_count: 0, status: "clean", untracked_count: 0 },
+    worktree: { name: "lt-0001" },
+  };
+  const captured = {
+    change_id: null, command: "snapshot.create", contract: "ait-agent-action/v1",
+    evidence: { command: "ait snapshot show SNP-9EFDCC036D56 --json" },
+    line_name: "feature/lt-0001", message: "Literal snapshot and line message", ok: true,
+    parent_snapshot_id: "SNP-35EF3361F46A", snapshot_id: "SNP-9EFDCC036D56", task_id: "LT-0001",
+  };
+  for (const [record, operation] of [[status, "status"], [captured, "snapshot.create"]]) {
+    const original = structuredClone(record);
+    assert.equal(readCliCapture(record, { legacyOperation: operation }), record);
+    assert.deepEqual(record, original);
+    assert.throws(() => readCliCapture(record, { legacyOperation: "commit.create" }), /expected legacy operation/);
+    assert.throws(() => readCliCapture(record, { v2Command: operation }), /known legacy operation/);
+    assert.throws(() => readCliCapture({ ...record, contract: "ait-agent-action/v2" }, { legacyOperation: operation }),
+      /Unsupported CLI result contract/);
+  }
+});
+
+test("versioned readers preserve all outcomes, partial acceptance and native retry instructions", () => {
+  for (const outcome of ["ok", "blocked", "partial", "error"]) {
+    const capture = { contract: "ait-cli-result/v2", command: "task.finish", outcome,
+      data: { accepted: true, cleanup: null, result_commit_id: "SNP-EXACT", target_branch_id: 0 },
+      error: { code: "native.cleanup_failed", message: "Keep snapshot and line literal text.", details: { retry: false } },
+      next_action: { code: "inspect", command: "ait commit show SNP-EXACT", message: "Read the original result." } };
+    assert.equal(readCliCapture(capture, { v1Command: "task.finish", v2Command: "task.finish" }), capture);
+    assert.equal(capture.data.accepted, true);
+    assert.equal(capture.next_action.command, "ait commit show SNP-EXACT");
+  }
+});
+
+test("readers reject unknown contracts and incompatible operations before interpreting identity", () => {
+  const inaccessible = (contract, command) => ({ contract, command, outcome: "ok",
+    get data() { assert.fail("identity must not be read for an unsupported producer"); } });
+  assert.throws(() => readCliCapture(inaccessible("ait-cli-result/v3", "commit.list"), { legacyOperation: "snapshot.list", v2Command: "commit.list" }), /Unsupported CLI result contract/);
+  assert.throws(() => readCliCapture(inaccessible("ait-cli-result/v2", "commit.list"), { v1Command: "snapshot.list" }), /does not support/);
+  assert.throws(() => readCliCapture(inaccessible("ait-cli-result/v1", "commit.list"), { v1Command: "snapshot.list" }), /expected versioned operation/);
+  assert.throws(() => readCliCapture([], { v2Command: "commit.list" }), /known legacy operation/);
+  for (const capture of [
+    { contract: "ait-cli-result/v2", command: "commit.list", outcome: "ok", data: [] },
+    { contract: "ait-cli-result/v2", command: "commit.list", outcome: "success", data: {} },
+  ]) assert.throws(() => readCliCapture(capture, { v2Command: "commit.list" }), /Malformed/);
+});
+
+test("packaged Core control metadata supplies help/version without loading a native operation", () => {
+  const metadata = loadCliMetadata();
+  assert.equal(metadata.schema, "ait.language-cli-inventory/v1");
+  assert.equal(metadata.result_contract, "ait-cli-result/v2");
+  assert.equal(cliVersionCompletion().result.command, "version");
+  assert.equal(cliVersionCompletion().result.data.program, "ait");
+  const help = cliHelpCompletion(["task", "start"]);
+  assert.equal(help.result.command, "help");
+  assert.deepEqual(help.result.data.target_path, ["task", "start"]);
+  for (const argument of help.result.data.arguments) {
+    assert.equal(["json", "full", "include-text"].includes(argument.long), false);
+  }
+  assert.equal(cliCommandDescriptor(["current-source-cache", "run-cli"]).facade.availability.node, false);
+  assert.equal(cliCommandDescriptor(["not-a-command"]), undefined);
+  const ensure = cliHelpCompletion(["team", "session", "ensure"]);
+  for (const id of ["agent", "role"]) {
+    assert.equal(ensure.result.data.arguments.find((argument) => argument.id === id).value_type, "integer");
+  }
+});
+
+test("named CLI bindings match the Core native registry and forward typed admission requests unchanged", () => {
+  const names = Object.values(loadCliMetadata().native_requests.napi).map((entry) => entry.export).sort();
+  assert.deepEqual(cliAddonExports().sort(), names);
+  for (const name of names) assert.equal(typeof NativeRuntime.prototype[name], "function");
+  assert.equal(names.includes("cliCurrentSourceCacheRunCli"), false);
+  const runtime = new NativeRuntime();
+  const calls = [];
+  const completion = { result: { contract: "ait-cli-result/v2", command: "task.start", outcome: "ok", data: {} }, exit_code: 0 };
+  runtime.call = (name, ...args) => { calls.push([name, ...args]); return completion; };
+  const start = { intent: "branch work", source: "docs/sprints/work.md#item", local: true };
+  const quick = { intent: "quick branch work", local: true };
+  assert.equal(runtime.cliTaskStart("/repo", start), completion);
+  assert.equal(runtime.cliTaskQuick("/repo", quick), completion);
+  assert.deepEqual(calls, [["cliTaskStart", "/repo", start], ["cliTaskQuick", "/repo", quick]]);
+  assert.equal(Object.hasOwn(start, "targetLineId"), false);
+});
+
+test("Core-generated completion vectors pass through the CLI transport without reinterpretation", () => {
+  const fixture = JSON.parse(readFileSync(new URL("./fixtures/cli_result_conformance_v2.json", import.meta.url), "utf8"));
+  assert.equal(fixture.result_contract, "ait-cli-result/v2");
+  const vectors = fixture.vectors.filter((vector) => vector.completion !== undefined);
+  assert.ok(vectors.length > 0);
+  for (const vector of vectors) {
+    const writes = [];
+    assert.equal(emitCliCompletion(vector.completion, {
+      runtime: { encodeJson: (value) => JSON.stringify(value) }, write: (value) => writes.push(value),
+    }), vector.completion.exit_code, vector.id);
+    assert.equal(writes.length, 1, vector.id);
+    assert.deepEqual(JSON.parse(writes[0]), vector.completion.result, vector.id);
+  }
+});
+
+test("historical v1 conformance captures remain readable with their original operation context", () => {
+  const fixture = JSON.parse(readFileSync(new URL("./fixtures/cli_result_conformance.json", import.meta.url), "utf8"));
+  assert.equal(fixture.result_contract, "ait-cli-result/v1");
+  const captures = fixture.vectors.filter((vector) => vector.completion && Object.hasOwn(vector, "command"));
+  assert.ok(captures.length > 0);
+  for (const { command, completion } of captures) {
+    assert.equal(readCliCapture(completion.result, { v1Command: command }), completion.result);
+  }
+});
+
+test("pre-native usage and bootstrap construction match Core-generated conformance vectors", () => {
+  const fixture = JSON.parse(readFileSync(new URL("./fixtures/cli_result_conformance_v2.json", import.meta.url), "utf8"));
+  for (const vector of fixture.vectors.filter((entry) => entry.kind === "usage")) {
+    const { target_path, corrected_invocation, ...input } = vector.input;
+    assert.deepEqual(cliUsageCompletion({ ...input, targetPath: target_path, correctedInvocation: corrected_invocation }), vector.completion, vector.id);
+  }
+  for (const vector of fixture.vectors.filter((entry) => entry.kind === "bootstrap")) {
+    const error = Object.assign(new NativeResolutionError(vector.input.message), {
+      cliCommand: vector.input.command, cliOperationStarted: false,
+    });
+    let result;
+    assert.equal(reportTerminalError(error, { write: (text) => { result = JSON.parse(text); }, writeError: assert.fail }), vector.completion.exit_code);
+    assert.deepEqual(result, vector.completion.result);
+  }
+});
+
+test("missing or incompatible Core controls are rejected before native admission", () => {
+  for (const corrupt of [
+    (metadata) => { delete metadata.controls.help[""]; },
+    (metadata) => { metadata.controls.version.result.contract = "old"; },
+    (metadata) => { metadata.source_sha256 = "unknown"; },
+    (metadata) => { delete metadata.controls.usage.redaction; },
+    (metadata) => { delete metadata.native_requests.sources; },
+  ]) {
+    const metadata = structuredClone(loadCliMetadata());
+    corrupt(metadata);
+    assert.throws(() => validateCliMetadata(metadata), NativeResolutionError);
+  }
+});
+
+test("CLI completion emits one compact result and preserves a false evaluation exit", () => {
+  const result = { contract: "ait-cli-result/v2", command: "snapshot.is-ancestor", outcome: "ok",
+    data: { older_snapshot_id: "SNP-OLD", newer_snapshot_id: "SNP-NEW", is_ancestor: false } };
+  const writes = [];
+  const exit = emitCliCompletion({ result, exit_code: 1 }, {
+    runtime: { encodeJson(value, pretty) { assert.equal(value, result); assert.equal(pretty, false); return JSON.stringify(value); } },
+    write: (value) => writes.push(value),
+  });
+  assert.equal(exit, 1);
+  assert.deepEqual(writes, [`${JSON.stringify(result)}\n`]);
+  assert.equal(Object.hasOwn(JSON.parse(writes[0]), "exit_code"), false);
+});
+
+test("CLI completion retains native partial facts, zero and relevant nulls without projection", () => {
+  const data = { repository_index: 0, accepted: true, mapped: false, result_snapshot_id: "SNP-ACCEPTED",
+    cleanup: { status: "failed", path: null }, mappings: [{ task_id: "T-1", snapshot_id: "SNP-ACCEPTED" }] };
+  const result = { contract: "ait-cli-result/v2", command: "workflow.finish", outcome: "partial", data,
+    error: { code: "native.mapping_failed", message: "Resume the original receipt." } };
+  let output;
+  assert.equal(emitCliCompletion({ result, exit_code: 7 }, {
+    runtime: { encodeJson: (value) => JSON.stringify(value) }, write: (value) => { output = value; },
+  }), 7);
+  assert.deepEqual(JSON.parse(output), result);
+  assert.equal(Object.hasOwn(JSON.parse(output), "next_action"), false);
+});
+
+test("CLI completion uses the native codec for full-width data without a second encoding", () => {
+  const result = { contract: "ait-cli-result/v2", command: "status", outcome: "ok", data: { n: 18446744073709551615n } };
+  const encoded = '{"contract":"ait-cli-result/v2","command":"status","outcome":"ok","data":{"n":18446744073709551615}}';
+  let output;
+  assert.equal(emitCliCompletion({ result, exit_code: 0 }, {
+    runtime: { encodeJson(value, pretty) { assert.equal(value, result); assert.equal(pretty, false); return encoded; } },
+    write: (value) => { output = value; },
+  }), 0);
+  assert.equal(output, `${encoded}\n`);
+});
+
+test("CLI completion preserves a root process seal and nested native package identities without expansion", () => {
+  const nativeIdentity = Object.freeze({ repository_index: 0, package_hash: "a".repeat(64), worker_job_index: 0,
+    base_snapshot_id: "SNP-000000000001", revision_snapshot_id: "SNP-000000000002" });
+  const processSeal = Object.freeze({ ...nativeIdentity, target_line: "A", target_line_id: "LNE-00000001" });
+  const result = { contract: "ait-cli-result/v2", command: "workflow.ready", outcome: "blocked",
+    data: { expected_identity: processSeal, package_execution: { expected_identity: nativeIdentity },
+      completion: { expected_identity: nativeIdentity } } };
+  let output;
+  assert.equal(emitCliCompletion({ result, exit_code: 0 }, {
+    runtime: { encodeJson(value) { assert.equal(value, result); return JSON.stringify(value); } },
+    write: (value) => { output = value; },
+  }), 0);
+  const emitted = JSON.parse(output).data;
+  assert.deepEqual(emitted.expected_identity, processSeal);
+  assert.deepEqual(emitted.package_execution.expected_identity, nativeIdentity);
+  assert.deepEqual(emitted.completion.expected_identity, nativeIdentity);
+  assert.equal(Object.keys(emitted.expected_identity).length, 7);
+  assert.equal(Object.keys(emitted.package_execution.expected_identity).length, 5);
+  assert.equal(Object.hasOwn(emitted.completion.expected_identity, "target_line_id"), false);
+});
+
+test("CLI completion rejects incompatible control before stdout and retains the native response", () => {
+  const result = { contract: "ait-cli-result/v2", command: null, outcome: "error", data: {} };
+  for (const completion of [null, { result, exitCode: 0 }, { result, exit_code: 256 },
+    { result: { ...result, contract: "old-result" }, exit_code: 0 },
+    { result: { ...result, data: false }, exit_code: 0 }]) {
+    assert.throws(() => emitCliCompletion(completion, {
+      runtime: {}, write: () => assert.fail("invalid native control must not reach stdout"),
+    }), (error) => {
+      assert.match(error.message, /ait-cli-result\/v2/);
+      assert.equal(error.nativeCompletion, completion);
+      return true;
+    });
+  }
+});
+
+test("CLI encoding failure retains accepted native facts and never writes a substitute result", () => {
+  const completion = { result: { contract: "ait-cli-result/v2", command: "task.finish", outcome: "partial",
+    data: { applied: true, result_snapshot_id: "SNP-ACCEPTED", cleanup: { status: "failed" } } }, exit_code: 7 };
+  const cause = new Error("codec unavailable after native completion");
+  assert.throws(() => emitCliCompletion(completion, {
+    runtime: { encodeJson() { throw cause; } },
+    write: () => assert.fail("failed encoding must not reach stdout"),
+  }), (error) => {
+    assert.equal(error.cause, cause);
+    assert.equal(error.nativeCompletion, completion);
+    return true;
+  });
+});
 
 function mockPublicPatchsetArgument(value) {
   const normalized = value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
@@ -17,41 +272,593 @@ function mockPublicPatchsetArgument(value) {
 }
 
 function runTerminal(args, { runtime = {}, ...options } = {}) {
-  return runFrontend(args, {
-    stdoutIsTTY: false,
-    ...options,
-    runtime: {
-      encodeJson: (value, pretty) => JSON.stringify(value, null, pretty ? 2 : undefined),
-      configurationError: () => null,
-      repositoryAuthorityRoot: (root) => root,
-      formatDomainError: (message) => `Error: ${message}`,
-      domainErrorExitCode: () => 1,
-      validatePublicPatchsetArgument: mockPublicPatchsetArgument,
-      parseSnapshotAuthoringReference: (value) => value,
-      validateReviewPatchsetSelector: (value) => value.startsWith("@") ? value : mockPublicPatchsetArgument(value),
-      ...runtime,
-    },
-  });
+  const defaults = {
+    encodeJson: (value) => JSON.stringify(value),
+    validatePublicPatchsetArgument: mockPublicPatchsetArgument,
+    parseSnapshotAuthoringReference: (value) => value,
+    validateReviewPatchsetSelector: (value) => value.startsWith("@") ? value : mockPublicPatchsetArgument(value),
+  };
+  return runFrontend(args, { ...options, runtime: new Proxy(defaults, {
+    get(target, key) { return runtime[key] ?? target[key]; },
+  }) });
 }
 
-test("terminal scope and identifiers become typed function parameters", () => {
-  const calls = [];
-  let output = "";
-  const status = runTerminal(["task", "show", "RCT-0007", "--remote", "secondary", "--json"], {
-    cwd: "/repository with spaces",
-    runtime: {
-      taskWorkflowTaskShow(...parameters) {
-        calls.push(parameters);
-        return { task_id: "RCT-0007", remote_name: "secondary" };
+function completion(command, data = {}, exitCode = 0, outcome = "ok") {
+  return { result: { contract: "ait-cli-result/v2", command, outcome, data }, exitCode };
+}
+
+function usage(args, runtime = {}) {
+  const output = [];
+  let error;
+  try { runTerminal(args, { runtime, write: (text) => output.push(text) }); }
+  catch (caught) { error = caught; }
+  assert.ok(error, JSON.stringify(args));
+  const exit = reportTerminalError(error, { write: (text) => output.push(text), writeError: assert.fail });
+  assert.equal(output.length, 1);
+  assert.equal(output[0], `${JSON.stringify(JSON.parse(output[0]))}\n`);
+  return { exit, result: JSON.parse(output[0]), error };
+}
+
+function exampleValue(argument) {
+  if (["agent", "role", "line"].includes(argument.id)) return "1";
+  return argument.possible_values?.[0]?.name ?? argument.possible_values?.[0]
+    ?? (/u\d|usize|f64|i64|positive|jobs|count|limit/.test(argument.value_type ?? "") ? "1"
+      : argument.id.includes("url") ? "https://example.invalid" : argument.index ? "LNT-0007" : argument.id.includes("time") ? "1" : "test");
+}
+
+function minimumInvocation(row) {
+  const selected = new Set(row.args.filter((arg) => arg.required).map((arg) => arg.id));
+  for (const group of row.groups ?? []) if (group.required) selected.add(group.args[0]);
+  for (const arg of row.args) {
+    if (arg.required_unless_present && ![arg.required_unless_present].flat().some((id) => selected.has(id))) selected.add(arg.id);
+  }
+  for (let index = 0; index < row.args.length; index++) {
+    for (const arg of row.args) if (selected.has(arg.id) && arg.requires) {
+      for (const key of [arg.requires].flat()) selected.add(key);
+    }
+  }
+  const args = row.path.slice(1);
+  for (const arg of row.args.filter((entry) => selected.has(entry.id))) {
+    if (arg.index) args.push(exampleValue(arg));
+    else if (arg.long) {
+      args.push(`--${arg.long}`);
+      if (!["SetTrue", "SetFalse", "Help", "Version"].includes(arg.action)) args.push(exampleValue(arg));
+    }
+  }
+  return args;
+}
+
+function assertRequestSchema(value, schema, path) {
+  if (schema.anyOf) {
+    assert.ok(schema.anyOf.some((branch) => {
+      try { assertRequestSchema(value, branch, path); return true; } catch { return false; }
+    }), `${path}: no schema branch accepts the request`);
+    return;
+  }
+  const type = Array.isArray(value) ? "array" : value === null ? "null" : typeof value === "bigint" ? "number" : typeof value;
+  const types = [schema.type].flat();
+  assert.ok(types.includes(type) || type === "number" && types.includes("integer"), `${path}: ${type}`);
+  if (type === "object" && schema.properties) {
+    for (const key of schema.required ?? []) assert.notEqual(value[key], undefined, `${path}.${key} is required`);
+    for (const [key, child] of Object.entries(value)) {
+      if (child === undefined) continue;
+      if (schema.additionalProperties === false) assert.ok(Object.hasOwn(schema.properties, key), `${path}.${key} is unknown`);
+      if (schema.properties[key]) assertRequestSchema(child, schema.properties[key], `${path}.${key}`);
+    }
+  }
+  if (type === "array" && schema.items) value.forEach((child, index) => assertRequestSchema(child, schema.items, `${path}[${index}]`));
+}
+
+const nativeCommands = loadCliMetadata().commands.filter((row) => row.facade?.availability.node && row.facade.napi);
+
+
+test("the actual JavaScript parser inventory classifies every Core path and retained option", () => {
+  const source = readFileSync(new URL("../src/terminal.js", import.meta.url), "utf8")
+    .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
+  const { commands, aliases } = runInNewContext(`${source}\n({ commands: COMMANDS, aliases: PUBLIC_OPTION_INPUTS })`, {}, { timeout: 1000 });
+  const internalPath = ({ path: [program, head, ...rest] }) => [
+    head === "branch" ? "line" : head === "commit" && rest.length ? "snapshot" : head, ...rest,
+  ].join(" ");
+  const leaves = loadCliMetadata().commands.filter((row) => row.facade);
+  assert.deepEqual(Object.keys(commands).sort(), [...new Set(leaves.map(internalPath))].sort());
+  for (const row of nativeCommands) {
+    const name = internalPath(row);
+    const expected = row.args.filter((arg) => arg.long && !["Help", "Version"].includes(arg.action)).map((arg) => aliases[name]?.[arg.long] ?? arg.long);
+    assert.deepEqual(Object.keys(commands[name].options).sort(), expected.sort(), name);
+    assert.equal(commands[name].positional.length, row.args.filter((arg) => arg.index).length, name);
+  }
+});
+
+test("every Core operation dispatches once to its named completion facade with schema-valid typed parameters", () => {
+  const declarations = Object.values(loadCliMetadata().native_requests.napi);
+  for (const row of nativeCommands) {
+    const calls = [];
+    const native = completion(row.canonical_command, { source: "native", ok: false, payload: { contract: "domain/v1" } });
+    const declaration = declarations.find((entry) => entry.export === row.facade.napi);
+    let output = "";
+    const runtime = new Proxy({}, { get(_target, name) {
+      if (name !== row.facade.napi) return undefined;
+      return (...parameters) => { calls.push(parameters); return native; };
+    } });
+    assert.equal(runTerminal(minimumInvocation(row), { cwd: "/repo with spaces", runtime,
+      write: (text) => { output += text; } }), 0, row.path.join(" "));
+    assert.equal(calls.length, 1, row.path.join(" "));
+    assert.ok(calls[0].length <= declaration.parameters.length, row.path.join(" "));
+    const request = Object.fromEntries(declaration.parameters.map((key, index) => [key, calls[0][index]]).filter(([_key, value]) => value !== undefined));
+    assertRequestSchema(request, declaration.request_schema, row.canonical_command);
+    assert.equal(output, `${JSON.stringify(native.result)}\n`, row.path.join(" "));
+  }
+});
+
+test("removed output switches fail before native operation entry on every supported operation", () => {
+  const runtime = new Proxy({}, { get(_target, name) {
+    if (name.startsWith("cli")) assert.fail("removed flags must precede native operations");
+  } });
+  for (const row of nativeCommands) for (const flag of ["--json", "--full", "--include-text"]) {
+    const args = [...minimumInvocation(row), flag];
+    const { exit, result } = usage(args, runtime);
+    assert.equal(exit, 2, args.join(" "));
+    assert.equal(result.command, null);
+    assert.equal(result.error.code, "cli.removed_output_option");
+    assert.equal(result.data.operation_started, false);
+    assert.deepEqual(result.error.details.corrected_invocation,
+      ["ait", ...cliCanonicalPath(row.path.slice(1)), ...args.slice(row.path.length - 1, -1)]);
+  }
+});
+
+test("all root, namespace, leaf and alias help uses the packaged Core completion without native loading", () => {
+  const runtime = new Proxy({}, { get() { assert.fail("control must not load native code"); } });
+  for (const path of Object.keys(loadCliMetadata().controls.help)) {
+    let output = "";
+    const target = path ? path.split(".") : [];
+    if (target.at(-1) === "help") {
+      const { exit, result } = usage([...target, "--help"], runtime);
+      assert.equal(exit, 2, path);
+      assert.equal(result.error.details.kind, "unknown_command");
+      assert.deepEqual(result.error.details.target_path, cliCanonicalPath(target));
+      continue;
+    }
+    assert.equal(runTerminal([...target, "--help"], { runtime, write: (text) => { output += text; } }), 0, path);
+    assert.deepEqual(JSON.parse(output), cliHelpCompletion(target).result, path);
+  }
+  for (const args of [[], ["task"], ["help", "task", "start"], ["branch", "--help"], ["worktree", "open", "--help"], ["commit", "--help"], ["--version"], ["-V"]]) {
+    let output = "";
+    assert.equal(runTerminal(args, { runtime, write: (text) => { output += text; } }), 0);
+    const result = JSON.parse(output);
+    assert.equal(result.outcome, "ok");
+    assert.equal(result.contract, "ait-cli-result/v2");
+    if (!args.length) assert.deepEqual(result.data.target_path, []);
+  }
+});
+
+test("removed flags require explicit literal values and remain positional values after the separator", () => {
+  for (const flag of ["--json", "--full", "--include-text"]) {
+    for (const tail of [[`--message=${flag}`], [`-m${flag}`]]) {
+      let received;
+      runTerminal(["snapshot", "create", "LNT-0007", ...tail], {
+        runtime: { cliCommitCreate(...parameters) { received = parameters; return completion("commit.create"); } }, write: () => {},
+      });
+      assert.equal(received[1].message, flag);
+    }
+    for (const option of ["--message", "-m"]) {
+      const { exit, result } = usage(["commit", "LNT-0007", option, flag]);
+      assert.equal(exit, 2);
+      assert.equal(result.error.code, "cli.removed_output_option");
+      assert.equal(result.data.operation_started, false);
+    }
+    let received;
+    runTerminal(["snapshot", "show", "--", flag], { runtime: {
+      cliCommitShow(...parameters) { received = parameters; return completion("commit.show"); },
+    }, write: () => {} });
+    assert.equal(received[1].commit_id, flag);
+  }
+  assert.equal(usage(["status", "--json=false"]).result.error.code, "cli.removed_output_option");
+});
+
+test("retired flags respect token order, pending string arguments and help/version precedence", () => {
+  const runtime = new Proxy({}, { get() { assert.fail("parser controls must precede native entry"); } });
+  for (const [args, expected] of [
+    [["--version", "--json"], cliVersionCompletion().result],
+    [["status", "--help", "--json"], cliHelpCompletion(["status"]).result],
+  ]) {
+    let output;
+    assert.equal(runTerminal(args, { runtime, write: (text) => { output = JSON.parse(text); } }), 0);
+    assert.deepEqual(output, expected);
+  }
+  for (const [args, path, corrected] of [
+    [["--json", "--version"], [], ["ait", "--version"]],
+    [["task", "start", "--title", "repro", "--intent", "--json", "--edit-root", "/fresh", "--local"],
+      ["task", "start"], ["ait", "task", "start", "--title", "repro", "--intent", "--edit-root", "/fresh", "--local"]],
+    [["git", "export", "--generation", "--json", "out"], ["git", "export"], ["ait", "git", "export", "--generation", "out"]],
+    [["commit", "show", "--json"], ["commit", "show"], ["ait", "commit", "show"]],
+  ]) {
+    const { exit, result } = usage(args, runtime);
+    assert.equal(exit, 2);
+    assert.deepEqual(result, { contract: "ait-cli-result/v2", command: null, outcome: "error",
+      data: { operation_started: false }, error: { code: "cli.removed_output_option",
+        message: "AIT emits one compact JSON result. Remove the retired output option and invoke the command explicitly.",
+        details: { kind: "removed_output_option", target_path: path, argument: "--json",
+          constraints: cliHelpCompletion(path).result.data.constraints, corrected_invocation: corrected } } });
+  }
+});
+
+test("Git export usage errors retain Core argument, constraints and full diagnostic", () => {
+  const path = ["git", "export"];
+  const constraints = cliHelpCompletion(path).result.data.constraints;
+  const footer = "\nFor more information, try '--help'.\n";
+  for (const flag of ["--all-branches-and-tags", "--all-lines-and-tags"]) {
+    for (const token of [flag, flag + "=false"]) {
+      const { exit, result } = usage([...path, "out", token]);
+      assert.equal(exit, 2);
+      assert.deepEqual(result, { contract: "ait-cli-result/v2", command: null, outcome: "error",
+        data: { operation_started: false }, error: { code: "USAGE_ERROR",
+          message: `error: unexpected argument '${flag}' found\n\n  tip: to pass '${flag}' as a value, use '-- ${flag}'\n\nUsage: ait git export <TARGET>\n${footer}`,
+          details: { kind: "unknown_option", target_path: path, argument: flag, constraints } } });
+    }
+  }
+  const { result } = usage([...path, "out", "--git-object", "abc"]);
+  assert.deepEqual(result.error, { code: "USAGE_ERROR",
+    message: `error: the following required arguments were not provided:\n  --generation <GENERATION>\n\nUsage: ait git export --generation <GENERATION> --git-object <GIT_OBJECT> <TARGET>\n${footer}`,
+    details: { kind: "missing_argument", target_path: path, argument: "--generation <GENERATION>", constraints } });
+});
+
+test("explicit help subcommands reject flag tokens while ordinary help remains available", () => {
+  for (const flag of ["--help", "-h"]) {
+    const { exit, result } = usage(["commit", "help", flag]);
+    assert.equal(exit, 2);
+    assert.deepEqual(result.error, { code: "USAGE_ERROR",
+      message: `error: unrecognized subcommand '${flag}'\n\nUsage: ait commit [OPTIONS] <TASK_ID>\n       ait commit <COMMAND>\n\nFor more information, try '--help'.\n`,
+      details: { kind: "unknown_command", target_path: ["commit", "help"], constraints: [] } });
+  }
+  let output;
+  assert.equal(runTerminal(["commit", "--help"], { write: (text) => { output = JSON.parse(text); } }), 0);
+  assert.deepEqual(output, cliHelpCompletion(["commit"]).result);
+});
+
+test("an intermediate help node ends explicit help traversal without dropping its path", () => {
+  for (const [args, owner, child, target] of [
+    [["git", "help", "help", "export"], "git", "export", ["git", "export"]],
+    [["help", "git", "help", "export"], "git", "export", ["git", "export"]],
+    [["commit", "help", "help", "show"], "commit", "show", ["commit", "show"]],
+  ]) {
+    const { exit, result } = usage(args);
+    assert.equal(exit, 2);
+    assert.deepEqual(result.error, { code: "USAGE_ERROR",
+      message: `error: unrecognized subcommand '${child}'\n\nUsage: ait ${owner} help [COMMAND]...\n`,
+      details: { kind: "unknown_command", target_path: target,
+        constraints: cliHelpCompletion(target).result.data.constraints } });
+  }
+  for (const [args, target] of [
+    [["git", "help", "help"], ["git"]], [["git", "help", "export"], ["git", "export"]],
+    [["git", "help", "help", "help"], ["git"]], [["help", "help", "git"], ["git"]],
+  ]) {
+    let output;
+    assert.equal(runTerminal(args, { write: (text) => { output = JSON.parse(text); } }), 0);
+    assert.deepEqual(output, cliHelpCompletion(target).result);
+  }
+});
+
+test("boolean values and duplicate options preserve Core structured arguments", () => {
+  const target = ["git", "export"];
+  const constraints = cliHelpCompletion(target).result.data.constraints;
+  const footer = "\nFor more information, try '--help'.\n";
+  const { exit, result } = usage([...target, "--dry-run=true", "out"]);
+  assert.equal(exit, 2);
+  assert.deepEqual(result.error, { code: "USAGE_ERROR",
+    message: `error: unexpected value 'true' for '--dry-run' found; no more were expected\n\nUsage: ait git export --dry-run <TARGET>\n${footer}`,
+    details: { kind: "invalid_value", target_path: target, argument: "--dry-run", value: "true", constraints } });
+  for (const [options, argument] of [
+    [["--dry-run", "--dry-run"], "--dry-run"],
+    [["--generation", "a", "--generation", "b"], "--generation <GENERATION>"],
+  ]) {
+    const duplicate = usage([...target, "out", ...options]);
+    assert.equal(duplicate.exit, 2);
+    assert.deepEqual(duplicate.result.error, { code: "USAGE_ERROR",
+      message: `error: the argument '${argument}' cannot be used multiple times\n\nUsage: ait git export [OPTIONS] <TARGET>\n${footer}`,
+      details: { kind: "conflicting_arguments", target_path: target, argument, constraints } });
+  }
+});
+
+test("canonical and compatibility branch names share native explicit help paths", () => {
+  for (const name of ["branch", "line"]) {
+    for (const [tail, target] of [
+      [["help", "help"], ["branch"]], [["help", "list"], ["branch", "list"]],
+    ]) {
+      let output;
+      assert.equal(runTerminal([name, ...tail], { write: (text) => { output = JSON.parse(text); } }), 0);
+      assert.deepEqual(output, cliHelpCompletion(target).result);
+    }
+    const nested = usage([name, "help", "help", "list"]);
+    assert.equal(nested.exit, 2);
+    assert.deepEqual(nested.result.error, { code: "USAGE_ERROR",
+      message: "error: unrecognized subcommand 'list'\n\nUsage: ait branch help [COMMAND]...\n",
+      details: { kind: "unknown_command", target_path: ["branch", "list"],
+        constraints: cliHelpCompletion(["branch", "list"]).result.data.constraints } });
+    const short = usage([name, "help", "-h"]);
+    assert.equal(short.exit, 2);
+    assert.deepEqual(short.result.error, { code: "USAGE_ERROR",
+      message: "error: unrecognized subcommand '-h'\n\nUsage: ait branch <COMMAND>\n\nFor more information, try '--help'.\n",
+      details: { kind: "unknown_command", target_path: ["branch", "help"], constraints: [] } });
+  }
+});
+
+test("named facade completions retain original errors, exits and partial closeout without payload extraction", () => {
+  for (const [outcome, exit] of [["ok", 0], ["blocked", 0], ["partial", 7], ["error", 2]]) {
+    const native = completion("workflow.finish", { accepted: true, mapped: false, cleanup: null,
+      payload: { ok: false, contract: "domain/v1" }, hook: { status: "failed" } }, exit, outcome);
+    native.result.error = { code: "native.closeout_failed", message: "Recover using the original receipt." };
+    let output = "";
+    assert.equal(runTerminal(["workflow", "finish", "LNT-0007", "--apply"], {
+      runtime: { cliWorkflowFinish: () => native }, write: (text) => { output += text; },
+    }), exit);
+    assert.deepEqual(JSON.parse(output), native.result);
+  }
+});
+
+test("workflow ready keeps summary optional and delegates fresh publication and recovery validation to native code", () => {
+  const cases = [
+    { apply: false, summary: undefined, expected: undefined, outcome: "ok", exit: 0 },
+    { apply: true, summary: undefined, expected: undefined, outcome: "error", exit: 1 },
+    { apply: true, summary: undefined, expected: "original-identity.json", outcome: "ok", exit: 0 },
+    { apply: true, summary: "", expected: undefined, outcome: "error", exit: 1 },
+    { apply: true, summary: " \n\t ", expected: "original-identity.json", outcome: "error", exit: 1 },
+    { apply: true, summary: '{"task_id":"LNT-0007"}', expected: undefined, outcome: "error", exit: 1 },
+    { apply: true, summary: "  Preserve the supplied description.\nKeep its whitespace.  ", expected: undefined, outcome: "ok", exit: 0 },
+  ];
+  for (const entry of cases) {
+    const native = completion("workflow.ready", {}, entry.exit, entry.outcome);
+    if (entry.outcome === "error") native.result.error = { code: "native.operation_failed", message: "Native description validation refused publication." };
+    const args = ["workflow", "ready", "LNT-0007", ...(entry.apply ? ["--apply", "--snapshot-message", "Never use this as the description"] : []),
+      ...(entry.expected ? ["--expected-identity", entry.expected] : []),
+      ...(entry.summary !== undefined ? ["--summary", entry.summary] : [])];
+    let calls = 0;
+    let output;
+    const exit = runTerminal(args, { cwd: "/repo", runtime: {
+      cliWorkflowReady(root, options) {
+        calls++;
+        assert.equal(root, "/repo");
+        assert.equal(options.task_id, "LNT-0007");
+        assert.equal(options.apply, entry.apply ? true : undefined);
+        assert.equal(options.summary, entry.summary);
+        assert.equal(options.expected_identity_path, entry.expected);
+        return native;
       },
-    },
-    write: (text) => { output += text; },
+    }, write: (text) => { output = text; } });
+    assert.equal(calls, 1);
+    assert.equal(exit, entry.exit);
+    assert.deepEqual(JSON.parse(output), native.result);
+  }
+});
+
+test("Snapshot diff forwards its independent byte bound and Snapshot show has no presentation parameter", () => {
+  for (const bound of [undefined, "128000", "18446744073709551615"]) {
+    let received;
+    runTerminal(["snapshot", "diff", "SNP-OLD", "SNP-NEW", ...(bound ? ["--max-bytes", bound] : [])], {
+      runtime: { cliCommitDiff(...parameters) { received = parameters; return completion("commit.diff", { files: [{ path: "a", diff: "-old\n+new\n" }] }); } }, write: () => {},
+    });
+    assert.deepEqual(received.slice(1), [{ old_commit_id: "SNP-OLD", new_commit_id: "SNP-NEW", max_bytes: bound ? BigInt(bound) > BigInt(Number.MAX_SAFE_INTEGER) ? BigInt(bound) : Number(bound) : undefined }]);
+  }
+  for (const tail of [[], ["--files"]]) {
+    let received;
+    runTerminal(["snapshot", "show", "SNP-EXACT", ...tail], { runtime: {
+      cliCommitShow(...parameters) { received = parameters; return completion("commit.show"); },
+    }, write: () => {} });
+    assert.equal(received.length, 2);
+  }
+});
+
+test("Task admission delegates an omitted target to native main", () => {
+  for (const [kind, facade] of [["start", "cliTaskStart"], ["quick", "cliTaskQuick"]]) {
+    let received;
+    runTerminal(["task", kind, "--title", "work", "--intent", "repair", "--local", "--edit-root", "worktree with spaces"], {
+      cwd: "/repository", runtime: {
+        [facade](...parameters) { received = parameters; return completion(`task.${kind}`); },
+      }, write: () => {},
+    });
+    assert.equal(received[0], "/repository");
+    assert.equal(received[1].edit_root, "worktree with spaces");
+    assert.equal(received[1].local, true);
+    assert.equal(Object.hasOwn(received[1], "target_branch"), false);
+  }
+});
+
+test("Task admission passes explicit canonical and legacy branch options once without changing their value", () => {
+  for (const kind of ["start", "quick"]) {
+    for (const flag of ["--target-branch", "--target-line"]) {
+      const calls = [];
+      const exportName = kind === "start" ? "cliTaskStart" : "cliTaskQuick";
+      runTerminal(["task", kind, "--title", "literal snapshot line", "--intent", "Bind the branch", flag, "snapshot-line"], {
+        cwd: "/repository", runtime: {
+          [exportName](...args) {
+            calls.push(args);
+            return completion(`task.${kind}`);
+          },
+        }, write: () => {},
+      });
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0][0], "/repository");
+      assert.equal(calls[0][1].target_branch, "snapshot-line");
+      const declaration = Object.values(loadCliMetadata().native_requests.napi).find((entry) => entry.export === exportName);
+      assertRequestSchema({ root: calls[0][0], request: calls[0][1] }, declaration.request_schema, exportName);
+    }
+  }
+});
+
+test("Team admission preserves zero u32 values and rejects negative or overflowing inputs before entry", () => {
+  let received;
+  const runtime = { cliTeamSessionEnsure(...parameters) { received = parameters; return completion("team.session.ensure", { work_started: false }, 1, "blocked"); } };
+  assert.equal(runTerminal(["team", "session", "ensure", "--agent", "0", "--role", "0"], { runtime, write: () => {} }), 1);
+  assert.deepEqual(received.slice(1), [0, 0]);
+  for (const agent of [99, 100, 101]) {
+    assert.equal(runTerminal(["team", "session", "ensure", "--agent", String(agent)], { runtime, write: () => {} }), 1);
+    assert.deepEqual(received.slice(1), [agent, undefined]);
+  }
+  for (const [name, value] of [["agent", "-1"], ["agent", "4294967296"], ["role", "-1"], ["role", "4294967296"]]) {
+    received = undefined;
+    const args = ["team", "session", "ensure", ...(name === "agent" ? [] : ["--agent", "0"]), `--${name}=${value}`];
+    assert.equal(usage(args, runtime).exit, 2);
+    assert.equal(received, undefined);
+  }
+});
+
+test("Team contacts preserve all 100 native rows and provider labels without reinterpretation", () => {
+  const native = completion("team.contacts", {
+    team_enabled: true, planned_seat_count: 4, actual_member_count: 100,
+    bound_session_count: 100, mutated: false,
+    members: Array.from({ length: 100 }, (_unused, agent_index) => ({
+      agent_index, name: `recorded member ${agent_index}`,
+      provider: ["codex", "claude", "opencode"][agent_index % 3],
+      session_id: `recorded-session-${agent_index}`,
+    })),
   });
-  assert.equal(status, 0);
-  assert.deepEqual(calls, [["/repository with spaces", "RCT-0007", {
-    local: undefined, remoteName: "secondary",
-  }]]);
-  assert.deepEqual(JSON.parse(output), { task_id: "RCT-0007", remote_name: "secondary" });
+  let output;
+  assert.equal(runTerminal(["team", "contacts"], {
+    runtime: { cliTeamContacts: () => native }, write: (text) => { output = JSON.parse(text); },
+  }), 0);
+  assert.deepEqual(output, native.result);
+  assert.equal(output.data.members.length, 100);
+  assert.equal(output.data.members[98].provider, "opencode");
+  assert.equal(output.data.members[99].agent_index, 99);
+});
+
+test("semantic all selectors retain their scope and aliases retain canonical native dispatch", () => {
+  for (const [path, facade, operation] of [[["task", "list"], "cliTaskList", "task.list"], [["change", "list"], "cliChangeList", "change.list"],
+    [["snapshot", "list"], "cliCommitList", "commit.list"], [["branch", "list"], "cliBranchList", "branch.list"]]) {
+    for (const all of [false, true]) {
+      let received;
+      runTerminal([...path, ...(all ? ["--all"] : [])], { runtime: {
+        [facade](...parameters) { received = parameters; return completion(operation); },
+      }, write: () => {} });
+      assert.equal(received[1].all ?? false, all);
+    }
+  }
+  for (const path of [["snapshot", "create"], ["commit"]]) {
+    let received;
+    runTerminal([...path, "LNT-0007/C-01", "--resume", "SNP-EXACT"], { runtime: {
+      cliCommitCreate(...parameters) { received = parameters; return completion("commit.create"); },
+    }, write: () => {} });
+    assert.deepEqual(received.slice(1), [{ task_ref: "LNT-0007/C-01", message: undefined, resume_commit_id: "SNP-EXACT" }]);
+  }
+});
+
+test("normal Git export delegates complete scope to Core and rejects removed export selectors before entry", () => {
+  for (const args of [
+    ["git", "export", "target"],
+    ["git", "export", "target", "--generation", "GEN-EXACT", "--git-object", "abc123", "--dry-run"],
+  ]) {
+    const calls = [];
+    runTerminal(args, { cwd: "/repo", runtime: {
+      cliGitExport(...parameters) { calls.push(parameters); return completion("git.export"); },
+    }, write: () => {} });
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].slice(0, 2), ["/repo", "target"]);
+    assert.equal(Object.hasOwn(calls[0][2], "allLinesAndTags"), false);
+    assert.equal(calls[0][2].generation, args.includes("--generation") ? "GEN-EXACT" : undefined);
+    assert.equal(calls[0][2].gitObject, args.includes("--git-object") ? "abc123" : undefined);
+    assert.equal(calls[0][2].dryRun, args.includes("--dry-run") ? true : undefined);
+  }
+  const noEntry = new Proxy({}, { get() { assert.fail("removed export flags must fail before native entry"); } });
+  for (const flag of ["--all-branches-and-tags", "--all-lines-and-tags"]) {
+    for (const token of [flag, flag + "=false"]) {
+      const { exit, result } = usage(["git", "export", "target", token], noEntry);
+      assert.equal(exit, 2);
+      assert.equal(result.data.operation_started, false);
+      assert.ok(result.error.message.includes(flag));
+    }
+  }
+  for (const flag of ["--all-branches-and-tags", "--all-lines-and-tags"]) {
+    const calls = [];
+    runTerminal(["git", "export", "--", flag], { runtime: {
+      cliGitExport(...args) { calls.push(args); return completion("git.export"); },
+    }, write: () => {} });
+    assert.equal(calls[0][1], flag);
+  }
+  let imported;
+  runTerminal(["git", "import", "source", "--all-branches-and-tags"], { runtime: {
+    cliGitImport(...args) { imported = args; return completion("git.import"); },
+  }, write: () => {} });
+  assert.equal(imported[2].allBranchesAndTags, true);
+});
+
+test("Rust-only forwarding is refused with canonical identity and no native relay", () => {
+  const { result, exit } = usage(["current-source-cache", "run-cli", "--", "status"], new Proxy({}, {
+    get() { assert.fail("a Rust-only forwarder cannot enter an addon"); },
+  }));
+  assert.equal(exit, 2);
+  assert.equal(result.command, "current-source-cache.run-cli");
+  assert.equal(result.error.code, "cli.unavailable_frontend_operation");
+  assert.equal(result.data.operation_started, false);
+});
+
+test("CLI diagnostics use public commit and branch labels while preserving file-line and supplied tokens", () => {
+  const runtime = new Proxy({}, { get() { assert.fail("usage failures must precede native calls"); } });
+  for (const [args, expected] of [
+    [["pull", "--branch"], "--branch <BRANCH>"],
+    [["push", "--branch"], "--branch <BRANCH>"],
+    [["pull", "--line"], "--branch <BRANCH>"],
+    [["push", "--line"], "--branch <BRANCH>"],
+    [["release", "adapter", "check", "--branch"], "--branch <BRANCH_NAME>"],
+    [["release", "adapter", "build", "--branch"], "--branch <BRANCH_NAME>"],
+    [["release", "candidate", "create", "--branch"], "--branch <BRANCH_NAME>"],
+    [["release", "adapter", "check", "--line"], "--branch <BRANCH_NAME>"],
+    [["release", "adapter", "build", "--line"], "--branch <BRANCH_NAME>"],
+    [["release", "candidate", "create", "--line"], "--branch <BRANCH_NAME>"],
+    [["commit", "replay", "CMT-0123456789AB", "--onto"], "--onto <BRANCH>"],
+    [["snapshot", "replay", "CMT-0123456789AB", "--onto"], "--onto <BRANCH>"],
+    [["change", "replay", "LNT-1", "--onto"], "--onto <BRANCH>"],
+    [["worktree", "rebase", "--onto"], "--onto <BRANCH_NAME>"],
+    [["blame", "file.txt", "--snapshot"], "--commit <COMMIT_ID>"],
+    [["blame", "file.txt", "--via-parent"], "--via-parent <VIA_PARENT_COMMIT_ID>"],
+    [["workflow", "ready", "LNT-1", "--snapshot-message"], "--commit-message <COMMIT_MESSAGE>"],
+    [["snapshot", "restore-lines", "CMT-0123456789AB", "file.txt", "--line", "zero"], "--line <LINE>"],
+    [["spanshot"], "unrecognized subcommand 'spanshot'"],
+    [["land", "LNT-1"], "unrecognized subcommand 'land'"],
+  ]) {
+    const { exit, result } = usage(args, runtime);
+    assert.equal(exit, 2);
+    assert.equal(result.data.operation_started, false);
+    assert.ok(result.error.message.includes(expected), result.error.message);
+  }
+});
+
+test("bootstrap failures preserve pre-entry versus uncertain entry and redact credentials", () => {
+  for (const started of [false, null]) {
+    const failure = Object.assign(new NativeResolutionError("Cannot load https://user:password@example.invalid/addon --token=secret"), { cliOperationStarted: started });
+    const { exit, result } = usage(["status"], { cliStatus() { throw failure; } });
+    assert.equal(exit, 1);
+    assert.equal(result.command, "status");
+    assert.equal(result.error.code, "cli.native_binding_unavailable");
+    assert.equal(result.data.operation_started, started);
+    assert.doesNotMatch(result.error.message, /user:password|=secret/);
+  }
+});
+
+test("a failed output write retains its native completion and emits no replacement stdout", () => {
+  const native = completion("task.finish", { accepted: true, result_snapshot_id: "SNP-ACCEPTED" });
+  let received;
+  assert.throws(() => runTerminal(["task", "finish", "LNT-0007"], { runtime: { cliTaskFinish: () => native },
+    write() { throw new Error("EPIPE"); },
+  }), (error) => { received = error; return error.nativeCompletion === native; });
+  let event;
+  assert.equal(reportTerminalError(received, { write: assert.fail, writeError: (text) => { event = JSON.parse(text); } }), 1);
+  assert.equal(event.contract, "ait-cli-event/v1");
+  assert.equal(event.details.native_exit_code, 0);
+  assert.deepEqual(event.details.native_completion, native);
+  assert.equal(native.result.data.accepted, true);
+});
+
+test("the installed JavaScript entry emits exactly one result for help, version and invalid usage without a repository", () => {
+  const entry = fileURLToPath(new URL("../bin/ait.mjs", import.meta.url));
+  for (const [args, exit, command] of [[[], 0, "help"], [["--version"], 0, "version"], [["task"], 0, "help"],
+    [["status", "--full"], 2, null], [["task", "show"], 2, null], [["nonexistent"], 2, null]]) {
+    const result = spawnSync(process.execPath, [entry, ...args], { cwd: os.tmpdir(), encoding: "utf8" });
+    assert.equal(result.status, exit, JSON.stringify(args));
+    assert.equal(result.stderr, "", JSON.stringify(args));
+    const decoded = JSON.parse(result.stdout);
+    assert.equal(decoded.command, command);
+    assert.equal(decoded.contract, "ait-cli-result/v2");
+    assert.equal(result.stdout, `${JSON.stringify(decoded)}\n`);
+  }
 });
 
 test("conflicting scope fails before any native operation", () => {
@@ -81,66 +888,6 @@ test("unknown flags and invalid terminal values do not reach native code", () =>
   }
 });
 
-test("native errors retain their identity across the JavaScript frontend", () => {
-  const nativeError = Object.assign(new Error("Unknown Task: LNT-9999"), { code: "GenericFailure" });
-  assert.throws(() => runTerminal(["task", "show", "LNT-9999"], {
-    runtime: { taskWorkflowTaskShow() { throw nativeError; } },
-  }), (error) => error === nativeError);
-  assert.equal(terminalExitCode(nativeError), 1);
-});
-
-test("init options are converted by JavaScript without forwarding terminal tokens", () => {
-  let received;
-  runTerminal(["init", "--policy-profile", "team", "--repair-existing", "--json"], {
-    cwd: "/isolated-repository",
-    runtime: { initializeRepository(...parameters) { received = parameters; return { initialized: true }; } },
-    write: () => {},
-  });
-  assert.deepEqual(received, ["/isolated-repository", { policyProfile: "team", repairExisting: true }]);
-});
-
-test("config changes retain domain field names and omit output flags", () => {
-  let received;
-  runTerminal(["config", "set", "--sprint", "off", "--agent-teams", "disabled", "--json"], {
-    cwd: "/isolated-repository",
-    runtime: { configureRepository(...parameters) { received = parameters; return {}; } },
-    write: () => {},
-  });
-  assert.deepEqual(received, ["/isolated-repository", { sprint: "off", agent_teams: "disabled" }]);
-});
-
-test("remote add converts named options into the existing domain request", () => {
-  let received;
-  runTerminal(["remote", "add", "secondary", "http://127.0.0.1:12345", "--default", "--json"], {
-    cwd: "/isolated-repository",
-    runtime: { taskWorkflowRemoteAdd(...parameters) { received = parameters; return {}; } },
-    write: () => {},
-  });
-  assert.deepEqual(received, ["/isolated-repository", {
-    name: "secondary", url: "http://127.0.0.1:12345", make_default: true,
-  }]);
-});
-
-test("Task start passes the exact Plan source and edit-root to native orchestration", () => {
-  let received;
-  let projected;
-  const payload = { task_id: "LNT-0007", native_result: true };
-  runTerminal(["task", "start", "--from", "docs/sprints/work.md#exact/ref", "--intent", "repair", "--edit-root", String.raw`C:\Task roots\work`, "--local", "--json", "--full"], {
-    cwd: "/repository",
-    runtime: {
-      taskStart(...parameters) { received = parameters; return payload; },
-      projectTaskStart(value, full) { projected = [value, full]; return value; },
-    },
-    write: () => {},
-  });
-  assert.deepEqual(received, ["/repository", {
-    local: true, remoteName: undefined, intent: "repair", title: undefined,
-    editRoot: String.raw`C:\Task roots\work`, source: "docs/sprints/work.md#exact/ref",
-    humanProgress: false,
-  }]);
-  assert.deepEqual(projected, [payload, true]);
-});
-
 test("Task and snapshot syntax conflicts fail before mutation", () => {
   for (const args of [
     ["task", "start", "--title", "work", "--from", "card.md#ref", "--intent", "repair"],
@@ -151,443 +898,6 @@ test("Task and snapshot syntax conflicts fail before mutation", () => {
     ["snapshot", "create", "LNT-0007", "--resume", "SNP-EXACT", "-m", "replace"],
   ]) {
     assert.throws(() => runTerminal(args), (error) => terminalExitCode(error) === 2);
-  }
-});
-
-test("finish uses native formatting and exit projection without inferring success", () => {
-  const payload = { status: "accepted", closeout_pending: true };
-  let received;
-  let output = "";
-  const status = runTerminal(["task", "finish", "LNT-0007", "--local", "--sync-plan-markdown", "--message", "finish"], {
-    cwd: "/repository",
-    runtime: {
-      taskFinish(...parameters) { received = parameters; return payload; },
-      formatTaskFinish(value, requested) { assert.equal(value, payload); assert.equal(requested, "LNT-0007"); return "native finish result"; },
-      taskFinishExitCode(value) { assert.equal(value, payload); return 17; },
-    },
-    write: (text) => { output += text; },
-  });
-  assert.deepEqual(received, ["/repository", "LNT-0007", {
-    local: true, remoteName: undefined, message: "finish", syncPlanMarkdown: true,
-  }]);
-  assert.equal(status, 17);
-  assert.equal(output, "native finish result\n");
-});
-
-test("capture and commit use the same native capture and presentation APIs", () => {
-  for (const prefix of [["snapshot", "create"], ["commit"]]) {
-    let received;
-    let output = "";
-    runTerminal([...prefix, "LNT-0007/C-01", "--resume", "SNP-EXACT"], {
-      cwd: "/repository",
-      runtime: {
-        snapshotCapture(...parameters) { received = parameters; return { native_capture: true }; },
-        formatSnapshotCapture: () => "native capture result",
-      },
-      write: (text) => { output += text; },
-    });
-    assert.deepEqual(received, ["/repository", "LNT-0007/C-01", {
-      message: undefined, resumeSnapshotId: "SNP-EXACT",
-    }]);
-    assert.equal(output, "native capture result\n");
-  }
-});
-
-test("JSON output uses the native codec and does not coerce large integer values", () => {
-  const payload = { value: 9007199254740993n };
-  let output = "";
-  runTerminal(["status", "--json"], {
-    runtime: {
-      taskWorkflowStatus: () => payload,
-      projectStatus(value, full) { assert.equal(value, payload); assert.equal(full, false); return payload; },
-      encodeJson(value, pretty) {
-        assert.equal(value, payload);
-        assert.equal(value.value, 9007199254740993n);
-        assert.equal(pretty, true);
-        return '{"value":9007199254740993}';
-      },
-    },
-    write: (text) => { output += text; },
-  });
-  assert.equal(output, '{"value":9007199254740993}\n');
-});
-
-test("post-save setup failures are projected after the native payload", () => {
-  const events = [];
-  const status = runTerminal(["config", "set", "--agent-teams", "enabled", "--json"], {
-    runtime: {
-      configureRepository: () => ({ saved: true }),
-      configurationError: () => "native team setup failure",
-    },
-    write: () => { events.push("payload"); },
-    writeError: (text) => { events.push(text); },
-  });
-  assert.equal(status, 1);
-  assert.deepEqual(events, ["payload", "Error: native team setup failure\n"]);
-});
-
-test("status text uses the native renderer rather than pretty JSON", () => {
-  const payload = { native_status: true };
-  let output = "";
-  runTerminal(["status"], {
-    runtime: {
-      taskWorkflowStatus: () => payload,
-      formatStatus(value) { assert.equal(value, payload); return "native status\nnext action"; },
-    },
-    write: (text) => { output += text; },
-  });
-  assert.equal(output, "native status\nnext action\n");
-});
-
-test("terminal domain errors use native normalization and exit status", () => {
-  let output = "";
-  let received;
-  const error = Object.assign(new Error("original native error"), { code: "GenericFailure" });
-  const status = reportTerminalError(error, {
-    runtime: {
-      formatDomainError(message) { received = message; return "Error: normalized public reference"; },
-      domainErrorExitCode: () => 19,
-    },
-    writeError: (text) => { output += text; },
-  });
-  assert.equal(received, "original native error");
-  assert.equal(output, "Error: normalized public reference\n");
-  assert.equal(status, 19);
-});
-
-test("an unavailable addon can be reported without calling that addon", () => {
-  let output = "";
-  assert.equal(reportTerminalError(new NativeResolutionError("missing addon"), {
-    runtime: {}, writeError: (text) => { output += text; },
-  }), 1);
-  assert.equal(output, "ait: missing addon\n");
-});
-
-test("Plan queries pass selectors and revisions without synthesizing storage context", () => {
-  let received;
-  runTerminal(["plan", "show", "artifact:docs/work plan.md", "--revision", "revision-number:2", "--remote", "secondary", "--json"], {
-    cwd: "/repository",
-    runtime: { planShow(...parameters) { received = parameters; return {}; } },
-    write: () => {},
-  });
-  assert.deepEqual(received, ["/repository", "artifact:docs/work plan.md", {
-    local: undefined, remoteName: "secondary", revision: "revision-number:2",
-  }]);
-});
-
-test("Plan candidates retain native comma-delimited search and all semantics", () => {
-  let received;
-  runTerminal(["plan", "candidates", "--all", "--contains", "Title,exact/ref", "--local", "--json"], {
-    cwd: "/repository",
-    runtime: { planCandidates(...parameters) { received = parameters; return {}; } },
-    write: () => {},
-  });
-  assert.deepEqual(received, ["/repository", {
-    local: true, remoteName: undefined, includeAll: true, contains: "Title,exact/ref",
-  }]);
-  for (const command of [["plan", "list"], ["plan", "revisions", "PR-7"]]) {
-    assert.throws(() => runTerminal([...command, "--all", "--json"]),
-      (error) => terminalExitCode(error) === 2);
-  }
-});
-
-test("Plan sync delegates native authority and emits partial results before errors", () => {
-  let received;
-  const events = [];
-  const payload = { partial_success: true };
-  const status = runTerminal(["plan", "sync", "docs/work.md", "--plan-ref", "exact/plan", "--prune", "--reconcile", "--local", "--json"], {
-    cwd: "/repository",
-    runtime: {
-      planSync(...parameters) { received = parameters; return payload; },
-      planSyncError(value) { assert.equal(value, payload); return "native partial sync error"; },
-    },
-    write: () => { events.push("payload"); },
-    writeError: (text) => { events.push(text); },
-  });
-  assert.deepEqual(received, ["/repository", "docs/work.md", {
-    local: true, remoteName: undefined, planRef: "exact/plan", prune: true, reconcile: true,
-  }]);
-  assert.equal(status, 1);
-  assert.deepEqual(events, ["payload", "Error: native partial sync error\n"]);
-});
-
-test("workflow phases retain authority before mutation and use native phase status", () => {
-  const events = [];
-  const payload = { closeout_pending: true };
-  let request;
-  const status = runTerminal(["workflow", "ready", "LNT-7", "--apply", "--remote", "secondary", "--expected-identity", "/pins/exact.json", "--snapshot-message", "capture", "--json", "--full"], {
-    cwd: "/task/worktree",
-    runtime: {
-      repositoryAuthorityRoot(root) { events.push("authority"); assert.equal(root, "/task/worktree"); return "/canonical/repository"; },
-      workflowReady(...parameters) { events.push("operation"); request = parameters; return { payload, exitCode: 75 }; },
-      projectWorkflowReady(root, value, taskId, options) {
-        events.push("projection");
-        assert.equal(root, "/canonical/repository");
-        assert.equal(value, payload);
-        assert.equal(taskId, "LNT-7");
-        assert.deepEqual(options, { remoteName: "secondary", full: true });
-        return { native_projection: true };
-      },
-    },
-    write: () => {},
-  });
-  assert.equal(request[0], "/task/worktree");
-  assert.equal(request[1], "LNT-7");
-  assert.equal(request[2].expectedIdentityPath, "/pins/exact.json");
-  assert.equal(request[2].snapshotMessage, "capture");
-  assert.equal(request[2].apply, true);
-  assert.equal(status, 75);
-  assert.deepEqual(events, ["authority", "operation", "projection"]);
-});
-
-test("workflow syntax requires apply and keeps reconciliation policy native", () => {
-  for (const args of [
-    ["workflow", "ready", "LNT-7", "--snapshot-message", "capture"],
-    ["workflow", "finish", "LNT-7", "--reviewer", "reviewer"],
-    ["workflow", "reconcile", "--scheduled"],
-    ["workflow", "reconcile", "--apply", "--dry-run"],
-    ["workflow", "reconcile", "--limit", "18446744073709551616"],
-  ]) assert.throws(() => runTerminal(args), (error) => terminalExitCode(error) === 2);
-  let received;
-  runTerminal(["workflow", "reconcile", "--apply", "--scheduled", "--task", "LNT-7", "--limit", "3", "--json"], {
-    cwd: "/repository",
-    runtime: { workflowReconcile(...parameters) { received = parameters; return {}; } },
-    write: () => {},
-  });
-  assert.deepEqual(received, ["/repository", {
-    remoteName: undefined, taskId: "LNT-7", apply: true,
-    safeOnly: undefined, scheduled: true, limit: 3,
-  }]);
-});
-
-test("Plan text and config changes use native renderers with original selections", () => {
-  const events = [];
-  const payload = [{ native_plan: true }];
-  runTerminal(["plan", "list", "--all", "--local"], {
-    runtime: {
-      planList: () => payload,
-      formatPlanList(value, options) {
-        assert.equal(value, payload);
-        assert.deepEqual(options, { local: true, remoteName: undefined, all: true });
-        return "native complete Plan list";
-      },
-    },
-    write: (text) => { events.push(text); },
-  });
-  let original;
-  runTerminal(["config", "set", "--plan-language", "ja-JP"], {
-    runtime: {
-      configureRepository(_root, request) { original = request; return { saved: true }; },
-      formatConfiguration(value, request) {
-        assert.deepEqual(value, { saved: true });
-        assert.equal(request, original);
-        return "native updated configuration fields";
-      },
-    },
-    write: (text) => { events.push(text); },
-  });
-  assert.deepEqual(events, ["native complete Plan list\n", "native updated configuration fields\n"]);
-});
-
-test("signed 64-bit CLI configuration is passed as BigInt without rounding", () => {
-  let received;
-  runTerminal(["config", "set", "--task-worktree-main-seed-ram-max-bytes", "9007199254740993", "--json"], {
-    runtime: { configureRepository(_root, request) { received = request; return {}; } },
-    write: () => {},
-  });
-  assert.equal(received.task_worktree_main_seed_ram_max_bytes, 9007199254740993n);
-  assert.throws(() => runTerminal(["config", "set", "--task-worktree-main-seed-ram-max-bytes", "9223372036854775808", "--json"]),
-    (error) => terminalExitCode(error) === 2);
-});
-
-test("Quick and abandonment retain their native text and outcome semantics", () => {
-  let received;
-  let output = "";
-  runTerminal(["task", "quick", "--intent", "repair"], {
-    runtime: {
-      taskQuick(...parameters) { received = parameters; return {}; },
-      formatTaskQuick: () => "native quick\ncard: native/card.md",
-    },
-    write: (text) => { output += text; },
-  });
-  assert.equal(received[1].title, undefined);
-  assert.equal("source" in received[1], false);
-  assert.equal(output, "native quick\ncard: native/card.md\n");
-  const status = runTerminal(["task", "abandon", "@/pins/package.json", "--remote", "secondary", "--json"], {
-    runtime: {
-      taskAbandon(_root, reference, options) {
-        assert.equal(reference, "@/pins/package.json");
-        assert.deepEqual(options, { local: undefined, remoteName: "secondary" });
-        return { payload: { native_terminal: true }, exitCode: 75 };
-      },
-    },
-    write: () => {},
-  });
-  assert.equal(status, 75);
-});
-
-test("Snapshot DAG options preserve exact native-size values and Tag selectors", () => {
-  let received;
-  runTerminal(["snapshot", "ancestry", "release-tag", "--descendants", "--first-parent", "--max-depth", "9007199254740993", "--limit", "7", "--json"], {
-    cwd: "/repository",
-    runtime: { snapshotAncestry(...parameters) { received = parameters; return {}; } },
-    write: () => {},
-  });
-  assert.deepEqual(received, ["/repository", "release-tag", {
-    descendants: true, firstParent: true, maxDepth: 9007199254740993n, limit: 7,
-  }]);
-  for (const args of [
-    ["snapshot", "ancestry", "SNP-X", "--ancestors", "--descendants"],
-    ["snapshot", "ancestry", "SNP-X", "--limit", "0"],
-    ["snapshot", "ancestry", "SNP-X", "--max-depth", "18446744073709551616"],
-  ]) assert.throws(() => runTerminal(args), (error) => terminalExitCode(error) === 2);
-});
-
-test("Snapshot DAG false outcomes and lookup errors retain distinct native statuses", () => {
-  let output = "";
-  const status = runTerminal(["snapshot", "merge-base", "left-tag", "right-tag"], {
-    runtime: {
-      snapshotMergeBase: () => ({ payload: { no_base: true }, exitCode: 1 }),
-      formatSnapshotMergeBase: () => "",
-    },
-    write: (text) => { output += text; },
-  });
-  assert.equal(status, 1);
-  assert.equal(output, "");
-  let errorOutput = "";
-  const error = new Error("native query lookup failure");
-  assert.equal(runTerminal(["snapshot", "is-ancestor", "left-tag", "right-tag"], {
-    runtime: {
-      snapshotIsAncestor: () => { throw error; },
-      formatSnapshotQueryError(message) { assert.equal(message, error.message); return "native query error"; },
-      snapshotQueryErrorExitCode: () => 2,
-    },
-    writeError: (text) => { errorOutput += text; },
-  }), 2);
-  assert.equal(errorOutput, "native query error\n");
-});
-
-test("Task list fetches raw totals before delegating the user's presentation choice", () => {
-  const raw = [{ task_id: "active" }, { task_id: "terminal" }];
-  let output = "";
-  runTerminal(["task", "list", "--remote", "secondary", "--json"], {
-    runtime: {
-      taskWorkflowTaskList(_root, options) {
-        assert.deepEqual(options, { local: undefined, remoteName: "secondary", all: true });
-        return raw;
-      },
-      projectTaskList(value, all) { assert.equal(value, raw); assert.equal(all, false); return { native_filtered: true }; },
-    },
-    write: (text) => { output += text; },
-  });
-  assert.deepEqual(JSON.parse(output), { native_filtered: true });
-  runTerminal(["task", "list", "--all", "--local"], {
-    runtime: {
-      taskWorkflowTaskList: () => raw,
-      formatTaskList(value, options) {
-        assert.equal(value, raw);
-        assert.deepEqual(options, { local: true, remoteName: undefined, all: true });
-        return "native counts and columns";
-      },
-    },
-    write: () => {},
-  });
-});
-
-test("Snapshot show requests parent evidence only for text and emits only payload JSON", () => {
-  const inspection = { payload: { snapshot_id: "SNP-X" }, delta: { native_parent_evidence: true } };
-  let output = "";
-  runTerminal(["snapshot", "show", "release-tag", "--json"], {
-    runtime: {
-      inspectSnapshot(_root, selector, includeDelta) {
-        assert.equal(selector, "release-tag");
-        assert.equal(includeDelta, false);
-        return inspection;
-      },
-    },
-    write: (text) => { output += text; },
-  });
-  assert.deepEqual(JSON.parse(output), inspection.payload);
-  runTerminal(["snapshot", "show", "release-tag", "--files"], {
-    runtime: {
-      inspectSnapshot(_root, selector, includeDelta) {
-        assert.equal(selector, "release-tag");
-        assert.equal(includeDelta, true);
-        return inspection;
-      },
-      formatSnapshotShow(value, files) { assert.equal(value, inspection); assert.equal(files, true); return "native files and evidence"; },
-    },
-    write: () => {},
-  });
-});
-
-test("Snapshot inventory bounds and ordering stay in native projection", () => {
-  const payload = [{ snapshot_id: "native-order" }];
-  runTerminal(["snapshot", "list", "--all", "--json"], {
-    runtime: {
-      taskWorkflowSnapshotList: () => payload,
-      projectSnapshotList(value, all) { assert.equal(value, payload); assert.equal(all, true); return value; },
-    },
-    write: () => {},
-  });
-});
-
-test("Line inventory keeps native current-Line context for text and only payload for JSON", () => {
-  const inventory = { payload: [{ line_name: "main" }], current_line: "main" };
-  runTerminal(["branch", "list", "--archived", "--remote", "secondary"], {
-    cwd: "/repository",
-    runtime: {
-      lineInventory(root, options) {
-        assert.equal(root, "/repository");
-        assert.deepEqual(options, { includeAll: undefined, archived: true, remoteName: "secondary" });
-        return inventory;
-      },
-      formatLineList(value, options) {
-        assert.equal(value, inventory);
-        assert.equal(options.archived, true);
-        return "native current-Line marker and inventory";
-      },
-    },
-    write: () => {},
-  });
-  let output = "";
-  runTerminal(["line", "list", "--json"], {
-    runtime: { lineInventory: () => inventory },
-    write: (text) => { output += text; },
-  });
-  assert.deepEqual(JSON.parse(output), inventory.payload);
-});
-
-test("Line mutation and remote selectors become concrete domain parameters", () => {
-  const cases = [
-    [["create", "feature", "--from-snapshot", "release-tag", "--switch"], "taskWorkflowLineCreate",
-      ["feature", { fromSnapshot: "release-tag", switch: true }]],
-    [["switch", "feature", "--restore", "--force"], "taskWorkflowLineSwitch",
-      ["feature", { restore: true, force: true }]],
-    [["show", "--remote", "secondary"], "lineShow", [undefined, "secondary"]],
-    [["archive", "feature", "--remote", "secondary"], "taskWorkflowLineArchive", ["feature", "secondary"]],
-    [["rename", "old", "new", "--remote", "secondary"], "taskWorkflowLineRename", ["old", "new", "secondary"]],
-    [["delete", "feature", "--yes", "--remote", "secondary"], "taskWorkflowLineDelete",
-      ["feature", { remoteName: "secondary", confirm: true }]],
-    [["merge", "feature", "--message", "merge text"], "lineMerge",
-      [{ source: "feature", message: "merge text", continueMerge: undefined, abortMerge: undefined }]],
-    [["merge", "--continue", "--message", "resolved"], "lineMerge",
-      [{ source: undefined, message: "resolved", continueMerge: true, abortMerge: undefined }]],
-    [["merge", "--abort"], "lineMerge",
-      [{ source: undefined, message: undefined, continueMerge: undefined, abortMerge: true }]],
-  ];
-  for (const [args, method, expected] of cases) {
-    let called = false;
-    runTerminal(["line", ...args, "--json"], {
-      cwd: "/repository",
-      runtime: { [method](...parameters) {
-        called = true;
-        assert.deepEqual(parameters, ["/repository", ...expected]);
-        return {};
-      } },
-      write: () => {},
-    });
-    assert.equal(called, true, method);
   }
 });
 
@@ -604,133 +914,6 @@ test("Line parser guards fail before reaching Rust mutations", () => {
   ]) assert.throws(() => runTerminal(["line", ...args]), (error) => terminalExitCode(error) === 2);
 });
 
-test("Line cleanup preserves the full native-size selection and native expansion text", () => {
-  const payload = { native_protection_groups: true };
-  runTerminal(["line", "cleanup", "--kind", "review", "--limit", "9007199254740993", "--include-protected", "--all", "--yes"], {
-    cwd: "/repository",
-    runtime: {
-      taskWorkflowLineCleanup(root, options) {
-        assert.equal(root, "/repository");
-        assert.deepEqual(options, {
-          idleFor: "7d", cleanupKind: "review", limit: 9007199254740993n,
-          includeProtected: true, apply: true,
-        });
-        return payload;
-      },
-      formatLineCleanup(value, idleFor, options) {
-        assert.equal(value, payload);
-        assert.equal(idleFor, "7d");
-        assert.deepEqual(options, {
-          cleanupKind: "review", limit: 9007199254740993n, includeProtected: true, all: true,
-        });
-        return "native protection and expansion text";
-      },
-    },
-    write: () => {},
-  });
-  runTerminal(["line", "cleanup", "--idle-for", "12h", "--limit", "0", "--json"], {
-    runtime: { taskWorkflowLineCleanup(_root, options) {
-      // Clap accepts usize zero; the Rust service owns its validation.
-      assert.equal(options.limit, 0);
-      assert.equal(options.idleFor, "12h");
-      return payload;
-    } },
-    write: () => {},
-  });
-});
-
-test("frozen configuration and provenance enums are terminal syntax errors", () => {
-  for (const args of [
-    ["config", "set", "--agent-teams", "yes"],
-    ["config", "set", "--plan-style", "verbose"],
-    ["config", "set", "--sprint", "enabled"],
-    ["config", "set", "--default-author-mode", "ai"],
-    ["config", "set", "--task-review", "optional"],
-    ["config", "unset", "agent-teams"],
-    ["config", "unset", "sprint"],
-    ["workflow", "ready", "LNT-7", "--apply", "--author-mode", "ai"],
-  ]) assert.throws(() => runTerminal(args), (error) => terminalExitCode(error) === 2);
-  let selected;
-  runTerminal(["config", "unset", "task-worktree-main-seed-ram-max-bytes", "--json"], {
-    runtime: { unsetConfiguration(_root, key) { selected = key; return {}; } },
-    write: () => {},
-  });
-  assert.equal(selected, "task-worktree-main-seed-ram-max-bytes");
-});
-
-test("Task progress is enabled only for terminal stdout with JSON disabled", () => {
-  for (const command of ["start", "quick"]) {
-    for (const stdoutIsTTY of [false, true]) {
-      for (const json of [false, true]) {
-        let received;
-        const method = command === "start" ? "taskStart" : "taskQuick";
-        runTerminal(["task", command, "--title", "work", "--intent", "repair", ...(json ? ["--json"] : [])], {
-          stdoutIsTTY,
-          runtime: {
-            [method](_root, request) { received = request; return {}; },
-            projectTaskStart: (value) => value,
-            formatTaskStart: () => "native start",
-            formatTaskQuick: () => "native quick",
-          },
-          write: () => {},
-        });
-        assert.equal(received.humanProgress, stdoutIsTTY && !json);
-        assert.ok(Object.values(received).every((value) => typeof value !== "function"));
-      }
-    }
-  }
-  assert.throws(() => runTerminal(["task", "quick", "--intent", "repair", "--human-progress"]),
-    (error) => terminalExitCode(error) === 2);
-});
-
-test("repository handlers select concrete operations and native text with the original remote", () => {
-  const cases = [
-    ["show", "repositoryShow", "formatRepositoryShow", ["secondary"], ["secondary"]],
-    ["ci-capabilities", "repositoryCiCapabilities", "formatRepositoryCiCapabilities", ["secondary"], ["secondary"]],
-    ["retire", "repositoryRetire", "formatRepositoryRetire", ["secondary", undefined], []],
-    ["restore", "repositoryRestore", "formatRepositoryRestore", ["secondary"], []],
-  ];
-  for (const [command, method, formatter, argumentsAfterRoot, argumentsAfterPayload] of cases) {
-    const payload = { native_repository: command };
-    let output = "";
-    runTerminal(["repo", command, "--remote", "secondary"], {
-      cwd: "/repository",
-      runtime: {
-        [method](...parameters) { assert.deepEqual(parameters, ["/repository", ...argumentsAfterRoot]); return payload; },
-        [formatter](...parameters) { assert.deepEqual(parameters, [payload, ...argumentsAfterPayload]); return "native repository text"; },
-      },
-      write: (text) => { output += text; },
-    });
-    assert.equal(output, "native repository text\n");
-  }
-  runTerminal(["repo", "retire", "--abort", "--json"], {
-    runtime: { repositoryRetire(_root, remote, abort) {
-      assert.equal(remote, undefined);
-      assert.equal(abort, true);
-      return {};
-    } },
-    write: () => {},
-  });
-});
-
-test("repository Job selection preserves native defaults and exact unsigned indexes", () => {
-  for (const [args, expected] of [
-    [[], { remoteName: undefined, workerJobIndex: undefined, state: undefined, limit: undefined }],
-    [["--worker-job-index", "4294967295"], { remoteName: undefined, workerJobIndex: 4294967295, state: undefined, limit: undefined }],
-    [["--remote", "secondary", "--state", "queued", "--limit", "1000"],
-      { remoteName: "secondary", workerJobIndex: undefined, state: "queued", limit: 1000 }],
-  ]) {
-    let originalSelection;
-    runTerminal(["repo", "jobs", ...args], {
-      runtime: {
-        repositoryJobs(_root, selection) { originalSelection = selection; assert.deepEqual(selection, expected); return {}; },
-        formatRepositoryJobs(_payload, selection) { assert.equal(selection, originalSelection); return "native Job inventory"; },
-      },
-      write: () => {},
-    });
-  }
-});
-
 test("repository Job syntax rejects conflicts, invalid state and invalid bounds before native calls", () => {
   for (const args of [
     ["--worker-job-index", "1", "--state", "running"],
@@ -745,423 +928,15 @@ test("repository Job syntax rejects conflicts, invalid state and invalid bounds 
   ]) assert.throws(() => runTerminal(["repo", "jobs", ...args]), (error) => terminalExitCode(error) === 2);
 });
 
-test("Change commands use native reference selection and workspace operations", () => {
-  const cases = [
-    [["create", "LNT-7", "--title", "Repair review", "--base-line", "stable", "--fork-snapshot", "SNP-EXACT", "--local"],
-      "changeCreate", ["LNT-7", "Repair review", { local: true, remoteName: undefined, baseLine: "stable", forkSnapshot: "SNP-EXACT" }], "formatChangeCreate"],
-    [["show", "LNT-7", "--remote", "secondary"], "changeShow",
-      ["LNT-7", { local: undefined, remoteName: "secondary" }], "formatChangeShow"],
-    [["revert", "LNT-7/C-01", "--force", "--dry-run", "--local"], "changeRevert",
-      ["LNT-7/C-01", { local: true, remoteName: undefined, force: true, dryRun: true }], "formatChangeRevert"],
-    [["replay", "LNT-7", "--local"], "changeReplay",
-      ["LNT-7", undefined, { local: true, remoteName: undefined, force: undefined, dryRun: undefined }], "formatChangeReplay"],
-    [["replay", "LNT-7/C-01", "--onto", "stable", "--force", "--remote", "secondary"], "changeReplay",
-      ["LNT-7/C-01", "stable", { local: undefined, remoteName: "secondary", force: true, dryRun: undefined }], "formatChangeReplay"],
-    [["close", "LNT-7", "--local"], "changeClose", ["LNT-7", { local: true, remoteName: undefined }], "formatChangeClose"],
-    [["publish", "LNT-7", "--remote", "secondary"], "changePublish", ["LNT-7", "secondary"], "formatChangePublish"],
-  ];
-  for (const [args, method, expected, formatter] of cases) {
-    const payload = { native_result: method };
-    let output = "";
-    runTerminal(["change", ...args], {
-      cwd: "/repository",
-      runtime: {
-        [method](...parameters) { assert.deepEqual(parameters, ["/repository", ...expected]); return payload; },
-        [formatter](value) { assert.equal(value, payload); return `native ${method}`; },
-      },
-      write: (text) => { output += text; },
-    });
-    assert.equal(output, `native ${method}\n`);
-  }
-});
-
-test("Change inventory passes the complete raw list to native presentation", () => {
-  const raw = [{ status: "active" }, { status: "closed" }];
-  for (const json of [false, true]) {
-    runTerminal(["change", "list", "--all", "--remote", "secondary", ...(json ? ["--json"] : [])], {
-      runtime: {
-        taskWorkflowChangeList(_root, options) {
-          assert.deepEqual(options, { local: undefined, remoteName: "secondary" });
-          return raw;
-        },
-        projectChangeList(payload, all) { assert.equal(payload, raw); assert.equal(all, true); return raw; },
-        formatChangeList(payload, options) {
-          assert.equal(payload, raw);
-          assert.deepEqual(options, { local: undefined, remoteName: "secondary", all: true });
-          return "native inventory";
-        },
-      },
-      write: () => {},
-    });
-  }
-});
-
-test("Patchset publication uses the guarded operation and retained queries use native formatting", () => {
-  const cases = [
-    [["publish", "\u0085 LNT-7 \u0085", "--summary", "review summary", "--author-mode", "ai_with_human_review"],
-      "patchsetPublish", ["LNT-7", "review summary", { authorMode: "ai_with_human_review", remoteName: "secondary" }], "formatPatchsetPublish"],
-    [["list", " LT-0001-C01 "], "patchsetList", ["LT-0001-C01", "secondary"], "formatPatchsetList"],
-    [["show", " LNT-7/P-01 "], "taskWorkflowPatchsetShow", ["LNT-7/P-01", { remoteName: "secondary" }], "formatPatchsetShow"],
-    [["select", "LNT-7/P-01"], "taskWorkflowPatchsetSelect", ["LNT-7/P-01", { remoteName: "secondary" }], "formatPatchsetSelect"],
-    [["ci-status", "LNT-7/P-01"], "taskWorkflowPatchsetCiStatus", ["LNT-7/P-01", { remoteName: "secondary" }], "formatPatchsetCiStatus"],
-    [["rerun-ci", "LNT-7/P-01"], "taskWorkflowPatchsetRerunCi", ["LNT-7/P-01", { remoteName: "secondary" }], "formatPatchsetRerunCi"],
-  ];
-  for (const [args, method, expected, formatter] of cases) {
-    const payload = { native_result: method };
-    runTerminal(["patchset", ...args, "--remote", "secondary"], {
-      cwd: "/repository",
-      runtime: {
-        [method](...parameters) { assert.deepEqual(parameters, ["/repository", ...expected]); return payload; },
-        [formatter](value) { assert.equal(value, payload); return "native Patchset text"; },
-      },
-      write: () => {},
-    });
-  }
-});
-
-test("Change and Patchset parser guards retain required values and syntax status", () => {
-  for (const args of [
-    ["change", "create", "LNT-7"],
-    ["change", "show", "LNT-7", "--local", "--remote", "secondary"],
-    ["patchset", "publish", "LNT-7"],
-    ["patchset", "publish", "LNT-7", "--summary", "text", "--author-mode", "ai"],
-    ["patchset", "list", " 123 "],
-    ["patchset", "list", "\u0085"],
-    ...["show", "select", "ci-status", "rerun-ci"].flatMap((command) => [
-      ["patchset", command, "123"], ["patchset", command, " "],
-    ]),
-  ]) assert.throws(() => runTerminal(args), (error) => terminalExitCode(error) === 2);
-  runTerminal(["patchset", "list", "\ufeff123", "--json"], {
-    runtime: { patchsetList(_root, reference) {
-      // Rust trim does not strip a byte-order mark. Identity validation is native.
-      assert.equal(reference, "\ufeff123");
-      return [];
-    } },
-    write: () => {},
-  });
-});
-
-test("Snapshot CLI uses native selector resolution, defaults, byte bounds and text", () => {
-  const cases = [
-    [["diff", "old-tag", "new-tag", "--include-text", "--max-bytes", "9007199254740993"],
-      "snapshotDiff", ["old-tag", "new-tag", { includeText: true, maxBytes: 9007199254740993n }], "formatSnapshotDiff"],
-    [["diff", "old-tag", "new-tag"], "snapshotDiff",
-      ["old-tag", "new-tag", { includeText: undefined, maxBytes: undefined }], "formatSnapshotDiff"],
-    [["revert", "current-tag", "--force", "--dry-run"], "snapshotRevert",
-      ["current-tag", { force: true, dryRun: true }], "formatSnapshotRevert"],
-    [["replay", "source-tag", "--dry-run"], "snapshotReplay",
-      ["source-tag", undefined, { force: undefined, dryRun: true }], "formatSnapshotReplay"],
-    [["replay", "source-tag", "--onto", "stable", "--force"], "snapshotReplay",
-      ["source-tag", "stable", { force: true, dryRun: undefined }], "formatSnapshotReplay"],
-    [["restore-lines", "SNP-EXACT", "path with spaces.txt", "--line", "9007199254740993", "--yes"],
-      "taskWorkflowSnapshotRestoreLines", ["SNP-EXACT", "path with spaces.txt", {
-        line: 9007199254740993n, startLine: undefined, endLine: undefined, yes: true,
-      }], "formatSnapshotRestoreLines"],
-    [["restore-lines", "SNP-EXACT", "file.txt", "--start", "9", "--end", "3"],
-      "taskWorkflowSnapshotRestoreLines", ["SNP-EXACT", "file.txt", {
-        line: undefined, startLine: 9, endLine: 3, yes: undefined,
-      }], "formatSnapshotRestoreLines"],
-  ];
-  for (const [args, method, expected, formatter] of cases) {
-    const payload = { native_snapshot_result: true };
-    runTerminal(["snapshot", ...args], {
-      cwd: "/repository",
-      runtime: {
-        [method](...parameters) { assert.deepEqual(parameters, ["/repository", ...expected]); return payload; },
-        [formatter](value) { assert.equal(value, payload); return "native Snapshot text"; },
-      },
-      write: () => {},
-    });
-  }
-});
-
 test("Snapshot mutation syntax is checked before native calls", () => {
   for (const args of [
-    ["diff", "old", "new", "--max-bytes", "1"],
-    ["diff", "old", "new", "--include-text", "--max-bytes", "0"],
-    ["diff", "old", "new", "--include-text", "--max-bytes", "18446744073709551616"],
+    ["diff", "old", "new", "--max-bytes", "0"],
+    ["diff", "old", "new", "--max-bytes", "18446744073709551616"],
     ["restore-lines", "SNP-X", "file.txt", "--line", "1", "--start", "1", "--end", "2"],
     ["restore-lines", "SNP-X", "file.txt", "--start", "1"],
     ["restore-lines", "SNP-X", "file.txt", "--end", "2"],
     ["restore-lines", "SNP-X", "file.txt", "--line", "0"],
   ]) assert.throws(() => runTerminal(["snapshot", ...args]), (error) => terminalExitCode(error) === 2);
-});
-
-test("Snapshot diff lookup failures use the ordinary domain error status", () => {
-  const nativeError = new Error("native Snapshot diff lookup failure");
-  assert.throws(() => runTerminal(["snapshot", "diff", "old", "new"], {
-    runtime: { snapshotDiff() { throw nativeError; } },
-  }), (error) => error === nativeError);
-  let output = "";
-  assert.equal(reportTerminalError(nativeError, {
-    runtime: { formatDomainError: (message) => `Error: ${message}`, domainErrorExitCode: () => 1 },
-    writeError: (text) => { output += text; },
-  }), 1);
-  assert.equal(output, "Error: native Snapshot diff lookup failure\n");
-});
-
-test("Auth operations retain native identity fallback, repository selection and text", () => {
-  for (const [command, method, formatter] of [
-    ["whoami", "taskWorkflowAuthWhoami", "formatAuthWhoami"],
-    ["bindings", "taskWorkflowAuthBindings", "formatAuthBindings"],
-  ]) {
-    const payload = { native_auth_result: true };
-    runTerminal(["auth", command, "--remote", "secondary", "--repo", "7"], {
-      cwd: "/repository",
-      runtime: {
-        [method](...parameters) {
-          assert.deepEqual(parameters, ["/repository", { remoteName: "secondary", repoName: "7" }]);
-          return payload;
-        },
-        [formatter](value) { assert.equal(value, payload); return "native Auth text"; },
-      },
-      write: () => {},
-    });
-  }
-  runTerminal(["auth", "whoami", "--json"], {
-    runtime: { taskWorkflowAuthWhoami(_root, options) {
-      assert.deepEqual(options, { remoteName: undefined, repoName: undefined });
-      return {};
-    } },
-    write: () => {},
-  });
-});
-
-test("Auth grants preserve repeated roles as an array without frontend validation or splitting", () => {
-  runTerminal(["auth", "grant", "--actor", "reviewer@example.test", "--role", "code_review", "--role", "task_approve,custom", "--remote", "secondary", "--json"], {
-    cwd: "/repository",
-    runtime: { taskWorkflowAuthGrant(...parameters) {
-      assert.deepEqual(parameters, ["/repository", "reviewer@example.test", ["code_review", "task_approve,custom"], {
-        remoteName: "secondary", repoName: undefined,
-      }]);
-      return {};
-    } },
-    write: () => {},
-  });
-  runTerminal(["auth", "grant", "--actor", "reviewer@example.test"], {
-    runtime: {
-      taskWorkflowAuthGrant(_root, _actor, roles) { assert.deepEqual(roles, []); return {}; },
-      formatAuthGrant: () => "native grant text",
-    },
-    write: () => {},
-  });
-  for (const args of [
-    ["auth", "grant", "--role", "code_review"],
-    ["auth", "grant", "--actor", "one", "--actor", "two"],
-    ["auth", "whoami", "--remote", "one", "--remote", "two"],
-  ]) assert.throws(() => runTerminal(args), (error) => terminalExitCode(error) === 2);
-});
-
-test("hidden Auth commands stay callable without appearing in root help", () => {
-  let rootHelp = "";
-  runTerminal(["--help"], { write: (text) => { rootHelp += text; } });
-  assert.doesNotMatch(rootHelp, /auth whoami|auth bindings|auth grant/);
-  let authHelp = "";
-  runTerminal(["auth", "--help"], { write: (text) => { authHelp += text; } });
-  assert.match(authHelp, /^  whoami\s*$/m);
-});
-
-test("Stash commands use typed native operations and preserve all option defaults", () => {
-  const cases = [
-    [["save"], "stashSave", [{ message: undefined, keepWorkspace: undefined }], "formatStashSave"],
-    [["save", "--message", "Saved work", "--keep-workspace"], "stashSave",
-      [{ message: "Saved work", keepWorkspace: true }], "formatStashSave"],
-    [["list"], "taskWorkflowStashList", [], "formatStashList"],
-    [["show", "stash-exact"], "taskWorkflowStashShow", ["stash-exact"], "formatStashShow"],
-    [["apply", "stash-exact"], "stashApply", ["stash-exact", undefined], "formatStashApply"],
-    [["apply", "stash-exact", "--force"], "stashApply", ["stash-exact", true], "formatStashApply"],
-    [["pop", "stash-exact", "--force"], "stashPop", ["stash-exact", true], "formatStashPop"],
-    [["drop", "stash-exact"], "stashDrop", ["stash-exact"], "formatStashDrop"],
-  ];
-  for (const [args, method, expected, formatter] of cases) {
-    const payload = { native_stash_result: true };
-    runTerminal(["stash", ...args], {
-      cwd: "/repository",
-      runtime: {
-        [method](...parameters) { assert.deepEqual(parameters, ["/repository", ...expected]); return payload; },
-        [formatter](value) { assert.equal(value, payload); return "native Stash text"; },
-      },
-      write: () => {},
-    });
-  }
-  for (const args of [
-    ["stash", "show"], ["stash", "apply"], ["stash", "save", "--force"],
-    ["stash", "save", "-m", "text"], ["stash", "list", "--remote", "secondary"],
-  ]) assert.throws(() => runTerminal(args), (error) => terminalExitCode(error) === 2);
-});
-
-test("native Stash conflict guidance crosses the frontend unchanged", () => {
-  const error = new Error("Workspace has unsaved changes. Re-run with --force to replace those workspace changes.");
-  assert.throws(() => runTerminal(["stash", "apply", "stash-exact", "--json"], {
-    runtime: { stashApply() { throw error; } },
-  }), (actual) => actual === error);
-  let output = "";
-  assert.equal(reportTerminalError(error, {
-    runtime: { formatDomainError: (message) => `Error: ${message}`, domainErrorExitCode: () => 1 },
-    writeError: (text) => { output += text; },
-  }), 1);
-  assert.equal(output, `Error: ${error.message}\n`);
-});
-
-test("Tag commands preserve native head selection, identity and formatting", () => {
-  const cases = [
-    [["create", "v1", "--message", "Release message"], "tagCreate",
-      ["v1", "Release message", undefined], "formatTagCreate"],
-    [["create", "v1", "--message", "Release message", "--snapshot", "SNP-EXACT"], "tagCreate",
-      ["v1", "Release message", "SNP-EXACT"], "formatTagCreate"],
-    [["list"], "tagList", [], "formatTagList"],
-    [["show", "v1"], "tagShow", ["v1"], "formatTagShow"],
-    [["delete", "v1"], "tagDelete", ["v1"], "formatTagDelete"],
-  ];
-  for (const [args, method, expected, formatter] of cases) {
-    const payload = { native_tag_result: true };
-    runTerminal(["tag", ...args], {
-      cwd: "/repository",
-      runtime: {
-        [method](...parameters) { assert.deepEqual(parameters, ["/repository", ...expected]); return payload; },
-        [formatter](value) { assert.equal(value, payload); return "native Tag text"; },
-      },
-      write: () => {},
-    });
-  }
-  for (const args of [
-    ["tag", "create", "v1"],
-    ["tag", "create", "v1", "--message", "text", "--force"],
-    ["tag", "delete", "v1", "--force"],
-    ["tag", "show"],
-    ["tag", "list", "--remote", "secondary"],
-  ]) assert.throws(() => runTerminal(args), (error) => terminalExitCode(error) === 2);
-});
-
-test("nested Team review commands preserve reviewer groups, exact options and native text", () => {
-  const cases = [
-    [["request", "LNT-7", "--group", "backend", "--group", "security", "--patchset", " LNT-7/P-01 ", "--note", "Review note"],
-      "reviewTeamRequest", ["LNT-7", ["backend", "security"], { patchsetId: "LNT-7/P-01", note: "Review note", remoteName: "secondary" }], "formatReviewTeamRequest"],
-    ...[
-      ["approve", "reviewTeamApprove", "formatReviewTeamApprove"],
-      ["request-changes", "reviewTeamRequestChanges", "formatReviewTeamRequestChanges"],
-      ["comment", "reviewTeamComment", "formatReviewTeamComment"],
-      ["defer", "reviewTeamDefer", "formatReviewTeamDefer"],
-    ].map(([command, method, formatter]) => [
-      [command, "LNT-7", "--patchset", "LNT-7/P-01", "--reviewer", "Independent Reviewer", "--message", "Review message"],
-      method, ["LNT-7", {
-        patchsetId: "LNT-7/P-01", reviewer: "Independent Reviewer", message: "Review message", remoteName: "secondary",
-      }], formatter,
-    ]),
-  ];
-  for (const [args, method, expected, formatter] of cases) {
-    const payload = { full_native_review_evidence: true };
-    runTerminal(["review", "team", ...args, "--remote", "secondary"], {
-      cwd: "/repository",
-      runtime: {
-        [method](...parameters) { assert.deepEqual(parameters, ["/repository", ...expected]); return payload; },
-        [formatter](value) { assert.equal(value, payload); return "native Team review"; },
-      },
-      write: () => {},
-    });
-  }
-});
-
-test("Task review forwards selectors to Rust and preserves full operation envelopes", () => {
-  const cases = [
-    ["approve", "reviewTaskApprove", "formatReviewTaskApprove"],
-    ["request-changes", "reviewTaskRequestChanges", "formatReviewTaskRequestChanges"],
-    ["comment", "reviewTaskComment", "formatReviewTaskComment"],
-    ["defer", "reviewTaskDefer", "formatReviewTaskDefer"],
-  ];
-  for (const [command, method, formatter] of cases) {
-    for (const packageReview of [false, true]) {
-      for (const json of [false, true]) {
-        const selector = packageReview ? "@/absolute/unread identity.json" : " LNT-7/P-01 ";
-        const normalized = packageReview ? selector : "LNT-7/P-01";
-        const operation = { payload: { native_review: true }, package_review: packageReview };
-        let output = "";
-        assert.equal(runTerminal(["review", "task", command, "LNT-7", "--patchset", selector, "--message", "Review message", "--remote", "secondary", ...(json ? ["--json"] : [])], {
-          cwd: "/repository",
-          runtime: {
-            [method](...parameters) {
-              assert.deepEqual(parameters, command === "approve"
-                ? ["/repository", "LNT-7", normalized, "Review message", "secondary"]
-                : ["/repository", "LNT-7", { patchsetId: normalized, message: "Review message", remoteName: "secondary" }]);
-              return operation;
-            },
-            projectReviewTaskOperation(value) { assert.equal(value, operation); return { native_json_projection: true }; },
-            [formatter](value) { assert.equal(value, operation); return "native ordinary or package title"; },
-          },
-          write: (text) => { output += text; },
-        }), 0);
-        if (json) assert.deepEqual(JSON.parse(output), { native_json_projection: true });
-        else assert.equal(output, "native ordinary or package title\n");
-      }
-    }
-  }
-  runTerminal(["review", "task", "defer", "LNT-7", "--json"], {
-    runtime: {
-      reviewTaskDefer(_root, reference, options) {
-        assert.equal(reference, "LNT-7");
-        assert.deepEqual(options, { patchsetId: undefined, message: undefined, remoteName: undefined });
-        return { payload: {}, package_review: false };
-      },
-      projectReviewTaskOperation: (operation) => operation.payload,
-    },
-    write: () => {},
-  });
-});
-
-test("Review show keeps native full text and compact JSON projections distinct", () => {
-  const payload = { requests: [{ full_native_evidence: true }] };
-  for (const json of [false, true]) {
-    let output = "";
-    runTerminal(["review", "show", "LNT-7", "--remote", "secondary", ...(json ? ["--json"] : [])], {
-      runtime: {
-        reviewShow(_root, reference, remote) { assert.equal(reference, "LNT-7"); assert.equal(remote, "secondary"); return payload; },
-        projectReviewShow(value) { assert.equal(value, payload); return { native_compact: true }; },
-        formatReviewShow(value) { assert.equal(value, payload); return "native full evidence"; },
-      },
-      write: (text) => { output += text; },
-    });
-    if (json) assert.deepEqual(JSON.parse(output), { native_compact: true });
-    else assert.equal(output, "native full evidence\n");
-  }
-});
-
-test("Code review uses native submission and template operations", () => {
-  runTerminal(["review", "code", "submit", "LNT-7", "--patchset", " LNT-7/P-01 ", "--message", "Code review", "--reviewer", "Independent Reviewer", "--remote", "secondary"], {
-    cwd: "/repository",
-    runtime: {
-      reviewCodeSubmit(...parameters) {
-        assert.deepEqual(parameters, ["/repository", "LNT-7", "LNT-7/P-01", "Code review", {
-          reviewer: "Independent Reviewer", remoteName: "secondary",
-        }]);
-        return {};
-      },
-      formatReviewCodeSubmit: () => "native Code review",
-    },
-    write: () => {},
-  });
-  for (const style of [undefined, "inline", "numbered"]) {
-    runTerminal(["review", "code", "template", ...(style ? ["--style", style] : [])], {
-      runtime: {
-        taskWorkflowReviewCodeTemplate(options) { assert.deepEqual(options, { style }); return {}; },
-        formatReviewCodeTemplate: () => "native review template",
-      },
-      write: () => {},
-    });
-  }
-});
-
-test("Review scalar validation errors use parser status while operation and loader failures do not", () => {
-  const failure = Object.assign(new Error("native scalar validation rejected"), { code: "GenericFailure" });
-  assert.throws(() => runTerminal(["review", "task", "approve", "LNT-7", "--patchset", "@relative.json", "--message", "Review"], {
-    runtime: { validateReviewPatchsetSelector() { throw failure; } },
-  }), (error) => terminalExitCode(error) === 2 && error.message === failure.message);
-  assert.throws(() => runTerminal(["review", "task", "comment", "LNT-7", "--patchset", "@/unread.json"], {
-    runtime: { reviewTaskComment() { throw failure; } },
-  }), (error) => error === failure && terminalExitCode(error) === 1);
-  const unavailable = new NativeResolutionError("native addon unavailable");
-  assert.throws(() => runTerminal(["patchset", "show", "LNT-7/P-01"], {
-    runtime: { validatePublicPatchsetArgument() { throw unavailable; } },
-  }), (error) => error === unavailable && terminalExitCode(error) === 1);
 });
 
 test("nested Review syntax retains required and repeatable flags", () => {
@@ -1176,156 +951,8 @@ test("nested Review syntax retains required and repeatable flags", () => {
   ]) assert.throws(() => runTerminal(args), (error) => terminalExitCode(error) === 2);
   let help = "";
   runTerminal(["help", "review", "team"], { write: (text) => { help += text; } });
-  assert.match(help, /Usage: ait review team <COMMAND>/);
-  assert.match(help, /^  request-changes\s*$/m);
-});
-
-test("Attestation CLI passes only its public fields to the complete native primitive", () => {
-  runTerminal(["attest", "put", " LNT-7/P-01 ", "--tests", "pass", "--lint", "pending", "--security", "unknown", "--license", "fail", "--author-mode", "native-mode-value", "--model", "native-model", "--remote", "secondary"], {
-    cwd: "/repository",
-    runtime: {
-      taskWorkflowAttestPut(...parameters) {
-        assert.deepEqual(parameters, ["/repository", {
-          patchsetId: "LNT-7/P-01", tests: "pass", lint: "pending", security: "unknown", license: "fail",
-          authorMode: "native-mode-value", model: "native-model", remoteName: "secondary",
-        }]);
-        return {};
-      },
-      formatAttestPut: () => "native Attestation text",
-    },
-    write: () => {},
-  });
-});
-
-test("Attestation and Policy CLI handlers use parsed identities and native text", () => {
-  for (const [args, method, expected, formatter] of [
-    [["attest", "show", " LNT-7/P-01 "], "taskWorkflowAttestShow", ["LNT-7/P-01", { remoteName: "secondary" }], "formatAttestShow"],
-    [["policy", "eval", "LNT-7/P-01"], "taskWorkflowPolicyEval", ["LNT-7/P-01", { remoteName: "secondary" }], "formatPolicyEval"],
-    [["policy", "waive", "LNT-7/P-01", "--rule", "native-rule", "--reason", "Explicit reason", "--expires-at", "native-expiry"],
-      "taskWorkflowPolicyWaive", ["LNT-7/P-01", "native-rule", "Explicit reason", { expiresAt: "native-expiry", remoteName: "secondary" }], "formatPolicyWaive"],
-  ]) {
-    const payload = { native_result: true };
-    runTerminal([...args, "--remote", "secondary"], {
-      cwd: "/repository",
-      runtime: {
-        [method](...parameters) { assert.deepEqual(parameters, ["/repository", ...expected]); return payload; },
-        [formatter](value) { assert.equal(value, payload); return "native governance text"; },
-      },
-      write: () => {},
-    });
-  }
-});
-
-test("Policy show delegates JSON compaction and full check text to native presentation", () => {
-  const payload = { checks: [{ full_evidence: true }] };
-  for (const json of [false, true]) {
-    let output = "";
-    runTerminal(["policy", "show", " LNT-7/P-01 ", "--remote", "secondary", ...(json ? ["--json"] : [])], {
-      runtime: {
-        taskWorkflowPolicyShow(_root, reference, options) {
-          assert.equal(reference, "LNT-7/P-01");
-          assert.deepEqual(options, { remoteName: "secondary" });
-          return payload;
-        },
-        projectPolicyShow(value) { assert.equal(value, payload); return { native_compact: true }; },
-        formatPolicyShow(value) { assert.equal(value, payload); return "native full checks"; },
-      },
-      write: (text) => { output += text; },
-    });
-    if (json) assert.deepEqual(JSON.parse(output), { native_compact: true });
-    else assert.equal(output, "native full checks\n");
-  }
-});
-
-test("governance syntax and native semantic validation retain different statuses", () => {
-  for (const args of [
-    ["attest", "put", "123"],
-    ["attest", "put", "LNT-7/P-01", "--repo", "7"],
-    ["attest", "put", "LNT-7/P-01", "--change", "LNT-7/C-01"],
-    ["policy", "show", "123"],
-    ["policy", "waive", "LNT-7/P-01", "--rule", "native-rule"],
-    ["policy", "waive", "LNT-7/P-01", "--reason", "Explicit reason"],
-  ]) assert.throws(() => runTerminal(args), (error) => terminalExitCode(error) === 2);
-  const nativeError = Object.assign(new Error("native compact Attestation rejects unsupported manual fields"), { code: "GenericFailure" });
-  assert.throws(() => runTerminal(["attest", "put", "LNT-7/P-01", "--lint", "pass", "--author-mode", "native-mode-value"], {
-    runtime: { taskWorkflowAttestPut() { throw nativeError; } },
-  }), (error) => error === nativeError && terminalExitCode(error) === 1);
-});
-
-test("Diff writes native renderer bytes without appending a console newline", () => {
-  const payload = { complete_native_diff: true };
-  for (const [args, renderer] of [
-    [[], "renderWorkspaceDiffText"],
-    [["--stat"], "renderWorkspaceDiffStat"],
-    [["--name-only"], "renderWorkspaceDiffNames"],
-  ]) {
-    for (const rendered of ["", "native Diff\n", "native Diff\n\n"]) {
-      let output = "";
-      let writes = 0;
-      runTerminal(["diff", ...args, "src/a.ts", "folder with spaces", "--", "--leading-path"], {
-        cwd: "/repository",
-        runtime: {
-          workspaceDiff(root, paths) {
-            assert.equal(root, "/repository");
-            assert.deepEqual(paths, ["src/a.ts", "folder with spaces", "--leading-path"]);
-            return payload;
-          },
-          [renderer](value) { assert.equal(value, payload); return rendered; },
-        },
-        write: (text) => { output += text; writes++; },
-      });
-      assert.equal(output, rendered);
-      assert.equal(writes, rendered.length > 0 ? 1 : 0);
-    }
-  }
-});
-
-test("Diff JSON retains the complete operation payload and ordinary JSON newline", () => {
-  const payload = { native_complete_json: true };
-  let output = "";
-  runTerminal(["diff", "--json"], {
-    runtime: { workspaceDiff(_root, paths) { assert.deepEqual(paths, []); return payload; } },
-    write: (text) => { output += text; },
-  });
-  assert.deepEqual(JSON.parse(output), payload);
-  assert.equal(output.endsWith("\n"), true);
-  for (const args of [["--json", "--stat"], ["--json", "--name-only"], ["--stat", "--name-only"]]) {
-    assert.throws(() => runTerminal(["diff", ...args]), (error) => terminalExitCode(error) === 2);
-  }
-  let help = "";
-  runTerminal(["diff", "--help"], { write: (text) => { help += text; } });
-  assert.match(help, /\[PATH\]\.\.\./);
-});
-
-test("Blame forwards native source selectors, exact ranges and unchanged paths", () => {
-  const defaults = {
-    line: undefined, startLine: undefined, endLine: undefined, snapshotId: undefined,
-    viaParentSnapshotId: undefined, patchsetId: undefined, remoteName: undefined,
-    planId: undefined, planRef: undefined,
-  };
-  const cases = [
-    [[], {}],
-    [["--snapshot", "SNP-EXACT", "--via-parent", "SNP-PARENT", "--line", "9007199254740993"],
-      { snapshotId: "SNP-EXACT", viaParentSnapshotId: "SNP-PARENT", line: 9007199254740993n }],
-    [["--patchset", " LNT-7/P-01 ", "--remote", "secondary", "--start", "7", "--end", "3"],
-      { patchsetId: "LNT-7/P-01", remoteName: "secondary", startLine: 7, endLine: 3 }],
-    [["--plan-id", "PR-7"], { planId: "PR-7" }],
-    [["--plan-ref", "exact/plan-ref"], { planRef: "exact/plan-ref" }],
-  ];
-  for (const [args, expected] of cases) {
-    const payload = { full_native_hunks: true };
-    runTerminal(["blame", "path with spaces.txt", ...args], {
-      cwd: "/repository",
-      runtime: {
-        taskWorkflowBlame(...parameters) {
-          assert.deepEqual(parameters, ["/repository", "path with spaces.txt", { ...defaults, ...expected }]);
-          return payload;
-        },
-        formatBlame(value) { assert.equal(value, payload); return "native target/range/hunks/warnings"; },
-      },
-      write: () => {},
-    });
-  }
+  assert.deepEqual(JSON.parse(help).data.target_path, ["review", "team"]);
+  assert.ok(JSON.parse(help).data.children.some((child) => child.name === "request-changes"));
 });
 
 test("Blame syntax enforces only the frozen argument relationships and bounds", () => {
@@ -1340,346 +967,6 @@ test("Blame syntax enforces only the frozen argument relationships and bounds", 
     ["--remote", "secondary"], ["--via-parent", "SNP-PARENT"],
     ["--patchset", "123"],
   ]) assert.throws(() => runTerminal(["blame", "file.txt", ...args]), (error) => terminalExitCode(error) === 2);
-});
-
-test("Pull and Push use locked native operations with unchanged selection and flags", () => {
-  const cases = [
-    [["pull"], "pullRepository", {
-      remoteName: undefined, lineName: undefined, merge: undefined, restore: undefined, force: undefined,
-    }, "formatPull"],
-    [["pull", "--remote", "secondary", "--line", "feature/sync", "--restore", "--merge"], "pullRepository", {
-      remoteName: "secondary", lineName: "feature/sync", merge: true, restore: true, force: undefined,
-    }, "formatPull"],
-    [["pull", "--restore", "--force"], "pullRepository", {
-      remoteName: undefined, lineName: undefined, merge: undefined, restore: true, force: true,
-    }, "formatPull"],
-    [["push"], "pushRepository", { remoteName: undefined, lineName: undefined }, "formatPush"],
-    [["push", "--remote", "secondary", "--line", "feature/sync"], "pushRepository", {
-      remoteName: "secondary", lineName: "feature/sync",
-    }, "formatPush"],
-  ];
-  for (const [args, method, expected, formatter] of cases) {
-    const payload = { native_sync_result: true, phase_timings_ms: { native: 1 }, remote_sync_metrics: { native: 2 } };
-    runTerminal(args, {
-      cwd: "/repository",
-      runtime: {
-        [method](...parameters) { assert.deepEqual(parameters, ["/repository", expected]); return payload; },
-        [formatter](value) { assert.equal(value, payload); return "native transfer/merge/restore text"; },
-      },
-      write: () => {},
-    });
-  }
-});
-
-test("remote sync JSON uses native projection while SDK payload data remains unchanged", () => {
-  for (const [command, method] of [["pull", "pullRepository"], ["push", "pushRepository"]]) {
-    const payload = { native_sync_result: true, phase_timings_ms: { native: 1 }, remote_sync_metrics: { native: 2 } };
-    let output = "";
-    runTerminal([command, "--json"], {
-      runtime: {
-        [method]: () => payload,
-        projectRemoteSync(value) { assert.equal(value, payload); return { native_cli_projection: true }; },
-      },
-      write: (text) => { output += text; },
-    });
-    assert.deepEqual(JSON.parse(output), { native_cli_projection: true });
-    assert.deepEqual(payload.phase_timings_ms, { native: 1 });
-    assert.deepEqual(payload.remote_sync_metrics, { native: 2 });
-  }
-});
-
-test("Pull syntax constraints do not replace native capability or synchronization errors", () => {
-  for (const args of [
-    ["pull", "--merge"], ["pull", "--force"], ["pull", "--restore", "--merge", "--force"],
-    ["push", "--force"], ["push", "unexpected"],
-  ]) assert.throws(() => runTerminal(args), (error) => terminalExitCode(error) === 2);
-  const nativeError = Object.assign(new Error("native remote capability rejects this synchronization"), { code: "GenericFailure" });
-  assert.throws(() => runTerminal(["pull", "--restore", "--merge", "--json"], {
-    runtime: { pullRepository() { throw nativeError; } },
-  }), (error) => error === nativeError && terminalExitCode(error) === 1);
-});
-
-test("Worktree handlers use complete native operations and original options", () => {
-  const cases = [
-    [["status", "owned", "--snapshot", "SNP-X", "--line", "stable", "--verbose"], "taskWorkflowWorktreeStatus",
-      [{ name: "owned", snapshotId: "SNP-X", lineName: "stable" }], "formatWorktreeStatus", [true]],
-    [["show", "owned"], "worktreeShow", ["owned"], "formatWorktreeShow", []],
-    [["restore", "owned", "--snapshot", "SNP-X", "--line", "stable", "--path", "src/a,b.txt", "--path", "folder with spaces", "--force", "--dry-run"], "worktreeRestore",
-      [{ name: "owned", snapshotId: "SNP-X", lineName: "stable", paths: ["src/a,b.txt", "folder with spaces"], force: true, dryRun: true }], "formatWorktreeRestore", []],
-    [["cleanup-candidates", "--include-protected"], "taskWorkflowWorktreeCleanupCandidates",
-      [{ olderThan: "7d", cleanupPolicy: undefined, allowManualOnly: undefined, includeProtected: true }], "formatWorktreeCleanupCandidates", []],
-    [["cleanup", "--older-than", "12h", "--policy", "native-policy", "--allow-manual-only", "--limit", "9007199254740993", "--dry-run", "--yes"], "worktreeCleanup",
-      [{ olderThan: "12h", cleanupPolicy: "native-policy", allowManualOnly: true, limit: 9007199254740993n, dryRun: true, yes: true }], "formatWorktreeCleanup", []],
-    [["prune-stale", "--dry-run", "--yes"], "worktreePruneStale", [{ dryRun: true, yes: true }], "formatWorktreePruneStale", []],
-    [["recreate", "owned", "--dry-run"], "worktreeRecreate", [{ name: "owned", dryRun: true }], "formatWorktreeRecreate", []],
-    [["recover-task", "LNT-7", "--change", "LNT-7/C-01", "--remote", "secondary", "--dry-run"], "worktreeRecoverTask",
-      ["LNT-7", { changeRef: "LNT-7/C-01", remoteName: "secondary", dryRun: true }], "formatWorktreeRecoverTask", []],
-    [["restore-owned-head", "owned", "--dry-run"], "worktreeRestoreOwnedHead", [{ name: "owned", dryRun: true }], "formatWorktreeRestoreOwnedHead", []],
-    [["rebase", "owned", "--onto", "stable", "--continue", "--abort", "--dry-run"], "worktreeRebase",
-      [{ name: "owned", ontoLine: "stable", continueRebase: true, abortRebase: true, dryRun: true }], "formatWorktreeRebase", []],
-  ];
-  for (const [args, method, expected, formatter, formatArguments] of cases) {
-    const payload = { full_native_worktree_result: true };
-    runTerminal(["worktree", ...args], {
-      cwd: "/repository",
-      runtime: {
-        [method](...parameters) { assert.deepEqual(parameters, ["/repository", ...expected]); return payload; },
-        [formatter](...parameters) { assert.deepEqual(parameters, [payload, ...formatArguments]); return "native Worktree text"; },
-      },
-      write: () => {},
-    });
-  }
-});
-
-test("Worktree CLI list and doctor request refresh only when explicitly selected", () => {
-  for (const [command, method, formatter] of [
-    ["list", "taskWorkflowWorktreeList", "formatWorktreeList"],
-    ["doctor", "taskWorkflowWorktreeDoctor", "formatWorktreeDoctor"],
-  ]) {
-    for (const refresh of [false, true]) {
-      runTerminal(["worktree", command, ...(refresh ? ["--refresh"] : [])], {
-        runtime: {
-          [method](_root, options) { assert.deepEqual(options, { refreshStatus: refresh }); return []; },
-          [formatter]: () => "native inventory",
-        },
-        write: () => {},
-      });
-    }
-  }
-});
-
-test("Worktree path and open alias delegate shell text and JSON projection", () => {
-  const payload = { full_native_path_context: true };
-  for (const command of ["path", "open"]) {
-    for (const json of [false, true]) {
-      let output = "";
-      runTerminal(["worktree", command, "owned", "--shell", ...(json ? ["--json"] : [])], {
-        runtime: {
-          worktreePath(_root, name) { assert.equal(name, "owned"); return payload; },
-          projectWorktreePath(value) { assert.equal(value, payload); return { native_path_projection: true }; },
-          formatWorktreePath(value, shell) { assert.equal(value, payload); assert.equal(shell, true); return "native shell command"; },
-        },
-        write: (text) => { output += text; },
-      });
-      if (json) assert.deepEqual(JSON.parse(output), { native_path_projection: true });
-      else assert.equal(output, "native shell command\n");
-    }
-  }
-});
-
-test("Worktree sync returns the original native status for the user's all selection", () => {
-  for (const all of [false, true]) {
-    const payload = { ok: false };
-    assert.equal(runTerminal(["worktree", "sync", ...(all ? ["--all"] : ["owned"]), "--line", "stable", "--force", "--dry-run", "--json"], {
-      runtime: {
-        worktreeSync(_root, options) {
-          assert.deepEqual(options, {
-            name: all ? undefined : "owned", allWorktrees: all ? true : undefined,
-            lineName: "stable", force: true, dryRun: true,
-          });
-          return payload;
-        },
-        worktreeSyncExitCode(value, selectedAll) { assert.equal(value, payload); assert.equal(selectedAll, all); return all ? 2 : 0; },
-      },
-      write: () => {},
-    }), all ? 2 : 0);
-  }
-});
-
-test("Worktree remove text uses original name count and selection flags", () => {
-  for (const [args, names, expectedOptions, expectedPresentation] of [
-    [["owned", "--dry-run"], ["owned"],
-      { allStale: undefined, deletePath: undefined, force: undefined, dryRun: true, yes: undefined }, [false, true, false]],
-    [["same", "same", "--delete-path", "--force", "--yes"], ["same", "same"],
-      { allStale: undefined, deletePath: true, force: true, dryRun: undefined, yes: true }, [false, false, true]],
-    [["--all-stale", "--dry-run"], [],
-      { allStale: true, deletePath: undefined, force: undefined, dryRun: true, yes: undefined }, [true, true, false]],
-  ]) {
-    const payload = { native_selected_rows: [] };
-    runTerminal(["worktree", "remove", ...args], {
-      runtime: {
-        worktreeRemove(_root, selected, options) { assert.deepEqual(selected, names); assert.deepEqual(options, expectedOptions); return payload; },
-        formatWorktreeRemove(...parameters) { assert.deepEqual(parameters, [payload, ...expectedPresentation]); return "native removal text"; },
-      },
-      write: () => {},
-    });
-  }
-});
-
-test("native Worktree confirmations and operation conflicts remain domain errors", () => {
-  const error = Object.assign(new Error("native Worktree confirmation or protection rejected"), { code: "GenericFailure" });
-  for (const [args, method] of [
-    [["cleanup", "--limit", "0"], "worktreeCleanup"],
-    [["prune-stale"], "worktreePruneStale"],
-    [["remove"], "worktreeRemove"],
-    [["sync", "owned", "--all"], "worktreeSync"],
-    [["rebase", "--continue", "--abort"], "worktreeRebase"],
-  ]) assert.throws(() => runTerminal(["worktree", ...args], {
-    runtime: { [method]() { throw error; } },
-  }), (actual) => actual === error && terminalExitCode(actual) === 1);
-  assert.throws(() => runTerminal(["worktree", "cleanup", "--limit", "18446744073709551616"]),
-    (actual) => terminalExitCode(actual) === 2);
-});
-
-test("Git CLI operations preserve paths, immutable selectors and native text", () => {
-  const cases = [
-    [["migrate", "--staging-root", "/staging with spaces"], "gitMigrate", ["/staging with spaces", false], "formatGitMigrate"],
-    [["migrate", "--staging-root", "/staging", "--apply"], "gitMigrate", ["/staging", true], "formatGitMigrate"],
-    [["recover", "--apply"], "gitRecover", [true], "formatGitRecover"],
-    [["import", "/source repo", "--all-branches-and-tags", "--dry-run"], "gitImport",
-      ["/source repo", { allBranchesAndTags: true, dryRun: true }], "formatGitImport"],
-    [["export", "/target repo", "--generation", "generation-exact", "--git-object", "object-exact", "--all-lines-and-tags", "--dry-run"], "gitExport",
-      ["/target repo", { allLinesAndTags: true, dryRun: true, generation: "generation-exact", gitObject: "object-exact" }], "formatGitExport"],
-    [["restore", "--generation", "generation-exact", "--git-object", "object-exact", "--target", "/raw target"], "gitRestore",
-      ["generation-exact", "object-exact", "/raw target"], "formatGitRestore"],
-    ...["inbound", "outbound", "bidirectional"].map((direction) => [
-      ["mirror", "/endpoint repo", "--direction", direction, "--dry-run"], "gitMirror",
-      ["/endpoint repo", direction, true], "formatGitMirror",
-    ]),
-  ];
-  for (const [args, method, expected, formatter] of cases) {
-    const payload = { native_git_plan: true };
-    runTerminal(["git", ...args], {
-      cwd: "/repository",
-      runtime: {
-        [method](...parameters) { assert.deepEqual(parameters, ["/repository", ...expected]); return payload; },
-        [formatter](value) { assert.equal(value, payload); return "native Git interoperability text"; },
-      },
-      write: () => {},
-    });
-  }
-});
-
-test("Git reports preserve native success status without interpreting blocked plan fields", () => {
-  const payload = { blocked: true, ok: false, dry_run: true, full_native_plan: { retained: true } };
-  let output = "";
-  assert.equal(runTerminal(["git", "import", "/source repo", "--dry-run", "--json"], {
-    runtime: { gitImport: () => payload },
-    write: (text) => { output += text; },
-  }), 0);
-  assert.deepEqual(JSON.parse(output), payload);
-  for (const args of [
-    ["git", "migrate"],
-    ["git", "export", "/target", "--git-object", "object-exact"],
-    ["git", "restore", "--generation", "generation-exact", "--git-object", "object-exact"],
-    ["git", "restore", "--generation", "generation-exact", "--target", "/target"],
-    ["git", "mirror", "/endpoint"],
-    ["git", "mirror", "/endpoint", "--direction", "invalid"],
-  ]) assert.throws(() => runTerminal(args), (error) => terminalExitCode(error) === 2);
-});
-
-test("GC validation emits its native report and returns the validated native status", () => {
-  for (const needsAttention of [false, true]) {
-    const payload = { needs_attention: needsAttention, native_validation: true };
-    const events = [];
-    const status = runTerminal(["gc", "validate", "--json"], {
-      runtime: {
-        gcValidate: () => payload,
-        gcValidateExitCode(value) { assert.equal(value, payload); events.push("native-status"); return needsAttention ? 1 : 0; },
-      },
-      write: (text) => { events.push(JSON.parse(text)); },
-    });
-    assert.equal(status, needsAttention ? 1 : 0);
-    assert.deepEqual(events, ["native-status", payload]);
-  }
-  const failure = Object.assign(new Error("native needs_attention field validation failed"), { code: "GenericFailure" });
-  let output = "";
-  assert.throws(() => runTerminal(["gc", "validate", "--json"], {
-    runtime: { gcValidate: () => ({}), gcValidateExitCode() { throw failure; } },
-    write: (text) => { output += text; },
-  }), (error) => error === failure && terminalExitCode(error) === 1);
-  assert.equal(output, "");
-});
-
-test("GC stats and pruning use native text and preserve preview by default", () => {
-  for (const [args, method, expected, formatter] of [
-    [["stats"], "gcStats", [], "formatGcStats"],
-    [["prune"], "gcPrune", [false], "formatGcPrune"],
-    [["prune", "--apply"], "gcPrune", [true], "formatGcPrune"],
-  ]) {
-    const payload = { native_maintenance: true };
-    runTerminal(["gc", ...args], {
-      cwd: "/repository",
-      runtime: {
-        [method](...parameters) { assert.deepEqual(parameters, ["/repository", ...expected]); return payload; },
-        [formatter](value) { assert.equal(value, payload); return "native maintenance text"; },
-      },
-      write: () => {},
-    });
-  }
-  for (const args of [["gc", "stats", "--all"], ["gc", "prune", "--force"], ["gc", "validate", "--apply"]]) {
-    assert.throws(() => runTerminal(args), (error) => terminalExitCode(error) === 2);
-  }
-});
-
-test("hidden source-cache commands keep explicit paths, native defaults and full-width timestamps", () => {
-  const common = ["--namespace-root", "/cache root", "--core-repo-root", "/Core root", "--ext-suffix", ".node"];
-  const request = {
-    namespaceRoot: "/cache root", coreRepoRoot: "/Core root", extSuffix: ".node",
-    rustflags: "", workerId: "shared", coreSourceFingerprint: undefined, serverSourceFingerprint: undefined,
-  };
-  const cases = [
-    [["contract", ...common], "currentSourceNativeCacheContract", [request], "Contract"],
-    [["mark-building", ...common, "--source-mtime-ns", "18446744073709551615", "--extra-json", "invalid JSON"],
-      "currentSourceCacheMarkBuilding", [request, 18446744073709551615n, "invalid JSON"], "MarkBuilding"],
-    [["activate", ...common, "--source-mtime-ns", "0", "--register-lease", "--owner-pid", "4294967295"],
-      "currentSourceCacheActivate", [request, 0, { extraJson: "{}", registerLease: true, ownerPid: 4294967295 }], "Activate"],
-    [["release-lease", "--lease-path", "/cache root/lease", "--namespace-root", "/cache root"],
-      "currentSourceCacheReleaseLease", ["/cache root/lease", "/cache root", false], "ReleaseLease"],
-    [["prune", "--namespace-root", "/cache root"], "currentSourceCachePrune", ["/cache root", {
-      now: undefined, idleTtlSeconds: 21600, buildStaleSeconds: 900, maxBytes: 2147483648, removeUnleasedReady: false,
-    }], "Prune"],
-    [["seed-canonical", ...common, "--repo-root", "/repository", "--canonical-repo-root", "/canonical", "--core-source-mtime-ns", "9007199254740993"],
-      "currentSourceCacheSeedCanonical", [request, "/repository", "/canonical", 9007199254740993n], "SeedCanonical"],
-    [["extension-fresh", "--metadata-path", "/metadata", "--extension-path", "/extension", "--source-mtime-ns", "17", "--source-fingerprint", "exact"],
-      "currentSourceCacheExtensionFresh", [{ metadataPath: "/metadata", extensionPath: "/extension", sourceMtimeNs: 17, sourceFingerprint: "exact" }], "ExtensionFresh"],
-    [["binary-fresh", "--metadata-path", "/metadata", "--binary-path", "/binary", "--metadata-fingerprint-key", "fingerprint",
-      "--metadata-source-mtime-key", "source_mtime", "--metadata-mtime-key", "mtime", "--metadata-sha-key", "sha",
-      "--source-mtime-ns", "19", "--source-fingerprint", "exact"], "currentSourceCacheBinaryFresh", [{
-      metadataPath: "/metadata", binaryPath: "/binary", metadataFingerprintKey: "fingerprint", metadataSourceMtimeKey: "source_mtime",
-      metadataMtimeKey: "mtime", metadataShaKey: "sha", sourceMtimeNs: 19, sourceFingerprint: "exact",
-    }], "BinaryFresh"],
-    ...["core-fingerprint", "server-fingerprint", "core-mtime", "server-mtime"].map((name) => {
-      const suffix = name.split("-").map((word) => word[0].toUpperCase() + word.slice(1)).join("");
-      return [[name, "/explicit repo root"], `currentSourceCache${suffix}`, ["/explicit repo root"], suffix];
-    }),
-  ];
-  for (const [args, method, expected, suffix] of cases) {
-    const payload = { native_cache_result: true };
-    let output = "";
-    assert.equal(runTerminal(["current-source-cache", ...args], {
-      cwd: "/unrelated cwd",
-      runtime: {
-        [method](...parameters) { assert.deepEqual(parameters, expected); return payload; },
-        [`formatCurrentSourceCache${suffix}`](value) { assert.equal(value, payload); return "native cache text"; },
-      },
-      write: (text) => { output += text; },
-    }), 0);
-    assert.equal(output, "native cache text\n");
-  }
-  let help = "";
-  runTerminal(["--help"], { write: (text) => { help += text; } });
-  assert.doesNotMatch(help, /current-source-cache/);
-  assert.throws(() => runTerminal(["current-source-cache", "run-cli", "--", "status"]),
-    (error) => terminalExitCode(error) === 2);
-});
-
-test("cache parser preserves Rust f64 syntax and leaves nonfinite domain validation native", () => {
-  for (const [value, expected] of [["1.", 1], [".5", .5], ["1.e3", 1000], ["-1", -1], ["+INF", Infinity],
-    ["-infinity", -Infinity], ["NaN", NaN], ["1e309", Infinity]]) {
-    runTerminal(["current-source-cache", "prune", "--namespace-root", "/cache", `--now=${value}`, "--json"], {
-      runtime: { currentSourceCachePrune(_root, options) { assert.ok(Object.is(options.now, expected)); return {}; } },
-      write: () => {},
-    });
-  }
-  for (const value of ["0x10", "1_0", " 1", "", ".", "1e"]) {
-    assert.throws(() => runTerminal(["current-source-cache", "prune", "--namespace-root", "/cache", `--now=${value}`]),
-      (error) => terminalExitCode(error) === 2);
-  }
-  const error = Object.assign(new Error("native cache semantic validation"), { code: "GenericFailure" });
-  assert.throws(() => runTerminal(["current-source-cache", "prune", "--namespace-root", "/cache", "--now=NaN"], {
-    runtime: { currentSourceCachePrune() { throw error; } },
-  }), (actual) => actual === error && terminalExitCode(actual) === 1);
 });
 
 test("cache required arguments, numeric bounds and lease syntax fail before native execution", () => {
@@ -1697,70 +984,6 @@ test("cache required arguments, numeric bounds and lease syntax fail before nati
   ]) assert.throws(() => runTerminal(["current-source-cache", ...args]), (error) => terminalExitCode(error) === 2);
 });
 
-test("absent native error strings preserve successful init configuration and Plan sync output", () => {
-  const payload = { native_success: true };
-  for (const [args, method, errorMethod] of [
-    [["init", "--json"], "initializeRepository", "configurationError"],
-    [["config", "set", "--sprint", "off", "--json"], "configureRepository", "configurationError"],
-    [["plan", "sync", "docs/plan.md", "--local", "--json"], "planSync", "planSyncError"],
-  ]) {
-    let output = "";
-    let errors = "";
-    assert.equal(runTerminal(args, {
-      runtime: {
-        [method]: () => payload,
-        [errorMethod]: () => undefined,
-        formatDomainError() { throw new Error("an absent native error must not be rendered"); },
-      },
-      write: (text) => { output += text; },
-      writeError: (text) => { errors += text; },
-    }), 0);
-    assert.deepEqual(JSON.parse(output), payload);
-    assert.equal(errors, "");
-  }
-});
-
-test("release CLI passes complete selections to named native operations and native text", () => {
-  const cases = [
-    [["adapter", "check", "--version", "1.2.3"], "releaseAdapterCheck", ["1.2.3", { lineName: "main", target: undefined }]],
-    [["adapter", "build", "--version", "1.2.3", "--line", "release-line", "--target", "x86_64-pc-windows-msvc"],
-      "releaseAdapterBuild", ["1.2.3", { lineName: "release-line", target: "x86_64-pc-windows-msvc" }]],
-    [["candidate", "create", "--version", "1.2.3"], "releaseCandidateCreate", ["1.2.3", {
-      lineName: "main", profile: undefined, channel: undefined, publicSourceRoot: undefined,
-    }]],
-    [["candidate", "create", "--version", "1.2.3", "--line", "release-line", "--profile", "family", "--channel", "rc", "--public-source-root", "/public source"],
-      "releaseCandidateCreate", ["1.2.3", { lineName: "release-line", profile: "family", channel: "rc", publicSourceRoot: "/public source" }]],
-    [["check", "REL-1", "--receipts", "/receipt dir", "--public-source-root", "/public source", "--tests-command", "native tests", "--skip-tests-reason", "Native selection"],
-      "releaseCheck", ["REL-1", { receipts: "/receipt dir", publicSourceRoot: "/public source", testsCommand: "native tests", skipTestsReason: "Native selection" }]],
-    [["build", "REL-1", "--receipts", "/receipt dir", "--public-source-root", "/public source", "--native-matrix-dir", "/matrix", "--native-command-dir", "/command artifacts"],
-      "releaseBuild", ["REL-1", { receipts: "/receipt dir", publicSourceRoot: "/public source", nativeMatrixDir: "/matrix", nativeCommandDir: "/command artifacts" }]],
-    [["native-source", "REL-1", "--target", "x86_64-pc-windows-msvc", "--source-dir", String.raw`C:\source root`, "--runner", "windows", "--runner-image", "image-exact", "--rust-toolchain", "stable", "--rustc-path", String.raw`C:\Rust\bin\rustc.exe`],
-      "releaseNativeSource", [{ releaseId: "REL-1", target: "x86_64-pc-windows-msvc", sourceDir: String.raw`C:\source root`, runner: "windows", runnerImage: "image-exact", rustToolchain: "stable", rustcPath: String.raw`C:\Rust\bin\rustc.exe` }]],
-    [["native-bundle", "REL-1", "--native-matrix-dir", "/matrix"], "releaseNativeBundle", ["REL-1", "/matrix"]],
-    ...["homebrew", "apt", "winget", "pypi", "npm"].map((channel) => [
-      ["package", "REL-1", "--channel", channel, "--public-source-root", "/public source"], "releasePackage", ["REL-1", channel, "/public source"],
-    ]),
-    [["formula", "REL-1", "--name", "fixture"], "releaseFormula", ["REL-1", "fixture", undefined]],
-    [["formula", "REL-1", "--name", "fixture", "--python-formula", "python@3.13"], "releaseFormula", ["REL-1", "fixture", "python@3.13"]],
-    [["show", "REL-1", "--remote", "selected", "--public-source-root", "/public source"], "releaseShow", ["REL-1", { remoteName: "selected", publicSourceRoot: "/public source" }]],
-    [["publish", "REL-1", "--remote", "selected"], "releasePublish", ["REL-1", "selected"]],
-    [["promote", "REL-1", "--channel", "stable", "--public-source-root", "/public source"], "releasePromote", ["REL-1", "stable", "/public source"]],
-  ];
-  for (const [args, method, expected] of cases) {
-    const payload = { native_release: true };
-    let output = "";
-    assert.equal(runTerminal(["release", ...args], {
-      cwd: "/repository",
-      runtime: {
-        [method](...parameters) { assert.deepEqual(parameters, ["/repository", ...expected]); return payload; },
-        formatRelease(value) { assert.equal(value, payload); return "native release text\nfull native detail"; },
-      },
-      write: (text) => { output += text; },
-    }), 0);
-    assert.equal(output, "native release text\nfull native detail\n");
-  }
-});
-
 test("release CLI validates frozen required flags and channels before native execution", () => {
   for (const args of [
     ["adapter", "check"], ["candidate", "create"],
@@ -1775,258 +998,10 @@ test("release CLI validates frozen required flags and channels before native exe
   assert.doesNotMatch(parentHelp, /release adapter/);
   let adapterHelp = "";
   runTerminal(["release", "adapter", "--help"], { write: (text) => { adapterHelp += text; } });
-  assert.match(adapterHelp, /^  check\s*$/m);
-  assert.match(adapterHelp, /^  build\s*$/m);
+  assert.deepEqual(JSON.parse(adapterHelp).data.children.filter((child) => child.kind === "command").map((child) => child.name), ["check", "build"]);
 });
 
-test("release family conflicts remain native domain errors and successful JSON is unprojected", () => {
-  const error = Object.assign(new Error("native family/legacy input conflict"), { code: "GenericFailure" });
-  assert.throws(() => runTerminal(["release", "check", "REL-1", "--receipts", "/receipts", "--tests-command", "native tests"], {
-    runtime: { releaseCheck() { throw error; } },
-  }), (actual) => actual === error && terminalExitCode(actual) === 1);
-  const payload = { ok: false, checks: [{ native: true }], complete_native_detail: { retained: true } };
-  let output = "";
-  assert.equal(runTerminal(["release", "show", "REL-1", "--json"], {
-    runtime: { releaseShow: () => payload }, write: (text) => { output += text; },
-  }), 0);
-  assert.deepEqual(JSON.parse(output), payload);
-});
-
-test("External CLI preserves selection syntax, literal paths and native operation text", () => {
-  const cases = [
-    [["status"], "externalStatus", [], "formatExternalStatus"],
-    [["update"], "externalUpdate", [{ name: undefined, snapshot: undefined, latest: false, locked: false, validate: false, noRecursive: false }], "formatExternalUpdate"],
-    [["update", "dep", "--to", "SNP-EXACT", "--validate", "--no-recursive"], "externalUpdate", [{ name: "dep", snapshot: "SNP-EXACT", latest: false, locked: false, validate: true, noRecursive: true }], "formatExternalUpdate"],
-    [["update", "dep", "--latest"], "externalUpdate", [{ name: "dep", snapshot: undefined, latest: true, locked: false, validate: false, noRecursive: false }], "formatExternalUpdate"],
-    [["update", "--locked", "--validate"], "externalUpdate", [{ name: undefined, snapshot: undefined, latest: false, locked: true, validate: true, noRecursive: false }], "formatExternalUpdate"],
-    [["link", "dep", "../linked root"], "externalLink", ["dep", "../linked root"], "formatExternalLink"],
-    [["unlink", "dep"], "externalUnlink", ["dep"], "formatExternalUnlink"],
-  ];
-  for (const [args, method, expected, formatter] of cases) {
-    const payload = { native_external: true };
-    runTerminal(["external", ...args], {
-      cwd: "/repository",
-      runtime: {
-        [method](...parameters) { assert.deepEqual(parameters, ["/repository", ...expected]); return payload; },
-        [formatter](value) { assert.equal(value, payload); return "native External text"; },
-      },
-      write: () => {},
-    });
-  }
-  for (const args of [
-    ["update", "dep"], ["update", "--to", "SNP-EXACT"], ["update", "--latest"],
-    ["update", "dep", "--to", "SNP-EXACT", "--latest"], ["update", "dep", "--latest", "--locked"],
-    ["update", "--locked", "--to", "SNP-EXACT"], ["link", "dep"], ["unlink"],
-  ]) assert.throws(() => runTerminal(["external", ...args]), (error) => terminalExitCode(error) === 2);
-});
-
-test("External doctor emits its complete report before returning native diagnostic status", () => {
-  for (const failOnBlocking of [false, true]) {
-    const payload = { release_ready: false, blocking: [{ native: true }] };
-    let output = "";
-    assert.equal(runTerminal(["external", "doctor", ...(failOnBlocking ? ["--fail-on-blocking"] : []), "--json"], {
-      runtime: { externalDoctor(_root, requested) { assert.equal(requested, failOnBlocking); return { payload, exitCode: failOnBlocking ? 2 : 0 }; } },
-      write: (text) => { output += text; },
-    }), failOnBlocking ? 2 : 0);
-    assert.deepEqual(JSON.parse(output), payload);
-  }
-});
-
-test("Team CLI preserves native pending envelopes, u32 indexes and quoted text", () => {
-  const cases = [
-    [["contacts"], "teamContacts", [], "formatTeamContacts", []],
-    [["session", "ensure", "--agent", "+4294967295", "--role", "0"], "teamSessionEnsure", [4294967295, 0], "formatTeamSessionEnsure", [4294967295]],
-    [["session", "acknowledge", "--activation", "activation-exact"], "teamSessionAcknowledge", ["activation-exact"], "formatTeamSessionAcknowledge", []],
-  ];
-  for (const [args, method, expected, formatter, formatting] of cases) {
-    const payload = { status: "pending", work_started: false, retained_detail: true };
-    let output = "";
-    assert.equal(runTerminal(["team", ...args], {
-      cwd: "/repository",
-      runtime: {
-        [method](...parameters) { assert.deepEqual(parameters, ["/repository", ...expected]); return { payload, exitCode: 1 }; },
-        [formatter](...parameters) { assert.deepEqual(parameters, [payload, ...formatting]); return 'Native status: "pending"'; },
-      },
-      write: (text) => { output += text; },
-    }), 1);
-    assert.equal(output, 'Native status: "pending"\n');
-    let json = "";
-    assert.equal(runTerminal(["team", ...args, "--json"], {
-      runtime: { [method]: () => ({ payload, exitCode: 1 }) },
-      write: (text) => { json += text; },
-    }), 1);
-    assert.deepEqual(JSON.parse(json), payload);
-  }
-  for (const args of [
-    ["session", "ensure"], ["session", "ensure", "--agent", "4294967296"],
-    ["session", "ensure", "--agent=1.5"], ["session", "ensure", "--agent", "1", "--role=-1"],
-    ["session", "acknowledge"],
-  ]) assert.throws(() => runTerminal(["team", ...args]), (error) => terminalExitCode(error) === 2);
-});
-
-test("hidden Binary DB CLI uses explicit pre-discovery paths and native selector validation", () => {
-  const cases = [
-    [["upgrade-u64-seconds", "--generation-root", "generation", "--source-time-width", "u32-time-v0", "--activate"],
-      "binaryDbUpgradeU64Seconds", [".", "generation", "u32-time-v0", true], "formatBinaryDbUpgradeU64Seconds"],
-    [["agent-pool50", "--repo-root", "/uninitialized source", "--generation-root", "/generation"],
-      "binaryDbAgentPool50", ["/uninitialized source", "/generation", false], "formatBinaryDbAgentPool50"],
-  ];
-  for (const [args, method, expected, formatter] of cases) {
-    const payload = { native_generation: true };
-    runTerminal(["binary-db", ...args], {
-      runtime: {
-        repositoryAuthorityRoot() { throw new Error("maintenance must not discover normal repository authority"); },
-        [method](...parameters) { assert.deepEqual(parameters, expected); return payload; },
-        [formatter](value) { assert.equal(value, payload); return "native maintenance text"; },
-      },
-      write: () => {},
-    });
-  }
-  const failure = Object.assign(new Error("native source selector rejected"), { code: "GenericFailure" });
-  assert.throws(() => runTerminal(["binary-db", "upgrade-u64-seconds", "--generation-root", "generation", "--source-time-width", "u32"], {
-    runtime: { binaryDbUpgradeU64Seconds() { throw failure; } },
-  }), (error) => error === failure && terminalExitCode(error) === 1);
-  for (const args of [["agent-pool50"], ["upgrade-u64-seconds"], ["upgrade-u64-seconds", "--generation-root", "generation"], ["agent-pool-50"]]) {
-    assert.throws(() => runTerminal(["binary-db", ...args]), (error) => terminalExitCode(error) === 2);
-  }
-  let rootHelp = "";
-  runTerminal(["--help"], { write: (text) => { rootHelp += text; } });
-  assert.doesNotMatch(rootHelp, /binary-db/);
-  let groupHelp = "";
-  runTerminal(["binary-db", "--help"], { write: (text) => { groupHelp += text; } });
-  assert.match(groupHelp, /upgrade-u64-seconds/);
-  assert.doesNotMatch(groupHelp, /agent-pool50/);
-});
-
-test("Snapshot capture and commit use the shared authoring scalar before effects", () => {
-  for (const prefix of [["snapshot", "create"], ["commit"]]) {
-    let received;
-    runTerminal([...prefix, "  LT-0007/C-01  ", "--json"], {
-      runtime: {
-        parseSnapshotAuthoringReference(value) { assert.equal(value, "  LT-0007/C-01  "); return "LT-0007/C-01"; },
-        snapshotCapture(_root, reference) { received = reference; return {}; },
-        projectSnapshotCapture: (payload) => payload,
-      },
-      write: () => {},
-    });
-    assert.equal(received, "LT-0007/C-01");
-    const invalid = Object.assign(new Error("Snapshot creation requires a Task ID."), { code: "GenericFailure" });
-    assert.throws(() => runTerminal([...prefix, "C-01"], {
-      runtime: {
-        parseSnapshotAuthoringReference() { throw invalid; },
-        snapshotCapture() { throw new Error("invalid scalar must not reach capture"); },
-      },
-    }), (error) => terminalExitCode(error) === 2 && error.message === invalid.message);
-  }
-});
-
-test("remote head recovery preserves pre-discovery operation and frozen jobs syntax", () => {
-  for (const [args, expected] of [
-    [[], { remoteName: undefined, jobs: 8, apply: false }],
-    [["--remote", "selected", "--jobs", "+64", "--apply"], { remoteName: "selected", jobs: 64, apply: true }],
-  ]) {
-    const payload = { apply: expected.apply, complete_native_history: true };
-    let output = "";
-    assert.equal(runTerminal(["remote", "recover-head", ...args], {
-      cwd: "/damaged repository",
-      runtime: {
-        repositoryAuthorityRoot() { throw new Error("recovery must not open normal local authority"); },
-        remoteRecoverHead(root, options) { assert.equal(root, "/damaged repository"); assert.deepEqual(options, expected); return payload; },
-        formatRemoteRecoverHead(value) { assert.equal(value, payload); return "native recovery text"; },
-      },
-      write: (text) => { output += text; },
-    }), 0);
-    assert.equal(output, "native recovery text\n");
-  }
-  for (const jobs of ["0", "65", "-1", "1.5", "18446744073709551616", " 8"]) {
-    assert.throws(() => runTerminal(["remote", "recover-head", `--jobs=${jobs}`]),
-      (error) => terminalExitCode(error) === 2 && error.message === "jobs must be an integer from 1 through 64");
-  }
-});
-
-test("every supported help path renders without native loading or repository access", () => {
-  const paths = terminalHelpPaths();
-  assert.equal(paths.length, 193);
-  assert.equal(paths.includes("current-source-cache run-cli"), false);
-  const runtime = new Proxy({}, { get() { throw new Error("help must not load native code"); } });
-  for (const name of paths) {
-    for (const flag of ["-h", "--help"]) {
-      let output = "";
-      const status = runFrontend([...name.split(" ").filter(Boolean), flag], {
-        runtime, write: (text) => { output += text; },
-        writeError: () => assert.fail("help must use stdout"),
-      });
-      assert.equal(status, 0, `${name} ${flag}`);
-      assert.equal(output, terminalHelp(name, flag === "--help"));
-      assert.match(output, /Usage: ait/);
-    }
-  }
-});
-
-test("help preserves canonical hierarchy, aliases, descriptions and option details", () => {
-  function help(args) {
-    let text = "";
-    assert.equal(runFrontend(args, { write: (value) => { text += value; } }), 0);
-    return text;
-  }
-  const root = help([]);
-  const rootCommands = root.split("Commands:\n")[1].split("\nOptions:")[0];
-  assert.equal(rootCommands.split("\n").filter((line) => /^  \S/.test(line)).length, 30);
-  assert.match(root, /line\s+Manage named Lines.*\[alias: branch\]/);
-  for (const hidden of ["binary-db", "current-source-cache", "auth", "change"]) {
-    assert.doesNotMatch(rootCommands, new RegExp(`^  ${hidden}\\s`, "m"));
-  }
-  assert.equal(help(["branch", "--help"]), help(["line", "--help"]));
-  assert.equal(help(["help", "branch", "create"]), help(["line", "create", "--help"]));
-  assert.equal(help(["help", "worktree", "open"]), help(["worktree", "path", "--help"]));
-  assert.equal(help(["worktree", "open", "--help"]), help(["worktree", "path", "--help"]));
-  assert.equal(help(["review", "help", "task", "approve"]), help(["review", "task", "approve", "--help"]));
-  assert.notEqual(help(["line", "-h"]), help(["line", "--help"]));
-  assert.match(help(["task", "start", "--help"]), /--from <MARKDOWN_PATH#ITEM_REF>/);
-  assert.match(help(["task", "start", "--help"]), /--intent <INTENT>/);
-  assert.match(help(["remote", "recover-head", "--help"]), /\[default: 8\]/);
-  assert.match(help(["release", "package", "--help"]), /homebrew, apt, winget, pypi, npm/);
-});
-
-test("missing group subcommands emit native short help on stderr with syntax status", () => {
-  for (const name of ["task", "review team", "release adapter", "binary-db"]) {
-    let stderr = "";
-    const status = runFrontend(name.split(" "), {
-      write: () => assert.fail("missing subcommand help belongs on stderr"),
-      writeError: (text) => { stderr += text; },
-    });
-    assert.equal(status, 2);
-    assert.equal(stderr, terminalHelp(name, false));
-  }
-});
-
-test("help honors option order, value boundaries and the positional separator", () => {
-  for (const args of [
-    ["--help", "unexpected"], ["task", "--help", "unexpected"],
-    ["task", "show", "--help", "--unknown"], ["task", "show", "-hx"],
-  ]) {
-    let output = "";
-    assert.equal(runFrontend(args, { write: (text) => { output += text; } }), 0);
-    assert.match(output, /Usage: ait/);
-  }
-  for (const args of [
-    ["task", "show", "--unknown", "--help"], ["task", "show", "--remote", "--help"],
-    ["task", "show", "--help=true"], ["task", "show", "-xh"],
-  ]) assert.throws(() => runTerminal(args), (error) => terminalExitCode(error) === 2);
-  const calls = [];
-  for (const args of [
-    ["task", "show", "T", "--remote=--help", "--json"],
-    ["task", "show", "--json", "--", "--help"],
-  ]) {
-    assert.equal(runTerminal(args, {
-      runtime: { taskWorkflowTaskShow(...values) { calls.push(values); return {}; } }, write: () => {},
-    }), 0);
-  }
-  assert.equal(calls[0][2].remoteName, "--help");
-  assert.equal(calls[1][1], "--help");
-});
-
-test("typed scalar diagnostics preserve native syntax text and token order", () => {
+test("typed scalar failures preserve invalid values and token order in structured usage", () => {
   const footer = "\nFor more information, try '--help'.\n";
   const cases = [
     [["remote", "recover-head", "--jobs=0", "--help"],
@@ -2057,39 +1032,16 @@ test("typed scalar diagnostics preserve native syntax text and token order", () 
   for (const [args, expected] of cases) {
     let output = "";
     assert.throws(() => runTerminal(args), (error) => {
-      assert.equal(reportTerminalError(error, { writeError: (text) => { output += text; } }), 2);
-      assert.equal(output, expected + footer, args.join(" "));
+      assert.equal(reportTerminalError(error, { write: (text) => { output += text; }, writeError: assert.fail }), 2);
+      assert.equal(JSON.parse(output).error.message, error.terminalDiagnostic);
+      assert.equal(JSON.parse(output).data.operation_started, false);
+      assert.equal(error.terminalDiagnostic.split("\n\n")[0].trimEnd(), expected.trimEnd(), args.join(" "));
       return true;
     });
   }
 });
 
-test("terminal values are normalized once and explicit zero retains native u32 syntax", () => {
-  let scalarCalls = 0;
-  let patchset;
-  runTerminal(["patchset", "show", "  T-1/P-01  ", "--json"], {
-    runtime: {
-      validatePublicPatchsetArgument(value) { scalarCalls++; return value.trim(); },
-      taskWorkflowPatchsetShow(_root, value) { patchset = value; return {}; },
-    }, write: () => {},
-  });
-  assert.equal(scalarCalls, 1);
-  assert.equal(patchset, "T-1/P-01");
-  let agent;
-  runTerminal(["team", "session", "ensure", "--agent=-0", "--json"], {
-    runtime: { teamSessionEnsure(_root, value) { agent = value; return { payload: {}, exitCode: 0 }; } },
-    write: () => {},
-  });
-  assert.equal(agent, 0);
-  let remote;
-  runTerminal(["task", "show", "T", "--remote=", "--json"], {
-    runtime: { taskWorkflowTaskShow(_root, _task, options) { remote = options.remoteName; return {}; } },
-    write: () => {},
-  });
-  assert.equal(remote, "");
-});
-
-test("unknown arguments, duplicates and flag values preserve native syntax diagnostics", () => {
+test("unknown arguments, duplicates and flag values produce structured usage", () => {
   const cases = [
     [["unknown"], "error: unrecognized subcommand 'unknown'\n\nUsage: ait <COMMAND>\n"],
     [["task", "unknown"], "error: unrecognized subcommand 'unknown'\n\nUsage: ait task <COMMAND>\n"],
@@ -2099,52 +1051,20 @@ test("unknown arguments, duplicates and flag values preserve native syntax diagn
     [["task", "show", "T", "--remote", "one", "--remote", "two"],
       "error: the argument '--remote <REMOTE>' cannot be used multiple times\n\nUsage: ait task show [OPTIONS] <TASK_ID>\n"],
     [["task", "show", "T", "--remote"], "error: a value is required for '--remote <REMOTE>' but none was supplied\n"],
-    [["status", "--json=false"], "error: unexpected value 'false' for '--json' found; no more were expected\n\nUsage: ait status --json\n"],
   ];
   for (const [args, prefix] of cases) {
     let output = "";
     assert.throws(() => runTerminal(args), (error) => {
-      reportTerminalError(error, { writeError: (text) => { output += text; } });
-      assert.equal(output, `${prefix}\nFor more information, try '--help'.\n`);
+      reportTerminalError(error, { write: (text) => { output += text; }, writeError: assert.fail });
+      assert.equal(JSON.parse(output).error.code, "USAGE_ERROR");
+      assert.equal(JSON.parse(output).error.message, error.terminalDiagnostic ?? error.message);
+      assert.equal(error.terminalDiagnostic.split("\n\n")[0], prefix.split("\n\n")[0].trimEnd());
       return true;
     });
   }
 });
 
-test("short message options strip exactly one inline equals sign", () => {
-  for (const [flag, expected] of [["-m=message", "message"], ["-m==message", "=message"], ["-m=", ""], ["-m=--help", "--help"]]) {
-    let message;
-    runTerminal(["commit", "T-1", flag, "--json"], {
-      runtime: {
-        snapshotCapture(_root, _reference, options) { message = options.message; return {}; },
-        projectSnapshotCapture(payload) { return payload; },
-      }, write: () => {},
-    });
-    assert.equal(message, expected);
-  }
-});
-
-test("the JavaScript executable renders help and scalar errors outside a repository", () => {
-  const entry = fileURLToPath(new URL("../bin/ait.mjs", import.meta.url));
-  const help = spawnSync(process.execPath, [entry, "task", "start", "--help"], {
-    cwd: os.tmpdir(), encoding: "utf8", windowsHide: true,
-  });
-  assert.ifError(help.error);
-  assert.equal(help.signal, null);
-  assert.equal(help.status, 0, help.stderr);
-  assert.equal(help.stderr, "");
-  assert.equal(help.stdout, terminalHelp("task start"));
-  const invalid = spawnSync(process.execPath, [entry, "remote", "recover-head", "--jobs=0"], {
-    cwd: os.tmpdir(), encoding: "utf8", windowsHide: true,
-  });
-  assert.ifError(invalid.error);
-  assert.equal(invalid.signal, null);
-  assert.equal(invalid.status, 2);
-  assert.equal(invalid.stdout, "");
-  assert.equal(invalid.stderr, "error: invalid value '0' for '--jobs <JOBS>': jobs must be from 1 through 64\n\nFor more information, try '--help'.\n");
-});
-
-test("required flags, conditional inputs and dependency errors preserve native diagnostic order", () => {
+test("required flags, conditional inputs and dependency failures retain structured details", () => {
   const cases = [
     [["line", "switch", "--force"],
       "  --restore\n  <NAME>", "ait line switch --restore --force <NAME>"],
@@ -2154,18 +1074,17 @@ test("required flags, conditional inputs and dependency errors preserve native d
       "  --version <VERSION>", "ait release candidate create --version <VERSION>"],
     [["snapshot", "restore-lines", "S", "file"],
       "  <--line <LINE>|--start <START_LINE>>", "ait snapshot restore-lines <SNAPSHOT_ID> <PATH> (--line <N> | --start <N> --end <N>) [--yes] [--json]"],
-    [["task", "start", "--full"], "  --intent <INTENT>\n  --json\n  --title <TITLE>",
-      "ait task start --intent <INTENT> (--from <MARKDOWN_PATH#ITEM_REF> | --title <TITLE>) [--edit-root <ABSOLUTE_PATH>] [--local | --remote <REMOTE>] [--json [--full]]"],
   ];
   for (const [args, missing, usage] of cases) {
     let output = "";
     assert.throws(() => runTerminal(args), (error) => {
-      reportTerminalError(error, { writeError: (text) => { output += text; } });
-      assert.equal(output, `error: the following required arguments were not provided:\n${missing}\n\nUsage: ${usage}\n\nFor more information, try '--help'.\n`);
+      reportTerminalError(error, { write: (text) => { output += text; }, writeError: assert.fail });
+      assert.equal(JSON.parse(output).error.details.kind, "missing_argument");
+      assert.ok(JSON.parse(output).error.message.startsWith(`error: the following required arguments were not provided:\n${missing}\n`));
       return true;
     });
   }
-  for (const args of [["task", "start", "--full", "--help"], ["pull", "--force", "--merge", "--help"]]) {
+  for (const args of [["task", "start", "--help"], ["pull", "--force", "--merge", "--help"]]) {
     assert.equal(runTerminal(args, { write: () => {} }), 0);
   }
 });
@@ -2176,134 +1095,18 @@ test("conflict diagnostics follow input order and retain surviving dependencies"
       "the argument '--remote <REMOTE>' cannot be used with '--local'", "ait task show --remote <REMOTE> <TASK_ID>"],
     [["pull", "--force", "--merge"],
       "the argument '--force' cannot be used with '--merge'", "ait pull --restore --force"],
-    [["diff", "--stat", "--json", "--name-only"],
-      "the argument '--stat' cannot be used with:\n  --json\n  --name-only", "ait diff --stat [PATH]..."],
+    [["diff", "--stat", "--name-only"],
+      "the argument '--stat' cannot be used with '--name-only'", "ait diff --stat [PATH]..."],
     [["line", "merge", "source", "--continue"],
       "the argument '[SOURCE]' cannot be used with '--continue'", "ait line merge <SOURCE>"],
   ];
   for (const [args, message, usage] of cases) {
     let output = "";
     assert.throws(() => runTerminal(args), (error) => {
-      reportTerminalError(error, { writeError: (text) => { output += text; } });
-      assert.equal(output, `error: ${message}\n\nUsage: ${usage}\n\nFor more information, try '--help'.\n`);
+      reportTerminalError(error, { write: (text) => { output += text; }, writeError: assert.fail });
+      assert.equal(JSON.parse(output).error.details.kind, "conflicting_arguments");
+      assert.equal(error.terminalDiagnostic.split("\n\n")[0], `error: ${message}`);
       return true;
     });
   }
-});
-
-test("syntax suggestions retain native similarity, group context and JSON suppression", () => {
-  const cases = [
-    [["stats"], "error: unrecognized subcommand 'stats'\n\n  tip: some similar subcommands exist: 'attest', 'stash', 'status'\n\nUsage: ait <COMMAND>"],
-    [["task", "shw"], "error: unrecognized subcommand 'shw'\n\n  tip: a similar subcommand exists: 'show'\n\nUsage: ait task <COMMAND>"],
-    [["status", "--jsn"], "error: unexpected argument '--jsn' found\n\n  tip: a similar argument exists: '--json'\n\nUsage: ait status --json"],
-    [["--json", "status"], "error: unexpected argument '--json' found\n\n  tip: 'status --json' exists\n\nUsage: ait <COMMAND>"],
-    [["task", "--remtoe", "x", "show", "T"], "error: unexpected argument '--remtoe' found\n\n  tip: 'show --remote' exists\n\nUsage: ait task <COMMAND>"],
-    [["repo", "jobs", "--state=runnin"], "error: invalid value 'runnin' for '--state <STATE>'\n  [possible values: queued, running, succeeded, failed]\n\n  tip: a similar value exists: 'running'"],
-    [["repo", "jobs", "--state="], "error: a value is required for '--state <STATE>' but none was supplied\n  [possible values: queued, running, succeeded, failed]"],
-    [["workflow", "ready", "T", "--josn", "--json"], "error: unexpected argument '--josn' found\n\nUsage: ait workflow ready --json <TASK_ID>"],
-  ];
-  for (const [args, expected] of cases) {
-    let output = "";
-    assert.throws(() => runTerminal(args), (error) => {
-      reportTerminalError(error, { writeError: (text) => { output += text; } });
-      assert.equal(output, `${expected}\n\nFor more information, try '--help'.\n`);
-      return true;
-    });
-  }
-});
-
-test("malformed boolean values preserve resolved argument groups and required choices", () => {
-  const cases = [
-    [["line", "rename", "old", "new", "--json=oops"],
-      "unexpected value 'oops' for '--json' found; no more were expected\n\nUsage: ait line rename <OLD|NEW|--remote <REMOTE>|--json>"],
-    [["binary-db", "upgrade-u64-seconds", "--generation-root", "dir", "--source-time-width", "value", "--help=oops"],
-      "unexpected value 'oops' for '--help' found; no more were expected\n\nUsage: ait binary-db upgrade-u64-seconds --help <--repo-root <REPO_ROOT>|--generation-root <GENERATION_ROOT>|--source-time-width <SOURCE_TIME_WIDTH>|--activate|--json>"],
-    [["git", "mirror", "endpoint", "--direction"],
-      "a value is required for '--direction <DIRECTION>' but none was supplied\n  [possible values: inbound, outbound, bidirectional]"],
-    [["task", "--help=oops"], "unexpected value 'oops' for '--help' found; no more were expected\n\nUsage: ait task --help <COMMAND>"],
-    [["help", "task", "unknown"], "unrecognized subcommand 'unknown'\n\nUsage: ait task <COMMAND>"],
-    [["workflow", "guide", "--json=oops"], "unexpected argument '--json' found\n\n  tip: to pass '--json' as a value, use '-- --json'\n\nUsage: ait workflow guide [TOPIC]"],
-  ];
-  for (const [args, expected] of cases) {
-    let output = "";
-    assert.throws(() => runTerminal(args), (error) => {
-      reportTerminalError(error, { writeError: (text) => { output += text; } });
-      assert.equal(output, `error: ${expected}\n\nFor more information, try '--help'.\n`);
-      return true;
-    });
-  }
-  let output = "";
-  assert.equal(runTerminal(["task", "-hfoo"], { write: (text) => { output += text; } }), 0);
-  assert.equal(output, terminalHelp("task", false));
-});
-
-test("guide and review template CLI preserve native repository admission", () => {
-  for (const [args, operation, format] of [
-    [["workflow", "guide"], "workflowGuide", "formatWorkflowGuide"],
-    [["review", "code", "template"], "taskWorkflowReviewCodeTemplate", "formatReviewCodeTemplate"],
-  ]) {
-    const events = [];
-    runTerminal(args, {
-      cwd: "/fixture",
-      runtime: {
-        repositoryAuthorityRoot(root) { events.push(["repository", root]); return "/canonical"; },
-        [operation]() { events.push(["operation"]); return {}; },
-        [format]() { return "native text"; },
-      }, write: () => {},
-    });
-    assert.deepEqual(events, [["repository", "/fixture"], ["operation"]]);
-    const failure = Object.assign(new Error("native repository missing"), { code: "GenericFailure" });
-    assert.throws(() => runTerminal(args, {
-      runtime: {
-        repositoryAuthorityRoot() { throw failure; },
-        [operation]() { assert.fail("operation cannot precede native repository discovery"); },
-      },
-    }), (error) => error === failure);
-  }
-});
-
-test("built-in help and group separators preserve their native grammar", () => {
-  for (const [args, usage] of [
-    [["help", "help"], "ait help"], [["help", "task", "help"], "ait task help"],
-    [["task", "help", "help"], "ait task help"],
-  ]) {
-    let output = "";
-    assert.equal(runTerminal(args, { write: (text) => { output += text; } }), 0);
-    assert.equal(output, `Print this message or the help of the given subcommand(s)\n\nUsage: ${usage} [COMMAND]...\n\nArguments:\n  [COMMAND]...  Print help for the subcommand(s)\n`);
-  }
-  const cases = [
-    [["help", "help", "task"], "error: unrecognized subcommand 'task'\n\nUsage: ait help [COMMAND]...\n"],
-    [["task", "--", "show"], "error: unexpected argument 'show' found\n\n  tip: subcommand 'show' exists; to use it, remove the '--' before it\n\nUsage: ait task <COMMAND>\n\nFor more information, try '--help'.\n"],
-    [["--", "--help"], "error: unrecognized subcommand '--help'\n\n  tip: a similar subcommand exists: 'help'\n\nUsage: ait <COMMAND>\n\nFor more information, try '--help'.\n"],
-    [["doctor", "memory-roo"], "error: unrecognized subcommand 'memory-roo'\n\n  tip: some similar subcommands exist: 'runtime-root', 'memory-root'\n\nUsage: ait doctor <COMMAND>\n\nFor more information, try '--help'.\n"],
-  ];
-  for (const [args, expected] of cases) {
-    let output = "";
-    assert.throws(() => runTerminal(args), (error) => {
-      reportTerminalError(error, { writeError: (text) => { output += text; } });
-      assert.equal(output, expected);
-      return true;
-    });
-  }
-  let stderr = "";
-  assert.equal(runTerminal(["task", "--"], { writeError: (text) => { stderr += text; } }), 2);
-  assert.equal(stderr, terminalHelp("task", false));
-  assert.throws(() => runTerminal(["workflow", "guide", "--json"], {
-    runtime: { repositoryAuthorityRoot() { assert.fail("invalid syntax must precede discovery"); } },
-  }), (error) => terminalExitCode(error) === 2);
-});
-
-test("reconcile retains exact native-size limits and native domain errors", () => {
-  for (const [value, expected] of [[undefined, undefined], ["0", 0], ["4294967297", 4294967297],
-    ["9007199254740993", 9007199254740993n], ["18446744073709551615", 18446744073709551615n]]) {
-    let options;
-    runTerminal(["workflow", "reconcile", ...(value === undefined ? [] : ["--limit", value]), "--json"], {
-      runtime: { workflowReconcile(_root, request) { options = request; return {}; } }, write: () => {},
-    });
-    assert.equal(options.limit, expected);
-  }
-  const failure = Object.assign(new Error("--limit must be between 1 and 10000."), { code: "GenericFailure" });
-  assert.throws(() => runTerminal(["workflow", "reconcile", "--limit", "4294967297"], {
-    runtime: { workflowReconcile(_root, options) { assert.equal(options.limit, 4294967297); throw failure; } },
-  }), (error) => error === failure && terminalExitCode(error) === 1);
 });

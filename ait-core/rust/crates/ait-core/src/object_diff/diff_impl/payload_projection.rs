@@ -27,40 +27,26 @@ pub(super) fn rename_hint_json(hint: RenameHint) -> JsonValue {
     })
 }
 
-pub(in crate::object_diff) fn maybe_add_text_diff_from_blob_bytes(
+pub(in crate::object_diff) fn text_diff_for_changed_rows(
     blob_bytes_by_id: &BTreeMap<String, Vec<u8>>,
     path: &str,
-    old_row: &SnapshotFileRow,
-    new_row: &SnapshotFileRow,
+    old_row: Option<&SnapshotFileRow>,
+    new_row: Option<&SnapshotFileRow>,
     old_snapshot_id: Option<&str>,
     new_snapshot_id: Option<&str>,
     max_bytes: usize,
 ) -> TextDiffPayload {
-    let Some(old_blob_id) = old_row.blob_id.as_ref() else {
-        return TextDiffPayload {
-            status: "unavailable",
-            insertions: 0,
-            deletions: 0,
-            text: None,
-        };
+    let bytes = |row: Option<&SnapshotFileRow>| -> Option<&[u8]> {
+        match row {
+            None => Some(&[]),
+            Some(row) => row
+                .blob_id
+                .as_ref()
+                .and_then(|id| blob_bytes_by_id.get(id))
+                .map(Vec::as_slice),
+        }
     };
-    let Some(new_blob_id) = new_row.blob_id.as_ref() else {
-        return TextDiffPayload {
-            status: "unavailable",
-            insertions: 0,
-            deletions: 0,
-            text: None,
-        };
-    };
-    let Some(old_data) = blob_bytes_by_id.get(old_blob_id) else {
-        return TextDiffPayload {
-            status: "unavailable",
-            insertions: 0,
-            deletions: 0,
-            text: None,
-        };
-    };
-    let Some(new_data) = blob_bytes_by_id.get(new_blob_id) else {
+    let (Some(old_data), Some(new_data)) = (bytes(old_row), bytes(new_row)) else {
         return TextDiffPayload {
             status: "unavailable",
             insertions: 0,
@@ -95,6 +81,27 @@ pub(in crate::object_diff) fn maybe_add_text_diff_from_blob_bytes(
     )
 }
 
+#[cfg(test)]
+pub(in crate::object_diff) fn maybe_add_text_diff_from_blob_bytes(
+    blob_bytes_by_id: &BTreeMap<String, Vec<u8>>,
+    path: &str,
+    old_row: &SnapshotFileRow,
+    new_row: &SnapshotFileRow,
+    old_snapshot_id: Option<&str>,
+    new_snapshot_id: Option<&str>,
+    max_bytes: usize,
+) -> TextDiffPayload {
+    text_diff_for_changed_rows(
+        blob_bytes_by_id,
+        path,
+        Some(old_row),
+        Some(new_row),
+        old_snapshot_id,
+        new_snapshot_id,
+        max_bytes,
+    )
+}
+
 pub(in crate::object_diff) fn safe_decode_text(
     data: &[u8],
     max_bytes: usize,
@@ -107,7 +114,7 @@ pub(in crate::object_diff) fn safe_decode_text(
     }
     match String::from_utf8(data.to_vec()) {
         Ok(text) => (true, Some(text), None),
-        Err(_) => (false, None, Some("binary")),
+        Err(_) => (false, None, Some("invalid_encoding")),
     }
 }
 

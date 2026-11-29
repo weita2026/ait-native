@@ -1,5 +1,5 @@
 use super::*;
-use crate::workflow_package::{WORKFLOW_PACKAGE_MEDIA_TYPE, WorkflowPackageReference};
+use crate::workflow_package::WorkflowPackageReference;
 
 pub(super) struct ClaimedSourceProvider<'a> {
     pub(super) client: &'a ServerClient,
@@ -37,16 +37,18 @@ impl RemoteSnapshotProvider for ClaimedSourceProvider<'_> {
     ) -> Result<u64, RunnerError> {
         let proof = &self.claim.proof;
         proof.validate().map_err(RunnerError::InvalidRequest)?;
-        let matches_claim = matches!(&self.claim.request.source,
-            SourceSpec::WorkflowPackage { repository_index, package_hash, base_snapshot_id, revision_snapshot_id }
-            if *repository_index == source.key.repository_index && package_hash == &source.package_hash
-                && base_snapshot_id == &source.base_snapshot_id && revision_snapshot_id == &source.revision_snapshot_id);
-        if source.key != proof.key() || !matches_claim {
+        let claimed = self
+            .claim
+            .request
+            .source
+            .workflow_package_reference(proof.key());
+        if claimed.as_ref() != Some(source) {
             return Err(RunnerError::InvalidRequest(
                 "workflow_package source does not match the original claimed Job".into(),
             ));
         }
         self.control.check()?;
+        let media_type = source.format.media_type();
         let url = format!(
             "{}/v1/native/repository-authorities/{}/worker-jobs/{}",
             self.client.base_url, proof.repository_index, proof.worker_job_index
@@ -57,7 +59,7 @@ impl RemoteSnapshotProvider for ClaimedSourceProvider<'_> {
                 self.client
                     .client
                     .get(url)
-                    .header(reqwest::header::ACCEPT, WORKFLOW_PACKAGE_MEDIA_TYPE)
+                    .header(reqwest::header::ACCEPT, media_type)
                     .header("X-Ait-Package-Sha256", &source.package_hash)
                     .header(
                         "X-Ait-Worker-Attempt-Count",
@@ -90,7 +92,7 @@ impl RemoteSnapshotProvider for ClaimedSourceProvider<'_> {
                 .ok()
                 .and_then(|text| text.split(';').next())
                 .map(str::trim)
-                != Some(WORKFLOW_PACKAGE_MEDIA_TYPE)
+                != Some(media_type)
             || hashes.len() != 1
             || hashes[0].to_str().ok() != Some(source.package_hash.as_str())
             || response

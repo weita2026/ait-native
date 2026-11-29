@@ -82,15 +82,15 @@ fn native_worktree_capture_authority_show_ordinary_json_selects_named_and_curren
     config["default_remote"] = json!("unrelated-default");
     write_file(&config_path, &encode_json_pretty(&config));
     set_capture_test_pin(root, &capture_test_pin());
-    let before_snapshots = json_output(root, &["snapshot", "list", "--json"]);
-    let before_lines = json_output(root, &["line", "list", "--all", "--json"]);
+    let before_snapshots = json_output(root, &["snapshot", "list", ])["items"].clone();
+    let before_lines = json_output(root, &["line", "list", "--all", ])["items"].clone();
     let before_config = fs::read(root.join(".ait/config.json")).unwrap();
     for (cwd, args) in [
-        (root, vec!["worktree", "show", "capture-selected", "--json"]),
-        (selected.as_path(), vec!["worktree", "show", "--json"]),
+        (root, vec!["worktree", "show", "capture-selected", ]),
+        (selected.as_path(), vec!["worktree", "show", ]),
         (
             other.as_path(),
-            vec!["worktree", "show", "capture-selected", "--json"],
+            vec!["worktree", "show", "capture-selected", ],
         ),
     ] {
         // Call the executable directly: no helper may add --full or bypass stdout rendering.
@@ -101,7 +101,7 @@ fn native_worktree_capture_authority_show_ordinary_json_selects_named_and_curren
             String::from_utf8_lossy(&output.stderr)
         );
         assert_capture_test_no_secrets(&output);
-        let payload = parse_json_bytes(&output.stdout);
+        let payload = parse_cli_json_bytes(&output.stdout);
         assert_eq!(payload["name"], json!("capture-selected"));
         assert_eq!(
             payload["capture_authority"],
@@ -109,29 +109,32 @@ fn native_worktree_capture_authority_show_ordinary_json_selects_named_and_curren
                 "remote_name": "origin", "repository_index": FIXTURE_REPOSITORY_INDEX,
             })
         );
-        assert_eq!(payload["current_line"], json!("feature/capture-selected"));
-        assert_eq!(payload["head_snapshot_id"], json!(FIXTURE_BASE_SNAPSHOT_ID));
+        assert_eq!(payload["current_branch"], json!("feature/capture-selected"));
+        assert_eq!(
+            payload["head_commit_id"],
+            json!(public_id(FIXTURE_BASE_SNAPSHOT_ID))
+        );
         assert!(payload.get("bound_task_id").is_some());
     }
-    let other_payload = json_output(&other, &["worktree", "show", "--json"]);
+    let other_payload = json_output(&other, &["worktree", "show", ]);
     assert_eq!(other_payload["name"], json!("capture-other"));
     assert!(other_payload
         .as_object()
         .unwrap()
         .contains_key("capture_authority"));
     assert_eq!(other_payload["capture_authority"], JsonValue::Null);
-    let list = json_output(root, &["worktree", "list", "--json"]);
+    let list = json_output(root, &["worktree", "list", ])["items"].clone();
     assert!(list
         .as_array()
         .unwrap()
         .iter()
         .all(|row| row.get("capture_authority").is_none()));
     assert_eq!(
-        json_output(root, &["snapshot", "list", "--json"]),
+        json_output(root, &["snapshot", "list", ])["items"].clone(),
         before_snapshots
     );
     assert_eq!(
-        json_output(root, &["line", "list", "--all", "--json"]),
+        json_output(root, &["line", "list", "--all", ])["items"].clone(),
         before_lines
     );
     assert_eq!(
@@ -194,13 +197,14 @@ fn native_worktree_capture_authority_show_rejects_partial_and_malformed_pins() {
         set_capture_test_pin(root, &pin);
         let output = command_output_with_env(
             root,
-            &["worktree", "show", "capture-selected", "--json"],
+            &["worktree", "show", "capture-selected", ],
             &[],
         );
         assert!(!output.status.success(), "accepted malformed pin: {pin}");
-        assert!(output.stdout.is_empty());
+        assert_eq!(parse_json_bytes(&output.stdout)["outcome"], "error");
+        assert!(output.stderr.is_empty());
         assert_capture_test_no_secrets(&output);
-        assert!(String::from_utf8_lossy(&output.stderr).contains("Verify its pinned authority"));
+        assert!(cli_error_text(&output).contains("Verify its pinned authority"));
         let stored = parse_json_file(root.join(".ait/worktrees/capture-selected.json"));
         for (key, value) in pin.as_object().unwrap() {
             assert_eq!(&stored[key], value, "read command repaired {key}");
@@ -218,12 +222,13 @@ fn native_worktree_capture_authority_show_rejects_selected_identity_mismatch() {
     write_file(&overlay_path, &encode_json_pretty(&overlay));
     let output = command_output_with_env(
         temp.path(),
-        &["worktree", "show", "capture-selected", "--json"],
+        &["worktree", "show", "capture-selected", ],
         &[],
     );
     assert!(!output.status.success());
-    assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("Repository identity does not match"));
+    assert_eq!(parse_json_bytes(&output.stdout)["outcome"], "error");
+    assert!(output.stderr.is_empty());
+    assert!(cli_error_text(&output).contains("Repository identity does not match"));
     assert_capture_test_no_secrets(&output);
 }
 
@@ -244,9 +249,10 @@ fn native_worktree_capture_authority_show_rejects_authority_mismatches_and_accep
         let mut pin = capture_test_pin();
         pin[key] = mismatch;
         set_capture_test_pin(root, &pin);
-        let output = command_output_with_env(&selected, &["worktree", "show", "--json"], &[]);
+        let output = command_output_with_env(&selected, &["worktree", "show", ], &[]);
         assert!(!output.status.success());
-        assert!(output.stdout.is_empty());
+        assert_eq!(parse_json_bytes(&output.stdout)["outcome"], "error");
+        assert!(output.stderr.is_empty());
         assert_capture_test_no_secrets(&output);
     }
     let config_path = root.join(".ait/config.json");
@@ -256,7 +262,7 @@ fn native_worktree_capture_authority_show_rejects_authority_mismatches_and_accep
     let mut pin = capture_test_pin();
     pin["capture_repository_index"] = json!(0);
     set_capture_test_pin(root, &pin);
-    let payload = json_output(root, &["worktree", "show", "capture-selected", "--json"]);
+    let payload = json_output(root, &["worktree", "show", "capture-selected", ]);
     assert_eq!(
         payload["capture_authority"],
         json!({"remote_name": "origin", "repository_index": 0})
@@ -265,7 +271,7 @@ fn native_worktree_capture_authority_show_rejects_authority_mismatches_and_accep
     write_file(&config_path, &encode_json_pretty(&config));
     let output = command_output_with_env(
         root,
-        &["worktree", "show", "capture-selected", "--json"],
+        &["worktree", "show", "capture-selected", ],
         &[],
     );
     assert!(!output.status.success());
@@ -305,7 +311,7 @@ fn native_worktree_capture_authority_show_has_no_remote_requests() {
     set_capture_test_pin(temp.path(), &pin);
     let output = command_output_with_env(
         temp.path(),
-        &["worktree", "show", "capture-selected", "--json"],
+        &["worktree", "show", "capture-selected", ],
         &[],
     );
     stopped.store(true, Ordering::SeqCst);

@@ -379,7 +379,7 @@ impl AuthorityFixture {
                 &self.local.entry,
                 &self.local.target,
                 None,
-                None,
+                Some("Publish completed fixture history"),
             )
             .map(Some)
         } else {
@@ -455,13 +455,13 @@ fn six_mapped_receipts_allow_off_dag_checkpoints_and_an_unmapped_existing_suffix
     );
     assert_eq!(
         reads.iter().filter(|p| p.ends_with("/patchsets")).count(),
-        6
+        0
     );
     assert!(prepared.mappings.last().unwrap().remote_task_id.is_none());
 }
 
 #[test]
-fn source_authority_rejects_wrong_or_ambiguous_typed_receipts() {
+fn source_authority_does_not_use_receipt_descriptions_or_receipt_lists() {
     for field in [
         "local_task_id",
         "task_id",
@@ -481,7 +481,9 @@ fn source_authority_rejects_wrong_or_ambiguous_typed_receipts() {
                 json!("wrong")
             }
         });
-        assert!(fixture.run(false).0.is_err(), "{field}");
+        let (result, reads) = fixture.run(false);
+        assert!(result.is_ok(), "{field}");
+        assert!(reads.iter().all(|path| !path.contains("/patchsets")));
     }
     let mut fixture = AuthorityFixture::new(1, false);
     let row = fixture.rows[&fixture.receipt_paths[0]].value();
@@ -498,7 +500,9 @@ fn source_authority_rejects_wrong_or_ambiguous_typed_receipts() {
         fixture.receipt_paths[0].replace("P-03", "P-04"),
         Reply::json(duplicate),
     );
-    assert!(fixture.run(false).0.err().unwrap().contains("ambiguous"));
+    let (result, reads) = fixture.run(false);
+    assert!(result.is_ok());
+    assert!(reads.iter().all(|path| !path.contains("/patchsets")));
 }
 
 #[test]
@@ -587,7 +591,7 @@ fn mapped_changes_need_their_own_current_owner_and_preserve_unmapped_changes() {
 }
 
 #[test]
-fn source_receipt_numeric_projection_and_original_time_must_agree() {
+fn unused_receipt_projection_cannot_override_native_task_and_snapshot_witnesses() {
     for field in [
         "repository_index",
         "task_id",
@@ -608,7 +612,9 @@ fn source_receipt_numeric_projection_and_original_time_must_agree() {
             _ => json!("different"),
         };
         fixture.rows.insert(p, Reply::json(row));
-        assert!(fixture.run(false).0.is_err(), "{field}");
+        let (result, reads) = fixture.run(false);
+        assert!(result.is_ok(), "{field}");
+        assert!(reads.iter().all(|path| !path.contains("/patchsets")));
     }
     for field in ["repository_index", "task_id"] {
         let mut fixture = AuthorityFixture::new(1, false);

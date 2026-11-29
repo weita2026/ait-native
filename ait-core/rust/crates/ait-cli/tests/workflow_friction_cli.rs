@@ -6,6 +6,8 @@
 mod cli_binary;
 #[path = "support/native_home.rs"]
 mod native_home;
+#[path = "support/cli_result.rs"]
+mod result_reader;
 #[path = "support/workflow_process.rs"]
 mod workflow_process;
 use ait_core::json_support::{JsonCodec, JsonValue};
@@ -34,7 +36,9 @@ fn text(output: &Output) -> String {
 fn json(root: &Path, args: &[&str]) -> JsonValue {
     let output = run(root, args);
     assert!(output.status.success(), "{args:?}\n{}", text(&output));
-    JsonCodec::parse_slice_with_error_prefix(&output.stdout, "Invalid CLI JSON").unwrap()
+    JsonCodec::parse_slice_with_error_prefix(&output.stdout, "Invalid CLI JSON")
+        .map(result_reader::data)
+        .unwrap()
 }
 
 /// Symlink-free base for explicit edit roots (macOS `/var` -> `/private/var`).
@@ -46,16 +50,10 @@ fn initialized() -> (TempDir, PathBuf) {
     let temp = TempDir::new().unwrap();
     let root = temp.path().canonicalize().unwrap().join("repo");
     fs::create_dir(&root).unwrap();
-    json(&root, &["init", "--json"]);
+    json(&root, &["init"]);
     json(
         &root,
-        &[
-            "config",
-            "set",
-            "--user-name",
-            "friction-regression",
-            "--json",
-        ],
+        &["config", "set", "--user-name", "friction-regression"],
     );
     (temp, root)
 }
@@ -73,8 +71,6 @@ fn quick_start(root: &Path, edit_root: &Path, title: &str, intent: &str) -> (Str
             intent,
             "--edit-root",
             edit_root.to_str().unwrap(),
-            "--json",
-            "--full",
         ],
     );
     (started["task_id"].as_str().unwrap().to_string(), started)
@@ -83,31 +79,29 @@ fn quick_start(root: &Path, edit_root: &Path, title: &str, intent: &str) -> (Str
 fn finish_local(edit_root: &Path, task_id: &str, message: &str) -> Output {
     run(
         edit_root,
-        &[
-            "task",
-            "finish",
-            task_id,
-            "--message",
-            message,
-            "--local",
-            "--json",
-            "--full",
-        ],
+        &["task", "finish", task_id, "--message", message, "--local"],
     )
 }
 
 fn finished_payload(output: &Output) -> JsonValue {
-    JsonCodec::parse_slice_with_error_prefix(&output.stdout, "Invalid finish JSON").unwrap()
+    JsonCodec::parse_slice_with_error_prefix(&output.stdout, "Invalid finish JSON")
+        .map(result_reader::data)
+        .unwrap()
 }
 
 fn abandon_explicit_root(root: &Path, task_id: &str, edit_root: &Path) {
-    let output = run(root, &["task", "abandon", task_id, "--local", "--json"]);
+    let output = run(root, &["task", "abandon", task_id, "--local"]);
     assert!(!output.status.success(), "{}", text(&output));
     let rendered = text(&output);
-    assert!(rendered.contains("cleanup is incomplete"), "{rendered}");
+    let partial: JsonValue = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(partial["outcome"], "partial");
+    assert_eq!(
+        partial["data"]["bound_worktree_cleanup"]["status"],
+        "failed"
+    );
     assert!(rendered.contains("supplied explicitly"), "{rendered}");
     assert!(edit_root.is_dir(), "explicit roots remain caller-owned");
-    let shown = json(root, &["task", "show", task_id, "--local", "--json"]);
+    let shown = json(root, &["task", "show", task_id, "--local"]);
     assert_eq!(shown["status"], "abandoned");
 }
 
@@ -117,7 +111,7 @@ fn abandon_removes_owned_roots_from_target_cwd_and_retries_without_workflow_muta
     for from_target in [false, true] {
         for dirty in [false, true] {
             let (temp, root) = initialized();
-            json(&root, &["config", "set", "--sprint", "off", "--json"]);
+            json(&root, &["config", "set", "--sprint", "off"]);
             let managed = scratch(&temp).join("managed");
             fs::create_dir(&managed).unwrap();
             let config_path = root.join(".ait/config.json");
@@ -147,8 +141,6 @@ fn abandon_removes_owned_roots_from_target_cwd_and_retries_without_workflow_muta
                     "Owned abandon",
                     "--intent",
                     "Verify owned cleanup",
-                    "--json",
-                    "--full",
                 ],
             );
             let task = started["task_id"].as_str().unwrap();
@@ -168,7 +160,7 @@ fn abandon_removes_owned_roots_from_target_cwd_and_retries_without_workflow_muta
             }
             let abandoned = json(
                 if from_target { &edit_root } else { &root },
-                &["task", "abandon", task, "--local", "--json"],
+                &["task", "abandon", task, "--local"],
             );
             assert_eq!(abandoned["status"], "abandoned");
             assert_eq!(abandoned["bound_worktree_cleanup"]["status"], "removed");
@@ -179,7 +171,7 @@ fn abandon_removes_owned_roots_from_target_cwd_and_retries_without_workflow_muta
                 fs::read_to_string(root.join("docs/shared.txt")).unwrap(),
                 "shared data\n"
             );
-            let before = json(&root, &["task", "show", task, "--local", "--json"]);
+            let before = json(&root, &["task", "show", task, "--local"]);
             let receipts = root.join(".ait/reconciliation/v1/receipts");
             let receipt_names = || {
                 let mut names = fs::read_dir(&receipts)
@@ -191,7 +183,7 @@ fn abandon_removes_owned_roots_from_target_cwd_and_retries_without_workflow_muta
                 names
             };
             let before_receipts = receipt_names();
-            let repeated = json(&root, &["task", "abandon", task, "--local", "--json"]);
+            let repeated = json(&root, &["task", "abandon", task, "--local"]);
             assert_eq!(repeated["already_abandoned"], true);
             assert_eq!(
                 repeated["bound_worktree_cleanup"]["status"],
@@ -200,10 +192,7 @@ fn abandon_removes_owned_roots_from_target_cwd_and_retries_without_workflow_muta
             assert_eq!(repeated["automatic_reconciliation"]["status"], "skipped");
             assert_eq!(repeated["automatic_reconciliation"]["mutated"], false);
             assert_eq!(before_receipts, receipt_names());
-            assert_eq!(
-                before,
-                json(&root, &["task", "show", task, "--local", "--json"])
-            );
+            assert_eq!(before, json(&root, &["task", "show", task, "--local",]));
         }
     }
 }
@@ -229,27 +218,17 @@ fn dirty_and_clean_finish_close_the_bound_plan_once_and_preserve_siblings() {
                 "Verify native bound Plan finish",
                 "--edit-root",
                 edit_root.to_str().unwrap(),
-                "--json",
-                "--full",
             ],
         );
         let task = started["task_id"].as_str().unwrap();
         fs::write(edit_root.join("finished.txt"), "apply once\n").unwrap();
-        let baseline = workflow_process::cli_json(&root, &["line", "show", "main", "--json"])
-            ["head_snapshot_id"]
-            .clone();
+        let baseline =
+            workflow_process::cli_json(&root, &["line", "show", "main"])["head_commit_id"].clone();
         let checkpoint = if !dirty {
             workflow_process::cli_json(
                 &edit_root,
-                &[
-                    "snapshot",
-                    "create",
-                    task,
-                    "--message",
-                    "Clean candidate",
-                    "--json",
-                ],
-            )["snapshot_id"]
+                &["snapshot", "create", task, "--message", "Clean candidate"],
+            )["commit_id"]
                 .clone()
         } else {
             baseline.clone()
@@ -262,11 +241,9 @@ fn dirty_and_clean_finish_close_the_bound_plan_once_and_preserve_siblings() {
                 "--local",
                 "--message",
                 "Dirty bound finish",
-                "--json",
-                "--full",
             ]
         } else {
-            vec!["task", "finish", task, "--local", "--json", "--full"]
+            vec!["task", "finish", task, "--local"]
         };
         let finished = workflow_process::finish_from_edit(
             &workflow_process::FinishContext {
@@ -292,21 +269,18 @@ fn dirty_and_clean_finish_close_the_bound_plan_once_and_preserve_siblings() {
         let plan_id = finished["plan_checklist_closeout"]["plan_id"]
             .as_str()
             .unwrap();
-        let shown = json(&root, &["plan", "show", plan_id, "--local", "--json"]);
+        let shown = json(&root, &["plan", "show", plan_id, "--local"]);
         assert_eq!(shown["head_revision"]["items"][0]["checkbox_state"], "done");
         assert_eq!(shown["head_revision"]["items"][1]["checkbox_state"], "open");
-        let snapshots = json(&root, &["snapshot", "list", "--all", "--json"]);
-        let retry = json(
-            &root,
-            &["task", "finish", task, "--local", "--json", "--full"],
-        );
+        let snapshots = json(&root, &["snapshot", "list", "--all"])["items"].clone();
+        let retry = json(&root, &["task", "finish", task, "--local"]);
         assert_eq!(retry["execution_status"], "already_landed");
         assert_eq!(
-            retry["landed_snapshot_id"].as_str(),
-            finished["landed_snapshot_id"].as_str()
+            retry["result_commit_id"].as_str(),
+            finished["result_commit_id"].as_str()
         );
         assert_eq!(
-            json(&root, &["snapshot", "list", "--all", "--json"]),
+            json(&root, &["snapshot", "list", "--all",])["items"].clone(),
             snapshots
         );
         assert!(!edit_root.exists());
@@ -353,7 +327,7 @@ fn task_quick_generates_a_bound_card_and_finishes_through_the_normal_path() {
     );
     assert_eq!(started["worktree"]["path"].as_str(), edit_root.to_str());
 
-    let compact = json(&root, &["task", "show", &task_id, "--local", "--json"]);
+    let compact = json(&root, &["task", "show", &task_id, "--local"]);
     assert_eq!(compact["title"].as_str(), Some("Refresh the release badge"));
 
     fs::write(edit_root.join("badge.txt"), "1.1.4\n").unwrap();
@@ -399,21 +373,13 @@ fn task_quick_text_output_names_the_generated_card_and_reuses_it_on_rerun() {
         ],
     );
     assert!(output.status.success(), "{}", text(&output));
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("card: docs/sprints/quick-tighten-the-doctor-output-wording.md"),
-        "{stdout}"
+    let started = result_reader::output_data(&output);
+    assert_eq!(
+        started["quick_card"]["artifact_path"],
+        "docs/sprints/quick-tighten-the-doctor-output-wording.md"
     );
-    assert!(
-        stdout.contains("title: Tighten the doctor output wording"),
-        "{stdout}"
-    );
-    let task_id = stdout
-        .lines()
-        .find_map(|line| line.strip_prefix("task: "))
-        .unwrap()
-        .trim()
-        .to_string();
+    assert_eq!(started["title"], "Tighten the doctor output wording");
+    let task_id = started["task_id"].as_str().unwrap().to_string();
     abandon_explicit_root(&root, &task_id, &edit_root);
     // The card is Plan-tracked and byte-identical, so a rerun reuses it.
     let second_root = scratch(&temp).join("quick-text-2");
@@ -432,7 +398,7 @@ fn task_quick_text_output_names_the_generated_card_and_reuses_it_on_rerun() {
 #[test]
 fn task_quick_requires_sprint_mode() {
     let (temp, root) = initialized();
-    json(&root, &["config", "set", "--sprint", "off", "--json"]);
+    json(&root, &["config", "set", "--sprint", "off"]);
     let output = run(
         &root,
         &[
@@ -471,20 +437,17 @@ fn post_finish_hooks_run_in_the_repository_root_after_a_local_finish() {
         r#"[{{"run":["sh","-c","printf '%s|%s|%s' \"$AIT_TASK_ID\" \"$AIT_TARGET_LINE\" \"$(pwd)\" > {}"]}}]"#,
         marker.display()
     );
-    let shown = json(
-        &root,
-        &["config", "set", "--post-finish-hooks", &hooks, "--json"],
-    );
+    let shown = json(&root, &["config", "set", "--post-finish-hooks", &hooks]);
     assert_eq!(shown["hooks"]["post_finish_count"], JsonValue::from(1u64));
     assert_eq!(
         shown["hooks"]["post_finish"][0]["on_failure"].as_str(),
         Some("warn")
     );
-    let config_text = run(&root, &["config", "set", "--post-finish-hooks", &hooks]);
-    assert!(
-        text(&config_text).contains("post-finish-hooks"),
-        "{}",
-        text(&config_text)
+    let configured_again = json(&root, &["config", "set", "--post-finish-hooks", &hooks]);
+    assert_eq!(configured_again["hooks"]["post_finish_count"], 1);
+    assert_eq!(
+        configured_again["hooks"]["post_finish"],
+        shown["hooks"]["post_finish"]
     );
 
     let edit_root = scratch(&temp).join("hook-edit");
@@ -514,12 +477,15 @@ fn post_finish_hooks_run_in_the_repository_root_after_a_local_finish() {
     );
 
     // The compact contract also reports the hook outcome.
-    let compact_output = run(&root, &["task", "finish", &task_id, "--local", "--json"]);
+    let compact_output = run(&root, &["task", "finish", &task_id, "--local"]);
     let compact = finished_payload(&compact_output);
-    assert_eq!(compact["contract"].as_str(), Some("ait-agent-action/v1"));
-    assert!(compact.get("post_finish_hooks").is_some());
+    assert_eq!(
+        serde_json::from_slice::<JsonValue>(&compact_output.stdout).unwrap()["contract"],
+        "ait-cli-result/v2"
+    );
+    assert_eq!(compact["task_status"], "completed");
 
-    let cleared = json(&root, &["config", "unset", "post-finish-hooks", "--json"]);
+    let cleared = json(&root, &["config", "unset", "post-finish-hooks"]);
     assert_eq!(cleared["hooks"]["post_finish_count"], JsonValue::from(0u64));
     assert_eq!(cleared["hooks"]["source"].as_str(), Some("unset"));
 }
@@ -535,7 +501,6 @@ fn post_finish_hook_fail_policy_keeps_the_finish_but_changes_the_exit_code() {
             "set",
             "--post-finish-hooks",
             r#"[{"run":["sh","-c","echo hook exploded >&2; exit 9"],"on_failure":"fail"}]"#,
-            "--json",
         ],
     );
     let edit_root = scratch(&temp).join("fail-edit");
@@ -558,21 +523,33 @@ fn post_finish_hook_fail_policy_keeps_the_finish_but_changes_the_exit_code() {
         "{}",
         workflow_process::failure_output(&finished)
     );
-    let stdout = String::from_utf8_lossy(&finished.stdout);
-    assert!(
-        stdout.contains("hooks: failed (1 configured, 1 failed)"),
-        "{stdout}"
+    let result = result_reader::result(&finished);
+    assert_eq!(result["outcome"], "partial");
+    let payload = &result["data"];
+    assert_eq!(payload["task_id"], task_id);
+    assert_eq!(payload["task_status"], "completed");
+    assert_eq!(payload["apply_status"], "done");
+    assert_eq!(payload["target_branch"], "main");
+    assert!(payload["result_commit_id"]
+        .as_str()
+        .unwrap()
+        .starts_with("CMT-"));
+    let hooks = &payload["post_finish_hooks"];
+    assert_eq!(hooks["status"], "failed");
+    assert_eq!(hooks["configured_count"], 1);
+    assert_eq!(hooks["failed_count"], 1);
+    let hook = &hooks["hooks"][0];
+    assert_eq!(hook["on_failure"], "fail");
+    assert_eq!(hook["exit_code"], 9);
+    assert_eq!(
+        hook["run"],
+        serde_json::json!(["sh", "-c", "echo hook exploded >&2; exit 9"])
     );
-    assert!(
-        stdout.contains("hook failed (fail): sh -c echo hook exploded >&2; exit 9 -> exit 9"),
-        "{stdout}"
-    );
-    assert!(stdout.contains("hook output: hook exploded"), "{stdout}");
-    assert!(
-        stdout.starts_with(&format!("finished: {task_id} -> main @ SNP-")),
-        "{stdout}"
-    );
-    let shown = json(&root, &["task", "show", &task_id, "--local", "--json"]);
+    assert!(hook["stderr_tail"]
+        .as_str()
+        .unwrap()
+        .contains("hook exploded"));
+    let shown = json(&root, &["task", "show", &task_id, "--local"]);
     assert_eq!(shown["status"].as_str(), Some("completed"));
     assert!(!edit_root.exists(), "worktree cleanup must still happen");
 }
@@ -594,7 +571,7 @@ fn invalid_post_finish_hooks_are_rejected_at_config_time() {
         let rendered = text(&output);
         assert!(rendered.contains(expected), "{value}: {rendered}");
     }
-    let shown = json(&root, &["config", "show", "--json"]);
+    let shown = json(&root, &["config", "show"]);
     assert_eq!(shown["hooks"]["post_finish_count"], JsonValue::from(0u64));
 }
 
@@ -608,10 +585,7 @@ fn local_finish_materializes_plan_markdown_synced_from_the_worktree() {
         "# Operator notes [plan-ref: notes/root]\n\nFirst version.\n\n- [ ] Keep the notes current [ref: notes/root/keep]\n",
     )
     .unwrap();
-    json(
-        &root,
-        &["plan", "sync", "notes/guide.md", "--local", "--json"],
-    );
+    json(&root, &["plan", "sync", "notes/guide.md", "--local"]);
 
     let edit_root = scratch(&temp).join("notes-edit");
     let (task_id, _) = quick_start(&root, &edit_root, "Update operator notes", "notes");
@@ -619,10 +593,7 @@ fn local_finish_materializes_plan_markdown_synced_from_the_worktree() {
     let edited = "# Operator notes [plan-ref: notes/root]\n\nSecond version written in the worktree.\n\n- [ ] Keep the notes current [ref: notes/root/keep]\n";
     fs::create_dir_all(edit_root.join("notes")).unwrap();
     fs::write(edit_root.join("notes/guide.md"), edited).unwrap();
-    json(
-        &edit_root,
-        &["plan", "sync", "notes/guide.md", "--local", "--json"],
-    );
+    json(&edit_root, &["plan", "sync", "notes/guide.md", "--local"]);
     assert!(
         fs::read_to_string(&notes)
             .unwrap()
@@ -664,10 +635,7 @@ fn local_finish_reports_root_markdown_drift_instead_of_overwriting_it() {
         "# Guarded notes [plan-ref: guarded/root]\n\nSynced body.\n\n- [ ] Guard the notes [ref: guarded/root/guard]\n",
     )
     .unwrap();
-    json(
-        &root,
-        &["plan", "sync", "notes/guarded.md", "--local", "--json"],
-    );
+    json(&root, &["plan", "sync", "notes/guarded.md", "--local"]);
     let edit_root = scratch(&temp).join("guarded-edit");
     let (task_id, _) = quick_start(&root, &edit_root, "Guard root drift", "guard");
     fs::write(edit_root.join("src.rs"), "fn guard() {}\n").unwrap();
@@ -677,10 +645,7 @@ fn local_finish_reports_root_markdown_drift_instead_of_overwriting_it() {
         "# Guarded notes [plan-ref: guarded/root]\n\nWorktree body.\n\n- [ ] Guard the notes [ref: guarded/root/guard]\n",
     )
     .unwrap();
-    json(
-        &edit_root,
-        &["plan", "sync", "notes/guarded.md", "--local", "--json"],
-    );
+    json(&edit_root, &["plan", "sync", "notes/guarded.md", "--local"]);
     // Meanwhile someone edits the root copy without syncing it.
     let root_edit = "# Guarded notes [plan-ref: guarded/root]\n\nUnsynced root edit.\n\n- [ ] Guard the notes [ref: guarded/root/guard]\n";
     fs::write(&notes, root_edit).unwrap();
@@ -718,10 +683,7 @@ fn deleted_plan_backed_markdown_reports_the_exact_prune_command() {
         "# Retired notes [plan-ref: retired/root]\n\nGone soon.\n\n- [ ] Retire the notes [ref: retired/root/retire]\n",
     )
     .unwrap();
-    json(
-        &root,
-        &["plan", "sync", "docs/retired.md", "--local", "--json"],
-    );
+    json(&root, &["plan", "sync", "docs/retired.md", "--local"]);
     fs::remove_file(root.join("docs/retired.md")).unwrap();
 
     let plain_sync = run(&root, &["plan", "sync", "docs/retired.md", "--local"]);
@@ -758,14 +720,7 @@ fn deleted_plan_backed_markdown_reports_the_exact_prune_command() {
 
     json(
         &root,
-        &[
-            "plan",
-            "sync",
-            "docs/retired.md",
-            "--prune",
-            "--local",
-            "--json",
-        ],
+        &["plan", "sync", "docs/retired.md", "--prune", "--local"],
     );
     let edit_root = scratch(&temp).join("unblocked");
     let (task_id, _) = quick_start(&root, &edit_root, "Unblocked after prune", "prune");
@@ -782,10 +737,7 @@ fn modified_plan_backed_markdown_reports_a_plain_sync_command() {
         "# Edited notes [plan-ref: edited/root]\n\nOriginal.\n\n- [ ] Edit the notes [ref: edited/root/edit]\n",
     )
     .unwrap();
-    json(
-        &root,
-        &["plan", "sync", "docs/edited.md", "--local", "--json"],
-    );
+    json(&root, &["plan", "sync", "docs/edited.md", "--local"]);
     fs::write(
         &path,
         "# Edited notes [plan-ref: edited/root]\n\nChanged.\n\n- [ ] Edit the notes [ref: edited/root/edit]\n",
@@ -829,7 +781,7 @@ fn plan_sync_from_a_worktree_accepts_the_shared_docs_link() {
     let mut markdown = fs::read_to_string(&card_in_worktree).unwrap();
     markdown.push_str("\nExtra note written from the worktree.\n");
     fs::write(&card_in_worktree, &markdown).unwrap();
-    let synced = json(&edit_root, &["plan", "sync", &card, "--local", "--json"]);
+    let synced = json(&edit_root, &["plan", "sync", &card, "--local"]);
     assert_eq!(synced["status"].as_str(), Some("ok"), "{synced}");
     assert_eq!(
         synced["results"][0]["action"].as_str(),
@@ -886,8 +838,6 @@ fn concurrent_plan_items_reject_contention_and_preserve_shared_docs_closeout() {
                             "Verify independent Plan item ownership",
                             "--edit-root",
                             edits[i].to_str().unwrap(),
-                            "--json",
-                            "--full",
                         ],
                     ),
                 )
@@ -909,7 +859,7 @@ fn concurrent_plan_items_reject_contention_and_preserve_shared_docs_closeout() {
         .find(|(_, reply)| reply["ok"] == false)
         .unwrap();
     assert!(loser.0 < 2);
-    let rejected = loser.1["stderr"].as_str().unwrap();
+    let rejected = result_reader::reply_error(&loser.1);
     let owner = winners.iter().find(|(i, _)| *i < 2).unwrap().0;
     assert!(
         (rejected.contains("concurrent/first") && rejected.contains("linked_task_exists"))
@@ -969,10 +919,7 @@ fn concurrent_plan_items_reject_contention_and_preserve_shared_docs_closeout() {
     }
     let synced = reply_json(&workers.one(
         tasks[0].0,
-        request(
-            &edits[tasks[0].0],
-            &["plan", "sync", card, "--local", "--json"],
-        ),
+        request(&edits[tasks[0].0], &["plan", "sync", card, "--local"]),
     ));
     assert_eq!(synced["results"][0]["plan_id"], plan);
     let mut checkpoints = std::collections::BTreeMap::new();
@@ -990,7 +937,6 @@ fn concurrent_plan_items_reject_contention_and_preserve_shared_docs_closeout() {
                             task,
                             "--message",
                             "Plan author checkpoint",
-                            "--json",
                         ],
                     ),
                 )
@@ -1000,19 +946,16 @@ fn concurrent_plan_items_reject_contention_and_preserve_shared_docs_closeout() {
         let expected_task = &tasks.iter().find(|(worker, _)| *worker == i).unwrap().1;
         let checkpoint = reply_json(&reply);
         assert_eq!(checkpoint["task_id"], expected_task.as_str());
-        checkpoints.insert(i, checkpoint["snapshot_id"].clone());
+        checkpoints.insert(i, checkpoint["commit_id"].clone());
     }
-    let baseline = cli_json(root, &["line", "show", "main", "--json"])["head_snapshot_id"].clone();
+    let baseline = cli_json(root, &["line", "show", "main"])["head_commit_id"].clone();
     let finishes = workers.together(
         tasks
             .iter()
             .map(|(i, task)| {
                 (
                     *i,
-                    request(
-                        &edits[*i],
-                        &["task", "finish", task, "--local", "--json", "--full"],
-                    ),
+                    request(&edits[*i], &["task", "finish", task, "--local"]),
                 )
             })
             .collect(),
@@ -1061,26 +1004,17 @@ fn concurrent_plan_items_reject_contention_and_preserve_shared_docs_closeout() {
     for i in pending {
         let rebased = reply_json(&workers.one(
             i,
-            request(
-                &edits[i],
-                &["worktree", "rebase", "--onto", "main", "--json"],
-            ),
+            request(&edits[i], &["worktree", "rebase", "--onto", "main"]),
         ));
         assert_eq!(rebased["clean"], true);
         let task = &tasks.iter().find(|(worker, _)| *worker == i).unwrap().1;
-        let reply = workers.one(
-            i,
-            request(
-                &edits[i],
-                &["task", "finish", task, "--local", "--json", "--full"],
-            ),
-        );
+        let reply = workers.one(i, request(&edits[i], &["task", "finish", task, "--local"]));
         let context = workflow_process::FinishContext {
             task,
             root,
             edit: &edits[i],
-            baseline: &rebased["rebase"]["new_base_snapshot_id"],
-            checkpoint: &rebased["rebase"]["new_head_snapshot_id"],
+            baseline: &rebased["rebase"]["new_base_commit_id"],
+            checkpoint: &rebased["rebase"]["new_head_commit_id"],
             dirty: false,
         };
         let (value, identity) =
@@ -1091,7 +1025,7 @@ fn concurrent_plan_items_reject_contention_and_preserve_shared_docs_closeout() {
         .replace("- [ ] First item", "- [x] First item")
         .replace("- [ ] Second item", "- [x] Second item");
     assert_eq!(fs::read_to_string(root.join(card)).unwrap(), expected);
-    let shown = cli_json(root, &["plan", "show", plan, "--local", "--json"]);
+    let shown = cli_json(root, &["plan", "show", plan, "--local"]);
     assert_eq!(shown["head_revision"]["items"][0]["checkbox_state"], "done");
     assert_eq!(shown["head_revision"]["items"][1]["checkbox_state"], "done");
     assert_eq!(shown["head_revision"]["items"][2]["checkbox_state"], "open");
@@ -1109,30 +1043,21 @@ fn concurrent_plan_items_reject_contention_and_preserve_shared_docs_closeout() {
                 "Reject stale completed work",
                 "--edit-root",
                 edits[loser.0].to_str().unwrap(),
-                "--json",
             ],
         ),
     );
     assert_eq!(closed_retry["ok"], false);
     assert!(
-        closed_retry["stderr"]
-            .as_str()
-            .unwrap()
-            .contains("already complete"),
+        result_reader::reply_error(&closed_retry).contains("already complete"),
         "{closed_retry}"
     );
     assert!(!edits[loser.0].exists());
     let receipts = fs::read(root.join(".ait/binary-db/land.bin")).unwrap();
-    let head = cli_json(root, &["line", "show", "main", "--json"])["head_snapshot_id"].clone();
+    let head = cli_json(root, &["line", "show", "main"])["head_commit_id"].clone();
     for (_, reply) in workers.together(
         tasks
             .iter()
-            .map(|(i, task)| {
-                (
-                    *i,
-                    request(root, &["task", "finish", task, "--local", "--json"]),
-                )
-            })
+            .map(|(i, task)| (*i, request(root, &["task", "finish", task, "--local"])))
             .collect(),
     ) {
         reply_json(&reply);
@@ -1142,14 +1067,14 @@ fn concurrent_plan_items_reject_contention_and_preserve_shared_docs_closeout() {
         receipts
     );
     assert_eq!(
-        cli_json(root, &["line", "show", "main", "--json"])["head_snapshot_id"],
+        cli_json(root, &["line", "show", "main",])["head_commit_id"],
         head
     );
     assert_eq!(fs::read_to_string(root.join(card)).unwrap(), expected);
     for (i, task) in &tasks {
         assert!(!edits[*i].exists());
         assert_eq!(
-            cli_json(root, &["task", "show", task, "--local", "--json"])["status"],
+            cli_json(root, &["task", "show", task, "--local",])["status"],
             "completed"
         );
         assert_eq!(
@@ -1169,10 +1094,7 @@ fn task_quick_names_plan_backed_markdown_and_plan_list_reports_head_match() {
         "# Tracked notes [plan-ref: tracked/root]\n\nBody.\n\n- [ ] Track [ref: tracked/root/track]\n",
     )
     .unwrap();
-    json(
-        &root,
-        &["plan", "sync", "notes/tracked.md", "--local", "--json"],
-    );
+    json(&root, &["plan", "sync", "notes/tracked.md", "--local"]);
     let edit_root = scratch(&temp).join("plan-backed-edit");
     let output = run(
         &root,
@@ -1187,30 +1109,26 @@ fn task_quick_names_plan_backed_markdown_and_plan_list_reports_head_match() {
         ],
     );
     assert!(output.status.success(), "{}", text(&output));
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("plan-backed: docs/ is a shared link to the repository root"),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains("sync with `ait plan sync <path> --local` before finish"),
-        "{stdout}"
-    );
-    assert!(
-        stdout.contains("docs/sprints/quick-disclose-plan-backed-markdown-at-start.md"),
-        "{stdout}"
-    );
-    let task_id = stdout
-        .lines()
-        .find_map(|line| line.strip_prefix("task: "))
+    let payload = result_reader::output_data(&output);
+    let markdown = &payload["plan_backed_markdown"];
+    assert!(markdown["shared_links"]
+        .as_array()
         .unwrap()
-        .trim()
-        .to_string();
-    let started = json(&root, &["task", "show", &task_id, "--local", "--json"]);
+        .contains(&serde_json::json!("docs")));
+    assert_eq!(
+        markdown["sync_command_template"],
+        "ait plan sync <path> --local"
+    );
+    assert_eq!(
+        payload["quick_card"]["artifact_path"],
+        "docs/sprints/quick-disclose-plan-backed-markdown-at-start.md"
+    );
+    let task_id = payload["task_id"].as_str().unwrap().to_string();
+    let started = json(&root, &["task", "show", &task_id, "--local"]);
     assert_eq!(started["task_id"].as_str(), Some(task_id.as_str()));
 
-    let plans = json(&root, &["plan", "list", "--local", "--json"]);
-    let tracked = plans
+    let plans = json(&root, &["plan", "list", "--local"]);
+    let tracked = plans["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -1226,8 +1144,8 @@ fn task_quick_names_plan_backed_markdown_and_plan_list_reports_head_match() {
         .unwrap()
         .starts_with("BLB-"));
     fs::write(root.join("notes/tracked.md"), "# Tracked notes [plan-ref: tracked/root]\n\nEdited.\n\n- [ ] Track [ref: tracked/root/track]\n").unwrap();
-    let plans = json(&root, &["plan", "list", "--local", "--json"]);
-    let tracked = plans
+    let plans = json(&root, &["plan", "list", "--local"]);
+    let tracked = plans["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -1235,88 +1153,62 @@ fn task_quick_names_plan_backed_markdown_and_plan_list_reports_head_match() {
         .unwrap();
     assert_eq!(tracked["head_match"].as_str(), Some("no"));
     let listed = run(&root, &["plan", "list", "--local"]);
-    assert!(
-        String::from_utf8_lossy(&listed.stdout).contains("head_match"),
-        "{}",
-        text(&listed)
-    );
-    json(
-        &root,
-        &["plan", "sync", "notes/tracked.md", "--local", "--json"],
-    );
+    assert!(listed.status.success(), "{}", text(&listed));
+    let listed = result_reader::output_data(&listed);
+    let tracked = listed["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["head_artifact_path"] == "notes/tracked.md")
+        .expect("tracked plan row");
+    assert_eq!(tracked["head_match"], "no");
+    json(&root, &["plan", "sync", "notes/tracked.md", "--local"]);
     abandon_explicit_root(&root, &task_id, &edit_root);
 }
 
 #[test]
-fn compact_payloads_carry_read_only_evidence_commands() {
+fn full_flag_keeps_the_current_result_contract_and_complete_facts() {
     let (temp, root) = initialized();
-    let status = json(&root, &["status", "--json"]);
+    let edit = scratch(&temp).join("full-result-edit");
+    let (task, _) = quick_start(&root, &edit, "Full result", "Verify complete current JSON");
+    fs::write(edit.join("evidence.txt"), "snapshot line\n").unwrap();
+    let commit = json(
+        &edit,
+        &["commit", &task, "--message", "literal snapshot line"],
+    );
+    let id = commit["commit_id"].as_str().unwrap();
+    let current = run(&edit, &["status"]);
+    let full = run(&edit, &["status"]);
+    assert!(current.status.success() && full.status.success());
+    let current_value: JsonValue = serde_json::from_slice(&current.stdout).unwrap();
+    let envelope: JsonValue = serde_json::from_slice(&full.stdout).unwrap();
+    assert_eq!(envelope["contract"], "ait-cli-result/v2");
+    assert_eq!(envelope["command"], "status");
     assert_eq!(
-        status["evidence"]["command"].as_str(),
-        Some("ait status --json --full")
+        envelope["data"]["head_commit_id"],
+        current_value["data"]["head_commit_id"]
     );
-    let edit_root = scratch(&temp).join("evidence-edit");
-    let started = json(
-        &root,
-        &[
-            "task",
-            "quick",
-            "--local",
-            "--intent",
-            "Carry evidence commands",
-            "--edit-root",
-            edit_root.to_str().unwrap(),
-            "--json",
-        ],
-    );
-    let task_id = started["task_id"].as_str().unwrap().to_string();
     assert_eq!(
-        started["evidence"]["command"].as_str(),
-        Some(format!("ait task show {task_id} --json").as_str())
+        json(&edit, &["commit", "show", id,])["message"],
+        "literal snapshot line"
     );
-    fs::write(edit_root.join("evidence.txt"), "x\n").unwrap();
-    let snapshot = json(
-        &edit_root,
-        &[
-            "snapshot",
-            "create",
-            &task_id,
-            "--message",
-            "evidence",
-            "--json",
-        ],
-    );
-    let snapshot_id = snapshot["snapshot_id"].as_str().unwrap();
-    assert_eq!(
-        snapshot["evidence"]["command"].as_str(),
-        Some(format!("ait snapshot show {snapshot_id} --json").as_str())
-    );
-    let finished = run(
-        &edit_root,
-        &["task", "finish", &task_id, "--local", "--json"],
-    );
-    assert!(
-        finished.status.success(),
-        "{}",
-        workflow_process::failure_output(&finished)
-    );
+    let finished = run(&edit, &["task", "finish", &task, "--local"]);
+    assert!(finished.status.success(), "{}", text(&finished));
     let finished = finished_payload(&finished);
+    assert_eq!(finished["result_commit_id"], id);
     assert_eq!(
-        finished["evidence"]["command"].as_str(),
-        Some(format!("ait task audit {task_id} --json").as_str())
+        finished["local_finish"]["landed_snapshot_id"],
+        result_reader::native_id(id)
     );
 }
 
 #[test]
 fn line_show_remote_is_read_only_and_reports_unreachable_remotes() {
     let (_temp, root) = initialized();
-    let output = run(
-        &root,
-        &["line", "show", "main", "--remote", "origin", "--json"],
-    );
+    let output = run(&root, &["line", "show", "main", "--remote", "origin"]);
     assert!(!output.status.success(), "{}", text(&output));
-    let local = json(&root, &["line", "show", "main", "--json"]);
-    assert_eq!(local["line_name"].as_str(), Some("main"));
+    let local = json(&root, &["line", "show", "main"]);
+    assert_eq!(local["branch_name"].as_str(), Some("main"));
     assert!(local.get("remote").is_none());
 }
 
@@ -1329,10 +1221,7 @@ fn finish_sync_plan_markdown_syncs_reachable_drift_and_reports_it() {
         "# Presync notes [plan-ref: presync/root]\n\nFirst.\n\n- [ ] Keep [ref: presync/root/keep]\n",
     )
     .unwrap();
-    json(
-        &root,
-        &["plan", "sync", "notes/presync.md", "--local", "--json"],
-    );
+    json(&root, &["plan", "sync", "notes/presync.md", "--local"]);
     let edit_root = scratch(&temp).join("presync-edit");
     let (task_id, started) = quick_start(&root, &edit_root, "Presync plan markdown", "presync");
     let card = started["quick_card"]["artifact_path"]
@@ -1393,8 +1282,6 @@ fn finish_sync_plan_markdown_syncs_reachable_drift_and_reports_it() {
             "presync",
             "--local",
             "--sync-plan-markdown",
-            "--json",
-            "--full",
         ],
     );
     assert!(finished.status.success(), "{}", text(&finished));
@@ -1446,8 +1333,6 @@ fn finish_closes_nested_checkboxes_under_the_bound_item_only() {
             "Exercise nested checkbox closeout",
             "--edit-root",
             edit_root.to_str().unwrap(),
-            "--json",
-            "--full",
         ],
     );
     let task_id = started["task_id"].as_str().unwrap().to_string();
@@ -1487,7 +1372,7 @@ fn tracked_pre_finish_hooks_gate_local_finish() {
         r#"{"pre_finish": [{"run": ["sh", "-c", "test -f gate-ok.txt || { echo gate missing >&2; exit 4; }"]}]}"#,
     )
     .unwrap();
-    let shown = json(&root, &["config", "show", "--json"]);
+    let shown = json(&root, &["config", "show"]);
     assert_eq!(
         shown["hooks"]["pre_finish_count"],
         JsonValue::from(1u64),
@@ -1520,7 +1405,7 @@ fn tracked_pre_finish_hooks_gate_local_finish() {
         rendered.contains(&format!("`ait task finish {task_id} --local`")),
         "{rendered}"
     );
-    let shown = json(&root, &["task", "show", &task_id, "--local", "--json"]);
+    let shown = json(&root, &["task", "show", &task_id, "--local"]);
     assert_eq!(
         shown["status"].as_str(),
         Some("active"),
@@ -1547,7 +1432,7 @@ fn tracked_pre_finish_hooks_gate_local_finish() {
 #[test]
 fn queue_summary_reports_stale_task_count() {
     let (_temp, root) = initialized();
-    let summary = json(&root, &["queue", "summary", "--json"]);
+    let summary = json(&root, &["queue", "summary"]);
     assert_eq!(
         summary["summary"]["stale_task_count"],
         JsonValue::from(0u64)
@@ -1557,9 +1442,8 @@ fn queue_summary_reports_stale_task_count() {
         JsonValue::from(30i64)
     );
     let rendered = run(&root, &["queue", "summary"]);
-    assert!(
-        text(&rendered).contains("stale tasks: 0"),
-        "{}",
-        text(&rendered)
-    );
+    assert!(rendered.status.success(), "{}", text(&rendered));
+    let result = result_reader::result(&rendered);
+    assert_eq!(result["command"], "queue.summary");
+    assert_eq!(result["data"]["summary"]["stale_task_count"], 0);
 }

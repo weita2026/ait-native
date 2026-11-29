@@ -22,12 +22,15 @@ pub fn change_create_revision(
     remote_name: Option<&str>,
 ) -> Result<JsonValue, String> {
     guard_current_worktree_task_bound_authoring(repo, "change create")?;
+    let fork_snapshot = fork_snapshot
+        .map(crate::commit_identity::native_commit_id)
+        .transpose()?;
     create_with_fork(
         repo,
         task_id,
         title,
         base_line,
-        fork_snapshot,
+        fork_snapshot.as_deref(),
         local,
         remote_name,
     )
@@ -555,7 +558,7 @@ fn change_revision_snapshot_id(
             return Ok(snapshot_id);
         }
         return Err(format!(
-            "Change {change_ref} has no recorded local revision Snapshot. Create an explicitly owned Snapshot in its Task worktree; legacy ownership cannot be inferred from a Line head."
+            "Change {change_ref} has no recorded local revision commit. Create an explicitly owned commit in its Task worktree. Legacy ownership cannot be inferred from a branch head."
         ));
     }
     let (remote_row, repo_name) = remote_context(repo, remote_name, repo_name_override)?;

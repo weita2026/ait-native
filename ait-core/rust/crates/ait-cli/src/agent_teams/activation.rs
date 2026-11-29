@@ -10,6 +10,12 @@ fn path(repo: &RepoRuntime) -> std::path::PathBuf {
 
 fn read(repo: &RepoRuntime) -> Result<JsonValue, String> {
     let value = sessions::read_json(&path(repo))?;
+    if value["host_scope"]
+        .as_str()
+        .is_some_and(|scope| scope.starts_with("opencode\n"))
+    {
+        return Ok(JsonValue::Null);
+    }
     if !value.is_null()
         && (value["version"] != 1
             || value["repository"] != json!(repo.authoritative_repo_root())
@@ -44,6 +50,9 @@ pub(super) fn pending(repo: &RepoRuntime) -> Result<Option<JsonValue>, String> {
 }
 
 pub(super) fn caller_session() -> Result<Option<String>, String> {
+    if super::opencode::claimed(|key| std::env::var(key).ok()) {
+        return Ok(None);
+    }
     let Some(id) = std::env::var_os("CODEX_THREAD_ID") else {
         return Ok(None);
     };
@@ -106,6 +115,9 @@ pub(super) fn prepare(
     caller: Option<&str>,
 ) -> Result<JsonValue, String> {
     let before = sessions::current(repo, 0)?;
+    if before.provider != ait_core::agent_binary_db::SessionProvider::Codex {
+        return Err("Claude caller activation is unsupported; binding retained".into());
+    }
     let prior = read(repo)?;
     fs::create_dir_all(path(repo).parent().unwrap()).map_err(|e| e.to_string())?;
     let Some(caller) = caller else {
@@ -136,7 +148,10 @@ pub(super) fn prepare(
         .map_err(|e| e.to_string())?
         .iter()
         .skip(1)
-        .any(|agent| agent.session == caller)
+        .any(|agent| {
+            agent.provider == ait_core::agent_binary_db::SessionProvider::Codex
+                && agent.session == caller
+        })
     {
         return Err("Calling conversation belongs to another Agent; no adoption attempted".into());
     }
@@ -226,7 +241,7 @@ pub(super) fn prepare(
     if metadata["name"] != title {
         actions.push(json!({"tool":"mcp__codex_app__set_thread_title","arguments":{"threadId":caller,"title":title}}));
     }
-    let acknowledgment = format!("ait team session acknowledge --activation {token} --json");
+    let acknowledgment = format!("ait team session acknowledge --activation {token}");
     let instructions = format!("Continue Agent Teams activation in this same conversation. {} Execute the listed app-tool actions, then run `{acknowledgment}` from {} to acknowledge receipt and verify title/project/binding. Do not start work or another conversation. Report activation complete only after native acknowledgment returns ready.",
         if loaded {"The current role is already acknowledged; retain applicable guidance in context. Recover missing guidance after compaction."} else if repeat {"Reuse the complete role and AGENTS.md supplied by the preceding offer. Fetch role_artifact_path and repository AGENTS.md only if their complete content is missing from context, including after compaction; this exact retry does not repeat the unchanged delivery."} else {"Apply the complete role_instructions below without fetching the same files again before acknowledging."}, root.display());
     Ok(
@@ -267,6 +282,9 @@ pub(super) fn acknowledge_with_host(
         );
     }
     let before = sessions::current(repo, 0)?;
+    if before.provider != ait_core::agent_binary_db::SessionProvider::Codex {
+        return Err("Claude caller acknowledgment is unsupported; binding retained".into());
+    }
     if saved["title"] != sessions::session_title(repo, &before, &role) {
         return Err("Activation title differs from the authoritative repository name; run explicit team session ensure --agent 0 in the original conversation to reconcile it".into());
     }

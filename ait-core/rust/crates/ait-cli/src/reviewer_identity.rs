@@ -1,6 +1,6 @@
 //! Acting AI identity is per operation and never borrowed from human config or the CI worker.
 use crate::runtime::RepoRuntime;
-use ait_core::agent_binary_db::single_team;
+use ait_core::agent_binary_db::{single_team, SessionProvider};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ActingReviewer {
@@ -11,6 +11,9 @@ impl ActingReviewer {
     pub const ACTOR_KIND: &'static str = "bot";
 
     pub fn resolve(repo: &RepoRuntime, requested: Option<&str>) -> Result<Self, String> {
+        if let Some(name) = crate::agent_teams::opencode_reviewer_name(repo, requested)? {
+            return Ok(Self { name });
+        }
         let caller = crate::agent_teams::caller_session_identity()?;
         Self::resolve_for_caller(repo, requested, caller.as_deref())
     }
@@ -26,7 +29,13 @@ impl ActingReviewer {
         // orchestrators remain free to supply their own Reviewer explicitly.
         let agents = single_team::read(&repo.binary_db_stores::<1>().local_db())
             .map_err(|error| error.to_string())?;
-        let bound = caller.and_then(|id| agents.iter().find(|agent| agent.session == id));
+        // caller_session_identity supplies Codex startup IDs. Session text alone
+        // is not an identity across the admitted native providers.
+        let bound = caller.and_then(|id| {
+            agents
+                .iter()
+                .find(|agent| agent.provider == SessionProvider::Codex && agent.session == id)
+        });
         let name = if let Some(agent) = bound {
             if agent.archived {
                 return Err(
@@ -93,6 +102,133 @@ mod tests {
         .unwrap();
         let repo = RepoRuntime::discover_from_path(temp.path()).unwrap();
         (temp, repo)
+    }
+
+    fn archive_fixture_agent(db: &ait_core::binary_db::LocalBinaryDbFs, index: u32) {
+        use ait_core::agent_binary_db::agents_file;
+        use ait_core::binary_db::{BinaryDbCommandScope, BinaryDbWriteTxn};
+        let file = agents_file();
+        let mut write = BinaryDbWriteTxn::begin(db, BinaryDbCommandScope::General).unwrap();
+        let mut bytes = file.layout_id().to_le_bytes().to_vec();
+        for key in 0..write.record_count(file.clone()).unwrap() {
+            let mut row = write.read_record(file.clone(), key).unwrap();
+            if key == index {
+                row[0] = 128;
+            }
+            bytes.extend(row);
+        }
+        write
+            .commit_with_atomic_file_replacement(file, &bytes, "archived-reviewer-fixture")
+            .unwrap();
+    }
+
+    #[test]
+    fn same_text_codex_and_opencode_bindings_respect_provider_role_and_archive_in_both_orders() {
+        for (codex, opencode) in [(1, 5), (5, 1)] {
+            for (foreign_role, foreign_archived, codex_role, codex_archived, error) in [
+                (2, false, 2, false, None),
+                (1, false, 2, false, None),
+                (2, true, 2, false, None),
+                (2, false, 1, false, Some("Reviewer role")),
+                (2, false, 2, true, Some("archived")),
+            ] {
+                let (_temp, mut repo) = fixture();
+                let db = repo.binary_db_stores::<1>().local_db();
+                single_team::ensure_pool(&db).unwrap();
+                for (key, role, executable) in [
+                    (codex, codex_role, "codex"),
+                    (opencode, foreign_role, "opencode"),
+                ] {
+                    let agents = single_team::read(&db).unwrap();
+                    single_team::assign_for_executable(
+                        &db,
+                        key,
+                        &agents[key as usize],
+                        role,
+                        "same-native-id",
+                        std::path::Path::new(executable),
+                    )
+                    .unwrap();
+                }
+                if foreign_archived {
+                    archive_fixture_agent(&db, opencode);
+                }
+                if codex_archived {
+                    archive_fixture_agent(&db, codex);
+                }
+                let agents = single_team::read(&db).unwrap();
+                let expected = &agents[codex as usize].name;
+                let foreign = &agents[opencode as usize].name;
+                for enabled in [false, true] {
+                    repo.config.insert("agent_teams".into(), json!(enabled));
+                    for requested in [None, Some(expected.as_str())] {
+                        let result = ActingReviewer::resolve_for_caller(
+                            &repo,
+                            requested,
+                            Some("same-native-id"),
+                        );
+                        if let Some(error) = error {
+                            assert!(result.unwrap_err().contains(error));
+                        } else {
+                            assert_eq!(result.unwrap().name, *expected);
+                        }
+                    }
+                    if error.is_none() {
+                        assert!(ActingReviewer::resolve_for_caller(
+                            &repo,
+                            Some(foreign),
+                            Some("same-native-id")
+                        )
+                        .unwrap_err()
+                        .contains("conflicts"));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn foreign_only_session_text_never_becomes_a_codex_binding_or_blocks_explicit_external_review()
+    {
+        for (role, archived) in [(2, false), (1, false), (2, true)] {
+            let (_temp, mut repo) = fixture();
+            let db = repo.binary_db_stores::<1>().local_db();
+            single_team::ensure_pool(&db).unwrap();
+            let agents = single_team::read(&db).unwrap();
+            single_team::assign_for_executable(
+                &db,
+                1,
+                &agents[1],
+                role,
+                "foreign-only-id",
+                std::path::Path::new("opencode"),
+            )
+            .unwrap();
+            if archived {
+                archive_fixture_agent(&db, 1);
+            }
+            for enabled in [false, true] {
+                repo.config.insert("agent_teams".into(), json!(enabled));
+                let missing =
+                    ActingReviewer::resolve_for_caller(&repo, None, Some("foreign-only-id"))
+                        .unwrap_err();
+                assert!(missing.contains(if enabled {
+                    "independent Reviewer assignment"
+                } else {
+                    "--reviewer"
+                }));
+                assert_eq!(
+                    ActingReviewer::resolve_for_caller(
+                        &repo,
+                        Some("External Reviewer"),
+                        Some("foreign-only-id")
+                    )
+                    .unwrap()
+                    .name,
+                    "External Reviewer"
+                );
+            }
+        }
     }
 
     #[test]

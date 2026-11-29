@@ -30,6 +30,7 @@ pub fn import_git(
     })
 }
 
+// Retain the native ABI boolean; normal export always includes all headed refs.
 pub fn export_git(
     repo: &RepoRuntime,
     target: &str,

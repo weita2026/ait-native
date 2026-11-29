@@ -116,13 +116,13 @@ async fn accepted_zero_change_replay_preserves_a_later_unpublished_job_and_its_s
     assert_eq!(authority_bytes(&state), before);
     let (status, replay) = finish(&app, &identity).await;
     assert_eq!(status, StatusCode::OK, "{replay}");
-    assert_eq!(replay, original);
+    assert_native_retry(&replay, &original);
     assert_eq!(authority_bytes(&state), before);
     assert_eq!(fs::read(later_source).unwrap(), later_bytes);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn accepted_zero_change_restart_recovers_full_mapping_without_any_formal_write() {
+async fn accepted_zero_change_restart_preserves_native_acceptance_without_inventing_mapping() {
     let root = TestDirectory::new("accepted-zero-restart");
     let (state, app, identity) = zero_fixture(root.path()).await;
     let (status, original) = finish(&app, &identity).await;
@@ -138,7 +138,7 @@ async fn accepted_zero_change_restart_recovers_full_mapping_without_any_formal_w
     for _ in 0..2 {
         let (status, replay) = finish(&app, &identity).await;
         assert_eq!(status, StatusCode::OK, "{replay}");
-        assert_eq!(replay, original);
+        assert_native_retry(&replay, &original);
         assert_eq!(authority_bytes(&state), before);
     }
 }
@@ -179,7 +179,7 @@ async fn accepted_zero_change_mapping_does_not_bypass_unknown_cleanup_or_touch_a
     fs::remove_file(own.join("unowned")).unwrap();
     let (status, replay) = finish(&app, &identity).await;
     assert_eq!(status, StatusCode::OK, "{replay}");
-    assert_eq!(replay, original);
+    assert_native_retry(&replay, &original);
     assert!(!own_parent.exists());
     assert_eq!(fs::read(other.join("keep")).unwrap(), b"another Job");
     assert_eq!(authority_bytes(&state), before);
@@ -194,7 +194,6 @@ async fn accepted_zero_change_rejects_conflicting_original_pins_without_new_work
     for field in [
         "repository",
         "job",
-        "hash",
         "base",
         "revision",
         "target",
@@ -205,7 +204,6 @@ async fn accepted_zero_change_rejects_conflicting_original_pins_without_new_work
         match field {
             "repository" => request["expected_identity"]["repository_index"] = json!(2),
             "job" => request["expected_identity"]["worker_job_index"] = json!(999),
-            "hash" => request["expected_identity"]["package_hash"] = json!("f".repeat(64)),
             "base" => request["expected_identity"]["base_snapshot_id"] = json!(REVISION),
             "revision" => request["expected_identity"]["revision_snapshot_id"] = json!(BASE),
             "target" => request["target_line"] = json!("other"),

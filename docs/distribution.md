@@ -13,6 +13,16 @@ records retain their original sources, artifacts and exceptions.
 
 ## 1.2.1 development contract and publication boundary
 
+The planned public vocabulary uses `ait commit TASK_ID -m MESSAGE` and
+`ait branch`, including `branch create NAME --from-commit ID`. The migrated CLI
+displays `CMT-` with the original 12 hexadecimal digits. Both prefixes resolve
+to the same commit, and shared lockfiles and wire records retain `SNP-`.
+Text remains the default. Opt-in `--json`
+uses `ait-cli-result/v2` for affected projections. Historical pre-envelope and v1
+captures keep their original contracts. This wording is staged for the matching
+release and does not change the published 1.2.0 availability below. Consumer
+cutover requires independently accepted same-source Core, Node and Python.
+
 1.2.1 preparation covers source security and platform repairs, reviewed Core
 and consumer bindings, and the shared autonomous-rebase guidance. Native,
 Server, Runner, Python and Node source versions, immutable Snapshots and final
@@ -22,10 +32,11 @@ those Web programs.
 
 The complete release gates (`release_sop.md#gate-by-gate-execution-contract`)
 apply, including six-target artifact/runtime qualification, language package
-boundaries, Personal/Community browser and security checks, exactly 3,000
-deterministic groups, and final installed-byte/channel readback. Website,
-manual/PDF content, deployment and readback are separate post-publication
-follow-up for 1.2.1 and do not block the product tag or channel closeout. The
+boundaries, applicable Community browser and security checks, exactly 3,000
+deterministic groups, and final installed-byte/channel readback. Personal UI remains deferred. Before the 1.2.1 tag, record independent
+acceptance of the seven repositories’ documentation, including the staged site,
+manuals and PDFs, in the [release card](sprints/release-121-release-20261102.md).
+After publication, deploy the accepted site and verify the public downloads. The
 dated 1.2.0 deferrals and Mac exception below remain specific to that release.
 
 The planned current manuals are [English](https://ait-native.dev/technical/1.2.1/),

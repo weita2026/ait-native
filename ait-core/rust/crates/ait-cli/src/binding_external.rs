@@ -1,6 +1,6 @@
 //! Existing External selection and diagnostic policy shared by frontends.
 use crate::{binding_services::WorkflowOperationResult, runtime::RepoRuntime};
-use ait_core::external::update::ExternalUpdateOptions;
+use ait_core::external::update::{ExternalUpdateOptions, ExternalUpdateSelection};
 
 #[derive(Clone, Debug, Default)]
 pub struct ExternalUpdateRequest {
@@ -17,7 +17,7 @@ pub fn external_update_options(
 ) -> Result<ExternalUpdateOptions, String> {
     if request.snapshot.is_some() && request.latest {
         return Err(
-            "`ait external update` accepts either `--to <snapshot>` or `--latest`, not both."
+            "`ait external update` accepts either `--to <COMMIT>` or `--latest`, not both."
                 .to_string(),
         );
     }
@@ -30,7 +30,7 @@ pub fn external_update_options(
         (None, None, false) => ExternalUpdateOptions::manifest_pins(),
         (None, Some(_), false) => {
             return Err(
-                "`ait external update --to <snapshot>` requires an external name.".to_string(),
+                "`ait external update --to <COMMIT>` requires an external name.".to_string(),
             );
         }
         (None, None, true) => {
@@ -38,8 +38,7 @@ pub fn external_update_options(
         }
         (Some(_), None, false) => {
             return Err(
-                "`ait external update <name>` requires `--to <snapshot>` or `--latest`."
-                    .to_string(),
+                "`ait external update <NAME>` requires `--to <COMMIT>` or `--latest`.".to_string(),
             );
         }
         (_, Some(_), true) => unreachable!("--to and --latest conflict is handled above"),
@@ -48,6 +47,17 @@ pub fn external_update_options(
         .with_locked(request.locked)
         .with_validate(request.validate)
         .with_no_recursive(request.no_recursive);
+    Ok(options)
+}
+
+pub(crate) fn public_external_update_options(
+    request: &ExternalUpdateRequest,
+) -> Result<ExternalUpdateOptions, String> {
+    let mut options = external_update_options(request)?;
+    if let ExternalUpdateSelection::Exact { snapshot, .. } = &mut options.selection {
+        // Hydration uses the native identity before the resolver processes pins.
+        *snapshot = crate::commit_identity::native_commit_id(snapshot)?;
+    }
     Ok(options)
 }
 

@@ -1,6 +1,8 @@
 //! Shared Agent Teams session infrastructure, registration and finish presentation.
 pub mod bootstrap;
 pub mod lookup;
+pub mod native_session;
+pub(crate) mod opencode_host;
 pub(crate) mod session_host;
 use ait_core::json_support::{json, JsonValue};
 use std::path::{Path, PathBuf};
@@ -176,12 +178,17 @@ pub fn append_handoff_text(mut rendered: String, payload: &JsonValue) -> String 
     }
     for (key, label) in [
         ("task_id", "Task"),
-        ("landed_snapshot_id", "Snapshot"),
+        ("landed_snapshot_id", "Commit"),
         ("patchset_id", "Patchset"),
         ("plan_item_ref", "Sprint ref"),
         ("artifact_path", "Sprint path"),
     ] {
         if let Some(value) = handoff[key].as_str() {
+            let value = if key == "landed_snapshot_id" {
+                crate::commit_identity::public_commit_id(value)
+            } else {
+                value.into()
+            };
             rendered.push_str(&format!("\n{label}: {value}"));
         }
     }

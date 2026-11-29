@@ -4,17 +4,24 @@ use crate::external_readiness_gate::external_readiness_report_for_repo;
 mod apply_action;
 mod apply_support;
 mod expected_identity;
-use expected_identity::{validate_guarded_action, validate_guarded_ready_ci_action};
+use ait_core::workflow_expected_identity::WorkflowProcessPatchsetExpectedIdentity;
+use expected_identity::{
+    validate_guarded_action, validate_guarded_ready_ci_action, workflow_native_target_identity,
+};
 pub use expected_identity::{
-    validate_workflow_expected_identity, workflow_identity_payload, WorkflowExpectedIdentity,
+    validate_workflow_expected_identity, validate_workflow_process_expected_identity,
+    workflow_identity_payload, WorkflowExpectedIdentity,
 };
 mod land_state;
 mod local_completion;
 mod package_flow;
 pub(crate) use package_flow::workflow_package_accepted_retry;
+pub use package_flow::workflow_package_accepted_retry_with_target;
 pub use package_flow::{
-    workflow_package_abandon, workflow_package_finish, workflow_package_ready,
-    workflow_package_source_requested, workflow_package_task_review, PackageReadyOptions,
+    workflow_package_abandon, workflow_package_abandon_with_target, workflow_package_finish,
+    workflow_package_finish_with_target, workflow_package_ready,
+    workflow_package_ready_with_target, workflow_package_source_requested,
+    workflow_package_task_review, workflow_package_task_review_with_target, PackageReadyOptions,
 };
 mod ready_apply;
 mod task_land;
@@ -83,6 +90,7 @@ pub(super) use local_completion::{
 
 pub use ready_apply::{
     workflow_ready_apply, workflow_ready_apply_guarded_with_ci_wait_hook,
+    workflow_ready_apply_guarded_with_target_and_ci_wait_hook,
     workflow_ready_apply_with_ci_wait_hook,
 };
 
@@ -1028,6 +1036,60 @@ pub fn workflow_finish_apply_guarded_with_reviewer<F>(
 where
     F: FnMut(&JsonValue) -> Result<(), String>,
 {
+    workflow_finish_apply_impl(
+        repo,
+        change_id,
+        review_message,
+        reviewer,
+        remote_name,
+        expected,
+        None,
+        progress,
+    )
+}
+
+pub fn workflow_finish_apply_guarded_with_target_and_reviewer<F>(
+    repo: &RepoRuntime,
+    change_id: &str,
+    review_message: Option<&str>,
+    reviewer: Option<&str>,
+    remote_name: Option<&str>,
+    expected: &WorkflowProcessPatchsetExpectedIdentity,
+    progress: Option<F>,
+) -> Result<JsonValue, String>
+where
+    F: FnMut(&JsonValue) -> Result<(), String>,
+{
+    let native = expected.main_only_native_identity()?;
+    workflow_finish_apply_impl(
+        repo,
+        change_id,
+        review_message,
+        reviewer,
+        remote_name,
+        Some(&native),
+        Some(expected),
+        progress,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "formal finish validates the target seal without extending its native HTTP identity"
+)]
+fn workflow_finish_apply_impl<F>(
+    repo: &RepoRuntime,
+    change_id: &str,
+    review_message: Option<&str>,
+    reviewer: Option<&str>,
+    remote_name: Option<&str>,
+    expected: Option<&WorkflowExpectedIdentity>,
+    process_expected: Option<&WorkflowProcessPatchsetExpectedIdentity>,
+    progress: Option<F>,
+) -> Result<JsonValue, String>
+where
+    F: FnMut(&JsonValue) -> Result<(), String>,
+{
     let resolved_reference = workflow_task_change_reference(repo, change_id, remote_name)?;
     let change_id = resolved_reference.as_str();
     let task_id = change_id
@@ -1067,6 +1129,7 @@ where
             command_change_ref: command_change_ref.as_deref(),
             initial_state: None,
             expected,
+            process_expected,
             reviewer,
         },
         progress,
@@ -1078,6 +1141,7 @@ struct WorkflowLandApplyStateMode<'a> {
     command_change_ref: Option<&'a str>,
     initial_state: Option<JsonValue>,
     expected: Option<&'a WorkflowExpectedIdentity>,
+    process_expected: Option<&'a WorkflowProcessPatchsetExpectedIdentity>,
     reviewer: Option<&'a str>,
 }
 
@@ -1158,6 +1222,9 @@ where
             remote_name,
             state_mode.expected,
         )?;
+        if let Some(process) = state_mode.process_expected {
+            validate_workflow_process_expected_identity(repo, &state, process)?;
+        }
         validate_workflow_expected_identity(repo, &state, state_mode.expected)?;
         let mut code = workflow_nested_text(&state, "next_action", "code").unwrap_or_default();
         validate_guarded_action(state_mode.expected, &code)?;

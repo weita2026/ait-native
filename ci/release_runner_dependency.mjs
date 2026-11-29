@@ -6,9 +6,21 @@ import path from "node:path";
 
 export const RUNNER_CORE_PATH = ".ait-external/ait-core";
 export const SOURCE_CACHE_EVIDENCE = "source-cache.evidence.json";
-const SNAPSHOT = /^SNP-[0-9A-F]{12}$/;
 const HASH = /^[0-9a-f]{64}$/;
 const OPERATIONAL = new Set([".ait", ".ait-external", ".ait-runtime", ".ait-worktree-links", ".git"]);
+
+// Normalize typed AIT commit references before comparing or writing an
+// existing shared format. Tag names and arbitrary strings are outside this boundary.
+export function nativeCommitId(ref) {
+  if (typeof ref !== "string") return null;
+  const match = /^(?:CMT|SNP)-([0-9A-F]{12})$/.exec(ref);
+  return match ? `SNP-${match[1]}` : null;
+}
+
+function sameCommitId(actual, expected) {
+  const id = nativeCommitId(expected);
+  return id !== null && nativeCommitId(actual) === id;
+}
 
 function regular(file) {
   assert(lstatSync(file).isFile() && !lstatSync(file).isSymbolicLink(), `dependency input is not a regular file: ${file}`);
@@ -34,16 +46,16 @@ function directCoreRow(file, table) {
 export function runnerCoreDeclaration(runner) {
   const manifest = directCoreRow(path.join(runner, "ait-external.toml"), "external");
   const locked = directCoreRow(path.join(runner, "ait-external.lock"), "node");
-  for (const key of ["name", "repo_name", "repository_index", "snapshot", "materialize_to", "license", "version"]) {
+  for (const key of ["name", "repo_name", "repository_index", "materialize_to", "license", "version"]) {
     assert.equal(manifest[key], locked[key], `Runner Core manifest/lock mismatch: ${key}`);
   }
   assert.equal(locked.repo_name, "ait-core");
   assert.equal(locked.repository_index, 0);
   assert.equal(locked.materialize_to, RUNNER_CORE_PATH);
   assert.equal(locked.license, "Apache-2.0");
-  assert(SNAPSHOT.test(locked.snapshot));
+  assert(sameCommitId(manifest.snapshot, locked.snapshot), "Runner Core manifest/lock mismatch: snapshot");
   assert(/^\d+\.\d+\.\d+(?:-rc\.\d+)?$/.test(locked.version));
-  return locked;
+  return { ...locked, snapshot: nativeCommitId(locked.snapshot) };
 }
 
 export function validateReleaseDependencyGraph(root, status) {
@@ -62,10 +74,10 @@ export function validateReleaseDependencyGraph(root, status) {
       row.dirty === false && row.linked === false && row.lock_drift === false,
     `declared Core dependency is not clean/materialized: ${owner}`);
     const expected = owner === "ait-runner" ? runnerCoreDeclaration(path.join(root, parent)).snapshot : core[0].snapshot;
-    assert.equal(row.snapshot, expected, `${owner} Core dependency differs from its required producer`);
+    assert(sameCommitId(row.snapshot, expected), `${owner} Core dependency differs from its required producer`);
     const marker = JSON.parse(regular(path.join(root, row.materialize_to, ".ait-external-marker.json")));
     assert(marker.format === "ait.external.materialized" && marker.repo_name === "ait-core" &&
-      marker.snapshot === expected && marker.repository_index === 0 && marker.parent_path === parent &&
+      sameCommitId(marker.snapshot, expected) && marker.repository_index === 0 && marker.parent_path === parent &&
       marker.materialize_to === row.materialize_to, `${owner} Core materialization differs from the declared Snapshot`);
   }
 }
@@ -109,7 +121,7 @@ export function validateRunnerDependencySource(runner, mainCore) {
   const evidence = JSON.parse(regular(path.join(source, SOURCE_CACHE_EVIDENCE)));
   assert(evidence.contract === "ait.release.source-cache/v1" && evidence.status === "ready" &&
     evidence.repo_name === "ait-core" && evidence.repository_index === 0 &&
-    evidence.source_snapshot === declared.snapshot && HASH.test(evidence.source_manifest_hash ?? "") &&
+    sameCommitId(evidence.source_snapshot, declared.snapshot) && HASH.test(evidence.source_manifest_hash ?? "") &&
     /^\d+$/.test(evidence.source_snapshot_created_at ?? "") && evidence.version === declared.version &&
     [RUNNER_CORE_PATH, `.ait-external/ait-runner/${RUNNER_CORE_PATH}`].includes(evidence.materialize_to) &&
     evidence.license === "Apache-2.0" && evidence.source_authority === "ait_remote_snapshot_boundary" &&

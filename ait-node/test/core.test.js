@@ -1,3 +1,4 @@
+import { verifyPublicVocabulary } from "../scripts/vocabulary-fixture.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -12,6 +13,7 @@ import {
   NativeRuntime, WorkspaceCommandLock, PlanRemoteTransportConfig,
   PlanHttpClientManager, TaskWorkflowHttpClientManager, HttpTaskRemote, HttpWorkflowCloseoutRemote,
   DEFAULT_REQUEST_TIMEOUT_SECONDS, LONG_RUNNING_REQUEST_TIMEOUT_SECONDS,
+  readCliCapture,
 } from "../src/index.js";
 
 const ENTRYPOINT = fileURLToPath(new URL("../bin/ait.mjs", import.meta.url));
@@ -37,9 +39,22 @@ function nativeFailure(error) {
 }
 
 function cli(root, ...args) {
-  return spawnSync(process.execPath, [ENTRYPOINT, ...args], {
+  const result = spawnSync(process.execPath, [ENTRYPOINT, ...args], {
     cwd: root, encoding: "utf8", windowsHide: true,
   });
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  const runtime = new NativeRuntime();
+  result.document = runtime.decodeJson(result.stdout);
+  assert.equal(result.document.contract, "ait-cli-result/v2");
+  assert.equal(result.stdout.trimEnd().split("\n").length, 1);
+  assert.ok(result.stdout.endsWith("\n"));
+  for (const line of result.stderr.trim().split("\n").filter(Boolean)) {
+    const event = JSON.parse(line);
+    assert.equal(event.contract, "ait-cli-event/v1");
+    assert.ok(["info", "warning", "error"].includes(event.level));
+  }
+  return result;
 }
 
 test("real named APIs persist configuration and read isolated repository state", async (context) => {
@@ -68,6 +83,87 @@ test("real APIs preserve validation, missing identity and explicit remote errors
   assert.throws(() => runtime.taskWorkflowTaskList(root, { remoteName: "missing-remote" }), nativeFailure);
   assert.throws(() => runtime.taskFinish(root, "LNT-9999", { local: true }), nativeFailure);
   assert.throws(() => runtime.snapshotCapture(root, "LNT-9999"), nativeFailure);
+});
+
+test("real CLI Task admission preserves native main and independent branch bindings", async (context) => {
+  const { root, runtime } = await repository(context);
+  const seed = runtime.cliTaskStart(root, { title: "Accepted fork fixture", intent: "Seed a branch fork", local: true });
+  assert.equal(seed.exitCode, 0, runtime.encodeJson(seed));
+  const seedRoot = seed.result.data.worktree.path;
+  await writeFile(path.join(seedRoot, "fork.txt"), "accepted branch fork\n");
+  assert.equal(runtime.cliCommitCreate(seedRoot, { task_ref: seed.result.data.task_id, message: "Accepted branch fork" }).exitCode, 0);
+  assert.equal(runtime.cliTaskFinish(seedRoot, { task_id: seed.result.data.task_id, local: true }).exitCode, 0);
+  runtime.taskWorkflowLineCreate(root, "Node-A");
+  runtime.taskWorkflowLineCreate(root, "Node-B");
+  const otherHead = runtime.lineShow(root, "Node-B").head_snapshot_id;
+
+  for (const [index, [target, kind, flag]] of [
+    [undefined, "start", undefined],
+    ["Node-A", "start", "--target-branch"],
+    ["Node-A", "quick", "--target-line"],
+  ].entries()) {
+    runtime.taskWorkflowConfigSet(root, { sprint: kind === "quick" ? "on" : "off" });
+    runtime.taskWorkflowLineSwitch(root, "Node-B");
+    const mainBefore = runtime.lineShow(root, "main").head_snapshot_id;
+    const targetBefore = runtime.lineShow(root, target ?? "main").head_snapshot_id;
+    const editRoot = path.join(path.dirname(root), `cli-branch-${index}`);
+    const started = cli(root, "task", kind, "--intent", "Verify exact branch binding",
+      ...(kind === "start" ? ["--title", "Branch fixture"] : []),
+      "--local", "--edit-root", editRoot, ...(flag ? [flag, target] : []));
+    assert.equal(started.status, 0, runtime.encodeJson(started.document));
+    const { task_id: taskId, binding } = started.document.data;
+    assert.equal(binding.target_branch, target ?? "main");
+    assert.match(binding.target_branch_id, /^LNE-/);
+    assert.match(binding.base_commit_id, /^CMT-/);
+    assert.equal(binding.base_commit_id.slice(4), targetBefore.slice(4));
+    const shown = cli(editRoot, "task", "show", taskId, "--local");
+    assert.equal(shown.status, 0);
+    assert.equal(shown.document.data.binding.target_branch_id, binding.target_branch_id);
+
+    const filename = `branch-${index}.txt`;
+    await writeFile(path.join(editRoot, filename), "literal snapshot and line content\n");
+    const captured = cli(editRoot, "commit", taskId, "-m", "Keep literal snapshot and line message");
+    assert.equal(captured.status, 0, runtime.encodeJson(captured.document));
+    const finished = cli(editRoot, "task", "finish", taskId, "--local");
+    assert.ok(["ok", "partial"].includes(finished.document.outcome), runtime.encodeJson(finished.document));
+    const landed = runtime.lineShow(root, target ?? "main").head_snapshot_id;
+    assert.equal(landed.slice(4), captured.document.data.commit_id.slice(4));
+    assert.equal(runtime.taskWorkflowTaskShow(root, taskId, { local: true }).status, "completed");
+    if (target) assert.equal(runtime.lineShow(root, "main").head_snapshot_id, mainBefore);
+    assert.equal(runtime.lineShow(root, "Node-B").head_snapshot_id, otherHead);
+    const retry = cli(root, "task", "finish", taskId, "--local");
+    assert.ok(["ok", "partial"].includes(retry.document.outcome), runtime.encodeJson(retry.document));
+    assert.equal(runtime.lineShow(root, target ?? "main").head_snapshot_id, landed);
+    if (target) assert.equal(runtime.lineShow(root, "main").head_snapshot_id, mainBefore);
+  }
+
+  runtime.taskWorkflowConfigSet(root, { sprint: "off" });
+  const before = runtime.taskWorkflowTaskList(root, { local: true, all: true });
+  const remoteEdit = path.join(path.dirname(root), "refused-remote");
+  const refused = cli(root, "task", "start", "--title", "Refused remote fixture", "--intent", "Refuse direct non-main",
+    "--remote", "origin", "--target-branch", "Node-A", "--edit-root", remoteEdit);
+  assert.notEqual(refused.status, 0);
+  assert.equal(refused.document.outcome, "error");
+  assert.notEqual(refused.document.error.code, "cli.native_binding_unavailable");
+  assert.deepEqual(runtime.taskWorkflowTaskList(root, { local: true, all: true }), before);
+  await assert.rejects(readdir(remoteEdit), { code: "ENOENT" });
+});
+
+test("retired output flags cannot become Task intent or create worktrees", async (context) => {
+  const { root, runtime } = await repository(context);
+  const tasks = runtime.taskWorkflowTaskList(root, { local: true, all: true });
+  const worktrees = runtime.taskWorkflowWorktreeList(root, { refreshStatus: false });
+  for (const flag of ["--json", "--full", "--include-text"]) {
+    const editRoot = path.join(path.dirname(root), `refused-intent-${flag.slice(2)}`);
+    const refused = cli(root, "task", "start", "--title", "repro", "--intent", flag,
+      "--edit-root", editRoot, "--local");
+    assert.equal(refused.status, 2);
+    assert.equal(refused.document.data.operation_started, false);
+    assert.equal(refused.document.error.details.argument, flag);
+    assert.deepEqual(runtime.taskWorkflowTaskList(root, { local: true, all: true }), tasks);
+    assert.deepEqual(runtime.taskWorkflowWorktreeList(root, { refreshStatus: false }), worktrees);
+    await assert.rejects(readdir(editRoot), { code: "ENOENT" });
+  }
 });
 
 test("native JSON codec retains full-width integers and original parse failures", () => {
@@ -113,7 +209,7 @@ test("real Task worktree supports capture, binary blobs, Stash and Tag selectors
     for (const [command, shell] of [["path", false], ["open", true]]) {
       const pathCli = cli(editRoot, "worktree", command, ...(shell ? ["--shell"] : []));
       assert.equal(pathCli.status, 0, pathCli.stderr);
-      assert.equal(pathCli.stdout, `${runtime.formatWorktreePath(worktreePath, shell)}\n`);
+      assert.deepEqual(pathCli.document, runtime.cliWorktreePath(editRoot, {}).result);
     }
     const audited = runtime.taskAudit(root, taskId, { local: true });
     assert.ok(runtime.formatTaskAudit(audited, taskId).length > 0);
@@ -140,14 +236,11 @@ test("real Task worktree supports capture, binary blobs, Stash and Tag selectors
     await writeFile(fixturePath, "stashed fixture contents\n");
     const dirtyDiff = runtime.workspaceDiff(editRoot, ["fixture.txt"]);
     assert.match(runtime.encodeJson(dirtyDiff), /fixture\.txt/);
-    for (const [flags, render] of [
-      [[], () => runtime.renderWorkspaceDiffText(dirtyDiff)],
-      [["--stat"], () => runtime.renderWorkspaceDiffStat(dirtyDiff)],
-      [["--name-only"], () => runtime.renderWorkspaceDiffNames(dirtyDiff)],
-    ]) {
+    const nativeWorkspaceDiff = runtime.cliDiff(editRoot, { paths: ["fixture.txt"] });
+    for (const flags of [[], ["--stat"], ["--name-only"]]) {
       const diffCli = cli(editRoot, "diff", ...flags, "fixture.txt");
       assert.equal(diffCli.status, 0, diffCli.stderr);
-      assert.equal(diffCli.stdout, render());
+      assert.deepEqual(diffCli.document, nativeWorkspaceDiff.result);
     }
     const saved = runtime.stashSave(editRoot, { message: "Native Stash fixture" });
     assert.equal(typeof saved.stash_id, "string");
@@ -160,10 +253,10 @@ test("real Task worktree supports capture, binary blobs, Stash and Tag selectors
     const applied = runtime.stashApply(editRoot, saved.stash_id);
     assert.ok(runtime.formatStashApply(applied).length > 0);
     assert.equal(await readFile(fixturePath, "utf8"), "stashed fixture contents\n");
-    const conflict = cli(editRoot, "stash", "pop", saved.stash_id, "--json");
+    const conflict = cli(editRoot, "stash", "pop", saved.stash_id);
     assert.equal(conflict.status, runtime.domainErrorExitCode());
-    assert.equal(conflict.stdout, "");
-    assert.match(conflict.stderr, /--force/);
+    assert.equal(conflict.document.outcome, "error");
+    assert.match(conflict.document.error.message, /--force/);
     const popped = runtime.stashPop(editRoot, saved.stash_id, true);
     assert.ok(runtime.formatStashPop(popped).length > 0);
     assert.deepEqual(runtime.taskWorkflowStashList(editRoot), []);
@@ -184,7 +277,7 @@ test("real Task worktree supports capture, binary blobs, Stash and Tag selectors
     for (const flags of [[], ["--stat"], ["--name-only"]]) {
       const cleanCli = cli(editRoot, "diff", ...flags);
       assert.equal(cleanCli.status, 0, cleanCli.stderr);
-      assert.equal(cleanCli.stdout, "");
+      assert.deepEqual(cleanCli.document, runtime.cliDiff(editRoot, { paths: [] }).result);
     }
     const blamed = runtime.taskWorkflowBlame(editRoot, "fixture.txt", { snapshotId: secondSnapshot, line: 1 });
     assert.match(runtime.encodeJson(blamed), /fixture\.txt/);
@@ -192,20 +285,38 @@ test("real Task worktree supports capture, binary blobs, Stash and Tag selectors
     assert.ok(blameText.length > 0);
     const blameCli = cli(editRoot, "blame", "fixture.txt", "--snapshot", secondSnapshot, "--line", "1");
     assert.equal(blameCli.status, 0, blameCli.stderr);
-    assert.equal(blameCli.stdout, `${blameText}\n`);
+    const nativeBlame = runtime.cliBlame(editRoot, { path: "fixture.txt", commit_id: secondSnapshot, line: 1 });
+    assert.deepEqual(blameCli.document, nativeBlame.result);
     assert.equal(runtime.inspectSnapshot(editRoot, "node-second-tag", false).payload.snapshot_id, secondSnapshot);
     const snapshotDiff = runtime.snapshotDiff(editRoot, "node-first-tag", "node-second-tag", { includeText: true, maxBytes: 1000 });
     assert.match(runtime.encodeJson(snapshotDiff), /fixture\.txt/);
     assert.ok(runtime.formatSnapshotDiff(snapshotDiff).length > 0);
+    const diffCli = cli(editRoot, "snapshot", "diff", "node-first-tag", "node-second-tag", "--max-bytes", "1000");
+    const nativeDiff = runtime.cliCommitDiff(editRoot, {
+      old_commit_id: "node-first-tag", new_commit_id: "node-second-tag", max_bytes: 1000,
+    });
+    assert.equal(diffCli.status, nativeDiff.exitCode);
+    assert.deepEqual(diffCli.document, nativeDiff.result);
+    assert.ok(diffCli.document.data.files.some((file) => file.text?.diff?.includes("stashed fixture contents")));
     assert.ok(runtime.encodeJson(runtime.taskWorkflowSnapshotChain(editRoot, secondSnapshot)).includes(firstSnapshot));
     assert.ok(runtime.encodeJson(runtime.snapshotAncestry(editRoot, "node-second-tag")).includes(firstSnapshot));
     assert.equal(runtime.snapshotIsAncestor(editRoot, "node-first-tag", "node-second-tag").exitCode, 0);
+    const falseAncestor = cli(editRoot, "snapshot", "is-ancestor", "node-second-tag", "node-first-tag");
+    const nativeFalse = runtime.cliCommitIsAncestor(editRoot, {
+      older_commit_id: "node-second-tag", newer_commit_id: "node-first-tag",
+    });
+    assert.equal(falseAncestor.status, 1);
+    assert.equal(falseAncestor.status, nativeFalse.exitCode);
+    assert.equal(falseAncestor.document.outcome, "ok");
+    assert.equal(falseAncestor.document.data.is_ancestor, false);
+    assert.deepEqual(falseAncestor.document, nativeFalse.result);
     const mergeBase = runtime.snapshotMergeBase(editRoot, "node-first-tag", "node-second-tag");
     assert.equal(mergeBase.exitCode, 0);
     assert.ok(runtime.encodeJson(mergeBase.payload).includes(firstSnapshot));
-    const shownTag = cli(editRoot, "tag", "show", "node-second-tag", "--json");
+    const shownTag = cli(editRoot, "tag", "show", "node-second-tag");
     assert.equal(shownTag.status, 0, shownTag.stderr);
-    assert.deepEqual(runtime.decodeJson(shownTag.stdout), runtime.tagShow(editRoot, "node-second-tag"));
+    assert.deepEqual(readCliCapture(runtime.decodeJson(shownTag.stdout), { v2Command: "tag.show" }),
+      runtime.cliTagShow(editRoot, { name: "node-second-tag" }).result);
     assert.equal(runtime.tagList(editRoot).length, 3);
     for (const name of ["node-first-tag", "node-explicit-tag", "node-second-tag"]) {
       const deleted = runtime.tagDelete(editRoot, name);
@@ -235,18 +346,18 @@ test("real Task worktree supports capture, binary blobs, Stash and Tag selectors
 test("real JavaScript CLI reads state and renders native errors without another ait", async (context) => {
   const { root, runtime } = await repository(context);
   runtime.configureRepository(root, { plan_language: "ja-JP", agent_teams: "disabled" });
-  const config = cli(root, "config", "show", "--json");
+  const config = cli(root, "config", "show");
   assert.equal(config.status, 0, config.stderr);
   assert.equal(config.stderr, "");
-  assert.deepEqual(runtime.decodeJson(config.stdout), runtime.taskWorkflowConfigShow(root));
-  const status = cli(root, "status", "--json", "--full");
+  assert.deepEqual(config.document, runtime.cliConfigShow(root).result);
+  const status = cli(root, "status");
   assert.equal(status.status, 0, status.stderr);
   assert.equal(status.stderr, "");
-  assert.equal(typeof runtime.decodeJson(status.stdout), "object");
+  assert.equal(typeof status.document.data, "object");
   const absent = cli(root, "task", "show", "LNT-9999", "--local");
   assert.equal(absent.status, runtime.domainErrorExitCode());
-  assert.equal(absent.stdout, "");
-  assert.match(absent.stderr, /^Error: /);
+  assert.equal(absent.document.outcome, "error");
+  assert.ok(absent.document.error.message.length > 0);
 });
 
 test("repository-aware Plan APIs sync and query native authority without frontend facts", async (context) => {
@@ -269,9 +380,9 @@ test("repository-aware Plan APIs sync and query native authority without fronten
   const candidates = runtime.planCandidates(root, { local: true, contains: "node-fixture/work" });
   assert.ok(candidates);
   assert.throws(() => runtime.planShow(root, "artifact:missing.md", { local: true }), nativeFailure);
-  const result = cli(root, "plan", "show", "artifact:work.md", "--local", "--json");
+  const result = cli(root, "plan", "show", "artifact:work.md", "--local");
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(runtime.decodeJson(result.stdout), shown);
+  assert.deepEqual(result.document.data, shown);
 });
 
 test("real Line APIs preserve native identity, local lifecycle and remote errors", async (context) => {
@@ -308,9 +419,9 @@ test("real Line APIs preserve native identity, local lifecycle and remote errors
 
   const cleanup = runtime.taskWorkflowLineCleanup(root, { idleFor: "7d" });
   assert.ok(runtime.formatLineCleanup(cleanup, "7d").length > 0);
-  const shown = cli(root, "branch", "show", "--json");
+  const shown = cli(root, "branch", "show");
   assert.equal(shown.status, 0, shown.stderr);
-  assert.deepEqual(runtime.decodeJson(shown.stdout), runtime.lineShow(root));
+  assert.deepEqual(readCliCapture(runtime.decodeJson(shown.stdout), { v2Command: "branch.show" }), runtime.cliBranchShow(root, {}).result);
 });
 
 test("real concrete repository APIs inspect remote state and preserve missing-remote errors", async (context) => {
@@ -335,13 +446,13 @@ test("real concrete repository APIs inspect remote state and preserve missing-re
     () => runtime.repositoryRetire(root, "missing-remote", true),
     () => runtime.repositoryRestore(root, "missing-remote"),
   ]) assert.throws(invoke, nativeFailure);
-  const result = cli(root, "repo", "show", "--json");
+  const result = cli(root, "repo", "show");
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(runtime.decodeJson(result.stdout), shown);
-  const missing = cli(root, "repo", "jobs", "--remote", "missing-remote", "--state", "queued", "--limit", "1", "--json");
+  assert.deepEqual(result.document.data, shown);
+  const missing = cli(root, "repo", "jobs", "--remote", "missing-remote", "--state", "queued", "--limit", "1");
   assert.equal(missing.status, runtime.domainErrorExitCode());
-  assert.equal(missing.stdout, "");
-  assert.ok(missing.stderr.length > 0);
+  assert.equal(missing.document.outcome, "error");
+  assert.ok(missing.document.error.message.length > 0);
 });
 
 test("real governance SDK counterparts retain template defaults, local queries and domain errors", async (context) => {
@@ -375,16 +486,16 @@ test("real Change CLI services preserve empty inventory and missing-work guards"
     () => runtime.patchsetPublish(root, "LNT-9999", "Missing Task fixture", { remoteName: "missing-remote" }),
     () => runtime.patchsetList(root, "LNT-9999", "missing-remote"),
   ]) assert.throws(invoke, nativeFailure);
-  const listed = cli(root, "change", "list", "--local", "--all", "--json");
+  const listed = cli(root, "change", "list", "--local", "--all");
   assert.equal(listed.status, 0, listed.stderr);
-  assert.deepEqual(runtime.decodeJson(listed.stdout), runtime.projectChangeList(raw, true));
+  assert.deepEqual(listed.document, runtime.cliChangeList(root, { local: true, all: true }).result);
   const missing = cli(root, "change", "show", "LNT-9999", "--local");
   assert.equal(missing.status, runtime.domainErrorExitCode());
-  assert.equal(missing.stdout, "");
-  assert.ok(missing.stderr.length > 0);
-  const syntax = cli(root, "patchset", "show", "123", "--json");
+  assert.equal(missing.document.outcome, "error");
+  assert.ok(missing.document.error.message.length > 0);
+  const syntax = cli(root, "patchset", "show", "123");
   assert.equal(syntax.status, 2);
-  assert.equal(syntax.stdout, "");
+  assert.equal(syntax.document.outcome, "error");
 });
 
 test("real workspace lock handles retain metadata and release idempotently", async (context) => {
@@ -422,10 +533,67 @@ test("real Snapshot operations retain missing-selector and workspace guards", as
     () => runtime.snapshotReplay(root, "missing-tag", undefined, { dryRun: true }),
     () => runtime.taskWorkflowSnapshotRestoreLines(root, "SNP-000000000000", "missing.txt", { line: 1 }),
   ]) assert.throws(invoke, nativeFailure);
-  const diff = cli(root, "snapshot", "diff", "missing-old-tag", "missing-new-tag", "--json");
+  const diff = cli(root, "snapshot", "diff", "missing-old-tag", "missing-new-tag");
   assert.equal(diff.status, runtime.domainErrorExitCode());
-  assert.equal(diff.stdout, "");
-  assert.ok(diff.stderr.length > 0);
+  const failure = readCliCapture(runtime.decodeJson(diff.stdout), { v2Command: "commit.diff" });
+  assert.equal(failure.outcome, "error");
+  assert.ok(failure.error.message.length > 0);
+});
+
+test("real canonical and legacy CLI inputs preserve commits, branches and complete default Git export", async (context) => {
+  const { root, runtime } = await repository(context);
+  await verifyPublicVocabulary({ root, runtime, cli, readCliCapture });
+});
+
+test("real external update hydrates both commit prefixes and writes native lock identities", async (context) => {
+  const { root, runtime } = await repository(context);
+  const editRoot = path.join(path.dirname(root), "external pin worktree");
+  function run(cwd, command, ...args) {
+    const result = cli(cwd, ...args);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    return readCliCapture(runtime.decodeJson(result.stdout), { v2Command: command }).data;
+  }
+
+  const { task_id: taskId } = run(root, "task.start", "task", "start", "--title", "External pin fixture",
+    "--intent", "Exercise exact commit selection during hydration", "--local", "--edit-root", editRoot);
+  const filename = "literal snapshot line.txt";
+  await writeFile(path.join(editRoot, filename), "old contents\n");
+  const first = run(editRoot, "commit.create", "commit", taskId, "-m", "Old pin").commit_id;
+  await writeFile(path.join(editRoot, filename), "new contents\n");
+  const second = run(editRoot, "commit.create", "commit", taskId, "-m", "New pin").commit_id;
+  run(editRoot, "task.finish", "task", "finish", taskId, "--local");
+
+  const storedFirst = `SNP-${first.slice(4)}`;
+  const storedSecond = `SNP-${second.slice(4)}`;
+  await writeFile(path.join(root, "ait-external.toml"), `[[external]]
+name = "released-source"
+repo_name = "node-direct-core-fixture"
+repository_index = 0
+remote = "origin"
+line = "main"
+snapshot = "${storedFirst}"
+materialize_to = ".ait-external/released-source"
+license = "Apache-2.0"
+`);
+  run(root, "external.update", "external", "update", "--no-recursive");
+  const materialized = path.join(root, ".ait-external", "released-source", filename);
+  const lock = path.join(root, "ait-external.lock");
+  assert.equal(await readFile(materialized, "utf8"), "old contents\n");
+  assert.ok((await readFile(lock, "utf8")).includes(`snapshot = "${storedFirst}"`));
+
+  for (const [selector, from, to, stored, contents] of [
+    [second, first, second, storedSecond, "new contents\n"],
+    [storedFirst, second, first, storedFirst, "old contents\n"],
+  ]) {
+    const update = run(root, "external.update", "external", "update", "released-source", "--to", selector, "--no-recursive");
+    assert.equal(update.changed_pins.length, 1);
+    assert.equal(update.changed_pins[0].previous_commit_id, from);
+    assert.equal(update.changed_pins[0].new_commit_id, to);
+    assert.equal(await readFile(materialized, "utf8"), contents);
+    const writtenLock = await readFile(lock, "utf8");
+    assert.ok(writtenLock.includes(`snapshot = "${stored}"`));
+    assert.ok(!writtenLock.includes(to));
+  }
 });
 
 test("real worktree SDK reads native inventory and retains missing-work guards", async (context) => {
@@ -450,9 +618,9 @@ test("real Auth APIs retain native local identity fallback and remote errors", a
   assert.throws(() => runtime.taskWorkflowAuthGrant(root, "fixture@example.test", ["code_review"], {
     remoteName: "missing-remote",
   }), nativeFailure);
-  const whoami = cli(root, "auth", "whoami", "--json");
+  const whoami = cli(root, "auth", "whoami");
   assert.equal(whoami.status, 0, whoami.stderr);
-  assert.equal(typeof runtime.decodeJson(whoami.stdout), "object");
+  assert.equal(typeof whoami.document.data, "object");
 });
 
 test("real Stash inventory and missing identity errors retain native behavior", async (context) => {
@@ -460,9 +628,9 @@ test("real Stash inventory and missing identity errors retain native behavior", 
   assert.deepEqual(runtime.taskWorkflowStashList(root), []);
   assert.throws(() => runtime.taskWorkflowStashShow(root, "stash-missing"), nativeFailure);
   assert.throws(() => runtime.taskWorkflowStashDrop(root, "stash-missing"), nativeFailure);
-  const listed = cli(root, "stash", "list", "--json");
+  const listed = cli(root, "stash", "list");
   assert.equal(listed.status, 0, listed.stderr);
-  assert.deepEqual(runtime.decodeJson(listed.stdout), []);
+  assert.deepEqual(listed.document.data.items, []);
 });
 
 test("real Tag inventory and missing-reference errors retain native behavior", async (context) => {
@@ -471,9 +639,9 @@ test("real Tag inventory and missing-reference errors retain native behavior", a
   assert.throws(() => runtime.tagShow(root, "missing-tag"), nativeFailure);
   assert.throws(() => runtime.tagDelete(root, "missing-tag"), nativeFailure);
   assert.throws(() => runtime.resolveSnapshotRef(root, "missing-tag"), nativeFailure);
-  const listed = cli(root, "tag", "list", "--json");
+  const listed = cli(root, "tag", "list");
   assert.equal(listed.status, 0, listed.stderr);
-  assert.deepEqual(runtime.decodeJson(listed.stdout), []);
+  assert.deepEqual(listed.document.data.items, []);
 });
 
 test("real Review validators preserve scalar normalization and leave identity I/O to operations", async (context) => {
@@ -488,13 +656,13 @@ test("real Review validators preserve scalar normalization and leave identity I/
   for (const value of ["@", "@relative.json", ` ${selector}`, `${selector} `]) {
     assert.throws(() => runtime.validateReviewPatchsetSelector(value), nativeFailure);
   }
-  const invalidSelector = cli(root, "review", "task", "comment", "LNT-9999", "--patchset", "@relative.json", "--json");
+  const invalidSelector = cli(root, "review", "task", "comment", "LNT-9999", "--patchset", "@relative.json");
   assert.equal(invalidSelector.status, 2);
-  assert.equal(invalidSelector.stdout, "");
-  const missingIdentity = cli(root, "review", "task", "comment", "LNT-9999", "--patchset", selector, "--json");
+  assert.equal(invalidSelector.document.outcome, "error");
+  const missingIdentity = cli(root, "review", "task", "comment", "LNT-9999", "--patchset", selector);
   assert.equal(missingIdentity.status, runtime.domainErrorExitCode());
-  assert.equal(missingIdentity.stdout, "");
-  assert.ok(missingIdentity.stderr.length > 0);
+  assert.equal(missingIdentity.document.outcome, "error");
+  assert.ok(missingIdentity.document.error.message.length > 0);
 });
 
 test("real Review CLI services retain native templates and candidate/Team guards", async (context) => {
@@ -504,7 +672,7 @@ test("real Review CLI services retain native templates and candidate/Team guards
   assert.ok(rendered.length > 0);
   const cliTemplate = cli(root, "review", "code", "template", "--style", "inline");
   assert.equal(cliTemplate.status, 0, cliTemplate.stderr);
-  assert.equal(cliTemplate.stdout, `${rendered}\n`);
+  assert.deepEqual(cliTemplate.document, runtime.cliReviewCodeTemplate(root, { style: "inline" }).result);
   for (const invoke of [
     () => runtime.reviewShow(root, "LNT-9999", "missing-remote"),
     () => runtime.reviewTeamRequest(root, "LNT-9999", ["code_review"], { remoteName: "missing-remote" }),
@@ -525,10 +693,10 @@ test("real Attestation and Policy CLI calls retain native candidate and remote g
     ["policy", "show", "LNT-9999/P-01"],
     ["policy", "waive", "LNT-9999/P-01", "--rule", "native-rule", "--reason", "Missing candidate fixture"],
   ]) {
-    const result = cli(root, ...args, "--remote", "missing-remote", "--json");
+    const result = cli(root, ...args, "--remote", "missing-remote");
     assert.equal(result.status, runtime.domainErrorExitCode());
-    assert.equal(result.stdout, "");
-    assert.ok(result.stderr.length > 0);
+    assert.equal(result.document.outcome, "error");
+    assert.ok(result.document.error.message.length > 0);
   }
 });
 
@@ -542,18 +710,52 @@ test("real remote sync operations retain missing-remote errors and raw SDK guard
     () => runtime.taskWorkflowUploadSnapshotChain(root, "SNP-000000000000", { remoteName: "missing-remote", reason: "Missing remote fixture" }),
   ]) assert.throws(invoke, nativeFailure);
   for (const command of ["pull", "push"]) {
-    const result = cli(root, command, "--remote", "missing-remote", "--json");
+    const result = cli(root, command, "--remote", "missing-remote");
     assert.equal(result.status, runtime.domainErrorExitCode());
-    assert.equal(result.stdout, "");
-    assert.ok(result.stderr.length > 0);
+    assert.equal(result.stderr, "");
+    const failure = readCliCapture(runtime.decodeJson(result.stdout), { v2Command: command });
+    assert.ok(failure.error.message.length > 0);
+  }
+});
+
+test("an explicit Worktree commit preserves a null baseline branch in the native result", async (context) => {
+  const { root, runtime } = await repository(context);
+  const editRoot = path.join(path.dirname(root), "explicit baseline worktree");
+  const task = runtime.cliTaskStart(root, { title: "Explicit baseline", intent: "Inspect an exact commit",
+    edit_root: editRoot, local: true });
+  assert.equal(task.exitCode, 0, runtime.encodeJson(task.result));
+  const taskId = task.result.data.task_id;
+  try {
+    await writeFile(path.join(editRoot, "baseline.txt"), "exact baseline\n");
+    const captured = runtime.cliCommitCreate(editRoot, { task_ref: taskId, message: "Exact baseline" });
+    assert.equal(captured.exitCode, 0, runtime.encodeJson(captured.result));
+    const commitId = captured.result.data.commit_id;
+    const native = runtime.cliWorktreeStatus(editRoot, { commit_id: commitId });
+    const shown = cli(editRoot, "worktree", "status", "--commit", commitId);
+    assert.equal(shown.status, 0, shown.stdout);
+    assert.equal(shown.status, native.exitCode);
+    const { phase_timings_ms: nativeTimings, ...nativeFacts } = native.result.data;
+    const { phase_timings_ms: cliTimings, ...cliFacts } = shown.document.data;
+    assert.deepEqual({ ...shown.document, data: cliFacts }, { ...native.result, data: nativeFacts });
+    assert.deepEqual(Object.keys(cliTimings), Object.keys(nativeTimings));
+    for (const [key, value] of Object.entries(nativeTimings)) {
+      if (typeof value === "number") assert.equal(typeof cliTimings[key], "number");
+      else assert.deepEqual(cliTimings[key], value);
+    }
+    assert.equal(shown.document.data.baseline_branch_name, null);
+    assert.equal(shown.document.data.baseline_commit_id, commitId);
+    assert.equal(Object.hasOwn(shown.document.data, "baseline_line_name"), false);
+  } finally {
+    runtime.cliTaskAbandon(root, { task_id: taskId, local: true });
   }
 });
 
 test("real Worktree CLI services retain inventory, confirmations and recovery guards", async (context) => {
   const { root, runtime } = await repository(context);
-  const listed = cli(root, "worktree", "list", "--json");
+  const listed = cli(root, "worktree", "list");
   assert.equal(listed.status, 0, listed.stderr);
-  assert.deepEqual(runtime.decodeJson(listed.stdout), runtime.taskWorkflowWorktreeList(root, { refreshStatus: false }));
+  assert.deepEqual(readCliCapture(runtime.decodeJson(listed.stdout), { v2Command: "worktree.list" }),
+    runtime.cliWorktreeList(root, { refresh: false }).result);
   for (const invoke of [
     () => runtime.worktreeCleanup(root, { olderThan: "7d", dryRun: false, yes: false }),
     () => runtime.worktreePruneStale(root, { dryRun: false, yes: false }),
@@ -594,9 +796,9 @@ test("real Git import dry-run reads a genuine local Git repository without impor
   const before = runtime.taskWorkflowSnapshotList(root);
   const preview = runtime.gitImport(root, source, { dryRun: true });
   assert.ok(runtime.formatGitImport(preview).length > 0);
-  const imported = cli(root, "git", "import", source, "--dry-run", "--json");
+  const imported = cli(root, "git", "import", source, "--dry-run");
   assert.equal(imported.status, 0, imported.stderr);
-  assert.equal(typeof runtime.decodeJson(imported.stdout), "object");
+  assert.equal(typeof imported.document.data, "object");
   assert.deepEqual(runtime.taskWorkflowSnapshotList(root), before);
 });
 
@@ -606,14 +808,14 @@ test("real content maintenance reports use native validation status and preview 
   assert.ok(runtime.formatGcStats(stats).length > 0);
   const validation = runtime.gcValidate(root);
   assert.equal(typeof validation.needs_attention, "boolean");
-  const validated = cli(root, "gc", "validate", "--json");
+  const validated = cli(root, "gc", "validate");
   assert.equal(validated.status, runtime.gcValidateExitCode(validation), validated.stderr);
-  assert.equal(runtime.decodeJson(validated.stdout).needs_attention, validation.needs_attention);
+  assert.equal(validated.document.data.needs_attention, validation.needs_attention);
   const preview = runtime.gcPrune(root);
   assert.ok(runtime.formatGcPrune(preview).length > 0);
-  const pruned = cli(root, "gc", "prune", "--json");
+  const pruned = cli(root, "gc", "prune");
   assert.equal(pruned.status, 0, pruned.stderr);
-  assert.equal(typeof runtime.decodeJson(pruned.stdout), "object");
+  assert.equal(typeof pruned.document.data, "object");
   assert.equal(runtime.gcValidateExitCode({ needs_attention: true }), 1);
   assert.equal(runtime.gcValidateExitCode({ needs_attention: false }), 0);
   assert.throws(() => runtime.gcValidateExitCode({}), nativeFailure);
@@ -757,19 +959,19 @@ test("real source cache contract uses explicit roots and missing-artifact freshn
   assert.ok(contract.cache_root.startsWith(contract.namespace_root + path.sep));
   assert.equal(contract.core_source_fingerprint, "native-fixture");
   const nativeCli = cli(temporary, "current-source-cache", "contract", "--namespace-root", request.namespaceRoot,
-    "--core-repo-root", coreRoot, "--ext-suffix", ".node", "--core-source-fingerprint", "native-fixture", "--json");
+    "--core-repo-root", coreRoot, "--ext-suffix", ".node", "--core-source-fingerprint", "native-fixture");
   assert.equal(nativeCli.status, 0, nativeCli.stderr);
-  assert.deepEqual(runtime.decodeJson(nativeCli.stdout), contract);
+  assert.deepEqual(nativeCli.document.data, contract);
   const missing = { metadataPath: path.join(temporary, "missing.json"), extensionPath: path.join(temporary, "missing.node"),
     sourceMtimeNs: 18446744073709551615n, sourceFingerprint: "native-fixture" };
   assert.equal(runtime.currentSourceCacheExtensionFresh(missing).fresh, false);
   assert.throws(() => runtime.currentSourceCacheExtensionFresh({ ...missing, sourceMtimeNs: 18446744073709551616n }), Error);
   assert.throws(() => runtime.currentSourceCacheMarkBuilding(request, 1, "not JSON"), nativeFailure);
   const invalid = cli(temporary, "current-source-cache", "mark-building", "--namespace-root", request.namespaceRoot,
-    "--core-repo-root", coreRoot, "--ext-suffix", ".node", "--source-mtime-ns", "1", "--extra-json", "not JSON", "--json");
+    "--core-repo-root", coreRoot, "--ext-suffix", ".node", "--source-mtime-ns", "1", "--extra-json", "not JSON");
   assert.equal(invalid.status, runtime.domainErrorExitCode());
-  assert.equal(invalid.stdout, "");
-  assert.ok(invalid.stderr.length > 0);
+  assert.equal(invalid.document.outcome, "error");
+  assert.ok(invalid.document.error.message.length > 0);
 });
 
 
@@ -1763,7 +1965,10 @@ test("real workflow data SDK preserves retained producer Python fixtures and nat
       const [action, sourceAction, delivery, responseRecovery, result] = args;
       args = [{ action, sourceAction, delivery, responseRecovery: responseRecovery ?? undefined, result }];
     }
-    assert.deepEqual(runtime[method](...args), fixture.result, fixture.name);
+    const expected = ["workflow_landed_facts", "workflow_land_full_facts"].includes(fixture.name)
+      ? { ...fixture.result, target_line_id: null, target_binding_error: null }
+      : fixture.result;
+    assert.deepEqual(runtime[method](...args), expected, fixture.name);
   }
   assert.equal(runtime.workflowApplyPhaseSummary(null), null);
   assert.equal(runtime.workflowApplyPhaseSummary({}), " `unknown`");
@@ -1786,7 +1991,7 @@ test("real direct workflow SDK operations preserve native invalid Task and remot
 });
 
 
-test("real contextual workflow projections preserve six retained Python payloads", () => {
+test("real contextual workflow projections preserve six retained Python payloads with canonical command guidance", () => {
   const runtime = new NativeRuntime();
   const cases = [
   {
@@ -2407,11 +2612,23 @@ test("real contextual workflow projections preserve six retained Python payloads
     }
   }
 ];
+  const legacyCaptureCommand = 'ait snapshot create RT-1 --message "reviewable snapshot"';
+  const captureCommand = 'ait commit RT-1 --message "reviewable snapshot"';
   for (const fixture of cases) {
     const method = fixture.name.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase());
     const context = Object.fromEntries(Object.entries(fixture.context)
       .map(([key, value]) => [key.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase()), value]));
-    assert.deepEqual(runtime[method](context, ...fixture.args), fixture.result, fixture.name);
+    const expected = structuredClone(fixture.result);
+    if (expected.steps?.[0]?.command === legacyCaptureCommand) {
+      expected.steps[0].command = captureCommand;
+    }
+    if (expected.next_action?.command === legacyCaptureCommand) {
+      expected.next_action.command = captureCommand;
+    }
+    if (expected.suggested_commands?.[0] === legacyCaptureCommand) {
+      expected.suggested_commands[0] = captureCommand;
+    }
+    assert.deepEqual(runtime[method](context, ...fixture.args), expected, fixture.name);
   }
   assert.throws(() => runtime.projectWorkflowReadyReadModel({}, [], false, false, false), nativeFailure);
 });
@@ -2523,9 +2740,9 @@ test("real active release operations retain native adapter execution and family 
     const receipt = runtime[operation](root, "1.2.3");
     assert.equal(receipt.contract, "ait.release.adapter.receipt/v1");
     assert.equal(receipt.check_summary.blocking, 0);
-    const result = cli(root, "release", "adapter", command, "--version", "1.2.3", "--json");
+    const result = cli(root, "release", "adapter", command, "--version", "1.2.3");
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(runtime.decodeJson(result.stdout).check_summary.blocking, 0);
+    assert.equal(result.document.data.check_summary.blocking, 0);
   }
   assert.throws(() => runtime.releaseCandidateCreate(root, "1.0.0-rc.1", { channel: "stable" }), nativeFailure);
   const candidate = runtime.releaseCandidateCreate(root, "1.0.0-rc.1", { channel: "rc" });
@@ -2534,21 +2751,21 @@ test("real active release operations retain native adapter execution and family 
   assert.equal(candidate.authority.binary_db_layout_changed, false);
   const id = candidate.release_id;
   assert.equal(runtime.releaseCandidateCreate(root, "1.0.0-rc.1", { profile: "family", channel: "rc" }).release_id, id);
-  const replayed = cli(root, "release", "candidate", "create", "--version", "1.0.0-rc.1", "--channel", "rc", "--json");
+  const replayed = cli(root, "release", "candidate", "create", "--version", "1.0.0-rc.1", "--channel", "rc");
   assert.equal(replayed.status, 0, replayed.stderr);
-  assert.equal(runtime.decodeJson(replayed.stdout).release_id, id);
+  assert.equal(replayed.document.data.release_id, id);
   const shown = cli(root, "release", "show", id);
   assert.equal(shown.status, 0, shown.stderr);
-  assert.equal(shown.stdout, `${runtime.formatRelease(runtime.releaseShow(root, id))}\n`);
+  assert.deepEqual(shown.document, runtime.cliReleaseShow(root, id).result);
   for (const args of [
     ["check", id], ["build", id], ["check", id, "--tests-command", "never execute"],
     ["build", id, "--native-matrix-dir", fixture], ["show", id, "--remote", "missing-remote"],
     ["publish", id], ["package", id, "--channel", "pypi"], ["promote", id, "--channel", "rc"],
   ]) {
-    const rejected = cli(root, "release", ...args, "--json");
+    const rejected = cli(root, "release", ...args);
     assert.equal(rejected.status, runtime.domainErrorExitCode());
-    assert.equal(rejected.stdout, "");
-    assert.ok(rejected.stderr.length > 0);
+    assert.equal(rejected.document.outcome, "error");
+    assert.ok(rejected.document.error.message.length > 0);
   }
   assert.throws(() => runtime.releaseNativeBundle(root, "absent", fixture), nativeFailure);
   assert.throws(() => runtime.releaseNativeSource(root, { releaseId: "absent", target, sourceDir: fixture,
@@ -2571,6 +2788,25 @@ test("real release formatter preserves native source and family detail without a
   "ait release R\nstatus: ready_for_protected_ci\nversion: 1\nline: main\nsnapshot: S\nprofile: family\nchecks: fail (1 blocking / 1 recorded)\nartifacts: wheel:a.whl\nfamily channel: rc; components: 1; targets: 1\npromotion: protected CI handoff only; registry writes: no\nnext: next step\n\nrelease check detail\n- C [fail]: D\nformula draft: f.rb");
 });
 
+test("real locked External validation exposes the successful native validation flags", async (context) => {
+  const { root, runtime } = await repository(context);
+  const update = runtime.externalUpdate(root);
+  assert.equal(update.lockfile_changed, true);
+  assert.equal(update.manifest_changed, false);
+  const lockPath = path.join(root, "ait-external.lock");
+  const lockBefore = await readFile(lockPath);
+  const locked = cli(root, "external", "update", "--locked", "--validate", "--no-recursive");
+  assert.equal(locked.status, 0, locked.stderr);
+  assert.equal(locked.document.outcome, "ok", runtime.encodeJson(locked.document));
+  assert.equal(locked.document.data.locked, true);
+  assert.equal(locked.document.data.recursive, false);
+  assert.equal(locked.document.data.validated, true);
+  const { passed, errors, findings, warnings } = locked.document.data.validation.summary;
+  assert.equal(passed, true);
+  assert.deepEqual([errors, findings, warnings], [0, 0, 0]);
+  assert.deepEqual(await readFile(lockPath), lockBefore);
+});
+
 test("real External and disabled Team CLI services preserve reports, mutations and native statuses", async (context) => {
   const { root, runtime } = await repository(context);
   const linked = path.join(path.dirname(root), "linked fixture");
@@ -2579,22 +2815,13 @@ test("real External and disabled Team CLI services preserve reports, mutations a
   assert.deepEqual(status.externals, []);
   const statusCli = cli(root, "external", "status");
   assert.equal(statusCli.status, 0, statusCli.stderr);
-  assert.equal(statusCli.stdout, `${runtime.formatExternalStatus(status)}\n`);
+  assert.deepEqual(statusCli.document, runtime.cliExternalStatus(root, {}).result);
   const diagnostic = runtime.externalDoctor(root, true);
   assert.equal(diagnostic.exitCode, 0);
   assert.equal(diagnostic.payload.release_ready, true);
-  const update = runtime.externalUpdate(root);
-  assert.equal(update.lockfile_changed, true);
-  assert.equal(update.manifest_changed, false);
-  const locked = cli(root, "external", "update", "--locked", "--validate", "--no-recursive", "--json");
-  assert.equal(locked.status, 0, locked.stderr);
-  assert.equal(runtime.decodeJson(locked.stdout).locked, true);
-  assert.equal(runtime.decodeJson(locked.stdout).recursive, false);
-  assert.equal(runtime.decodeJson(locked.stdout).validated, true);
   for (const options of [{ snapshot: "S", latest: true }, { locked: true, name: "dep" }, { snapshot: "S" }, { latest: true }, { name: "dep" }]) {
     assert.throws(() => runtime.externalUpdate(root, options), nativeFailure);
   }
-  await rm(path.join(root, "ait-external.lock"));
   await writeFile(path.join(root, "ait-external.toml"), '[[external]]\nname = "dep"\nrepo_name = "dependency"\nrepository_index = 1\nremote = "origin"\nline = "main"\nsnapshot = "SNP-MISSING"\nmaterialize_to = ".ait-external/dep"\nlicense = "Apache-2.0"\n');
   const blocked = runtime.externalDoctor(root, true);
   const advisory = runtime.externalDoctor(root, false);
@@ -2602,27 +2829,27 @@ test("real External and disabled Team CLI services preserve reports, mutations a
   assert.equal(blocked.payload.release_ready, false);
   assert.equal(advisory.exitCode, 0);
   assert.deepEqual(advisory.payload, blocked.payload);
-  const doctorCli = cli(root, "external", "doctor", "--fail-on-blocking", "--json");
+  const doctorCli = cli(root, "external", "doctor", "--fail-on-blocking");
   assert.equal(doctorCli.status, 2);
   assert.equal(doctorCli.stderr, "");
-  assert.equal(runtime.decodeJson(doctorCli.stdout).release_ready, false);
+  assert.equal(doctorCli.document.data.release_ready, false);
   assert.throws(() => runtime.externalLink(root, "dep", root), nativeFailure);
-  const link = cli(root, "external", "link", "dep", linked, "--json");
+  const link = cli(root, "external", "link", "dep", linked);
   assert.equal(link.status, 0, link.stderr);
-  assert.equal(runtime.decodeJson(link.stdout).state, "linked");
-  assert.equal(runtime.decodeJson(link.stdout).changed, true);
-  const unlink = cli(root, "external", "unlink", "dep", "--json");
+  assert.equal(link.document.data.state, "linked");
+  assert.equal(link.document.data.changed, true);
+  const unlink = cli(root, "external", "unlink", "dep");
   assert.equal(unlink.status, 0, unlink.stderr);
-  assert.equal(runtime.decodeJson(unlink.stdout).restore_state, "skipped_no_lockfile");
+  assert.equal(unlink.document.data.restore_state, "skipped_no_lockfile");
   assert.equal(runtime.externalUnlink(root, "dep").changed, false);
   const contacts = runtime.teamContacts(root);
   assert.equal(contacts.exitCode, 0);
   assert.equal(contacts.payload.team_enabled, false);
   assert.deepEqual(contacts.payload.members, []);
   assert.equal(runtime.formatTeamContacts(contacts.payload), "Agent Teams disabled.");
-  const contactCli = cli(root, "team", "contacts", "--json");
+  const contactCli = cli(root, "team", "contacts");
   assert.equal(contactCli.status, 0, contactCli.stderr);
-  assert.equal(runtime.decodeJson(contactCli.stdout).team_enabled, false);
+  assert.equal(contactCli.document.data.team_enabled, false);
   const ensured = runtime.teamSessionEnsure(root, 1);
   assert.equal(ensured.exitCode, 1);
   assert.equal(ensured.payload.work_started, false);
@@ -2630,15 +2857,48 @@ test("real External and disabled Team CLI services preserve reports, mutations a
   const ensureCli = cli(root, "team", "session", "ensure", "--agent", "1");
   assert.equal(ensureCli.status, 1);
   assert.equal(ensureCli.stderr, "");
-  assert.equal(ensureCli.stdout, `${runtime.formatTeamSessionEnsure(ensured.payload, 1)}\n`);
-  const acknowledged = cli(root, "team", "session", "acknowledge", "--activation", "invalid", "--json");
+  assert.equal(ensureCli.document.outcome, "blocked");
+  assert.deepEqual(ensureCli.document.data, ensured.payload);
+  const acknowledged = cli(root, "team", "session", "acknowledge", "--activation", "invalid");
   assert.equal(acknowledged.status, 1);
   assert.equal(acknowledged.stderr, "");
-  assert.equal(runtime.decodeJson(acknowledged.stdout).work_started, false);
+  assert.equal(acknowledged.document.data.work_started, false);
   assert.equal(runtime.teamSessionAcknowledge(root, "invalid").exitCode, 1);
   assert.throws(() => runtime.teamSessionEnsure(root, 4294967296n), nativeFailure);
   assert.throws(() => runtime.teamSessionEnsure(root, 1, -1), nativeFailure);
   assert.throws(() => runtime.formatTeamSessionEnsure({}, 4294967296n), nativeFailure);
+});
+
+test("real Team synchronization reports 100 seats and keeps native index refusals", async (context) => {
+  const { root, runtime } = await repository(context);
+  const initialized = runtime.initializeRepository(root, { repairExisting: true });
+  assert.equal(runtime.configurationError(initialized), null);
+  const bootstrap = initialized.agent_team_bootstrap;
+  assert.equal(bootstrap.status, "disabled");
+  assert.equal(bootstrap.synchronization.contacts.entry_count, 100);
+
+  runtime.taskWorkflowConfigSet(root, { agent_teams: "enabled" });
+  const agentsPath = path.join(root, ".ait", "binary-db", "agents.bin");
+  const before = await readFile(agentsPath);
+  const contacts = runtime.teamContacts(root);
+  const shown = cli(root, "team", "contacts");
+  assert.equal(shown.status, contacts.exitCode);
+  assert.deepEqual(shown.document.data, contacts.payload);
+  assert.equal(shown.document.data.bound_session_count, 0);
+  assert.deepEqual(await readFile(agentsPath), before);
+  // Physical Agent keys are 0..99. Core owns the boundary and refuses keys
+  // outside that pool before attempting to connect to a session host.
+  for (const index of [100, 101]) {
+    const native = runtime.cliTeamSessionEnsure(root, index);
+    const refused = cli(root, "team", "session", "ensure", "--agent", String(index));
+    assert.equal(refused.status, native.exitCode);
+    assert.notEqual(refused.status, 0);
+    assert.deepEqual(refused.document, native.result);
+    assert.equal(refused.document.data.agent_index, index);
+    assert.equal(refused.document.data.detail, "Unknown Agent");
+    assert.equal(refused.document.data.work_started, false);
+    assert.deepEqual(await readFile(agentsPath), before);
+  }
 });
 
 test("real Binary DB maintenance CLI rejects unsupported sources before discovery or writes", async (context) => {
@@ -2653,10 +2913,10 @@ test("real Binary DB maintenance CLI rejects unsupported sources before discover
     assert.deepEqual(await readdir(root), []);
   }
   const rejected = cli(root, "binary-db", "upgrade-u64-seconds", "--repo-root", root,
-    "--generation-root", generation, "--source-time-width", "u32", "--activate", "--json");
+    "--generation-root", generation, "--source-time-width", "u32", "--activate");
   assert.equal(rejected.status, runtime.domainErrorExitCode());
-  assert.equal(rejected.stdout, "");
-  assert.match(rejected.stderr, /expected exact selector "u32-time-v0"/);
+  assert.equal(rejected.document.outcome, "error");
+  assert.match(rejected.document.error.message, /expected exact selector "u32-time-v0"/);
   assert.deepEqual(await readdir(root), []);
   await mkdir(generation);
   assert.throws(() => runtime.binaryDbUpgradeU64Seconds(root, generation, "u32-time-v0"), (error) => {
@@ -2665,10 +2925,10 @@ test("real Binary DB maintenance CLI rejects unsupported sources before discover
   assert.throws(() => runtime.binaryDbAgentPool50(root, generation, true), (error) => {
     nativeFailure(error); assert.match(error.message, /restricted to ait-core/); return true;
   });
-  const agentCli = cli(root, "binary-db", "agent-pool50", "--repo-root", root, "--generation-root", generation, "--activate", "--json");
+  const agentCli = cli(root, "binary-db", "agent-pool50", "--repo-root", root, "--generation-root", generation, "--activate");
   assert.equal(agentCli.status, runtime.domainErrorExitCode());
-  assert.equal(agentCli.stdout, "");
-  assert.match(agentCli.stderr, /restricted to ait-core/);
+  assert.equal(agentCli.document.outcome, "error");
+  assert.match(agentCli.document.error.message, /restricted to ait-core/);
   assert.deepEqual(await readdir(generation), []);
 });
 
@@ -2733,9 +2993,9 @@ test("real remote head preview walks ancestry without opening damaged local auth
   assert.equal(preview.tree_pack_count, 1);
   assert.deepEqual(preview.source_parent_snapshot_ids, ["SNP-ROOT"]);
   assert.match(runtime.formatRemoteRecoverHead(preview), /^ait remote recover-head\n/);
-  const result = cli(root, "remote", "recover-head", "--jobs", "64", "--json");
+  const result = cli(root, "remote", "recover-head", "--jobs", "64");
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(runtime.decodeJson(result.stdout).reachable_snapshot_count, 2);
+  assert.equal(result.document.data.reachable_snapshot_count, 2);
   assert.equal(await readFile(authority, "utf8"), damaged);
   for (const jobs of [0, 65, -1, 18446744073709551615n]) assert.throws(() => runtime.remoteRecoverHead(root, { jobs }), nativeFailure);
   assert.throws(() => runtime.remoteRecoverHead(root, { remoteName: "absent" }), nativeFailure);
@@ -2765,42 +3025,41 @@ test("real retained SDK values remain native data and diagnostic metadata", () =
   assert.ok(runtime.policyRequirementFlags().every((value) => typeof value === "string"));
 });
 
-test("real guide and review template CLI preserve repository admission and native text", async (context) => {
+test("real guide and review template CLI preserve canonical native content", async (context) => {
   const { root, runtime } = await repository(context);
-  const guide = runtime.workflowGuide();
   const shown = cli(root, "workflow", "guide");
   assert.equal(shown.status, 0, shown.stderr);
   assert.equal(shown.stderr, "");
-  assert.equal(shown.stdout, `${runtime.formatWorkflowGuide(guide)}\n`);
-  for (const topic of ["inventory", " FINISH "]) {
+  assert.deepEqual(shown.document, runtime.cliWorkflowGuide(root).result);
+  for (const [topic, command, field, guidance] of [
+    ["inventory", "ait commit list --all", "label", /Commit history/],
+    [" FINISH ", "ait workflow finish <task-id> --apply", "detail", /safely sync the target branch/],
+  ]) {
     const result = cli(root, "workflow", "guide", topic);
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout, `${runtime.formatWorkflowGuide(runtime.workflowGuide(topic))}\n`);
+    assert.deepEqual(result.document, runtime.cliWorkflowGuide(root, topic).result);
+    assert.match(result.document.data.commands.find((entry) => entry.command === command)[field], guidance);
   }
   assert.throws(() => runtime.workflowGuide("unknown"), nativeFailure);
   const unknown = cli(root, "workflow", "guide", "unknown");
   assert.equal(unknown.status, runtime.domainErrorExitCode());
-  assert.match(unknown.stderr, /Unknown workflow guide topic: unknown/);
+  assert.match(unknown.document.error.message, /Unknown workflow guide topic: unknown/);
   for (const style of ["inline", "numbered"]) {
-    const template = runtime.taskWorkflowReviewCodeTemplate({ style });
     const rendered = cli(root, "review", "code", "template", "--style", style);
     assert.equal(rendered.status, 0, rendered.stderr);
-    assert.equal(rendered.stdout, `${runtime.formatReviewCodeTemplate(template)}\n`);
-    const json = cli(root, "review", "code", "template", "--style", style, "--json");
-    assert.equal(json.status, 0, json.stderr);
-    assert.deepEqual(runtime.decodeJson(json.stdout), template);
+    assert.deepEqual(rendered.document, runtime.cliReviewCodeTemplate(root, { style }).result);
   }
   const invalidJson = cli(root, "workflow", "guide", "--json");
   assert.equal(invalidJson.status, 2);
-  assert.equal(invalidJson.stdout, "");
-  assert.match(invalidJson.stderr, /unexpected argument '--json'/);
+  assert.equal(invalidJson.document.outcome, "error");
+  assert.equal(invalidJson.document.error.code, "cli.removed_output_option");
   const outside = await realpath(await mkdtemp(path.join(os.tmpdir(), "ait-node-guide-admission-")));
   context.after(() => rm(outside, { recursive: true, force: true }));
   for (const args of [["workflow", "guide"], ["review", "code", "template"]]) {
     const rejected = cli(outside, ...args);
     assert.equal(rejected.status, runtime.domainErrorExitCode());
-    assert.equal(rejected.stdout, "");
-    assert.ok(rejected.stderr.length > 0);
+    assert.equal(rejected.document.outcome, "error");
+    assert.equal(rejected.document.error.code, "REPOSITORY_UNAVAILABLE");
   }
 });
 
@@ -2818,19 +3077,19 @@ test("real reconcile preserves checked native-size inputs and full CLI domain er
     assert.equal(payload.limit, value === undefined ? 100 : Number(value));
     assert.equal(payload.status, "completed");
     assert.equal(payload.mutated, false);
-    const result = cli(root, "workflow", "reconcile", ...(value === undefined ? [] : [`--limit=${value}`]), "--json");
+    const result = cli(root, "workflow", "reconcile", ...(value === undefined ? [] : [`--limit=${value}`]));
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(stable(runtime.decodeJson(result.stdout)), stable(payload));
+    assert.deepEqual(stable(result.document.data), stable(payload));
   }
   for (const value of [0, 0n, 10001, 10001n, 4294967297, 4294967297n,
     Number.MAX_SAFE_INTEGER, 9007199254740993n, 18446744073709551615n]) {
     assert.throws(() => runtime.workflowReconcile(root, { limit: value }), (error) => {
       nativeFailure(error); assert.equal(error.message, rangeError); return true;
     });
-    const result = cli(root, "workflow", "reconcile", `--limit=${value}`, "--json");
+    const result = cli(root, "workflow", "reconcile", `--limit=${value}`);
     assert.equal(result.status, runtime.domainErrorExitCode());
-    assert.equal(result.stdout, "");
-    assert.equal(result.stderr, `${runtime.formatDomainError(rangeError)}\n`);
+    assert.equal(result.document.outcome, "error");
+    assert.equal(result.document.error.message, rangeError);
   }
   for (const [limit, error] of [
     [-1, /nonnegative native-size integer/], [-1n, /nonnegative native-size integer/],
@@ -2841,9 +3100,9 @@ test("real reconcile preserves checked native-size inputs and full CLI domain er
     assert.throws(() => runtime.workflowReconcile(root, { limit, apply: true, safeOnly: true }), error);
     assert.throws(() => runtime.workflowReconcile(missing, { limit }), error);
   }
-  const overflow = cli(root, "workflow", "reconcile", "--limit=18446744073709551616", "--json");
+  const overflow = cli(root, "workflow", "reconcile", "--limit=18446744073709551616");
   assert.equal(overflow.status, 2);
-  assert.equal(overflow.stdout, "");
+  assert.equal(overflow.document.outcome, "error");
   assert.equal(runtime.workflowReconcile(root).limit, 100);
   assert.deepEqual(runtime.taskWorkflowTaskList(root, { local: true, all: true }), []);
   assert.deepEqual(runtime.taskWorkflowChangeList(root, { local: true }), []);

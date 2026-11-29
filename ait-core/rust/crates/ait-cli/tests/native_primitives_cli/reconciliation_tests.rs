@@ -102,7 +102,7 @@ fn native_workflow_reconcile_inventory_is_read_only_and_stable() {
             "Reconciliation fixture",
             "--intent",
             "prove inventory does not mutate repository state",
-            "--json",
+            
         ],
     );
     let worktree_path = PathBuf::from(
@@ -136,7 +136,7 @@ fn native_workflow_reconcile_inventory_is_read_only_and_stable() {
             "--dry-run",
             "--limit",
             "25",
-            "--json",
+            
         ],
     );
     let after = reconciliation_tree_bytes(&root.join(".ait"));
@@ -146,7 +146,10 @@ fn native_workflow_reconcile_inventory_is_read_only_and_stable() {
     assert_eq!(first["apply_available"], json!(true));
     assert_eq!(first["mutated"], json!(false));
     assert_eq!(first["receipts_created"], json!(0));
-    assert_eq!(first["sources"]["remote"]["status"], json!("not_configured"));
+    assert_eq!(
+        first["sources"]["remote"]["status"],
+        json!("not_configured")
+    );
     assert_eq!(first["sources"]["workspace_lock"]["active"], json!(false));
     assert_eq!(before, after, "dry-run changed .ait repository bytes");
 
@@ -154,15 +157,20 @@ fn native_workflow_reconcile_inventory_is_read_only_and_stable() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|finding| {
-            finding["code"].as_str() == Some("worktree.materialization_missing")
-        })
+        .find(|finding| finding["code"].as_str() == Some("worktree.materialization_missing"))
         .unwrap_or_else(|| panic!("missing worktree materialization finding: {first:?}"));
     assert_eq!(missing["disposition"], json!("manual_resolution"));
 
     let second = json_output(
         root,
-        &["workflow", "reconcile", "--dry-run", "--limit", "25", "--json"],
+        &[
+            "workflow",
+            "reconcile",
+            "--dry-run",
+            "--limit",
+            "25",
+            
+        ],
     );
     let first_ids = first["findings"]
         .as_array()
@@ -177,7 +185,6 @@ fn native_workflow_reconcile_inventory_is_read_only_and_stable() {
         .map(|finding| finding["finding_id"].as_str().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(first_ids, second_ids);
-
 }
 
 #[test]
@@ -227,26 +234,29 @@ fn native_workflow_reconcile_apply_is_receipted_idempotent_and_protects_dirty_wo
             "--apply",
             "--limit",
             "25",
-            "--json",
+            
         ],
     );
     assert_eq!(applied["operation"], json!("apply"));
     assert_eq!(applied["mode"], json!("apply"));
     assert_eq!(applied["mutated"], json!(true), "{applied:#?}");
     assert!(applied["receipts_created"].as_u64().unwrap() >= 2);
-    assert!(applied["apply_summary"]["refused_count"]
-        .as_u64()
-        .unwrap()
-        >= 1);
+    assert!(applied["apply_summary"]["refused_count"].as_u64().unwrap() >= 1);
     assert!(!root.join(".ait/worktrees/missing-safe.json").exists());
     assert!(dirty_registry.exists());
-    assert_eq!(fs::read_to_string(dirty_path.join("untracked.txt")).unwrap(), "must survive\n");
+    assert_eq!(
+        fs::read_to_string(dirty_path.join("untracked.txt")).unwrap(),
+        "must survive\n"
+    );
     let receipt_count = fs::read_dir(root.join(".ait/reconciliation/v1/receipts"))
         .unwrap()
         .filter_map(Result::ok)
         .filter(|entry| entry.path().extension().and_then(|value| value.to_str()) == Some("json"))
         .count();
-    assert_eq!(receipt_count, applied["receipts_created"].as_u64().unwrap() as usize);
+    assert_eq!(
+        receipt_count,
+        applied["receipts_created"].as_u64().unwrap() as usize
+    );
 
     let replay = json_output(
         root,
@@ -257,29 +267,37 @@ fn native_workflow_reconcile_apply_is_receipted_idempotent_and_protects_dirty_wo
             "--safe-only",
             "--limit",
             "25",
-            "--json",
+            
         ],
     );
     assert_eq!(replay["mutated"], json!(false));
     assert_eq!(replay["receipts_created"], json!(0));
     assert_eq!(replay["apply_summary"]["remaining_safe_count"], json!(0));
     assert!(dirty_registry.exists());
-    assert_eq!(fs::read_to_string(dirty_path.join("untracked.txt")).unwrap(), "must survive\n");
+    assert_eq!(
+        fs::read_to_string(dirty_path.join("untracked.txt")).unwrap(),
+        "must survive\n"
+    );
 
     let before_status = reconciliation_tree_bytes(&root.join(".ait"));
-    let status = json_output(root, &["status", "--json"]);
+    let status = json_output(root, &["status", ]);
     let after_status = reconciliation_tree_bytes(&root.join(".ait"));
     assert_eq!(status["reconciliation"]["state"], json!("available"));
     assert_eq!(status["reconciliation"]["safe_finding_count"], json!(0));
-    assert!(status["reconciliation"]["protected_count"]
-        .as_u64()
-        .unwrap_or(0)
-        >= 1);
+    assert!(
+        status["reconciliation"]["protected_count"]
+            .as_u64()
+            .unwrap_or(0)
+            >= 1
+    );
     assert_eq!(
         status["reconciliation"]["next_command"],
         json!("ait workflow reconcile --apply --safe-only")
     );
-    assert_eq!(before_status, after_status, "status mutated reconciliation state");
+    assert_eq!(
+        before_status, after_status,
+        "status mutated reconciliation state"
+    );
 }
 
 #[test]
@@ -297,7 +315,7 @@ fn native_scheduled_reconciliation_is_remote_bounded_and_safe_only() {
             "origin",
             "--limit",
             "3",
-            "--json",
+            
         ],
     );
 
@@ -313,10 +331,12 @@ fn native_scheduled_reconciliation_is_remote_bounded_and_safe_only() {
     );
     assert_eq!(scheduled["automatic_trigger"]["action_limit"], json!(3));
     assert_eq!(scheduled["remote_name"], json!("origin"));
-    assert!(scheduled["cooperative_budget"]["time_budget_ms"]
-        .as_u64()
-        .unwrap_or(0)
-        > 0);
+    assert!(
+        scheduled["cooperative_budget"]["time_budget_ms"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0
+    );
 
     drop(temp);
     handle.join().unwrap();
@@ -340,7 +360,7 @@ fn native_task_abandon_cleans_owned_root_before_terminal_reconciliation() {
             "Native namespaced local task",
             "--intent",
             "exercise terminal lineage cleanup with a two-byte namespace",
-            "--json",
+            
         ],
     );
     assert_eq!(started["task_id"], json!("LWTT-0001"));
@@ -359,24 +379,33 @@ fn native_task_abandon_cleans_owned_root_before_terminal_reconciliation() {
     assert!(registry.exists());
     assert!(worktree.exists());
 
-    let abandoned = json_output(
-        root,
-        &["task", "abandon", task_id, "--local", "--json"],
-    );
+    let abandoned = json_output(root, &["task", "abandon", task_id, "--local", ]);
     assert_eq!(abandoned["status"], json!("abandoned"));
     assert_eq!(
         abandoned["automatic_reconciliation"]["automatic_trigger"]["trigger"],
         json!("task_terminal")
     );
-    assert_eq!(abandoned["automatic_reconciliation"]["safe_only"], json!(true));
-    assert_eq!(abandoned["automatic_reconciliation"]["mutated"], json!(true));
-    assert_eq!(abandoned["bound_worktree_cleanup"]["status"], json!("removed"));
-    assert!(started["change"].is_null(), "initial work owns no revision Change");
-    let audit = json_output(
-        root,
-        &["task", "audit", task_id, "--local", "--json"],
+    assert_eq!(
+        abandoned["automatic_reconciliation"]["safe_only"],
+        json!(true)
     );
+    assert_eq!(
+        abandoned["automatic_reconciliation"]["mutated"],
+        json!(true)
+    );
+    assert_eq!(
+        abandoned["bound_worktree_cleanup"]["status"],
+        json!("removed")
+    );
+    assert!(
+        started["change"].is_null(),
+        "initial work owns no revision Change"
+    );
+    let audit = json_output(root, &["task", "audit", task_id, "--local", ]);
     assert_eq!(audit["summary"]["open_change_count"], json!(0));
+    assert_eq!(audit["summary"]["verdict"], "task_abandoned");
+    assert!(audit["binding"].is_null());
+    assert!(audit["target_binding_error"].is_string());
     assert!(abandoned["automatic_reconciliation"]["findings"]
         .as_array()
         .unwrap()
@@ -384,28 +413,31 @@ fn native_task_abandon_cleans_owned_root_before_terminal_reconciliation() {
         .all(|finding| {
             finding["code"] != json!("task.terminal_with_open_change")
                 && finding["disposition"] != json!("manual_resolution")
-    }));
+        }));
     assert!(!registry.exists());
     assert!(!worktree.exists());
     let line_after_worktree_cleanup =
-        json_output(root, &["line", "show", "feature/lwtt-0001", "--json"]);
+        json_output(root, &["line", "show", "feature/lwtt-0001", ]);
     assert_eq!(line_after_worktree_cleanup["status"], json!("archived"));
-    let before = json_output(root, &["task", "show", task_id, "--local", "--json"]);
+    let before = json_output(root, &["task", "show", task_id, "--local", ]);
     let receipts = reconciliation_receipt_paths(root);
 
-    let repeated = json_output(
-        root,
-        &["task", "abandon", task_id, "--local", "--json"],
-    );
+    let repeated = json_output(root, &["task", "abandon", task_id, "--local", ]);
     assert_eq!(repeated["status"], json!("abandoned"));
     assert_eq!(
         repeated["automatic_reconciliation"]["mutated"],
         json!(false)
     );
-    assert_eq!(repeated["automatic_reconciliation"]["status"], json!("skipped"));
+    assert_eq!(
+        repeated["automatic_reconciliation"]["status"],
+        json!("skipped")
+    );
     assert_eq!(receipts, reconciliation_receipt_paths(root));
-    assert_eq!(before, json_output(root, &["task", "show", task_id, "--local", "--json"]));
-    let feature_line = json_output(root, &["line", "show", "feature/lwtt-0001", "--json"]);
+    assert_eq!(
+        before,
+        json_output(root, &["task", "show", task_id, "--local", ])
+    );
+    let feature_line = json_output(root, &["line", "show", "feature/lwtt-0001", ]);
     assert_eq!(feature_line["status"], json!("archived"));
 }
 
@@ -436,7 +468,7 @@ fn native_reconcile_recovers_receipts_interrupted_before_and_after_mutation() {
             "--safe-only",
             "--limit",
             "1",
-            "--json",
+            
         ],
     );
     assert_eq!(initial["mutated"], json!(true));
@@ -456,7 +488,7 @@ fn native_reconcile_recovers_receipts_interrupted_before_and_after_mutation() {
             "--safe-only",
             "--limit",
             "1",
-            "--json",
+            
         ],
     );
     assert_eq!(retried["mutated"], json!(true));
@@ -476,7 +508,7 @@ fn native_reconcile_recovers_receipts_interrupted_before_and_after_mutation() {
             "--safe-only",
             "--limit",
             "1",
-            "--json",
+            
         ],
     );
     assert_eq!(recovered["mutated"], json!(false));
@@ -529,12 +561,12 @@ fn native_reconcile_lease_excludes_concurrent_mutators() {
             "--safe-only",
             "--limit",
             "1",
-            "--json",
+            
         ],
         &[],
     );
     assert!(!blocked.status.success());
-    let stderr = String::from_utf8_lossy(&blocked.stderr);
+    let stderr = cli_error_text(&blocked);
     assert!(
         stderr.contains("Another reconciler holds the repository lease"),
         "stderr:\n{stderr}"
@@ -552,7 +584,7 @@ fn native_reconcile_lease_excludes_concurrent_mutators() {
             "--safe-only",
             "--limit",
             "1",
-            "--json",
+            
         ],
     );
     assert_eq!(applied["mutated"], json!(true));
@@ -589,7 +621,7 @@ fn native_reconcile_bounded_continuations_converge_without_duplicate_receipts() 
                 "--safe-only",
                 "--limit",
                 "1",
-                "--json",
+                
             ],
         );
         assert_eq!(pass["mutated"], json!(true));
@@ -615,7 +647,7 @@ fn native_reconcile_bounded_continuations_converge_without_duplicate_receipts() 
             "--safe-only",
             "--limit",
             "1",
-            "--json",
+            
         ],
     );
     assert_eq!(replay["mutated"], json!(false));
@@ -638,16 +670,16 @@ fn native_task_abandon_exposes_line_cleanup_in_the_initial_bounded_pass() {
             "Terminal owner cascade",
             "--intent",
             "prove worktree cleanup exposes a subsequent orphan line action",
-            "--json",
+            
         ],
     );
     let task_id = started["task_id"].as_str().unwrap();
     let line_name = format!("feature/{}", task_id.to_ascii_lowercase());
-    let abandoned = json_output(
-        root,
-        &["task", "abandon", task_id, "--local", "--json"],
+    let abandoned = json_output(root, &["task", "abandon", task_id, "--local", ]);
+    assert_eq!(
+        abandoned["automatic_reconciliation"]["mutated"],
+        json!(true)
     );
-    assert_eq!(abandoned["automatic_reconciliation"]["mutated"], json!(true));
     assert_eq!(
         abandoned["automatic_reconciliation"]["apply_summary"]["remaining_safe_count"],
         json!(0)
@@ -664,12 +696,12 @@ fn native_task_abandon_exposes_line_cleanup_in_the_initial_bounded_pass() {
             task_id,
             "--limit",
             "1",
-            "--json",
+            
         ],
     );
     assert_eq!(continued["mutated"], json!(false));
     assert_eq!(continued["apply_summary"]["remaining_safe_count"], json!(0));
-    let line = json_output(root, &["line", "show", &line_name, "--json"]);
+    let line = json_output(root, &["line", "show", &line_name, ]);
     assert_eq!(line["status"], json!("archived"));
 }
 
@@ -682,8 +714,8 @@ fn native_reconcile_rebuilds_corrupt_cached_summary_while_status_stays_read_only
     write_file(&summary_path, "{not-json\n");
     let invalid_bytes = fs::read(&summary_path).unwrap();
 
-    let first_status = json_output(root, &["status", "--json"]);
-    let second_status = json_output(root, &["status", "--json"]);
+    let first_status = json_output(root, &["status", ]);
+    let second_status = json_output(root, &["status", ]);
     assert_eq!(first_status["reconciliation"]["state"], json!("invalid"));
     assert_eq!(second_status["reconciliation"]["state"], json!("invalid"));
     assert_eq!(fs::read(&summary_path).unwrap(), invalid_bytes);
@@ -697,11 +729,11 @@ fn native_reconcile_rebuilds_corrupt_cached_summary_while_status_stays_read_only
             "--safe-only",
             "--limit",
             "1",
-            "--json",
+            
         ],
     );
     assert_eq!(repaired["summary_cache"]["status"], json!("updated"));
-    let status = json_output(root, &["status", "--json"]);
+    let status = json_output(root, &["status", ]);
     assert_eq!(status["reconciliation"]["state"], json!("available"));
     assert_ne!(fs::read(&summary_path).unwrap(), invalid_bytes);
 }

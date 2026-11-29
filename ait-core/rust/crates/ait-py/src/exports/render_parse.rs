@@ -352,9 +352,7 @@ fn render_sync_prune_decisions<'py>(
     Ok(output)
 }
 
-fn parse_plan_item_seeds(
-    items: Option<Bound<'_, PyAny>>,
-) -> PyResult<Vec<NormalizedPlanItemSeed>> {
+fn parse_plan_item_seeds(items: Option<Bound<'_, PyAny>>) -> PyResult<Vec<NormalizedPlanItemSeed>> {
     let Some(items) = items else {
         return Ok(Vec::new());
     };
@@ -445,11 +443,11 @@ fn parse_dispatch_revision(revision: &Bound<'_, PyDict>) -> PyResult<DispatchRev
 
 fn parse_dispatch_plan(plan: Bound<'_, PyDict>) -> PyResult<DispatchPlanInput> {
     let head_revision = match plan.get_item("head_revision")? {
-        Some(value) if !value.is_none() => Some(parse_dispatch_revision(
-            value
-                .cast::<PyDict>()
-                .map_err(|_| PyValueError::new_err("Plan head_revision must be an object."))?,
-        )?),
+        Some(value) if !value.is_none() => {
+            Some(parse_dispatch_revision(value.cast::<PyDict>().map_err(
+                |_| PyValueError::new_err("Plan head_revision must be an object."),
+            )?)?)
+        }
         _ => None,
     };
     Ok(DispatchPlanInput {
@@ -794,10 +792,7 @@ fn heading_path_value(item: &Bound<'_, PyDict>, plan_item_ref: &str) -> PyResult
     Ok(heading_path)
 }
 
-fn line_number_value(
-    item: &Bound<'_, PyDict>,
-    plan_item_ref: &str,
-) -> PyResult<i64> {
+fn line_number_value(item: &Bound<'_, PyDict>, plan_item_ref: &str) -> PyResult<i64> {
     let Some(value) = item.get_item("line_number")? else {
         return Ok(0);
     };
@@ -809,10 +804,7 @@ fn line_number_value(
     }
     if let Ok(number) = value.extract::<f64>() {
         const I64_UPPER_EXCLUSIVE_F64: f64 = 9_223_372_036_854_775_808.0;
-        if number.is_finite()
-            && number >= i64::MIN as f64
-            && number < I64_UPPER_EXCLUSIVE_F64
-        {
+        if number.is_finite() && number >= i64::MIN as f64 && number < I64_UPPER_EXCLUSIVE_F64 {
             return Ok(number.trunc() as i64);
         }
     }
@@ -860,14 +852,6 @@ fn normalize_namespace_prefix_value(value: Option<Bound<'_, PyAny>>) -> Option<S
     value.and_then(normalize_namespace_prefix_from_any)
 }
 
-
-
-
-
-
-
-
-
 fn normalize_text_from_any(value: Bound<'_, PyAny>) -> Option<String> {
     if value.is_none() {
         return None;
@@ -888,6 +872,9 @@ fn normalize_namespace_prefix_from_any(value: Bound<'_, PyAny>) -> Option<String
 }
 
 fn render_json_dict(py: Python<'_>, value: JsonValue) -> PyResult<Py<PyDict>> {
+    if ait_cli::cli_result::retain_binding_payload(&value) {
+        return Ok(PyDict::new(py).unbind());
+    }
     match value {
         JsonValue::Object(values) => {
             let output = PyDict::new(py);
@@ -903,11 +890,16 @@ fn render_json_dict(py: Python<'_>, value: JsonValue) -> PyResult<Py<PyDict>> {
 }
 
 fn render_json_value(py: Python<'_>, value: JsonValue) -> PyResult<Py<PyAny>> {
+    if ait_cli::cli_result::retain_binding_payload(&value) {
+        return Ok(py.None());
+    }
     json_value_to_py(py, &value)
 }
 
-
-fn render_plan_http_client_stats(py: Python<'_>, stats: PlanHttpClientStats) -> PyResult<Py<PyDict>> {
+fn render_plan_http_client_stats(
+    py: Python<'_>,
+    stats: PlanHttpClientStats,
+) -> PyResult<Py<PyDict>> {
     render_json_dict(py, ait_core::plan_http_sdk::client_stats_payload(stats))
 }
 
@@ -1481,7 +1473,6 @@ fn plan_command_execute_sync_py(py: Python<'_>, payload_json: &str) -> PyResult<
     render_json_dict(py, payload)
 }
 
-
 #[pyfunction(name = "plan_provenance_normalize_revision_provenance")]
 fn plan_provenance_normalize_revision_provenance_py(
     py: Python<'_>,
@@ -1653,7 +1644,6 @@ fn json_value_to_py(py: Python<'_>, value: &JsonValue) -> PyResult<Py<PyAny>> {
         }
     }
 }
-
 
 fn release_store_py_error(message: String) -> PyErr {
     if message.starts_with("Unknown local release") || message.starts_with("Unknown release") {

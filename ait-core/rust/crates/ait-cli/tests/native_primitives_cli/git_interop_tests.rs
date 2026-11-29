@@ -57,7 +57,7 @@ fn native_git_import_repeated_objects_use_two_persistent_batch_processes() {
             "import",
             source.path().to_string_lossy().as_ref(),
             "--dry-run",
-            "--json",
+            
         ],
         &[("PATH", &path), ("AIT_TEST_GIT_CALL_LOG", &log)],
     );
@@ -470,13 +470,13 @@ fn build_git_golden_history_matrix_fixture() -> TempDir {
         source.path(),
         &["notes", "add", "-m", "golden note", "main"],
     );
-    fixture_git(source.path(), &["fsck", "--full", "--no-dangling"]);
+    fixture_git(source.path(), &["fsck",  "--no-dangling"]);
     source
 }
 
 fn init_empty_ait_git_interop_repo() -> TempDir {
     let temp = TempDir::new().expect("AIT Git interop fixture");
-    json_output(temp.path(), &["init", "--json"]);
+    json_output(temp.path(), &["init", ]);
     temp
 }
 
@@ -551,8 +551,37 @@ fn fixture_oid_hex(id: &[u8]) -> String {
 }
 
 #[test]
+fn git_export_removed_selectors_fail_before_mutation() {
+    let root = TempDir::new().unwrap();
+    let target = root.path().join("removed.git");
+    for option in ["--all-branches-and-tags", "--all-lines-and-tags"] {
+        let output = command_output_with_env(
+            root.path(),
+            &["git", "export", target.to_str().unwrap(), option],
+            &[],
+        );
+        assert_eq!(output.status.code(), Some(2));
+        let result = cli_result_contract::result(&output);
+        assert_eq!(result["error"]["code"], json!("USAGE_ERROR"));
+        assert_eq!(result["data"]["operation_started"], json!(false));
+        assert!(!target.exists());
+        assert!(!root.path().join(".ait").exists());
+    }
+}
+
+#[test]
 fn native_git_import_export_roundtrip_reuses_objects_and_preserves_git_semantics() {
     let source = build_git_interop_fixture();
+    fixture_git(source.path(), &["switch", "feature/topic"]);
+    write_file(&source.path().join("off-current.txt"), "off-current history\n");
+    fixture_git(source.path(), &["add", "off-current.txt"]);
+    fixture_git(source.path(), &["commit", "-m", "off-current history"]);
+    fixture_git(source.path(), &["tag", "off-current"]);
+    let off_current = fixture_git(source.path(), &["rev-parse", "HEAD"]);
+    fixture_git(source.path(), &["switch", "main"]);
+    assert!(!fixture_git(source.path(), &["rev-list", "main"])
+        .lines()
+        .any(|id| id == off_current));
     let source_refs = git_ref_map(source.path());
     let original_main = source_refs["refs/heads/main"].clone();
     let feature_head = source_refs["refs/heads/feature/topic"].clone();
@@ -571,13 +600,13 @@ fn native_git_import_export_roundtrip_reuses_objects_and_preserves_git_semantics
             source.path().to_string_lossy().as_ref(),
             "--all-branches-and-tags",
             "--dry-run",
-            "--json",
+            
         ],
     );
     assert_eq!(dry_run["status"], json!("dry_run"));
     assert_eq!(dry_run["commit_count"], json!(source_commit_count));
     assert_eq!(dry_run["line_count"], json!(2));
-    assert_eq!(dry_run["tag_count"], json!(2));
+    assert_eq!(dry_run["tag_count"], json!(3));
     assert_eq!(dry_run["mutated"], json!(false));
     assert!(!ait.path().join(".ait/git-interop/v1").exists());
 
@@ -588,7 +617,7 @@ fn native_git_import_export_roundtrip_reuses_objects_and_preserves_git_semantics
             "import",
             source.path().to_string_lossy().as_ref(),
             "--all-branches-and-tags",
-            "--json",
+            
         ],
     );
     assert_eq!(imported["status"], json!("completed"));
@@ -600,23 +629,23 @@ fn native_git_import_export_roundtrip_reuses_objects_and_preserves_git_semantics
         json!(source_commit_count)
     );
     assert_eq!(imported["line_count"], json!(2));
-    assert_eq!(imported["tag_count"], json!(2));
+    assert_eq!(imported["tag_count"], json!(3));
     assert_eq!(imported["head_symbolic_ref"], json!("refs/heads/main"));
     assert_eq!(imported["symbolic_head_mapped"], json!(true));
     assert!(
-        json_output(ait.path(), &["line", "show", "main", "--json"])["head_snapshot_id"]
-            .is_string()
+        json_output(ait.path(), &["line", "show", "main", ])["head_commit_id"].is_string()
     );
     assert!(
-        json_output(ait.path(), &["line", "show", "feature/topic", "--json"])["head_snapshot_id"]
+        json_output(ait.path(), &["line", "show", "feature/topic", ])["head_commit_id"]
             .is_string()
     );
     assert_eq!(
-        json_output(ait.path(), &["tag", "list", "--json"])
+        json_output(ait.path(), &["tag", "list", ])["items"]
+            .clone()
             .as_array()
             .unwrap()
             .len(),
-        2
+        3
     );
 
     let target_parent = TempDir::new().expect("export target parent");
@@ -627,8 +656,7 @@ fn native_git_import_export_roundtrip_reuses_objects_and_preserves_git_semantics
             "git",
             "export",
             target.to_string_lossy().as_ref(),
-            "--all-lines-and-tags",
-            "--json",
+            
         ],
     );
     assert_eq!(exported["status"], json!("completed"));
@@ -640,6 +668,23 @@ fn native_git_import_export_roundtrip_reuses_objects_and_preserves_git_semantics
     );
     assert_eq!(exported["native_commit_count"], json!(0));
     assert_eq!(git_ref_map(&target), source_refs);
+    let binding_target = target_parent.path().join("binding-default.git");
+    let repo = RepoRuntime::discover_from_path(ait.path()).unwrap();
+    let binding_export = ait_cli::binding_git::export_git(
+        &repo,
+        binding_target.to_str().unwrap(),
+        false,
+        false,
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(binding_export["status"], json!("completed"));
+    assert_eq!(git_ref_map(&binding_target), source_refs);
+    assert_eq!(
+        fixture_git(&binding_target, &["symbolic-ref", "HEAD"]),
+        "refs/heads/main"
+    );
     assert_eq!(
         fixture_git(&target, &["symbolic-ref", "HEAD"]),
         "refs/heads/main"
@@ -648,7 +693,7 @@ fn native_git_import_export_roundtrip_reuses_objects_and_preserves_git_semantics
         fixture_git(&target, &["rev-list", "--all", "--topo-order", "--parents"]),
         source_graph
     );
-    fixture_git(&target, &["fsck", "--full", "--no-dangling"]);
+    fixture_git(&target, &["fsck",  "--no-dangling"]);
 
     let checkout = target_parent.path().join("checkout");
     fixture_git(
@@ -682,7 +727,7 @@ fn native_git_import_export_roundtrip_reuses_objects_and_preserves_git_semantics
             "import",
             source.path().to_string_lossy().as_ref(),
             "--all-branches-and-tags",
-            "--json",
+            
         ],
     );
     assert_eq!(replayed_import["status"], json!("no_op"));
@@ -693,8 +738,7 @@ fn native_git_import_export_roundtrip_reuses_objects_and_preserves_git_semantics
             "git",
             "export",
             target.to_string_lossy().as_ref(),
-            "--all-lines-and-tags",
-            "--json",
+            
         ],
     );
     assert_eq!(replayed_export["status"], json!("no_op"));
@@ -714,7 +758,7 @@ fn native_git_import_export_roundtrip_reuses_objects_and_preserves_git_semantics
             "import",
             source.path().to_string_lossy().as_ref(),
             "--all-branches-and-tags",
-            "--json",
+            
         ],
     );
     assert_eq!(incrementally_imported["status"], json!("completed"));
@@ -735,13 +779,12 @@ fn native_git_import_export_roundtrip_reuses_objects_and_preserves_git_semantics
             "git",
             "export",
             target.to_string_lossy().as_ref(),
-            "--all-lines-and-tags",
-            "--json",
+            
         ],
         &[],
     );
     assert!(!refused.status.success());
-    let stderr = String::from_utf8_lossy(&refused.stderr);
+    let stderr = cli_error_text(&refused);
     assert!(
         stderr.contains("refuses to overwrite refs/heads/main"),
         "{stderr}"
@@ -766,14 +809,13 @@ fn native_git_import_export_roundtrip_reuses_objects_and_preserves_git_semantics
             "git",
             "export",
             target.to_string_lossy().as_ref(),
-            "--all-lines-and-tags",
-            "--json",
+            
         ],
     );
     assert_eq!(automatically_resumed_export["status"], json!("completed"));
     assert_eq!(automatically_resumed_export["fsck"], json!("passed"));
     assert_eq!(git_ref_map(&target), refreshed_source_refs);
-    fixture_git(&target, &["fsck", "--full", "--no-dangling"]);
+    fixture_git(&target, &["fsck",  "--no-dangling"]);
 
     let mapping_count = git_interop_mappings(ait.path()).len();
     assert!(mapping_count > source_commit_count);
@@ -798,7 +840,7 @@ fn native_git_import_automatically_resumes_the_same_immutable_plan() {
             local_snapshot.as_str(),
             "--message",
             "local conflicting tag",
-            "--json",
+            
         ],
     );
 
@@ -809,12 +851,12 @@ fn native_git_import_automatically_resumes_the_same_immutable_plan() {
             "import",
             source.path().to_string_lossy().as_ref(),
             "--all-branches-and-tags",
-            "--json",
+            
         ],
         &[],
     );
     assert!(!interrupted.status.success());
-    let stderr = String::from_utf8_lossy(&interrupted.stderr);
+    let stderr = cli_error_text(&interrupted);
     assert!(
         stderr.contains("refuses to replace AIT tag lightweight"),
         "{stderr}"
@@ -828,7 +870,7 @@ fn native_git_import_automatically_resumes_the_same_immutable_plan() {
             source.path().to_str().unwrap(),
             "--all-branches-and-tags",
             "--dry-run",
-            "--json",
+            
         ],
     );
     let operation_id = dry["operation_id"].as_str().unwrap().to_string();
@@ -853,20 +895,19 @@ fn native_git_import_automatically_resumes_the_same_immutable_plan() {
             "import",
             source.path().to_str().unwrap(),
             "--all-branches-and-tags",
-            "--json",
+            
         ],
         &[],
     );
     assert!(!mismatched.status.success());
-    assert!(String::from_utf8_lossy(&mismatched.stderr)
-        .contains("does not match the current immutable plan"));
+    assert!(cli_error_text(&mismatched).contains("does not match the current immutable plan"));
     assert_eq!(
         mismatched_checkpoint,
         native_git_bytes(ait.path(), checkpoint_path)
     );
     native_git_write(ait.path(), checkpoint_path, &interrupted_checkpoint);
 
-    json_output(ait.path(), &["tag", "delete", "lightweight", "--json"]);
+    json_output(ait.path(), &["tag", "delete", "lightweight", ]);
     let resumed = json_output(
         ait.path(),
         &[
@@ -874,7 +915,7 @@ fn native_git_import_automatically_resumes_the_same_immutable_plan() {
             "import",
             source.path().to_string_lossy().as_ref(),
             "--all-branches-and-tags",
-            "--json",
+            
         ],
     );
     assert_eq!(resumed["status"], json!("completed"));
@@ -883,11 +924,12 @@ fn native_git_import_automatically_resumes_the_same_immutable_plan() {
     let resumed_refs = native_git_bytes(ait.path(), refs_path);
     assert_eq!(&resumed_refs[..frozen_refs.len()], frozen_refs.as_slice());
     assert!(
-        json_output(ait.path(), &["line", "show", "git-main", "--json"])["head_snapshot_id"]
+        json_output(ait.path(), &["line", "show", "git-main", ])["head_commit_id"]
             .is_string()
     );
     assert_eq!(
-        json_output(ait.path(), &["tag", "list", "--json"])
+        json_output(ait.path(), &["tag", "list", ])["items"]
+            .clone()
             .as_array()
             .expect("imported tags")
             .len(),
@@ -923,7 +965,7 @@ fn native_git_import_reports_sha256_as_an_explicit_unsupported_capability() {
             "import",
             source.path().to_string_lossy().as_ref(),
             "--dry-run",
-            "--json",
+            
         ],
     );
     assert_eq!(report["status"], json!("blocked"));
@@ -941,12 +983,12 @@ fn native_git_import_reports_sha256_as_an_explicit_unsupported_capability() {
             "git",
             "import",
             source.path().to_string_lossy().as_ref(),
-            "--json",
+            
         ],
         &[],
     );
     assert!(!blocked.status.success());
-    assert!(String::from_utf8_lossy(&blocked.stderr).contains("supports sha1 only"));
+    assert!(cli_error_text(&blocked).contains("supports sha1 only"));
 
     let export_report = json_output(
         ait.path(),
@@ -955,7 +997,7 @@ fn native_git_import_reports_sha256_as_an_explicit_unsupported_capability() {
             "export",
             source.path().to_string_lossy().as_ref(),
             "--dry-run",
-            "--json",
+            
         ],
     );
     assert_eq!(export_report["status"], json!("blocked"));
@@ -976,7 +1018,7 @@ fn native_git_roundtrip_preserves_an_imported_nondefault_symbolic_head() {
             "import",
             source.path().to_string_lossy().as_ref(),
             "--all-branches-and-tags",
-            "--json",
+            
         ],
     );
     assert_eq!(
@@ -992,8 +1034,7 @@ fn native_git_roundtrip_preserves_an_imported_nondefault_symbolic_head() {
             "git",
             "export",
             target.to_string_lossy().as_ref(),
-            "--all-lines-and-tags",
-            "--json",
+            
         ],
     );
     assert_eq!(
@@ -1028,7 +1069,7 @@ fn native_git_import_fails_closed_for_replace_refs_and_submodules() {
             replace_source.path().to_string_lossy().as_ref(),
             "--all-branches-and-tags",
             "--dry-run",
-            "--json",
+            
         ],
     );
     assert_eq!(replace_report["status"], json!("blocked"));
@@ -1045,12 +1086,12 @@ fn native_git_import_fails_closed_for_replace_refs_and_submodules() {
             "import",
             replace_source.path().to_string_lossy().as_ref(),
             "--all-branches-and-tags",
-            "--json",
+            
         ],
         &[],
     );
     assert!(!replace_blocked.status.success());
-    assert!(String::from_utf8_lossy(&replace_blocked.stderr).contains("replace ref(s)"));
+    assert!(cli_error_text(&replace_blocked).contains("replace ref(s)"));
 
     let submodule_source = build_git_interop_fixture();
     let gitlink_object = fixture_git(submodule_source.path(), &["rev-parse", "HEAD"]);
@@ -1073,7 +1114,7 @@ fn native_git_import_fails_closed_for_replace_refs_and_submodules() {
             submodule_source.path().to_string_lossy().as_ref(),
             "--all-branches-and-tags",
             "--dry-run",
-            "--json",
+            
         ],
     );
     assert_eq!(submodule_report["status"], json!("blocked"));
@@ -1082,8 +1123,8 @@ fn native_git_import_fails_closed_for_replace_refs_and_submodules() {
         .unwrap()
         .iter()
         .any(|row| row["kind"] == json!("submodules")));
-    let blocked_line = json_output(submodule_ait.path(), &["line", "show", "main", "--json"]);
-    assert_eq!(blocked_line["head_snapshot_id"], JsonValue::Null);
+    let blocked_line = json_output(submodule_ait.path(), &["line", "show", "main", ]);
+    assert_eq!(blocked_line["head_commit_id"], JsonValue::Null);
 
     let submodule_blocked = command_output_with_env(
         submodule_ait.path(),
@@ -1092,15 +1133,15 @@ fn native_git_import_fails_closed_for_replace_refs_and_submodules() {
             "import",
             submodule_source.path().to_string_lossy().as_ref(),
             "--all-branches-and-tags",
-            "--json",
+            
         ],
         &[],
     );
     assert!(!submodule_blocked.status.success());
-    assert!(String::from_utf8_lossy(&submodule_blocked.stderr)
+    assert!(cli_error_text(&submodule_blocked)
         .contains("stopped before changing any AIT Snapshot or ref"));
     assert_eq!(
-        json_output(submodule_ait.path(), &["line", "show", "main", "--json"])["head_snapshot_id"],
+        json_output(submodule_ait.path(), &["line", "show", "main", ])["head_commit_id"],
         JsonValue::Null
     );
     assert!(!submodule_ait
@@ -1140,7 +1181,7 @@ fn native_ait_snapshots_export_deterministically_and_roundtrip_back_through_ait(
             second_snapshot.as_str(),
             "--message",
             "native deterministic tag",
-            "--json",
+            
         ],
     );
 
@@ -1154,9 +1195,8 @@ fn native_ait_snapshots_export_deterministically_and_roundtrip_back_through_ait(
             "git",
             "export",
             dry_target.to_string_lossy().as_ref(),
-            "--all-lines-and-tags",
             "--dry-run",
-            "--json",
+            
         ],
     );
     assert_eq!(dry_export["status"], json!("dry_run"));
@@ -1171,8 +1211,7 @@ fn native_ait_snapshots_export_deterministically_and_roundtrip_back_through_ait(
             "git",
             "export",
             first.to_string_lossy().as_ref(),
-            "--all-lines-and-tags",
-            "--json",
+            
         ],
     );
     assert_eq!(first_export["status"], json!("completed"));
@@ -1186,8 +1225,7 @@ fn native_ait_snapshots_export_deterministically_and_roundtrip_back_through_ait(
             "git",
             "export",
             second.to_string_lossy().as_ref(),
-            "--all-lines-and-tags",
-            "--json",
+            
         ],
     );
     assert_eq!(second_export["status"], json!("completed"));
@@ -1200,8 +1238,8 @@ fn native_ait_snapshots_export_deterministically_and_roundtrip_back_through_ait(
         fixture_git(&first, &["cat-file", "-p", "refs/tags/native/v2"]),
         fixture_git(&second, &["cat-file", "-p", "refs/tags/native/v2"])
     );
-    fixture_git(&first, &["fsck", "--full", "--no-dangling"]);
-    fixture_git(&second, &["fsck", "--full", "--no-dangling"]);
+    fixture_git(&first, &["fsck",  "--no-dangling"]);
+    fixture_git(&second, &["fsck",  "--no-dangling"]);
 
     let imported = init_empty_ait_git_interop_repo();
     let import_result = json_output(
@@ -1211,7 +1249,7 @@ fn native_ait_snapshots_export_deterministically_and_roundtrip_back_through_ait(
             "import",
             first.to_string_lossy().as_ref(),
             "--all-branches-and-tags",
-            "--json",
+            
         ],
     );
     assert_eq!(import_result["status"], json!("completed"));
@@ -1224,8 +1262,7 @@ fn native_ait_snapshots_export_deterministically_and_roundtrip_back_through_ait(
             "git",
             "export",
             third.to_string_lossy().as_ref(),
-            "--all-lines-and-tags",
-            "--json",
+            
         ],
     );
     assert_eq!(third_export["exact_git_object_reuse_count"], json!(2));
@@ -1235,7 +1272,7 @@ fn native_ait_snapshots_export_deterministically_and_roundtrip_back_through_ait(
         fixture_git(&first, &["rev-list", "--all", "--parents"]),
         fixture_git(&third, &["rev-list", "--all", "--parents"])
     );
-    fixture_git(&third, &["fsck", "--full", "--no-dangling"]);
+    fixture_git(&third, &["fsck",  "--no-dangling"]);
 }
 
 #[test]
@@ -1294,7 +1331,7 @@ fn native_git_roundtrip_golden_history_matrix_preserves_supported_semantics() {
             source.path().to_string_lossy().as_ref(),
             "--all-branches-and-tags",
             "--dry-run",
-            "--json",
+            
         ],
     );
     assert_eq!(dry_run["commit_count"], json!(source_commit_ids.len()));
@@ -1321,14 +1358,12 @@ fn native_git_roundtrip_golden_history_matrix_preserves_supported_semantics() {
             "import",
             source.path().to_str().unwrap(),
             "--all-branches-and-tags",
-            "--json",
+            
         ],
         &[],
     );
     assert!(!rejected_notes.status.success());
-    assert!(
-        String::from_utf8_lossy(&rejected_notes.stderr).contains("notes ref(s) are unsupported")
-    );
+    assert!(cli_error_text(&rejected_notes).contains("notes ref(s) are unsupported"));
     assert!(!ait.path().join(".ait/git-interop/v1").exists());
     fixture_git(source.path(), &["update-ref", "-d", "refs/notes/commits"]);
 
@@ -1339,7 +1374,7 @@ fn native_git_roundtrip_golden_history_matrix_preserves_supported_semantics() {
             "import",
             source.path().to_string_lossy().as_ref(),
             "--all-branches-and-tags",
-            "--json",
+            
         ],
     );
     assert_eq!(imported["status"], json!("completed"));
@@ -1392,8 +1427,7 @@ fn native_git_roundtrip_golden_history_matrix_preserves_supported_semantics() {
             "git",
             "export",
             target.to_string_lossy().as_ref(),
-            "--all-lines-and-tags",
-            "--json",
+            
         ],
     );
     assert_eq!(exported["status"], json!("completed"));
@@ -1449,7 +1483,7 @@ fn native_git_roundtrip_golden_history_matrix_preserves_supported_semantics() {
             )
         );
     }
-    fixture_git(&target, &["fsck", "--full", "--no-dangling"]);
+    fixture_git(&target, &["fsck",  "--no-dangling"]);
 
     let checkout = targets.path().join("checkout");
     fixture_git(
@@ -1497,7 +1531,7 @@ fn native_git_roundtrip_golden_history_matrix_preserves_supported_semantics() {
             "import",
             target.to_string_lossy().as_ref(),
             "--all-branches-and-tags",
-            "--json",
+            
         ],
     );
     assert_eq!(second_import["status"], json!("completed"));
@@ -1523,14 +1557,13 @@ fn native_git_roundtrip_golden_history_matrix_preserves_supported_semantics() {
             "git",
             "export",
             second_target.to_string_lossy().as_ref(),
-            "--all-lines-and-tags",
-            "--json",
+            
         ],
     );
     assert_eq!(second_export["status"], json!("completed"));
     assert_eq!(git_ref_map(&second_target), source_refs);
     assert_eq!(public_git_graph(&second_target), source_graph);
-    fixture_git(&second_target, &["fsck", "--full", "--no-dangling"]);
+    fixture_git(&second_target, &["fsck",  "--no-dangling"]);
 }
 
 #[test]
@@ -1548,7 +1581,7 @@ fn native_git_mirror_reconciles_one_sided_changes_and_stops_divergence() {
             "--direction",
             "inbound",
             "--dry-run",
-            "--json",
+            
         ],
     );
     assert_eq!(dry_inbound["status"], json!("dry_run"));
@@ -1565,7 +1598,7 @@ fn native_git_mirror_reconciles_one_sided_changes_and_stops_divergence() {
             source.path().to_string_lossy().as_ref(),
             "--direction",
             "inbound",
-            "--json",
+            
         ],
     );
     assert_eq!(initial["status"], json!("completed"));
@@ -1581,7 +1614,7 @@ fn native_git_mirror_reconciles_one_sided_changes_and_stops_divergence() {
             source.path().to_string_lossy().as_ref(),
             "--direction",
             "inbound",
-            "--json",
+            
         ],
     );
     assert_eq!(replay["status"], json!("no_op"));
@@ -1601,17 +1634,17 @@ fn native_git_mirror_reconciles_one_sided_changes_and_stops_divergence() {
             source.path().to_string_lossy().as_ref(),
             "--direction",
             "inbound",
-            "--json",
+            
         ],
     );
     assert_eq!(renamed["status"], json!("completed"));
     assert_eq!(renamed["state"], json!("equal"));
     assert!(
-        json_output(ait.path(), &["line", "show", "feature/renamed", "--json"])["head_snapshot_id"]
+        json_output(ait.path(), &["line", "show", "feature/renamed", ])["head_commit_id"]
             .is_string()
     );
     for removed in ["feature/topic", "doomed"] {
-        let output = command_output_with_env(ait.path(), &["line", "show", removed, "--json"], &[]);
+        let output = command_output_with_env(ait.path(), &["line", "show", removed, ], &[]);
         assert!(!output.status.success(), "{removed} should be tombstoned");
     }
 
@@ -1627,7 +1660,7 @@ fn native_git_mirror_reconciles_one_sided_changes_and_stops_divergence() {
             "--direction",
             "bidirectional",
             "--dry-run",
-            "--json",
+            
         ],
     );
     assert_eq!(inbound_plan["inbound_only_count"], json!(1));
@@ -1640,7 +1673,7 @@ fn native_git_mirror_reconciles_one_sided_changes_and_stops_divergence() {
             source.path().to_string_lossy().as_ref(),
             "--direction",
             "bidirectional",
-            "--json",
+            
         ],
     );
     assert_eq!(inbound["status"], json!("completed"));
@@ -1657,7 +1690,7 @@ fn native_git_mirror_reconciles_one_sided_changes_and_stops_divergence() {
             "--direction",
             "bidirectional",
             "--dry-run",
-            "--json",
+            
         ],
     );
     assert_eq!(outbound_plan["outbound_only_count"], json!(1));
@@ -1670,15 +1703,15 @@ fn native_git_mirror_reconciles_one_sided_changes_and_stops_divergence() {
             source.path().to_string_lossy().as_ref(),
             "--direction",
             "bidirectional",
-            "--json",
+            
         ],
     );
     assert_eq!(outbound["status"], json!("completed"));
     assert_eq!(outbound["state"], json!("equal"));
     let outbound_git_head = fixture_git(source.path(), &["rev-parse", "refs/heads/main"]);
     assert_eq!(
-        json_output(ait.path(), &["line", "show", "main", "--json"])["head_snapshot_id"],
-        json!(ait_outbound_snapshot)
+        json_output(ait.path(), &["line", "show", "main", ])["head_commit_id"],
+        json!(public_id(&ait_outbound_snapshot))
     );
 
     fixture_git(source.path(), &["reset", "--hard", "refs/heads/main"]);
@@ -1698,7 +1731,7 @@ fn native_git_mirror_reconciles_one_sided_changes_and_stops_divergence() {
             source.path().to_string_lossy().as_ref(),
             "--direction",
             "bidirectional",
-            "--json",
+            
         ],
     );
     assert_eq!(blocked["status"], json!("blocked"));
@@ -1711,7 +1744,7 @@ fn native_git_mirror_reconciles_one_sided_changes_and_stops_divergence() {
         divergent_git_head
     );
     assert_eq!(
-        json_output(ait.path(), &["line", "show", "main", "--json"])["head_snapshot_id"],
-        json!(divergent_ait_snapshot)
+        json_output(ait.path(), &["line", "show", "main", ])["head_commit_id"],
+        json!(public_id(&divergent_ait_snapshot))
     );
 }

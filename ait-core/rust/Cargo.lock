@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "ait-agent-core"
-version = "1.2.1"
+version = "1.2.0"
 dependencies = [
  "ait-core",
  "base64",
@@ -53,7 +53,7 @@ dependencies = [
 
 [[package]]
 name = "ait-agent-worker"
-version = "1.2.1"
+version = "1.2.0"
 dependencies = [
  "ait-agent-core",
  "ait-core",
@@ -88,7 +88,7 @@ dependencies = [
 
 [[package]]
 name = "ait-cli"
-version = "1.2.1"
+version = "1.2.0"
 dependencies = [
  "ait-agent-core",
  "ait-core",
@@ -103,9 +103,14 @@ dependencies = [
  "object",
  "plist",
  "predicates",
+ "proc-macro2",
+ "quote",
+ "reqwest",
+ "serde",
  "serde_json",
  "sha2",
  "similar",
+ "syn 2.0.119",
  "tar",
  "tempfile",
  "tiny_http",
@@ -143,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "ait-napi"
-version = "1.2.1"
+version = "1.2.0"
 dependencies = [
  "ait-agent-core",
  "ait-agent-worker",
@@ -157,7 +162,7 @@ dependencies = [
 
 [[package]]
 name = "ait-py"
-version = "1.2.1"
+version = "1.2.0"
 dependencies = [
  "ait-agent-core",
  "ait-agent-worker",

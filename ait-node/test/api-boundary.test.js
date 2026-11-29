@@ -5,7 +5,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { NativeResolutionError, NativeRuntime, requiredAddonExports } from "../src/index.js";
+import { NativeResolutionError, NativeRuntime, requiredAddonExports, cliMigrationExports } from "../src/index.js";
 import { requiredAddonConstants, requiredAddonStringConstants } from "../src/runtime.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -75,6 +75,35 @@ test("generic lookup cannot resolve inherited JavaScript methods as native expor
   }
 });
 
+test("public vocabulary methods forward exact named semantic calls without modifying requests", () => {
+  assert.equal(cliMigrationExports().length, 77);
+  const runtime = new NativeRuntime();
+  const calls = [];
+  const native = { result: { contract: "ait-cli-result/v2", command: "commit.create", outcome: "ok", data: {} }, exitCode: 0 };
+  runtime.call = (name, ...parameters) => { calls.push([name, ...parameters]); return native; };
+  const request = { task_ref: "LNT-1/C-01", message: "literal snapshot line", resume_commit_id: "SNP-PRIOR" };
+  assert.equal(runtime.cliCommitCreate("/repo", request), native);
+  assert.equal(calls[0][0], "cliCommitCreate");
+  assert.equal(calls[0][2], request);
+  for (const name of cliMigrationExports()) assert.equal(typeof NativeRuntime.prototype[name], "function");
+});
+
+test("a missing vocabulary export fails closed instead of calling an older domain operation", async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ait-node-vocabulary-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const addonPath = path.join(root, "prior.cjs");
+  await writeFile(addonPath, [
+    `module.exports = Object.fromEntries(${JSON.stringify(requiredAddonExports())}.map(name => [name, () => { throw new Error('legacy operation must not run'); }]));`,
+    `Object.assign(module.exports, ${JSON.stringify(requiredAddonConstants())});`,
+    `Object.assign(module.exports, Object.fromEntries(${JSON.stringify(requiredAddonStringConstants())}.map(name => [name, "fixture"])));`,
+  ].join("\n"));
+  assert.throws(() => new NativeRuntime({ addonPath }).cliCommitCreate("/repo", { task_ref: "LNT-1" }), (error) => {
+    assert.ok(error instanceof NativeResolutionError);
+    assert.match(error.message, /does not export cliCommitCreate/);
+    return true;
+  });
+});
+
 
 test("loader validates native timeout constants without probing retained constructors", async (context) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "ait-node-constant-boundary-"));
@@ -100,4 +129,24 @@ test("loader checks retained native string constants without constructor or poli
     "module.exports.CONTRACT_VERSION = 1;",
   ].join("\n"));
   assert.throws(() => new NativeRuntime({ addonPath }).loadAddon(), /CONTRACT_VERSION as a string constant/);
+});
+
+test("named CLI calls distinguish missing exports from failures after native entry", async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ait-node-cli-entry-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const declarations = [
+    `module.exports = Object.fromEntries(${JSON.stringify(requiredAddonExports())}.map(name => [name, () => null]));`,
+    `Object.assign(module.exports, ${JSON.stringify(requiredAddonConstants())});`,
+    `Object.assign(module.exports, Object.fromEntries(${JSON.stringify(requiredAddonStringConstants())}.map(name => [name, "fixture"])));`,
+  ];
+  const missing = path.join(root, "missing.cjs");
+  const entered = path.join(root, "entered.cjs");
+  await writeFile(missing, declarations.join("\n"));
+  await writeFile(entered, [...declarations, "module.exports.cliStatus = () => { throw new Error('native infrastructure failed'); };"].join("\n"));
+  for (const [addonPath, started] of [[missing, false], [entered, null]]) {
+    assert.throws(() => new NativeRuntime({ addonPath }).cliStatus("/repo", {}), (error) => {
+      assert.equal(error.cliOperationStarted, started);
+      return true;
+    });
+  }
 });

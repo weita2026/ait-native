@@ -97,27 +97,21 @@ try {
     if (-not (Test-Path -LiteralPath $externalMarker -PathType Leaf)) {
         throw "ait-node CI requires the exact materialized ait-core external"
     }
-    $marker = Get-Content -LiteralPath $externalMarker -Raw | ConvertFrom-Json
-    if (
-        $marker.name -ne "ait-core" -or
-        $marker.snapshot -ne "SNP-F6544D8EFE10"
-    ) {
-        throw "ait-core external marker identity drift"
-    }
     $externalRoot = Join-Path $projectRoot ".ait-external"
     [void][System.IO.Directory]::CreateDirectory($externalRoot)
     Copy-Item -LiteralPath $externalCore `
         -Destination (Join-Path $externalRoot "ait-core") -Recurse
+    Invoke-NativeCommand -FilePath $node -ArgumentList @("scripts/native-build.mjs", "verify-source")
     Invoke-NativeCommand -FilePath $npm -ArgumentList @("run", "native:build")
     Invoke-NativeCommand -FilePath $npm -ArgumentList @("test")
     Invoke-NativeCommand -FilePath $npm -ArgumentList @("run", "check")
 
     $releaseAdapter = Join-Path $projectRoot "release/release-adapter.mjs"
     Invoke-NativeCommand -FilePath $node -ArgumentList @(
-        $releaseAdapter, "build", "portable", "1.2.1"
+        $releaseAdapter, "build", "portable", "1.2.0"
     )
     Invoke-NativeCommand -FilePath $node -ArgumentList @(
-        $releaseAdapter, "smoke", "portable", "1.2.1"
+        $releaseAdapter, "smoke", "portable", "1.2.0"
     )
 }
 finally {

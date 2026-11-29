@@ -27,22 +27,23 @@ fn root_command_inventory_is_frozen() {
     assert_eq!(
         visible,
         [
-            "init", "line", "git", "blame", "doctor", "queue", "remote", "release", "repo",
+            "init", "branch", "git", "blame", "doctor", "queue", "remote", "release", "repo",
             "config", "team", "external", "status", "diff", "pull", "push", "gc", "stash", "plan",
-            "task", "snapshot", "commit", "tag", "patchset", "review", "attest", "policy",
-            "worktree", "workflow",
+            "task", "commit", "tag", "patchset", "review", "attest", "policy", "worktree",
+            "workflow",
         ]
     );
-    assert_eq!(visible.len(), 29);
+    assert_eq!(visible.len(), 28);
     assert!(!visible.contains(&"agent"));
-    assert!(!visible.contains(&"branch"));
+    assert!(!visible.contains(&"line"));
+    assert!(!visible.contains(&"snapshot"));
 
     let root_help = Cli::try_parse_from(["ait-cli", "--help"])
         .err()
         .expect("root --help must render Clap help")
         .to_string();
-    assert!(root_help.contains("line"), "{root_help}");
-    assert!(root_help.contains("[alias: branch]"), "{root_help}");
+    assert!(root_help.contains("branch"), "{root_help}");
+    assert!(!root_help.contains("[alias: branch]"), "{root_help}");
     assert!(root_help.contains("commit"), "{root_help}");
 
     let hidden = command
@@ -52,7 +53,13 @@ fn root_command_inventory_is_frozen() {
         .collect::<Vec<_>>();
     assert_eq!(
         hidden,
-        ["binary-db", "current-source-cache", "auth", "change"]
+        [
+            "binary-db",
+            "current-source-cache",
+            "auth",
+            "change",
+            "snapshot"
+        ]
     );
     let change_help = Cli::try_parse_from(["ait", "change", "--help"])
         .err()
@@ -197,22 +204,22 @@ fn every_identity_bearing_command_advertises_its_owning_resource() {
     }
 
     let snapshot_commands: &[(&[&str], &[&str])] = &[
-        (&["snapshot", "show"], &["<SNAPSHOT_OR_TAG>"]),
+        (&["snapshot", "show"], &["<COMMIT_OR_TAG>"]),
         (
             &["snapshot", "diff"],
-            &["<OLD_SNAPSHOT_OR_TAG>", "<NEW_SNAPSHOT_OR_TAG>"],
+            &["<OLD_COMMIT_OR_TAG>", "<NEW_COMMIT_OR_TAG>"],
         ),
-        (&["snapshot", "restore-lines"], &["<SNAPSHOT_ID>", "<PATH>"]),
-        (&["snapshot", "revert"], &["<SNAPSHOT_OR_TAG>"]),
-        (&["snapshot", "replay"], &["<SNAPSHOT_OR_TAG>"]),
-        (&["snapshot", "ancestry"], &["<SNAPSHOT_OR_TAG>"]),
+        (&["snapshot", "restore-lines"], &["<COMMIT_ID>", "<PATH>"]),
+        (&["snapshot", "revert"], &["<COMMIT_OR_TAG>"]),
+        (&["snapshot", "replay"], &["<COMMIT_OR_TAG>"]),
+        (&["snapshot", "ancestry"], &["<COMMIT_OR_TAG>"]),
         (
             &["snapshot", "is-ancestor"],
-            &["<OLDER_SNAPSHOT_OR_TAG>", "<NEWER_SNAPSHOT_OR_TAG>"],
+            &["<OLDER_COMMIT_OR_TAG>", "<NEWER_COMMIT_OR_TAG>"],
         ),
         (
             &["snapshot", "merge-base"],
-            &["<LEFT_SNAPSHOT_OR_TAG>", "<RIGHT_SNAPSHOT_OR_TAG>"],
+            &["<LEFT_COMMIT_OR_TAG>", "<RIGHT_COMMIT_OR_TAG>"],
         ),
     ];
     for (path, required) in snapshot_commands {
@@ -270,7 +277,6 @@ fn tag_parser_exposes_only_immutable_local_tag_contract() {
         "SNP-123",
         "--message",
         "stable release",
-        "--json",
     ])
     .expect("tag create should accept the complete immutable Tag contract");
     let Commands::Tag {
@@ -282,7 +288,6 @@ fn tag_parser_exposes_only_immutable_local_tag_contract() {
     assert_eq!(args.name, "stable/v1");
     assert_eq!(args.snapshot.as_deref(), Some("SNP-123"));
     assert_eq!(args.message, "stable release");
-    assert!(args.json);
 
     let defaulted = Cli::try_parse_from([
         "ait-cli",
@@ -292,7 +297,7 @@ fn tag_parser_exposes_only_immutable_local_tag_contract() {
         "--message",
         "current line head",
     ])
-    .expect("tag create should default to the current Line head");
+    .expect("tag create should default to the current branch head");
     let Commands::Tag {
         command: TagCommand::Create(args),
     } = defaulted.command
@@ -300,7 +305,6 @@ fn tag_parser_exposes_only_immutable_local_tag_contract() {
         panic!("expected tag create command");
     };
     assert_eq!(args.snapshot, None);
-    assert!(!args.json);
 
     let root_help = Cli::try_parse_from(["ait-cli", "tag", "--help"])
         .err()
@@ -316,11 +320,10 @@ fn tag_parser_exposes_only_immutable_local_tag_contract() {
         .to_string();
     for text in [
         "existing Tag name is always rejected",
-        "current Line head",
+        "current branch head",
         "<NAME>",
-        "--snapshot <SNAPSHOT_ID>",
+        "--commit <COMMIT_ID>",
         "--message <MESSAGE>",
-        "--json",
     ] {
         assert!(create_help.contains(text), "{create_help}");
     }
@@ -331,21 +334,21 @@ fn tag_parser_exposes_only_immutable_local_tag_contract() {
         .expect("tag list --help must render Clap help")
         .to_string();
     assert!(list_help.contains("without changing"), "{list_help}");
-    assert!(list_help.contains("--json"), "{list_help}");
+    assert!(!list_help.contains("--json"), "{list_help}");
 
     let show_help = Cli::try_parse_from(["ait-cli", "tag", "show", "--help"])
         .err()
         .expect("tag show --help must render Clap help")
         .to_string();
     assert!(show_help.contains("<NAME>"), "{show_help}");
-    assert!(show_help.contains("--json"), "{show_help}");
+    assert!(!show_help.contains("--json"), "{show_help}");
 
     let delete_help = Cli::try_parse_from(["ait-cli", "tag", "delete", "--help"])
         .err()
         .expect("tag delete --help must render Clap help")
         .to_string();
-    assert!(delete_help.contains("referenced Snapshot"), "{delete_help}");
-    assert!(delete_help.contains("--json"), "{delete_help}");
+    assert!(delete_help.contains("referenced commit"), "{delete_help}");
+    assert!(!delete_help.contains("--json"), "{delete_help}");
 
     let removed = Cli::try_parse_from([
         "ait-cli",
@@ -362,38 +365,37 @@ fn tag_parser_exposes_only_immutable_local_tag_contract() {
 }
 
 #[test]
-fn status_parser_exposes_compact_json_and_explicit_full_projection() {
-    let parsed = Cli::try_parse_from(["ait-cli", "status", "--json"])
-        .expect("status should accept compact JSON output");
-    let Commands::Status(args) = parsed.command else {
-        panic!("expected status command");
-    };
-    assert!(args.json);
-    assert!(!args.full);
-
-    let parsed = Cli::try_parse_from(["ait-cli", "status", "--json", "--full"])
-        .expect("status should accept explicit full JSON output");
-    let Commands::Status(args) = parsed.command else {
-        panic!("expected status command");
-    };
-    assert!(args.json);
-    assert!(args.full);
-
-    let help = Cli::try_parse_from(["ait-cli", "status", "--help"])
+fn status_parser_uses_the_single_result_and_rejects_removed_options() {
+    assert!(matches!(
+        Cli::try_parse_from(["ait", "status"]).unwrap().command,
+        Commands::Status(_)
+    ));
+    let help = Cli::try_parse_from(["ait", "status", "--help"])
         .err()
-        .expect("status --help must render Clap help")
+        .expect("expected error")
         .to_string();
     assert!(help.contains("without changing repository data"), "{help}");
-    assert!(help.contains("compact versioned"), "{help}");
-    assert!(help.contains("--json"), "{help}");
-    assert!(help.contains("--full"), "{help}");
-    assert!(!help.contains("--verbose"), "{help}");
-
-    let error = Cli::try_parse_from(["ait-cli", "status", "--verbose"])
-        .err()
-        .expect("retired status --verbose must be rejected")
-        .to_string();
-    assert!(error.contains("unexpected argument '--verbose'"), "{error}");
+    for removed in ["--json", "--full", "--include-text"] {
+        assert!(!help.contains(removed), "{help}");
+        let args = vec![
+            OsString::from("ait"),
+            OsString::from("status"),
+            OsString::from(removed),
+        ];
+        let error = parse_cli_from(&args).err().expect("expected error");
+        let completion = cli_metadata::parse_failure(&args, &error).to_value();
+        assert_eq!(completion["exit_code"], 2);
+        assert_eq!(completion["result"]["command"], JsonValue::Null);
+        assert_eq!(
+            completion["result"]["error"]["code"],
+            "cli.removed_output_option"
+        );
+        assert_eq!(completion["result"]["data"]["operation_started"], false);
+        assert_eq!(
+            completion["result"]["error"]["details"]["corrected_invocation"],
+            json!(["ait", "status"])
+        );
+    }
 }
 
 #[test]
@@ -498,34 +500,34 @@ fn every_visible_public_help_field_uses_user_language() {
 }
 
 #[test]
-fn agent_action_full_projection_requires_json_on_each_supported_command() {
-    let invocations = [
-        vec!["ait-cli", "status"],
+fn action_parser_rejects_retired_output_options_before_dispatch() {
+    for invocation in [
+        vec!["ait", "status"],
         vec![
-            "ait-cli", "task", "start", "--title", "Task", "--intent", "Intent",
+            "ait", "task", "start", "--title", "Task", "--intent", "Intent",
         ],
-        vec!["ait-cli", "snapshot", "create", "LT-0001/C-01"],
-        vec!["ait-cli", "task", "finish", "LCT-1"],
-    ];
-
-    for invocation in invocations {
-        let mut compact = invocation.clone();
-        compact.push("--json");
-        Cli::try_parse_from(compact).expect("compact JSON invocation must parse");
-
-        let mut full = invocation.clone();
-        full.extend(["--json", "--full"]);
-        Cli::try_parse_from(full).expect("full JSON invocation must parse");
-
-        let mut missing_json = invocation;
-        missing_json.push("--full");
-        let error = Cli::try_parse_from(missing_json)
-            .err()
-            .expect("--full without --json must fail");
-        assert_eq!(
-            error.kind(),
-            clap::error::ErrorKind::MissingRequiredArgument
-        );
+        vec!["ait", "commit", "LT-0001/C-01"],
+        vec!["ait", "task", "finish", "LCT-1"],
+    ] {
+        assert!(Cli::try_parse_from(invocation.clone()).is_ok());
+        for removed in ["--json", "--full"] {
+            let args = invocation
+                .iter()
+                .copied()
+                .chain([removed])
+                .map(OsString::from)
+                .collect::<Vec<_>>();
+            let error = parse_cli_from(&args)
+                .err()
+                .expect("retired option must fail");
+            let completion = cli_metadata::parse_failure(&args, &error);
+            assert_eq!(completion.exit_code, 2);
+            assert_eq!(
+                completion.result["error"]["code"],
+                "cli.removed_output_option"
+            );
+            assert_eq!(completion.result["data"]["operation_started"], false);
+        }
     }
 }
 
@@ -691,12 +693,11 @@ fn patchset_show_uses_the_history_promotions_readable_summary() {
 
 #[test]
 fn diff_parser_exposes_only_positional_paths_and_one_output_mode() {
-    let parsed = Cli::try_parse_from(["ait-cli", "diff", "--json", "src/lib.rs", "src/new.rs"])
+    let parsed = Cli::try_parse_from(["ait-cli", "diff", "src/lib.rs", "src/new.rs"])
         .expect("diff should accept stable JSON and positional path filters");
     let Commands::Diff(args) = parsed.command else {
         panic!("expected diff command");
     };
-    assert!(args.json);
     assert!(!args.stat);
     assert!(!args.name_only);
     assert_eq!(args.paths, ["src/lib.rs", "src/new.rs"]);
@@ -705,10 +706,10 @@ fn diff_parser_exposes_only_positional_paths_and_one_output_mode() {
         .err()
         .expect("diff --help must render Clap help")
         .to_string();
-    assert!(help.contains("current Line head"), "{help}");
+    assert!(help.contains("current branch head"), "{help}");
     assert!(help.contains("without changing repository data"), "{help}");
     assert!(help.contains("[PATH]..."), "{help}");
-    assert!(help.contains("--json"), "{help}");
+    assert!(!help.contains("--json"), "{help}");
     assert!(help.contains("--stat"), "{help}");
     assert!(help.contains("--name-only"), "{help}");
     assert!(help.contains("not supported"), "{help}");
@@ -727,41 +728,33 @@ fn diff_parser_exposes_only_positional_paths_and_one_output_mode() {
         assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
     }
 
-    for conflicting in [
-        ["--json", "--stat"],
-        ["--json", "--name-only"],
-        ["--stat", "--name-only"],
-    ] {
-        let error = Cli::try_parse_from(["ait-cli", "diff"].into_iter().chain(conflicting))
-            .err()
-            .expect("diff output modes must be mutually exclusive");
-        assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
-    }
+    let error = Cli::try_parse_from(["ait-cli", "diff", "--stat", "--name-only"])
+        .err()
+        .expect("diff output modes must be mutually exclusive");
+    assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
 }
 
 #[test]
 fn gc_parser_exposes_only_bounded_stats_exact_validation_and_explicit_apply() {
-    let stats = Cli::try_parse_from(["ait-cli", "gc", "stats", "--json"])
+    let stats = Cli::try_parse_from(["ait-cli", "gc", "stats"])
         .expect("gc stats should accept stable JSON output");
     let Commands::Gc {
-        command: GcCommand::Stats(stats),
+        command: GcCommand::Stats(_stats),
     } = stats.command
     else {
         panic!("expected gc stats command");
     };
-    assert!(stats.json);
 
-    let validate = Cli::try_parse_from(["ait-cli", "gc", "validate", "--json"])
+    let validate = Cli::try_parse_from(["ait-cli", "gc", "validate"])
         .expect("gc validate should accept stable JSON output");
     let Commands::Gc {
-        command: GcCommand::Validate(validate),
+        command: GcCommand::Validate(_validate),
     } = validate.command
     else {
         panic!("expected gc validate command");
     };
-    assert!(validate.json);
 
-    let preview = Cli::try_parse_from(["ait-cli", "gc", "prune", "--json"])
+    let preview = Cli::try_parse_from(["ait-cli", "gc", "prune"])
         .expect("gc prune should preview without apply");
     let Commands::Gc {
         command: GcCommand::Prune(preview),
@@ -770,9 +763,8 @@ fn gc_parser_exposes_only_bounded_stats_exact_validation_and_explicit_apply() {
         panic!("expected gc prune preview command");
     };
     assert!(!preview.apply);
-    assert!(preview.json);
 
-    let apply = Cli::try_parse_from(["ait-cli", "gc", "prune", "--apply", "--json"])
+    let apply = Cli::try_parse_from(["ait-cli", "gc", "prune", "--apply"])
         .expect("gc prune should accept explicit apply authority");
     let Commands::Gc {
         command: GcCommand::Prune(apply),
@@ -781,7 +773,6 @@ fn gc_parser_exposes_only_bounded_stats_exact_validation_and_explicit_apply() {
         panic!("expected gc prune apply command");
     };
     assert!(apply.apply);
-    assert!(apply.json);
 
     let root_help = Cli::try_parse_from(["ait-cli", "gc", "--help"])
         .err()
@@ -802,7 +793,7 @@ fn gc_parser_exposes_only_bounded_stats_exact_validation_and_explicit_apply() {
         .to_string();
     assert!(stats_help.contains("bounded"), "{stats_help}");
     assert!(stats_help.contains("gc validate"), "{stats_help}");
-    assert!(stats_help.contains("--json"), "{stats_help}");
+    assert!(!stats_help.contains("--json"), "{stats_help}");
     assert!(!stats_help.contains("--deep"), "{stats_help}");
     assert!(!stats_help.contains("--include-inventory"), "{stats_help}");
 
@@ -812,7 +803,7 @@ fn gc_parser_exposes_only_bounded_stats_exact_validation_and_explicit_apply() {
         .to_string();
     assert!(validate_help.contains("exact read-only"), "{validate_help}");
     assert!(validate_help.contains("returns nonzero"), "{validate_help}");
-    assert!(validate_help.contains("--json"), "{validate_help}");
+    assert!(!validate_help.contains("--json"), "{validate_help}");
 
     let prune_help = Cli::try_parse_from(["ait-cli", "gc", "prune", "--help"])
         .err()
@@ -825,7 +816,7 @@ fn gc_parser_exposes_only_bounded_stats_exact_validation_and_explicit_apply() {
         prune_help.contains("never prunes tree packs"),
         "{prune_help}"
     );
-    assert!(prune_help.contains("--json"), "{prune_help}");
+    assert!(!prune_help.contains("--json"), "{prune_help}");
 
     for removed in [
         ["stats", "--deep"],
@@ -844,10 +835,8 @@ fn gc_parser_exposes_only_bounded_stats_exact_validation_and_explicit_apply() {
 
 #[test]
 fn queue_summary_parser_exposes_only_remote_and_json_options() {
-    let parsed = Cli::try_parse_from([
-        "ait-cli", "queue", "summary", "--remote", "origin", "--json",
-    ])
-    .expect("queue summary should accept its supported options");
+    let parsed = Cli::try_parse_from(["ait-cli", "queue", "summary", "--remote", "origin"])
+        .expect("queue summary should accept its supported options");
     let Commands::Queue {
         command: QueueCommand::Summary(args),
     } = parsed.command
@@ -855,7 +844,6 @@ fn queue_summary_parser_exposes_only_remote_and_json_options() {
         panic!("expected queue summary command");
     };
     assert_eq!(args.remote.as_deref(), Some("origin"));
-    assert!(args.json);
 
     let selected_patchset_review =
         Cli::try_parse_from(["ait-cli", "review", "team", "approve", "RCT-1"])
@@ -877,7 +865,7 @@ fn queue_summary_parser_exposes_only_remote_and_json_options() {
         Err(error) => error.to_string(),
     };
     assert!(help.contains("--remote"), "{help}");
-    assert!(help.contains("--json"), "{help}");
+    assert!(!help.contains("--json"), "{help}");
     assert!(!help.contains("--status"), "{help}");
     assert!(!help.contains("--all-changes"), "{help}");
 
@@ -906,7 +894,6 @@ fn remote_parser_exposes_only_the_bounded_public_options() {
         "origin",
         "https://example.test",
         "--default",
-        "--json",
     ])
     .expect("remote add should accept its bounded options");
     let Commands::Remote {
@@ -918,7 +905,6 @@ fn remote_parser_exposes_only_the_bounded_public_options() {
     assert_eq!(add.name, "origin");
     assert_eq!(add.url, "https://example.test");
     assert!(add.default);
-    assert!(add.json);
 
     let add_help = Cli::try_parse_from(["ait-cli", "remote", "add", "--help"])
         .err()
@@ -929,7 +915,7 @@ fn remote_parser_exposes_only_the_bounded_public_options() {
         "{add_help}"
     );
     assert!(add_help.contains("--default"), "{add_help}");
-    assert!(add_help.contains("--json"), "{add_help}");
+    assert!(!add_help.contains("--json"), "{add_help}");
     assert!(!add_help.contains("--repo-name"), "{add_help}");
     assert!(!add_help.contains("--discard-export"), "{add_help}");
 
@@ -941,7 +927,7 @@ fn remote_parser_exposes_only_the_bounded_public_options() {
         list_help.contains("without contacting their servers"),
         "{list_help}"
     );
-    assert!(list_help.contains("--json"), "{list_help}");
+    assert!(!list_help.contains("--json"), "{list_help}");
     assert!(!list_help.contains("--remote"), "{list_help}");
 
     let recover = Cli::try_parse_from([
@@ -953,7 +939,6 @@ fn remote_parser_exposes_only_the_bounded_public_options() {
         "--jobs",
         "16",
         "--apply",
-        "--json",
     ])
     .expect("remote recover-head should accept its bounded options");
     let Commands::Remote {
@@ -965,7 +950,6 @@ fn remote_parser_exposes_only_the_bounded_public_options() {
     assert_eq!(recover.remote.as_deref(), Some("origin"));
     assert_eq!(recover.jobs, 16);
     assert!(recover.apply);
-    assert!(recover.json);
 
     let recover_help = Cli::try_parse_from(["ait-cli", "remote", "recover-head", "--help"])
         .err()
@@ -976,12 +960,12 @@ fn remote_parser_exposes_only_the_bounded_public_options() {
         "{recover_help}"
     );
     assert!(
-        recover_help.contains("full Snapshot ancestry"),
+        recover_help.contains("full commit ancestry"),
         "{recover_help}"
     );
     assert!(recover_help.contains("1 through 64"), "{recover_help}");
     assert!(recover_help.contains("read-only preview"), "{recover_help}");
-    assert!(!recover_help.contains("--line"), "{recover_help}");
+    assert!(!recover_help.contains("--branch"), "{recover_help}");
     assert!(!recover_help.contains("--include-line"), "{recover_help}");
 
     for retired in [
@@ -1044,7 +1028,6 @@ fn config_parser_exposes_only_the_admitted_set_and_unset_surface() {
         "Reviewer",
         "--user-email",
         "reviewer@example.test",
-        "--json",
     ])
     .expect("config set should accept every admitted option");
     let Commands::Config {
@@ -1066,7 +1049,6 @@ fn config_parser_exposes_only_the_admitted_set_and_unset_surface() {
     assert_eq!(args.id_namespace_prefix.as_deref(), Some("ZX"));
     assert_eq!(args.user_name.as_deref(), Some("Reviewer"));
     assert_eq!(args.user_email.as_deref(), Some("reviewer@example.test"));
-    assert!(args.json);
 
     let request = ConfigSetRequest {
         agent_teams: args.agent_teams,
@@ -1127,7 +1109,7 @@ fn config_parser_exposes_only_the_admitted_set_and_unset_surface() {
         ("user-email", ConfigUnsetKey::UserEmail),
         ("post-finish-hooks", ConfigUnsetKey::PostFinishHooks),
     ] {
-        let parsed = Cli::try_parse_from(["ait-cli", "config", "unset", raw, "--json"])
+        let parsed = Cli::try_parse_from(["ait-cli", "config", "unset", raw])
             .unwrap_or_else(|error| panic!("{raw}: {error}"));
         let Commands::Config {
             command: ConfigCommand::Unset(args),
@@ -1136,7 +1118,6 @@ fn config_parser_exposes_only_the_admitted_set_and_unset_surface() {
             panic!("expected config unset command");
         };
         assert_eq!(args.key.into_config_key(), expected, "{raw}");
-        assert!(args.json);
     }
 
     for invalid in [
@@ -1222,7 +1203,7 @@ fn config_help_documents_the_complete_public_contract() {
         "{show_help}"
     );
     assert!(show_help.contains("worktree settings"), "{show_help}");
-    assert!(show_help.contains("--json"), "{show_help}");
+    assert!(!show_help.contains("--json"), "{show_help}");
 
     let set_help = Cli::try_parse_from(["ait-cli", "config", "set", "--help"])
         .err()
@@ -1239,7 +1220,6 @@ fn config_help_documents_the_complete_public_contract() {
         "--id-namespace-prefix",
         "--user-name",
         "--user-email",
-        "--json",
     ] {
         assert!(set_help.contains(option), "missing {option}: {set_help}");
     }
@@ -1360,7 +1340,6 @@ fn workflow_reconcile_parser_freezes_read_only_inventory_contract() {
         "--safe-only",
         "--limit",
         "7",
-        "--json",
     ])
     .expect("workflow reconcile inventory should parse");
     let Commands::Workflow {
@@ -1376,7 +1355,6 @@ fn workflow_reconcile_parser_freezes_read_only_inventory_contract() {
     assert!(args.safe_only);
     assert!(!args.scheduled);
     assert_eq!(args.limit, 7);
-    assert!(args.json);
 
     let conflict =
         Cli::try_parse_from(["ait-cli", "workflow", "reconcile", "--dry-run", "--apply"])
@@ -1395,7 +1373,6 @@ fn workflow_reconcile_parser_freezes_read_only_inventory_contract() {
         "origin",
         "--limit",
         "5",
-        "--json",
     ])
     .expect("scheduled reconciliation worker pass should parse");
     let Commands::Workflow {
@@ -1565,22 +1542,25 @@ fn workflow_ready_parser_requires_apply_for_every_mutation_input() {
 }
 
 #[test]
-fn workflow_json_is_optional_full_requires_json_and_identity_is_explicit() {
+fn workflow_expected_identity_remains_explicit_with_single_output() {
     for phase in ["ready", "finish"] {
-        let parsed = Cli::try_parse_from([
+        let args = [
             "ait",
             "workflow",
             phase,
             "RCT-1",
-            "--json",
-            "--full",
             "--expected-identity",
             "candidate.json",
             "--remote",
             "review",
-        ]);
-        assert!(parsed.is_ok(), "{phase}: JSON/full/identity must parse");
-        assert!(Cli::try_parse_from(["ait", "workflow", phase, "RCT-1", "--full"]).is_err());
+        ];
+        assert!(Cli::try_parse_from(args).is_ok(), "{phase}");
+        for retired in ["--json", "--full"] {
+            assert!(
+                Cli::try_parse_from(args.into_iter().chain([retired])).is_err(),
+                "{phase}: {retired}"
+            );
+        }
         assert!(Cli::try_parse_from(["ait", "workflow", phase, "RCT-1"]).is_ok());
     }
 }
@@ -1603,8 +1583,9 @@ fn workflow_identity_file_parser_preserves_package_pin_without_downgrading_to_fo
     let parsed = read_workflow_expected_identity_input(Some(&path))
         .unwrap()
         .unwrap();
-    let ait_core::workflow_expected_identity::WorkflowExpectedIdentityInput::Package(identity) =
-        parsed
+    let ait_core::workflow_expected_identity::WorkflowProcessExpectedIdentityInput::Package(
+        identity,
+    ) = parsed
     else {
         panic!("package identity")
     };
@@ -1672,6 +1653,8 @@ fn workflow_finish_reuses_partial_closeout_projection_without_reporting_success(
 fn workflow_package_expected_identity_survives_compact_and_text_output_while_ci_is_pending() {
     let expected = json!({"repository_index":0,"package_hash":"ab".repeat(32),"worker_job_index":0,
         "base_snapshot_id":"SNP-000000000001","revision_snapshot_id":"SNP-000000000002"});
+    let public_expected = json!({"repository_index":0,"package_hash":"ab".repeat(32),"worker_job_index":0,
+        "base_commit_id":"CMT-000000000001","revision_commit_id":"CMT-000000000002"});
     let payload = json!({"apply_status":"stopped","task":{"task_id":"LCT-8"},
         "next_action":{"code":"waiting_for_ci"},"expected_identity":expected});
     for phase in ["ready", "finish"] {
@@ -1685,7 +1668,7 @@ fn workflow_package_expected_identity_survives_compact_and_text_output_while_ci_
             .unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(object).unwrap(),
-            expected
+            public_expected
         );
     }
 }
@@ -1755,8 +1738,6 @@ fn workflow_finish_replaces_land_and_exposes_only_the_remote_reviewer_contract()
         "--review-message",
         "--reviewer",
         "--remote",
-        "--json",
-        "--full",
         "--expected-identity",
     ] {
         assert!(help.contains(retained), "missing {retained}: {help}");
@@ -1877,7 +1858,6 @@ fn snapshot_create_rejects_removed_options_and_accepts_a_change_reference() {
         "LT-0001/C-01",
         "--message",
         "Normal task Snapshot",
-        "--json",
     ])
     .expect("plain Snapshot should remain compatible");
     let Commands::Snapshot {
@@ -1888,7 +1868,6 @@ fn snapshot_create_rejects_removed_options_and_accepts_a_change_reference() {
     };
     assert_eq!(plain.message.as_deref(), Some("Normal task Snapshot"));
     assert_eq!(plain.change_id, "LT-0001/C-01");
-    assert!(plain.json);
 }
 
 #[test]
@@ -1926,7 +1905,7 @@ fn snapshot_and_commit_require_one_positional_reference_and_reject_split_flags()
 }
 
 #[test]
-fn git_friendly_commit_and_branch_aliases_reuse_canonical_grammar() {
+fn public_vocabulary_legacy_inputs_reuse_the_native_grammar() {
     let canonical = Cli::try_parse_from([
         "ait",
         "snapshot",
@@ -1934,8 +1913,6 @@ fn git_friendly_commit_and_branch_aliases_reuse_canonical_grammar() {
         "LT-0001/C-01",
         "-m",
         "Alias Snapshot",
-        "--json",
-        "--full",
     ])
     .expect("snapshot create should accept the shared -m spelling");
     let Commands::Snapshot {
@@ -1945,24 +1922,17 @@ fn git_friendly_commit_and_branch_aliases_reuse_canonical_grammar() {
         panic!("expected snapshot create command");
     };
 
-    let alias = Cli::try_parse_from([
-        "ait",
-        "commit",
-        "LT-0001/C-01",
-        "-m",
-        "Alias Snapshot",
-        "--json",
-        "--full",
-    ])
-    .expect("commit should parse as the Snapshot creation alias");
+    let alias = Cli::try_parse_from(["ait", "commit", "LT-0001/C-01", "-m", "Alias Snapshot"])
+        .expect("commit should parse as the Snapshot creation alias");
     let Commands::Commit(alias) = alias.command else {
         panic!("expected commit command");
     };
     assert_eq!(alias.message, canonical.message);
     assert_eq!(canonical.change_id, "LT-0001/C-01");
-    assert_eq!(alias.change_id, canonical.change_id);
-    assert_eq!(alias.json, canonical.json);
-    assert_eq!(alias.full, canonical.full);
+    assert_eq!(
+        alias.change_id.as_deref(),
+        Some(canonical.change_id.as_str())
+    );
 
     let branch = Cli::try_parse_from([
         "ait",
@@ -1972,7 +1942,6 @@ fn git_friendly_commit_and_branch_aliases_reuse_canonical_grammar() {
         "--from-snapshot",
         "SNP-EXAMPLE",
         "--switch",
-        "--json",
     ])
     .expect("branch should accept the complete Line subcommand grammar");
     let Commands::Line {
@@ -1984,17 +1953,16 @@ fn git_friendly_commit_and_branch_aliases_reuse_canonical_grammar() {
     assert_eq!(branch.name, "feature/example");
     assert_eq!(branch.from_snapshot.as_deref(), Some("SNP-EXAMPLE"));
     assert!(branch.switch);
-    assert!(branch.json);
 
     let commit_help = Cli::try_parse_from(["ait", "commit", "--help"])
         .err()
         .expect("commit --help must render Clap help")
         .to_string();
     for text in [
-        "Git-friendly alias for `ait snapshot create`",
+        "Record work with `ait commit <TASK_ID>",
         "Usage: ait commit [OPTIONS]",
         "-m, --message <MESSAGE>",
-        "AIT Snapshot",
+        "multiple commits before finish",
     ] {
         assert!(commit_help.contains(text), "{commit_help}");
     }
@@ -2004,8 +1972,8 @@ fn git_friendly_commit_and_branch_aliases_reuse_canonical_grammar() {
         .expect("branch --help must render Clap help")
         .to_string();
     for text in [
-        "`ait branch` is a Git-friendly alias",
-        "Usage: ait line <COMMAND>",
+        "Manage named branches and their commit heads",
+        "Usage: ait branch <COMMAND>",
         "create",
         "switch",
         "delete",
@@ -2032,69 +2000,45 @@ fn git_friendly_commit_and_branch_aliases_reuse_canonical_grammar() {
 }
 
 #[test]
-fn snapshot_diff_parser_requires_text_for_positive_explicit_byte_bounds() {
-    let defaulted = Cli::try_parse_from(["ait", "snapshot", "diff", "SNP-OLD", "SNP-NEW"])
-        .expect("structural Snapshot diff should retain its internal text-size default");
-    let Commands::Snapshot {
-        command: SnapshotCommand::Diff(defaulted),
-    } = defaulted.command
-    else {
-        panic!("expected snapshot diff command");
-    };
-    assert!(!defaulted.include_text);
-    assert_eq!(defaulted.max_bytes, DEFAULT_SNAPSHOT_DIFF_MAX_BYTES);
-
-    let bounded = Cli::try_parse_from([
+fn commit_diff_parser_retains_positive_text_byte_bounds_without_an_output_selector() {
+    for (extra, expected) in [
+        (vec![], DEFAULT_SNAPSHOT_DIFF_MAX_BYTES),
+        (vec!["--max-bytes", "4096"], 4096),
+    ] {
+        let args = [
+            "ait",
+            "commit",
+            "diff",
+            "CMT-111111111111",
+            "CMT-222222222222",
+        ]
+        .into_iter()
+        .chain(extra)
+        .map(OsString::from)
+        .collect::<Vec<_>>();
+        let parsed = parse_cli_from(&args).unwrap();
+        let Commands::Commit(args) = parsed.command else {
+            panic!("expected commit");
+        };
+        let Some(CommitHistoryCommand::Diff(args)) = args.command else {
+            panic!("expected commit diff");
+        };
+        assert_eq!(args.max_bytes, expected);
+    }
+    let args = [
         "ait",
-        "snapshot",
+        "commit",
         "diff",
-        "SNP-OLD",
-        "SNP-NEW",
-        "--include-text",
-        "--max-bytes",
-        "4096",
-    ])
-    .expect("positive explicit text bound should parse");
-    let Commands::Snapshot {
-        command: SnapshotCommand::Diff(bounded),
-    } = bounded.command
-    else {
-        panic!("expected snapshot diff command");
-    };
-    assert!(bounded.include_text);
-    assert_eq!(bounded.max_bytes, 4096);
-
-    let missing_text = Cli::try_parse_from([
-        "ait",
-        "snapshot",
-        "diff",
-        "SNP-OLD",
-        "SNP-NEW",
-        "--max-bytes",
-        "4096",
-    ])
-    .err()
-    .expect("explicit byte bound must require text diff generation");
-    assert_eq!(
-        missing_text.kind(),
-        clap::error::ErrorKind::MissingRequiredArgument
-    );
-    assert!(missing_text.to_string().contains("--include-text"));
-
-    let zero = Cli::try_parse_from([
-        "ait",
-        "snapshot",
-        "diff",
-        "SNP-OLD",
-        "SNP-NEW",
-        "--include-text",
+        "CMT-111111111111",
+        "CMT-222222222222",
         "--max-bytes",
         "0",
-    ])
-    .err()
-    .expect("zero text bound must fail during parsing");
-    assert_eq!(zero.kind(), clap::error::ErrorKind::ValueValidation);
-    assert!(zero.to_string().contains("value must be 1 or greater"));
+    ]
+    .map(OsString::from);
+    let error = parse_cli_from(&args)
+        .err()
+        .expect("zero byte bound must fail before execution");
+    assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
 }
 
 #[test]
@@ -2130,8 +2074,8 @@ fn snapshot_replay_defaults_to_current_line_and_retains_hidden_onto_compatibilit
 #[test]
 fn snapshot_help_explains_public_behavior_and_hides_compatibility_inputs() {
     fn help(command: Option<&str>) -> String {
-        let mut args = vec!["ait-cli", "snapshot"];
-        if let Some(command) = command {
+        let mut args = vec!["ait-cli", "commit"];
+        if let Some(command) = command.filter(|command| *command != "create") {
             args.push(command);
         }
         args.push("--help");
@@ -2142,18 +2086,17 @@ fn snapshot_help_explains_public_behavior_and_hides_compatibility_inputs() {
     }
 
     let root = help(None);
-    assert!(root.contains("immutable local Snapshots"), "{root}");
+    assert!(root.contains("Record work with"), "{root}");
     assert!(
-        root.contains("restore-lines, revert, and replay change only workspace files"),
+        root.contains("Restoration changes workspace files"),
         "{root}"
     );
 
     let create = help(Some("create"));
     for evidence in [
-        "advance the current Line head",
+        "A Task can record multiple commits before finish",
         "<TASK_ID>",
         "--message <MESSAGE>",
-        "machine-readable creation payload",
     ] {
         assert!(
             create.contains(evidence),
@@ -2174,48 +2117,45 @@ fn snapshot_help_explains_public_behavior_and_hides_compatibility_inputs() {
     }
 
     let list = help(Some("list"));
-    assert!(list.contains("bounded recent text or JSON view"), "{list}");
+    assert!(list.contains("bounded recent view"), "{list}");
 
     let show = help(Some("show"));
-    assert!(show.contains("<SNAPSHOT_OR_TAG>"), "{show}");
-    assert!(show.contains("JSON is always complete"), "{show}");
+    assert!(show.contains("<COMMIT_OR_TAG>"), "{show}");
+    assert!(show.contains("complete tree inventory"), "{show}");
 
     let diff = help(Some("diff"));
-    assert!(diff.contains("<OLD_SNAPSHOT_OR_TAG>"), "{diff}");
-    assert!(diff.contains("requires --include-text"), "{diff}");
+    assert!(diff.contains("<OLD_COMMIT_OR_TAG>"), "{diff}");
+    assert!(!diff.contains("--include-text"), "{diff}");
     assert!(diff.contains("[default: 128000]"), "{diff}");
 
     let restore = help(Some("restore-lines"));
-    assert!(restore.contains("exact immutable Snapshot ID"), "{restore}");
+    assert!(restore.contains("exact immutable commit ID"), "{restore}");
     assert!(restore.contains("Only --yes applies"), "{restore}");
 
     let revert = help(Some("revert"));
-    assert!(revert.contains("<SNAPSHOT_OR_TAG>"), "{revert}");
+    assert!(revert.contains("<COMMIT_OR_TAG>"), "{revert}");
     assert!(revert.contains("Overwrite unsaved changes"), "{revert}");
-    assert!(revert.contains("does not create a Snapshot"), "{revert}");
+    assert!(revert.contains("does not create a commit"), "{revert}");
 
     let replay = help(Some("replay"));
-    assert!(replay.contains("current Line workspace"), "{replay}");
-    assert!(replay.contains("<SNAPSHOT_OR_TAG>"), "{replay}");
+    assert!(replay.contains("current branch workspace"), "{replay}");
+    assert!(replay.contains("<COMMIT_OR_TAG>"), "{replay}");
     assert!(!replay.contains("--onto"), "{replay}");
 
     let ancestry = help(Some("ancestry"));
     assert!(ancestry.contains("default direction"), "{ancestry}");
     assert!(ancestry.contains("positive edge depth"), "{ancestry}");
-    assert!(ancestry.contains("nearest 20"), "{ancestry}");
+    assert!(ancestry.contains("--limit"), "{ancestry}");
 
     let is_ancestor = help(Some("is-ancestor"));
     assert!(
-        is_ancestor.contains("<OLDER_SNAPSHOT_OR_TAG> <NEWER_SNAPSHOT_OR_TAG>"),
+        is_ancestor.contains("<OLDER_COMMIT_OR_TAG> <NEWER_COMMIT_OR_TAG>"),
         "{is_ancestor}"
     );
     assert!(is_ancestor.contains("exits 0 when true, 1 when false, and 2"));
 
     let merge_base = help(Some("merge-base"));
-    assert!(
-        merge_base.contains("<LEFT_SNAPSHOT_OR_TAG>"),
-        "{merge_base}"
-    );
+    assert!(merge_base.contains("<LEFT_COMMIT_OR_TAG>"), "{merge_base}");
     assert!(
         merge_base.contains("equally best common ancestor"),
         "{merge_base}"
@@ -2238,7 +2178,6 @@ fn blame_parser_freezes_the_read_only_selector_contract() {
         "SNP-MERGE",
         "--via-parent",
         "SNP-RIGHT",
-        "--json",
     ])
     .expect("explicit Snapshot blame should parse");
     let Commands::Blame(args) = parsed.command else {
@@ -2248,7 +2187,6 @@ fn blame_parser_freezes_the_read_only_selector_contract() {
     assert_eq!(args.line, Some(7));
     assert_eq!(args.snapshot_id.as_deref(), Some("SNP-MERGE"));
     assert_eq!(args.via_parent_snapshot_id.as_deref(), Some("SNP-RIGHT"));
-    assert!(args.json);
 
     let patchset = Cli::try_parse_from([
         "ait",
@@ -2366,7 +2304,6 @@ fn snapshot_restore_lines_parser_requires_one_complete_selection() {
         "--line",
         "3",
         "--yes",
-        "--json",
     ])
     .expect("single-line restore should parse");
     let Commands::Snapshot {
@@ -2379,7 +2316,6 @@ fn snapshot_restore_lines_parser_requires_one_complete_selection() {
     assert_eq!(args.path, "src/lib.rs");
     assert_eq!(args.line, Some(3));
     assert!(args.yes);
-    assert!(args.json);
 
     let range = Cli::try_parse_from([
         "ait",
@@ -2466,25 +2402,28 @@ fn snapshot_restore_lines_parser_requires_one_complete_selection() {
 
 #[test]
 fn plan_sync_renderer_accepts_success_without_summary() {
-    render_sync_like(&json!({
-        "target": "docs/sprints/card.md",
-        "scope": "remote",
-        "mode": "local_publish",
-        "status": "ok",
-        "results": [],
-    }))
-    .expect("summary is not part of the plan sync response contract");
+    assert!(
+        plan_sync_terminal_error(&json!({
+            "target": "docs/sprints/card.md",
+            "scope": "remote",
+            "mode": "local_publish",
+            "status": "ok",
+            "results": [],
+        }))
+        .is_none(),
+        "summary is not required for a successful Plan sync"
+    );
 }
 
 #[test]
 fn plan_sync_renderer_surfaces_structured_failure_without_summary() {
-    let error = render_sync_like(&json!({
+    let error = plan_sync_terminal_error(&json!({
         "target": "docs/sprints/card.md",
         "status": "failed",
         "error": {"message": "fixture path rejected"},
         "results": [],
     }))
-    .expect_err("failed plan sync must return an error");
+    .expect("failed Plan sync must retain its terminal error");
     assert_eq!(error, "Plan sync failed: fixture path rejected");
 }
 
@@ -2517,13 +2456,13 @@ fn plan_sync_terminal_errors_preserve_local_ahead_recovery_context() {
         partial.contains("completed remote publications were kept"),
         "{partial}"
     );
-    assert!(render_sync_like(&json!({
+    assert!(plan_sync_terminal_error(&json!({
         "status": "partial_success",
         "results": [{"action": "updated", "plan_id": "PR-1"}],
         "publish_results": [{"plan_id": "PR-42"}],
         "error": {"message": "paired artifact upload failed"},
     }))
-    .is_err());
+    .is_some());
 }
 
 #[test]
@@ -2552,7 +2491,6 @@ fn task_start_parser_keeps_manual_title_required_and_accepts_plan_source_mode() 
         "/tmp/known-task-root",
         "--remote",
         "origin",
-        "--json",
     ])
     .expect("Plan source mode should not require --title");
     let Commands::Task {
@@ -2571,15 +2509,12 @@ fn task_start_parser_keeps_manual_title_required_and_accepts_plan_source_mode() 
         Some(Path::new("/tmp/known-task-root"))
     );
     assert_eq!(args.remote.as_deref(), Some("origin"));
-    assert!(args.json);
 }
 
 #[test]
 fn line_show_parser_accepts_remote_and_ready_parser_accepts_run_ci_once() {
-    let parsed = Cli::try_parse_from([
-        "ait-cli", "line", "show", "main", "--remote", "origin", "--json",
-    ])
-    .unwrap();
+    let parsed =
+        Cli::try_parse_from(["ait-cli", "line", "show", "main", "--remote", "origin"]).unwrap();
     let Commands::Line {
         command: LineCommand::Show(args),
     } = parsed.command
@@ -2588,7 +2523,6 @@ fn line_show_parser_accepts_remote_and_ready_parser_accepts_run_ci_once() {
     };
     assert_eq!(args.name.as_deref(), Some("main"));
     assert_eq!(args.remote.as_deref(), Some("origin"));
-    assert!(args.json);
 
     let parsed = Cli::try_parse_from([
         "ait-cli",
@@ -2675,7 +2609,6 @@ fn task_quick_parser_accepts_intent_only_and_optional_title() {
         "Refresh the release badge",
         "--edit-root",
         "/tmp/quick-task-root",
-        "--json",
     ])
     .expect("task quick needs only --intent");
     let Commands::Task {
@@ -2690,8 +2623,6 @@ fn task_quick_parser_accepts_intent_only_and_optional_title() {
         args.edit_root.as_deref(),
         Some(Path::new("/tmp/quick-task-root"))
     );
-    assert!(args.json);
-    assert!(!args.full);
 
     let parsed = Cli::try_parse_from([
         "ait-cli",
@@ -3104,7 +3035,6 @@ fn remote_plan_query_carries_binary_storage_context_without_retired_backend_path
             &QueryScopeArgs {
                 local: false,
                 remote: Some("origin".to_string()),
-                json: true,
             },
         )
         .unwrap(),
@@ -3165,7 +3095,6 @@ fn plan_query_payload(
         &QueryScopeArgs {
             local,
             remote: remote.map(str::to_string),
-            json: true,
         },
     )?)
 }
@@ -3178,7 +3107,6 @@ fn plan_sync_test_args(local: bool, remote: Option<&str>) -> SyncArgs {
         local,
         remote: remote.map(str::to_string),
         reconcile: false,
-        json: true,
     }
 }
 
@@ -3210,7 +3138,6 @@ fn plan_scope_builders_follow_workflow_defaults_and_explicit_overrides() {
                 remote: Some("origin".into()),
                 include_all: true,
                 contains: Some("alpha,beta".to_string()),
-                json: true,
             },
         )
         .unwrap(),
@@ -3452,8 +3379,6 @@ fn plan_parser_rejects_scope_retry_and_human_expansion_conflicts() {
             "--remote",
             "origin",
         ],
-        vec!["ait", "plan", "list", "--all", "--json"],
-        vec!["ait", "plan", "revisions", "PR-1", "--all", "--json"],
     ] {
         let error = Cli::try_parse_from(argv.clone())
             .err()
@@ -3502,7 +3427,7 @@ fn plan_help_documents_every_public_subcommand_and_option_contract() {
     for (subcommand, expected) in [
         (
             "list",
-            vec!["--local", "--remote", "--json", "--all", "archived"],
+            vec!["--local", "--remote", "--all", "lifecycle state"],
         ),
         (
             "show",
@@ -3512,17 +3437,13 @@ fn plan_help_documents_every_public_subcommand_and_option_contract() {
                 "plan-revision:<index>",
                 "--local",
                 "--remote",
-                "--json",
             ],
         ),
         (
             "revisions",
-            vec!["<PLAN>", "published-plan:<index>", "--all", "--json"],
+            vec!["<PLAN>", "published-plan:<index>", "--all"],
         ),
-        (
-            "items",
-            vec!["<PLAN>", "--revision", "--local", "--remote", "--json"],
-        ),
+        ("items", vec!["<PLAN>", "--revision", "--local", "--remote"]),
         (
             "candidates",
             vec![
@@ -3532,13 +3453,9 @@ fn plan_help_documents_every_public_subcommand_and_option_contract() {
                 "zero taskable",
                 "--contains",
                 "case-insensitive",
-                "--json",
             ],
         ),
-        (
-            "inspect",
-            vec!["<PLAN>", "--revision", "Task-readiness", "--json"],
-        ),
+        ("inspect", vec!["<PLAN>", "--revision", "Task-readiness"]),
         (
             "sync",
             vec![
@@ -3548,10 +3465,9 @@ fn plan_help_documents_every_public_subcommand_and_option_contract() {
                 "--local",
                 "--remote",
                 "automatically rebase",
-                "--json",
                 "local Plan",
-                "Snapshot",
-                "Line",
+                "commit",
+                "branch",
             ],
         ),
     ] {
@@ -3596,7 +3512,7 @@ fn local_task_finish_render_compacts_successful_closeout_and_keeps_material_rete
 
     assert!(rendered.contains("finished: LCT-1 -> main @ SNP-1"));
     assert!(!rendered.contains("LCC-1"));
-    assert!(rendered.contains("closed: task, line, sprint"));
+    assert!(rendered.contains("closed: task, branch, sprint"));
     assert!(rendered.contains("retention: pruned (3 removed, 20 retained)"));
     assert!(!rendered.contains("checklist reason"));
 }
@@ -3704,7 +3620,8 @@ fn remote_task_finish_render_surfaces_automatic_plan_sync() {
     .unwrap();
 
     assert!(rendered.contains("ait task finish"));
-    assert!(rendered.contains("Feature Line closeout"));
+    assert!(rendered.contains("Feature branch closeout"));
+    assert!(rendered.contains("- base branch: main"));
     assert!(rendered.contains("- archived: feature/rct-1"));
     assert!(rendered.contains("Sprint checklist closeout"));
     assert!(rendered.contains("- synced"));
@@ -3803,7 +3720,7 @@ fn workflow_finish_renders_atomic_skipped_workspace_and_nested_cleanup_without_u
     )
     .unwrap();
 
-    assert!(rendered.contains("- current line: main"), "{rendered}");
+    assert!(rendered.contains("- current branch: main"), "{rendered}");
     assert!(
         rendered.contains("- workspace: not evaluated"),
         "{rendered}"
@@ -3872,7 +3789,6 @@ fn change_command_parser_accepts_standalone_create() {
         "main",
         "--remote",
         "origin",
-        "--json",
     ])
     .expect("change create should parse");
     let Commands::Change {
@@ -3885,7 +3801,6 @@ fn change_command_parser_accepts_standalone_create() {
     assert_eq!(args.title, "Recover task");
     assert_eq!(args.base_line.as_deref(), Some("main"));
     assert_eq!(args.remote.as_deref(), Some("origin"));
-    assert!(args.json);
 
     let defaulted = Cli::try_parse_from([
         "ait-cli",
@@ -4021,18 +3936,15 @@ fn change_help_explains_retained_behavior_and_hides_compatibility_inputs() {
 
     let create = help(Some("create"));
     assert!(
-        create.contains("local revisions default to the current Task Line"),
+        create.contains("local revisions default to the current Task branch"),
         "{create}"
     );
-    assert!(create.contains("--base-line <LINE>"), "{create}");
-    assert!(create.contains("--fork-snapshot <SNAPSHOT>"), "{create}");
-    assert!(create.contains("Exact reviewed Task Snapshot"), "{create}");
+    assert!(create.contains("--base-branch <BRANCH>"), "{create}");
+    assert!(create.contains("--fork-commit <COMMIT>"), "{create}");
+    assert!(create.contains("Exact reviewed Task commit"), "{create}");
 
     let list = help(Some("list"));
-    assert!(
-        list.contains("bounded view still applies unless --all"),
-        "{list}"
-    );
+    assert!(list.contains("bounded open view"), "{list}");
 
     for command in ["show", "revert", "replay"] {
         let rendered = help(Some(command));
@@ -4040,14 +3952,14 @@ fn change_help_explains_retained_behavior_and_hides_compatibility_inputs() {
     }
 
     let revert = help(Some("revert"));
-    assert!(revert.contains("does not create a Snapshot"), "{revert}");
+    assert!(revert.contains("does not create a commit"), "{revert}");
     assert!(
         revert.contains("only local workspace files are changed"),
         "{revert}"
     );
 
     let replay = help(Some("replay"));
-    assert!(replay.contains("does not create a Snapshot"), "{replay}");
+    assert!(replay.contains("does not create a commit"), "{replay}");
     assert!(
         replay.contains("only local workspace files are changed"),
         "{replay}"
@@ -4060,7 +3972,7 @@ fn change_help_explains_retained_behavior_and_hides_compatibility_inputs() {
         "{close}"
     );
     assert!(
-        close.contains("without applying its code to the target Line"),
+        close.contains("without applying its code to the target branch"),
         "{close}"
     );
 
@@ -4082,7 +3994,6 @@ fn snapshot_ancestry_parser_freezes_direction_bounds_and_exit_help() {
         "--limit",
         "7",
         "--all",
-        "--json",
     ])
     .expect("bounded descendant query should parse");
     let Commands::Snapshot {
@@ -4098,7 +4009,6 @@ fn snapshot_ancestry_parser_freezes_direction_bounds_and_exit_help() {
     assert_eq!(args.max_depth, 42);
     assert_eq!(args.limit, 7);
     assert!(args.all);
-    assert!(args.json);
 
     let conflict = match Cli::try_parse_from([
         "ait-cli",
@@ -4143,7 +4053,7 @@ fn snapshot_ancestry_parser_freezes_direction_bounds_and_exit_help() {
         Err(error) => error.to_string(),
     };
     assert!(help.contains("exits 0 when true, 1 when false, and 2"));
-    assert!(help.contains("<OLDER_SNAPSHOT_OR_TAG> <NEWER_SNAPSHOT_OR_TAG>"));
+    assert!(help.contains("<OLDER_COMMIT_OR_TAG> <NEWER_COMMIT_OR_TAG>"));
 }
 
 #[test]
@@ -4208,7 +4118,6 @@ fn line_merge_parser_freezes_start_continue_abort_and_conflicts() {
         "feature/source",
         "--message",
         "Merge the bounded source",
-        "--json",
     ])
     .expect("line merge start should parse");
     let Commands::Line {
@@ -4221,7 +4130,6 @@ fn line_merge_parser_freezes_start_continue_abort_and_conflicts() {
     assert_eq!(args.message.as_deref(), Some("Merge the bounded source"));
     assert!(!args.continue_merge);
     assert!(!args.abort_merge);
-    assert!(args.json);
 
     let continued = Cli::try_parse_from([
         "ait-cli",
@@ -4242,7 +4150,7 @@ fn line_merge_parser_freezes_start_continue_abort_and_conflicts() {
     assert!(args.continue_merge);
     assert_eq!(args.message.as_deref(), Some("Resolved merge"));
 
-    let aborted = Cli::try_parse_from(["ait-cli", "line", "merge", "--abort", "--json"])
+    let aborted = Cli::try_parse_from(["ait-cli", "line", "merge", "--abort"])
         .expect("line merge --abort should parse");
     let Commands::Line {
         command: LineCommand::Merge(args),
@@ -4251,7 +4159,6 @@ fn line_merge_parser_freezes_start_continue_abort_and_conflicts() {
         panic!("expected line merge --abort command");
     };
     assert!(args.abort_merge);
-    assert!(args.json);
 
     for conflicting in [
         vec!["feature/source", "--continue"],
@@ -4271,7 +4178,7 @@ fn line_merge_parser_freezes_start_continue_abort_and_conflicts() {
         Ok(_) => panic!("--help should render clap help"),
         Err(error) => error.to_string(),
     };
-    assert!(help.contains("two-parent Snapshot"));
+    assert!(help.contains("two-parent commit"));
     assert!(help.contains("--continue"));
     assert!(help.contains("--abort"));
     assert!(!help.contains("--into"));
@@ -4303,7 +4210,6 @@ fn line_create_keeps_selection_but_routes_workspace_restore_through_switch() {
         "--from-snapshot",
         "SNP-EXAMPLE",
         "--switch",
-        "--json",
     ])
     .expect("line create selection should parse");
     let Commands::Line {
@@ -4315,7 +4221,6 @@ fn line_create_keeps_selection_but_routes_workspace_restore_through_switch() {
     assert_eq!(args.name, "feature/example");
     assert_eq!(args.from_snapshot.as_deref(), Some("SNP-EXAMPLE"));
     assert!(args.switch);
-    assert!(args.json);
 
     for removed_option in ["--restore", "--force"] {
         let error = Cli::try_parse_from([
@@ -4352,7 +4257,6 @@ fn line_lifecycle_parser_freezes_rename_and_confirmed_delete() {
         "topic/new",
         "--remote",
         "origin",
-        "--json",
     ])
     .expect("line rename should parse");
     let Commands::Line {
@@ -4364,11 +4268,9 @@ fn line_lifecycle_parser_freezes_rename_and_confirmed_delete() {
     assert_eq!(args.old, "topic/old");
     assert_eq!(args.new, "topic/new");
     assert_eq!(args.remote.as_deref(), Some("origin"));
-    assert!(args.json);
 
-    let parsed =
-        Cli::try_parse_from(["ait-cli", "line", "delete", "topic/dead", "--yes", "--json"])
-            .expect("confirmed line delete should parse");
+    let parsed = Cli::try_parse_from(["ait-cli", "line", "delete", "topic/dead", "--yes"])
+        .expect("confirmed line delete should parse");
     let Commands::Line {
         command: LineCommand::Delete(args),
     } = parsed.command
@@ -4377,7 +4279,6 @@ fn line_lifecycle_parser_freezes_rename_and_confirmed_delete() {
     };
     assert_eq!(args.name, "topic/dead");
     assert!(args.yes);
-    assert!(args.json);
 
     let error = Cli::try_parse_from(["ait-cli", "line", "delete", "topic/dead"])
         .err()
@@ -4394,7 +4295,6 @@ fn git_interop_parser_exposes_only_exact_user_choices() {
         "import",
         "../legacy.git",
         "--all-branches-and-tags",
-        "--json",
     ])
     .expect("git import should parse");
     let Commands::Git {
@@ -4406,18 +4306,9 @@ fn git_interop_parser_exposes_only_exact_user_choices() {
     assert_eq!(args.source, "../legacy.git");
     assert!(args.all_branches_and_tags);
     assert!(!args.dry_run);
-    assert!(args.json);
 
-    let parsed = Cli::try_parse_from([
-        "ait-cli",
-        "git",
-        "export",
-        "../escape.git",
-        "--all-lines-and-tags",
-        "--dry-run",
-        "--json",
-    ])
-    .expect("git export should parse");
+    let parsed = Cli::try_parse_from(["ait-cli", "git", "export", "../escape.git", "--dry-run"])
+        .expect("git export should parse");
     let Commands::Git {
         command: GitCommand::Export(args),
     } = parsed.command
@@ -4425,9 +4316,7 @@ fn git_interop_parser_exposes_only_exact_user_choices() {
         panic!("expected git export command");
     };
     assert_eq!(args.target, "../escape.git");
-    assert!(args.all_lines_and_tags);
     assert!(args.dry_run);
-    assert!(args.json);
 
     let parsed = Cli::try_parse_from([
         "ait-cli",
@@ -4437,7 +4326,6 @@ fn git_interop_parser_exposes_only_exact_user_choices() {
         "--direction",
         "bidirectional",
         "--dry-run",
-        "--json",
     ])
     .expect("git mirror should parse");
     let Commands::Git {
@@ -4449,9 +4337,22 @@ fn git_interop_parser_exposes_only_exact_user_choices() {
     assert_eq!(args.endpoint, "../team.git");
     assert_eq!(args.direction, "bidirectional");
     assert!(args.dry_run);
-    assert!(args.json);
 
     for removed in [
+        &[
+            "ait-cli",
+            "git",
+            "export",
+            "fixture.git",
+            "--all-branches-and-tags",
+        ][..],
+        &[
+            "ait-cli",
+            "git",
+            "export",
+            "fixture.git",
+            "--all-lines-and-tags",
+        ][..],
         &["ait-cli", "git", "import", "fixture.git", "--all-refs"][..],
         &["ait-cli", "git", "export", "fixture.git", "--all-refs"][..],
         &["ait-cli", "git", "import", "fixture.git", "--resume"][..],
@@ -4471,13 +4372,6 @@ fn git_interop_parser_exposes_only_exact_user_choices() {
             "import",
             "fixture.git",
             "--all-lines-and-tags",
-        ][..],
-        &[
-            "ait-cli",
-            "git",
-            "export",
-            "fixture.git",
-            "--all-branches-and-tags",
         ][..],
     ] {
         let error = Cli::try_parse_from(removed)
@@ -4517,8 +4411,9 @@ fn git_interop_help_explains_scope_mutation_and_endpoint_constraints() {
         .expect("export help must stop parsing")
         .to_string();
     assert!(export_help.contains("Local Git repository path"));
-    assert!(export_help.contains("--all-lines-and-tags"));
-    assert!(export_help.contains("only the current Line"));
+    assert!(!export_help.contains("--all-branches-and-tags"));
+    assert!(!export_help.contains("--all-lines-and-tags"));
+    assert!(export_help.contains("every headed AIT branch, every Tag"));
     assert!(export_help.contains("without writing the target or AIT data"));
 
     let mirror_help = Cli::try_parse_from(["ait-cli", "git", "mirror", "--help"])
@@ -4542,7 +4437,6 @@ fn pull_parser_enforces_explicit_workspace_mutation_contract() {
         "feature/demo",
         "--merge",
         "--restore",
-        "--json",
     ])
     .expect("pull --merge should parse");
     let Commands::Pull(args) = parsed.command else {
@@ -4553,7 +4447,6 @@ fn pull_parser_enforces_explicit_workspace_mutation_contract() {
     assert!(args.merge);
     assert!(args.restore);
     assert!(!args.force);
-    assert!(args.json);
 
     let merge_without_restore =
         Cli::try_parse_from(["ait-cli", "pull", "--line", "feature/demo", "--merge"])
@@ -4607,12 +4500,11 @@ fn pull_help_explains_defaults_requirements_and_workspace_effects() {
 
     for expected in [
         "repository's default remote",
-        "current local Line",
+        "current local branch",
         "requires --restore and a clean workspace",
-        "select that Line",
-        "rejected when the local Line is ahead",
+        "select that branch",
+        "rejected when the local branch is ahead",
         "cannot be used with --merge",
-        "machine-readable JSON",
     ] {
         assert!(help.contains(expected), "missing {expected:?} in:\n{help}");
     }
@@ -4622,27 +4514,14 @@ fn pull_help_explains_defaults_requirements_and_workspace_effects() {
 fn stash_command_parser_accepts_the_complete_native_surface() {
     let cases = [
         (
-            vec![
-                "stash",
-                "save",
-                "--message",
-                "parked",
-                "--keep-workspace",
-                "--json",
-            ],
+            vec!["stash", "save", "--message", "parked", "--keep-workspace"],
             "save",
         ),
-        (vec!["stash", "list", "--json"], "list"),
-        (vec!["stash", "show", "STH-000001", "--json"], "show"),
-        (
-            vec!["stash", "apply", "STH-000001", "--force", "--json"],
-            "apply",
-        ),
-        (
-            vec!["stash", "pop", "STH-000001", "--force", "--json"],
-            "pop",
-        ),
-        (vec!["stash", "drop", "STH-000001", "--json"], "drop"),
+        (vec!["stash", "list"], "list"),
+        (vec!["stash", "show", "STH-000001"], "show"),
+        (vec!["stash", "apply", "STH-000001", "--force"], "apply"),
+        (vec!["stash", "pop", "STH-000001", "--force"], "pop"),
+        (vec!["stash", "drop", "STH-000001"], "drop"),
     ];
 
     for (args, expected) in cases {
@@ -4654,33 +4533,25 @@ fn stash_command_parser_accepts_the_complete_native_surface() {
             StashCommand::Save(args) => {
                 assert_eq!(args.message.as_deref(), Some("parked"));
                 assert!(args.keep_workspace);
-                assert!(args.json);
                 "save"
             }
-            StashCommand::List(args) => {
-                assert!(args.json);
-                "list"
-            }
+            StashCommand::List(_) => "list",
             StashCommand::Show(args) => {
                 assert_eq!(args.stash_id, "STH-000001");
-                assert!(args.json);
                 "show"
             }
             StashCommand::Apply(args) => {
                 assert_eq!(args.stash_id, "STH-000001");
                 assert!(args.force);
-                assert!(args.json);
                 "apply"
             }
             StashCommand::Pop(args) => {
                 assert_eq!(args.stash_id, "STH-000001");
                 assert!(args.force);
-                assert!(args.json);
                 "pop"
             }
             StashCommand::Drop(args) => {
                 assert_eq!(args.stash_id, "STH-000001");
-                assert!(args.json);
                 "drop"
             }
         };
@@ -4694,50 +4565,43 @@ fn stash_help_explains_workspace_line_and_output_contracts() {
         (
             &["stash", "--help"],
             &[
-                "temporary local-only workspace Snapshots",
-                "only while its source Line is current",
+                "temporary local-only workspace commits",
+                "only while its source branch is current",
             ],
         ),
         (
             &["stash", "save", "--help"],
             &[
-                "without advancing the current Line head",
-                "By default, restore the current Line head",
+                "without advancing the current branch head",
+                "By default, restore the current branch head",
                 "optional human-readable message",
                 "workspace remains dirty relative to it",
-                "machine-readable JSON",
             ],
         ),
         (
             &["stash", "list", "--help"],
-            &["active local-only stash metadata", "machine-readable JSON"],
+            &["active local-only stash metadata"],
         ),
         (
             &["stash", "show", "--help"],
-            &[
-                "does not display a content diff",
-                "Exact active stash ID",
-                "machine-readable JSON",
-            ],
+            &["does not display a content diff", "Exact active stash ID"],
         ),
         (
             &["stash", "apply", "--help"],
             &[
                 "entire managed workspace",
-                "current Line must be the stash's source Line",
+                "current branch must be the stash's source branch",
                 "rather than applying a patch or three-way merge",
-                "does not permit restoring a stash from another Line",
-                "machine-readable JSON",
+                "does not permit restoring a stash from another branch",
             ],
         ),
         (
             &["stash", "pop", "--help"],
             &[
                 "drop its stash record only after a successful restore",
-                "current Line must be the stash's source Line",
+                "current branch must be the stash's source branch",
                 "rather than applying a patch or three-way merge",
-                "does not permit restoring a stash from another Line",
-                "machine-readable JSON",
+                "does not permit restoring a stash from another branch",
             ],
         ),
         (
@@ -4745,7 +4609,6 @@ fn stash_help_explains_workspace_line_and_output_contracts() {
             &[
                 "without changing workspace content",
                 "Exact active stash ID",
-                "machine-readable JSON",
             ],
         ),
     ];
@@ -4777,7 +4640,6 @@ fn worktree_recover_task_parser_accepts_exact_remote_task_and_change() {
         "--remote",
         "origin",
         "--dry-run",
-        "--json",
     ])
     .expect("worktree recover-task should parse");
     let Commands::Worktree {
@@ -4790,7 +4652,6 @@ fn worktree_recover_task_parser_accepts_exact_remote_task_and_change() {
     assert_eq!(args.change.as_deref(), Some("RSET-0500/C-01"));
     assert_eq!(args.remote.as_deref(), Some("origin"));
     assert!(args.dry_run);
-    assert!(args.json);
 }
 
 #[test]
@@ -4830,10 +4691,9 @@ fn worktree_help_documents_every_public_command_and_option_contract() {
             &["status"],
             &[
                 "current checkout",
-                "--snapshot <SNAPSHOT_ID>",
-                "--line <LINE_NAME>",
+                "--commit <COMMIT_ID>",
+                "--branch <BRANCH_NAME>",
                 "--verbose",
-                "--json",
             ],
         ),
         (
@@ -4843,26 +4703,17 @@ fn worktree_help_documents_every_public_command_and_option_contract() {
                 "--path <PATH>",
                 "Unsaved changes require --force",
                 "--dry-run",
-                "--json",
             ],
         ),
         (
             &["show"],
-            &["Task binding", "current runtime worktree binding", "--json"],
+            &["Task binding", "current runtime worktree binding"],
         ),
         (
             &["path"],
-            &[
-                "print-only behavior",
-                "--shell",
-                "managed Cargo paths",
-                "--json",
-            ],
+            &["print-only behavior", "--shell", "managed Cargo paths"],
         ),
-        (
-            &["doctor"],
-            &["metadata and cached status", "--refresh", "--json"],
-        ),
+        (&["doctor"], &["metadata and cached status", "--refresh"]),
         (
             &["cleanup-candidates"],
             &[
@@ -4871,7 +4722,6 @@ fn worktree_help_documents_every_public_command_and_option_contract() {
                 "manual_only, after_remote_land, after_task_complete, after_idle, or never",
                 "--allow-manual-only",
                 "--include-protected",
-                "--json",
             ],
         ),
         (
@@ -4883,7 +4733,6 @@ fn worktree_help_documents_every_public_command_and_option_contract() {
                 "--limit <COUNT>",
                 "--dry-run",
                 "--yes",
-                "--json",
             ],
         ),
         (
@@ -4892,21 +4741,16 @@ fn worktree_help_documents_every_public_command_and_option_contract() {
                 "without deleting surviving checkout content",
                 "--dry-run",
                 "--yes",
-                "--json",
             ],
         ),
-        (
-            &["list"],
-            &["cached workspace status", "--refresh", "--json"],
-        ),
+        (&["list"], &["cached workspace status", "--refresh"]),
         (
             &["sync"],
             &[
                 "--all",
-                "cannot be combined with NAME or --line",
+                "cannot be combined with NAME or --branch",
                 "--force",
                 "--dry-run",
-                "--json",
             ],
         ),
         (
@@ -4915,7 +4759,6 @@ fn worktree_help_documents_every_public_command_and_option_contract() {
                 "Task-bound worktree",
                 "current remote Patchset revision",
                 "--dry-run",
-                "--json",
             ],
         ),
         (
@@ -4925,27 +4768,19 @@ fn worktree_help_documents_every_public_command_and_option_contract() {
                 "<TASK_ID>",
                 "--remote <REMOTE>",
                 "--dry-run",
-                "--json",
             ],
         ),
         (
             &["restore-owned-head"],
             &[
-                "first foreign Snapshot",
+                "first foreign commit",
                 "Task-bound worktree name",
                 "--dry-run",
-                "--json",
             ],
         ),
         (
             &["rebase"],
-            &[
-                "--onto <LINE_NAME>",
-                "--continue",
-                "--abort",
-                "--dry-run",
-                "--json",
-            ],
+            &["--onto <BRANCH_NAME>", "--continue", "--abort", "--dry-run"],
         ),
         (
             &["remove"],
@@ -4956,7 +4791,6 @@ fn worktree_help_documents_every_public_command_and_option_contract() {
                 "--force",
                 "--dry-run",
                 "--yes",
-                "--json",
             ],
         ),
     ];
@@ -5071,7 +4905,6 @@ fn patchset_parser_uses_task_for_ownership_and_patchset_for_revision_operations(
         "human_with_ai_assist",
         "--remote",
         "mirror",
-        "--json",
     ])
     .expect("patchset publish should accept the final contract");
     let Commands::Patchset {
@@ -5087,12 +4920,10 @@ fn patchset_parser_uses_task_for_ownership_and_patchset_for_revision_operations(
         Some(ConfigAuthorModeArg::HumanWithAiAssist)
     );
     assert_eq!(args.remote.as_deref(), Some("mirror"));
-    assert!(args.json);
 
-    let listed = Cli::try_parse_from([
-        "ait-cli", "patchset", "list", "RCT-1", "--remote", "mirror", "--json",
-    ])
-    .expect("patchset list should accept one positional Task ID");
+    let listed =
+        Cli::try_parse_from(["ait-cli", "patchset", "list", "RCT-1", "--remote", "mirror"])
+            .expect("patchset list should accept one positional Task ID");
     let Commands::Patchset {
         command: PatchsetCommand::List(args),
     } = listed.command
@@ -5101,11 +4932,10 @@ fn patchset_parser_uses_task_for_ownership_and_patchset_for_revision_operations(
     };
     assert_eq!(args.change, "RCT-1");
     assert_eq!(args.remote.as_deref(), Some("mirror"));
-    assert!(args.json);
 
     for subcommand in ["show", "select", "ci-status", "rerun-ci"] {
         Cli::try_parse_from([
-            "ait-cli", "patchset", subcommand, "RCP-1", "--remote", "mirror", "--json",
+            "ait-cli", "patchset", subcommand, "RCP-1", "--remote", "mirror",
         ])
         .unwrap_or_else(|error| panic!("patchset {subcommand} should parse: {error}"));
     }
@@ -5156,7 +4986,6 @@ fn patchset_parser_uses_task_for_ownership_and_patchset_for_revision_operations(
         "ai_with_human_review",
         "ai_only_experimental",
         "--remote <REMOTE>",
-        "--json",
     ] {
         assert!(publish_help.contains(text), "{publish_help}");
     }
@@ -5174,7 +5003,7 @@ fn patchset_parser_uses_task_for_ownership_and_patchset_for_revision_operations(
             .err()
             .expect("Patchset subcommand help must stop parsing")
             .to_string();
-        for text in [positional, behavior, "--remote <REMOTE>", "--json"] {
+        for text in [positional, behavior, "--remote <REMOTE>"] {
             assert!(help.contains(text), "patchset {subcommand} help:\n{help}");
         }
     }
@@ -5259,7 +5088,6 @@ fn release_build_parser_accepts_explicit_native_input_directories() {
         "/tmp/ait-native-matrix",
         "--native-command-dir",
         "/tmp/ait-native-commands",
-        "--json",
     ])
     .unwrap()
     .command;
@@ -5278,7 +5106,6 @@ fn release_build_parser_accepts_explicit_native_input_directories() {
                 args.native_command_dir,
                 Some(PathBuf::from("/tmp/ait-native-commands"))
             );
-            assert!(args.json);
         }
         _ => panic!("expected release build command"),
     }
@@ -5335,7 +5162,6 @@ fn release_adapter_parser_accepts_snapshot_derived_check_and_build() {
             "1.2.3",
             "--line",
             "main",
-            "--json",
         ])
         .unwrap()
         .command;
@@ -5350,7 +5176,6 @@ fn release_adapter_parser_accepts_snapshot_derived_check_and_build() {
                 assert_eq!(args.version, "1.2.3");
                 assert_eq!(args.line_name, "main");
                 assert!(args.target.is_none());
-                assert!(args.json);
             }
             _ => panic!("expected release adapter {subcommand} command"),
         }
@@ -5368,7 +5193,6 @@ fn release_family_parser_accepts_public_rc_lifecycle_arguments() {
         "1.0.0-rc.1",
         "--channel",
         "rc",
-        "--json",
     ])
     .unwrap()
     .command;
@@ -5382,7 +5206,6 @@ fn release_family_parser_accepts_public_rc_lifecycle_arguments() {
             assert_eq!(args.version, "1.0.0-rc.1");
             assert_eq!(args.channel.as_deref(), Some("rc"));
             assert!(args.profile.is_none());
-            assert!(args.json);
         }
         _ => panic!("expected family release candidate command"),
     }
@@ -5396,7 +5219,6 @@ fn release_family_parser_accepts_public_rc_lifecycle_arguments() {
         "/tmp/receipts",
         "--public-source-root",
         "/tmp/public-source",
-        "--json",
     ])
     .unwrap()
     .command;
@@ -5422,7 +5244,6 @@ fn release_family_parser_accepts_public_rc_lifecycle_arguments() {
         "/tmp/receipts",
         "--public-source-root",
         "/tmp/public-source",
-        "--json",
     ])
     .unwrap()
     .command;
@@ -5448,7 +5269,6 @@ fn release_family_parser_accepts_public_rc_lifecycle_arguments() {
         "rc",
         "--public-source-root",
         "/tmp/public-source",
-        "--json",
     ])
     .unwrap()
     .command;
@@ -5462,7 +5282,6 @@ fn release_family_parser_accepts_public_rc_lifecycle_arguments() {
                 args.public_source_root,
                 Some(PathBuf::from("/tmp/public-source"))
             );
-            assert!(args.json);
         }
         _ => panic!("expected family release promote command"),
     }
@@ -5474,7 +5293,6 @@ fn release_family_parser_accepts_public_rc_lifecycle_arguments() {
         "REL-FAM-0123456789ABCDEF",
         "--public-source-root",
         "/tmp/public-source",
-        "--json",
     ])
     .unwrap()
     .command;
@@ -5488,7 +5306,6 @@ fn release_family_parser_accepts_public_rc_lifecycle_arguments() {
                 Some(PathBuf::from("/tmp/public-source"))
             );
             assert!(args.remote.is_none());
-            assert!(args.json);
         }
         _ => panic!("expected family release show command"),
     }
@@ -5502,7 +5319,6 @@ fn release_family_parser_accepts_public_rc_lifecycle_arguments() {
         "npm",
         "--public-source-root",
         "/tmp/public-source",
-        "--json",
     ])
     .unwrap()
     .command;
@@ -5516,7 +5332,6 @@ fn release_family_parser_accepts_public_rc_lifecycle_arguments() {
                 args.public_source_root,
                 Some(PathBuf::from("/tmp/public-source"))
             );
-            assert!(args.json);
         }
         _ => panic!("expected family release package command"),
     }
@@ -5541,7 +5356,6 @@ fn release_native_source_parser_requires_explicit_target_and_runner_facts() {
         "1.96.0",
         "--rustc-path",
         "/tmp/rustc",
-        "--json",
     ])
     .unwrap()
     .command;
@@ -5555,7 +5369,6 @@ fn release_native_source_parser_requires_explicit_target_and_runner_facts() {
             assert_eq!(args.runner, "macos-15");
             assert_eq!(args.runner_image, "macos-15-arm64");
             assert_eq!(args.rust_toolchain, "1.96.0");
-            assert!(args.json);
         }
         _ => panic!("expected release native-source command"),
     }
@@ -5570,7 +5383,6 @@ fn release_native_bundle_parser_requires_explicit_matrix_directory() {
         "REL-1",
         "--native-matrix-dir",
         "/tmp/ait-native-matrix",
-        "--json",
     ])
     .unwrap()
     .command;
@@ -5584,14 +5396,11 @@ fn release_native_bundle_parser_requires_explicit_matrix_directory() {
                 args.native_matrix_dir,
                 PathBuf::from("/tmp/ait-native-matrix")
             );
-            assert!(args.json);
         }
         _ => panic!("expected release native-bundle command"),
     }
 
-    assert!(
-        Cli::try_parse_from(["ait-cli", "release", "native-bundle", "REL-1", "--json",]).is_err()
-    );
+    assert!(Cli::try_parse_from(["ait-cli", "release", "native-bundle", "REL-1",]).is_err());
 }
 
 #[test]
@@ -5611,7 +5420,6 @@ fn review_team_command_rejects_disabled_teams() {
                 patchset_id: Some("RP-1".to_string()),
                 message: None,
                 remote: Some("origin".to_string()),
-                json: false,
             }),
         },
     );
@@ -5638,7 +5446,6 @@ fn review_parser_enforces_exact_ai_and_task_review_identity_contracts() {
         "Reviewed files: src/lib.rs; Findings: none; Risks: low; Tests: cargo test; Recommendation: pass",
         "--remote",
         "origin",
-        "--json",
     ])
     .expect("exact AI review command");
     let Commands::Review {
@@ -5654,7 +5461,6 @@ fn review_parser_enforces_exact_ai_and_task_review_identity_contracts() {
     assert_eq!(args.reviewer.as_deref(), Some("Einstein"));
     assert_eq!(args.patchset_id, "RCP-1");
     assert_eq!(args.remote.as_deref(), Some("origin"));
-    assert!(args.json);
 
     let parsed = Cli::try_parse_from([
         "ait-cli",
@@ -5838,10 +5644,8 @@ fn parse_external_command(args: &[&str]) -> ExternalCommand {
 
 #[test]
 fn repository_retirement_restore_flags_are_bounded_and_discard_is_retired() {
-    let abort = Cli::try_parse_from([
-        "ait-cli", "repo", "retire", "--remote", "origin", "--abort", "--json",
-    ])
-    .expect("parse repo retirement abort");
+    let abort = Cli::try_parse_from(["ait-cli", "repo", "retire", "--remote", "origin", "--abort"])
+        .expect("parse repo retirement abort");
     let Commands::Repo {
         command: RepoCommand::Retire(args),
     } = abort.command
@@ -5860,15 +5664,14 @@ fn repository_retirement_restore_flags_are_bounded_and_discard_is_retired() {
         .expect("retired archive replacement option must be rejected");
     assert_eq!(retired.kind(), clap::error::ErrorKind::UnknownArgument);
 
-    let restore =
-        Cli::try_parse_from(["ait-cli", "repo", "restore", "--remote", "origin", "--json"])
-            .expect("parse repo restore");
+    let restore = Cli::try_parse_from(["ait-cli", "repo", "restore", "--remote", "origin"])
+        .expect("parse repo restore");
     assert!(matches!(
         restore.command,
         Commands::Repo {
             command: RepoCommand::Restore(RemoteJsonArgs {
                 remote: Some(_),
-                json: true,
+                ..
             }),
         }
     ));
@@ -5896,7 +5699,6 @@ fn repo_jobs_parser_separates_exact_lookup_from_bounded_named_filters() {
         "origin",
         "--worker-job-index",
         "7",
-        "--json",
     ])
     .expect("parse exact Worker Job lookup");
     let Commands::Repo {
@@ -5977,7 +5779,7 @@ fn repo_help_explains_every_retained_command_and_option() {
 
     let show = help(Some("show"));
     assert!(show.contains("Repository default remote"), "{show}");
-    assert!(show.contains("machine-readable JSON"), "{show}");
+    assert!(!show.contains("--json"), "{show}");
 
     let retire = help(Some("retire"));
     assert!(
@@ -6025,26 +5827,18 @@ fn repo_help_explains_every_retained_command_and_option() {
 
 #[test]
 fn external_command_parser_covers_status_doctor_update_link_and_unlink_modes() {
-    match parse_external_command(&["ait-cli", "external", "status", "--json"]) {
-        ExternalCommand::Status(args) => assert!(args.json),
+    match parse_external_command(&["ait-cli", "external", "status"]) {
+        ExternalCommand::Status(_) => {}
         _ => panic!("expected status"),
     }
     match parse_external_command(&["ait-cli", "external", "doctor"]) {
         ExternalCommand::Doctor(args) => {
-            assert!(!args.json);
             assert!(!args.fail_on_blocking);
         }
         _ => panic!("expected doctor"),
     }
-    match parse_external_command(&[
-        "ait-cli",
-        "external",
-        "doctor",
-        "--fail-on-blocking",
-        "--json",
-    ]) {
+    match parse_external_command(&["ait-cli", "external", "doctor", "--fail-on-blocking"]) {
         ExternalCommand::Doctor(args) => {
-            assert!(args.json);
             assert!(args.fail_on_blocking);
         }
         _ => panic!("expected strict doctor"),
@@ -6069,10 +5863,8 @@ fn external_command_parser_covers_status_doctor_update_link_and_unlink_modes() {
         "SNP-DB-NEW",
         "--validate",
         "--no-recursive",
-        "--json",
     ]) {
         ExternalCommand::Update(args) => {
-            assert!(args.json);
             let options = external_update_options_from_args(&args).unwrap();
             assert!(matches!(
                 options.selection,
@@ -6100,10 +5892,9 @@ fn external_command_parser_covers_status_doctor_update_link_and_unlink_modes() {
         }
         _ => panic!("expected link"),
     }
-    match parse_external_command(&["ait-cli", "external", "unlink", "ait-db", "--json"]) {
+    match parse_external_command(&["ait-cli", "external", "unlink", "ait-db"]) {
         ExternalCommand::Unlink(args) => {
             assert_eq!(args.name, "ait-db");
-            assert!(args.json);
         }
         _ => panic!("expected unlink"),
     }
@@ -6186,14 +5977,15 @@ fn external_help_explains_modes_safety_and_machine_output() {
     }
 
     let update = help(Some("update"));
+    assert_eq!(update.matches("--to <COMMIT>").count(), 2, "{update}");
+    assert!(!update.contains("<SNAPSHOT>"), "{update}");
     for description in [
         "Unique direct external name",
-        "exact immutable Snapshot",
-        "declared remote and line head",
+        "exact immutable commit",
+        "declared remote and branch head",
         "drift-free ait-external.lock",
         "Prepare the selected files",
         "lockfile still records the complete dependency graph",
-        "machine-readable update report",
     ] {
         assert!(update.contains(description), "{description:?}: {update}");
     }
@@ -6420,10 +6212,7 @@ fn package_task_review_selector_requires_absolute_path_and_strict_package_identi
     std::fs::write(&path, identity.to_string()).unwrap();
     let selector = format!("@{}", path.display());
     assert_eq!(
-        read_package_review_identity(&selector)
-            .unwrap()
-            .unwrap()
-            .to_value(),
+        serde_json::to_value(read_package_review_identity(&selector).unwrap().unwrap()).unwrap(),
         identity
     );
     for operation in ["approve", "request-changes", "comment", "defer"] {
@@ -6467,4 +6256,116 @@ fn package_task_review_selector_requires_absolute_path_and_strict_package_identi
         std::fs::write(&path, bad.to_string()).unwrap();
         assert!(read_package_review_identity(&selector).is_err());
     }
+}
+
+#[test]
+fn public_vocabulary_history_dispatch_and_capture_are_unambiguous() {
+    for (operation, arguments) in [
+        ("list", vec!["--all"]),
+        ("show", vec!["SNP-000000000001"]),
+        ("diff", vec!["SNP-000000000001", "SNP-000000000002"]),
+        (
+            "restore-lines",
+            vec!["SNP-000000000001", "line-snapshot.txt", "--line", "2"],
+        ),
+        ("revert", vec!["SNP-000000000001", "--dry-run"]),
+        ("replay", vec!["SNP-000000000001", "--dry-run"]),
+        ("ancestry", vec!["SNP-000000000001"]),
+        ("is-ancestor", vec!["SNP-000000000001", "SNP-000000000002"]),
+        ("merge-base", vec!["SNP-000000000001", "SNP-000000000002"]),
+    ] {
+        for namespace in ["commit", "snapshot"] {
+            let argv = ["ait", namespace, operation]
+                .into_iter()
+                .chain(arguments.iter().copied())
+                .map(OsString::from)
+                .collect::<Vec<_>>();
+            let cli = parse_cli_from(&argv).unwrap();
+            let Commands::Commit(args) = cli.command else {
+                panic!("expected canonical commit input");
+            };
+            assert!(args.command.is_some(), "{operation}");
+            assert!(args.change_id.is_none(), "history cannot also capture");
+            let _native = commit_native_command(args).unwrap();
+        }
+    }
+    let argv = [
+        "ait",
+        "snapshot",
+        "create",
+        "LCT-0001",
+        "-m",
+        "literal snapshot and line",
+    ]
+    .map(OsString::from);
+    let Commands::Commit(args) = parse_cli_from(&argv).unwrap().command else {
+        panic!("expected canonical capture");
+    };
+    let SnapshotCommand::Create(args) = commit_native_command(args).unwrap() else {
+        panic!("expected one native capture");
+    };
+    assert_eq!(args.message.as_deref(), Some("literal snapshot and line"));
+    assert_eq!(args.change_id, "LCT-0001");
+    for argv in [
+        vec!["ait", "commit", "-m", "missing Task"],
+        vec!["ait", "commit", "list", "-m", "cannot capture"],
+    ] {
+        assert!(Cli::try_parse_from(argv).is_err());
+    }
+}
+
+#[test]
+fn public_vocabulary_branch_and_commit_flags_preserve_file_lines() {
+    for namespace in ["branch", "line"] {
+        for flag in ["--from-commit", "--from-snapshot"] {
+            let Commands::Line {
+                command: LineCommand::Create(args),
+            } = Cli::try_parse_from([
+                "ait",
+                namespace,
+                "create",
+                "literal-line-snapshot",
+                flag,
+                "SNP-000000000001",
+            ])
+            .unwrap()
+            .command
+            else {
+                panic!("expected branch creation");
+            };
+            assert_eq!(args.name, "literal-line-snapshot");
+            assert_eq!(args.from_snapshot.as_deref(), Some("SNP-000000000001"));
+        }
+    }
+    let Commands::Blame(args) = Cli::try_parse_from([
+        "ait",
+        "blame",
+        "line-snapshot.txt",
+        "--line",
+        "2",
+        "--commit",
+        "SNP-000000000001",
+    ])
+    .unwrap()
+    .command
+    else {
+        panic!("expected blame");
+    };
+    assert_eq!(args.line, Some(2));
+    assert_eq!(args.snapshot_id.as_deref(), Some("SNP-000000000001"));
+    for namespace in ["branch", "line"] {
+        let help = Cli::try_parse_from(["ait", namespace, "create", "--help"])
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(help.contains("--from-commit <COMMIT>"), "{help}");
+        assert!(!help.contains("FROM_SNAPSHOT"), "{help}");
+        assert!(!help.contains("--from-snapshot"), "{help}");
+    }
+    let help = Cli::try_parse_from(["ait", "commit", "restore-lines", "--help"])
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(help.contains("--line"), "{help}");
+    assert!(!help.contains("--branch"), "{help}");
 }

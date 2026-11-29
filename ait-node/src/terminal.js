@@ -1,11 +1,14 @@
 import { parseArgs } from "node:util";
-import { NativeBridgeError } from "./errors.js";
+import { NativeBridgeError, NativeProtocolError } from "./errors.js";
+import { readCliCapture } from "./cli-capture.js";
 import { terminalHelp, terminalHelpPaths } from "./terminal-help.js";
+import { loadCliMetadata, cliCommandDescriptor, cliCanonicalPath, cliHelpCompletion, cliVersionCompletion, cliUsageCompletion, redactCliText } from "./cli-metadata.js";
 
 class TerminalUsageError extends Error {
-  constructor(message) {
+  constructor(message, failure = {}) {
     super(message);
     this.name = "TerminalUsageError";
+    this.cliUsageFailure = { kind: "invalid_value", message, ...failure };
   }
 }
 
@@ -13,21 +16,17 @@ const BOOLEAN = Object.freeze({ type: "boolean" });
 const STRING = Object.freeze({ type: "string" });
 const SCOPE = Object.freeze({ local: BOOLEAN, remote: STRING });
 const TASK_START_OPTIONS = Object.freeze({
-  ...SCOPE, title: STRING, intent: STRING, "edit-root": STRING, full: BOOLEAN,
+  ...SCOPE, title: STRING, intent: STRING, "edit-root": STRING, "target-branch": STRING,
 });
 const CAPTURE = {
-  options: { message: { ...STRING, short: "m" }, resume: STRING, full: BOOLEAN },
+  resultCommand: "commit.create",
+  options: { message: { ...STRING, short: "m" }, resume: STRING },
   positional: ["TASK_ID"],
-  invoke: (runtime, root, values, [reference]) => {
-    if (values.message !== undefined && values.resume !== undefined) {
-      throw new TerminalUsageError("--message conflicts with --resume");
-    }
-    return runtime.snapshotCapture(root, reference, {
-      message: values.message, resumeSnapshotId: values.resume,
-    });
-  },
-  project: (runtime, payload, values) => runtime.projectSnapshotCapture(payload, values.full ?? false),
-  format: (runtime, payload) => runtime.formatSnapshotCapture(payload),
+  invoke: (runtime, root, values, [task_ref]) => runtime.cliCommitCreate(root, {
+    task_ref,
+    message: values.message,
+    resume_commit_id: values.resume
+  }),
 };
 const CONFIG_FIELDS = Object.freeze({
   "agent-teams": "agent_teams",
@@ -63,24 +62,44 @@ const SOURCE_CACHE_OPTIONS = Object.freeze({
   rustflags: STRING, "worker-id": STRING,
   "core-source-fingerprint": STRING, "server-source-fingerprint": STRING,
 });
+const COMMIT_HISTORY_COMMANDS = new Set([
+  "list", "show", "diff", "restore-lines", "revert", "replay", "ancestry", "is-ancestor", "merge-base",
+]);
+// Parser compatibility only. Values and native SDK request fields stay intact;
+// the matching Core producer owns the versioned public result vocabulary.
+const PUBLIC_OPTION_INPUTS = Object.freeze({
+  "task start": { "target-line": "target-branch" },
+  "task quick": { "target-line": "target-branch" },
+  pull: { branch: "line" },
+  push: { branch: "line" },
+  blame: { commit: "snapshot" },
+  "release adapter check": { branch: "line" },
+  "release adapter build": { branch: "line" },
+  "release candidate create": { branch: "line" },
+  "line create": { "from-commit": "from-snapshot" },
+  "workflow ready": { "commit-message": "snapshot-message" },
+  "change create": { "base-branch": "base-line", "fork-commit": "fork-snapshot" },
+  "worktree status": { commit: "snapshot", branch: "line" },
+  "worktree restore": { commit: "snapshot", branch: "line" },
+  "worktree sync": { branch: "line" },
+  "tag create": { commit: "snapshot" },
+});
 const COMMANDS = Object.freeze({
-  init: {
-    options: { "policy-profile": STRING, "repair-existing": BOOLEAN },
+  "init": {
+    options: {"policy-profile":STRING,"repair-existing":BOOLEAN},
     positional: [],
-    invoke: (runtime, root, values) => runtime.initializeRepository(root, {
+    invoke: (runtime, root, values) => runtime.cliInit(root, {
       policyProfile: values["policy-profile"],
       repairExisting: values["repair-existing"],
     }),
-    afterOutputError: (runtime, payload) => runtime.configurationError(payload),
-    format: (runtime, payload) => runtime.formatInitializeRepository(payload),
   },
-  status: {
-    options: { full: BOOLEAN }, positional: [],
-    invoke: (runtime, root) => runtime.taskWorkflowStatus(root),
-    project: (runtime, payload, values) => runtime.projectStatus(payload, values.full ?? false),
-    format: (runtime, payload) => runtime.formatStatus(payload),
+  "status": {
+    resultCommand: "status",
+    options: {}, positional: [],
+    invoke: (runtime, root) => runtime.cliStatus(root, {}),
   },
-  pull: {
+  "pull": {
+    resultCommand: "pull",
     options: { remote: STRING, line: STRING, merge: BOOLEAN, restore: BOOLEAN, force: BOOLEAN },
     positional: [],
     validate: (values) => {
@@ -88,36 +107,24 @@ const COMMANDS = Object.freeze({
       if (values.force && !values.restore) throw new TerminalUsageError("--force requires --restore");
       if (values.force && values.merge) throw new TerminalUsageError("--force conflicts with --merge");
     },
-    invoke: (runtime, root, values) => runtime.pullRepository(root, {
-      remoteName: values.remote, lineName: values.line,
-      merge: values.merge, restore: values.restore, force: values.force,
+    invoke: (runtime, root, values) => runtime.cliPull(root, {
+      remote_name: values.remote, branch_name: values.line,
+      merge: values.merge, restore: values.restore, force: values.force
     }),
-    project: (runtime, payload) => runtime.projectRemoteSync(payload),
-    format: (runtime, payload) => runtime.formatPull(payload),
   },
-  push: {
+  "push": {
+    resultCommand: "push",
     options: { remote: STRING, line: STRING }, positional: [],
-    invoke: (runtime, root, values) => runtime.pushRepository(root, {
-      remoteName: values.remote, lineName: values.line,
-    }),
-    project: (runtime, payload) => runtime.projectRemoteSync(payload),
-    format: (runtime, payload) => runtime.formatPush(payload),
+    invoke: (runtime, root, values) => runtime.cliPush(root, { remote_name: values.remote, branch_name: values.line }),
   },
-  diff: {
+  "diff": {
+    resultCommand: "diff",
     options: { stat: BOOLEAN, "name-only": BOOLEAN },
     positional: ["PATH"], optionalPositionals: 1, variadic: true,
-    verbatimText: true,
-    validate: (values) => {
-      if ([values.json, values.stat, values["name-only"]].filter(Boolean).length > 1) {
-        throw new TerminalUsageError("--json, --stat and --name-only conflict");
-      }
-    },
-    invoke: (runtime, root, _values, paths) => runtime.workspaceDiff(root, paths),
-    format: (runtime, payload, values) => values["name-only"]
-      ? runtime.renderWorkspaceDiffNames(payload)
-      : values.stat ? runtime.renderWorkspaceDiffStat(payload) : runtime.renderWorkspaceDiffText(payload),
+    invoke: (runtime, root, _values, paths) => runtime.cliDiff(root, { paths }),
   },
-  blame: {
+  "blame": {
+    resultCommand: "blame",
     options: {
       line: STRING, start: STRING, end: STRING, snapshot: STRING,
       "via-parent": STRING, patchset: STRING, remote: STRING, "plan-id": STRING, "plan-ref": STRING,
@@ -131,31 +138,32 @@ const COMMANDS = Object.freeze({
         throw new TerminalUsageError("--start and --end require each other");
       }
       if (["snapshot", "patchset", "plan-id", "plan-ref"].filter((name) => values[name] !== undefined).length > 1) {
-        throw new TerminalUsageError("--snapshot, --patchset, --plan-id and --plan-ref conflict");
+        throw new TerminalUsageError("--commit, --patchset, --plan-id and --plan-ref conflict");
       }
       if (values["via-parent"] !== undefined && values.snapshot === undefined) {
-        throw new TerminalUsageError("--via-parent requires --snapshot");
+        throw new TerminalUsageError("--via-parent requires --commit");
       }
       if (values.remote !== undefined && values.patchset === undefined) {
         throw new TerminalUsageError("--remote requires --patchset");
       }
     },
-    invoke: (runtime, root, values, [path]) => runtime.taskWorkflowBlame(root, path, {
+    invoke: (runtime, root, values, [path]) => runtime.cliBlame(root, {
+      path,
       line: positiveNativeSize(values.line, "--line"),
-      startLine: positiveNativeSize(values.start, "--start"),
-      endLine: positiveNativeSize(values.end, "--end"), snapshotId: values.snapshot,
-      viaParentSnapshotId: values["via-parent"], patchsetId: values.patchset,
-      remoteName: values.remote, planId: values["plan-id"], planRef: values["plan-ref"],
+      start_line: positiveNativeSize(values.start, "--start"),
+      end_line: positiveNativeSize(values.end, "--end"),
+      commit_id: values.snapshot, via_parent_commit_id: values["via-parent"],
+      patchset_id: values.patchset, remote_name: values.remote,
+      plan_id: values["plan-id"], plan_ref: values["plan-ref"]
     }),
-    format: (runtime, payload) => runtime.formatBlame(payload),
   },
   "config show": {
-    options: {}, positional: [],
-    invoke: (runtime, root) => runtime.taskWorkflowConfigShow(root),
-    format: (runtime, payload) => runtime.formatConfigurationShow(payload),
+    options: {},
+    positional: [],
+    invoke: (runtime, root) => runtime.cliConfigShow(root),
   },
   "config set": {
-    options: Object.fromEntries(Object.keys(CONFIG_FIELDS).map((name) => [name, STRING])),
+    options: {"agent-teams":STRING,"plan-language":STRING,"plan-style":STRING,"sprint":STRING,"default-author-mode":STRING,"default-model":STRING,"task-review":STRING,"task-worktree-alias-root":STRING,"task-worktree-main-seed-ram-max-bytes":STRING,"id-namespace-prefix":STRING,"user-name":STRING,"user-email":STRING,"post-finish-hooks":STRING},
     positional: [],
     validate: (values) => {
       for (const [name, choices] of Object.entries(CONFIG_ENUMS)) {
@@ -167,145 +175,140 @@ const COMMANDS = Object.freeze({
         .filter(([name]) => values[name] !== undefined)
         .map(([name, field]) => [field, name === "task-worktree-main-seed-ram-max-bytes"
           ? signed64(values[name], `--${name}`) : values[name]]));
-      return runtime.configureRepository(root, context.request);
+      return runtime.cliConfigSet(root, context.request);
     },
-    afterOutputError: (runtime, payload) => runtime.configurationError(payload),
-    format: (runtime, payload, _values, _positionals, context) =>
-      runtime.formatConfiguration(payload, context.request),
   },
   "config unset": {
-    options: {}, positional: ["KEY"],
+    options: {},
+    positional: ["KEY"],
     validate: (_values, [key]) => validateChoice(key, "KEY", CONFIG_UNSET_KEYS),
-    invoke: (runtime, root, _values, [key]) => runtime.unsetConfiguration(root, key),
-    format: (runtime, payload, _values, [key]) => runtime.formatConfigurationUnset(payload, key),
+    invoke: (runtime, root, _values, [key]) => runtime.cliConfigUnset(root, key),
   },
   "remote add": {
-    options: { default: BOOLEAN }, positional: ["NAME", "URL"],
-    invoke: (runtime, root, values, [name, url]) => runtime.taskWorkflowRemoteAdd(root, {
+    options: {"default":BOOLEAN},
+    positional: ["NAME","URL"],
+    invoke: (runtime, root, values, [name, url]) => runtime.cliRemoteAdd(root, {
       name, url, make_default: values.default ?? false,
     }),
-    format: (runtime, payload) => runtime.formatRemoteAdd(payload),
   },
   "remote recover-head": {
-    options: { remote: STRING, jobs: STRING, apply: BOOLEAN }, positional: [],
-    invoke: (runtime, root, values) => runtime.remoteRecoverHead(root, {
+    options: {"remote":STRING,"jobs":STRING,"apply":BOOLEAN},
+    positional: [],
+    invoke: (runtime, root, values) => runtime.cliRemoteRecoverHead(root, {
       remoteName: values.remote, jobs: parseRemoteRecoveryJobs(values.jobs ?? "8"), apply: values.apply ?? false,
     }),
-    format: (runtime, payload) => runtime.formatRemoteRecoverHead(payload),
   },
   "remote list": {
-    options: {}, positional: [],
-    invoke: (runtime, root) => runtime.taskWorkflowRemoteList(root),
-    format: (runtime, payload) => runtime.formatRemoteList(payload),
+    options: {},
+    positional: [],
+    invoke: (runtime, root) => runtime.cliRemoteList(root),
   },
   "release adapter check": {
-    hidden: true, hiddenParent: "release",
-    options: { version: STRING, line: STRING, target: STRING }, positional: [],
+    hidden: true,
+    hiddenParent: "release",
+    options: {"version":STRING,"line":STRING,"target":STRING},
+    positional: [],
     validate: (values) => requireOption(values, "version"),
-    invoke: (runtime, root, values) => runtime.releaseAdapterCheck(root, values.version, {
+    invoke: (runtime, root, values) => runtime.cliReleaseAdapterCheck(root, values.version, {
       lineName: values.line ?? "main", target: values.target,
     }),
-    format: (runtime, payload) => runtime.formatRelease(payload),
   },
   "release adapter build": {
-    hidden: true, hiddenParent: "release",
-    options: { version: STRING, line: STRING, target: STRING }, positional: [],
+    hidden: true,
+    hiddenParent: "release",
+    options: {"version":STRING,"line":STRING,"target":STRING},
+    positional: [],
     validate: (values) => requireOption(values, "version"),
-    invoke: (runtime, root, values) => runtime.releaseAdapterBuild(root, values.version, {
+    invoke: (runtime, root, values) => runtime.cliReleaseAdapterBuild(root, values.version, {
       lineName: values.line ?? "main", target: values.target,
     }),
-    format: (runtime, payload) => runtime.formatRelease(payload),
   },
   "release candidate create": {
-    options: { version: STRING, line: STRING, profile: STRING, channel: STRING, "public-source-root": STRING }, positional: [],
+    options: {"version":STRING,"line":STRING,"profile":STRING,"channel":STRING,"public-source-root":STRING},
+    positional: [],
     validate: (values) => { requireOption(values, "version"); validateChoice(values.channel, "--channel", ["rc", "stable"]); },
-    invoke: (runtime, root, values) => runtime.releaseCandidateCreate(root, values.version, {
+    invoke: (runtime, root, values) => runtime.cliReleaseCandidateCreate(root, values.version, {
       lineName: values.line ?? "main", profile: values.profile, channel: values.channel,
       publicSourceRoot: values["public-source-root"],
     }),
-    format: (runtime, payload) => runtime.formatRelease(payload),
   },
   "release check": {
-    options: { receipts: STRING, "public-source-root": STRING, "tests-command": STRING, "skip-tests-reason": STRING },
+    options: {"receipts":STRING,"public-source-root":STRING,"tests-command":STRING,"skip-tests-reason":STRING},
     positional: ["RELEASE_ID"],
-    invoke: (runtime, root, values, [releaseId]) => runtime.releaseCheck(root, releaseId, {
+    invoke: (runtime, root, values, [releaseId]) => runtime.cliReleaseCheck(root, releaseId, {
       receipts: values.receipts, publicSourceRoot: values["public-source-root"],
       testsCommand: values["tests-command"], skipTestsReason: values["skip-tests-reason"],
     }),
-    format: (runtime, payload) => runtime.formatRelease(payload),
   },
   "release build": {
-    options: { receipts: STRING, "public-source-root": STRING, "native-matrix-dir": STRING, "native-command-dir": STRING },
+    options: {"receipts":STRING,"public-source-root":STRING,"native-matrix-dir":STRING,"native-command-dir":STRING},
     positional: ["RELEASE_ID"],
-    invoke: (runtime, root, values, [releaseId]) => runtime.releaseBuild(root, releaseId, {
+    invoke: (runtime, root, values, [releaseId]) => runtime.cliReleaseBuild(root, releaseId, {
       receipts: values.receipts, publicSourceRoot: values["public-source-root"],
       nativeMatrixDir: values["native-matrix-dir"], nativeCommandDir: values["native-command-dir"],
     }),
-    format: (runtime, payload) => runtime.formatRelease(payload),
   },
   "release native-source": {
-    options: { target: STRING, "source-dir": STRING, runner: STRING, "runner-image": STRING, "rust-toolchain": STRING, "rustc-path": STRING },
+    options: {"target":STRING,"source-dir":STRING,"runner":STRING,"runner-image":STRING,"rust-toolchain":STRING,"rustc-path":STRING},
     positional: ["RELEASE_ID"],
     validate: (values) => {
       for (const name of ["target", "source-dir", "runner", "runner-image", "rust-toolchain", "rustc-path"]) requireOption(values, name);
     },
-    invoke: (runtime, root, values, [releaseId]) => runtime.releaseNativeSource(root, {
+    invoke: (runtime, root, values, [releaseId]) => runtime.cliReleaseNativeSource(root, {
       releaseId, target: values.target, sourceDir: values["source-dir"], runner: values.runner,
       runnerImage: values["runner-image"], rustToolchain: values["rust-toolchain"], rustcPath: values["rustc-path"],
     }),
-    format: (runtime, payload) => runtime.formatRelease(payload),
   },
   "release native-bundle": {
-    options: { "native-matrix-dir": STRING }, positional: ["RELEASE_ID"],
+    options: {"native-matrix-dir":STRING},
+    positional: ["RELEASE_ID"],
     validate: (values) => requireOption(values, "native-matrix-dir"),
-    invoke: (runtime, root, values, [releaseId]) => runtime.releaseNativeBundle(root, releaseId, values["native-matrix-dir"]),
-    format: (runtime, payload) => runtime.formatRelease(payload),
+    invoke: (runtime, root, values, [releaseId]) => runtime.cliReleaseNativeBundle(root, releaseId, values["native-matrix-dir"]),
   },
   "release package": {
-    options: { channel: STRING, "public-source-root": STRING }, positional: ["RELEASE_ID"],
+    options: {"channel":STRING,"public-source-root":STRING},
+    positional: ["RELEASE_ID"],
     validate: (values) => {
       requireOption(values, "channel"); validateChoice(values.channel, "--channel", ["homebrew", "apt", "winget", "pypi", "npm"]);
     },
-    invoke: (runtime, root, values, [releaseId]) => runtime.releasePackage(root, releaseId, values.channel, values["public-source-root"]),
-    format: (runtime, payload) => runtime.formatRelease(payload),
+    invoke: (runtime, root, values, [releaseId]) => runtime.cliReleasePackage(root, releaseId, values.channel, values["public-source-root"]),
   },
   "release formula": {
-    options: { name: STRING, "python-formula": STRING }, positional: ["RELEASE_ID"],
+    options: {"name":STRING,"python-formula":STRING},
+    positional: ["RELEASE_ID"],
     validate: (values) => requireOption(values, "name"),
-    invoke: (runtime, root, values, [releaseId]) => runtime.releaseFormula(root, releaseId, values.name, values["python-formula"]),
-    format: (runtime, payload) => runtime.formatRelease(payload),
+    invoke: (runtime, root, values, [releaseId]) => runtime.cliReleaseFormula(root, releaseId, values.name, values["python-formula"]),
   },
   "release show": {
-    options: { remote: STRING, "public-source-root": STRING }, positional: ["RELEASE_ID"],
-    invoke: (runtime, root, values, [releaseId]) => runtime.releaseShow(root, releaseId, {
+    options: {"remote":STRING,"public-source-root":STRING},
+    positional: ["RELEASE_ID"],
+    invoke: (runtime, root, values, [releaseId]) => runtime.cliReleaseShow(root, releaseId, {
       remoteName: values.remote, publicSourceRoot: values["public-source-root"],
     }),
-    format: (runtime, payload) => runtime.formatRelease(payload),
   },
   "release publish": {
-    options: { remote: STRING }, positional: ["RELEASE_ID"],
-    invoke: (runtime, root, values, [releaseId]) => runtime.releasePublish(root, releaseId, values.remote),
-    format: (runtime, payload) => runtime.formatRelease(payload),
+    options: {"remote":STRING},
+    positional: ["RELEASE_ID"],
+    invoke: (runtime, root, values, [releaseId]) => runtime.cliReleasePublish(root, releaseId, values.remote),
   },
   "release promote": {
-    options: { channel: STRING, "public-source-root": STRING }, positional: ["RELEASE_ID"],
+    options: {"channel":STRING,"public-source-root":STRING},
+    positional: ["RELEASE_ID"],
     validate: (values) => { requireOption(values, "channel"); validateChoice(values.channel, "--channel", ["rc", "stable"]); },
-    invoke: (runtime, root, values, [releaseId]) => runtime.releasePromote(root, releaseId, values.channel, values["public-source-root"]),
-    format: (runtime, payload) => runtime.formatRelease(payload),
+    invoke: (runtime, root, values, [releaseId]) => runtime.cliReleasePromote(root, releaseId, values.channel, values["public-source-root"]),
   },
   "external status": {
+    resultCommand: "external.status",
     options: {}, positional: [],
-    invoke: (runtime, root) => runtime.externalStatus(root),
-    format: (runtime, payload) => runtime.formatExternalStatus(payload),
+    invoke: (runtime, root) => runtime.cliExternalStatus(root, {}),
   },
   "external doctor": {
-    options: { "fail-on-blocking": BOOLEAN }, positional: [],
-    invoke: (runtime, root, values) => runtime.externalDoctor(root, values["fail-on-blocking"] ?? false),
-    payload: (result) => result.payload,
-    format: (runtime, payload) => runtime.formatExternalDoctor(payload),
-    exitCode: (_runtime, _payload, result) => result.exitCode,
+    options: {"fail-on-blocking":BOOLEAN},
+    positional: [],
+    invoke: (runtime, root, values) => runtime.cliExternalDoctor(root, values["fail-on-blocking"] ?? false),
   },
   "external update": {
+    resultCommand: "external.update",
     options: { to: STRING, latest: BOOLEAN, locked: BOOLEAN, validate: BOOLEAN, "no-recursive": BOOLEAN },
     positional: ["NAME"], optionalPositionals: 1,
     validate: (values, [name]) => {
@@ -320,70 +323,64 @@ const COMMANDS = Object.freeze({
         throw new TerminalUsageError("--to and --latest require NAME");
       }
     },
-    invoke: (runtime, root, values, [name]) => runtime.externalUpdate(root, {
-      name, snapshot: values.to, latest: values.latest ?? false, locked: values.locked ?? false,
-      validate: values.validate ?? false, noRecursive: values["no-recursive"] ?? false,
+    invoke: (runtime, root, values, [name]) => runtime.cliExternalUpdate(root, {
+      name, commit_id: values.to, latest: values.latest, locked: values.locked,
+      validate: values.validate, no_recursive: values["no-recursive"]
     }),
-    format: (runtime, payload) => runtime.formatExternalUpdate(payload),
   },
   "external link": {
-    options: {}, positional: ["NAME", "PATH"],
-    invoke: (runtime, root, _values, [name, path]) => runtime.externalLink(root, name, path),
-    format: (runtime, payload) => runtime.formatExternalLink(payload),
+    options: {},
+    positional: ["NAME","PATH"],
+    invoke: (runtime, root, _values, [name, path]) => runtime.cliExternalLink(root, name, path),
   },
   "external unlink": {
+    resultCommand: "external.unlink",
     options: {}, positional: ["NAME"],
-    invoke: (runtime, root, _values, [name]) => runtime.externalUnlink(root, name),
-    format: (runtime, payload) => runtime.formatExternalUnlink(payload),
+    invoke: (runtime, root, _values, [name]) => runtime.cliExternalUnlink(root, { name }),
   },
   "team contacts": {
-    options: {}, positional: [],
-    invoke: (runtime, root) => runtime.teamContacts(root),
-    payload: (result) => result.payload,
-    format: (runtime, payload) => runtime.formatTeamContacts(payload),
-    exitCode: (_runtime, _payload, result) => result.exitCode,
+    options: {},
+    positional: [],
+    invoke: (runtime, root) => runtime.cliTeamContacts(root),
   },
   "team session ensure": {
-    options: { agent: STRING, role: STRING }, positional: [],
+    options: {"agent":STRING,"role":STRING},
+    positional: [],
     validate: (values) => requireOption(values, "agent"),
     invoke: (runtime, root, values, _positionals, context) => {
       context.agent = unsigned32(values.agent, "--agent");
-      return runtime.teamSessionEnsure(root, context.agent, unsigned32(values.role, "--role"));
+      return runtime.cliTeamSessionEnsure(root, context.agent, unsigned32(values.role, "--role"));
     },
-    payload: (result) => result.payload,
-    format: (runtime, payload, _values, _positionals, context) => runtime.formatTeamSessionEnsure(payload, context.agent),
-    exitCode: (_runtime, _payload, result) => result.exitCode,
   },
   "team session acknowledge": {
-    options: { activation: STRING }, positional: [],
+    options: {"activation":STRING},
+    positional: [],
     validate: (values) => requireOption(values, "activation"),
-    invoke: (runtime, root, values) => runtime.teamSessionAcknowledge(root, values.activation),
-    payload: (result) => result.payload,
-    format: (runtime, payload) => runtime.formatTeamSessionAcknowledge(payload),
-    exitCode: (_runtime, _payload, result) => result.exitCode,
+    invoke: (runtime, root, values) => runtime.cliTeamSessionAcknowledge(root, values.activation),
   },
   "binary-db upgrade-u64-seconds": {
     hidden: true,
-    options: { "repo-root": STRING, "generation-root": STRING, "source-time-width": STRING, activate: BOOLEAN }, positional: [],
+    options: {"repo-root":STRING,"generation-root":STRING,"source-time-width":STRING,"activate":BOOLEAN},
+    positional: [],
     validate: (values) => { requireOption(values, "generation-root"); requireOption(values, "source-time-width"); },
-    invoke: (runtime, _root, values) => runtime.binaryDbUpgradeU64Seconds(values["repo-root"] ?? ".",
+    invoke: (runtime, _root, values) => runtime.cliBinaryDbUpgradeU64Seconds(values["repo-root"] ?? ".",
       values["generation-root"], values["source-time-width"], values.activate ?? false),
-    format: (runtime, payload) => runtime.formatBinaryDbUpgradeU64Seconds(payload),
   },
   "binary-db agent-pool50": {
-    hidden: true, hiddenParent: "binary-db",
-    options: { "repo-root": STRING, "generation-root": STRING, activate: BOOLEAN }, positional: [],
+    hidden: true,
+    hiddenParent: "binary-db",
+    options: {"repo-root":STRING,"generation-root":STRING,"activate":BOOLEAN},
+    positional: [],
     validate: (values) => requireOption(values, "generation-root"),
-    invoke: (runtime, _root, values) => runtime.binaryDbAgentPool50(values["repo-root"] ?? ".", values["generation-root"], values.activate ?? false),
-    format: (runtime, payload) => runtime.formatBinaryDbAgentPool50(payload),
+    invoke: (runtime, _root, values) => runtime.cliBinaryDbAgentPool50(values["repo-root"] ?? ".", values["generation-root"], values.activate ?? false),
   },
   "repo show": {
-    options: { remote: STRING }, positional: [],
-    invoke: (runtime, root, values) => runtime.repositoryShow(root, values.remote),
-    format: (runtime, payload, values) => runtime.formatRepositoryShow(payload, values.remote),
+    options: {"remote":STRING},
+    positional: [],
+    invoke: (runtime, root, values) => runtime.cliRepoShow(root, values.remote),
   },
   "repo jobs": {
-    options: { remote: STRING, "worker-job-index": STRING, state: STRING, limit: STRING },
+    options: {"remote":STRING,"worker-job-index":STRING,"state":STRING,"limit":STRING},
     positional: [],
     validate: (values) => {
       validateChoice(values.state, "--state", ["queued", "running", "succeeded", "failed"]);
@@ -402,211 +399,205 @@ const COMMANDS = Object.freeze({
         workerJobIndex: unsigned32(values["worker-job-index"], "--worker-job-index"),
         state: values.state, limit,
       };
-      return runtime.repositoryJobs(root, context.selection);
+      return runtime.cliRepoJobs(root, context.selection);
     },
-    format: (runtime, payload, _values, _positionals, context) =>
-      runtime.formatRepositoryJobs(payload, context.selection),
   },
   "repo ci-capabilities": {
-    options: { remote: STRING }, positional: [],
-    invoke: (runtime, root, values) => runtime.repositoryCiCapabilities(root, values.remote),
-    format: (runtime, payload, values) => runtime.formatRepositoryCiCapabilities(payload, values.remote),
+    options: {"remote":STRING},
+    positional: [],
+    invoke: (runtime, root, values) => runtime.cliRepoCiCapabilities(root, values.remote),
   },
   "repo retire": {
-    options: { remote: STRING, abort: BOOLEAN }, positional: [],
-    invoke: (runtime, root, values) => runtime.repositoryRetire(root, values.remote, values.abort),
-    format: (runtime, payload) => runtime.formatRepositoryRetire(payload),
+    options: {"remote":STRING,"abort":BOOLEAN},
+    positional: [],
+    invoke: (runtime, root, values) => runtime.cliRepoRetire(root, values.remote, values.abort),
   },
   "repo restore": {
-    options: { remote: STRING }, positional: [],
-    invoke: (runtime, root, values) => runtime.repositoryRestore(root, values.remote),
-    format: (runtime, payload) => runtime.formatRepositoryRestore(payload),
+    options: {"remote":STRING},
+    positional: [],
+    invoke: (runtime, root, values) => runtime.cliRepoRestore(root, values.remote),
   },
   "auth whoami": {
     hidden: true,
-    options: { remote: STRING, repo: STRING }, positional: [],
-    invoke: (runtime, root, values) => runtime.taskWorkflowAuthWhoami(root, {
+    options: {"remote":STRING,"repo":STRING},
+    positional: [],
+    invoke: (runtime, root, values) => runtime.cliAuthWhoami(root, {
       remoteName: values.remote, repoName: values.repo,
     }),
-    format: (runtime, payload) => runtime.formatAuthWhoami(payload),
   },
   "auth bindings": {
     hidden: true,
-    options: { remote: STRING, repo: STRING }, positional: [],
-    invoke: (runtime, root, values) => runtime.taskWorkflowAuthBindings(root, {
+    options: {"remote":STRING,"repo":STRING},
+    positional: [],
+    invoke: (runtime, root, values) => runtime.cliAuthBindings(root, {
       remoteName: values.remote, repoName: values.repo,
     }),
-    format: (runtime, payload) => runtime.formatAuthBindings(payload),
   },
   "auth grant": {
     hidden: true,
-    options: { remote: STRING, repo: STRING, actor: STRING, role: { ...STRING, multiple: true } },
+    options: {"remote":STRING,"repo":STRING,"actor":STRING,"role":{"type":"string","multiple":true}},
     positional: [],
     validate: (values) => requireOption(values, "actor"),
-    invoke: (runtime, root, values) => runtime.taskWorkflowAuthGrant(root, values.actor, values.role ?? [], {
+    invoke: (runtime, root, values) => runtime.cliAuthGrant(root, values.actor, values.role ?? [], {
       remoteName: values.remote, repoName: values.repo,
     }),
-    format: (runtime, payload) => runtime.formatAuthGrant(payload),
   },
   "queue summary": {
+    resultCommand: "queue.summary",
     options: { remote: STRING }, positional: [],
-    invoke: (runtime, root, values) => runtime.queueSummary(root, values.remote),
-    format: (runtime, payload) => runtime.formatQueueSummary(payload),
+    invoke: (runtime, root, values) => runtime.cliQueueSummary(root, { remote_name: values.remote }),
   },
   "doctor memory-root": {
-    options: {}, positional: [],
-    invoke: (runtime, root) => runtime.doctorMemoryRoot(root),
-    format: (runtime, payload) => runtime.formatDoctorMemoryRoot(payload),
+    options: {},
+    positional: [],
+    invoke: (runtime, root) => runtime.cliDoctorMemoryRoot(root),
   },
   "doctor runtime-root": {
-    options: {}, positional: [],
-    invoke: (runtime, root) => runtime.taskWorkflowDoctorRuntimeRoot(root),
-    format: (runtime, payload) => runtime.formatDoctorRuntimeRoot(payload),
+    options: {},
+    positional: [],
+    invoke: (runtime, root) => runtime.cliDoctorRuntimeRoot(root),
   },
   "doctor plan-authority": {
-    options: {}, positional: [],
-    invoke: (runtime, root) => runtime.doctorPlanAuthority(root),
-    format: (runtime, payload) => runtime.formatDoctorPlanAuthority(payload),
+    options: {},
+    positional: [],
+    invoke: (runtime, root) => runtime.cliDoctorPlanAuthority(root),
   },
   "git migrate": {
-    options: { "staging-root": STRING, apply: BOOLEAN }, positional: [],
+    options: {"staging-root":STRING,"apply":BOOLEAN},
+    positional: [],
     validate: (values) => requireOption(values, "staging-root"),
-    invoke: (runtime, root, values) => runtime.gitMigrate(root, values["staging-root"], values.apply ?? false),
-    format: (runtime, payload) => runtime.formatGitMigrate(payload),
+    invoke: (runtime, root, values) => runtime.cliGitMigrate(root, values["staging-root"], values.apply ?? false),
   },
   "git recover": {
-    options: { apply: BOOLEAN }, positional: [],
-    invoke: (runtime, root, values) => runtime.gitRecover(root, values.apply ?? false),
-    format: (runtime, payload) => runtime.formatGitRecover(payload),
+    options: {"apply":BOOLEAN},
+    positional: [],
+    invoke: (runtime, root, values) => runtime.cliGitRecover(root, values.apply ?? false),
   },
   "git import": {
-    options: { "all-branches-and-tags": BOOLEAN, "dry-run": BOOLEAN }, positional: ["SOURCE"],
-    invoke: (runtime, root, values, [source]) => runtime.gitImport(root, source, {
+    options: {"all-branches-and-tags":BOOLEAN,"dry-run":BOOLEAN},
+    positional: ["SOURCE"],
+    invoke: (runtime, root, values, [source]) => runtime.cliGitImport(root, source, {
       allBranchesAndTags: values["all-branches-and-tags"], dryRun: values["dry-run"],
     }),
-    format: (runtime, payload) => runtime.formatGitImport(payload),
   },
   "git export": {
-    options: { generation: STRING, "git-object": STRING, "all-lines-and-tags": BOOLEAN, "dry-run": BOOLEAN },
+    options: {"generation":STRING,"git-object":STRING,"dry-run":BOOLEAN},
     positional: ["TARGET"],
     validate: (values) => {
       if (values["git-object"] !== undefined && values.generation === undefined) {
         throw new TerminalUsageError("--git-object requires --generation");
       }
     },
-    invoke: (runtime, root, values, [target]) => runtime.gitExport(root, target, {
-      allLinesAndTags: values["all-lines-and-tags"], dryRun: values["dry-run"],
+    invoke: (runtime, root, values, [target]) => runtime.cliGitExport(root, target, {
+      dryRun: values["dry-run"],
       generation: values.generation, gitObject: values["git-object"],
     }),
-    format: (runtime, payload) => runtime.formatGitExport(payload),
   },
   "git restore": {
-    options: { generation: STRING, "git-object": STRING, target: STRING }, positional: [],
+    options: {"generation":STRING,"git-object":STRING,"target":STRING},
+    positional: [],
     validate: (values) => {
       requireOption(values, "generation"); requireOption(values, "git-object"); requireOption(values, "target");
     },
-    invoke: (runtime, root, values) => runtime.gitRestore(root, values.generation, values["git-object"], values.target),
-    format: (runtime, payload) => runtime.formatGitRestore(payload),
+    invoke: (runtime, root, values) => runtime.cliGitRestore(root, values.generation, values["git-object"], values.target),
   },
   "git mirror": {
-    options: { direction: STRING, "dry-run": BOOLEAN }, positional: ["ENDPOINT"],
+    options: {"direction":STRING,"dry-run":BOOLEAN},
+    positional: ["ENDPOINT"],
     validate: (values) => {
       requireOption(values, "direction");
       validateChoice(values.direction, "--direction", ["inbound", "outbound", "bidirectional"]);
     },
-    invoke: (runtime, root, values, [endpoint]) => runtime.gitMirror(root, endpoint, values.direction, values["dry-run"] ?? false),
-    format: (runtime, payload) => runtime.formatGitMirror(payload),
+    invoke: (runtime, root, values, [endpoint]) => runtime.cliGitMirror(root, endpoint, values.direction, values["dry-run"] ?? false),
   },
   "current-source-cache contract": {
-    hidden: true, options: SOURCE_CACHE_OPTIONS, positional: [],
-    validate: requireSourceCacheOptions,
-    invoke: (runtime, _root, values) => runtime.currentSourceNativeCacheContract(sourceCacheRequest(values)),
-    format: (runtime, payload) => runtime.formatCurrentSourceCacheContract(payload),
+    hidden: true,
+    options: {"namespace-root":STRING,"core-repo-root":STRING,"ext-suffix":STRING,"rustflags":STRING,"worker-id":STRING,"core-source-fingerprint":STRING,"server-source-fingerprint":STRING},
+    positional: [],
+    validate: function requireSourceCacheOptions(values) {
+  for (const name of ["namespace-root", "core-repo-root", "ext-suffix"]) requireOption(values, name);
+},
+    invoke: (runtime, _root, values) => runtime.cliCurrentSourceCacheContract(sourceCacheRequest(values)),
   },
   "current-source-cache mark-building": {
     hidden: true,
-    options: { ...SOURCE_CACHE_OPTIONS, "source-mtime-ns": STRING, "extra-json": STRING }, positional: [],
+    options: {"namespace-root":STRING,"core-repo-root":STRING,"ext-suffix":STRING,"rustflags":STRING,"worker-id":STRING,"core-source-fingerprint":STRING,"server-source-fingerprint":STRING,"source-mtime-ns":STRING,"extra-json":STRING},
+    positional: [],
     validate: (values) => { requireSourceCacheOptions(values); requireOption(values, "source-mtime-ns"); },
-    invoke: (runtime, _root, values) => runtime.currentSourceCacheMarkBuilding(
+    invoke: (runtime, _root, values) => runtime.cliCurrentSourceCacheMarkBuilding(
       sourceCacheRequest(values), nativeSize(values["source-mtime-ns"], "--source-mtime-ns"), values["extra-json"] ?? "{}"),
-    format: (runtime, payload) => runtime.formatCurrentSourceCacheMarkBuilding(payload),
   },
   "current-source-cache activate": {
     hidden: true,
-    options: { ...SOURCE_CACHE_OPTIONS, "source-mtime-ns": STRING, "extra-json": STRING,
-      "register-lease": BOOLEAN, "owner-pid": STRING }, positional: [],
+    options: {"namespace-root":STRING,"core-repo-root":STRING,"ext-suffix":STRING,"rustflags":STRING,"worker-id":STRING,"core-source-fingerprint":STRING,"server-source-fingerprint":STRING,"source-mtime-ns":STRING,"extra-json":STRING,"register-lease":BOOLEAN,"owner-pid":STRING},
+    positional: [],
     validate: (values) => {
       requireSourceCacheOptions(values); requireOption(values, "source-mtime-ns");
       if (values["owner-pid"] !== undefined && !values["register-lease"]) {
         throw new TerminalUsageError("--owner-pid requires --register-lease");
       }
     },
-    invoke: (runtime, _root, values) => runtime.currentSourceCacheActivate(
+    invoke: (runtime, _root, values) => runtime.cliCurrentSourceCacheActivate(
       sourceCacheRequest(values), nativeSize(values["source-mtime-ns"], "--source-mtime-ns"), {
         extraJson: values["extra-json"] ?? "{}", registerLease: values["register-lease"] ?? false,
         ownerPid: unsigned32(values["owner-pid"], "--owner-pid"),
       }),
-    format: (runtime, payload) => runtime.formatCurrentSourceCacheActivate(payload),
   },
   "current-source-cache release-lease": {
     hidden: true,
-    options: { "lease-path": STRING, "namespace-root": STRING, "remove-unleased-ready": BOOLEAN }, positional: [],
+    options: {"lease-path":STRING,"namespace-root":STRING,"remove-unleased-ready":BOOLEAN},
+    positional: [],
     validate: (values) => { requireOption(values, "lease-path"); requireOption(values, "namespace-root"); },
-    invoke: (runtime, _root, values) => runtime.currentSourceCacheReleaseLease(
+    invoke: (runtime, _root, values) => runtime.cliCurrentSourceCacheReleaseLease(
       values["lease-path"], values["namespace-root"], values["remove-unleased-ready"] ?? false),
-    format: (runtime, payload) => runtime.formatCurrentSourceCacheReleaseLease(payload),
   },
   "current-source-cache prune": {
     hidden: true,
-    options: { "namespace-root": STRING, now: STRING, "idle-ttl-seconds": STRING,
-      "build-stale-seconds": STRING, "max-bytes": STRING, "remove-unleased-ready": BOOLEAN }, positional: [],
+    options: {"namespace-root":STRING,"now":STRING,"idle-ttl-seconds":STRING,"build-stale-seconds":STRING,"max-bytes":STRING,"remove-unleased-ready":BOOLEAN},
+    positional: [],
     validate: (values) => requireOption(values, "namespace-root"),
-    invoke: (runtime, _root, values) => runtime.currentSourceCachePrune(values["namespace-root"], {
+    invoke: (runtime, _root, values) => runtime.cliCurrentSourceCachePrune(values["namespace-root"], {
       now: nativeFloat(values.now, "--now"),
       idleTtlSeconds: nativeSize(values["idle-ttl-seconds"] ?? "21600", "--idle-ttl-seconds"),
       buildStaleSeconds: nativeSize(values["build-stale-seconds"] ?? "900", "--build-stale-seconds"),
       maxBytes: nativeSize(values["max-bytes"] ?? "2147483648", "--max-bytes"),
       removeUnleasedReady: values["remove-unleased-ready"] ?? false,
     }),
-    format: (runtime, payload) => runtime.formatCurrentSourceCachePrune(payload),
   },
   "current-source-cache seed-canonical": {
     hidden: true,
-    options: { ...SOURCE_CACHE_OPTIONS, "repo-root": STRING, "canonical-repo-root": STRING,
-      "core-source-mtime-ns": STRING }, positional: [],
+    options: {"namespace-root":STRING,"core-repo-root":STRING,"ext-suffix":STRING,"rustflags":STRING,"worker-id":STRING,"core-source-fingerprint":STRING,"server-source-fingerprint":STRING,"repo-root":STRING,"canonical-repo-root":STRING,"core-source-mtime-ns":STRING},
+    positional: [],
     validate: (values) => {
       requireSourceCacheOptions(values);
       for (const name of ["repo-root", "canonical-repo-root", "core-source-mtime-ns"]) requireOption(values, name);
     },
-    invoke: (runtime, _root, values) => runtime.currentSourceCacheSeedCanonical(
+    invoke: (runtime, _root, values) => runtime.cliCurrentSourceCacheSeedCanonical(
       sourceCacheRequest(values), values["repo-root"], values["canonical-repo-root"],
       nativeSize(values["core-source-mtime-ns"], "--core-source-mtime-ns")),
-    format: (runtime, payload) => runtime.formatCurrentSourceCacheSeedCanonical(payload),
   },
   "current-source-cache extension-fresh": {
     hidden: true,
-    options: { "metadata-path": STRING, "extension-path": STRING, "source-mtime-ns": STRING,
-      "source-fingerprint": STRING }, positional: [],
+    options: {"metadata-path":STRING,"extension-path":STRING,"source-mtime-ns":STRING,"source-fingerprint":STRING},
+    positional: [],
     validate: (values) => {
       for (const name of ["metadata-path", "extension-path", "source-mtime-ns", "source-fingerprint"]) requireOption(values, name);
     },
-    invoke: (runtime, _root, values) => runtime.currentSourceCacheExtensionFresh({
+    invoke: (runtime, _root, values) => runtime.cliCurrentSourceCacheExtensionFresh({
       metadataPath: values["metadata-path"], extensionPath: values["extension-path"],
       sourceMtimeNs: nativeSize(values["source-mtime-ns"], "--source-mtime-ns"),
       sourceFingerprint: values["source-fingerprint"],
     }),
-    format: (runtime, payload) => runtime.formatCurrentSourceCacheExtensionFresh(payload),
   },
   "current-source-cache binary-fresh": {
     hidden: true,
-    options: { "metadata-path": STRING, "binary-path": STRING, "metadata-fingerprint-key": STRING,
-      "metadata-source-mtime-key": STRING, "metadata-mtime-key": STRING, "metadata-sha-key": STRING,
-      "source-mtime-ns": STRING, "source-fingerprint": STRING }, positional: [],
+    options: {"metadata-path":STRING,"binary-path":STRING,"metadata-fingerprint-key":STRING,"metadata-source-mtime-key":STRING,"metadata-mtime-key":STRING,"metadata-sha-key":STRING,"source-mtime-ns":STRING,"source-fingerprint":STRING},
+    positional: [],
     validate: (values) => {
       for (const name of ["metadata-path", "binary-path", "metadata-fingerprint-key", "metadata-source-mtime-key",
         "metadata-mtime-key", "metadata-sha-key", "source-mtime-ns", "source-fingerprint"]) requireOption(values, name);
     },
-    invoke: (runtime, _root, values) => runtime.currentSourceCacheBinaryFresh({
+    invoke: (runtime, _root, values) => runtime.cliCurrentSourceCacheBinaryFresh({
       metadataPath: values["metadata-path"], binaryPath: values["binary-path"],
       metadataFingerprintKey: values["metadata-fingerprint-key"],
       metadataSourceMtimeKey: values["metadata-source-mtime-key"],
@@ -614,187 +605,187 @@ const COMMANDS = Object.freeze({
       sourceMtimeNs: nativeSize(values["source-mtime-ns"], "--source-mtime-ns"),
       sourceFingerprint: values["source-fingerprint"],
     }),
-    format: (runtime, payload) => runtime.formatCurrentSourceCacheBinaryFresh(payload),
   },
   "current-source-cache core-fingerprint": {
-    hidden: true, options: {}, positional: ["REPO_ROOT"],
-    invoke: (runtime, _root, _values, [repoRoot]) => runtime.currentSourceCacheCoreFingerprint(repoRoot),
-    format: (runtime, payload) => runtime.formatCurrentSourceCacheCoreFingerprint(payload),
+    hidden: true,
+    options: {},
+    positional: ["REPO_ROOT"],
+    invoke: (runtime, _root, _values, [repoRoot]) => runtime.cliCurrentSourceCacheCoreFingerprint(repoRoot),
   },
   "current-source-cache server-fingerprint": {
-    hidden: true, options: {}, positional: ["REPO_ROOT"],
-    invoke: (runtime, _root, _values, [repoRoot]) => runtime.currentSourceCacheServerFingerprint(repoRoot),
-    format: (runtime, payload) => runtime.formatCurrentSourceCacheServerFingerprint(payload),
+    hidden: true,
+    options: {},
+    positional: ["REPO_ROOT"],
+    invoke: (runtime, _root, _values, [repoRoot]) => runtime.cliCurrentSourceCacheServerFingerprint(repoRoot),
   },
   "current-source-cache core-mtime": {
-    hidden: true, options: {}, positional: ["REPO_ROOT"],
-    invoke: (runtime, _root, _values, [repoRoot]) => runtime.currentSourceCacheCoreMtime(repoRoot),
-    format: (runtime, payload) => runtime.formatCurrentSourceCacheCoreMtime(payload),
+    hidden: true,
+    options: {},
+    positional: ["REPO_ROOT"],
+    invoke: (runtime, _root, _values, [repoRoot]) => runtime.cliCurrentSourceCacheCoreMtime(repoRoot),
   },
   "current-source-cache server-mtime": {
-    hidden: true, options: {}, positional: ["REPO_ROOT"],
-    invoke: (runtime, _root, _values, [repoRoot]) => runtime.currentSourceCacheServerMtime(repoRoot),
-    format: (runtime, payload) => runtime.formatCurrentSourceCacheServerMtime(payload),
+    hidden: true,
+    options: {},
+    positional: ["REPO_ROOT"],
+    invoke: (runtime, _root, _values, [repoRoot]) => runtime.cliCurrentSourceCacheServerMtime(repoRoot),
   },
   "gc stats": {
-    options: {}, positional: [],
-    invoke: (runtime, root) => runtime.gcStats(root),
-    format: (runtime, payload) => runtime.formatGcStats(payload),
+    options: {},
+    positional: [],
+    invoke: (runtime, root) => runtime.cliGcStats(root),
   },
   "gc validate": {
-    options: {}, positional: [],
-    invoke: (runtime, root, _values, _positionals, context) => {
-      const payload = runtime.gcValidate(root);
-      context.validationExitCode = runtime.gcValidateExitCode(payload);
-      return payload;
-    },
-    format: (runtime, payload) => runtime.formatGcValidate(payload),
-    exitCode: (_runtime, _payload, _operation, _values, context) => context.validationExitCode,
+    options: {},
+    positional: [],
+    invoke: (runtime, root) => runtime.cliGcValidate(root),
   },
   "gc prune": {
-    options: { apply: BOOLEAN }, positional: [],
-    invoke: (runtime, root, values) => runtime.gcPrune(root, values.apply ?? false),
-    format: (runtime, payload) => runtime.formatGcPrune(payload),
+    options: {"apply":BOOLEAN},
+    positional: [],
+    invoke: (runtime, root, values) => runtime.cliGcPrune(root, values.apply ?? false),
   },
   "line list": {
+    resultCommand: "branch.list",
     options: { all: BOOLEAN, archived: BOOLEAN, remote: STRING }, positional: [],
     validate: (values) => {
       if (values.all && values.archived) throw new TerminalUsageError("--all conflicts with --archived");
     },
-    invoke: (runtime, root, values) => runtime.lineInventory(root, lineListOptions(values)),
-    payload: (inventory) => inventory.payload,
-    format: (runtime, _payload, values, _positionals, _context, inventory) =>
-      runtime.formatLineList(inventory, lineListOptions(values)),
+    invoke: (runtime, root, values) => runtime.cliBranchList(root, {
+      all: values.all,
+      archived: values.archived,
+      remote_name: values.remote
+    }),
+
   },
   "line create": {
+    resultCommand: "branch.create",
     options: { "from-snapshot": STRING, switch: BOOLEAN }, positional: ["NAME"],
-    invoke: (runtime, root, values, [name]) => runtime.taskWorkflowLineCreate(root, name, {
-      fromSnapshot: values["from-snapshot"], switch: values.switch,
+    invoke: (runtime, root, values, [name]) => runtime.cliBranchCreate(root, {
+      name,
+      from_commit_id: values['from-snapshot'],
+      switch: values.switch
     }),
-    format: (runtime, payload) => runtime.formatLineCreate(payload),
   },
   "line switch": {
+    resultCommand: "branch.switch",
     options: { restore: BOOLEAN, force: BOOLEAN }, positional: ["NAME"],
     validate: (values) => {
       if (values.force && !values.restore) throw new TerminalUsageError("--force requires --restore");
     },
-    invoke: (runtime, root, values, [name]) => runtime.taskWorkflowLineSwitch(root, name, {
-      restore: values.restore, force: values.force,
+    invoke: (runtime, root, values, [name]) => runtime.cliBranchSwitch(root, {
+      name,
+      restore: values.restore,
+      force: values.force
     }),
-    format: (runtime, payload) => runtime.formatLineSwitch(payload),
   },
   "line show": {
+    resultCommand: "branch.show",
     options: { remote: STRING }, positional: ["NAME"], optionalPositionals: 1,
-    invoke: (runtime, root, values, [name]) => runtime.lineShow(root, name, values.remote),
-    format: (runtime, payload) => runtime.formatLineShow(payload),
+    invoke: (runtime, root, values, [name]) => runtime.cliBranchShow(root, {
+      name,
+      remote_name: values.remote
+    }),
   },
   "line archive": {
+    resultCommand: "branch.archive",
     options: { remote: STRING }, positional: ["NAME"],
-    invoke: (runtime, root, values, [name]) => runtime.taskWorkflowLineArchive(root, name, values.remote),
-    format: (runtime, payload) => runtime.formatLineArchive(payload),
+    invoke: (runtime, root, values, [name]) => runtime.cliBranchArchive(root, {
+      name,
+      remote_name: values.remote
+    }),
   },
   "line rename": {
+    resultCommand: "branch.rename",
     options: { remote: STRING }, positional: ["OLD", "NEW"],
-    invoke: (runtime, root, values, [oldName, newName]) =>
-      runtime.taskWorkflowLineRename(root, oldName, newName, values.remote),
-    format: (runtime, payload) => runtime.formatLineRename(payload),
+    invoke: (runtime, root, values, [old_name, new_name]) => runtime.cliBranchRename(root, {
+      old_name,
+      new_name,
+      remote_name: values.remote
+    }),
   },
   "line delete": {
+    resultCommand: "branch.delete",
     options: { remote: STRING, yes: BOOLEAN }, positional: ["NAME"],
     validate: (values) => {
       if (!values.yes) throw new TerminalUsageError("--yes is required");
     },
-    invoke: (runtime, root, values, [name]) => runtime.taskWorkflowLineDelete(root, name, {
-      remoteName: values.remote, confirm: values.yes,
+    invoke: (runtime, root, values, [name]) => runtime.cliBranchDelete(root, {
+      name,
+      remote_name: values.remote,
+      apply: values.yes ?? false
     }),
-    format: (runtime, payload) => runtime.formatLineDelete(payload),
   },
   "line merge": {
+    resultCommand: "branch.merge",
     options: { message: STRING, continue: BOOLEAN, abort: BOOLEAN },
     positional: ["SOURCE"], optionalPositionals: 1,
-    invoke: (runtime, root, values, [source]) => {
-      if (source !== undefined && (values.continue || values.abort)) {
-        throw new TerminalUsageError("SOURCE conflicts with --continue and --abort");
-      }
-      if (values.abort && (values.continue || values.message !== undefined)) {
-        throw new TerminalUsageError("--abort conflicts with --continue and --message");
-      }
-      return runtime.lineMerge(root, {
-        source, message: values.message, continueMerge: values.continue, abortMerge: values.abort,
-      });
-    },
-    format: (runtime, payload) => runtime.formatLineMerge(payload),
+    invoke: (runtime, root, values, [source]) => runtime.cliBranchMerge(root, {
+      source,
+      message: values.message,
+      continue_merge: values.continue,
+      abort_merge: values.abort
+    }),
   },
   "line cleanup": {
+    resultCommand: "branch.cleanup",
     options: {
       "idle-for": STRING, kind: STRING, limit: STRING, "include-protected": BOOLEAN,
       all: BOOLEAN, yes: BOOLEAN,
     },
     positional: [],
-    invoke: (runtime, root, values, _positionals, context) => {
-      context.idleFor = values["idle-for"] ?? "7d";
-      context.selection = {
-        cleanupKind: values.kind, limit: nativeSize(values.limit, "--limit"),
-        includeProtected: values["include-protected"],
-      };
-      return runtime.taskWorkflowLineCleanup(root, {
-        ...context.selection, idleFor: context.idleFor, apply: values.yes,
-      });
-    },
-    format: (runtime, payload, values, _positionals, context) =>
-      runtime.formatLineCleanup(payload, context.idleFor, { ...context.selection, all: values.all }),
+    invoke: (runtime, root, values) => runtime.cliBranchCleanup(root, {
+      idle_for: values['idle-for'],
+      kind: values.kind,
+      limit: nativeSize(values.limit, '--limit'),
+      include_protected: values['include-protected'],
+      apply: values.yes,
+      all: values.all
+    }),
   },
   "plan list": {
-    options: { ...SCOPE, all: BOOLEAN }, positional: [],
-    validate: rejectAllJson,
-    invoke: (runtime, root, values) => runtime.planList(root, scope(values)),
-    format: (runtime, payload, values) => runtime.formatPlanList(payload, {
-      ...scope(values), all: values.all,
-    }),
+    options: {"local":BOOLEAN,"remote":STRING,"all":BOOLEAN},
+    positional: [],
+    invoke: (runtime, root, values) => runtime.cliPlanList(root, scope(values)),
   },
   "plan show": {
-    options: { ...SCOPE, revision: STRING }, positional: ["PLAN"],
-    invoke: (runtime, root, values, [planId]) => runtime.planShow(root, planId, planQuery(values)),
-    format: (runtime, payload) => runtime.formatPlanShow(payload),
+    options: {"local":BOOLEAN,"remote":STRING,"revision":STRING},
+    positional: ["PLAN"],
+    invoke: (runtime, root, values, [planId]) => runtime.cliPlanShow(root, planId, planQuery(values)),
   },
   "plan revisions": {
-    options: { ...SCOPE, all: BOOLEAN }, positional: ["PLAN"],
-    validate: rejectAllJson,
-    invoke: (runtime, root, values, [planId]) => runtime.planRevisions(root, planId, scope(values)),
-    format: (runtime, payload, values, [planId]) => runtime.formatPlanRevisions(payload, planId, {
-      ...scope(values), all: values.all,
-    }),
+    options: {"local":BOOLEAN,"remote":STRING,"all":BOOLEAN},
+    positional: ["PLAN"],
+    invoke: (runtime, root, values, [planId]) => runtime.cliPlanRevisions(root, planId, scope(values)),
   },
   "plan items": {
-    options: { ...SCOPE, revision: STRING }, positional: ["PLAN"],
-    invoke: (runtime, root, values, [planId]) => runtime.planItems(root, planId, planQuery(values)),
-    format: (runtime, payload) => runtime.formatPlanItems(payload),
+    options: {"local":BOOLEAN,"remote":STRING,"revision":STRING},
+    positional: ["PLAN"],
+    invoke: (runtime, root, values, [planId]) => runtime.cliPlanItems(root, planId, planQuery(values)),
   },
   "plan inspect": {
-    options: { ...SCOPE, revision: STRING }, positional: ["PLAN"],
-    invoke: (runtime, root, values, [planId]) => runtime.planInspect(root, planId, planQuery(values)),
-    format: (runtime, payload) => runtime.formatPlanInspect(payload),
+    options: {"local":BOOLEAN,"remote":STRING,"revision":STRING},
+    positional: ["PLAN"],
+    invoke: (runtime, root, values, [planId]) => runtime.cliPlanInspect(root, planId, planQuery(values)),
   },
   "plan candidates": {
-    options: { ...SCOPE, all: BOOLEAN, contains: STRING }, positional: [],
-    invoke: (runtime, root, values) => runtime.planCandidates(root, {
+    options: {"local":BOOLEAN,"remote":STRING,"all":BOOLEAN,"contains":STRING},
+    positional: [],
+    invoke: (runtime, root, values) => runtime.cliPlanCandidates(root, {
       ...scope(values), includeAll: values.all, contains: values.contains,
     }),
-    format: (runtime, payload) => runtime.formatPlanCandidates(payload),
   },
   "plan sync": {
-    options: { ...SCOPE, "plan-ref": STRING, prune: BOOLEAN, reconcile: BOOLEAN },
+    options: {"local":BOOLEAN,"remote":STRING,"plan-ref":STRING,"prune":BOOLEAN,"reconcile":BOOLEAN},
     positional: ["TARGET"],
-    invoke: (runtime, root, values, [target]) => runtime.planSync(root, target, {
+    invoke: (runtime, root, values, [target]) => runtime.cliPlanSync(root, target, {
       ...scope(values), planRef: values["plan-ref"], prune: values.prune, reconcile: values.reconcile,
     }),
-    afterOutputError: (runtime, payload) => runtime.planSyncError(payload),
-    format: (runtime, payload) => runtime.formatPlanSync(payload),
   },
   "workflow ready": {
-    retainAuthorityRoot: true,
+    resultCommand: "workflow.ready",
     options: {
-      apply: BOOLEAN, remote: STRING, "expected-identity": STRING, full: BOOLEAN,
+      apply: BOOLEAN, remote: STRING, "expected-identity": STRING,
       "snapshot-message": STRING, summary: STRING, tests: STRING, lint: STRING,
       security: STRING, license: STRING, "author-mode": STRING, model: STRING,
       "run-ci-once": BOOLEAN,
@@ -804,49 +795,34 @@ const COMMANDS = Object.freeze({
       requireApply(values, [
         "snapshot-message", "summary", "tests", "lint", "security", "license",
         "author-mode", "model", "run-ci-once",
-      ]);
+      ], "workflow ready");
       validateChoice(values["author-mode"], "--author-mode", AUTHOR_MODES);
     },
-    invoke: (runtime, root, values, [taskId]) => runtime.workflowReady(root, taskId, {
-      apply: values.apply, remoteName: values.remote,
-      expectedIdentityPath: values["expected-identity"],
-      snapshotMessage: values["snapshot-message"], summary: values.summary,
+    invoke: (runtime, root, values, [task_id]) => runtime.cliWorkflowReady(root, {
+      task_id, apply: values.apply, remote_name: values.remote,
+      expected_identity_path: values["expected-identity"],
+      commit_message: values["snapshot-message"], summary: values.summary,
       tests: values.tests, lint: values.lint, security: values.security,
-      license: values.license, authorMode: values["author-mode"], model: values.model,
-      runCiOnce: values["run-ci-once"],
+      license: values.license, author_mode: values["author-mode"], model: values.model,
+      run_ci_once: values["run-ci-once"],
     }),
-    payload: (result) => result.payload,
-    project: (runtime, payload, values, [taskId], root) => runtime.projectWorkflowReady(root, payload, taskId, {
-      remoteName: values.remote, full: values.full ?? false,
-    }),
-    format: (runtime, payload, _values, [taskId]) => runtime.formatWorkflowReady(payload, taskId),
-    exitCode: (_runtime, _payload, result) => result.exitCode,
   },
   "workflow finish": {
-    retainAuthorityRoot: true,
+    resultCommand: "workflow.finish",
     options: {
-      apply: BOOLEAN, remote: STRING, "expected-identity": STRING, full: BOOLEAN,
+      apply: BOOLEAN, remote: STRING, "expected-identity": STRING,
       reviewer: STRING, "review-message": STRING,
     },
     positional: ["TASK_ID"],
     validate: (values) => requireApply(values, ["reviewer", "review-message"]),
-    invoke: (runtime, root, values, [taskId]) => runtime.workflowFinish(root, taskId, {
-      apply: values.apply, remoteName: values.remote,
-      expectedIdentityPath: values["expected-identity"],
-      reviewer: values.reviewer, reviewMessage: values["review-message"],
+    invoke: (runtime, root, values, [task_id]) => runtime.cliWorkflowFinish(root, {
+      task_id, apply: values.apply, remote_name: values.remote,
+      expected_identity_path: values["expected-identity"],
+      reviewer: values.reviewer, review_message: values["review-message"],
     }),
-    payload: (result) => result.payload,
-    project: (runtime, payload, values, [taskId], root) => runtime.projectWorkflowFinish(root, payload, taskId, {
-      remoteName: values.remote, full: values.full ?? false,
-    }),
-    format: (runtime, payload, _values, [taskId]) => runtime.formatWorkflowFinish(payload, taskId),
-    exitCode: (_runtime, _payload, result) => result.exitCode,
   },
   "workflow reconcile": {
-    options: {
-      remote: STRING, task: STRING, "dry-run": BOOLEAN, apply: BOOLEAN,
-      "safe-only": BOOLEAN, scheduled: BOOLEAN, limit: STRING,
-    },
+    options: {"remote":STRING,"task":STRING,"dry-run":BOOLEAN,"apply":BOOLEAN,"safe-only":BOOLEAN,"scheduled":BOOLEAN,"limit":STRING},
     positional: [],
     invoke: (runtime, root, values) => {
       if (values["dry-run"] && values.apply) {
@@ -855,948 +831,735 @@ const COMMANDS = Object.freeze({
       if (values.scheduled && !values.apply) {
         throw new TerminalUsageError("--scheduled requires --apply");
       }
-      return runtime.workflowReconcile(root, {
+      return runtime.cliWorkflowReconcile(root, {
         remoteName: values.remote, taskId: values.task, apply: values.apply,
         safeOnly: values["safe-only"], scheduled: values.scheduled,
         limit: nativeSize(values.limit, "--limit"),
       });
     },
-    format: (runtime, payload) => runtime.formatWorkflowReconcile(payload),
   },
   "workflow guide": {
-    options: {}, positional: ["TOPIC"], optionalPositionals: 1, discoverRepository: true,
-    invoke: (runtime, _root, _values, [topic]) => runtime.workflowGuide(topic),
-    format: (runtime, payload) => runtime.formatWorkflowGuide(payload),
+    options: {},
+    positional: ["TOPIC"],
+    optionalPositionals: 1,
+    invoke: (runtime, root, _values, [topic]) => runtime.cliWorkflowGuide(root, topic),
   },
   "task list": {
+    resultCommand: "task.list",
     options: { ...SCOPE, all: BOOLEAN }, positional: [],
-    invoke: (runtime, root, values) => runtime.taskWorkflowTaskList(root, {
-      ...scope(values), all: true,
-    }),
-    project: (runtime, payload, values) => runtime.projectTaskList(payload, values.all ?? false),
-    format: (runtime, payload, values) => runtime.formatTaskList(payload, {
-      ...scope(values), all: values.all ?? false,
+    invoke: (runtime, root, values) => runtime.cliTaskList(root, {
+      ...cliTaskScope(values), all: values.all,
     }),
   },
   "task start": {
+    resultCommand: "task.start",
     options: { ...TASK_START_OPTIONS, from: STRING }, positional: [],
-    invoke: (runtime, root, values, _positionals, context) =>
-      runtime.taskStart(root, taskRequest(values, false, context.stdoutIsTTY)),
-    project: (runtime, payload, values) => runtime.projectTaskStart(payload, values.full ?? false),
-    format: (runtime, payload) => runtime.formatTaskStart(payload),
+    invoke: (runtime, root, values) => runtime.cliTaskStart(root, taskRequest(values, false)),
   },
   "task quick": {
+    resultCommand: "task.quick",
     options: TASK_START_OPTIONS, positional: [],
-    invoke: (runtime, root, values, _positionals, context) =>
-      runtime.taskQuick(root, taskRequest(values, true, context.stdoutIsTTY)),
-    project: (runtime, payload, values) => runtime.projectTaskStart(payload, values.full ?? false),
-    format: (runtime, payload) => runtime.formatTaskQuick(payload),
+    invoke: (runtime, root, values) => runtime.cliTaskQuick(root, taskRequest(values, true)),
   },
   "task audit": {
+    resultCommand: "task.audit",
     options: SCOPE, positional: ["TASK_ID"],
-    invoke: (runtime, root, values, [taskId]) => runtime.taskAudit(root, taskId, scope(values)),
-    format: (runtime, payload, _values, [taskId]) => runtime.formatTaskAudit(payload, taskId),
+    invoke: (runtime, root, values, [task_id]) => runtime.cliTaskAudit(root, { task_id, ...cliTaskScope(values) }),
   },
   "task abandon": {
+    resultCommand: "task.abandon",
     options: SCOPE, positional: ["TASK_ID"],
-    invoke: (runtime, root, values, [taskId]) => runtime.taskAbandon(root, taskId, scope(values)),
-    payload: (result) => result.payload,
-    format: (runtime, payload, _values, [taskId]) => runtime.formatTaskAbandon(payload, taskId),
-    exitCode: (_runtime, _payload, result) => result.exitCode,
+    invoke: (runtime, root, values, [task_id]) => runtime.cliTaskAbandon(root, { task_id, ...cliTaskScope(values) }),
   },
   "task finish": {
-    options: { ...SCOPE, message: STRING, "sync-plan-markdown": BOOLEAN, full: BOOLEAN },
+    resultCommand: "task.finish",
+    options: { ...SCOPE, message: STRING, "sync-plan-markdown": BOOLEAN },
     positional: ["TASK_ID"],
-    invoke: (runtime, root, values, [taskId]) => runtime.taskFinish(root, taskId, {
-      ...scope(values), message: values.message, syncPlanMarkdown: values["sync-plan-markdown"],
+    invoke: (runtime, root, values, [task_id]) => runtime.cliTaskFinish(root, {
+      task_id, ...cliTaskScope(values), message: values.message, sync_plan_markdown: values["sync-plan-markdown"],
     }),
-    project: (runtime, payload, values) => runtime.projectTaskFinish(payload, values.full ?? false),
-    format: (runtime, payload, _values, [requested]) => runtime.formatTaskFinish(payload, requested),
-    exitCode: (runtime, payload) => runtime.taskFinishExitCode(payload),
   },
   "task show": {
+    resultCommand: "task.show",
     options: SCOPE, positional: ["TASK_ID"],
-    invoke: (runtime, root, values, [taskId]) =>
-      runtime.taskWorkflowTaskShow(root, taskId, scope(values)),
-    format: (runtime, payload) => runtime.formatTaskShow(payload),
+    invoke: (runtime, root, values, [task_id]) => runtime.cliTaskShow(root, { task_id, ...cliTaskScope(values) }),
   },
   "change create": {
+    resultCommand: "change.create",
     options: { ...SCOPE, title: STRING, "base-line": STRING, "fork-snapshot": STRING },
     positional: ["TASK_ID"],
     validate: (values) => requireOption(values, "title"),
-    invoke: (runtime, root, values, [taskId]) => runtime.changeCreate(root, taskId, values.title, {
-      ...scope(values), baseLine: values["base-line"], forkSnapshot: values["fork-snapshot"],
+    invoke: (runtime, root, values, [task_id]) => runtime.cliChangeCreate(root, {
+      task_id, title: values.title, base_branch: values["base-line"],
+      fork_commit_id: values["fork-snapshot"], ...cliTaskScope(values)
     }),
-    format: (runtime, payload) => runtime.formatChangeCreate(payload),
   },
   "change list": {
+    resultCommand: "change.list",
     options: { ...SCOPE, all: BOOLEAN }, positional: [],
-    invoke: (runtime, root, values) => runtime.taskWorkflowChangeList(root, scope(values)),
-    project: (runtime, payload, values) => runtime.projectChangeList(payload, values.all ?? false),
-    format: (runtime, payload, values) => runtime.formatChangeList(payload, {
-      ...scope(values), all: values.all ?? false,
-    }),
+    invoke: (runtime, root, values) => runtime.cliChangeList(root, { all: values.all, ...cliTaskScope(values) }),
   },
   "change show": {
+    resultCommand: "change.show",
     options: SCOPE, positional: ["TASK_ID[/C-##]"],
-    invoke: (runtime, root, values, [reference]) => runtime.changeShow(root, reference, scope(values)),
-    format: (runtime, payload) => runtime.formatChangeShow(payload),
+    invoke: (runtime, root, values, [reference]) => runtime.cliChangeShow(root, { reference, ...cliTaskScope(values) }),
   },
   "change revert": {
+    resultCommand: "change.revert",
     options: { ...SCOPE, force: BOOLEAN, "dry-run": BOOLEAN }, positional: ["TASK_ID"],
-    invoke: (runtime, root, values, [reference]) => runtime.changeRevert(root, reference, {
-      ...scope(values), force: values.force, dryRun: values["dry-run"],
+    invoke: (runtime, root, values, [reference]) => runtime.cliChangeRevert(root, {
+      reference, ...cliTaskScope(values), force: values.force, dry_run: values["dry-run"]
     }),
-    format: (runtime, payload) => runtime.formatChangeRevert(payload),
   },
   "change replay": {
+    resultCommand: "change.replay",
     options: { ...SCOPE, onto: STRING, force: BOOLEAN, "dry-run": BOOLEAN }, positional: ["TASK_ID"],
-    invoke: (runtime, root, values, [reference]) => runtime.changeReplay(root, reference, values.onto, {
-      ...scope(values), force: values.force, dryRun: values["dry-run"],
+    invoke: (runtime, root, values, [reference]) => runtime.cliChangeReplay(root, {
+      reference, onto_branch: values.onto, ...cliTaskScope(values),
+      force: values.force, dry_run: values["dry-run"]
     }),
-    format: (runtime, payload) => runtime.formatChangeReplay(payload),
   },
   "change close": {
+    resultCommand: "change.close",
     options: SCOPE, positional: ["TASK_ID"],
-    invoke: (runtime, root, values, [reference]) => runtime.changeClose(root, reference, scope(values)),
-    format: (runtime, payload) => runtime.formatChangeClose(payload),
+    invoke: (runtime, root, values, [reference]) => runtime.cliChangeClose(root, { reference, ...cliTaskScope(values) }),
   },
   "change publish": {
+    resultCommand: "change.publish",
     options: { remote: STRING }, positional: ["TASK_ID"],
-    invoke: (runtime, root, values, [reference]) => runtime.changePublish(root, reference, values.remote),
-    format: (runtime, payload) => runtime.formatChangePublish(payload),
+    invoke: (runtime, root, values, [reference]) => runtime.cliChangePublish(root, { reference, remote_name: values.remote }),
   },
   "patchset publish": {
+    resultCommand: "patchset.publish",
     options: { remote: STRING, summary: STRING, "author-mode": STRING }, positional: ["TASK_ID"],
     validate: (values) => {
       requireOption(values, "summary");
       validateChoice(values["author-mode"], "--author-mode", AUTHOR_MODES);
     },
-    invoke: (runtime, root, values, [reference]) => runtime.patchsetPublish(root, reference, values.summary, {
-      authorMode: values["author-mode"], remoteName: values.remote,
+    invoke: (runtime, root, values, [reference]) => runtime.cliPatchsetPublish(root, {
+      reference, summary: values.summary, author_mode: values["author-mode"],
+      remote_name: values.remote
     }),
-    format: (runtime, payload) => runtime.formatPatchsetPublish(payload),
   },
   "patchset list": {
+    resultCommand: "patchset.list",
     options: { remote: STRING }, positional: ["TASK_ID"],
-    invoke: (runtime, root, values, [reference]) => runtime.patchsetList(root, reference, values.remote),
-    format: (runtime, payload) => runtime.formatPatchsetList(payload),
+    invoke: (runtime, root, values, [reference]) => runtime.cliPatchsetList(root, { reference, remote_name: values.remote }),
   },
   "patchset show": {
+    resultCommand: "patchset.show",
     options: { remote: STRING }, positional: ["PATCHSET_ID"],
-    invoke: (runtime, root, values, [reference]) => runtime.taskWorkflowPatchsetShow(root, reference, {
-      remoteName: values.remote,
-    }),
-    format: (runtime, payload) => runtime.formatPatchsetShow(payload),
+    invoke: (runtime, root, values, [patchset_id]) => runtime.cliPatchsetShow(root, { patchset_id, remote_name: values.remote }),
   },
   "patchset select": {
+    resultCommand: "patchset.select",
     options: { remote: STRING }, positional: ["PATCHSET_ID"],
-    invoke: (runtime, root, values, [reference]) => runtime.taskWorkflowPatchsetSelect(root, reference, {
-      remoteName: values.remote,
-    }),
-    format: (runtime, payload) => runtime.formatPatchsetSelect(payload),
+    invoke: (runtime, root, values, [patchset_id]) => runtime.cliPatchsetSelect(root, { patchset_id, remote_name: values.remote }),
   },
   "patchset ci-status": {
+    resultCommand: "patchset.ci-status",
     options: { remote: STRING }, positional: ["PATCHSET_ID"],
-    invoke: (runtime, root, values, [reference]) => runtime.taskWorkflowPatchsetCiStatus(root, reference, {
-      remoteName: values.remote,
-    }),
-    format: (runtime, payload) => runtime.formatPatchsetCiStatus(payload),
+    invoke: (runtime, root, values, [patchset_id]) => runtime.cliPatchsetCiStatus(root, { patchset_id, remote_name: values.remote }),
   },
   "patchset rerun-ci": {
+    resultCommand: "patchset.rerun-ci",
     options: { remote: STRING }, positional: ["PATCHSET_ID"],
-    invoke: (runtime, root, values, [reference]) => runtime.taskWorkflowPatchsetRerunCi(root, reference, {
-      remoteName: values.remote,
-    }),
-    format: (runtime, payload) => runtime.formatPatchsetRerunCi(payload),
+    invoke: (runtime, root, values, [patchset_id]) => runtime.cliPatchsetRerunCi(root, { patchset_id, remote_name: values.remote }),
   },
   "worktree status": {
+    resultCommand: "worktree.status",
     options: { snapshot: STRING, line: STRING, verbose: BOOLEAN },
     positional: ["NAME"], optionalPositionals: 1,
-    invoke: (runtime, root, values, [name]) => runtime.taskWorkflowWorktreeStatus(root, {
-      name, snapshotId: values.snapshot, lineName: values.line,
-    }),
-    format: (runtime, payload, values) => runtime.formatWorktreeStatus(payload, values.verbose ?? false),
+    invoke: (runtime, root, values, [name]) => runtime.cliWorktreeStatus(root, { name, commit_id: values.snapshot, branch_name: values.line }),
   },
   "worktree show": {
+    resultCommand: "worktree.show",
     options: {}, positional: ["NAME"], optionalPositionals: 1,
-    invoke: (runtime, root, _values, [name]) => runtime.worktreeShow(root, name),
-    format: (runtime, payload) => runtime.formatWorktreeShow(payload),
+    invoke: (runtime, root, _values, [name]) => runtime.cliWorktreeShow(root, { name }),
   },
   "worktree path": {
+    resultCommand: "worktree.path",
     options: { shell: BOOLEAN }, positional: ["NAME"], optionalPositionals: 1,
-    invoke: (runtime, root, _values, [name]) => runtime.worktreePath(root, name),
-    project: (runtime, payload) => runtime.projectWorktreePath(payload),
-    format: (runtime, payload, values) => runtime.formatWorktreePath(payload, values.shell ?? false),
+    invoke: (runtime, root, _values, [name]) => runtime.cliWorktreePath(root, { name }),
   },
   "worktree restore": {
+    resultCommand: "worktree.restore",
     options: { snapshot: STRING, line: STRING, path: { ...STRING, multiple: true }, force: BOOLEAN, "dry-run": BOOLEAN },
     positional: ["NAME"], optionalPositionals: 1,
-    invoke: (runtime, root, values, [name]) => runtime.worktreeRestore(root, {
-      name, snapshotId: values.snapshot, lineName: values.line, paths: values.path ?? [],
-      force: values.force, dryRun: values["dry-run"],
+    invoke: (runtime, root, values, [name]) => runtime.cliWorktreeRestore(root, {
+      name, commit_id: values.snapshot, branch_name: values.line, paths: values.path ?? [],
+      force: values.force, dry_run: values["dry-run"]
     }),
-    format: (runtime, payload) => runtime.formatWorktreeRestore(payload),
   },
   "worktree list": {
+    resultCommand: "worktree.list",
     options: { refresh: BOOLEAN }, positional: [],
-    invoke: (runtime, root, values) => runtime.taskWorkflowWorktreeList(root, { refreshStatus: values.refresh ?? false }),
-    format: (runtime, payload) => runtime.formatWorktreeList(payload),
+    invoke: (runtime, root, values) => runtime.cliWorktreeList(root, { refresh: values.refresh }),
   },
   "worktree doctor": {
+    resultCommand: "worktree.doctor",
     options: { refresh: BOOLEAN }, positional: [],
-    invoke: (runtime, root, values) => runtime.taskWorkflowWorktreeDoctor(root, { refreshStatus: values.refresh ?? false }),
-    format: (runtime, payload) => runtime.formatWorktreeDoctor(payload),
+    invoke: (runtime, root, values) => runtime.cliWorktreeDoctor(root, { refresh: values.refresh }),
   },
   "worktree cleanup-candidates": {
+    resultCommand: "worktree.cleanup-candidates",
     options: { "older-than": STRING, policy: STRING, "allow-manual-only": BOOLEAN, "include-protected": BOOLEAN },
     positional: [],
-    invoke: (runtime, root, values) => runtime.taskWorkflowWorktreeCleanupCandidates(root, {
-      olderThan: values["older-than"] ?? "7d", cleanupPolicy: values.policy,
-      allowManualOnly: values["allow-manual-only"], includeProtected: values["include-protected"],
+    invoke: (runtime, root, values) => runtime.cliWorktreeCleanupCandidates(root, {
+      older_than: values["older-than"], cleanup_policy: values.policy,
+      include_protected: values["include-protected"], allow_manual_only: values["allow-manual-only"]
     }),
-    format: (runtime, payload) => runtime.formatWorktreeCleanupCandidates(payload),
   },
   "worktree cleanup": {
+    resultCommand: "worktree.cleanup",
     options: { "older-than": STRING, policy: STRING, "allow-manual-only": BOOLEAN, limit: STRING, "dry-run": BOOLEAN, yes: BOOLEAN },
     positional: [],
-    invoke: (runtime, root, values) => runtime.worktreeCleanup(root, {
-      olderThan: values["older-than"] ?? "7d", cleanupPolicy: values.policy,
-      allowManualOnly: values["allow-manual-only"], limit: nativeSize(values.limit, "--limit"),
-      dryRun: values["dry-run"], yes: values.yes,
+    invoke: (runtime, root, values) => runtime.cliWorktreeCleanup(root, {
+      older_than: values["older-than"], cleanup_policy: values.policy,
+      allow_manual_only: values["allow-manual-only"], limit: nativeSize(values.limit, "--limit"),
+      dry_run: values["dry-run"], apply: values.yes
     }),
-    format: (runtime, payload) => runtime.formatWorktreeCleanup(payload),
   },
   "worktree prune-stale": {
+    resultCommand: "worktree.prune-stale",
     options: { "dry-run": BOOLEAN, yes: BOOLEAN }, positional: [],
-    invoke: (runtime, root, values) => runtime.worktreePruneStale(root, { dryRun: values["dry-run"], yes: values.yes }),
-    format: (runtime, payload) => runtime.formatWorktreePruneStale(payload),
+    invoke: (runtime, root, values) => runtime.cliWorktreePruneStale(root, { dry_run: values["dry-run"], apply: values.yes }),
   },
   "worktree sync": {
+    resultCommand: "worktree.sync",
     options: { all: BOOLEAN, line: STRING, force: BOOLEAN, "dry-run": BOOLEAN },
     positional: ["NAME"], optionalPositionals: 1,
-    invoke: (runtime, root, values, [name]) => runtime.worktreeSync(root, {
-      name, allWorktrees: values.all, lineName: values.line, force: values.force, dryRun: values["dry-run"],
+    invoke: (runtime, root, values, [name]) => runtime.cliWorktreeSync(root, {
+      name, branch_name: values.line, all_worktrees: values.all,
+      force: values.force, dry_run: values["dry-run"]
     }),
-    format: (runtime, payload) => runtime.formatWorktreeSync(payload),
-    exitCode: (runtime, payload, _operation, values) => runtime.worktreeSyncExitCode(payload, values.all ?? false),
   },
   "worktree recreate": {
+    resultCommand: "worktree.recreate",
     options: { "dry-run": BOOLEAN }, positional: ["NAME"], optionalPositionals: 1,
-    invoke: (runtime, root, values, [name]) => runtime.worktreeRecreate(root, { name, dryRun: values["dry-run"] }),
-    format: (runtime, payload) => runtime.formatWorktreeRecreate(payload),
+    invoke: (runtime, root, values, [name]) => runtime.cliWorktreeRecreate(root, { name, dry_run: values["dry-run"] }),
   },
   "worktree recover-task": {
+    resultCommand: "worktree.recover-task",
     options: { change: STRING, remote: STRING, "dry-run": BOOLEAN }, positional: ["TASK_ID"],
-    invoke: (runtime, root, values, [taskId]) => runtime.worktreeRecoverTask(root, taskId, {
-      changeRef: values.change, remoteName: values.remote, dryRun: values["dry-run"],
+    invoke: (runtime, root, values, [task_id]) => runtime.cliWorktreeRecoverTask(root, {
+      task_id, change_ref: values.change, remote_name: values.remote, dry_run: values["dry-run"]
     }),
-    format: (runtime, payload) => runtime.formatWorktreeRecoverTask(payload),
   },
   "worktree restore-owned-head": {
+    resultCommand: "worktree.restore-owned-head",
     options: { "dry-run": BOOLEAN }, positional: ["NAME"], optionalPositionals: 1,
-    invoke: (runtime, root, values, [name]) => runtime.worktreeRestoreOwnedHead(root, { name, dryRun: values["dry-run"] }),
-    format: (runtime, payload) => runtime.formatWorktreeRestoreOwnedHead(payload),
+    invoke: (runtime, root, values, [name]) => runtime.cliWorktreeRestoreOwnedHead(root, { name, dry_run: values["dry-run"] }),
   },
   "worktree rebase": {
+    resultCommand: "worktree.rebase",
     options: { onto: STRING, continue: BOOLEAN, abort: BOOLEAN, "dry-run": BOOLEAN },
     positional: ["NAME"], optionalPositionals: 1,
-    invoke: (runtime, root, values, [name]) => runtime.worktreeRebase(root, {
-      name, ontoLine: values.onto, continueRebase: values.continue,
-      abortRebase: values.abort, dryRun: values["dry-run"],
+    invoke: (runtime, root, values, [name]) => runtime.cliWorktreeRebase(root, {
+      name, onto_branch: values.onto, continue_rebase: values.continue,
+      abort_rebase: values.abort, dry_run: values["dry-run"]
     }),
-    format: (runtime, payload) => runtime.formatWorktreeRebase(payload),
   },
   "worktree remove": {
+    resultCommand: "worktree.remove",
     options: { "all-stale": BOOLEAN, "delete-path": BOOLEAN, force: BOOLEAN, "dry-run": BOOLEAN, yes: BOOLEAN },
     positional: ["NAME"], optionalPositionals: 1, variadic: true,
-    invoke: (runtime, root, values, names) => runtime.worktreeRemove(root, names, {
-      allStale: values["all-stale"], deletePath: values["delete-path"], force: values.force,
-      dryRun: values["dry-run"], yes: values.yes,
+    invoke: (runtime, root, values, names) => runtime.cliWorktreeRemove(root, {
+      names, all_stale: values["all-stale"], delete_path: values["delete-path"],
+      force: values.force, dry_run: values["dry-run"], apply: values.yes
     }),
-    format: (runtime, payload, values, names) => runtime.formatWorktreeRemove(payload,
-      values["all-stale"] ?? false, values["dry-run"] ?? false, names.length > 1),
   },
   "review show": {
-    options: { remote: STRING }, positional: ["TASK_ID"],
-    invoke: (runtime, root, values, [reference]) => runtime.reviewShow(root, reference, values.remote),
-    project: (runtime, payload) => runtime.projectReviewShow(payload),
-    format: (runtime, payload) => runtime.formatReviewShow(payload),
+    options: {"remote":STRING},
+    positional: ["TASK_ID"],
+    invoke: (runtime, root, values, [reference]) => runtime.cliReviewShow(root, reference, values.remote),
   },
   "review team request": {
-    options: { patchset: STRING, note: STRING, remote: STRING, group: { ...STRING, multiple: true } },
+    options: {"patchset":STRING,"note":STRING,"remote":STRING,"group":{"type":"string","multiple":true}},
     positional: ["TASK_ID"],
     validate: (values) => requireOption(values, "group"),
-    invoke: (runtime, root, values, [reference]) => runtime.reviewTeamRequest(root, reference, values.group, {
+    invoke: (runtime, root, values, [reference]) => runtime.cliReviewTeamRequest(root, reference, values.group, {
       patchsetId: values.patchset, note: values.note, remoteName: values.remote,
     }),
-    format: (runtime, payload) => runtime.formatReviewTeamRequest(payload),
   },
   "review team approve": {
-    options: REVIEW_TEAM_OPTIONS, positional: ["TASK_ID"],
-    invoke: (runtime, root, values, [reference]) => runtime.reviewTeamApprove(root, reference, reviewTeamOptions(runtime, values)),
-    format: (runtime, payload) => runtime.formatReviewTeamApprove(payload),
+    options: {"patchset":STRING,"reviewer":STRING,"message":STRING,"remote":STRING},
+    positional: ["TASK_ID"],
+    invoke: (runtime, root, values, [reference]) => runtime.cliReviewTeamApprove(root, reference, reviewTeamOptions(runtime, values)),
   },
   "review team request-changes": {
-    options: REVIEW_TEAM_OPTIONS, positional: ["TASK_ID"],
-    invoke: (runtime, root, values, [reference]) => runtime.reviewTeamRequestChanges(root, reference, reviewTeamOptions(runtime, values)),
-    format: (runtime, payload) => runtime.formatReviewTeamRequestChanges(payload),
+    options: {"patchset":STRING,"reviewer":STRING,"message":STRING,"remote":STRING},
+    positional: ["TASK_ID"],
+    invoke: (runtime, root, values, [reference]) => runtime.cliReviewTeamRequestChanges(root, reference, reviewTeamOptions(runtime, values)),
   },
   "review team comment": {
-    options: REVIEW_TEAM_OPTIONS, positional: ["TASK_ID"],
-    invoke: (runtime, root, values, [reference]) => runtime.reviewTeamComment(root, reference, reviewTeamOptions(runtime, values)),
-    format: (runtime, payload) => runtime.formatReviewTeamComment(payload),
+    options: {"patchset":STRING,"reviewer":STRING,"message":STRING,"remote":STRING},
+    positional: ["TASK_ID"],
+    invoke: (runtime, root, values, [reference]) => runtime.cliReviewTeamComment(root, reference, reviewTeamOptions(runtime, values)),
   },
   "review team defer": {
-    options: REVIEW_TEAM_OPTIONS, positional: ["TASK_ID"],
-    invoke: (runtime, root, values, [reference]) => runtime.reviewTeamDefer(root, reference, reviewTeamOptions(runtime, values)),
-    format: (runtime, payload) => runtime.formatReviewTeamDefer(payload),
+    options: {"patchset":STRING,"reviewer":STRING,"message":STRING,"remote":STRING},
+    positional: ["TASK_ID"],
+    invoke: (runtime, root, values, [reference]) => runtime.cliReviewTeamDefer(root, reference, reviewTeamOptions(runtime, values)),
   },
   "review task approve": {
-    options: REVIEW_TASK_OPTIONS, positional: ["TASK_ID"],
+    options: {"patchset":STRING,"message":STRING,"remote":STRING},
+    positional: ["TASK_ID"],
     validate: (values) => { requireOption(values, "patchset"); requireOption(values, "message"); },
-    invoke: (runtime, root, values, [reference]) => runtime.reviewTaskApprove(root, reference,
+    invoke: (runtime, root, values, [reference]) => runtime.cliReviewTaskApprove(root, reference,
       values.patchset, values.message, values.remote),
-    project: (runtime, operation) => runtime.projectReviewTaskOperation(operation),
-    format: (runtime, operation) => runtime.formatReviewTaskApprove(operation),
   },
   "review task request-changes": {
-    options: REVIEW_TASK_OPTIONS, positional: ["TASK_ID"],
-    invoke: (runtime, root, values, [reference]) => runtime.reviewTaskRequestChanges(root, reference, reviewTaskOptions(runtime, values)),
-    project: (runtime, operation) => runtime.projectReviewTaskOperation(operation),
-    format: (runtime, operation) => runtime.formatReviewTaskRequestChanges(operation),
+    options: {"patchset":STRING,"message":STRING,"remote":STRING},
+    positional: ["TASK_ID"],
+    invoke: (runtime, root, values, [reference]) => runtime.cliReviewTaskRequestChanges(root, reference, reviewTaskOptions(runtime, values)),
   },
   "review task comment": {
-    options: REVIEW_TASK_OPTIONS, positional: ["TASK_ID"],
-    invoke: (runtime, root, values, [reference]) => runtime.reviewTaskComment(root, reference, reviewTaskOptions(runtime, values)),
-    project: (runtime, operation) => runtime.projectReviewTaskOperation(operation),
-    format: (runtime, operation) => runtime.formatReviewTaskComment(operation),
+    options: {"patchset":STRING,"message":STRING,"remote":STRING},
+    positional: ["TASK_ID"],
+    invoke: (runtime, root, values, [reference]) => runtime.cliReviewTaskComment(root, reference, reviewTaskOptions(runtime, values)),
   },
   "review task defer": {
-    options: REVIEW_TASK_OPTIONS, positional: ["TASK_ID"],
-    invoke: (runtime, root, values, [reference]) => runtime.reviewTaskDefer(root, reference, reviewTaskOptions(runtime, values)),
-    project: (runtime, operation) => runtime.projectReviewTaskOperation(operation),
-    format: (runtime, operation) => runtime.formatReviewTaskDefer(operation),
+    options: {"patchset":STRING,"message":STRING,"remote":STRING},
+    positional: ["TASK_ID"],
+    invoke: (runtime, root, values, [reference]) => runtime.cliReviewTaskDefer(root, reference, reviewTaskOptions(runtime, values)),
   },
   "review code submit": {
-    options: { patchset: STRING, message: STRING, reviewer: STRING, remote: STRING }, positional: ["TASK_ID"],
+    options: {"patchset":STRING,"message":STRING,"reviewer":STRING,"remote":STRING},
+    positional: ["TASK_ID"],
     validate: (values) => { requireOption(values, "patchset"); requireOption(values, "message"); },
-    invoke: (runtime, root, values, [reference]) => runtime.reviewCodeSubmit(root, reference,
+    invoke: (runtime, root, values, [reference]) => runtime.cliReviewCodeSubmit(root, reference,
       values.patchset, values.message, {
         reviewer: values.reviewer, remoteName: values.remote,
       }),
-    format: (runtime, payload) => runtime.formatReviewCodeSubmit(payload),
   },
   "review code template": {
-    options: { style: STRING }, positional: [], discoverRepository: true,
+    options: {"style":STRING},
+    positional: [],
     validate: (values) => validateChoice(values.style, "--style", ["inline", "numbered"]),
-    invoke: (runtime, _root, values) => runtime.taskWorkflowReviewCodeTemplate({ style: values.style }),
-    format: (runtime, payload) => runtime.formatReviewCodeTemplate(payload),
+    invoke: (runtime, root, values) => runtime.cliReviewCodeTemplate(root, { style: values.style }),
   },
   "attest put": {
-    options: {
-      tests: STRING, lint: STRING, security: STRING, license: STRING,
-      "author-mode": STRING, model: STRING, remote: STRING,
-    },
+    options: {"tests":STRING,"lint":STRING,"security":STRING,"license":STRING,"author-mode":STRING,"model":STRING,"remote":STRING},
     positional: ["PATCHSET_ID"],
-    invoke: (runtime, root, values, [reference]) => runtime.taskWorkflowAttestPut(root, {
+    invoke: (runtime, root, values, [reference]) => runtime.cliAttestPut(root, {
       patchsetId: reference,
       tests: values.tests, lint: values.lint, security: values.security, license: values.license,
       authorMode: values["author-mode"], model: values.model, remoteName: values.remote,
     }),
-    format: (runtime, payload) => runtime.formatAttestPut(payload),
   },
   "attest show": {
-    options: { remote: STRING }, positional: ["PATCHSET_ID"],
-    invoke: (runtime, root, values, [reference]) => runtime.taskWorkflowAttestShow(root, reference, {
+    options: {"remote":STRING},
+    positional: ["PATCHSET_ID"],
+    invoke: (runtime, root, values, [reference]) => runtime.cliAttestShow(root, reference, {
       remoteName: values.remote,
     }),
-    format: (runtime, payload) => runtime.formatAttestShow(payload),
   },
   "policy eval": {
-    options: { remote: STRING }, positional: ["PATCHSET_ID"],
-    invoke: (runtime, root, values, [reference]) => runtime.taskWorkflowPolicyEval(root, reference, {
+    options: {"remote":STRING},
+    positional: ["PATCHSET_ID"],
+    invoke: (runtime, root, values, [reference]) => runtime.cliPolicyEval(root, reference, {
       remoteName: values.remote,
     }),
-    format: (runtime, payload) => runtime.formatPolicyEval(payload),
   },
   "policy show": {
-    options: { remote: STRING }, positional: ["PATCHSET_ID"],
-    invoke: (runtime, root, values, [reference]) => runtime.taskWorkflowPolicyShow(root, reference, {
+    options: {"remote":STRING},
+    positional: ["PATCHSET_ID"],
+    invoke: (runtime, root, values, [reference]) => runtime.cliPolicyShow(root, reference, {
       remoteName: values.remote,
     }),
-    project: (runtime, payload) => runtime.projectPolicyShow(payload),
-    format: (runtime, payload) => runtime.formatPolicyShow(payload),
   },
   "policy waive": {
-    options: { rule: STRING, reason: STRING, "expires-at": STRING, remote: STRING },
+    options: {"rule":STRING,"reason":STRING,"expires-at":STRING,"remote":STRING},
     positional: ["PATCHSET_ID"],
     validate: (values) => { requireOption(values, "rule"); requireOption(values, "reason"); },
-    invoke: (runtime, root, values, [reference]) => runtime.taskWorkflowPolicyWaive(root,
+    invoke: (runtime, root, values, [reference]) => runtime.cliPolicyWaive(root,
       reference, values.rule, values.reason, {
         expiresAt: values["expires-at"], remoteName: values.remote,
       }),
-    format: (runtime, payload) => runtime.formatPolicyWaive(payload),
   },
   "tag create": {
+    resultCommand: "tag.create",
     options: { snapshot: STRING, message: STRING }, positional: ["NAME"],
     validate: (values) => requireOption(values, "message"),
-    invoke: (runtime, root, values, [name]) => runtime.tagCreate(root, name, values.message, values.snapshot),
-    format: (runtime, payload) => runtime.formatTagCreate(payload),
+    invoke: (runtime, root, values, [name]) => runtime.cliTagCreate(root, { name, commit_id: values.snapshot, message: values.message }),
   },
   "tag list": {
+    resultCommand: "tag.list",
     options: {}, positional: [],
-    invoke: (runtime, root) => runtime.tagList(root),
-    format: (runtime, payload) => runtime.formatTagList(payload),
+    invoke: (runtime, root) => runtime.cliTagList(root, {}),
   },
   "tag show": {
+    resultCommand: "tag.show",
     options: {}, positional: ["NAME"],
-    invoke: (runtime, root, _values, [name]) => runtime.tagShow(root, name),
-    format: (runtime, payload) => runtime.formatTagShow(payload),
+    invoke: (runtime, root, _values, [name]) => runtime.cliTagShow(root, { name }),
   },
   "tag delete": {
+    resultCommand: "tag.delete",
     options: {}, positional: ["NAME"],
-    invoke: (runtime, root, _values, [name]) => runtime.tagDelete(root, name),
-    format: (runtime, payload) => runtime.formatTagDelete(payload),
+    invoke: (runtime, root, _values, [name]) => runtime.cliTagDelete(root, { name }),
   },
   "stash save": {
+    resultCommand: "stash.save",
     options: { message: STRING, "keep-workspace": BOOLEAN }, positional: [],
-    invoke: (runtime, root, values) => runtime.stashSave(root, {
-      message: values.message, keepWorkspace: values["keep-workspace"],
-    }),
-    format: (runtime, payload) => runtime.formatStashSave(payload),
+    invoke: (runtime, root, values) => runtime.cliStashSave(root, { message: values.message, keep_workspace: values["keep-workspace"] }),
   },
   "stash list": {
+    resultCommand: "stash.list",
     options: {}, positional: [],
-    invoke: (runtime, root) => runtime.taskWorkflowStashList(root),
-    format: (runtime, payload) => runtime.formatStashList(payload),
+    invoke: (runtime, root) => runtime.cliStashList(root, {}),
   },
   "stash show": {
+    resultCommand: "stash.show",
     options: {}, positional: ["STASH_ID"],
-    invoke: (runtime, root, _values, [stashId]) => runtime.taskWorkflowStashShow(root, stashId),
-    format: (runtime, payload) => runtime.formatStashShow(payload),
+    invoke: (runtime, root, _values, [stash_id]) => runtime.cliStashShow(root, { stash_id }),
   },
   "stash apply": {
+    resultCommand: "stash.apply",
     options: { force: BOOLEAN }, positional: ["STASH_ID"],
-    invoke: (runtime, root, values, [stashId]) => runtime.stashApply(root, stashId, values.force),
-    format: (runtime, payload) => runtime.formatStashApply(payload),
+    invoke: (runtime, root, values, [stash_id]) => runtime.cliStashApply(root, { stash_id, force: values.force }),
   },
   "stash pop": {
+    resultCommand: "stash.pop",
     options: { force: BOOLEAN }, positional: ["STASH_ID"],
-    invoke: (runtime, root, values, [stashId]) => runtime.stashPop(root, stashId, values.force),
-    format: (runtime, payload) => runtime.formatStashPop(payload),
+    invoke: (runtime, root, values, [stash_id]) => runtime.cliStashPop(root, { stash_id, force: values.force }),
   },
   "stash drop": {
+    resultCommand: "stash.drop",
     options: {}, positional: ["STASH_ID"],
-    invoke: (runtime, root, _values, [stashId]) => runtime.stashDrop(root, stashId),
-    format: (runtime, payload) => runtime.formatStashDrop(payload),
+    invoke: (runtime, root, _values, [stash_id]) => runtime.cliStashDrop(root, { stash_id }),
   },
   "snapshot list": {
+    resultCommand: "commit.list",
     options: { all: BOOLEAN }, positional: [],
-    invoke: (runtime, root) => runtime.taskWorkflowSnapshotList(root),
-    project: (runtime, payload, values) => runtime.projectSnapshotList(payload, values.all ?? false),
-    format: (runtime, payload, values) => runtime.formatSnapshotList(payload, values.all ?? false),
+    invoke: (runtime, root, values) => runtime.cliCommitList(root, {
+      all: values.all
+    }),
+
   },
   "snapshot diff": {
-    options: { "include-text": BOOLEAN, "max-bytes": STRING },
+    resultCommand: "commit.diff",
+    options: { "max-bytes": STRING },
     positional: ["OLD_SNAPSHOT_OR_TAG", "NEW_SNAPSHOT_OR_TAG"],
-    invoke: (runtime, root, values, [older, newer]) => {
-      if (values["max-bytes"] !== undefined && !values["include-text"]) {
-        throw new TerminalUsageError("--max-bytes requires --include-text");
-      }
-      return runtime.snapshotDiff(root, older, newer, {
-        includeText: values["include-text"], maxBytes: positiveNativeSize(values["max-bytes"], "--max-bytes"),
-      });
-    },
-    format: (runtime, payload) => runtime.formatSnapshotDiff(payload),
+    invoke: (runtime, root, values, [old_commit_id, new_commit_id]) => runtime.cliCommitDiff(root, {
+      old_commit_id,
+      new_commit_id,
+      max_bytes: positiveNativeSize(values['max-bytes'], '--max-bytes')
+    }),
   },
   "snapshot revert": {
+    resultCommand: "commit.revert",
     options: { force: BOOLEAN, "dry-run": BOOLEAN }, positional: ["SNAPSHOT_OR_TAG"],
-    invoke: (runtime, root, values, [selector]) => runtime.snapshotRevert(root, selector, {
-      force: values.force, dryRun: values["dry-run"],
+    invoke: (runtime, root, values, [commit_id]) => runtime.cliCommitRevert(root, {
+      commit_id,
+      force: values.force,
+      dry_run: values['dry-run']
     }),
-    format: (runtime, payload) => runtime.formatSnapshotRevert(payload),
   },
   "snapshot replay": {
+    resultCommand: "commit.replay",
     options: { onto: STRING, force: BOOLEAN, "dry-run": BOOLEAN }, positional: ["SNAPSHOT_OR_TAG"],
-    invoke: (runtime, root, values, [selector]) => runtime.snapshotReplay(root, selector, values.onto, {
-      force: values.force, dryRun: values["dry-run"],
+    invoke: (runtime, root, values, [commit_id]) => runtime.cliCommitReplay(root, {
+      commit_id,
+      onto_branch: values.onto,
+      force: values.force,
+      dry_run: values['dry-run']
     }),
-    format: (runtime, payload) => runtime.formatSnapshotReplay(payload),
   },
   "snapshot restore-lines": {
+    resultCommand: "commit.restore-lines",
     options: { line: STRING, start: STRING, end: STRING, yes: BOOLEAN },
     positional: ["SNAPSHOT_ID", "PATH"],
-    invoke: (runtime, root, values, [snapshotId, path]) => {
-      if (values.line !== undefined && (values.start !== undefined || values.end !== undefined)) {
-        throw new TerminalUsageError("--line conflicts with --start and --end");
-      }
-      if ((values.start === undefined) !== (values.end === undefined)) {
-        throw new TerminalUsageError("--start and --end require each other");
-      }
-      return runtime.taskWorkflowSnapshotRestoreLines(root, snapshotId, path, {
-        line: positiveNativeSize(values.line, "--line"),
-        startLine: positiveNativeSize(values.start, "--start"),
-        endLine: positiveNativeSize(values.end, "--end"), yes: values.yes,
-      });
-    },
-    format: (runtime, payload) => runtime.formatSnapshotRestoreLines(payload),
+    invoke: (runtime, root, values, [commit_id, path]) => runtime.cliCommitRestoreLines(root, {
+      commit_id,
+      path,
+      line: positiveNativeSize(values.line, '--line'),
+      start_line: positiveNativeSize(values.start, '--start'),
+      end_line: positiveNativeSize(values.end, '--end'),
+      apply: values.yes
+    }),
   },
   "snapshot ancestry": {
+    resultCommand: "commit.ancestry",
     options: {
       ancestors: BOOLEAN, descendants: BOOLEAN, "first-parent": BOOLEAN,
       "max-depth": STRING, limit: STRING, all: BOOLEAN,
     },
     positional: ["SNAPSHOT_OR_TAG"],
-    queryError: true,
-    invoke: (runtime, root, values, [selector]) => {
-      if (values.ancestors && values.descendants) {
-        throw new TerminalUsageError("--ancestors conflicts with --descendants");
-      }
-      return runtime.snapshotAncestry(root, selector, {
-        descendants: values.descendants, firstParent: values["first-parent"],
-        maxDepth: positiveNativeSize(values["max-depth"], "--max-depth"),
-        limit: positiveNativeSize(values.limit, "--limit"),
-      });
-    },
-    format: (runtime, payload, values) => runtime.formatSnapshotAncestry(payload, values.all ?? false),
+    invoke: (runtime, root, values, [commit_id]) => runtime.cliCommitAncestry(root, {
+      commit_id,
+      descendants: values.descendants,
+      first_parent: values['first-parent'],
+      max_depth: positiveNativeSize(values['max-depth'], '--max-depth'),
+      limit: positiveNativeSize(values.limit, '--limit')
+    }),
   },
   "snapshot is-ancestor": {
+    resultCommand: "commit.is-ancestor",
     options: {}, positional: ["OLDER_SNAPSHOT_OR_TAG", "NEWER_SNAPSHOT_OR_TAG"],
-    queryError: true,
-    invoke: (runtime, root, _values, [older, newer]) => runtime.snapshotIsAncestor(root, older, newer),
-    payload: (result) => result.payload,
-    format: (runtime, payload) => runtime.formatSnapshotIsAncestor(payload),
-    exitCode: (_runtime, _payload, result) => result.exitCode,
+    invoke: (runtime, root, _values, [older_commit_id, newer_commit_id]) => runtime.cliCommitIsAncestor(root, {
+      older_commit_id,
+      newer_commit_id
+    }),
+
   },
   "snapshot merge-base": {
+    resultCommand: "commit.merge-base",
     options: { all: BOOLEAN }, positional: ["LEFT_SNAPSHOT_OR_TAG", "RIGHT_SNAPSHOT_OR_TAG"],
-    queryError: true,
-    invoke: (runtime, root, values, [left, right]) => runtime.snapshotMergeBase(root, left, right, values.all ?? false),
-    payload: (result) => result.payload,
-    format: (runtime, payload) => runtime.formatSnapshotMergeBase(payload),
-    exitCode: (_runtime, _payload, result) => result.exitCode,
+    invoke: (runtime, root, values, [left_commit_id, right_commit_id]) => runtime.cliCommitMergeBase(root, {
+      left_commit_id,
+      right_commit_id,
+      all: values.all
+    }),
+
   },
   "snapshot show": {
+    resultCommand: "commit.show",
     options: { files: BOOLEAN }, positional: ["SNAPSHOT_OR_TAG"],
-    invoke: (runtime, root, values, [selector]) => runtime.inspectSnapshot(root, selector, !values.json),
-    payload: (inspection) => inspection.payload,
-    format: (runtime, _payload, values, _positionals, _context, inspection) =>
-      runtime.formatSnapshotShow(inspection, values.files ?? false),
+    invoke: (runtime, root, values, [commit_id]) => runtime.cliCommitShow(root, {
+      commit_id,
+      files: values.files
+    }),
+
   },
   "snapshot create": CAPTURE,
-  commit: CAPTURE,
+  "commit": CAPTURE,
+  "current-source-cache run-cli": {"options":{},"positional":[],"variadic":true},
 });
 
 // Frozen scalar syntax belongs to the frontend; values never dispatch a Rust command.
 const SCALAR_ARGUMENTS = Object.freeze({
-  "binary-db upgrade-u64-seconds": {
-    "repo-root": {"kind": "path", "label": "--repo-root <REPO_ROOT>"},
-    "generation-root": {"kind": "path", "label": "--generation-root <GENERATION_ROOT>"},
-  },
-  "binary-db agent-pool50": {
-    "repo-root": {"kind": "path", "label": "--repo-root <REPO_ROOT>"},
-    "generation-root": {"kind": "path", "label": "--generation-root <GENERATION_ROOT>"},
-  },
-  "line cleanup": {
-    "limit": {"kind": "usize", "label": "--limit <LIMIT>"},
-  },
-  "git migrate": {
-    "staging-root": {"kind": "path", "label": "--staging-root <PATH>"},
-  },
-  "git restore": {
-    "target": {"kind": "path", "label": "--target <TARGET>"},
-  },
-  "git mirror": {
-    "direction": {"kind": "choice", "label": "--direction <DIRECTION>", "choices": ["inbound", "outbound", "bidirectional"]},
-  },
-  "blame": {
-    "line": {"kind": "line", "label": "--line <LINE>"},
-    "start": {"kind": "line", "label": "--start <START_LINE>"},
-    "end": {"kind": "line", "label": "--end <END_LINE>"},
-    "patchset": {"kind": "patchset", "label": "--patchset <PATCHSET_ID>"},
-  },
-  "remote recover-head": {
-    "jobs": {"kind": "jobs", "label": "--jobs <JOBS>"},
-  },
-  "current-source-cache contract": {
-    "namespace-root": {"kind": "path", "label": "--namespace-root <NAMESPACE_ROOT>"},
-    "core-repo-root": {"kind": "path", "label": "--core-repo-root <CORE_REPO_ROOT>"},
-  },
-  "current-source-cache mark-building": {
-    "namespace-root": {"kind": "path", "label": "--namespace-root <NAMESPACE_ROOT>"},
-    "core-repo-root": {"kind": "path", "label": "--core-repo-root <CORE_REPO_ROOT>"},
-    "source-mtime-ns": {"kind": "u64", "label": "--source-mtime-ns <SOURCE_MTIME_NS>"},
-  },
-  "current-source-cache activate": {
-    "namespace-root": {"kind": "path", "label": "--namespace-root <NAMESPACE_ROOT>"},
-    "core-repo-root": {"kind": "path", "label": "--core-repo-root <CORE_REPO_ROOT>"},
-    "source-mtime-ns": {"kind": "u64", "label": "--source-mtime-ns <SOURCE_MTIME_NS>"},
-    "owner-pid": {"kind": "u32", "label": "--owner-pid <OWNER_PID>"},
-  },
-  "current-source-cache release-lease": {
-    "lease-path": {"kind": "path", "label": "--lease-path <LEASE_PATH>"},
-    "namespace-root": {"kind": "path", "label": "--namespace-root <NAMESPACE_ROOT>"},
-  },
-  "current-source-cache prune": {
-    "namespace-root": {"kind": "path", "label": "--namespace-root <NAMESPACE_ROOT>"},
-    "now": {"kind": "f64", "label": "--now <NOW>"},
-    "idle-ttl-seconds": {"kind": "u64", "label": "--idle-ttl-seconds <IDLE_TTL_SECONDS>"},
-    "build-stale-seconds": {"kind": "u64", "label": "--build-stale-seconds <BUILD_STALE_SECONDS>"},
-    "max-bytes": {"kind": "u64", "label": "--max-bytes <MAX_BYTES>"},
-  },
-  "current-source-cache seed-canonical": {
-    "namespace-root": {"kind": "path", "label": "--namespace-root <NAMESPACE_ROOT>"},
-    "core-repo-root": {"kind": "path", "label": "--core-repo-root <CORE_REPO_ROOT>"},
-    "repo-root": {"kind": "path", "label": "--repo-root <REPO_ROOT>"},
-    "canonical-repo-root": {"kind": "path", "label": "--canonical-repo-root <CANONICAL_REPO_ROOT>"},
-    "core-source-mtime-ns": {"kind": "u64", "label": "--core-source-mtime-ns <CORE_SOURCE_MTIME_NS>"},
-  },
-  "current-source-cache extension-fresh": {
-    "metadata-path": {"kind": "path", "label": "--metadata-path <METADATA_PATH>"},
-    "extension-path": {"kind": "path", "label": "--extension-path <EXTENSION_PATH>"},
-    "source-mtime-ns": {"kind": "u64", "label": "--source-mtime-ns <SOURCE_MTIME_NS>"},
-  },
-  "current-source-cache binary-fresh": {
-    "metadata-path": {"kind": "path", "label": "--metadata-path <METADATA_PATH>"},
-    "binary-path": {"kind": "path", "label": "--binary-path <BINARY_PATH>"},
-    "source-mtime-ns": {"kind": "u64", "label": "--source-mtime-ns <SOURCE_MTIME_NS>"},
-  },
-  "current-source-cache core-fingerprint": {
-    "#0": {"kind": "path", "label": "<REPO_ROOT>"},
-  },
-  "current-source-cache server-fingerprint": {
-    "#0": {"kind": "path", "label": "<REPO_ROOT>"},
-  },
-  "current-source-cache core-mtime": {
-    "#0": {"kind": "path", "label": "<REPO_ROOT>"},
-  },
-  "current-source-cache server-mtime": {
-    "#0": {"kind": "path", "label": "<REPO_ROOT>"},
-  },
-  "release candidate create": {
-    "channel": {"kind": "choice", "label": "--channel <CHANNEL>", "choices": ["rc", "stable"]},
-    "public-source-root": {"kind": "path", "label": "--public-source-root <DIR>"},
-  },
-  "release check": {
-    "receipts": {"kind": "path", "label": "--receipts <DIR>"},
-    "public-source-root": {"kind": "path", "label": "--public-source-root <DIR>"},
-  },
-  "release build": {
-    "receipts": {"kind": "path", "label": "--receipts <DIR>"},
-    "public-source-root": {"kind": "path", "label": "--public-source-root <DIR>"},
-    "native-matrix-dir": {"kind": "path", "label": "--native-matrix-dir <DIR>"},
-    "native-command-dir": {"kind": "path", "label": "--native-command-dir <DIR>"},
-  },
-  "release native-source": {
-    "source-dir": {"kind": "path", "label": "--source-dir <DIR>"},
-    "rustc-path": {"kind": "path", "label": "--rustc-path <PATH>"},
-  },
-  "release native-bundle": {
-    "native-matrix-dir": {"kind": "path", "label": "--native-matrix-dir <DIR>"},
-  },
-  "release package": {
-    "channel": {"kind": "choice", "label": "--channel <CHANNEL>", "choices": ["homebrew", "apt", "winget", "pypi", "npm"]},
-    "public-source-root": {"kind": "path", "label": "--public-source-root <DIR>"},
-  },
-  "release show": {
-    "public-source-root": {"kind": "path", "label": "--public-source-root <DIR>"},
-  },
-  "release promote": {
-    "channel": {"kind": "choice", "label": "--channel <CHANNEL>", "choices": ["rc", "stable"]},
-    "public-source-root": {"kind": "path", "label": "--public-source-root <DIR>"},
-  },
-  "repo jobs": {
-    "worker-job-index": {"kind": "u32", "label": "--worker-job-index <INDEX>"},
-    "state": {"kind": "choice", "label": "--state <STATE>", "choices": ["queued", "running", "succeeded", "failed"]},
-    "limit": {"kind": "jobLimit", "label": "--limit <COUNT>"},
-  },
-  "config set": {
-    "agent-teams": {"kind": "choice", "label": "--agent-teams <AGENT_TEAMS>", "choices": ["enabled", "disabled"]},
-    "plan-style": {"kind": "choice", "label": "--plan-style <PLAN_STYLE>", "choices": ["concise", "detailed"]},
-    "sprint": {"kind": "choice", "label": "--sprint <SPRINT>", "choices": ["on", "off"]},
-    "default-author-mode": {"kind": "choice", "label": "--default-author-mode <DEFAULT_AUTHOR_MODE>", "choices": ["human_only", "human_with_ai_assist", "ai_with_human_review", "ai_only_experimental"]},
-    "task-review": {"kind": "choice", "label": "--task-review <TASK_REVIEW>", "choices": ["required", "automatic"]},
-    "task-worktree-main-seed-ram-max-bytes": {"kind": "i64", "label": "--task-worktree-main-seed-ram-max-bytes <TASK_WORKTREE_MAIN_SEED_RAM_MAX_BYTES>"},
-  },
-  "config unset": {
-    "#0": {"kind": "choice", "label": "<KEY>", "choices": ["plan-language", "plan-style", "default-author-mode", "default-model", "task-review", "task-worktree-alias-root", "task-worktree-main-seed-ram-max-bytes", "id-namespace-prefix", "user-name", "user-email", "post-finish-hooks"]},
-  },
-  "team session ensure": {
-    "agent": {"kind": "u32", "label": "--agent <AGENT>"},
-    "role": {"kind": "u32", "label": "--role <ROLE>"},
-  },
-  "plan sync": {
-    "#0": {"kind": "path", "label": "<TARGET>"},
-  },
-  "task start": {
-    "edit-root": {"kind": "path", "label": "--edit-root <ABSOLUTE_PATH>"},
-  },
-  "task quick": {
-    "edit-root": {"kind": "path", "label": "--edit-root <ABSOLUTE_PATH>"},
-  },
-  "snapshot create": {
-    "#0": {"kind": "authoring", "label": "<TASK_ID>"},
-  },
-  "snapshot diff": {
-    "max-bytes": {"kind": "positive", "label": "--max-bytes <BYTES>"},
-  },
-  "snapshot restore-lines": {
-    "line": {"kind": "line", "label": "--line <LINE>"},
-    "start": {"kind": "line", "label": "--start <START_LINE>"},
-    "end": {"kind": "line", "label": "--end <END_LINE>"},
-  },
-  "snapshot ancestry": {
-    "max-depth": {"kind": "positive", "label": "--max-depth <DEPTH>"},
-    "limit": {"kind": "positive", "label": "--limit <COUNT>"},
-  },
-  "commit": {
-    "#0": {"kind": "authoring", "label": "<TASK_ID>"},
-  },
-  "patchset publish": {
-    "#0": {"kind": "work", "label": "<TASK_ID>"},
-    "author-mode": {"kind": "choice", "label": "--author-mode <MODE>", "choices": ["human_only", "human_with_ai_assist", "ai_with_human_review", "ai_only_experimental"]},
-  },
-  "patchset list": {
-    "#0": {"kind": "work", "label": "<TASK_ID>"},
-  },
-  "patchset show": {
-    "#0": {"kind": "patchset", "label": "<PATCHSET_ID>"},
-  },
-  "patchset select": {
-    "#0": {"kind": "patchset", "label": "<PATCHSET_ID>"},
-  },
-  "patchset ci-status": {
-    "#0": {"kind": "patchset", "label": "<PATCHSET_ID>"},
-  },
-  "patchset rerun-ci": {
-    "#0": {"kind": "patchset", "label": "<PATCHSET_ID>"},
-  },
-  "review team request": {
-    "patchset": {"kind": "patchset", "label": "--patchset <PATCHSET_ID>"},
-  },
-  "review team approve": {
-    "patchset": {"kind": "patchset", "label": "--patchset <PATCHSET_ID>"},
-  },
-  "review team request-changes": {
-    "patchset": {"kind": "patchset", "label": "--patchset <PATCHSET_ID>"},
-  },
-  "review team comment": {
-    "patchset": {"kind": "patchset", "label": "--patchset <PATCHSET_ID>"},
-  },
-  "review team defer": {
-    "patchset": {"kind": "patchset", "label": "--patchset <PATCHSET_ID>"},
-  },
-  "review task approve": {
-    "patchset": {"kind": "review", "label": "--patchset <PATCHSET_ID>"},
-  },
-  "review task request-changes": {
-    "patchset": {"kind": "review", "label": "--patchset <PATCHSET_ID>"},
-  },
-  "review task comment": {
-    "patchset": {"kind": "review", "label": "--patchset <PATCHSET_ID>"},
-  },
-  "review task defer": {
-    "patchset": {"kind": "review", "label": "--patchset <PATCHSET_ID>"},
-  },
-  "review code submit": {
-    "patchset": {"kind": "patchset", "label": "--patchset <PATCHSET_ID>"},
-  },
-  "review code template": {
-    "style": {"kind": "choice", "label": "--style <STYLE>", "choices": ["inline", "numbered"]},
-  },
-  "attest put": {
-    "#0": {"kind": "patchset", "label": "<PATCHSET_ID>"},
-  },
-  "attest show": {
-    "#0": {"kind": "patchset", "label": "<PATCHSET_ID>"},
-  },
-  "policy eval": {
-    "#0": {"kind": "patchset", "label": "<PATCHSET_ID>"},
-  },
-  "policy show": {
-    "#0": {"kind": "patchset", "label": "<PATCHSET_ID>"},
-  },
-  "policy waive": {
-    "#0": {"kind": "patchset", "label": "<PATCHSET_ID>"},
-  },
-  "worktree cleanup": {
-    "limit": {"kind": "usize", "label": "--limit <COUNT>"},
-  },
-  "workflow reconcile": {
-    "limit": {"kind": "usize", "label": "--limit <LIMIT>"},
-  },
-  "workflow ready": {
-    "author-mode": {"kind": "choice", "label": "--author-mode <AUTHOR_MODE>", "choices": ["human_only", "human_with_ai_assist", "ai_with_human_review", "ai_only_experimental"]},
-    "expected-identity": {"kind": "path", "label": "--expected-identity <PATH>"},
-  },
-  "workflow finish": {
-    "expected-identity": {"kind": "path", "label": "--expected-identity <PATH>"},
-  },
+  "binary-db upgrade-u64-seconds": {"repo-root":{"kind":"path","label":"--repo-root <REPO_ROOT>"},"generation-root":{"kind":"path","label":"--generation-root <GENERATION_ROOT>"}},
+  "binary-db agent-pool50": {"repo-root":{"kind":"path","label":"--repo-root <REPO_ROOT>"},"generation-root":{"kind":"path","label":"--generation-root <GENERATION_ROOT>"}},
+  "line cleanup": {"limit":{"kind":"usize","label":"--limit <LIMIT>"}},
+  "git migrate": {"staging-root":{"kind":"path","label":"--staging-root <PATH>"}},
+  "git restore": {"target":{"kind":"path","label":"--target <TARGET>"}},
+  "git mirror": {"direction":{"kind":"choice","label":"--direction <DIRECTION>","choices":["inbound","outbound","bidirectional"]}},
+  "blame": {"line":{"kind":"line","label":"--line <LINE>"},"start":{"kind":"line","label":"--start <START_LINE>"},"end":{"kind":"line","label":"--end <END_LINE>"},"patchset":{"kind":"patchset","label":"--patchset <PATCHSET_ID>"}},
+  "remote recover-head": {"jobs":{"kind":"jobs","label":"--jobs <JOBS>"}},
+  "current-source-cache contract": {"namespace-root":{"kind":"path","label":"--namespace-root <NAMESPACE_ROOT>"},"core-repo-root":{"kind":"path","label":"--core-repo-root <CORE_REPO_ROOT>"}},
+  "current-source-cache mark-building": {"namespace-root":{"kind":"path","label":"--namespace-root <NAMESPACE_ROOT>"},"core-repo-root":{"kind":"path","label":"--core-repo-root <CORE_REPO_ROOT>"},"source-mtime-ns":{"kind":"u64","label":"--source-mtime-ns <SOURCE_MTIME_NS>"}},
+  "current-source-cache activate": {"namespace-root":{"kind":"path","label":"--namespace-root <NAMESPACE_ROOT>"},"core-repo-root":{"kind":"path","label":"--core-repo-root <CORE_REPO_ROOT>"},"source-mtime-ns":{"kind":"u64","label":"--source-mtime-ns <SOURCE_MTIME_NS>"},"owner-pid":{"kind":"u32","label":"--owner-pid <OWNER_PID>"}},
+  "current-source-cache release-lease": {"lease-path":{"kind":"path","label":"--lease-path <LEASE_PATH>"},"namespace-root":{"kind":"path","label":"--namespace-root <NAMESPACE_ROOT>"}},
+  "current-source-cache prune": {"namespace-root":{"kind":"path","label":"--namespace-root <NAMESPACE_ROOT>"},"now":{"kind":"f64","label":"--now <NOW>"},"idle-ttl-seconds":{"kind":"u64","label":"--idle-ttl-seconds <IDLE_TTL_SECONDS>"},"build-stale-seconds":{"kind":"u64","label":"--build-stale-seconds <BUILD_STALE_SECONDS>"},"max-bytes":{"kind":"u64","label":"--max-bytes <MAX_BYTES>"}},
+  "current-source-cache seed-canonical": {"namespace-root":{"kind":"path","label":"--namespace-root <NAMESPACE_ROOT>"},"core-repo-root":{"kind":"path","label":"--core-repo-root <CORE_REPO_ROOT>"},"repo-root":{"kind":"path","label":"--repo-root <REPO_ROOT>"},"canonical-repo-root":{"kind":"path","label":"--canonical-repo-root <CANONICAL_REPO_ROOT>"},"core-source-mtime-ns":{"kind":"u64","label":"--core-source-mtime-ns <CORE_SOURCE_MTIME_NS>"}},
+  "current-source-cache extension-fresh": {"metadata-path":{"kind":"path","label":"--metadata-path <METADATA_PATH>"},"extension-path":{"kind":"path","label":"--extension-path <EXTENSION_PATH>"},"source-mtime-ns":{"kind":"u64","label":"--source-mtime-ns <SOURCE_MTIME_NS>"}},
+  "current-source-cache binary-fresh": {"metadata-path":{"kind":"path","label":"--metadata-path <METADATA_PATH>"},"binary-path":{"kind":"path","label":"--binary-path <BINARY_PATH>"},"source-mtime-ns":{"kind":"u64","label":"--source-mtime-ns <SOURCE_MTIME_NS>"}},
+  "current-source-cache core-fingerprint": {"#0":{"kind":"path","label":"<REPO_ROOT>"}},
+  "current-source-cache server-fingerprint": {"#0":{"kind":"path","label":"<REPO_ROOT>"}},
+  "current-source-cache core-mtime": {"#0":{"kind":"path","label":"<REPO_ROOT>"}},
+  "current-source-cache server-mtime": {"#0":{"kind":"path","label":"<REPO_ROOT>"}},
+  "release candidate create": {"channel":{"kind":"choice","label":"--channel <CHANNEL>","choices":["rc","stable"]},"public-source-root":{"kind":"path","label":"--public-source-root <DIR>"}},
+  "release check": {"receipts":{"kind":"path","label":"--receipts <DIR>"},"public-source-root":{"kind":"path","label":"--public-source-root <DIR>"}},
+  "release build": {"receipts":{"kind":"path","label":"--receipts <DIR>"},"public-source-root":{"kind":"path","label":"--public-source-root <DIR>"},"native-matrix-dir":{"kind":"path","label":"--native-matrix-dir <DIR>"},"native-command-dir":{"kind":"path","label":"--native-command-dir <DIR>"}},
+  "release native-source": {"source-dir":{"kind":"path","label":"--source-dir <DIR>"},"rustc-path":{"kind":"path","label":"--rustc-path <PATH>"}},
+  "release native-bundle": {"native-matrix-dir":{"kind":"path","label":"--native-matrix-dir <DIR>"}},
+  "release package": {"channel":{"kind":"choice","label":"--channel <CHANNEL>","choices":["homebrew","apt","winget","pypi","npm"]},"public-source-root":{"kind":"path","label":"--public-source-root <DIR>"}},
+  "release show": {"public-source-root":{"kind":"path","label":"--public-source-root <DIR>"}},
+  "release promote": {"channel":{"kind":"choice","label":"--channel <CHANNEL>","choices":["rc","stable"]},"public-source-root":{"kind":"path","label":"--public-source-root <DIR>"}},
+  "repo jobs": {"worker-job-index":{"kind":"u32","label":"--worker-job-index <INDEX>"},"state":{"kind":"choice","label":"--state <STATE>","choices":["queued","running","succeeded","failed"]},"limit":{"kind":"jobLimit","label":"--limit <COUNT>"}},
+  "config set": {"agent-teams":{"kind":"choice","label":"--agent-teams <AGENT_TEAMS>","choices":["enabled","disabled"]},"plan-style":{"kind":"choice","label":"--plan-style <PLAN_STYLE>","choices":["concise","detailed"]},"sprint":{"kind":"choice","label":"--sprint <SPRINT>","choices":["on","off"]},"default-author-mode":{"kind":"choice","label":"--default-author-mode <DEFAULT_AUTHOR_MODE>","choices":["human_only","human_with_ai_assist","ai_with_human_review","ai_only_experimental"]},"task-review":{"kind":"choice","label":"--task-review <TASK_REVIEW>","choices":["required","automatic"]},"task-worktree-main-seed-ram-max-bytes":{"kind":"i64","label":"--task-worktree-main-seed-ram-max-bytes <TASK_WORKTREE_MAIN_SEED_RAM_MAX_BYTES>"}},
+  "config unset": {"#0":{"kind":"choice","label":"<KEY>","choices":["plan-language","plan-style","default-author-mode","default-model","task-review","task-worktree-alias-root","task-worktree-main-seed-ram-max-bytes","id-namespace-prefix","user-name","user-email","post-finish-hooks"]}},
+  "team session ensure": {"agent":{"kind":"u32","label":"--agent <AGENT>"},"role":{"kind":"u32","label":"--role <ROLE>"}},
+  "plan sync": {"#0":{"kind":"path","label":"<TARGET>"}},
+  "task start": {"edit-root":{"kind":"path","label":"--edit-root <ABSOLUTE_PATH>"}},
+  "task quick": {"edit-root":{"kind":"path","label":"--edit-root <ABSOLUTE_PATH>"}},
+  "snapshot create": {"#0":{"kind":"authoring","label":"<TASK_ID>"}},
+  "snapshot diff": {"max-bytes":{"kind":"positive","label":"--max-bytes <BYTES>"}},
+  "snapshot restore-lines": {"line":{"kind":"line","label":"--line <LINE>"},"start":{"kind":"line","label":"--start <START_LINE>"},"end":{"kind":"line","label":"--end <END_LINE>"}},
+  "snapshot ancestry": {"max-depth":{"kind":"positive","label":"--max-depth <DEPTH>"},"limit":{"kind":"positive","label":"--limit <COUNT>"}},
+  "commit": {"#0":{"kind":"authoring","label":"<TASK_ID>"}},
+  "patchset publish": {"#0":{"kind":"work","label":"<TASK_ID>"},"author-mode":{"kind":"choice","label":"--author-mode <MODE>","choices":["human_only","human_with_ai_assist","ai_with_human_review","ai_only_experimental"]}},
+  "patchset list": {"#0":{"kind":"work","label":"<TASK_ID>"}},
+  "patchset show": {"#0":{"kind":"patchset","label":"<PATCHSET_ID>"}},
+  "patchset select": {"#0":{"kind":"patchset","label":"<PATCHSET_ID>"}},
+  "patchset ci-status": {"#0":{"kind":"patchset","label":"<PATCHSET_ID>"}},
+  "patchset rerun-ci": {"#0":{"kind":"patchset","label":"<PATCHSET_ID>"}},
+  "review team request": {"patchset":{"kind":"patchset","label":"--patchset <PATCHSET_ID>"}},
+  "review team approve": {"patchset":{"kind":"patchset","label":"--patchset <PATCHSET_ID>"}},
+  "review team request-changes": {"patchset":{"kind":"patchset","label":"--patchset <PATCHSET_ID>"}},
+  "review team comment": {"patchset":{"kind":"patchset","label":"--patchset <PATCHSET_ID>"}},
+  "review team defer": {"patchset":{"kind":"patchset","label":"--patchset <PATCHSET_ID>"}},
+  "review task approve": {"patchset":{"kind":"review","label":"--patchset <PATCHSET_ID>"}},
+  "review task request-changes": {"patchset":{"kind":"review","label":"--patchset <PATCHSET_ID>"}},
+  "review task comment": {"patchset":{"kind":"review","label":"--patchset <PATCHSET_ID>"}},
+  "review task defer": {"patchset":{"kind":"review","label":"--patchset <PATCHSET_ID>"}},
+  "review code submit": {"patchset":{"kind":"patchset","label":"--patchset <PATCHSET_ID>"}},
+  "review code template": {"style":{"kind":"choice","label":"--style <STYLE>","choices":["inline","numbered"]}},
+  "attest put": {"#0":{"kind":"patchset","label":"<PATCHSET_ID>"}},
+  "attest show": {"#0":{"kind":"patchset","label":"<PATCHSET_ID>"}},
+  "policy eval": {"#0":{"kind":"patchset","label":"<PATCHSET_ID>"}},
+  "policy show": {"#0":{"kind":"patchset","label":"<PATCHSET_ID>"}},
+  "policy waive": {"#0":{"kind":"patchset","label":"<PATCHSET_ID>"}},
+  "worktree cleanup": {"limit":{"kind":"usize","label":"--limit <COUNT>"}},
+  "workflow reconcile": {"limit":{"kind":"usize","label":"--limit <LIMIT>"}},
+  "workflow ready": {"author-mode":{"kind":"choice","label":"--author-mode <AUTHOR_MODE>","choices":["human_only","human_with_ai_assist","ai_with_human_review","ai_only_experimental"]},"expected-identity":{"kind":"path","label":"--expected-identity <PATH>"}},
+  "workflow finish": {"expected-identity":{"kind":"path","label":"--expected-identity <PATH>"}},
 });
 
 // Required arguments and relationships from the same frozen frontend grammar.
 const COMMAND_SYNTAX = Object.freeze({
-  "init": {"args": [{"key": "policy-profile", "label": "--policy-profile <POLICY_PROFILE>"}, {"key": "repair-existing", "label": "--repair-existing"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@InitArgs", "members": ["policy-profile", "repair-existing", "json"]}]},
-  "binary-db upgrade-u64-seconds": {"args": [{"key": "repo-root", "label": "--repo-root <REPO_ROOT>"}, {"key": "generation-root", "label": "--generation-root <GENERATION_ROOT>", "required": true}, {"key": "source-time-width", "label": "--source-time-width <SOURCE_TIME_WIDTH>", "required": true}, {"key": "activate", "label": "--activate"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@BinaryDbUpgradeU64SecondsArgs", "members": ["repo-root", "generation-root", "source-time-width", "activate", "json"]}]},
-  "binary-db agent-pool50": {"args": [{"key": "repo-root", "label": "--repo-root <REPO_ROOT>"}, {"key": "generation-root", "label": "--generation-root <GENERATION_ROOT>", "required": true}, {"key": "activate", "label": "--activate"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@BinaryDbAgentPool50Args", "members": ["repo-root", "generation-root", "activate", "json"]}]},
-  "line list": {"args": [{"key": "all", "label": "--all", "conflicts": ["archived"]}, {"key": "archived", "label": "--archived", "conflicts": ["all"]}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@LineListArgs", "members": ["all", "archived", "remote", "json"]}]},
-  "line create": {"args": [{"key": "#0", "label": "<NAME>", "required": true}, {"key": "from-snapshot", "label": "--from-snapshot <FROM_SNAPSHOT>"}, {"key": "switch", "label": "--switch"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@LineCreateArgs", "members": ["#0", "from-snapshot", "switch", "json"]}]},
-  "line switch": {"args": [{"key": "#0", "label": "<NAME>", "required": true}, {"key": "restore", "label": "--restore"}, {"key": "force", "label": "--force", "requires": ["restore"]}, {"key": "json", "label": "--json"}], "groups": [{"key": "@LineSwitchArgs", "members": ["#0", "restore", "force", "json"]}]},
-  "line show": {"args": [{"key": "#0", "label": "[NAME]"}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@LineShowArgs", "members": ["#0", "remote", "json"]}]},
-  "line archive": {"args": [{"key": "#0", "label": "<NAME>", "required": true}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@LineArchiveArgs", "members": ["#0", "remote", "json"]}]},
-  "line rename": {"args": [{"key": "#0", "label": "<OLD>", "required": true}, {"key": "#1", "label": "<NEW>", "required": true}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@LineRenameArgs", "members": ["#0", "#1", "remote", "json"]}]},
-  "line delete": {"args": [{"key": "#0", "label": "<NAME>", "required": true}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "yes", "label": "--yes", "required": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@LineDeleteArgs", "members": ["#0", "remote", "yes", "json"]}]},
-  "line merge": {"args": [{"key": "#0", "label": "[SOURCE]", "conflicts": ["continue", "abort"]}, {"key": "message", "label": "--message <MESSAGE>", "conflicts": ["abort"]}, {"key": "continue", "label": "--continue", "conflicts": ["#0", "abort"]}, {"key": "abort", "label": "--abort", "conflicts": ["#0", "message", "continue"]}, {"key": "json", "label": "--json"}], "groups": [{"key": "@LineMergeArgs", "members": ["#0", "message", "continue", "abort", "json"]}]},
-  "line cleanup": {"args": [{"key": "idle-for", "label": "--idle-for <IDLE_FOR>"}, {"key": "kind", "label": "--kind <CLEANUP_KIND>"}, {"key": "limit", "label": "--limit <LIMIT>"}, {"key": "include-protected", "label": "--include-protected"}, {"key": "all", "label": "--all"}, {"key": "yes", "label": "--yes"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@LineCleanupArgs", "members": ["idle-for", "kind", "limit", "include-protected", "all", "yes", "json"]}]},
-  "git migrate": {"args": [{"key": "staging-root", "label": "--staging-root <PATH>", "required": true}, {"key": "apply", "label": "--apply"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@GitMigrateArgs", "members": ["staging-root", "apply", "json"]}]},
-  "git recover": {"args": [{"key": "apply", "label": "--apply"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@GitRecoverArgs", "members": ["apply", "json"]}]},
-  "git import": {"args": [{"key": "#0", "label": "<SOURCE>", "required": true}, {"key": "all-branches-and-tags", "label": "--all-branches-and-tags"}, {"key": "dry-run", "label": "--dry-run"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@GitImportArgs", "members": ["#0", "all-branches-and-tags", "dry-run", "json"]}]},
-  "git export": {"args": [{"key": "#0", "label": "<TARGET>", "required": true}, {"key": "generation", "label": "--generation <GENERATION>"}, {"key": "git-object", "label": "--git-object <GIT_OBJECT>", "requires": ["generation"]}, {"key": "all-lines-and-tags", "label": "--all-lines-and-tags"}, {"key": "dry-run", "label": "--dry-run"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@GitExportArgs", "members": ["#0", "generation", "git-object", "all-lines-and-tags", "dry-run", "json"]}]},
-  "git restore": {"args": [{"key": "generation", "label": "--generation <GENERATION>", "required": true}, {"key": "git-object", "label": "--git-object <GIT_OBJECT>", "required": true}, {"key": "target", "label": "--target <TARGET>", "required": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@GitRestoreArgs", "members": ["generation", "git-object", "target", "json"]}]},
-  "git mirror": {"args": [{"key": "#0", "label": "<ENDPOINT>", "required": true}, {"key": "direction", "label": "--direction <DIRECTION>", "required": true}, {"key": "dry-run", "label": "--dry-run"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@GitMirrorArgs", "members": ["#0", "direction", "dry-run", "json"]}]},
-  "blame": {"args": [{"key": "#0", "label": "<PATH>", "required": true}, {"key": "line", "label": "--line <LINE>", "conflicts": ["start", "end"]}, {"key": "start", "label": "--start <START_LINE>", "requires": ["end"], "conflicts": ["line"]}, {"key": "end", "label": "--end <END_LINE>", "requires": ["start"], "conflicts": ["line"]}, {"key": "snapshot", "label": "--snapshot <SNAPSHOT_ID>", "conflicts": ["patchset", "plan-id", "plan-ref"]}, {"key": "via-parent", "label": "--via-parent <VIA_PARENT_SNAPSHOT_ID>", "requires": ["snapshot"]}, {"key": "patchset", "label": "--patchset <PATCHSET_ID>", "conflicts": ["snapshot", "plan-id", "plan-ref"]}, {"key": "remote", "label": "--remote <REMOTE_NAME>", "requires": ["patchset"]}, {"key": "plan-id", "label": "--plan-id <PLAN_ID>", "conflicts": ["plan-ref", "snapshot", "patchset"]}, {"key": "plan-ref", "label": "--plan-ref <PLAN_REF>", "conflicts": ["plan-id", "snapshot", "patchset"]}, {"key": "json", "label": "--json"}], "groups": [{"key": "@BlameArgs", "members": ["#0", "line", "start", "end", "snapshot", "via-parent", "patchset", "remote", "plan-id", "plan-ref", "json"]}]},
-  "doctor memory-root": {"args": [{"key": "json", "label": "--json"}], "groups": [{"key": "@DoctorMemoryRootArgs", "members": ["json"]}]},
-  "doctor runtime-root": {"args": [{"key": "json", "label": "--json"}], "groups": [{"key": "@DoctorRuntimeRootArgs", "members": ["json"]}]},
-  "doctor plan-authority": {"args": [{"key": "json", "label": "--json"}], "groups": [{"key": "@DoctorPlanAuthorityArgs", "members": ["json"]}]},
-  "queue summary": {"args": [{"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@QueueSummaryArgs", "members": ["remote", "json"]}]},
-  "remote add": {"args": [{"key": "#0", "label": "<NAME>", "required": true}, {"key": "#1", "label": "<URL>", "required": true}, {"key": "default", "label": "--default"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@RemoteAddArgs", "members": ["#0", "#1", "default", "json"]}]},
-  "remote list": {"args": [{"key": "json", "label": "--json"}], "groups": [{"key": "@RemoteListArgs", "members": ["json"]}]},
-  "remote recover-head": {"args": [{"key": "remote", "label": "--remote <NAME>"}, {"key": "jobs", "label": "--jobs <JOBS>"}, {"key": "apply", "label": "--apply"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@RemoteRecoverHeadArgs", "members": ["remote", "jobs", "apply", "json"]}]},
-  "current-source-cache contract": {"args": [{"key": "namespace-root", "label": "--namespace-root <NAMESPACE_ROOT>", "required": true}, {"key": "core-repo-root", "label": "--core-repo-root <CORE_REPO_ROOT>", "required": true}, {"key": "ext-suffix", "label": "--ext-suffix <EXT_SUFFIX>", "required": true}, {"key": "rustflags", "label": "--rustflags <RUSTFLAGS>"}, {"key": "worker-id", "label": "--worker-id <WORKER_ID>"}, {"key": "core-source-fingerprint", "label": "--core-source-fingerprint <CORE_SOURCE_FINGERPRINT>"}, {"key": "server-source-fingerprint", "label": "--server-source-fingerprint <SERVER_SOURCE_FINGERPRINT>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@CurrentSourceCacheContractArgs", "members": []}, {"key": "@CurrentSourceCachePathArgs", "members": ["namespace-root", "core-repo-root", "ext-suffix", "rustflags", "worker-id", "core-source-fingerprint", "server-source-fingerprint"]}]},
-  "current-source-cache mark-building": {"args": [{"key": "namespace-root", "label": "--namespace-root <NAMESPACE_ROOT>", "required": true}, {"key": "core-repo-root", "label": "--core-repo-root <CORE_REPO_ROOT>", "required": true}, {"key": "ext-suffix", "label": "--ext-suffix <EXT_SUFFIX>", "required": true}, {"key": "rustflags", "label": "--rustflags <RUSTFLAGS>"}, {"key": "worker-id", "label": "--worker-id <WORKER_ID>"}, {"key": "core-source-fingerprint", "label": "--core-source-fingerprint <CORE_SOURCE_FINGERPRINT>"}, {"key": "server-source-fingerprint", "label": "--server-source-fingerprint <SERVER_SOURCE_FINGERPRINT>"}, {"key": "source-mtime-ns", "label": "--source-mtime-ns <SOURCE_MTIME_NS>", "required": true}, {"key": "extra-json", "label": "--extra-json <EXTRA_JSON>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@CurrentSourceCacheStateArgs", "members": []}, {"key": "@CurrentSourceCachePathArgs", "members": ["namespace-root", "core-repo-root", "ext-suffix", "rustflags", "worker-id", "core-source-fingerprint", "server-source-fingerprint"]}]},
-  "current-source-cache activate": {"args": [{"key": "namespace-root", "label": "--namespace-root <NAMESPACE_ROOT>", "required": true}, {"key": "core-repo-root", "label": "--core-repo-root <CORE_REPO_ROOT>", "required": true}, {"key": "ext-suffix", "label": "--ext-suffix <EXT_SUFFIX>", "required": true}, {"key": "rustflags", "label": "--rustflags <RUSTFLAGS>"}, {"key": "worker-id", "label": "--worker-id <WORKER_ID>"}, {"key": "core-source-fingerprint", "label": "--core-source-fingerprint <CORE_SOURCE_FINGERPRINT>"}, {"key": "server-source-fingerprint", "label": "--server-source-fingerprint <SERVER_SOURCE_FINGERPRINT>"}, {"key": "source-mtime-ns", "label": "--source-mtime-ns <SOURCE_MTIME_NS>", "required": true}, {"key": "extra-json", "label": "--extra-json <EXTRA_JSON>"}, {"key": "register-lease", "label": "--register-lease"}, {"key": "owner-pid", "label": "--owner-pid <OWNER_PID>", "requires": ["register-lease"]}, {"key": "json", "label": "--json"}], "groups": [{"key": "@CurrentSourceCacheActivateArgs", "members": []}, {"key": "@CurrentSourceCachePathArgs", "members": ["namespace-root", "core-repo-root", "ext-suffix", "rustflags", "worker-id", "core-source-fingerprint", "server-source-fingerprint"]}]},
-  "current-source-cache release-lease": {"args": [{"key": "lease-path", "label": "--lease-path <LEASE_PATH>", "required": true}, {"key": "namespace-root", "label": "--namespace-root <NAMESPACE_ROOT>", "required": true}, {"key": "remove-unleased-ready", "label": "--remove-unleased-ready"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@CurrentSourceCacheReleaseLeaseArgs", "members": ["lease-path", "namespace-root", "remove-unleased-ready", "json"]}]},
-  "current-source-cache prune": {"args": [{"key": "namespace-root", "label": "--namespace-root <NAMESPACE_ROOT>", "required": true}, {"key": "now", "label": "--now <NOW>"}, {"key": "idle-ttl-seconds", "label": "--idle-ttl-seconds <IDLE_TTL_SECONDS>"}, {"key": "build-stale-seconds", "label": "--build-stale-seconds <BUILD_STALE_SECONDS>"}, {"key": "max-bytes", "label": "--max-bytes <MAX_BYTES>"}, {"key": "remove-unleased-ready", "label": "--remove-unleased-ready"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@CurrentSourceCachePruneArgs", "members": ["namespace-root", "now", "idle-ttl-seconds", "build-stale-seconds", "max-bytes", "remove-unleased-ready", "json"]}]},
-  "current-source-cache seed-canonical": {"args": [{"key": "namespace-root", "label": "--namespace-root <NAMESPACE_ROOT>", "required": true}, {"key": "core-repo-root", "label": "--core-repo-root <CORE_REPO_ROOT>", "required": true}, {"key": "ext-suffix", "label": "--ext-suffix <EXT_SUFFIX>", "required": true}, {"key": "rustflags", "label": "--rustflags <RUSTFLAGS>"}, {"key": "worker-id", "label": "--worker-id <WORKER_ID>"}, {"key": "core-source-fingerprint", "label": "--core-source-fingerprint <CORE_SOURCE_FINGERPRINT>"}, {"key": "server-source-fingerprint", "label": "--server-source-fingerprint <SERVER_SOURCE_FINGERPRINT>"}, {"key": "repo-root", "label": "--repo-root <REPO_ROOT>", "required": true}, {"key": "canonical-repo-root", "label": "--canonical-repo-root <CANONICAL_REPO_ROOT>", "required": true}, {"key": "core-source-mtime-ns", "label": "--core-source-mtime-ns <CORE_SOURCE_MTIME_NS>", "required": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@CurrentSourceCacheSeedCanonicalArgs", "members": []}, {"key": "@CurrentSourceCachePathArgs", "members": ["namespace-root", "core-repo-root", "ext-suffix", "rustflags", "worker-id", "core-source-fingerprint", "server-source-fingerprint"]}]},
-  "current-source-cache extension-fresh": {"args": [{"key": "metadata-path", "label": "--metadata-path <METADATA_PATH>", "required": true}, {"key": "extension-path", "label": "--extension-path <EXTENSION_PATH>", "required": true}, {"key": "source-mtime-ns", "label": "--source-mtime-ns <SOURCE_MTIME_NS>", "required": true}, {"key": "source-fingerprint", "label": "--source-fingerprint <SOURCE_FINGERPRINT>", "required": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@CurrentSourceExtensionFreshArgs", "members": ["metadata-path", "extension-path", "source-mtime-ns", "source-fingerprint", "json"]}]},
-  "current-source-cache binary-fresh": {"args": [{"key": "metadata-path", "label": "--metadata-path <METADATA_PATH>", "required": true}, {"key": "binary-path", "label": "--binary-path <BINARY_PATH>", "required": true}, {"key": "metadata-fingerprint-key", "label": "--metadata-fingerprint-key <METADATA_FINGERPRINT_KEY>", "required": true}, {"key": "metadata-source-mtime-key", "label": "--metadata-source-mtime-key <METADATA_SOURCE_MTIME_KEY>", "required": true}, {"key": "metadata-mtime-key", "label": "--metadata-mtime-key <METADATA_MTIME_KEY>", "required": true}, {"key": "metadata-sha-key", "label": "--metadata-sha-key <METADATA_SHA_KEY>", "required": true}, {"key": "source-mtime-ns", "label": "--source-mtime-ns <SOURCE_MTIME_NS>", "required": true}, {"key": "source-fingerprint", "label": "--source-fingerprint <SOURCE_FINGERPRINT>", "required": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@CurrentSourceBinaryFreshArgs", "members": ["metadata-path", "binary-path", "metadata-fingerprint-key", "metadata-source-mtime-key", "metadata-mtime-key", "metadata-sha-key", "source-mtime-ns", "source-fingerprint", "json"]}]},
-  "current-source-cache core-fingerprint": {"args": [{"key": "#0", "label": "<REPO_ROOT>", "required": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@CurrentSourceFingerprintArgs", "members": ["#0", "json"]}]},
-  "current-source-cache server-fingerprint": {"args": [{"key": "#0", "label": "<REPO_ROOT>", "required": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@CurrentSourceFingerprintArgs", "members": ["#0", "json"]}]},
-  "current-source-cache core-mtime": {"args": [{"key": "#0", "label": "<REPO_ROOT>", "required": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@CurrentSourceFingerprintArgs", "members": ["#0", "json"]}]},
-  "current-source-cache server-mtime": {"args": [{"key": "#0", "label": "<REPO_ROOT>", "required": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@CurrentSourceFingerprintArgs", "members": ["#0", "json"]}]},
-  "release adapter check": {"args": [{"key": "version", "label": "--version <VERSION>", "required": true}, {"key": "line", "label": "--line <LINE_NAME>"}, {"key": "target", "label": "--target <TARGET>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReleaseAdapterArgs", "members": ["version", "line", "target", "json"]}]},
-  "release adapter build": {"args": [{"key": "version", "label": "--version <VERSION>", "required": true}, {"key": "line", "label": "--line <LINE_NAME>"}, {"key": "target", "label": "--target <TARGET>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReleaseAdapterArgs", "members": ["version", "line", "target", "json"]}]},
-  "release candidate create": {"args": [{"key": "version", "label": "--version <VERSION>", "required": true}, {"key": "line", "label": "--line <LINE_NAME>"}, {"key": "profile", "label": "--profile <PROFILE>"}, {"key": "channel", "label": "--channel <CHANNEL>"}, {"key": "public-source-root", "label": "--public-source-root <DIR>", "hidden": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReleaseCandidateCreateArgs", "members": ["version", "line", "profile", "channel", "public-source-root", "json"]}]},
-  "release check": {"args": [{"key": "#0", "label": "<RELEASE_ID>", "required": true}, {"key": "receipts", "label": "--receipts <DIR>"}, {"key": "public-source-root", "label": "--public-source-root <DIR>", "hidden": true}, {"key": "tests-command", "label": "--tests-command <TESTS_COMMAND>"}, {"key": "skip-tests-reason", "label": "--skip-tests-reason <SKIP_TESTS_REASON>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReleaseCheckArgs", "members": ["#0", "receipts", "public-source-root", "tests-command", "skip-tests-reason", "json"]}]},
-  "release build": {"args": [{"key": "#0", "label": "<RELEASE_ID>", "required": true}, {"key": "receipts", "label": "--receipts <DIR>"}, {"key": "public-source-root", "label": "--public-source-root <DIR>", "hidden": true}, {"key": "native-matrix-dir", "label": "--native-matrix-dir <DIR>"}, {"key": "native-command-dir", "label": "--native-command-dir <DIR>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReleaseBuildArgs", "members": ["#0", "receipts", "public-source-root", "native-matrix-dir", "native-command-dir", "json"]}]},
-  "release native-source": {"args": [{"key": "#0", "label": "<RELEASE_ID>", "required": true}, {"key": "target", "label": "--target <TARGET>", "required": true}, {"key": "source-dir", "label": "--source-dir <DIR>", "required": true}, {"key": "runner", "label": "--runner <RUNNER>", "required": true}, {"key": "runner-image", "label": "--runner-image <RUNNER_IMAGE>", "required": true}, {"key": "rust-toolchain", "label": "--rust-toolchain <RUST_TOOLCHAIN>", "required": true}, {"key": "rustc-path", "label": "--rustc-path <PATH>", "required": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReleaseNativeSourceArgs", "members": ["#0", "target", "source-dir", "runner", "runner-image", "rust-toolchain", "rustc-path", "json"]}]},
-  "release native-bundle": {"args": [{"key": "#0", "label": "<RELEASE_ID>", "required": true}, {"key": "native-matrix-dir", "label": "--native-matrix-dir <DIR>", "required": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReleaseNativeBundleArgs", "members": ["#0", "native-matrix-dir", "json"]}]},
-  "release package": {"args": [{"key": "#0", "label": "<RELEASE_ID>", "required": true}, {"key": "channel", "label": "--channel <CHANNEL>", "required": true}, {"key": "public-source-root", "label": "--public-source-root <DIR>", "hidden": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReleasePackageArgs", "members": ["#0", "channel", "public-source-root", "json"]}]},
-  "release formula": {"args": [{"key": "#0", "label": "<RELEASE_ID>", "required": true}, {"key": "name", "label": "--name <NAME>", "required": true}, {"key": "python-formula", "label": "--python-formula <PYTHON_FORMULA>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReleaseFormulaArgs", "members": ["#0", "name", "python-formula", "json"]}]},
-  "release show": {"args": [{"key": "#0", "label": "<RELEASE_ID>", "required": true}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "public-source-root", "label": "--public-source-root <DIR>", "hidden": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReleaseShowArgs", "members": ["#0", "remote", "public-source-root", "json"]}]},
-  "release publish": {"args": [{"key": "#0", "label": "<RELEASE_ID>", "required": true}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReleasePublishArgs", "members": ["#0", "remote", "json"]}]},
-  "release promote": {"args": [{"key": "#0", "label": "<RELEASE_ID>", "required": true}, {"key": "channel", "label": "--channel <CHANNEL>", "required": true}, {"key": "public-source-root", "label": "--public-source-root <DIR>", "hidden": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReleasePromoteArgs", "members": ["#0", "channel", "public-source-root", "json"]}]},
-  "repo show": {"args": [{"key": "remote", "label": "--remote <NAME>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@RemoteJsonArgs", "members": ["remote", "json"]}]},
-  "repo retire": {"args": [{"key": "remote", "label": "--remote <NAME>"}, {"key": "abort", "label": "--abort"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@RepoRetireArgs", "members": ["remote", "abort", "json"]}]},
-  "repo restore": {"args": [{"key": "remote", "label": "--remote <NAME>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@RemoteJsonArgs", "members": ["remote", "json"]}]},
-  "repo jobs": {"args": [{"key": "remote", "label": "--remote <NAME>"}, {"key": "worker-job-index", "label": "--worker-job-index <INDEX>", "conflicts": ["state", "limit"]}, {"key": "state", "label": "--state <STATE>", "conflicts": ["worker-job-index"]}, {"key": "limit", "label": "--limit <COUNT>", "conflicts": ["worker-job-index"]}, {"key": "json", "label": "--json"}], "groups": [{"key": "@RepoJobsArgs", "members": ["remote", "worker-job-index", "state", "limit", "json"]}]},
-  "repo ci-capabilities": {"args": [{"key": "remote", "label": "--remote <NAME>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@RemoteJsonArgs", "members": ["remote", "json"]}]},
-  "auth whoami": {"args": [{"key": "remote", "label": "--remote <REMOTE>"}, {"key": "repo", "label": "--repo <REPO>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@AuthWhoamiArgs", "members": ["remote", "repo", "json"]}]},
-  "auth grant": {"args": [{"key": "actor", "label": "--actor <ACTOR>", "required": true}, {"key": "role", "label": "--role <ROLE>"}, {"key": "repo", "label": "--repo <REPO>"}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@AuthGrantArgs", "members": ["actor", "role", "repo", "remote", "json"]}]},
-  "auth bindings": {"args": [{"key": "repo", "label": "--repo <REPO>"}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@AuthBindingsArgs", "members": ["repo", "remote", "json"]}]},
-  "config show": {"args": [{"key": "json", "label": "--json"}], "groups": [{"key": "@ConfigShowArgs", "members": ["json"]}]},
-  "config set": {"args": [{"key": "agent-teams", "label": "--agent-teams <AGENT_TEAMS>"}, {"key": "plan-language", "label": "--plan-language <PLAN_LANGUAGE>"}, {"key": "plan-style", "label": "--plan-style <PLAN_STYLE>"}, {"key": "sprint", "label": "--sprint <SPRINT>"}, {"key": "default-author-mode", "label": "--default-author-mode <DEFAULT_AUTHOR_MODE>"}, {"key": "default-model", "label": "--default-model <DEFAULT_MODEL>"}, {"key": "task-review", "label": "--task-review <TASK_REVIEW>"}, {"key": "task-worktree-alias-root", "label": "--task-worktree-alias-root <TASK_WORKTREE_ALIAS_ROOT>"}, {"key": "task-worktree-main-seed-ram-max-bytes", "label": "--task-worktree-main-seed-ram-max-bytes <TASK_WORKTREE_MAIN_SEED_RAM_MAX_BYTES>"}, {"key": "id-namespace-prefix", "label": "--id-namespace-prefix <ID_NAMESPACE_PREFIX>"}, {"key": "user-name", "label": "--user-name <USER_NAME>"}, {"key": "user-email", "label": "--user-email <USER_EMAIL>"}, {"key": "post-finish-hooks", "label": "--post-finish-hooks <JSON>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ConfigSetArgs", "members": ["agent-teams", "plan-language", "plan-style", "sprint", "default-author-mode", "default-model", "task-review", "task-worktree-alias-root", "task-worktree-main-seed-ram-max-bytes", "id-namespace-prefix", "user-name", "user-email", "post-finish-hooks", "json"]}]},
-  "config unset": {"args": [{"key": "#0", "label": "<KEY>", "required": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ConfigUnsetArgs", "members": ["#0", "json"]}]},
-  "team session acknowledge": {"args": [{"key": "activation", "label": "--activation <ACTIVATION>", "required": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@Acknowledge", "members": ["activation", "json"]}]},
-  "team session ensure": {"args": [{"key": "agent", "label": "--agent <AGENT>", "required": true}, {"key": "role", "label": "--role <ROLE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@Ensure", "members": ["agent", "role", "json"]}]},
-  "team contacts": {"args": [{"key": "json", "label": "--json"}], "groups": [{"key": "@Contacts", "members": ["json"]}]},
-  "external update": {"args": [{"key": "#0", "label": "[NAME]", "requires": ["@target_selection"], "conflicts": ["locked"]}, {"key": "to", "label": "--to <SNAPSHOT>", "requires": ["#0"], "conflicts": ["latest", "locked"]}, {"key": "latest", "label": "--latest", "requires": ["#0"], "conflicts": ["to", "locked"]}, {"key": "locked", "label": "--locked", "conflicts": ["#0", "to", "latest"]}, {"key": "validate", "label": "--validate"}, {"key": "no-recursive", "label": "--no-recursive"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ExternalUpdateArgs", "members": ["#0", "to", "latest", "locked", "validate", "no-recursive", "json"]}, {"key": "@target_selection", "members": ["to", "latest"]}]},
-  "external status": {"args": [{"key": "json", "label": "--json"}], "groups": [{"key": "@ExternalStatusArgs", "members": ["json"]}]},
-  "external doctor": {"args": [{"key": "fail-on-blocking", "label": "--fail-on-blocking"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ExternalDoctorArgs", "members": ["fail-on-blocking", "json"]}]},
-  "external link": {"args": [{"key": "#0", "label": "<NAME>", "required": true}, {"key": "#1", "label": "<PATH>", "required": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ExternalLinkArgs", "members": ["#0", "#1", "json"]}]},
-  "external unlink": {"args": [{"key": "#0", "label": "<NAME>", "required": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ExternalUnlinkArgs", "members": ["#0", "json"]}]},
-  "status": {"args": [{"key": "json", "label": "--json"}, {"key": "full", "label": "--full", "requires": ["json"]}], "groups": [{"key": "@StatusArgs", "members": ["json", "full"]}]},
-  "diff": {"args": [{"key": "json", "label": "--json", "conflicts": ["stat", "name-only"]}, {"key": "stat", "label": "--stat", "conflicts": ["json", "name-only"]}, {"key": "name-only", "label": "--name-only", "conflicts": ["json", "stat"]}, {"key": "#0", "label": "[PATH]..."}], "groups": [{"key": "@DiffArgs", "members": ["json", "stat", "name-only", "#0"]}]},
-  "pull": {"args": [{"key": "remote", "label": "--remote <REMOTE>"}, {"key": "line", "label": "--line <LINE>"}, {"key": "merge", "label": "--merge", "requires": ["restore"]}, {"key": "restore", "label": "--restore"}, {"key": "force", "label": "--force", "requires": ["restore"], "conflicts": ["merge"]}, {"key": "json", "label": "--json"}], "groups": [{"key": "@PullArgs", "members": ["remote", "line", "merge", "restore", "force", "json"]}]},
-  "push": {"args": [{"key": "remote", "label": "--remote <REMOTE>"}, {"key": "line", "label": "--line <LINE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@PushArgs", "members": ["remote", "line", "json"]}]},
-  "gc stats": {"args": [{"key": "json", "label": "--json"}], "groups": [{"key": "@GcStatsArgs", "members": ["json"]}]},
-  "gc validate": {"args": [{"key": "json", "label": "--json"}], "groups": [{"key": "@GcValidateArgs", "members": ["json"]}]},
-  "gc prune": {"args": [{"key": "apply", "label": "--apply"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@GcPruneArgs", "members": ["apply", "json"]}]},
-  "stash save": {"args": [{"key": "message", "label": "--message <MESSAGE>"}, {"key": "keep-workspace", "label": "--keep-workspace"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@StashSaveArgs", "members": ["message", "keep-workspace", "json"]}]},
-  "stash list": {"args": [{"key": "json", "label": "--json"}], "groups": [{"key": "@StashListArgs", "members": ["json"]}]},
-  "stash show": {"args": [{"key": "#0", "label": "<STASH_ID>", "required": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@StashIdArgs", "members": ["#0", "json"]}]},
-  "stash apply": {"args": [{"key": "#0", "label": "<STASH_ID>", "required": true}, {"key": "force", "label": "--force"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@StashRestoreArgs", "members": ["#0", "force", "json"]}]},
-  "stash pop": {"args": [{"key": "#0", "label": "<STASH_ID>", "required": true}, {"key": "force", "label": "--force"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@StashRestoreArgs", "members": ["#0", "force", "json"]}]},
-  "stash drop": {"args": [{"key": "#0", "label": "<STASH_ID>", "required": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@StashIdArgs", "members": ["#0", "json"]}]},
-  "plan list": {"args": [{"key": "local", "label": "--local", "conflicts": ["remote"]}, {"key": "remote", "label": "--remote <NAME>", "conflicts": ["local"]}, {"key": "json", "label": "--json"}, {"key": "all", "label": "--all", "conflicts": ["json"]}], "groups": [{"key": "@PlanListArgs", "members": []}, {"key": "@QueryScopeArgs", "members": ["local", "remote", "json"]}]},
-  "plan show": {"args": [{"key": "#0", "label": "<PLAN>", "required": true}, {"key": "revision", "label": "--revision <REVISION>"}, {"key": "local", "label": "--local", "conflicts": ["remote"]}, {"key": "remote", "label": "--remote <NAME>", "conflicts": ["local"]}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ShowArgs", "members": []}, {"key": "@QueryScopeArgs", "members": ["local", "remote", "json"]}]},
-  "plan revisions": {"args": [{"key": "#0", "label": "<PLAN>", "required": true}, {"key": "local", "label": "--local", "conflicts": ["remote"]}, {"key": "remote", "label": "--remote <NAME>", "conflicts": ["local"]}, {"key": "json", "label": "--json"}, {"key": "all", "label": "--all", "conflicts": ["json"]}], "groups": [{"key": "@PlanIdArgs", "members": []}, {"key": "@QueryScopeArgs", "members": ["local", "remote", "json"]}]},
-  "plan items": {"args": [{"key": "#0", "label": "<PLAN>", "required": true}, {"key": "revision", "label": "--revision <REVISION>"}, {"key": "local", "label": "--local", "conflicts": ["remote"]}, {"key": "remote", "label": "--remote <NAME>", "conflicts": ["local"]}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ShowArgs", "members": []}, {"key": "@QueryScopeArgs", "members": ["local", "remote", "json"]}]},
-  "plan candidates": {"args": [{"key": "local", "label": "--local", "conflicts": ["remote"]}, {"key": "remote", "label": "--remote <NAME>", "conflicts": ["local"]}, {"key": "all", "label": "--all"}, {"key": "contains", "label": "--contains <TERMS>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@CandidatesArgs", "members": ["local", "remote", "all", "contains", "json"]}]},
-  "plan inspect": {"args": [{"key": "#0", "label": "<PLAN>", "required": true}, {"key": "revision", "label": "--revision <REVISION>"}, {"key": "local", "label": "--local", "conflicts": ["remote"]}, {"key": "remote", "label": "--remote <NAME>", "conflicts": ["local"]}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ShowArgs", "members": []}, {"key": "@QueryScopeArgs", "members": ["local", "remote", "json"]}]},
-  "plan sync": {"args": [{"key": "#0", "label": "<TARGET>", "required": true}, {"key": "plan-ref", "label": "--plan-ref <PLAN_REF>"}, {"key": "prune", "label": "--prune"}, {"key": "local", "label": "--local", "conflicts": ["remote"]}, {"key": "remote", "label": "--remote <NAME>", "conflicts": ["local"]}, {"key": "reconcile", "label": "--reconcile"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@SyncArgs", "members": ["#0", "plan-ref", "prune", "local", "remote", "reconcile", "json"]}]},
-  "task start": {"args": [{"key": "title", "label": "--title <TITLE>", "unless": ["from"], "conflicts": ["from"]}, {"key": "intent", "label": "--intent <INTENT>", "required": true}, {"key": "from", "label": "--from <MARKDOWN_PATH#ITEM_REF>", "conflicts": ["title"]}, {"key": "edit-root", "label": "--edit-root <ABSOLUTE_PATH>"}, {"key": "local", "label": "--local", "conflicts": ["remote"]}, {"key": "remote", "label": "--remote <REMOTE>", "conflicts": ["local"]}, {"key": "json", "label": "--json"}, {"key": "full", "label": "--full", "requires": ["json"]}], "groups": [{"key": "@TaskStartArgs", "members": ["title", "intent", "from", "edit-root", "local", "remote", "json", "full"]}]},
-  "task quick": {"args": [{"key": "intent", "label": "--intent <INTENT>", "required": true}, {"key": "title", "label": "--title <TITLE>"}, {"key": "edit-root", "label": "--edit-root <ABSOLUTE_PATH>"}, {"key": "local", "label": "--local", "conflicts": ["remote"]}, {"key": "remote", "label": "--remote <REMOTE>", "conflicts": ["local"]}, {"key": "json", "label": "--json"}, {"key": "full", "label": "--full", "requires": ["json"]}], "groups": [{"key": "@TaskQuickArgs", "members": ["intent", "title", "edit-root", "local", "remote", "json", "full"]}]},
-  "task list": {"args": [{"key": "local", "label": "--local", "conflicts": ["remote"]}, {"key": "remote", "label": "--remote <REMOTE>", "conflicts": ["local"]}, {"key": "all", "label": "--all"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@TaskListArgs", "members": ["local", "remote", "all", "json"]}]},
-  "task show": {"args": [{"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "local", "label": "--local", "conflicts": ["remote"]}, {"key": "remote", "label": "--remote <REMOTE>", "conflicts": ["local"]}, {"key": "json", "label": "--json"}], "groups": [{"key": "@TaskShowArgs", "members": ["#0", "local", "remote", "json"]}]},
-  "task audit": {"args": [{"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "local", "label": "--local", "conflicts": ["remote"]}, {"key": "remote", "label": "--remote <REMOTE>", "conflicts": ["local"]}, {"key": "json", "label": "--json"}], "groups": [{"key": "@TaskAuditArgs", "members": ["#0", "local", "remote", "json"]}]},
-  "task finish": {"args": [{"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "message", "label": "--message <MESSAGE>"}, {"key": "sync-plan-markdown", "label": "--sync-plan-markdown"}, {"key": "local", "label": "--local", "conflicts": ["remote"]}, {"key": "remote", "label": "--remote <REMOTE>", "conflicts": ["local"]}, {"key": "json", "label": "--json"}, {"key": "full", "label": "--full", "requires": ["json"]}], "groups": [{"key": "@TaskFinishArgs", "members": ["#0", "message", "sync-plan-markdown", "local", "remote", "json", "full"]}]},
-  "task abandon": {"args": [{"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "local", "label": "--local", "conflicts": ["remote"]}, {"key": "remote", "label": "--remote <REMOTE>", "conflicts": ["local"]}, {"key": "json", "label": "--json"}], "groups": [{"key": "@TaskAbandonArgs", "members": ["#0", "local", "remote", "json"]}]},
-  "change create": {"args": [{"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "title", "label": "--title <TITLE>", "required": true}, {"key": "base-line", "label": "--base-line <LINE>"}, {"key": "fork-snapshot", "label": "--fork-snapshot <SNAPSHOT>"}, {"key": "local", "label": "--local", "conflicts": ["remote"]}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ChangeCreateArgs", "members": ["#0", "title", "base-line", "fork-snapshot", "local", "remote", "json"]}]},
-  "change list": {"args": [{"key": "local", "label": "--local", "conflicts": ["remote"]}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "all", "label": "--all"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ChangeListArgs", "members": ["local", "remote", "all", "json"]}]},
-  "change show": {"args": [{"key": "#0", "label": "<TASK_ID[/C-##]>", "required": true}, {"key": "local", "label": "--local", "conflicts": ["remote"]}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ChangeShowArgs", "members": ["#0", "local", "remote", "json"]}]},
-  "change revert": {"args": [{"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "force", "label": "--force"}, {"key": "dry-run", "label": "--dry-run"}, {"key": "local", "label": "--local", "conflicts": ["remote"]}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ChangeRevertArgs", "members": ["#0", "force", "dry-run", "local", "remote", "json"]}]},
-  "change replay": {"args": [{"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "onto", "label": "--onto <LINE>", "hidden": true}, {"key": "force", "label": "--force"}, {"key": "dry-run", "label": "--dry-run"}, {"key": "local", "label": "--local", "conflicts": ["remote"]}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ChangeReplayArgs", "members": ["#0", "onto", "force", "dry-run", "local", "remote", "json"]}]},
-  "change close": {"args": [{"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "local", "label": "--local", "conflicts": ["remote"]}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ChangeCloseArgs", "members": ["#0", "local", "remote", "json"]}]},
-  "change publish": {"args": [{"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ChangePublishArgs", "members": ["#0", "remote", "json"]}]},
-  "snapshot create": {"args": [{"key": "resume", "label": "--resume <SNAPSHOT_ID>", "conflicts": ["message"]}, {"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "message", "label": "--message <MESSAGE>"}, {"key": "json", "label": "--json"}, {"key": "full", "label": "--full", "requires": ["json"]}], "groups": [{"key": "@SnapshotCreateArgs", "members": ["resume", "#0", "message", "json", "full"]}]},
-  "snapshot list": {"args": [{"key": "all", "label": "--all"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@SnapshotListArgs", "members": ["all", "json"]}]},
-  "snapshot show": {"args": [{"key": "#0", "label": "<SNAPSHOT_OR_TAG>", "required": true}, {"key": "files", "label": "--files"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@SnapshotShowArgs", "members": ["#0", "files", "json"]}]},
-  "snapshot diff": {"args": [{"key": "#0", "label": "<OLD_SNAPSHOT_OR_TAG>", "required": true}, {"key": "#1", "label": "<NEW_SNAPSHOT_OR_TAG>", "required": true}, {"key": "include-text", "label": "--include-text"}, {"key": "max-bytes", "label": "--max-bytes <BYTES>", "requires": ["include-text"]}, {"key": "json", "label": "--json"}], "groups": [{"key": "@SnapshotDiffArgs", "members": ["#0", "#1", "include-text", "max-bytes", "json"]}]},
-  "snapshot restore-lines": {"args": [{"key": "#0", "label": "<SNAPSHOT_ID>", "required": true}, {"key": "#1", "label": "<PATH>", "required": true}, {"key": "line", "label": "--line <LINE>", "conflicts": ["start", "end"]}, {"key": "start", "label": "--start <START_LINE>", "requires": ["end"], "conflicts": ["line"]}, {"key": "end", "label": "--end <END_LINE>", "requires": ["start"], "conflicts": ["line"]}, {"key": "yes", "label": "--yes"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@SnapshotRestoreLinesArgs", "members": ["#0", "#1", "line", "start", "end", "yes", "json"]}, {"key": "@line_selection", "members": ["line", "start"], "required": true}]},
-  "snapshot revert": {"args": [{"key": "#0", "label": "<SNAPSHOT_OR_TAG>", "required": true}, {"key": "force", "label": "--force"}, {"key": "dry-run", "label": "--dry-run"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@SnapshotRevertArgs", "members": ["#0", "force", "dry-run", "json"]}]},
-  "snapshot replay": {"args": [{"key": "#0", "label": "<SNAPSHOT_OR_TAG>", "required": true}, {"key": "onto", "label": "--onto <LINE>", "hidden": true}, {"key": "force", "label": "--force"}, {"key": "dry-run", "label": "--dry-run"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@SnapshotReplayArgs", "members": ["#0", "onto", "force", "dry-run", "json"]}]},
-  "snapshot ancestry": {"args": [{"key": "#0", "label": "<SNAPSHOT_OR_TAG>", "required": true}, {"key": "ancestors", "label": "--ancestors", "conflicts": ["descendants"]}, {"key": "descendants", "label": "--descendants", "conflicts": ["ancestors"]}, {"key": "first-parent", "label": "--first-parent"}, {"key": "max-depth", "label": "--max-depth <DEPTH>"}, {"key": "limit", "label": "--limit <COUNT>"}, {"key": "all", "label": "--all"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@SnapshotAncestryArgs", "members": ["#0", "ancestors", "descendants", "first-parent", "max-depth", "limit", "all", "json"]}]},
-  "snapshot is-ancestor": {"args": [{"key": "#0", "label": "<OLDER_SNAPSHOT_OR_TAG>", "required": true}, {"key": "#1", "label": "<NEWER_SNAPSHOT_OR_TAG>", "required": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@SnapshotIsAncestorArgs", "members": ["#0", "#1", "json"]}]},
-  "snapshot merge-base": {"args": [{"key": "#0", "label": "<LEFT_SNAPSHOT_OR_TAG>", "required": true}, {"key": "#1", "label": "<RIGHT_SNAPSHOT_OR_TAG>", "required": true}, {"key": "all", "label": "--all"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@SnapshotMergeBaseArgs", "members": ["#0", "#1", "all", "json"]}]},
-  "commit": {"args": [{"key": "resume", "label": "--resume <SNAPSHOT_ID>", "conflicts": ["message"]}, {"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "message", "label": "--message <MESSAGE>"}, {"key": "json", "label": "--json"}, {"key": "full", "label": "--full", "requires": ["json"]}], "groups": [{"key": "@SnapshotCreateArgs", "members": ["resume", "#0", "message", "json", "full"]}]},
-  "tag create": {"args": [{"key": "#0", "label": "<NAME>", "required": true}, {"key": "snapshot", "label": "--snapshot <SNAPSHOT_ID>"}, {"key": "message", "label": "--message <MESSAGE>", "required": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@TagCreateArgs", "members": ["#0", "snapshot", "message", "json"]}]},
-  "tag list": {"args": [{"key": "json", "label": "--json"}], "groups": [{"key": "@TagListArgs", "members": ["json"]}]},
-  "tag show": {"args": [{"key": "#0", "label": "<NAME>", "required": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@TagShowArgs", "members": ["#0", "json"]}]},
-  "tag delete": {"args": [{"key": "#0", "label": "<NAME>", "required": true}, {"key": "json", "label": "--json"}], "groups": [{"key": "@TagDeleteArgs", "members": ["#0", "json"]}]},
-  "patchset publish": {"args": [{"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "summary", "label": "--summary <SUMMARY>", "required": true}, {"key": "author-mode", "label": "--author-mode <MODE>"}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@PatchsetPublishArgs", "members": ["#0", "summary", "author-mode", "remote", "json"]}]},
-  "patchset list": {"args": [{"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@PatchsetListArgs", "members": ["#0", "remote", "json"]}]},
-  "patchset show": {"args": [{"key": "#0", "label": "<PATCHSET_ID>", "required": true}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@PatchsetShowArgs", "members": ["#0", "remote", "json"]}]},
-  "patchset select": {"args": [{"key": "#0", "label": "<PATCHSET_ID>", "required": true}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@PatchsetSelectArgs", "members": ["#0", "remote", "json"]}]},
-  "patchset ci-status": {"args": [{"key": "#0", "label": "<PATCHSET_ID>", "required": true}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@PatchsetCiStatusArgs", "members": ["#0", "remote", "json"]}]},
-  "patchset rerun-ci": {"args": [{"key": "#0", "label": "<PATCHSET_ID>", "required": true}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@PatchsetRerunCiArgs", "members": ["#0", "remote", "json"]}]},
-  "review show": {"args": [{"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReviewShowArgs", "members": ["#0", "remote", "json"]}]},
-  "review team request": {"args": [{"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "group", "label": "--group <REVIEWER_GROUPS>", "required": true}, {"key": "patchset", "label": "--patchset <PATCHSET_ID>"}, {"key": "note", "label": "--note <NOTE>"}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReviewRequestArgs", "members": ["#0", "group", "patchset", "note", "remote", "json"]}]},
-  "review team approve": {"args": [{"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "reviewer", "label": "--reviewer <REVIEWER>"}, {"key": "patchset", "label": "--patchset <PATCHSET_ID>"}, {"key": "message", "label": "--message <MESSAGE>"}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReviewApproveArgs", "members": ["#0", "reviewer", "patchset", "message", "remote", "json"]}]},
-  "review team request-changes": {"args": [{"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "reviewer", "label": "--reviewer <REVIEWER>"}, {"key": "patchset", "label": "--patchset <PATCHSET_ID>"}, {"key": "message", "label": "--message <MESSAGE>"}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReviewApproveArgs", "members": ["#0", "reviewer", "patchset", "message", "remote", "json"]}]},
-  "review team comment": {"args": [{"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "reviewer", "label": "--reviewer <REVIEWER>"}, {"key": "patchset", "label": "--patchset <PATCHSET_ID>"}, {"key": "message", "label": "--message <MESSAGE>"}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReviewApproveArgs", "members": ["#0", "reviewer", "patchset", "message", "remote", "json"]}]},
-  "review team defer": {"args": [{"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "reviewer", "label": "--reviewer <REVIEWER>"}, {"key": "patchset", "label": "--patchset <PATCHSET_ID>"}, {"key": "message", "label": "--message <MESSAGE>"}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReviewApproveArgs", "members": ["#0", "reviewer", "patchset", "message", "remote", "json"]}]},
-  "review task approve": {"args": [{"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "patchset", "label": "--patchset <PATCHSET_ID>", "required": true}, {"key": "message", "label": "--message <MESSAGE>", "required": true}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReviewTaskApproveArgs", "members": ["#0", "patchset", "message", "remote", "json"]}]},
-  "review task request-changes": {"args": [{"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "patchset", "label": "--patchset <PATCHSET_ID>"}, {"key": "message", "label": "--message <MESSAGE>"}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReviewTaskRecordArgs", "members": ["#0", "patchset", "message", "remote", "json"]}]},
-  "review task comment": {"args": [{"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "patchset", "label": "--patchset <PATCHSET_ID>"}, {"key": "message", "label": "--message <MESSAGE>"}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReviewTaskRecordArgs", "members": ["#0", "patchset", "message", "remote", "json"]}]},
-  "review task defer": {"args": [{"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "patchset", "label": "--patchset <PATCHSET_ID>"}, {"key": "message", "label": "--message <MESSAGE>"}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReviewTaskRecordArgs", "members": ["#0", "patchset", "message", "remote", "json"]}]},
-  "review code submit": {"args": [{"key": "reviewer", "label": "--reviewer <REVIEWER>"}, {"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "patchset", "label": "--patchset <PATCHSET_ID>", "required": true}, {"key": "message", "label": "--message <MESSAGE>", "required": true}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReviewCodeSubmitArgs", "members": ["reviewer", "#0", "patchset", "message", "remote", "json"]}]},
-  "review code template": {"args": [{"key": "style", "label": "--style <STYLE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@ReviewCodeTemplateArgs", "members": ["style", "json"]}]},
-  "attest put": {"args": [{"key": "#0", "label": "<PATCHSET_ID>", "required": true}, {"key": "tests", "label": "--tests <TESTS>"}, {"key": "lint", "label": "--lint <LINT>"}, {"key": "security", "label": "--security <SECURITY>"}, {"key": "license", "label": "--license <LICENSE>"}, {"key": "author-mode", "label": "--author-mode <AUTHOR_MODE>"}, {"key": "model", "label": "--model <MODEL>"}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@AttestPutArgs", "members": ["#0", "tests", "lint", "security", "license", "author-mode", "model", "remote", "json"]}]},
-  "attest show": {"args": [{"key": "#0", "label": "<PATCHSET_ID>", "required": true}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@AttestShowArgs", "members": ["#0", "remote", "json"]}]},
-  "policy eval": {"args": [{"key": "#0", "label": "<PATCHSET_ID>", "required": true}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@PolicyEvalArgs", "members": ["#0", "remote", "json"]}]},
-  "policy show": {"args": [{"key": "#0", "label": "<PATCHSET_ID>", "required": true}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@PolicyShowArgs", "members": ["#0", "remote", "json"]}]},
-  "policy waive": {"args": [{"key": "#0", "label": "<PATCHSET_ID>", "required": true}, {"key": "rule", "label": "--rule <RULE_NAME>", "required": true}, {"key": "reason", "label": "--reason <REASON>", "required": true}, {"key": "expires-at", "label": "--expires-at <EXPIRES_AT>"}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@PolicyWaiveArgs", "members": ["#0", "rule", "reason", "expires-at", "remote", "json"]}]},
-  "worktree status": {"args": [{"key": "#0", "label": "[NAME]"}, {"key": "snapshot", "label": "--snapshot <SNAPSHOT_ID>"}, {"key": "line", "label": "--line <LINE_NAME>"}, {"key": "verbose", "label": "--verbose"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@WorktreeStatusArgs", "members": ["#0", "snapshot", "line", "verbose", "json"]}]},
-  "worktree restore": {"args": [{"key": "#0", "label": "[NAME]"}, {"key": "snapshot", "label": "--snapshot <SNAPSHOT_ID>"}, {"key": "line", "label": "--line <LINE_NAME>"}, {"key": "path", "label": "--path <PATH>"}, {"key": "force", "label": "--force"}, {"key": "dry-run", "label": "--dry-run"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@WorktreeRestoreArgs", "members": ["#0", "snapshot", "line", "path", "force", "dry-run", "json"]}]},
-  "worktree show": {"args": [{"key": "#0", "label": "[NAME]"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@WorktreeShowArgs", "members": ["#0", "json"]}]},
-  "worktree path": {"args": [{"key": "#0", "label": "[NAME]"}, {"key": "shell", "label": "--shell"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@WorktreePathArgs", "members": ["#0", "shell", "json"]}]},
-  "worktree doctor": {"args": [{"key": "refresh", "label": "--refresh"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@WorktreeDoctorArgs", "members": ["refresh", "json"]}]},
-  "worktree cleanup-candidates": {"args": [{"key": "older-than", "label": "--older-than <DURATION>"}, {"key": "policy", "label": "--policy <POLICY>"}, {"key": "allow-manual-only", "label": "--allow-manual-only"}, {"key": "include-protected", "label": "--include-protected"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@WorktreeCleanupCandidatesArgs", "members": ["older-than", "policy", "allow-manual-only", "include-protected", "json"]}]},
-  "worktree cleanup": {"args": [{"key": "older-than", "label": "--older-than <DURATION>"}, {"key": "policy", "label": "--policy <POLICY>"}, {"key": "allow-manual-only", "label": "--allow-manual-only"}, {"key": "limit", "label": "--limit <COUNT>"}, {"key": "dry-run", "label": "--dry-run"}, {"key": "yes", "label": "--yes"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@WorktreeCleanupArgs", "members": ["older-than", "policy", "allow-manual-only", "limit", "dry-run", "yes", "json"]}]},
-  "worktree prune-stale": {"args": [{"key": "dry-run", "label": "--dry-run"}, {"key": "yes", "label": "--yes"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@WorktreePruneStaleArgs", "members": ["dry-run", "yes", "json"]}]},
-  "worktree list": {"args": [{"key": "json", "label": "--json"}, {"key": "refresh", "label": "--refresh"}], "groups": [{"key": "@WorktreeListArgs", "members": ["json", "refresh"]}]},
-  "worktree sync": {"args": [{"key": "#0", "label": "[NAME]"}, {"key": "all", "label": "--all"}, {"key": "line", "label": "--line <LINE_NAME>"}, {"key": "force", "label": "--force"}, {"key": "dry-run", "label": "--dry-run"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@WorktreeSyncArgs", "members": ["#0", "all", "line", "force", "dry-run", "json"]}]},
-  "worktree recreate": {"args": [{"key": "#0", "label": "[NAME]"}, {"key": "dry-run", "label": "--dry-run"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@WorktreeRecreateArgs", "members": ["#0", "dry-run", "json"]}]},
-  "worktree recover-task": {"args": [{"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "change", "label": "--change <INTERNAL_WORK_REF>", "hidden": true}, {"key": "remote", "label": "--remote <REMOTE>"}, {"key": "dry-run", "label": "--dry-run"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@WorktreeRecoverTaskArgs", "members": ["#0", "change", "remote", "dry-run", "json"]}]},
-  "worktree restore-owned-head": {"args": [{"key": "#0", "label": "[NAME]"}, {"key": "dry-run", "label": "--dry-run"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@WorktreeRestoreOwnedHeadArgs", "members": ["#0", "dry-run", "json"]}]},
-  "worktree rebase": {"args": [{"key": "#0", "label": "[NAME]"}, {"key": "onto", "label": "--onto <LINE_NAME>"}, {"key": "continue", "label": "--continue"}, {"key": "abort", "label": "--abort"}, {"key": "dry-run", "label": "--dry-run"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@WorktreeRebaseArgs", "members": ["#0", "onto", "continue", "abort", "dry-run", "json"]}]},
-  "worktree remove": {"args": [{"key": "#0", "label": "[NAME]..."}, {"key": "all-stale", "label": "--all-stale"}, {"key": "delete-path", "label": "--delete-path"}, {"key": "force", "label": "--force"}, {"key": "dry-run", "label": "--dry-run"}, {"key": "yes", "label": "--yes"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@WorktreeRemoveArgs", "members": ["#0", "all-stale", "delete-path", "force", "dry-run", "yes", "json"]}]},
-  "workflow guide": {"args": [{"key": "#0", "label": "[TOPIC]"}], "groups": [{"key": "@WorkflowGuideArgs", "members": ["#0"]}]},
-  "workflow reconcile": {"args": [{"key": "remote", "label": "--remote <REMOTE>"}, {"key": "task", "label": "--task <TASK_ID>"}, {"key": "dry-run", "label": "--dry-run", "conflicts": ["apply"]}, {"key": "apply", "label": "--apply", "conflicts": ["dry-run"]}, {"key": "safe-only", "label": "--safe-only"}, {"key": "scheduled", "label": "--scheduled", "requires": ["apply"], "conflicts": ["dry-run"]}, {"key": "limit", "label": "--limit <LIMIT>"}, {"key": "json", "label": "--json"}], "groups": [{"key": "@WorkflowReconcileArgs", "members": ["remote", "task", "dry-run", "apply", "safe-only", "scheduled", "limit", "json"]}]},
-  "workflow ready": {"args": [{"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "apply", "label": "--apply"}, {"key": "snapshot-message", "label": "--snapshot-message <SNAPSHOT_MESSAGE>", "requires": ["apply"]}, {"key": "summary", "label": "--summary <SUMMARY>", "requires": ["apply"]}, {"key": "tests", "label": "--tests <TESTS>", "requires": ["apply"]}, {"key": "lint", "label": "--lint <LINT>", "requires": ["apply"]}, {"key": "security", "label": "--security <SECURITY>", "requires": ["apply"]}, {"key": "license", "label": "--license <LICENSE>", "requires": ["apply"]}, {"key": "author-mode", "label": "--author-mode <AUTHOR_MODE>", "requires": ["apply"]}, {"key": "model", "label": "--model <MODEL>", "requires": ["apply"]}, {"key": "run-ci-once", "label": "--run-ci-once", "requires": ["apply"]}, {"key": "json", "label": "--json"}, {"key": "full", "label": "--full", "requires": ["json"]}, {"key": "expected-identity", "label": "--expected-identity <PATH>"}, {"key": "remote", "label": "--remote <REMOTE>"}], "groups": [{"key": "@WorkflowReadyArgs", "members": ["#0", "apply", "snapshot-message", "summary", "tests", "lint", "security", "license", "author-mode", "model", "run-ci-once", "json", "full", "expected-identity", "remote"]}]},
-  "workflow finish": {"args": [{"key": "reviewer", "label": "--reviewer <REVIEWER>", "requires": ["apply"]}, {"key": "#0", "label": "<TASK_ID>", "required": true}, {"key": "apply", "label": "--apply"}, {"key": "review-message", "label": "--review-message <REVIEW_MESSAGE>", "requires": ["apply"]}, {"key": "json", "label": "--json"}, {"key": "full", "label": "--full", "requires": ["json"]}, {"key": "expected-identity", "label": "--expected-identity <PATH>"}, {"key": "remote", "label": "--remote <REMOTE>"}], "groups": [{"key": "@WorkflowFinishArgs", "members": ["reviewer", "#0", "apply", "review-message", "json", "full", "expected-identity", "remote"]}]},
+  "init": {"args":[{"key":"policy-profile","label":"--policy-profile <POLICY_PROFILE>"},{"key":"repair-existing","label":"--repair-existing"}],"groups":[{"key":"@InitArgs","members":["policy-profile","repair-existing"]}]},
+  "binary-db upgrade-u64-seconds": {"args":[{"key":"repo-root","label":"--repo-root <REPO_ROOT>"},{"key":"generation-root","label":"--generation-root <GENERATION_ROOT>","required":true},{"key":"source-time-width","label":"--source-time-width <SOURCE_TIME_WIDTH>","required":true},{"key":"activate","label":"--activate"}],"groups":[{"key":"@BinaryDbUpgradeU64SecondsArgs","members":["repo-root","generation-root","source-time-width","activate"]}]},
+  "binary-db agent-pool50": {"args":[{"key":"repo-root","label":"--repo-root <REPO_ROOT>"},{"key":"generation-root","label":"--generation-root <GENERATION_ROOT>","required":true},{"key":"activate","label":"--activate"}],"groups":[{"key":"@BinaryDbAgentPool50Args","members":["repo-root","generation-root","activate"]}]},
+  "line list": {"args":[{"key":"all","label":"--all","conflicts":["archived"]},{"key":"archived","label":"--archived","conflicts":["all"]},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@LineListArgs","members":["all","archived","remote"]}]},
+  "line create": {"args":[{"key":"#0","label":"<NAME>","required":true},{"key":"from-snapshot","label":"--from-commit <FROM_COMMIT>"},{"key":"switch","label":"--switch"}],"groups":[{"key":"@LineCreateArgs","members":["#0","from-snapshot","switch"]}]},
+  "line switch": {"args":[{"key":"#0","label":"<NAME>","required":true},{"key":"restore","label":"--restore"},{"key":"force","label":"--force","requires":["restore"]}],"groups":[{"key":"@LineSwitchArgs","members":["#0","restore","force"]}]},
+  "line show": {"args":[{"key":"#0","label":"[NAME]"},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@LineShowArgs","members":["#0","remote"]}]},
+  "line archive": {"args":[{"key":"#0","label":"<NAME>","required":true},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@LineArchiveArgs","members":["#0","remote"]}]},
+  "line rename": {"args":[{"key":"#0","label":"<OLD>","required":true},{"key":"#1","label":"<NEW>","required":true},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@LineRenameArgs","members":["#0","#1","remote"]}]},
+  "line delete": {"args":[{"key":"#0","label":"<NAME>","required":true},{"key":"remote","label":"--remote <REMOTE>"},{"key":"yes","label":"--yes","required":true}],"groups":[{"key":"@LineDeleteArgs","members":["#0","remote","yes"]}]},
+  "line merge": {"args":[{"key":"#0","label":"[SOURCE]","conflicts":["continue","abort"]},{"key":"message","label":"--message <MESSAGE>","conflicts":["abort"]},{"key":"continue","label":"--continue","conflicts":["#0","abort"]},{"key":"abort","label":"--abort","conflicts":["#0","message","continue"]}],"groups":[{"key":"@LineMergeArgs","members":["#0","message","continue","abort"]}]},
+  "line cleanup": {"args":[{"key":"idle-for","label":"--idle-for <IDLE_FOR>"},{"key":"kind","label":"--kind <CLEANUP_KIND>"},{"key":"limit","label":"--limit <LIMIT>"},{"key":"include-protected","label":"--include-protected"},{"key":"all","label":"--all"},{"key":"yes","label":"--yes"}],"groups":[{"key":"@LineCleanupArgs","members":["idle-for","kind","limit","include-protected","all","yes"]}]},
+  "git migrate": {"args":[{"key":"staging-root","label":"--staging-root <PATH>","required":true},{"key":"apply","label":"--apply"}],"groups":[{"key":"@GitMigrateArgs","members":["staging-root","apply"]}]},
+  "git recover": {"args":[{"key":"apply","label":"--apply"}],"groups":[{"key":"@GitRecoverArgs","members":["apply"]}]},
+  "git import": {"args":[{"key":"#0","label":"<SOURCE>","required":true},{"key":"all-branches-and-tags","label":"--all-branches-and-tags"},{"key":"dry-run","label":"--dry-run"}],"groups":[{"key":"@GitImportArgs","members":["#0","all-branches-and-tags","dry-run"]}]},
+  "git export": {"args":[{"key":"#0","label":"<TARGET>","required":true},{"key":"generation","label":"--generation <GENERATION>"},{"key":"git-object","label":"--git-object <GIT_OBJECT>","requires":["generation"]},{"key":"dry-run","label":"--dry-run"}],"groups":[{"key":"@GitExportArgs","members":["#0","generation","git-object","dry-run"]}]},
+  "git restore": {"args":[{"key":"generation","label":"--generation <GENERATION>","required":true},{"key":"git-object","label":"--git-object <GIT_OBJECT>","required":true},{"key":"target","label":"--target <TARGET>","required":true}],"groups":[{"key":"@GitRestoreArgs","members":["generation","git-object","target"]}]},
+  "git mirror": {"args":[{"key":"#0","label":"<ENDPOINT>","required":true},{"key":"direction","label":"--direction <DIRECTION>","required":true},{"key":"dry-run","label":"--dry-run"}],"groups":[{"key":"@GitMirrorArgs","members":["#0","direction","dry-run"]}]},
+  "blame": {"args":[{"key":"#0","label":"<PATH>","required":true},{"key":"line","label":"--line <LINE>","conflicts":["start","end"]},{"key":"start","label":"--start <START_LINE>","requires":["end"],"conflicts":["line"]},{"key":"end","label":"--end <END_LINE>","requires":["start"],"conflicts":["line"]},{"key":"snapshot","label":"--commit <COMMIT_ID>","conflicts":["patchset","plan-id","plan-ref"]},{"key":"via-parent","label":"--via-parent <VIA_PARENT_COMMIT_ID>","requires":["snapshot"]},{"key":"patchset","label":"--patchset <PATCHSET_ID>","conflicts":["snapshot","plan-id","plan-ref"]},{"key":"remote","label":"--remote <REMOTE_NAME>","requires":["patchset"]},{"key":"plan-id","label":"--plan-id <PLAN_ID>","conflicts":["plan-ref","snapshot","patchset"]},{"key":"plan-ref","label":"--plan-ref <PLAN_REF>","conflicts":["plan-id","snapshot","patchset"]}],"groups":[{"key":"@BlameArgs","members":["#0","line","start","end","snapshot","via-parent","patchset","remote","plan-id","plan-ref"]}]},
+  "doctor memory-root": {"args":[],"groups":[{"key":"@DoctorMemoryRootArgs","members":[]}]},
+  "doctor runtime-root": {"args":[],"groups":[{"key":"@DoctorRuntimeRootArgs","members":[]}]},
+  "doctor plan-authority": {"args":[],"groups":[{"key":"@DoctorPlanAuthorityArgs","members":[]}]},
+  "queue summary": {"args":[{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@QueueSummaryArgs","members":["remote"]}]},
+  "remote add": {"args":[{"key":"#0","label":"<NAME>","required":true},{"key":"#1","label":"<URL>","required":true},{"key":"default","label":"--default"}],"groups":[{"key":"@RemoteAddArgs","members":["#0","#1","default"]}]},
+  "remote list": {"args":[],"groups":[{"key":"@RemoteListArgs","members":[]}]},
+  "remote recover-head": {"args":[{"key":"remote","label":"--remote <NAME>"},{"key":"jobs","label":"--jobs <JOBS>"},{"key":"apply","label":"--apply"}],"groups":[{"key":"@RemoteRecoverHeadArgs","members":["remote","jobs","apply"]}]},
+  "current-source-cache contract": {"args":[{"key":"namespace-root","label":"--namespace-root <NAMESPACE_ROOT>","required":true},{"key":"core-repo-root","label":"--core-repo-root <CORE_REPO_ROOT>","required":true},{"key":"ext-suffix","label":"--ext-suffix <EXT_SUFFIX>","required":true},{"key":"rustflags","label":"--rustflags <RUSTFLAGS>"},{"key":"worker-id","label":"--worker-id <WORKER_ID>"},{"key":"core-source-fingerprint","label":"--core-source-fingerprint <CORE_SOURCE_FINGERPRINT>"},{"key":"server-source-fingerprint","label":"--server-source-fingerprint <SERVER_SOURCE_FINGERPRINT>"}],"groups":[{"key":"@CurrentSourceCacheContractArgs","members":[]},{"key":"@CurrentSourceCachePathArgs","members":["namespace-root","core-repo-root","ext-suffix","rustflags","worker-id","core-source-fingerprint","server-source-fingerprint"]}]},
+  "current-source-cache mark-building": {"args":[{"key":"namespace-root","label":"--namespace-root <NAMESPACE_ROOT>","required":true},{"key":"core-repo-root","label":"--core-repo-root <CORE_REPO_ROOT>","required":true},{"key":"ext-suffix","label":"--ext-suffix <EXT_SUFFIX>","required":true},{"key":"rustflags","label":"--rustflags <RUSTFLAGS>"},{"key":"worker-id","label":"--worker-id <WORKER_ID>"},{"key":"core-source-fingerprint","label":"--core-source-fingerprint <CORE_SOURCE_FINGERPRINT>"},{"key":"server-source-fingerprint","label":"--server-source-fingerprint <SERVER_SOURCE_FINGERPRINT>"},{"key":"source-mtime-ns","label":"--source-mtime-ns <SOURCE_MTIME_NS>","required":true},{"key":"extra-json","label":"--extra-json <EXTRA_JSON>"}],"groups":[{"key":"@CurrentSourceCacheStateArgs","members":[]},{"key":"@CurrentSourceCachePathArgs","members":["namespace-root","core-repo-root","ext-suffix","rustflags","worker-id","core-source-fingerprint","server-source-fingerprint"]}]},
+  "current-source-cache activate": {"args":[{"key":"namespace-root","label":"--namespace-root <NAMESPACE_ROOT>","required":true},{"key":"core-repo-root","label":"--core-repo-root <CORE_REPO_ROOT>","required":true},{"key":"ext-suffix","label":"--ext-suffix <EXT_SUFFIX>","required":true},{"key":"rustflags","label":"--rustflags <RUSTFLAGS>"},{"key":"worker-id","label":"--worker-id <WORKER_ID>"},{"key":"core-source-fingerprint","label":"--core-source-fingerprint <CORE_SOURCE_FINGERPRINT>"},{"key":"server-source-fingerprint","label":"--server-source-fingerprint <SERVER_SOURCE_FINGERPRINT>"},{"key":"source-mtime-ns","label":"--source-mtime-ns <SOURCE_MTIME_NS>","required":true},{"key":"extra-json","label":"--extra-json <EXTRA_JSON>"},{"key":"register-lease","label":"--register-lease"},{"key":"owner-pid","label":"--owner-pid <OWNER_PID>","requires":["register-lease"]}],"groups":[{"key":"@CurrentSourceCacheActivateArgs","members":[]},{"key":"@CurrentSourceCachePathArgs","members":["namespace-root","core-repo-root","ext-suffix","rustflags","worker-id","core-source-fingerprint","server-source-fingerprint"]}]},
+  "current-source-cache release-lease": {"args":[{"key":"lease-path","label":"--lease-path <LEASE_PATH>","required":true},{"key":"namespace-root","label":"--namespace-root <NAMESPACE_ROOT>","required":true},{"key":"remove-unleased-ready","label":"--remove-unleased-ready"}],"groups":[{"key":"@CurrentSourceCacheReleaseLeaseArgs","members":["lease-path","namespace-root","remove-unleased-ready"]}]},
+  "current-source-cache prune": {"args":[{"key":"namespace-root","label":"--namespace-root <NAMESPACE_ROOT>","required":true},{"key":"now","label":"--now <NOW>"},{"key":"idle-ttl-seconds","label":"--idle-ttl-seconds <IDLE_TTL_SECONDS>"},{"key":"build-stale-seconds","label":"--build-stale-seconds <BUILD_STALE_SECONDS>"},{"key":"max-bytes","label":"--max-bytes <MAX_BYTES>"},{"key":"remove-unleased-ready","label":"--remove-unleased-ready"}],"groups":[{"key":"@CurrentSourceCachePruneArgs","members":["namespace-root","now","idle-ttl-seconds","build-stale-seconds","max-bytes","remove-unleased-ready"]}]},
+  "current-source-cache seed-canonical": {"args":[{"key":"namespace-root","label":"--namespace-root <NAMESPACE_ROOT>","required":true},{"key":"core-repo-root","label":"--core-repo-root <CORE_REPO_ROOT>","required":true},{"key":"ext-suffix","label":"--ext-suffix <EXT_SUFFIX>","required":true},{"key":"rustflags","label":"--rustflags <RUSTFLAGS>"},{"key":"worker-id","label":"--worker-id <WORKER_ID>"},{"key":"core-source-fingerprint","label":"--core-source-fingerprint <CORE_SOURCE_FINGERPRINT>"},{"key":"server-source-fingerprint","label":"--server-source-fingerprint <SERVER_SOURCE_FINGERPRINT>"},{"key":"repo-root","label":"--repo-root <REPO_ROOT>","required":true},{"key":"canonical-repo-root","label":"--canonical-repo-root <CANONICAL_REPO_ROOT>","required":true},{"key":"core-source-mtime-ns","label":"--core-source-mtime-ns <CORE_SOURCE_MTIME_NS>","required":true}],"groups":[{"key":"@CurrentSourceCacheSeedCanonicalArgs","members":[]},{"key":"@CurrentSourceCachePathArgs","members":["namespace-root","core-repo-root","ext-suffix","rustflags","worker-id","core-source-fingerprint","server-source-fingerprint"]}]},
+  "current-source-cache extension-fresh": {"args":[{"key":"metadata-path","label":"--metadata-path <METADATA_PATH>","required":true},{"key":"extension-path","label":"--extension-path <EXTENSION_PATH>","required":true},{"key":"source-mtime-ns","label":"--source-mtime-ns <SOURCE_MTIME_NS>","required":true},{"key":"source-fingerprint","label":"--source-fingerprint <SOURCE_FINGERPRINT>","required":true}],"groups":[{"key":"@CurrentSourceExtensionFreshArgs","members":["metadata-path","extension-path","source-mtime-ns","source-fingerprint"]}]},
+  "current-source-cache binary-fresh": {"args":[{"key":"metadata-path","label":"--metadata-path <METADATA_PATH>","required":true},{"key":"binary-path","label":"--binary-path <BINARY_PATH>","required":true},{"key":"metadata-fingerprint-key","label":"--metadata-fingerprint-key <METADATA_FINGERPRINT_KEY>","required":true},{"key":"metadata-source-mtime-key","label":"--metadata-source-mtime-key <METADATA_SOURCE_MTIME_KEY>","required":true},{"key":"metadata-mtime-key","label":"--metadata-mtime-key <METADATA_MTIME_KEY>","required":true},{"key":"metadata-sha-key","label":"--metadata-sha-key <METADATA_SHA_KEY>","required":true},{"key":"source-mtime-ns","label":"--source-mtime-ns <SOURCE_MTIME_NS>","required":true},{"key":"source-fingerprint","label":"--source-fingerprint <SOURCE_FINGERPRINT>","required":true}],"groups":[{"key":"@CurrentSourceBinaryFreshArgs","members":["metadata-path","binary-path","metadata-fingerprint-key","metadata-source-mtime-key","metadata-mtime-key","metadata-sha-key","source-mtime-ns","source-fingerprint"]}]},
+  "current-source-cache core-fingerprint": {"args":[{"key":"#0","label":"<REPO_ROOT>","required":true}],"groups":[{"key":"@CurrentSourceFingerprintArgs","members":["#0"]}]},
+  "current-source-cache server-fingerprint": {"args":[{"key":"#0","label":"<REPO_ROOT>","required":true}],"groups":[{"key":"@CurrentSourceFingerprintArgs","members":["#0"]}]},
+  "current-source-cache core-mtime": {"args":[{"key":"#0","label":"<REPO_ROOT>","required":true}],"groups":[{"key":"@CurrentSourceFingerprintArgs","members":["#0"]}]},
+  "current-source-cache server-mtime": {"args":[{"key":"#0","label":"<REPO_ROOT>","required":true}],"groups":[{"key":"@CurrentSourceFingerprintArgs","members":["#0"]}]},
+  "release adapter check": {"args":[{"key":"version","label":"--version <VERSION>","required":true},{"key":"line","label":"--branch <BRANCH_NAME>"},{"key":"target","label":"--target <TARGET>"}],"groups":[{"key":"@ReleaseAdapterArgs","members":["version","line","target"]}]},
+  "release adapter build": {"args":[{"key":"version","label":"--version <VERSION>","required":true},{"key":"line","label":"--branch <BRANCH_NAME>"},{"key":"target","label":"--target <TARGET>"}],"groups":[{"key":"@ReleaseAdapterArgs","members":["version","line","target"]}]},
+  "release candidate create": {"args":[{"key":"version","label":"--version <VERSION>","required":true},{"key":"line","label":"--branch <BRANCH_NAME>"},{"key":"profile","label":"--profile <PROFILE>"},{"key":"channel","label":"--channel <CHANNEL>"},{"key":"public-source-root","label":"--public-source-root <DIR>","hidden":true}],"groups":[{"key":"@ReleaseCandidateCreateArgs","members":["version","line","profile","channel","public-source-root"]}]},
+  "release check": {"args":[{"key":"#0","label":"<RELEASE_ID>","required":true},{"key":"receipts","label":"--receipts <DIR>"},{"key":"public-source-root","label":"--public-source-root <DIR>","hidden":true},{"key":"tests-command","label":"--tests-command <TESTS_COMMAND>"},{"key":"skip-tests-reason","label":"--skip-tests-reason <SKIP_TESTS_REASON>"}],"groups":[{"key":"@ReleaseCheckArgs","members":["#0","receipts","public-source-root","tests-command","skip-tests-reason"]}]},
+  "release build": {"args":[{"key":"#0","label":"<RELEASE_ID>","required":true},{"key":"receipts","label":"--receipts <DIR>"},{"key":"public-source-root","label":"--public-source-root <DIR>","hidden":true},{"key":"native-matrix-dir","label":"--native-matrix-dir <DIR>"},{"key":"native-command-dir","label":"--native-command-dir <DIR>"}],"groups":[{"key":"@ReleaseBuildArgs","members":["#0","receipts","public-source-root","native-matrix-dir","native-command-dir"]}]},
+  "release native-source": {"args":[{"key":"#0","label":"<RELEASE_ID>","required":true},{"key":"target","label":"--target <TARGET>","required":true},{"key":"source-dir","label":"--source-dir <DIR>","required":true},{"key":"runner","label":"--runner <RUNNER>","required":true},{"key":"runner-image","label":"--runner-image <RUNNER_IMAGE>","required":true},{"key":"rust-toolchain","label":"--rust-toolchain <RUST_TOOLCHAIN>","required":true},{"key":"rustc-path","label":"--rustc-path <PATH>","required":true}],"groups":[{"key":"@ReleaseNativeSourceArgs","members":["#0","target","source-dir","runner","runner-image","rust-toolchain","rustc-path"]}]},
+  "release native-bundle": {"args":[{"key":"#0","label":"<RELEASE_ID>","required":true},{"key":"native-matrix-dir","label":"--native-matrix-dir <DIR>","required":true}],"groups":[{"key":"@ReleaseNativeBundleArgs","members":["#0","native-matrix-dir"]}]},
+  "release package": {"args":[{"key":"#0","label":"<RELEASE_ID>","required":true},{"key":"channel","label":"--channel <CHANNEL>","required":true},{"key":"public-source-root","label":"--public-source-root <DIR>","hidden":true}],"groups":[{"key":"@ReleasePackageArgs","members":["#0","channel","public-source-root"]}]},
+  "release formula": {"args":[{"key":"#0","label":"<RELEASE_ID>","required":true},{"key":"name","label":"--name <NAME>","required":true},{"key":"python-formula","label":"--python-formula <PYTHON_FORMULA>"}],"groups":[{"key":"@ReleaseFormulaArgs","members":["#0","name","python-formula"]}]},
+  "release show": {"args":[{"key":"#0","label":"<RELEASE_ID>","required":true},{"key":"remote","label":"--remote <REMOTE>"},{"key":"public-source-root","label":"--public-source-root <DIR>","hidden":true}],"groups":[{"key":"@ReleaseShowArgs","members":["#0","remote","public-source-root"]}]},
+  "release publish": {"args":[{"key":"#0","label":"<RELEASE_ID>","required":true},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@ReleasePublishArgs","members":["#0","remote"]}]},
+  "release promote": {"args":[{"key":"#0","label":"<RELEASE_ID>","required":true},{"key":"channel","label":"--channel <CHANNEL>","required":true},{"key":"public-source-root","label":"--public-source-root <DIR>","hidden":true}],"groups":[{"key":"@ReleasePromoteArgs","members":["#0","channel","public-source-root"]}]},
+  "repo show": {"args":[{"key":"remote","label":"--remote <NAME>"}],"groups":[{"key":"@RemoteJsonArgs","members":["remote"]}]},
+  "repo retire": {"args":[{"key":"remote","label":"--remote <NAME>"},{"key":"abort","label":"--abort"}],"groups":[{"key":"@RepoRetireArgs","members":["remote","abort"]}]},
+  "repo restore": {"args":[{"key":"remote","label":"--remote <NAME>"}],"groups":[{"key":"@RemoteJsonArgs","members":["remote"]}]},
+  "repo jobs": {"args":[{"key":"remote","label":"--remote <NAME>"},{"key":"worker-job-index","label":"--worker-job-index <INDEX>","conflicts":["state","limit"]},{"key":"state","label":"--state <STATE>","conflicts":["worker-job-index"]},{"key":"limit","label":"--limit <COUNT>","conflicts":["worker-job-index"]}],"groups":[{"key":"@RepoJobsArgs","members":["remote","worker-job-index","state","limit"]}]},
+  "repo ci-capabilities": {"args":[{"key":"remote","label":"--remote <NAME>"}],"groups":[{"key":"@RemoteJsonArgs","members":["remote"]}]},
+  "auth whoami": {"args":[{"key":"remote","label":"--remote <REMOTE>"},{"key":"repo","label":"--repo <REPO>"}],"groups":[{"key":"@AuthWhoamiArgs","members":["remote","repo"]}]},
+  "auth grant": {"args":[{"key":"actor","label":"--actor <ACTOR>","required":true},{"key":"role","label":"--role <ROLE>"},{"key":"repo","label":"--repo <REPO>"},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@AuthGrantArgs","members":["actor","role","repo","remote"]}]},
+  "auth bindings": {"args":[{"key":"repo","label":"--repo <REPO>"},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@AuthBindingsArgs","members":["repo","remote"]}]},
+  "config show": {"args":[],"groups":[{"key":"@ConfigShowArgs","members":[]}]},
+  "config set": {"args":[{"key":"agent-teams","label":"--agent-teams <AGENT_TEAMS>"},{"key":"plan-language","label":"--plan-language <PLAN_LANGUAGE>"},{"key":"plan-style","label":"--plan-style <PLAN_STYLE>"},{"key":"sprint","label":"--sprint <SPRINT>"},{"key":"default-author-mode","label":"--default-author-mode <DEFAULT_AUTHOR_MODE>"},{"key":"default-model","label":"--default-model <DEFAULT_MODEL>"},{"key":"task-review","label":"--task-review <TASK_REVIEW>"},{"key":"task-worktree-alias-root","label":"--task-worktree-alias-root <TASK_WORKTREE_ALIAS_ROOT>"},{"key":"task-worktree-main-seed-ram-max-bytes","label":"--task-worktree-main-seed-ram-max-bytes <TASK_WORKTREE_MAIN_SEED_RAM_MAX_BYTES>"},{"key":"id-namespace-prefix","label":"--id-namespace-prefix <ID_NAMESPACE_PREFIX>"},{"key":"user-name","label":"--user-name <USER_NAME>"},{"key":"user-email","label":"--user-email <USER_EMAIL>"},{"key":"post-finish-hooks","label":"--post-finish-hooks <JSON>"}],"groups":[{"key":"@ConfigSetArgs","members":["agent-teams","plan-language","plan-style","sprint","default-author-mode","default-model","task-review","task-worktree-alias-root","task-worktree-main-seed-ram-max-bytes","id-namespace-prefix","user-name","user-email","post-finish-hooks"]}]},
+  "config unset": {"args":[{"key":"#0","label":"<KEY>","required":true}],"groups":[{"key":"@ConfigUnsetArgs","members":["#0"]}]},
+  "team session acknowledge": {"args":[{"key":"activation","label":"--activation <ACTIVATION>","required":true}],"groups":[{"key":"@Acknowledge","members":["activation"]}]},
+  "team session ensure": {"args":[{"key":"agent","label":"--agent <AGENT>","required":true},{"key":"role","label":"--role <ROLE>"}],"groups":[{"key":"@Ensure","members":["agent","role"]}]},
+  "team contacts": {"args":[],"groups":[{"key":"@Contacts","members":[]}]},
+  "external update": {"args":[{"key":"#0","label":"[NAME]","requires":["@target_selection"],"conflicts":["locked"]},{"key":"to","label":"--to <COMMIT>","requires":["#0"],"conflicts":["latest","locked"]},{"key":"latest","label":"--latest","requires":["#0"],"conflicts":["to","locked"]},{"key":"locked","label":"--locked","conflicts":["#0","to","latest"]},{"key":"validate","label":"--validate"},{"key":"no-recursive","label":"--no-recursive"}],"groups":[{"key":"@ExternalUpdateArgs","members":["#0","to","latest","locked","validate","no-recursive"]},{"key":"@target_selection","members":["to","latest"]}]},
+  "external status": {"args":[],"groups":[{"key":"@ExternalStatusArgs","members":[]}]},
+  "external doctor": {"args":[{"key":"fail-on-blocking","label":"--fail-on-blocking"}],"groups":[{"key":"@ExternalDoctorArgs","members":["fail-on-blocking"]}]},
+  "external link": {"args":[{"key":"#0","label":"<NAME>","required":true},{"key":"#1","label":"<PATH>","required":true}],"groups":[{"key":"@ExternalLinkArgs","members":["#0","#1"]}]},
+  "external unlink": {"args":[{"key":"#0","label":"<NAME>","required":true}],"groups":[{"key":"@ExternalUnlinkArgs","members":["#0"]}]},
+  "status": {"args":[],"groups":[{"key":"@StatusArgs","members":[]}]},
+  "diff": {"args":[{"key":"stat","label":"--stat","conflicts":["name-only"]},{"key":"name-only","label":"--name-only","conflicts":["stat"]},{"key":"#0","label":"[PATH]..."}],"groups":[{"key":"@DiffArgs","members":["stat","name-only","#0"]}]},
+  "pull": {"args":[{"key":"remote","label":"--remote <REMOTE>"},{"key":"line","label":"--branch <BRANCH>"},{"key":"merge","label":"--merge","requires":["restore"]},{"key":"restore","label":"--restore"},{"key":"force","label":"--force","requires":["restore"],"conflicts":["merge"]}],"groups":[{"key":"@PullArgs","members":["remote","line","merge","restore","force"]}]},
+  "push": {"args":[{"key":"remote","label":"--remote <REMOTE>"},{"key":"line","label":"--branch <BRANCH>"}],"groups":[{"key":"@PushArgs","members":["remote","line"]}]},
+  "gc stats": {"args":[],"groups":[{"key":"@GcStatsArgs","members":[]}]},
+  "gc validate": {"args":[],"groups":[{"key":"@GcValidateArgs","members":[]}]},
+  "gc prune": {"args":[{"key":"apply","label":"--apply"}],"groups":[{"key":"@GcPruneArgs","members":["apply"]}]},
+  "stash save": {"args":[{"key":"message","label":"--message <MESSAGE>"},{"key":"keep-workspace","label":"--keep-workspace"}],"groups":[{"key":"@StashSaveArgs","members":["message","keep-workspace"]}]},
+  "stash list": {"args":[],"groups":[{"key":"@StashListArgs","members":[]}]},
+  "stash show": {"args":[{"key":"#0","label":"<STASH_ID>","required":true}],"groups":[{"key":"@StashIdArgs","members":["#0"]}]},
+  "stash apply": {"args":[{"key":"#0","label":"<STASH_ID>","required":true},{"key":"force","label":"--force"}],"groups":[{"key":"@StashRestoreArgs","members":["#0","force"]}]},
+  "stash pop": {"args":[{"key":"#0","label":"<STASH_ID>","required":true},{"key":"force","label":"--force"}],"groups":[{"key":"@StashRestoreArgs","members":["#0","force"]}]},
+  "stash drop": {"args":[{"key":"#0","label":"<STASH_ID>","required":true}],"groups":[{"key":"@StashIdArgs","members":["#0"]}]},
+  "plan list": {"args":[{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <NAME>","conflicts":["local"]},{"key":"all","label":"--all","conflicts":[]}],"groups":[{"key":"@PlanListArgs","members":[]},{"key":"@QueryScopeArgs","members":["local","remote"]}]},
+  "plan show": {"args":[{"key":"#0","label":"<PLAN>","required":true},{"key":"revision","label":"--revision <REVISION>"},{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <NAME>","conflicts":["local"]}],"groups":[{"key":"@ShowArgs","members":[]},{"key":"@QueryScopeArgs","members":["local","remote"]}]},
+  "plan revisions": {"args":[{"key":"#0","label":"<PLAN>","required":true},{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <NAME>","conflicts":["local"]},{"key":"all","label":"--all","conflicts":[]}],"groups":[{"key":"@PlanIdArgs","members":[]},{"key":"@QueryScopeArgs","members":["local","remote"]}]},
+  "plan items": {"args":[{"key":"#0","label":"<PLAN>","required":true},{"key":"revision","label":"--revision <REVISION>"},{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <NAME>","conflicts":["local"]}],"groups":[{"key":"@ShowArgs","members":[]},{"key":"@QueryScopeArgs","members":["local","remote"]}]},
+  "plan candidates": {"args":[{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <NAME>","conflicts":["local"]},{"key":"all","label":"--all"},{"key":"contains","label":"--contains <TERMS>"}],"groups":[{"key":"@CandidatesArgs","members":["local","remote","all","contains"]}]},
+  "plan inspect": {"args":[{"key":"#0","label":"<PLAN>","required":true},{"key":"revision","label":"--revision <REVISION>"},{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <NAME>","conflicts":["local"]}],"groups":[{"key":"@ShowArgs","members":[]},{"key":"@QueryScopeArgs","members":["local","remote"]}]},
+  "plan sync": {"args":[{"key":"#0","label":"<TARGET>","required":true},{"key":"plan-ref","label":"--plan-ref <PLAN_REF>"},{"key":"prune","label":"--prune"},{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <NAME>","conflicts":["local"]},{"key":"reconcile","label":"--reconcile"}],"groups":[{"key":"@SyncArgs","members":["#0","plan-ref","prune","local","remote","reconcile"]}]},
+  "task start": {"args":[{"key":"title","label":"--title <TITLE>","unless":["from"],"conflicts":["from"]},{"key":"intent","label":"--intent <INTENT>","required":true},{"key":"from","label":"--from <MARKDOWN_PATH#ITEM_REF>","conflicts":["title"]},{"key":"edit-root","label":"--edit-root <ABSOLUTE_PATH>"},{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <REMOTE>","conflicts":["local"]},{"key":"target-branch","label":"--target-branch <BRANCH>"}],"groups":[{"key":"@TaskStartArgs","members":["title","intent","from","edit-root","local","remote"]}]},
+  "task quick": {"args":[{"key":"intent","label":"--intent <INTENT>","required":true},{"key":"title","label":"--title <TITLE>"},{"key":"edit-root","label":"--edit-root <ABSOLUTE_PATH>"},{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <REMOTE>","conflicts":["local"]},{"key":"target-branch","label":"--target-branch <BRANCH>"}],"groups":[{"key":"@TaskQuickArgs","members":["intent","title","edit-root","local","remote"]}]},
+  "task list": {"args":[{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <REMOTE>","conflicts":["local"]},{"key":"all","label":"--all"}],"groups":[{"key":"@TaskListArgs","members":["local","remote","all"]}]},
+  "task show": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <REMOTE>","conflicts":["local"]}],"groups":[{"key":"@TaskShowArgs","members":["#0","local","remote"]}]},
+  "task audit": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <REMOTE>","conflicts":["local"]}],"groups":[{"key":"@TaskAuditArgs","members":["#0","local","remote"]}]},
+  "task finish": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"message","label":"--message <MESSAGE>"},{"key":"sync-plan-markdown","label":"--sync-plan-markdown"},{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <REMOTE>","conflicts":["local"]}],"groups":[{"key":"@TaskFinishArgs","members":["#0","message","sync-plan-markdown","local","remote"]}]},
+  "task abandon": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <REMOTE>","conflicts":["local"]}],"groups":[{"key":"@TaskAbandonArgs","members":["#0","local","remote"]}]},
+  "change create": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"title","label":"--title <TITLE>","required":true},{"key":"base-line","label":"--base-branch <BRANCH>"},{"key":"fork-snapshot","label":"--fork-commit <COMMIT>"},{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@ChangeCreateArgs","members":["#0","title","base-line","fork-snapshot","local","remote"]}]},
+  "change list": {"args":[{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <REMOTE>"},{"key":"all","label":"--all"}],"groups":[{"key":"@ChangeListArgs","members":["local","remote","all"]}]},
+  "change show": {"args":[{"key":"#0","label":"<TASK_ID[/C-##]>","required":true},{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@ChangeShowArgs","members":["#0","local","remote"]}]},
+  "change revert": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"force","label":"--force"},{"key":"dry-run","label":"--dry-run"},{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@ChangeRevertArgs","members":["#0","force","dry-run","local","remote"]}]},
+  "change replay": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"onto","label":"--onto <BRANCH>","hidden":true},{"key":"force","label":"--force"},{"key":"dry-run","label":"--dry-run"},{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@ChangeReplayArgs","members":["#0","onto","force","dry-run","local","remote"]}]},
+  "change close": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@ChangeCloseArgs","members":["#0","local","remote"]}]},
+  "change publish": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@ChangePublishArgs","members":["#0","remote"]}]},
+  "snapshot create": {"args":[{"key":"resume","label":"--resume <COMMIT_ID>","conflicts":["message"]},{"key":"#0","label":"<TASK_ID>","required":true},{"key":"message","label":"--message <MESSAGE>"}],"groups":[{"key":"@SnapshotCreateArgs","members":["resume","#0","message"]}]},
+  "snapshot list": {"args":[{"key":"all","label":"--all"}],"groups":[{"key":"@SnapshotListArgs","members":["all"]}]},
+  "snapshot show": {"args":[{"key":"#0","label":"<COMMIT_OR_TAG>","required":true},{"key":"files","label":"--files"}],"groups":[{"key":"@SnapshotShowArgs","members":["#0","files"]}]},
+  "snapshot diff": {"args":[{"key":"#0","label":"<OLD_COMMIT_OR_TAG>","required":true},{"key":"#1","label":"<NEW_COMMIT_OR_TAG>","required":true},{"key":"max-bytes","label":"--max-bytes <BYTES>","requires":[]}],"groups":[{"key":"@SnapshotDiffArgs","members":["#0","#1","max-bytes"]}]},
+  "snapshot restore-lines": {"args":[{"key":"#0","label":"<COMMIT_ID>","required":true},{"key":"#1","label":"<PATH>","required":true},{"key":"line","label":"--line <LINE>","conflicts":["start","end"]},{"key":"start","label":"--start <START_LINE>","requires":["end"],"conflicts":["line"]},{"key":"end","label":"--end <END_LINE>","requires":["start"],"conflicts":["line"]},{"key":"yes","label":"--yes"}],"groups":[{"key":"@SnapshotRestoreLinesArgs","members":["#0","#1","line","start","end","yes"]},{"key":"@line_selection","members":["line","start"],"required":true}]},
+  "snapshot revert": {"args":[{"key":"#0","label":"<COMMIT_OR_TAG>","required":true},{"key":"force","label":"--force"},{"key":"dry-run","label":"--dry-run"}],"groups":[{"key":"@SnapshotRevertArgs","members":["#0","force","dry-run"]}]},
+  "snapshot replay": {"args":[{"key":"#0","label":"<COMMIT_OR_TAG>","required":true},{"key":"onto","label":"--onto <BRANCH>","hidden":true},{"key":"force","label":"--force"},{"key":"dry-run","label":"--dry-run"}],"groups":[{"key":"@SnapshotReplayArgs","members":["#0","onto","force","dry-run"]}]},
+  "snapshot ancestry": {"args":[{"key":"#0","label":"<COMMIT_OR_TAG>","required":true},{"key":"ancestors","label":"--ancestors","conflicts":["descendants"]},{"key":"descendants","label":"--descendants","conflicts":["ancestors"]},{"key":"first-parent","label":"--first-parent"},{"key":"max-depth","label":"--max-depth <DEPTH>"},{"key":"limit","label":"--limit <COUNT>"},{"key":"all","label":"--all"}],"groups":[{"key":"@SnapshotAncestryArgs","members":["#0","ancestors","descendants","first-parent","max-depth","limit","all"]}]},
+  "snapshot is-ancestor": {"args":[{"key":"#0","label":"<OLDER_COMMIT_OR_TAG>","required":true},{"key":"#1","label":"<NEWER_COMMIT_OR_TAG>","required":true}],"groups":[{"key":"@SnapshotIsAncestorArgs","members":["#0","#1"]}]},
+  "snapshot merge-base": {"args":[{"key":"#0","label":"<LEFT_COMMIT_OR_TAG>","required":true},{"key":"#1","label":"<RIGHT_COMMIT_OR_TAG>","required":true},{"key":"all","label":"--all"}],"groups":[{"key":"@SnapshotMergeBaseArgs","members":["#0","#1","all"]}]},
+  "commit": {"args":[{"key":"resume","label":"--resume <COMMIT_ID>","conflicts":["message"]},{"key":"#0","label":"<TASK_ID>","required":true},{"key":"message","label":"--message <MESSAGE>"}],"groups":[{"key":"@SnapshotCreateArgs","members":["resume","#0","message"]}]},
+  "tag create": {"args":[{"key":"#0","label":"<NAME>","required":true},{"key":"snapshot","label":"--commit <COMMIT_ID>"},{"key":"message","label":"--message <MESSAGE>","required":true}],"groups":[{"key":"@TagCreateArgs","members":["#0","snapshot","message"]}]},
+  "tag list": {"args":[],"groups":[{"key":"@TagListArgs","members":[]}]},
+  "tag show": {"args":[{"key":"#0","label":"<NAME>","required":true}],"groups":[{"key":"@TagShowArgs","members":["#0"]}]},
+  "tag delete": {"args":[{"key":"#0","label":"<NAME>","required":true}],"groups":[{"key":"@TagDeleteArgs","members":["#0"]}]},
+  "patchset publish": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"summary","label":"--summary <SUMMARY>","required":true},{"key":"author-mode","label":"--author-mode <MODE>"},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@PatchsetPublishArgs","members":["#0","summary","author-mode","remote"]}]},
+  "patchset list": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@PatchsetListArgs","members":["#0","remote"]}]},
+  "patchset show": {"args":[{"key":"#0","label":"<PATCHSET_ID>","required":true},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@PatchsetShowArgs","members":["#0","remote"]}]},
+  "patchset select": {"args":[{"key":"#0","label":"<PATCHSET_ID>","required":true},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@PatchsetSelectArgs","members":["#0","remote"]}]},
+  "patchset ci-status": {"args":[{"key":"#0","label":"<PATCHSET_ID>","required":true},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@PatchsetCiStatusArgs","members":["#0","remote"]}]},
+  "patchset rerun-ci": {"args":[{"key":"#0","label":"<PATCHSET_ID>","required":true},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@PatchsetRerunCiArgs","members":["#0","remote"]}]},
+  "review show": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@ReviewShowArgs","members":["#0","remote"]}]},
+  "review team request": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"group","label":"--group <REVIEWER_GROUPS>","required":true},{"key":"patchset","label":"--patchset <PATCHSET_ID>"},{"key":"note","label":"--note <NOTE>"},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@ReviewRequestArgs","members":["#0","group","patchset","note","remote"]}]},
+  "review team approve": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"reviewer","label":"--reviewer <REVIEWER>"},{"key":"patchset","label":"--patchset <PATCHSET_ID>"},{"key":"message","label":"--message <MESSAGE>"},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@ReviewApproveArgs","members":["#0","reviewer","patchset","message","remote"]}]},
+  "review team request-changes": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"reviewer","label":"--reviewer <REVIEWER>"},{"key":"patchset","label":"--patchset <PATCHSET_ID>"},{"key":"message","label":"--message <MESSAGE>"},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@ReviewApproveArgs","members":["#0","reviewer","patchset","message","remote"]}]},
+  "review team comment": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"reviewer","label":"--reviewer <REVIEWER>"},{"key":"patchset","label":"--patchset <PATCHSET_ID>"},{"key":"message","label":"--message <MESSAGE>"},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@ReviewApproveArgs","members":["#0","reviewer","patchset","message","remote"]}]},
+  "review team defer": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"reviewer","label":"--reviewer <REVIEWER>"},{"key":"patchset","label":"--patchset <PATCHSET_ID>"},{"key":"message","label":"--message <MESSAGE>"},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@ReviewApproveArgs","members":["#0","reviewer","patchset","message","remote"]}]},
+  "review task approve": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"patchset","label":"--patchset <PATCHSET_ID>","required":true},{"key":"message","label":"--message <MESSAGE>","required":true},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@ReviewTaskApproveArgs","members":["#0","patchset","message","remote"]}]},
+  "review task request-changes": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"patchset","label":"--patchset <PATCHSET_ID>"},{"key":"message","label":"--message <MESSAGE>"},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@ReviewTaskRecordArgs","members":["#0","patchset","message","remote"]}]},
+  "review task comment": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"patchset","label":"--patchset <PATCHSET_ID>"},{"key":"message","label":"--message <MESSAGE>"},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@ReviewTaskRecordArgs","members":["#0","patchset","message","remote"]}]},
+  "review task defer": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"patchset","label":"--patchset <PATCHSET_ID>"},{"key":"message","label":"--message <MESSAGE>"},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@ReviewTaskRecordArgs","members":["#0","patchset","message","remote"]}]},
+  "review code submit": {"args":[{"key":"reviewer","label":"--reviewer <REVIEWER>"},{"key":"#0","label":"<TASK_ID>","required":true},{"key":"patchset","label":"--patchset <PATCHSET_ID>","required":true},{"key":"message","label":"--message <MESSAGE>","required":true},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@ReviewCodeSubmitArgs","members":["reviewer","#0","patchset","message","remote"]}]},
+  "review code template": {"args":[{"key":"style","label":"--style <STYLE>"}],"groups":[{"key":"@ReviewCodeTemplateArgs","members":["style"]}]},
+  "attest put": {"args":[{"key":"#0","label":"<PATCHSET_ID>","required":true},{"key":"tests","label":"--tests <TESTS>"},{"key":"lint","label":"--lint <LINT>"},{"key":"security","label":"--security <SECURITY>"},{"key":"license","label":"--license <LICENSE>"},{"key":"author-mode","label":"--author-mode <AUTHOR_MODE>"},{"key":"model","label":"--model <MODEL>"},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@AttestPutArgs","members":["#0","tests","lint","security","license","author-mode","model","remote"]}]},
+  "attest show": {"args":[{"key":"#0","label":"<PATCHSET_ID>","required":true},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@AttestShowArgs","members":["#0","remote"]}]},
+  "policy eval": {"args":[{"key":"#0","label":"<PATCHSET_ID>","required":true},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@PolicyEvalArgs","members":["#0","remote"]}]},
+  "policy show": {"args":[{"key":"#0","label":"<PATCHSET_ID>","required":true},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@PolicyShowArgs","members":["#0","remote"]}]},
+  "policy waive": {"args":[{"key":"#0","label":"<PATCHSET_ID>","required":true},{"key":"rule","label":"--rule <RULE_NAME>","required":true},{"key":"reason","label":"--reason <REASON>","required":true},{"key":"expires-at","label":"--expires-at <EXPIRES_AT>"},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@PolicyWaiveArgs","members":["#0","rule","reason","expires-at","remote"]}]},
+  "worktree status": {"args":[{"key":"#0","label":"[NAME]"},{"key":"snapshot","label":"--commit <COMMIT_ID>"},{"key":"line","label":"--branch <BRANCH_NAME>"},{"key":"verbose","label":"--verbose"}],"groups":[{"key":"@WorktreeStatusArgs","members":["#0","snapshot","line","verbose"]}]},
+  "worktree restore": {"args":[{"key":"#0","label":"[NAME]"},{"key":"snapshot","label":"--commit <COMMIT_ID>"},{"key":"line","label":"--branch <BRANCH_NAME>"},{"key":"path","label":"--path <PATH>"},{"key":"force","label":"--force"},{"key":"dry-run","label":"--dry-run"}],"groups":[{"key":"@WorktreeRestoreArgs","members":["#0","snapshot","line","path","force","dry-run"]}]},
+  "worktree show": {"args":[{"key":"#0","label":"[NAME]"}],"groups":[{"key":"@WorktreeShowArgs","members":["#0"]}]},
+  "worktree path": {"args":[{"key":"#0","label":"[NAME]"},{"key":"shell","label":"--shell"}],"groups":[{"key":"@WorktreePathArgs","members":["#0","shell"]}]},
+  "worktree doctor": {"args":[{"key":"refresh","label":"--refresh"}],"groups":[{"key":"@WorktreeDoctorArgs","members":["refresh"]}]},
+  "worktree cleanup-candidates": {"args":[{"key":"older-than","label":"--older-than <DURATION>"},{"key":"policy","label":"--policy <POLICY>"},{"key":"allow-manual-only","label":"--allow-manual-only"},{"key":"include-protected","label":"--include-protected"}],"groups":[{"key":"@WorktreeCleanupCandidatesArgs","members":["older-than","policy","allow-manual-only","include-protected"]}]},
+  "worktree cleanup": {"args":[{"key":"older-than","label":"--older-than <DURATION>"},{"key":"policy","label":"--policy <POLICY>"},{"key":"allow-manual-only","label":"--allow-manual-only"},{"key":"limit","label":"--limit <COUNT>"},{"key":"dry-run","label":"--dry-run"},{"key":"yes","label":"--yes"}],"groups":[{"key":"@WorktreeCleanupArgs","members":["older-than","policy","allow-manual-only","limit","dry-run","yes"]}]},
+  "worktree prune-stale": {"args":[{"key":"dry-run","label":"--dry-run"},{"key":"yes","label":"--yes"}],"groups":[{"key":"@WorktreePruneStaleArgs","members":["dry-run","yes"]}]},
+  "worktree list": {"args":[{"key":"refresh","label":"--refresh"}],"groups":[{"key":"@WorktreeListArgs","members":["refresh"]}]},
+  "worktree sync": {"args":[{"key":"#0","label":"[NAME]"},{"key":"all","label":"--all"},{"key":"line","label":"--branch <BRANCH_NAME>"},{"key":"force","label":"--force"},{"key":"dry-run","label":"--dry-run"}],"groups":[{"key":"@WorktreeSyncArgs","members":["#0","all","line","force","dry-run"]}]},
+  "worktree recreate": {"args":[{"key":"#0","label":"[NAME]"},{"key":"dry-run","label":"--dry-run"}],"groups":[{"key":"@WorktreeRecreateArgs","members":["#0","dry-run"]}]},
+  "worktree recover-task": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"change","label":"--change <INTERNAL_WORK_REF>","hidden":true},{"key":"remote","label":"--remote <REMOTE>"},{"key":"dry-run","label":"--dry-run"}],"groups":[{"key":"@WorktreeRecoverTaskArgs","members":["#0","change","remote","dry-run"]}]},
+  "worktree restore-owned-head": {"args":[{"key":"#0","label":"[NAME]"},{"key":"dry-run","label":"--dry-run"}],"groups":[{"key":"@WorktreeRestoreOwnedHeadArgs","members":["#0","dry-run"]}]},
+  "worktree rebase": {"args":[{"key":"#0","label":"[NAME]"},{"key":"onto","label":"--onto <BRANCH_NAME>"},{"key":"continue","label":"--continue"},{"key":"abort","label":"--abort"},{"key":"dry-run","label":"--dry-run"}],"groups":[{"key":"@WorktreeRebaseArgs","members":["#0","onto","continue","abort","dry-run"]}]},
+  "worktree remove": {"args":[{"key":"#0","label":"[NAME]..."},{"key":"all-stale","label":"--all-stale"},{"key":"delete-path","label":"--delete-path"},{"key":"force","label":"--force"},{"key":"dry-run","label":"--dry-run"},{"key":"yes","label":"--yes"}],"groups":[{"key":"@WorktreeRemoveArgs","members":["#0","all-stale","delete-path","force","dry-run","yes"]}]},
+  "workflow guide": {"args":[{"key":"#0","label":"[TOPIC]"}],"groups":[{"key":"@WorkflowGuideArgs","members":["#0"]}]},
+  "workflow reconcile": {"args":[{"key":"remote","label":"--remote <REMOTE>"},{"key":"task","label":"--task <TASK_ID>"},{"key":"dry-run","label":"--dry-run","conflicts":["apply"]},{"key":"apply","label":"--apply","conflicts":["dry-run"]},{"key":"safe-only","label":"--safe-only"},{"key":"scheduled","label":"--scheduled","requires":["apply"],"conflicts":["dry-run"]},{"key":"limit","label":"--limit <LIMIT>"}],"groups":[{"key":"@WorkflowReconcileArgs","members":["remote","task","dry-run","apply","safe-only","scheduled","limit"]}]},
+  "workflow ready": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"apply","label":"--apply"},{"key":"snapshot-message","label":"--commit-message <COMMIT_MESSAGE>","requires":["apply"]},{"key":"summary","label":"--summary <SUMMARY>","requires":["apply"]},{"key":"tests","label":"--tests <TESTS>","requires":["apply"]},{"key":"lint","label":"--lint <LINT>","requires":["apply"]},{"key":"security","label":"--security <SECURITY>","requires":["apply"]},{"key":"license","label":"--license <LICENSE>","requires":["apply"]},{"key":"author-mode","label":"--author-mode <AUTHOR_MODE>","requires":["apply"]},{"key":"model","label":"--model <MODEL>","requires":["apply"]},{"key":"run-ci-once","label":"--run-ci-once","requires":["apply"]},{"key":"expected-identity","label":"--expected-identity <PATH>"},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@WorkflowReadyArgs","members":["#0","apply","snapshot-message","summary","tests","lint","security","license","author-mode","model","run-ci-once","expected-identity","remote"]}]},
+  "workflow finish": {"args":[{"key":"reviewer","label":"--reviewer <REVIEWER>","requires":["apply"]},{"key":"#0","label":"<TASK_ID>","required":true},{"key":"apply","label":"--apply"},{"key":"review-message","label":"--review-message <REVIEW_MESSAGE>","requires":["apply"]},{"key":"expected-identity","label":"--expected-identity <PATH>"},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@WorkflowFinishArgs","members":["reviewer","#0","apply","review-message","expected-identity","remote"]}]},
+  "current-source-cache run-cli": {"args":[],"groups":[]},
 });
 
 function scope(values) {
@@ -1863,7 +1626,12 @@ function reviewTaskOptions(runtime, values) {
   };
 }
 
-function taskRequest(values, quick, stdoutIsTTY) {
+function cliTaskScope(values) {
+  const { local, remoteName } = scope(values);
+  return { local, remote_name: remoteName };
+}
+
+function taskRequest(values, quick) {
   if (values.intent === undefined) {
     throw new TerminalUsageError("required option --intent is missing");
   }
@@ -1874,9 +1642,9 @@ function taskRequest(values, quick, stdoutIsTTY) {
     throw new TerminalUsageError("task start requires --title or --from");
   }
   const request = {
-    ...scope(values), intent: values.intent, title: values.title, editRoot: values["edit-root"],
-    humanProgress: stdoutIsTTY === true && !values.json,
+    ...cliTaskScope(values), intent: values.intent, title: values.title, edit_root: values["edit-root"],
   };
+  if (values["target-branch"] !== undefined) request.target_branch = values["target-branch"];
   if (!quick) request.source = values.from;
   return request;
 }
@@ -1885,14 +1653,10 @@ function planQuery(values) {
   return { ...scope(values), revision: values.revision };
 }
 
-function rejectAllJson(values) {
-  if (values.all && values.json) throw new TerminalUsageError("--all conflicts with --json");
-}
-
-function requireApply(values, names) {
+function requireApply(values, names, command) {
   if (!values.apply) {
     const provided = names.find((name) => values[name] !== undefined);
-    if (provided) throw new TerminalUsageError(`--${provided} requires --apply`);
+    if (provided) throw new TerminalUsageError(`--${publicOptionName(command, provided)} requires --apply`);
   }
 }
 
@@ -1966,7 +1730,21 @@ function lineListOptions(values) {
 const SYNTAX_FOOTER = "\nFor more information, try '--help'.\n";
 
 function usageText(name) {
-  return terminalHelp(name, false).match(/^Usage: [^\n]+(?:\n {7}[^\n]+)*/m)[0];
+  return terminalHelp(name, false).match(/^Usage: [^\n]+(?:\n {7}[^\n]+)*/m)[0]
+    .replaceAll(`ait ${name}`, `ait ${publicCommandName(name)}`)
+    .replaceAll("<SNAPSHOT_OR_TAG>", "<COMMIT_OR_TAG>")
+    .replaceAll("<SNAPSHOT_ID>", "<COMMIT_ID>")
+    .replaceAll(" [--json]", "").replaceAll(" [--full]", "");
+}
+
+function publicCommandName(name) {
+  return name === "snapshot create" ? "commit" : name === "snapshot" ? "commit"
+    : name.startsWith("snapshot ") ? `commit${name.slice(8)}` : name === "line" ? "branch"
+    : name.startsWith("line ") ? `branch${name.slice(4)}` : name;
+}
+
+function publicOptionName(name, key) {
+  return Object.entries(PUBLIC_OPTION_INPUTS[name] ?? {}).find(([_canonical, legacy]) => legacy === key)?.[0] ?? key;
 }
 
 function optionLabel(name, key, command) {
@@ -2007,11 +1785,11 @@ function selectedUsage(name, command, keys, requiredKeys = [], includeDependenci
     keys.includes(arg.key) ? arg.label.replace(/^\[([^\]]+)\]/, "<$1>") : arg.label)
     : command.positional.map((item, index) =>
       `${index < required ? `<${item}>` : `[${item}]`}${command.variadic && index === command.positional.length - 1 ? "..." : ""}`);
-  return `Usage: ait ${name}${[...flags, ...positionals].map((item) => ` ${item}`).join("")}`;
+  return `Usage: ait ${publicCommandName(name)}${[...flags, ...positionals].map((item) => ` ${item}`).join("")}`;
 }
 
-function syntaxFailure(message, diagnostic) {
-  const error = new TerminalUsageError(message);
+function syntaxFailure(message, diagnostic, kind = "invalid_value", details = {}) {
+  const error = new TerminalUsageError(message, { kind, message: diagnostic, ...details });
   error.terminalDiagnostic = diagnostic;
   throw error;
 }
@@ -2080,7 +1858,7 @@ function childCommandNames(name) {
 }
 
 function longFlagNames(name) {
-  return COMMAND_SYNTAX[name]?.args.filter((arg) => !arg.key.startsWith("#")).map((arg) => arg.key)
+  return COMMAND_SYNTAX[name]?.args.filter((arg) => !arg.key.startsWith("#")).map((arg) => publicOptionName(name, arg.key))
     .concat("help") ?? (name === "" ? ["help", "version"] : ["help"]);
 }
 
@@ -2093,7 +1871,7 @@ function unrecognizedSubcommand(name, value, remaining = [], asPositional = fals
     const candidate = similarValues(value.slice(2), longFlagNames(name)).at(-1);
     if (candidate) {
       tip = `\n  tip: a similar argument exists: '--${candidate}'\n`;
-      usage = `Usage: ait${name ? ` ${name}` : ""} --${candidate} <COMMAND>`;
+      usage = `Usage: ait${name ? ` ${publicCommandName(name)}` : ""} --${candidate} <COMMAND>`;
     }
     else {
       const children = childCommandNames(name).filter((child) => remaining.includes(child));
@@ -2107,7 +1885,8 @@ function unrecognizedSubcommand(name, value, remaining = [], asPositional = fals
     const candidates = similarValues(value, childCommandNames(name).filter((candidate) => candidate !== value));
     if (candidates.length > 0) tip = `\n  tip: ${candidates.length === 1 ? "a similar subcommand exists" : "some similar subcommands exist"}: ${candidates.map((candidate) => `'${candidate}'`).join(", ")}\n`;
   }
-  syntaxFailure(message, `error: ${message}\n${tip}\n${usage}\n${SYNTAX_FOOTER}`);
+  syntaxFailure(message, `error: ${message}\n${tip}\n${usage}\n${SYNTAX_FOOTER}`,
+    argument ? "unknown_option" : "unknown_command", argument ? { argument: value } : {});
 }
 
 function validateTerminalConstraints(name, command, tokens) {
@@ -2131,7 +1910,7 @@ function validateTerminalConstraints(name, command, tokens) {
     const message = `the argument '${arg.label}' cannot be used with${conflicts.length === 1 ? " " : ""}${detail}`;
     const usage = selectedUsage(name, command, ordered.filter((other) => !conflicts.includes(other)));
     syntaxFailure(`${arg.label} conflicts with ${conflicts.map(label).join(", ")}`,
-      `error: ${message}\n\n${usage}\n${SYNTAX_FOOTER}`);
+      `error: ${message}\n\n${usage}\n${SYNTAX_FOOTER}`, "conflicting_arguments", { argument: arg.label });
   }
   const required = new Set(syntax.args.filter((arg) => arg.required).map((arg) => arg.key));
   for (const group of syntax.groups ?? []) if (group.required) required.add(group.key);
@@ -2154,7 +1933,9 @@ function validateTerminalConstraints(name, command, tokens) {
   if (missing.length > 0) {
     const usage = selectedUsage(name, command, [...present, ...required], [...required]);
     const message = `the following required arguments were not provided:\n${missing.map((key) => `  ${key.startsWith("#") ? label(key).replace(/^\[([^\]]+)\]/, "<$1>") : label(key)}`).join("\n")}`;
-    syntaxFailure(message, `error: ${message}\n\n${usage}\n${SYNTAX_FOOTER}`);
+    syntaxFailure(message, `error: ${message}\n\n${usage}\n${SYNTAX_FOOTER}`, "missing_argument", {
+      argument: missing.map((key) => key.startsWith("#") ? label(key).replace(/^\[([^\]]+)\]/, "<$1>") : label(key)).join(", "),
+    });
   }
 }
 
@@ -2162,11 +1943,11 @@ function unexpectedArgument(name, command, value, positional = false, keys = [],
   const candidate = !positional && value.startsWith("--") ? similarValues(value.slice(2), longFlagNames(name)).at(-1) : undefined;
   const tip = suppressSuggestions ? "" : candidate ? `\n  tip: a similar argument exists: '--${candidate}'\n`
     : !positional && command.positional.length > 0 ? `\n  tip: to pass '${value}' as a value, use '-- ${value}'\n` : "";
-  const selected = candidate ? [...keys, candidate] : keys;
+  const selected = candidate ? [...keys, PUBLIC_OPTION_INPUTS[name]?.[candidate] ?? candidate] : keys;
   const usage = !positional && value.startsWith("--") && selected.length > 0
     ? selectedUsage(name, command, selected, [], false) : usageText(name);
   syntaxFailure(`unexpected argument '${value}' found`,
-    `error: unexpected argument '${value}' found\n${tip}\n${usage}\n${SYNTAX_FOOTER}`);
+    `error: unexpected argument '${value}' found\n${tip}\n${usage}\n${SYNTAX_FOOTER}`, "unknown_option", { argument: value });
 }
 
 function scalarErrorReason(kind, value, message) {
@@ -2237,7 +2018,7 @@ function validateTerminalTokens(name, command, tokens, values, positionals, runt
     const index = token.kind === "positional" ? positionalIndex++ : undefined;
     const key = index === undefined ? token.name : `#${index}`;
     if (index === undefined) {
-      const option = key === "help" || key === "json" && COMMAND_SYNTAX[name].args.some((arg) => arg.key === "json") ? BOOLEAN
+      const option = key === "help" ? BOOLEAN
         : Object.hasOwn(command.options, key) ? command.options[key] : undefined;
       if (option === undefined) unexpectedArgument(name, command, token.rawName, false, processed, suppressSuggestions);
       const label = optionLabel(name, key, command);
@@ -2251,21 +2032,24 @@ function validateTerminalTokens(name, command, tokens, values, positionals, runt
         if (next && next !== "--") {
           const nextKey = next.startsWith("--") ? next.slice(2).split("=", 1)[0]
             : Object.keys(command.options).find((key) => command.options[key].short === next[1]);
-          if (!["help", "json"].includes(nextKey) && !Object.hasOwn(command.options, nextKey) && !next.startsWith("-h")) {
+          if (nextKey !== "help" && !Object.hasOwn(command.options, nextKey) && !next.startsWith("-h")) {
             unexpectedArgument(name, command, next.startsWith("--") ? next.split("=", 1)[0] : next.slice(0, 2), false, processed, suppressSuggestions);
           }
         }
         const message = `a value is required for '${label}' but none was supplied`;
         const choices = SCALAR_ARGUMENTS[name]?.[key]?.choices;
-        syntaxFailure(message, `error: ${message}${choices ? `\n  [possible values: ${choices.join(", ")}]` : ""}\n${SYNTAX_FOOTER}`);
+        syntaxFailure(message, `error: ${message}${choices ? `\n  [possible values: ${choices.join(", ")}]` : ""}\n${SYNTAX_FOOTER}`,
+          "invalid_value", { argument: label, value: "" });
       }
       if (option.type === "boolean" && token.value !== undefined) {
         const message = `unexpected value '${token.value}' for '${label}' found; no more were expected`;
-        syntaxFailure(message, `error: ${message}\n\n${booleanValueUsage(name, command, key, processed)}\n${SYNTAX_FOOTER}`);
+        syntaxFailure(message, `error: ${message}\n\n${booleanValueUsage(name, command, key, processed)}\n${SYNTAX_FOOTER}`,
+          "invalid_value", { argument: label, value: token.value });
       }
       if (seen.has(key) && !option.multiple) {
         const message = `the argument '${label}' cannot be used multiple times`;
-        syntaxFailure(message, `error: ${message}\n\n${usageText(name)}\n${SYNTAX_FOOTER}`);
+        syntaxFailure(message, `error: ${message}\n\n${usageText(name)}\n${SYNTAX_FOOTER}`,
+          "conflicting_arguments", { argument: label });
       }
       seen.add(key);
     } else if (index >= command.positional.length && !command.variadic) {
@@ -2294,6 +2078,9 @@ function validateTerminalTokens(name, command, tokens, values, positionals, runt
           : `invalid value '${token.value}' for '${definition.label}'`;
         error.terminalDiagnostic = `error: ${message}${reason}\n${tip}${SYNTAX_FOOTER}`;
       }
+      Object.assign(error.cliUsageFailure, {
+        message: error.terminalDiagnostic, argument: definition.label, value: token.value,
+      });
       throw error;
     }
   }
@@ -2321,86 +2108,256 @@ function argumentsThroughHelp(args, options) {
   return args;
 }
 
+function publicInputArguments(args) {
+  const result = [...args];
+  if (result[0] === "commit" && result[1] === "help") return ["help", "commit", ...result.slice(2)];
+  if (result[0] === "branch") result[0] = "line";
+  if (result[0] === "commit" && COMMIT_HISTORY_COMMANDS.has(result[1])) result[0] = "snapshot";
+  let name = "";
+  let offset = 0;
+  while (!COMMANDS[name] && offset < result.length) {
+    name = name ? `${name} ${result[offset]}` : result[offset];
+    offset++;
+  }
+  const command = COMMANDS[name];
+  const aliases = PUBLIC_OPTION_INPUTS[name];
+  if (!command || !aliases) return result;
+  for (let index = offset; index < result.length; index++) {
+    const token = result[index];
+    if (token === "--") break;
+    if (token.startsWith("--")) {
+      const equal = token.indexOf("=");
+      const option = token.slice(2, equal === -1 ? undefined : equal);
+      const key = aliases[option] ?? option;
+      if (aliases[option]) result[index] = `--${key}${equal === -1 ? "" : token.slice(equal)}`;
+      if (equal === -1 && command.options[key]?.type === "string") index++;
+    } else if (token.startsWith("-")) {
+      for (let letter = 1; letter < token.length; letter++) {
+        const option = Object.values(command.options).find((entry) => entry.short === token[letter]);
+        if (option?.type === "string") { if (letter === token.length - 1) index++; break; }
+      }
+    }
+  }
+  return result;
+}
+
+// A CLI completion is native process control, not another stdout envelope.
+// Keep its result intact: classification and operation facts belong to Core.
+export function emitCliCompletion(completion, {
+  runtime,
+  exitField = "exit_code",
+  expectedCommand,
+  write = (text) => process.stdout.write(text),
+} = {}) {
+  const result = completion?.result;
+  const exitCode = completion?.[exitField];
+  if (completion === null || typeof completion !== "object" || Array.isArray(completion) ||
+      !Number.isInteger(exitCode) || exitCode < 0 || exitCode > 255 ||
+      result === null || typeof result !== "object" || Array.isArray(result) ||
+      result.contract !== "ait-cli-result/v2" ||
+      expectedCommand !== undefined && result.command !== expectedCommand ||
+      !(result.command === null || typeof result.command === "string" && result.command.length > 0) ||
+      !["ok", "blocked", "partial", "error"].includes(result.outcome) ||
+      result.data === null || typeof result.data !== "object" || Array.isArray(result.data)) {
+    throw Object.assign(new NativeProtocolError("native CLI completion does not match ait-cli-result/v2"), {
+      nativeCompletion: completion,
+    });
+  }
+  let encoded;
+  try {
+    encoded = runtime.encodeJson(readCliCapture(result, { v2Command: result.command }), false);
+    if (typeof encoded !== "string") throw new TypeError("native JSON codec did not return text");
+  } catch (cause) {
+    throw Object.assign(new NativeProtocolError("native CLI result encoding failed", { cause }), {
+      nativeCompletion: completion,
+    });
+  }
+  try {
+    write(`${encoded}\n`);
+  } catch (cause) {
+    throw Object.assign(new NativeProtocolError("native CLI result write failed", { cause }), {
+      nativeCompletion: completion,
+    });
+  }
+  return exitCode;
+}
+
 export function terminalExitCode(error) {
   return error instanceof TerminalUsageError ||
     String(error?.code).startsWith("ERR_PARSE_ARGS_") ? 2 : 1;
 }
 
+const CONTROL_CODEC = { encodeJson: (value) => JSON.stringify(value) };
+
 export function reportTerminalError(error, {
   runtime,
-  writeError = (text) => process.stderr.write(text),
-} = {}) {
-  const message = error?.message ?? String(error);
-  if (terminalExitCode(error) === 2) {
-    writeError(error.terminalDiagnostic ?? `error: ${message}\n`);
-    return 2;
-  }
-  if (error instanceof NativeBridgeError) {
-    writeError(`ait: ${message}\n`);
-    return 1;
-  }
-  writeError(`${runtime.formatDomainError(message)}\n`);
-  return runtime.domainErrorExitCode();
-}
-
-// This terminal-only parser never crosses the N-API boundary. Each handler
-// calls a concrete Rust function with domain parameters, not CLI arguments.
-export function runTerminal(args, {
-  runtime,
-  cwd = process.cwd(),
-  stdoutIsTTY = process.stdout.isTTY === true,
   write = (text) => process.stdout.write(text),
   writeError = (text) => process.stderr.write(text),
 } = {}) {
+  if (error?.nativeCompletion !== undefined) {
+    // No second final document after a failed encoding/write attempt. Keep the
+    // received completion attached to the error for callers and recovery.
+    const event = { contract: "ait-cli-event/v1", command: error.nativeCompletion?.result?.command ?? null,
+      level: "error", phase: "output", message: "The native result could not be emitted; preserve the original operation and recover through existing reads.",
+      details: { code: "cli.result_projection_failed", native_exit_code: error.nativeCompletion?.exitCode ?? error.nativeCompletion?.exit_code ?? null,
+        native_completion: error.nativeCompletion } };
+    let encoded;
+    try {
+      encoded = runtime?.encodeJson ? runtime.encodeJson(event, false) : JSON.stringify(event);
+    } catch {
+      // A malformed or unencodable response may also prevent the diagnostic
+      // from carrying it. Retain the response on the error, without claiming
+      // that the operation rolled back or did not start.
+      delete event.details.native_completion;
+      encoded = JSON.stringify(event);
+    }
+    writeError(`${encoded}\n`);
+    return 1;
+  }
+  if (error?.cliUsageFailure) {
+    try {
+      return emitCliCompletion(cliUsageCompletion(error.cliUsageFailure), { runtime: CONTROL_CODEC, write });
+    } catch (cause) {
+      if (cause.nativeCompletion !== undefined) throw cause;
+      error = Object.assign(cause, { cliOperationStarted: false });
+    }
+  }
+  let message = "The matching native CLI binding or Core control metadata is unavailable; reinstall the matching package.";
+  try { message = redactCliText(error?.message ?? message); } catch { /* Metadata itself may be unavailable. */ }
+  return emitCliCompletion({ result: {
+    contract: "ait-cli-result/v2", command: error?.cliCommand ?? null, outcome: "error",
+    data: { operation_started: error?.cliOperationStarted === false ? false : null },
+    error: { code: "cli.native_binding_unavailable", message },
+  }, exit_code: 1 }, { runtime: CONTROL_CODEC, write });
+}
+
+function correctedInvocation(args) {
+  const removed = loadCliMetadata().controls.usage.removed_output_options;
+  let path = [];
+  const rejected = new Set();
+  for (let index = 0; index < args.length; index++) {
+    const token = args[index];
+    if (token === "--") break;
+    const flag = token.split("=", 1)[0];
+    if (removed.includes(flag)) { rejected.add(index); continue; }
+    const options = COMMANDS[path.join(" ")]?.options ?? {};
+    if (token.startsWith("--")) {
+      if (!token.includes("=") && options[token.slice(2)]?.type === "string" &&
+          args[index + 1] !== undefined && (!args[index + 1].startsWith("-") || args[index + 1] === "-")) index++;
+    } else if (token.startsWith("-")) {
+      for (let letter = 1; letter < token.length; letter++) {
+        const option = Object.values(options).find((value) => value.short === token[letter]);
+        if (option?.type === "string") {
+          if (letter === token.length - 1 && args[index + 1] !== undefined &&
+              (!args[index + 1].startsWith("-") || args[index + 1] === "-")) index++;
+          break;
+        }
+      }
+    } else if (!COMMANDS[path.join(" ")]) {
+      const child = token;
+      if (cliCommandDescriptor([...path, child])) path.push(child);
+    }
+  }
+  const corrected = args.filter((_value, index) => !rejected.has(index));
+  if (corrected[0] === "snapshot") {
+    corrected[0] = "commit";
+    if (corrected[1] === "create") corrected.splice(1, 1);
+  }
+  if (corrected[0] === "line") corrected[0] = "branch";
+  return ["ait", ...corrected];
+}
+
+// Core records the command prefix separately from the help command's traversal.
+function usageCommandPrefix(args) {
+  const path = [];
+  let consumed = 0;
+  for (let index = 0; index < args.length; index++) {
+    const part = args[index];
+    if (part === "help" && Object.hasOwn(loadCliMetadata().controls.help, cliCanonicalPath([...path, part]).join("."))) {
+      consumed = index + 1;
+      if (["--help", "-h"].includes(args[index + 1])) {
+        path.push(part);
+        break;
+      }
+      continue;
+    }
+    if (!cliCommandDescriptor([...path, part])) break;
+    path.push(part);
+    consumed = index + 1;
+  }
+  const target = cliCanonicalPath(path);
+  return { path: target, namespaceOnly: consumed === args.length &&
+    cliHelpCompletion(target).result.data.children.some((child) => child.name !== "help") };
+}
+
+// Parsing stays in JavaScript. Native operations receive typed domain values,
+// while control surfaces remain distinct from operations and their results.
+function parseTerminalArguments(args, runtime, state) {
   if (!Array.isArray(args) || args.some((arg) => typeof arg !== "string" || arg.includes("\0"))) {
     throw new TerminalUsageError("terminal arguments must be NUL-free strings");
   }
+  loadCliMetadata();
+  const original = args;
+  args = publicInputArguments(args);
+  if (args[0] === "worktree" && args[1] === "open") args = ["worktree", "path", ...args.slice(2)];
   if (["--version", "-V"].includes(args[0])) {
-    write(`ait ${runtime.version()}\n`);
-    return 0;
+    return { kind: "version" };
   }
   if (args[0] === "branch") args = ["line", ...args.slice(1)];
-  if (args[0] === "worktree" && args[1] === "open") args = ["worktree", "path", ...args.slice(2)];
   if (args.length === 0) {
-    write(terminalHelp(""));
-    return 0;
+    return { kind: "help", name: "", long: true };
   }
   let name = "";
   let offset = 0;
   while (!COMMANDS[name]) {
     const token = args[offset];
     if (["--help", "-h"].includes(token)) {
-      write(terminalHelp(name, token === "--help"));
-      return 0;
+      return { kind: "help", name, long: token === "--help" };
     }
     if (token?.startsWith("--help=") || name === "" && token?.startsWith("--version=")) {
       const [flag] = token.split("=", 1);
       const value = token.slice(flag.length + 1);
       const message = `unexpected value '${value}' for '${flag}' found; no more were expected`;
-      syntaxFailure(message, `error: ${message}\n\nUsage: ait${name ? ` ${name}` : ""} ${flag} <COMMAND>\n${SYNTAX_FOOTER}`);
+      syntaxFailure(message, `error: ${message}\n\nUsage: ait${name ? ` ${name}` : ""} ${flag} <COMMAND>\n${SYNTAX_FOOTER}`,
+        "invalid_value", { argument: flag, value });
     }
     if (token?.startsWith("-") && !token.startsWith("--") && token.length > 2) {
-      if (token[1] === "h") { write(terminalHelp(name, false)); return 0; }
-      if (token[1] === "V" && name === "") { write(`ait ${runtime.version()}\n`); return 0; }
+      if (token[1] === "h") return { kind: "help", name, long: false };
+      if (token[1] === "V" && name === "") return { kind: "version" };
       unrecognizedSubcommand(name, token.slice(0, 2), args.slice(offset + 1));
     }
     if (token === "help") {
+      const prefix = usageCommandPrefix(original);
+      if (prefix.namespaceOnly) return { kind: "help", name: prefix.path.join(" "), long: true };
       let path = name;
+      let terminalHelp = false;
       for (const part of args.slice(offset + 1)) {
-        const child = path === "" && part === "branch" ? "line" : path === "worktree" && part === "open" ? "path" : part;
-        const next = path ? `${path} ${child}` : child;
-        if (terminalHelp(next) === undefined) {
+        if (terminalHelp) {
+          if (part === "help") continue;
           const message = `unrecognized subcommand '${part}'`;
-          syntaxFailure(message, `error: ${message}\n\n${usageText(path)}\n${terminalHelpPaths().includes(path) ? SYNTAX_FOOTER : ""}`);
+          syntaxFailure(message, `error: ${message}\n\nUsage: ait${path ? ` ${publicCommandName(path)}` : ""} help [COMMAND]...\n`,
+            "unknown_command", { targetPath: prefix.path });
+        }
+        if (part === "help" && Object.hasOwn(loadCliMetadata().controls.help,
+          cliCanonicalPath([...(path ? path.split(" ") : []), "help"]).join("."))) {
+          terminalHelp = true;
+          continue;
+        }
+        const child = path === "" && part === "branch" ? "line" : path === "worktree" && part === "open" ? "path" : part;
+        const next = path === "commit" && COMMIT_HISTORY_COMMANDS.has(child)
+          ? `snapshot ${child}` : path ? `${path} ${child}` : child;
+        if (cliCommandDescriptor(next.split(" ")) === undefined) {
+          const message = `unrecognized subcommand '${part}'`;
+          syntaxFailure(message, `error: ${message}\n\n${usageText(path)}\n${SYNTAX_FOOTER}`,
+            "unknown_command", { targetPath: prefix.path });
         }
         path = next;
       }
-      write(terminalHelp(path));
-      return 0;
+      return { kind: "help", name: path, long: true };
     }
     if (token === "--") {
       const value = args[offset + 1];
-      if (value === undefined) { writeError(terminalHelp(name, false)); return 2; }
+      if (value === undefined) return { kind: "help", name, long: false };
       if (childCommandNames(name).includes(value)) {
         const message = `unexpected argument '${value}' found`;
         syntaxFailure(message, `error: ${message}\n\n  tip: subcommand '${value}' exists; to use it, remove the '--' before it\n\n${usageText(name)}\n${SYNTAX_FOOTER}`);
@@ -2408,70 +2365,91 @@ export function runTerminal(args, {
       unrecognizedSubcommand(name, value, args.slice(offset + 2), true);
     }
     if (token === undefined) {
-      writeError(terminalHelp(name, false));
-      return 2;
+      return { kind: "help", name, long: false };
     }
     const next = name ? `${name} ${token}` : token;
-    if (terminalHelp(next) === undefined) {
+    if (cliCommandDescriptor(next.split(" ")) === undefined) {
       unrecognizedSubcommand(name, token, args.slice(offset + 1));
     }
     name = next;
+    state.targetPath = name.split(" ");
     offset++;
   }
   const command = COMMANDS[name];
+  const descriptor = cliCommandDescriptor(name.split(" "));
+  state.command = descriptor?.canonical_command ?? null;
+  if (!state.command) throw new NativeProtocolError("Missing Core command descriptor");
+  if (descriptor.facade?.availability.node === false) {
+    if (["--help", "-h"].includes(args[offset])) return { kind: "help", name };
+    throw new TerminalUsageError("This operation is available only in the Rust CLI; use the selected native ait executable.", {
+      kind: "unavailable_frontend_operation", targetPath: name.split(" "),
+    });
+  }
   const commandArgs = argumentsThroughHelp(args.slice(offset), command.options);
   const { values, positionals, tokens } = parseArgs({
     args: commandArgs,
     options: { ...command.options,
-      ...(COMMAND_SYNTAX[name].args.some((arg) => arg.key === "json") ? { json: BOOLEAN } : {}),
       help: { ...BOOLEAN, short: "h" } },
     allowPositionals: true,
     strict: false,
     tokens: true,
   });
-  const suppressSuggestions = ["workflow ready", "workflow finish"].includes(name) && args.slice(offset)
-    .some((arg) => arg === "--json" || arg.startsWith("--json="));
+  const suppressSuggestions = false;
   validateTerminalTokens(name, command, tokens, values, positionals, runtime, suppressSuggestions);
   if (values.help) {
-    write(terminalHelp(name, commandArgs.at(-1).startsWith("--")));
-    return 0;
+    return { kind: "help", name, long: commandArgs.at(-1).startsWith("--") };
   }
   validateTerminalConstraints(name, command, tokens);
   if ((!command.variadic && positionals.length > command.positional.length) ||
       positionals.length < command.positional.length - (command.optionalPositionals ?? 0)) {
     throw new TerminalUsageError(`ait ${name} requires ${command.positional.length} positional argument(s)`);
   }
-  if (values.full && !values.json) {
-    throw new TerminalUsageError("--full requires --json");
-  }
   command.validate?.(values, positionals, runtime);
-  const context = {
-    authorityRoot: command.retainAuthorityRoot || command.discoverRepository ? runtime.repositoryAuthorityRoot(cwd) : cwd,
-    stdoutIsTTY,
-  };
-  let operation;
+  return { kind: "operation", name, command, values, positionals };
+}
+
+// Each handler calls a concrete Rust function with domain parameters, never
+// a Rust CLI parser or dispatcher. Rendering consumes the completed operation.
+export function runTerminal(args, {
+  runtime,
+  cwd = process.cwd(),
+  write = (text) => process.stdout.write(text),
+} = {}) {
+  const state = { targetPath: [], command: null };
+  let parsed;
   try {
-    operation = command.invoke(runtime, cwd, values, positionals, context);
+    parsed = parseTerminalArguments(args, runtime, state);
   } catch (error) {
-    if (!command.queryError || error instanceof NativeBridgeError || terminalExitCode(error) === 2) {
-      throw error;
+    if (String(error?.code).startsWith("ERR_PARSE_ARGS_")) error.cliUsageFailure = { kind: "invalid_value", message: error.message };
+    if (error.cliUsageFailure) {
+      const failure = error.cliUsageFailure;
+      failure.targetPath = cliCanonicalPath(failure.targetPath ?? state.targetPath);
+      failure.constraints ??= cliHelpCompletion(failure.targetPath).result.data.constraints;
+      if (failure.kind === "unknown_option" &&
+          loadCliMetadata().controls.usage.removed_output_options.includes(failure.argument?.split("=", 1)[0])) {
+        failure.kind = "removed_output_option";
+        failure.message = "AIT emits one compact JSON result. Remove the retired output option and invoke the command explicitly.";
+        failure.correctedInvocation = correctedInvocation(args);
+      }
     }
-    writeError(`${runtime.formatSnapshotQueryError(error?.message ?? String(error))}\n`);
-    return runtime.snapshotQueryErrorExitCode();
+    error.cliCommand = state.command;
+    error.cliOperationStarted = false;
+    throw error;
   }
-  const result = command.payload ? command.payload(operation) : operation;
-  const projected = values.json && command.project
-    ? command.project(runtime, result, values, positionals, context.authorityRoot) : result;
-  const text = !values.json && command.format
-    ? command.format(runtime, result, values, positionals, context, operation)
-    : runtime.encodeJson(projected, true);
-  if (values.json || text.length > 0) write(command.verbatimText && !values.json ? text : `${text}\n`);
-  if (command.afterOutputError) {
-    const error = command.afterOutputError(runtime, result);
-    if (error != null) {
-      writeError(`${runtime.formatDomainError(error)}\n`);
-      return runtime.domainErrorExitCode();
+  if (parsed.kind === "version") return emitCliCompletion(cliVersionCompletion(), { runtime: CONTROL_CODEC, write });
+  if (parsed.kind === "help") return emitCliCompletion(cliHelpCompletion(parsed.name ? parsed.name.split(" ") : []), { runtime: CONTROL_CODEC, write });
+  const { command, values, positionals } = parsed;
+  let completion;
+  try {
+    completion = command.invoke(runtime, cwd, values, positionals, {});
+  } catch (error) {
+    if (error.cliUsageFailure) {
+      error.cliUsageFailure.targetPath ??= state.targetPath;
+      error.cliOperationStarted = false;
     }
+    error.cliCommand = state.command;
+    throw error;
   }
-  return command.exitCode ? command.exitCode(runtime, result, operation, values, context) : 0;
+  return emitCliCompletion(completion, { runtime, write, expectedCommand: state.command,
+    exitField: "exitCode" });
 }

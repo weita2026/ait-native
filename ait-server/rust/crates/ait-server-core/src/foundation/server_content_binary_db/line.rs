@@ -1,5 +1,27 @@
 use super::*;
 
+pub fn server_line_id_from_index(index: u32) -> StoreResult<String> {
+    let ordinal = index.checked_add(1).ok_or_else(|| {
+        BinaryDbError::invalid_domain_data("Line index exceeds native ID capacity")
+    })?;
+    Ok(format!("LNE-{ordinal:08X}"))
+}
+
+pub fn server_line_index_from_id(id: &str) -> StoreResult<u32> {
+    let ordinal = id
+        .strip_prefix("LNE-")
+        .filter(|text| {
+            text.len() == 8
+                && text
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'A'..=b'F').contains(&byte))
+        })
+        .and_then(|text| u32::from_str_radix(text, 16).ok())
+        .and_then(|ordinal| ordinal.checked_sub(1))
+        .ok_or_else(|| BinaryDbError::invalid_domain_data("Invalid native Line ID"))?;
+    Ok(ordinal)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ServerBinaryLineRecord {
     pub line_meta: u8,

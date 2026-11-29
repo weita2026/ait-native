@@ -254,7 +254,7 @@ pub(super) fn guard_stash_source_line(
         return Ok(());
     }
     Err(format!(
-        "Cannot {operation} stash {stash_id}: it was saved from Line {source_line_name}, but the current Line is {current_line_name}. Switch to Line {source_line_name} before restoring it. --force only overwrites unsaved managed-workspace changes and cannot bypass this Line check."
+        "Cannot {operation} stash {stash_id}: it was saved from branch {source_line_name}, but the current branch is {current_line_name}. Switch to branch {source_line_name} before restoring it. --force only overwrites unsaved managed-workspace changes and cannot bypass this branch check."
     ))
 }
 

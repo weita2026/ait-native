@@ -19,7 +19,6 @@ fn plan_query_scope(scope: &crate::binding_services::PlanScope) -> QueryScopeArg
     QueryScopeArgs {
         local: scope.local,
         remote: scope.remote_name.clone(),
-        json: true,
     }
 }
 
@@ -83,7 +82,6 @@ pub(crate) fn plan_candidates_service(
         remote: request.scope.remote_name.clone(),
         include_all: request.include_all,
         contains: request.contains.clone(),
-        json: true,
     };
     execute_plan_candidates_command_request_json(&build_candidates_request(repo, &args)?)
 }
@@ -99,7 +97,6 @@ pub(crate) fn plan_sync_service(
         local: request.scope.local,
         remote: request.scope.remote_name.clone(),
         reconcile: request.reconcile,
-        json: true,
     };
     let mut payload = run_locked_workspace_command(repo, "ait-cli plan sync", || {
         crate::agent_teams::before_plan_sync(repo, &args.target, args.prune)?;

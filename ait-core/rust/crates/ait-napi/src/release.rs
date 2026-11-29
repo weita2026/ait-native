@@ -404,3 +404,154 @@ pub fn release_promote(
 pub fn format_release(payload: crate::JsonInput) -> String {
     releases::format_release_text(&payload)
 }
+
+/// Complete the native release.adapter.check operation once with shared process control.
+#[napi]
+pub fn cli_release_adapter_check(
+    root: String,
+    version: String,
+    options: Option<ReleaseAdapterOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "release.adapter.check",
+        || release_adapter_check(root, version, options),
+    ))
+}
+
+/// Complete the native release.adapter.build operation once with shared process control.
+#[napi]
+pub fn cli_release_adapter_build(
+    root: String,
+    version: String,
+    options: Option<ReleaseAdapterOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "release.adapter.build",
+        || release_adapter_build(root, version, options),
+    ))
+}
+
+/// Complete the native release.candidate.create operation once with shared process control.
+#[napi]
+pub fn cli_release_candidate_create(
+    root: String,
+    version: String,
+    options: Option<ReleaseCandidateOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "release.candidate.create",
+        || release_candidate_create(root, version, options),
+    ))
+}
+
+/// Complete the native release.check operation once with shared process control.
+#[napi]
+pub fn cli_release_check(
+    root: String,
+    release_id: String,
+    options: Option<ReleaseCheckOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("release.check", || {
+        release_check(root, release_id, options)
+    }))
+}
+
+/// Complete the native release.build operation once with shared process control.
+#[napi]
+pub fn cli_release_build(
+    root: String,
+    release_id: String,
+    options: Option<ReleaseBuildOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("release.build", || {
+        release_build(root, release_id, options)
+    }))
+}
+
+/// Complete the native release.native-source operation once with shared process control.
+#[napi]
+pub fn cli_release_native_source(
+    root: String,
+    request: ReleaseNativeSourceInput,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "release.native-source",
+        || release_native_source(root, request),
+    ))
+}
+
+/// Complete the native release.native-bundle operation once with shared process control.
+#[napi]
+pub fn cli_release_native_bundle(
+    root: String,
+    release_id: String,
+    native_matrix_dir: String,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "release.native-bundle",
+        || release_native_bundle(root, release_id, native_matrix_dir),
+    ))
+}
+
+/// Complete the native release.package operation once with shared process control.
+#[napi]
+pub fn cli_release_package(
+    root: String,
+    release_id: String,
+    channel: String,
+    public_source_root: Option<String>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("release.package", || {
+        release_package(root, release_id, channel, public_source_root)
+    }))
+}
+
+/// Complete the native release.formula operation once with shared process control.
+#[napi]
+pub fn cli_release_formula(
+    root: String,
+    release_id: String,
+    name: String,
+    python_formula: Option<String>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("release.formula", || {
+        release_formula(root, release_id, name, python_formula)
+    }))
+}
+
+/// Complete the native release.show operation once with shared process control.
+#[napi]
+pub fn cli_release_show(
+    root: String,
+    release_id: String,
+    options: Option<ReleaseShowOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("release.show", || {
+        release_show(root, release_id, options)
+    }))
+}
+
+/// Complete the native release.publish operation once with shared process control.
+#[napi]
+pub fn cli_release_publish(
+    root: String,
+    release_id: String,
+    remote_name: Option<String>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("release.publish", || {
+        release_publish(root, release_id, remote_name)
+    }))
+}
+
+/// Complete the native release.promote operation once with shared process control.
+#[napi]
+pub fn cli_release_promote(
+    root: String,
+    release_id: String,
+    channel: String,
+    public_source_root: Option<String>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("release.promote", || {
+        release_promote(root, release_id, channel, public_source_root)
+    }))
+}

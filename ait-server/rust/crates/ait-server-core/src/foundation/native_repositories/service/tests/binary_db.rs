@@ -70,6 +70,10 @@ fn native_line_binary_db_list_get_update_and_close_without_postgres() {
         )
         .expect("main line should update");
     assert_eq!(main["head_snapshot_id"], "SNP-000000000001");
+    assert_eq!(
+        main["line_id"], "LNE-00000001",
+        "physical index zero is a valid Line identity"
+    );
     service
         .ensure_default_line()
         .expect("repeated default-Line ensure should be idempotent");
@@ -93,6 +97,10 @@ fn native_line_binary_db_list_get_update_and_close_without_postgres() {
         .expect("feature line should create");
     assert_eq!(feature["line_name"], "feature/native-line");
     assert_eq!(feature["status"], "active");
+    assert_eq!(feature["line_id"], "LNE-00000002");
+    let projected = service.list_lines("repo-bin").unwrap();
+    assert_eq!(projected[0]["line_id"], feature["line_id"]);
+    assert_eq!(projected[1]["line_id"], main["line_id"]);
 
     let listed = service
         .list_lines("repo-bin")
@@ -114,6 +122,7 @@ fn native_line_binary_db_list_get_update_and_close_without_postgres() {
         )
         .expect("feature line should close");
     assert_eq!(closed["status"], "archived");
+    assert_eq!(closed["line_id"], feature["line_id"]);
     assert!(closed["archived_at"].as_str().is_some());
     assert_eq!(
         authority_db
@@ -218,7 +227,7 @@ fn native_line_binary_db_rejects_unknown_snapshot_and_stale_head() {
         "SNP-000000000002"
     );
 
-    let moved = service
+    let denied = service
         .update_line(
             "repo-bin",
             "main",
@@ -227,8 +236,145 @@ fn native_line_binary_db_rejects_unknown_snapshot_and_stale_head() {
                 expected_head_snapshot_id: Some("SNP-000000000002".to_string()),
             },
         )
-        .expect("matching expected head should move");
-    assert_eq!(moved["head_snapshot_id"], "SNP-000000000003");
+        .expect_err("matching expected head does not authorize public advancement");
+    assert_eq!(denied.kind, NativeRepositoryErrorKind::Conflict);
+    assert!(denied
+        .message
+        .contains("GOVERNED_TARGET_LINE_REQUIRES_LAND"));
+    assert_eq!(
+        service.get_line("repo-bin", "main").unwrap()["head_snapshot_id"],
+        "SNP-000000000002"
+    );
+}
+
+fn public_line_authority_bytes(db: &FilesystemServerRemoteBinaryDb) -> BTreeMap<String, Vec<u8>> {
+    fs::read_dir(ServerRemoteBinaryDb::authority_root(db).as_path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext == "bin" || ext == "idx")
+        })
+        .map(|path| {
+            (
+                path.file_name().unwrap().to_string_lossy().into_owned(),
+                fs::read(path).unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn public_line_updates_reject_initialized_heads_for_all_names() {
+    let db = native_line_binary_db("public-line-authority");
+    seed_native_binary_snapshot(&db, "SNP-000000000002");
+    seed_native_binary_snapshot(&db, "SNP-000000000003");
+    let service = BinaryDbNativeRepositoryService::new(db.clone());
+    create_native_binary_repository(&service);
+    for name in ["main", "branch-a", "feature/rt-0001"] {
+        service
+            .update_line(
+                "repo-bin",
+                name,
+                LineUpdateRequest {
+                    head_snapshot_id: None,
+                    expected_head_snapshot_id: None,
+                },
+            )
+            .unwrap();
+        service
+            .update_line(
+                "repo-bin",
+                name,
+                LineUpdateRequest {
+                    head_snapshot_id: Some("SNP-000000000002".into()),
+                    expected_head_snapshot_id: None,
+                },
+            )
+            .unwrap();
+        let before = public_line_authority_bytes(&db);
+        let replay = service
+            .update_line(
+                "repo-bin",
+                name,
+                LineUpdateRequest {
+                    head_snapshot_id: Some("SNP-000000000002".into()),
+                    expected_head_snapshot_id: Some("SNP-000000000002".into()),
+                },
+            )
+            .unwrap();
+        assert_eq!(replay["head_snapshot_id"], "SNP-000000000002");
+        assert_eq!(public_line_authority_bytes(&db), before);
+        for requested in [Some("SNP-000000000003".into()), None] {
+            let error = service
+                .update_line(
+                    "repo-bin",
+                    name,
+                    LineUpdateRequest {
+                        head_snapshot_id: requested,
+                        expected_head_snapshot_id: Some("SNP-000000000002".into()),
+                    },
+                )
+                .unwrap_err();
+            assert_eq!(error.kind, NativeRepositoryErrorKind::Conflict);
+            assert!(error.message.contains("GOVERNED_TARGET_LINE_REQUIRES_LAND"));
+            assert_eq!(public_line_authority_bytes(&db), before);
+        }
+    }
+}
+
+#[test]
+fn bulk_line_updates_reject_initialized_heads_before_ingesting_content() {
+    let db = native_line_binary_db("bulk-line-authority");
+    let service = BinaryDbNativeRepositoryService::new(db.clone());
+    create_native_binary_repository(&service);
+    let content = seed_native_binary_content(&service, "bulk-line-authority");
+    let mut request = json!({"actor_key_index":0,"contract":"ait.remote_sync.zstd_bulk.commit.v1",
+        "snapshots":[{"snapshot_id":"SNP-000000000020","repo_name":"repo-bin","line_name":"branch-a","message":"Content-only upload",
+        "parent_snapshot_id":"SNP-000000000002","root_tree_pack_id":content.tree_pack_id,"root_entry_ordinal":0,"file_count":1,"total_bytes":content.bytes.len(),
+        "files":[{"path":"README.md","blob_id":content.blob_id,"size_bytes":content.bytes.len(),"mode":"100644","sha256":sha256_hex(&content.bytes)}]}],
+        "line_update":{"line_name":"branch-a","head_snapshot_id":"SNP-000000000020","expected_head_snapshot_id":"SNP-000000000002"}});
+    let mut baseline = request.clone();
+    baseline["line_update"] = JsonValue::Null;
+    baseline["snapshots"][0]["snapshot_id"] = json!("SNP-000000000002");
+    baseline["snapshots"][0]["parent_snapshot_id"] = JsonValue::Null;
+    baseline["snapshots"][0]["line_name"] = json!("main");
+    service.commit_zstd_bulk("repo-bin", baseline).unwrap();
+    service
+        .update_line(
+            "repo-bin",
+            "branch-a",
+            LineUpdateRequest {
+                head_snapshot_id: Some("SNP-000000000002".into()),
+                expected_head_snapshot_id: None,
+            },
+        )
+        .unwrap();
+    let before = public_line_authority_bytes(&db);
+    let error = service
+        .commit_zstd_bulk("repo-bin", request.clone())
+        .unwrap_err();
+    assert_eq!(error.kind, NativeRepositoryErrorKind::Conflict);
+    assert!(error.message.contains("GOVERNED_TARGET_LINE_REQUIRES_LAND"));
+    assert_eq!(public_line_authority_bytes(&db), before);
+    request["line_update"] = JsonValue::Null;
+    assert_eq!(
+        service.commit_zstd_bulk("repo-bin", request).unwrap()["upserted_snapshots"],
+        1
+    );
+    assert_eq!(
+        service.get_line("repo-bin", "branch-a").unwrap()["head_snapshot_id"],
+        "SNP-000000000002"
+    );
+
+    let before = public_line_authority_bytes(&db);
+    service.commit_zstd_bulk("repo-bin", json!({"actor_key_index":0,"contract":"ait.remote_sync.zstd_bulk.commit.v1","line_update":{"line_name":"branch-a","head_snapshot_id":"SNP-000000000002"}})).unwrap();
+    assert_eq!(public_line_authority_bytes(&db), before);
+    service.commit_zstd_bulk("repo-bin", json!({"actor_key_index":0,"contract":"ait.remote_sync.zstd_bulk.commit.v1","line_update":{"line_name":"branch-b","head_snapshot_id":"SNP-000000000002"}})).unwrap();
+    assert_eq!(
+        service.get_line("repo-bin", "branch-b").unwrap()["head_snapshot_id"],
+        "SNP-000000000002"
+    );
 }
 
 #[test]

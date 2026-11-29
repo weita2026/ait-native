@@ -41,13 +41,13 @@ fn caller(temp: &TempDir, id: &str, args: &[&str], success: bool) -> JsonValue {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    JsonCodec::parse_slice_with_error_prefix(&output.stdout, "caller CLI").unwrap()
+    fixture::output_data(&output)
 }
 fn enable(temp: &TempDir, id: &str, success: bool) -> JsonValue {
     caller(
         temp,
         id,
-        &["config", "set", "--agent-teams", "enabled", "--json"],
+        &["config", "set", "--agent-teams", "enabled"],
         success,
     )["team_bootstrap"]
         .clone()
@@ -56,7 +56,7 @@ fn ensure_owner(temp: &TempDir, id: &str, success: bool) -> JsonValue {
     caller(
         temp,
         id,
-        &["team", "session", "ensure", "--agent", "0", "--json"],
+        &["team", "session", "ensure", "--agent", "0"],
         success,
     )
 }
@@ -74,7 +74,6 @@ fn acknowledge_as(temp: &TempDir, id: &str, offer: &JsonValue, success: bool) ->
             "acknowledge",
             "--activation",
             offer["activation_token"].as_str().unwrap(),
-            "--json",
         ],
         success,
     )
@@ -116,8 +115,8 @@ fn init_and_enable_preserve_unresolved_activation_without_host_access_or_implici
         let before = fs::read(&journal).unwrap();
         for id in ["caller", "foreign"] {
             for args in [
-                vec!["init", "--json"],
-                vec!["config", "set", "--agent-teams", "enabled", "--json"],
+                vec!["init"],
+                vec!["config", "set", "--agent-teams", "enabled"],
             ] {
                 let result = caller(&temp, id, &args, true);
                 let team = if args[0] == "init" {
@@ -156,8 +155,8 @@ fn existing_init_and_enable_preserve_archived_or_missing_owners() {
         let before = fs::read(&journal).unwrap();
         let rpc = fs::read(temp.path().join("rpc.log")).unwrap();
         for args in [
-            vec!["init", "--json"],
-            vec!["config", "set", "--agent-teams", "enabled", "--json"],
+            vec!["init"],
+            vec!["config", "set", "--agent-teams", "enabled"],
         ] {
             let output = caller(&temp, "replacement", &args, true);
             let team = if args[0] == "init" {
@@ -287,13 +286,7 @@ fn enable_acknowledgment_and_changed_revision_use_the_busy_active_caller() {
     .unwrap();
     fixture::run(
         &temp,
-        &[
-            "plan",
-            "sync",
-            "docs/roles/0_Project Manager.md",
-            "--local",
-            "--json",
-        ],
+        &["plan", "sync", "docs/roles/0_Project Manager.md", "--local"],
         true,
     );
     assert_eq!(acknowledge(&temp, &offer, false)["status"], "pending");
@@ -305,7 +298,7 @@ fn enable_acknowledgment_and_changed_revision_use_the_busy_active_caller() {
     let changed = ensure_owner(&temp, "caller", true);
     assert_ne!(changed["role_revision_index"], revision);
     assert_eq!(changed["status"], "ready");
-    let contacts = fixture::run(&temp, &["team", "contacts", "--json"], true);
+    let contacts = fixture::run(&temp, &["team", "contacts"], true);
     assert_eq!(contacts["bound_session_count"], 1);
     assert_eq!(
         contacts["members"][0]["loaded_role_revision_index"],
@@ -328,17 +321,9 @@ fn incomplete_offer_requires_same_caller_and_native_metadata_before_closeout() {
     assert_eq!(retry["status"], "preserved");
     assert!(retry["role_instructions"].is_null());
     assert_eq!(enable(&temp, "foreign", true)["status"], "preserved");
-    let missing = fixture::run(
-        &temp,
-        &["config", "set", "--agent-teams", "enabled", "--json"],
-        true,
-    );
+    let missing = fixture::run(&temp, &["config", "set", "--agent-teams", "enabled"], true);
     assert_eq!(missing["team_bootstrap"]["session_id"], "caller");
-    fixture::run(
-        &temp,
-        &["team", "session", "ensure", "--agent", "0", "--json"],
-        false,
-    );
+    fixture::run(&temp, &["team", "session", "ensure", "--agent", "0"], false);
     title_action(&temp, &offer);
     fs::write(temp.path().join("caller.project"), "wrong-project").unwrap();
     assert_eq!(acknowledge(&temp, &offer, false)["status"], "pending");
@@ -358,7 +343,7 @@ fn wrong_workspace_archived_unknown_and_conflicting_native_ids_never_adopt() {
     let output = fixture::command(&temp)
         .env("CODEX_THREAD_ID", "caller")
         .env("CODEX_SESSION_ID", "foreign")
-        .args(["config", "set", "--agent-teams", "enabled", "--json"])
+        .args(["config", "set", "--agent-teams", "enabled"])
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -369,13 +354,7 @@ fn wrong_workspace_archived_unknown_and_conflicting_native_ids_never_adopt() {
 fn sync_role(temp: &TempDir) -> JsonValue {
     fixture::run(
         temp,
-        &[
-            "plan",
-            "sync",
-            "docs/roles/0_Project Manager.md",
-            "--local",
-            "--json",
-        ],
+        &["plan", "sync", "docs/roles/0_Project Manager.md", "--local"],
         true,
     )
 }
@@ -388,7 +367,7 @@ fn two_repository_entrypoints_refresh_defaults_and_local_drift_without_crossing_
     fs::write(&path, legacy_pm::BODY).unwrap();
     let old = sync_role(&first);
     let offer = enable(&first, "caller", true);
-    assert_eq!(offer["synchronization"]["contacts"]["added_count"], 50);
+    assert_eq!(offer["synchronization"]["contacts"]["added_count"], 100);
     assert_eq!(
         offer["synchronization"]["roles"]["roles"][0]["default_state"],
         "updated_default"
@@ -396,8 +375,8 @@ fn two_repository_entrypoints_refresh_defaults_and_local_drift_without_crossing_
     assert!(!fs::read_to_string(&path)
         .unwrap()
         .contains("You are Newton, the team's sole coordination entrance"));
-    let plans = fixture::run(&first, &["plan", "list", "--local", "--json"], true);
-    let role = plans
+    let plans = fixture::run(&first, &["plan", "list", "--local"], true);
+    let role = plans["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -408,7 +387,7 @@ fn two_repository_entrypoints_refresh_defaults_and_local_drift_without_crossing_
     acknowledge(&first, &offer, true);
     fixture::run(
         &first,
-        &["config", "set", "--agent-teams", "disabled", "--json"],
+        &["config", "set", "--agent-teams", "disabled"],
         true,
     );
     fs::write(
@@ -425,16 +404,14 @@ fn two_repository_entrypoints_refresh_defaults_and_local_drift_without_crossing_
         refreshed["role_revision_index"],
         offer["role_revision_index"]
     );
-    let repeated =
-        caller(&first, "caller", &["init", "--json"], true)["agent_team_bootstrap"].clone();
+    let repeated = caller(&first, "caller", &["init"], true)["agent_team_bootstrap"].clone();
     assert_eq!(repeated["action"], "bindings_preserved");
     assert_eq!(repeated["synchronization"]["contacts"]["added_count"], 0);
     assert!(repeated["role_instructions"].is_null());
     let second = fixture::uninitialized_fixture();
     fs::write(second.path().join("active-role"), "").unwrap();
     fs::write(second.path().join("writer-busy"), "").unwrap();
-    let fresh =
-        caller(&second, "second-caller", &["init", "--json"], true)["agent_team_bootstrap"].clone();
+    let fresh = caller(&second, "second-caller", &["init"], true)["agent_team_bootstrap"].clone();
     assert_eq!(fresh["session_id"], "second-caller");
     assert_ne!(fresh["title"], offer["title"]);
     assert!(fresh["title"]
@@ -455,14 +432,13 @@ fn two_repository_entrypoints_refresh_defaults_and_local_drift_without_crossing_
             "acknowledge",
             "--activation",
             fresh["activation_token"].as_str().unwrap(),
-            "--json",
         ],
         true,
     );
-    let contacts = fixture::run(&second, &["team", "contacts", "--json"], true);
+    let contacts = fixture::run(&second, &["team", "contacts"], true);
     assert_eq!(contacts["members"][0]["session_id"], "second-caller");
     assert_eq!(contacts["bound_session_count"], 1);
-    let first_contacts = fixture::run(&first, &["team", "contacts", "--json"], true);
+    let first_contacts = fixture::run(&first, &["team", "contacts"], true);
     assert_eq!(first_contacts["members"][0]["session_id"], "caller");
     assert_eq!(
         first_contacts["members"][0]["loaded_role_revision_index"],
@@ -480,7 +456,7 @@ fn reviewer_default_refresh_preserves_custom_text_without_false_delivery() {
     let fresh = fixture::uninitialized_fixture();
     fs::write(fresh.path().join("active-role"), "").unwrap();
     fs::write(fresh.path().join("writer-busy"), "").unwrap();
-    caller(&fresh, "fresh-caller", &["init", "--json"], true);
+    caller(&fresh, "fresh-caller", &["init"], true);
     let current = fs::read_to_string(fresh.path().join(relative)).unwrap();
 
     for custom in ["", "\nRepository-specific Reviewer responsibility.\n"] {
@@ -492,11 +468,7 @@ fn reviewer_default_refresh_preserves_custom_text_without_false_delivery() {
         let path = temp.path().join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, previous).unwrap();
-        let old = fixture::run(
-            &temp,
-            &["plan", "sync", relative, "--local", "--json"],
-            true,
-        );
+        let old = fixture::run(&temp, &["plan", "sync", relative, "--local"], true);
         fs::write(&path, format!("{previous}{custom}")).unwrap();
         let result = enable(&temp, "caller", true);
         assert_eq!(
@@ -507,8 +479,8 @@ fn reviewer_default_refresh_preserves_custom_text_without_false_delivery() {
             fs::read_to_string(&path).unwrap(),
             format!("{current}{custom}")
         );
-        let plans = fixture::run(&temp, &["plan", "list", "--local", "--json"], true);
-        let role = plans
+        let plans = fixture::run(&temp, &["plan", "list", "--local"], true);
+        let role = plans["items"]
             .as_array()
             .unwrap()
             .iter()
@@ -516,7 +488,7 @@ fn reviewer_default_refresh_preserves_custom_text_without_false_delivery() {
             .unwrap();
         assert_eq!(role["plan_id"], old["results"][0]["plan_id"]);
         assert_eq!(role["head_match"], "yes");
-        let contacts = fixture::run(&temp, &["team", "contacts", "--json"], true);
+        let contacts = fixture::run(&temp, &["team", "contacts"], true);
         assert_eq!(contacts["bound_session_count"], 0);
         assert!(contacts["members"][0]["loaded_role_revision_index"].is_null());
         let reviewers = contacts["members"]
@@ -554,8 +526,8 @@ fn customized_upgrade_conflict_preserves_and_syncs_local_role_without_false_deli
     assert_eq!(fs::read_to_string(&path).unwrap(), custom);
     assert!(result["role_instructions"].is_null());
     assert!(!temp.path().join("count").exists());
-    let plans = fixture::run(&temp, &["plan", "list", "--local", "--json"], true);
-    let role = plans
+    let plans = fixture::run(&temp, &["plan", "list", "--local"], true);
+    let role = plans["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -610,7 +582,7 @@ fn repository_name_controls_init_config_acknowledgment_and_current_binding_recon
         let folder = temp.path().file_name().unwrap().to_str().unwrap();
         assert_ne!(folder, "logical-repository");
         let offer = if entrypoint == "init" {
-            caller(&temp, "caller", &["init", "--json"], true)["agent_team_bootstrap"].clone()
+            caller(&temp, "caller", &["init"], true)["agent_team_bootstrap"].clone()
         } else {
             enable(&temp, "caller", true)
         };
@@ -654,9 +626,64 @@ fn repository_name_controls_init_config_acknowledgment_and_current_binding_recon
             expected
         );
         assert_eq!(
-            fixture::run(&temp, &["team", "contacts", "--json"], true)["bound_session_count"],
+            fixture::run(&temp, &["team", "contacts",], true)["bound_session_count"],
             1
         );
         assert!(!temp.path().join("count").exists());
     }
+}
+
+fn bind_claude(temp: &TempDir, index: u32, role: u32, session: &str) {
+    use ait_core::agent_binary_db::single_team;
+    let repo = ait_cli::runtime::RepoRuntime::discover_from_path(temp.path()).unwrap();
+    let db = repo.binary_db_stores::<1>().local_db();
+    single_team::ensure_pool(&db).unwrap();
+    let agent = single_team::read(&db).unwrap()[index as usize].clone();
+    single_team::assign_for_executable(
+        &db,
+        index,
+        &agent,
+        role,
+        session,
+        std::path::Path::new("claude"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn codex_enable_registers_its_pm_beside_claude_agents_but_never_takes_a_claude_newton() {
+    let temp = fixture();
+    bind_claude(&temp, 9, 0, "local_11111111-1111-4111-8111-111111111111");
+    let offer = enable(&temp, "caller", true);
+    assert_eq!(offer["status"], "activation_required");
+    assert_eq!(offer["agent_index"], 0);
+    assert_eq!(offer["session_id"], "caller");
+    title_action(&temp, &offer);
+    assert_eq!(
+        acknowledge(&temp, &offer, true)["delivery_method"],
+        "caller_acknowledged"
+    );
+    assert_eq!(
+        enable(&temp, "caller", true)["action"],
+        "bindings_preserved"
+    );
+
+    let blocked = fixture();
+    bind_claude(&blocked, 0, 0, "local_11111111-1111-4111-8111-111111111111");
+    let store = |temp: &TempDir| {
+        [
+            ".ait/binary-db/agents.bin",
+            ".ait/binary-db/agents_payload.bin",
+        ]
+        .map(|path| fs::read(temp.path().join(path)).unwrap())
+    };
+    let before = store(&blocked);
+    let pending = enable(&blocked, "caller", false);
+    assert_eq!(pending["status"], "pending");
+    assert!(pending["detail"]
+        .as_str()
+        .unwrap()
+        .contains("Agent 0 (Newton) belongs to Claude"));
+    assert_eq!(store(&blocked), before);
+    assert!(!blocked.path().join("rpc.log").exists());
 }

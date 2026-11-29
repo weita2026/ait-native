@@ -34,6 +34,110 @@ fn correction(task: &str, fork: &str) -> JsonValue {
 }
 
 #[test]
+fn guarded_main_target_rejects_redirected_or_invalid_seals_and_retries_once() {
+    let (db, store, authoring_line) = fixture("guarded-main-target");
+    let lines = ServerBinaryDbLineStore::<_, 1>::new(db.clone());
+    let other = lines.create_line("other", 1, 2).unwrap();
+    capture(&db, &store, authoring_line, FIRST, 0, None);
+    let candidate = publish(&store, TASK, FIRST);
+    let id = candidate["patchset_id"].as_str().unwrap();
+    ready(&store, id);
+    let seal = request(id, FIRST);
+    for (outer, field, value) in [
+        ("other", "target_line_id", json!("LNE-00000001")),
+        (
+            "main",
+            "target_line_id",
+            json!(format!("LNE-{:08X}", other + 1)),
+        ),
+        ("main", "target_line_id", json!("LNE-00000000")),
+        ("main", "target_line_id", JsonValue::Null),
+        ("main", "target_line", JsonValue::Null),
+        ("main", "worker_job_index", json!(0)),
+    ] {
+        let mut invalid = seal.clone();
+        invalid["target_line"] = json!(outer);
+        invalid["expected_identity"][field] = value;
+        let before = authority_bytes(&db);
+        assert!(store.submit_task_land(TASK, &invalid).is_err(), "{invalid}");
+        assert_eq!(before, authority_bytes(&db));
+    }
+    // An unrelated Line may advance without invalidating the original main seal.
+    lines.set_line_head("other", 2, 10).unwrap();
+    let accepted = store.submit_task_land(TASK, &seal).unwrap();
+    assert_eq!(accepted["target_line"], "main");
+    assert_eq!(accepted["expected_identity"].as_object().unwrap().len(), 4);
+    let before = authority_bytes(&db);
+    assert_eq!(
+        store.submit_task_land(TASK, &seal).unwrap()["replayed"],
+        true
+    );
+    assert_eq!(before, authority_bytes(&db));
+}
+
+#[test]
+fn task_only_non_main_reports_missing_original_authority_without_applying() {
+    let (db, store, authoring_line) = fixture("unsupported-task-only-target");
+    ServerBinaryDbLineStore::<_, 1>::new(db.clone())
+        .create_line("branch-a", 1, 2)
+        .unwrap();
+    capture(&db, &store, authoring_line, FIRST, 0, None);
+    let candidate = publish(&store, TASK, FIRST);
+    let id = candidate["patchset_id"].as_str().unwrap();
+    ready(&store, id);
+    let mut seal = request(id, FIRST);
+    seal["target_line"] = json!("branch-a");
+    let before = authority_bytes(&db);
+    let error = store.submit_task_land(TASK, &seal).unwrap_err();
+    assert!(error.contains("TARGET_BINDING_UNAVAILABLE"), "{error}");
+    assert_eq!(before, authority_bytes(&db));
+}
+
+#[test]
+fn real_change_target_uses_base_line_instead_of_snapshot_authoring_line() {
+    let (db, store, authoring_line) = fixture("guarded-change-target");
+    ServerBinaryDbLineStore::<_, 1>::new(db.clone())
+        .create_line("branch-a", 1, 2)
+        .unwrap();
+    let change = store
+        .create_change(
+            "repo",
+            &json!({"actor_key_index":0,"task_id":TASK,
+        "title":"Bound branch revision","base_line":"branch-a","fork_snapshot_id":BASE}),
+        )
+        .unwrap();
+    let reference = change["change_ref"].as_str().unwrap();
+    capture(&db, &store, authoring_line, FIRST, 0, Some(reference));
+    let candidate = publish(&store, reference, FIRST);
+    let id = candidate["patchset_id"].as_str().unwrap();
+    ready(&store, id);
+    let mut seal = request(id, FIRST);
+    seal["target_line"] = json!("branch-a");
+    let mut redirected = seal.clone();
+    redirected["target_line"] = json!("main");
+    let before = authority_bytes(&db);
+    assert!(store
+        .submit_task_land(TASK, &redirected)
+        .unwrap_err()
+        .contains("EXPECTED_TARGET_MISMATCH"));
+    assert_eq!(before, authority_bytes(&db));
+    assert_eq!(
+        store.submit_task_land(TASK, &seal).unwrap()["target_line"],
+        "branch-a"
+    );
+    let read = BinaryDbReadTxn::new(&db);
+    assert_eq!(
+        ServerBinaryDbLineStore::<_, 1>::new(db.clone())
+            .line_by_name(&read, "main")
+            .unwrap()
+            .unwrap()
+            .1
+            .head_snapshot_index(),
+        Some(0)
+    );
+}
+
+#[test]
 fn ordinary_change_rejects_target_advance_after_candidate_read_without_writes() {
     let (db, store, line) = fixture("change-target-advance");
     capture(&db, &store, line, FIRST, 0, None);

@@ -56,19 +56,27 @@ async fn live_download_pin_blocks_full_finish_until_the_last_reader_releases() {
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     let download = std::thread::spawn(move || {
         let calls = std::cell::Cell::new(0);
-        leases.download_prepared_ci_package(&store, job as u32, attempt, token, hash, || {
-            if calls.replace(calls.get() + 1) == 1 {
-                pinned_tx.send(()).unwrap();
-                release_rx
-                    .recv_timeout(std::time::Duration::from_secs(30))
-                    .map_err(|error| {
-                        ait_server_core::foundation::remote_binary_db::BinaryDbError::other(
-                            error.to_string(),
-                        )
-                    })?;
-            }
-            Ok(chrono::Utc::now().timestamp() as u64)
-        })
+        use ait_server_core::foundation::workflow_package_contract::PackageFormat;
+        leases.download_prepared_ci_package(
+            &store,
+            job as u32,
+            attempt,
+            token,
+            (hash, PackageFormat::V1),
+            || {
+                if calls.replace(calls.get() + 1) == 1 {
+                    pinned_tx.send(()).unwrap();
+                    release_rx
+                        .recv_timeout(std::time::Duration::from_secs(30))
+                        .map_err(|error| {
+                            ait_server_core::foundation::remote_binary_db::BinaryDbError::other(
+                                error.to_string(),
+                            )
+                        })?;
+                }
+                Ok(chrono::Utc::now().timestamp() as u64)
+            },
+        )
     });
     pinned_rx
         .recv_timeout(std::time::Duration::from_secs(10))
@@ -95,7 +103,10 @@ async fn live_download_pin_blocks_full_finish_until_the_last_reader_releases() {
     let jobs = job_records(&f.delta.state);
     let (status, rejected) = upload(&f.delta.app, &f.delta.raw, &f.delta.hash, None).await;
     assert!(!status.is_success(), "{rejected}");
-    assert!(rejected.to_string().contains("exact readback"));
+    assert!(
+        rejected.to_string().contains("SOURCE_MAPPING_UNAVAILABLE"),
+        "{rejected}"
+    );
     assert_eq!(counts(&f.delta.state), committed);
     assert_eq!(job_records(&f.delta.state), jobs);
     assert_eq!(
@@ -206,7 +217,6 @@ fn immutable_result(state: &ServerState, identity: &JsonValue) -> JsonValue {
         .lookup_workflow_package_finish(
             job,
             &PackageFinishRequest::parse(&finish_request(identity)).unwrap(),
-            None,
         )
         .unwrap()
         .unwrap()
@@ -277,13 +287,14 @@ async fn accepted_ready_and_finish_retries_preserve_the_original_after_head_move
         .unwrap();
     let committed = counts(&f.delta.state);
     let jobs = job_records(&f.delta.state);
-    for selected in [None, Some(job), Some(job + 1)] {
+    for (selected, reason) in [
+        (None, "SOURCE_MAPPING_UNAVAILABLE"),
+        (Some(job), "exact readback"),
+        (Some(job + 1), "Worker Job index"),
+    ] {
         let (status, rejected) = upload(&f.delta.app, &raw, &hash, selected).await;
         assert!(!status.is_success(), "{rejected}");
-        assert!(
-            rejected.to_string().contains("exact readback"),
-            "{rejected}"
-        );
+        assert!(rejected.to_string().contains(reason), "{rejected}");
         let (status, replay) = finish(&f.delta.app, &identity).await;
         assert_eq!(status, StatusCode::OK, "{replay}");
         assert_accepted_mapping_pending(&replay, &identity, &original);
@@ -293,13 +304,13 @@ async fn accepted_ready_and_finish_retries_preserve_the_original_after_head_move
     }
     drop(f);
     let (state, app) = reopen(root.path());
-    for selected in [None, Some(job)] {
+    for (selected, reason) in [
+        (None, "SOURCE_MAPPING_UNAVAILABLE"),
+        (Some(job), "exact readback"),
+    ] {
         let (status, rejected) = upload(&app, &raw, &hash, selected).await;
         assert!(!status.is_success(), "{rejected}");
-        assert!(
-            rejected.to_string().contains("exact readback"),
-            "{rejected}"
-        );
+        assert!(rejected.to_string().contains(reason), "{rejected}");
         let (status, replay) = finish(&app, &identity).await;
         assert_eq!(status, StatusCode::OK, "{replay}");
         assert_accepted_mapping_pending(&replay, &identity, &original);
@@ -320,7 +331,6 @@ async fn accepted_finish_rejects_every_conflicting_pin_without_republication() {
     for field in [
         "repository_index",
         "worker_job_index",
-        "package_hash",
         "base_snapshot_id",
         "revision_snapshot_id",
         "target_line",
@@ -330,7 +340,6 @@ async fn accepted_finish_rejects_every_conflicting_pin_without_republication() {
         match field {
             "repository_index" => request["expected_identity"][field] = json!(2),
             "worker_job_index" => request["expected_identity"][field] = json!(9999),
-            "package_hash" => request["expected_identity"][field] = json!("00".repeat(32)),
             "base_snapshot_id" | "revision_snapshot_id" => {
                 request["expected_identity"][field] = json!(BASE)
             }
@@ -363,10 +372,19 @@ async fn accepted_finish_rejects_every_conflicting_pin_without_republication() {
     let (status, replay) = finish(&f.delta.app, &identity).await;
     assert_eq!(status, StatusCode::OK, "{replay}");
     assert_accepted_mapping_pending(&replay, &identity, &original);
+
+    // Once cleanup ends, the hash cannot establish or disprove membership.
+    let mut unverified = identity.clone();
+    unverified["package_hash"] = json!("00".repeat(32));
+    let (status, replay) = finish(&f.delta.app, &unverified).await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_accepted_mapping_pending(&replay, &unverified, &original);
+    assert_eq!(counts(&f.delta.state), committed);
+    assert_eq!(job_records(&f.delta.state), jobs);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn unreadable_formal_acceptance_holds_both_ready_and_finish_without_new_work() {
+async fn description_payload_never_controls_native_acceptance_or_republication() {
     let root = TestDirectory::new("package-accepted-unreadable");
     let (f, identity) = reviewed_fixture(root.path()).await;
     let (status, original) = finish(&f.delta.app, &identity).await;
@@ -402,79 +420,19 @@ async fn unreadable_formal_acceptance_holds_both_ready_and_finish_without_new_wo
         )
         .unwrap();
     drop(read);
-    let text = WorkflowBinaryV0Codec::decode_single_text_payload(&raw, "Patchset summary").unwrap();
-    let (prefix, text) = text.split_once(' ').unwrap();
-    let manifest: JsonValue = serde_json::from_str(text).unwrap();
+    // A description payload is not acceptance authority. Neither a missing
+    // description nor arbitrary legacy machine text can reconstruct sources.
     let offset = original_payload
         .windows(raw.len())
         .position(|part| part == raw)
         .unwrap();
-    let mut corruptions = vec![("unreadable", Vec::new())];
-    for field in [
-        "key",
-        "target",
-        "base",
-        "revision",
-        "task",
-        "patchset",
-        "patchset_index",
-    ] {
-        let mut value = manifest.clone();
-        match field {
-            "key" => {
-                let key = value["idempotency_key"].as_str().unwrap();
-                value["idempotency_key"] = json!(format!("{}:9", key.rsplit_once(':').unwrap().0));
-            }
-            "target" => value["target_line"] = json!("lost"),
-            "base" => value["base_snapshot_id"] = json!(BASE),
-            "revision" => value["revision_snapshot_id"] = json!(BASE),
-            "task" | "patchset" => {
-                let key = if field == "task" {
-                    "task_id"
-                } else {
-                    "patchset_id"
-                };
-                let original = value["aggregate"][key].as_str().unwrap();
-                value["aggregate"][key] = json!(format!("X{}", &original[1..]));
-            }
-            "patchset_index" => value["aggregate"]["patchset_index"] = json!(9),
-            _ => unreachable!(),
-        }
-        let encoded = WorkflowBinaryV0Codec::encode_single_text_payload(
-            &format!("{prefix} {value}"),
-            "Patchset summary",
-        )
-        .unwrap();
-        assert_eq!(
-            encoded.len(),
-            raw.len(),
-            "same-size isolated corruption: {field}"
-        );
-        let mut payload = original_payload.clone();
-        payload[offset..offset + encoded.len()].copy_from_slice(&encoded);
-        corruptions.push((field, payload));
-    }
-    for (field, payload) in corruptions {
+    let mut altered = original_payload.clone();
+    altered[offset..offset + raw.len()].fill(b'x');
+    for payload in [Vec::new(), altered] {
         fs::write(&path, payload).unwrap();
-        let (status, rejected) = finish(&f.delta.app, &identity).await;
-        assert!(!status.is_success(), "{field}: {rejected}");
-        if field == "key" {
-            assert!(
-                rejected
-                    .to_string()
-                    .contains("Accepted original Job/Patchset identity differs"),
-                "{rejected}"
-            );
-        } else if field != "unreadable" {
-            assert!(
-                rejected
-                    .to_string()
-                    .contains("Immutable package aggregate identity differs"),
-                "{field}: {rejected}"
-            );
-        }
-        assert!(rejected.get("patchset_id").is_none());
-        assert!(rejected.get("submission_id").is_none());
+        let (status, replay) = finish(&f.delta.app, &identity).await;
+        assert_eq!(status, StatusCode::OK, "{replay}");
+        assert_accepted_mapping_pending(&replay, &identity, &original);
         let (status, rejected) = upload(&f.delta.app, &f.delta.raw, &f.delta.hash, None).await;
         assert!(!status.is_success(), "{rejected}");
         assert_eq!(counts(&f.delta.state), committed);
@@ -537,7 +495,10 @@ async fn committed_cleanup_error_and_job_get_preserve_the_full_native_replay() {
     let jobs = job_records(&f.delta.state);
     let (status, rejected) = upload(&f.delta.app, &f.delta.raw, &f.delta.hash, None).await;
     assert!(!status.is_success(), "{rejected}");
-    assert!(rejected.to_string().contains("exact readback"));
+    assert!(
+        rejected.to_string().contains("SOURCE_MAPPING_UNAVAILABLE"),
+        "{rejected}"
+    );
     assert_eq!(job_records(&f.delta.state), jobs);
     let (status, repeated) = finish(&f.delta.app, &identity).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{repeated}");
@@ -638,7 +599,10 @@ async fn restart_retained_unowned_source_holds_strict_finish_but_not_immutable_r
     assert!(original["patchset_id"].is_string());
     let (status, rejected) = upload(&app, &raw, &hash, None).await;
     assert!(!status.is_success(), "{rejected}");
-    assert!(rejected.to_string().contains("exact readback"));
+    assert!(
+        rejected.to_string().contains("SOURCE_MAPPING_UNAVAILABLE"),
+        "{rejected}"
+    );
     assert_eq!(job_records(&state), jobs);
     assert_eq!(counts(&state), committed);
 }

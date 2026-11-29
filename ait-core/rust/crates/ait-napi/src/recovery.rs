@@ -39,3 +39,15 @@ pub fn remote_recover_head(
 pub fn format_remote_recover_head(payload: JsonInput) -> Result<String> {
     ait_cli::binding_output::format_remote_recover_head(&payload).map_err(Error::from_reason)
 }
+
+/// Complete the native remote.recover-head operation once with shared process control.
+#[napi]
+pub fn cli_remote_recover_head(
+    root: String,
+    options: Option<RemoteHeadRecoveryOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "remote.recover-head",
+        || remote_recover_head(root, options),
+    ))
+}

@@ -1,5 +1,6 @@
 //! Disposable native fixtures and process barriers for workflow acceptance.
 #![allow(dead_code)]
+use crate::result_reader;
 use crate::{cli_binary, native_home};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -227,7 +228,7 @@ impl Fixture {
         if let Some(path) = &search_path {
             fs::create_dir(path).unwrap();
         }
-        parsed_cli(&root, &["init", "--json"], search_path.as_deref());
+        parsed_cli(&root, &["init"], search_path.as_deref());
         let path = root.join(".ait/config.json");
         let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         // Keep managed worktrees and seed caches beside the disposable fixture,
@@ -236,13 +237,7 @@ impl Fixture {
         fs::write(path, serde_json::to_vec(&config).unwrap()).unwrap();
         parsed_cli(
             &root,
-            &[
-                "config",
-                "set",
-                "--user-name",
-                "workflow-acceptance",
-                "--json",
-            ],
+            &["config", "set", "--user-name", "workflow-acceptance"],
             search_path.as_deref(),
         );
         Self {
@@ -280,6 +275,7 @@ pub fn checked_cli_json<T>(
     let output = bounded_output(command);
     let checked = (|| {
         let value = serde_json::from_slice(&output.stdout)
+            .map(result_reader::data)
             .map_err(|error| format!("Invalid CLI JSON: {error}"))?;
         let accepted = check(&output, &value)?;
         Ok::<_, String>((value, accepted))
@@ -385,7 +381,9 @@ pub fn parsed(output: &Output) -> Value {
         "CLI command returned non-success: {:?}",
         output.status,
     );
-    serde_json::from_slice(&output.stdout).expect("Successful CLI output was not valid JSON")
+    serde_json::from_slice(&output.stdout)
+        .map(result_reader::data)
+        .expect("Successful CLI output was not valid JSON")
 }
 
 pub fn failure_output(output: &Output) -> String {
@@ -498,7 +496,9 @@ pub fn run_worker() -> bool {
 
 pub fn reply_json(reply: &Value) -> Value {
     assert_eq!(reply["ok"], true, "{reply}");
-    serde_json::from_str(reply["stdout"].as_str().unwrap()).unwrap()
+    serde_json::from_str(reply["stdout"].as_str().unwrap())
+        .map(result_reader::data)
+        .unwrap()
 }
 
 pub struct Workers {
@@ -648,6 +648,7 @@ pub struct FinishContext<'a> {
 
 pub struct FinishIdentity {
     snapshot: Value,
+    native_snapshot: Value,
     receipt: Value,
 }
 
@@ -686,14 +687,14 @@ fn finish_common(
                 }),
             ),
             ("/mode", json!("local")),
-            ("/target_line", json!("main")),
-            ("/current_line", json!("main")),
-            ("/line_name", json!("main")),
+            ("/target_branch", json!("main")),
+            ("/current_branch", json!("main")),
+            ("/branch_name", json!("main")),
             ("/change", Value::Null),
             ("/change_id", Value::Null),
             ("/change_ref", Value::Null),
             ("/change_status", Value::Null),
-            ("/landed_snapshot_id", identity.snapshot.clone()),
+            ("/result_commit_id", identity.snapshot.clone()),
             ("/local_finish", identity.receipt.clone()),
             ("/task/local_finish", identity.receipt.clone()),
             ("/local_finish/status", json!("succeeded")),
@@ -702,22 +703,19 @@ fn finish_common(
             ("/local_finish/change_ref", Value::Null),
             (
                 "/local_finish/landed_snapshot_id",
-                identity.snapshot.clone(),
+                identity.native_snapshot.clone(),
             ),
             (
                 "/local_finish/pre_land_target_snapshot_id",
-                context.baseline.clone(),
+                json!(result_reader::native_id(context.baseline.as_str().unwrap())),
             ),
-            (
-                "/previous_target_head_snapshot_id",
-                context.baseline.clone(),
-            ),
+            ("/previous_target_head_commit_id", context.baseline.clone()),
             ("/workspace_action", json!("restored")),
             ("/repo_root_restore/status", json!("restored")),
             ("/repo_root_restore/applied", json!(true)),
             ("/repo_root_restore/workspace_root", json!(context.root)),
             (
-                "/repo_root_restore/target_snapshot_id",
+                "/repo_root_restore/target_commit_id",
                 identity.snapshot.clone(),
             ),
             ("/repo_root_restore/dirty_outside_paths", json!([])),
@@ -751,13 +749,13 @@ fn finish_common(
         finish_fields(
             value,
             &[
-                ("/auto_snapshot", Value::Null),
+                ("/auto_commit", Value::Null),
                 ("/repo_root_restore/plan/write_count", json!(0)),
                 ("/repo_root_restore/plan/remove_count", json!(0)),
             ],
         )
     } else if !context.dirty {
-        finish_fields(value, &[("/auto_snapshot", Value::Null)])?;
+        finish_fields(value, &[("/auto_commit", Value::Null)])?;
         if identity.snapshot != *context.checkpoint {
             return Err("clean finish changed the saved checkpoint Snapshot".into());
         }
@@ -766,14 +764,11 @@ fn finish_common(
         finish_fields(
             value,
             &[
-                ("/auto_snapshot/snapshot_id", identity.snapshot.clone()),
-                ("/auto_snapshot/task_id", json!(context.task)),
-                ("/auto_snapshot/change_id", Value::Null),
-                ("/auto_snapshot/newly_created", json!(true)),
-                (
-                    "/auto_snapshot/parent_snapshot_id",
-                    context.checkpoint.clone(),
-                ),
+                ("/auto_commit/commit_id", identity.snapshot.clone()),
+                ("/auto_commit/task_id", json!(context.task)),
+                ("/auto_commit/change_id", Value::Null),
+                ("/auto_commit/newly_created", json!(true)),
+                ("/auto_commit/parent_commit_id", context.checkpoint.clone()),
             ],
         )
     }
@@ -805,23 +800,23 @@ fn finish_windows_partial(
             ("/closeout_status", json!("partial")),
             ("/bound_worktree_cleanup/status", json!("failed")),
             ("/bound_worktree_cleanup/task_id", json!(context.task)),
-            ("/bound_line_closeout/status", json!("failed")),
+            ("/bound_branch_closeout/status", json!("failed")),
             (
-                "/bound_line_closeout/reason",
+                "/bound_branch_closeout/reason",
                 json!("feature_line_closeout_failed"),
             ),
             (
-                "/bound_line_closeout/error",
+                "/bound_branch_closeout/error",
                 json!("Bound worktree cleanup failed before Line closeout."),
             ),
-            ("/bound_line_closeout/task_id", json!(context.task)),
-            ("/bound_line_closeout/task_status", json!("completed")),
+            ("/bound_branch_closeout/task_id", json!(context.task)),
+            ("/bound_branch_closeout/task_status", json!("completed")),
             ("/main_seed_sync/status", json!("pending")),
             (
                 "/main_seed_sync/reason",
                 json!("task_closeout_recovery_pending"),
             ),
-            ("/main_seed_sync/line_name", json!("main")),
+            ("/main_seed_sync/branch_name", json!("main")),
             ("/automatic_reconciliation/status", json!("skipped")),
             (
                 "/automatic_reconciliation/reason",
@@ -848,7 +843,7 @@ fn finish_windows_partial(
         value,
         &[
             "bound_worktree_cleanup",
-            "bound_line_closeout",
+            "bound_branch_closeout",
             "main_seed_sync",
         ],
     )
@@ -870,18 +865,21 @@ fn finish_complete(
             ("/bound_worktree_cleanup/worktree/removed", json!(true)),
             ("/bound_worktree_cleanup/worktree/deleted_path", json!(true)),
             ("/bound_worktree_cleanup/worktree/path", json!(context.edit)),
-            ("/bound_line_closeout/status", json!("archived")),
-            ("/bound_line_closeout/task_id", json!(context.task)),
-            ("/bound_line_closeout/task_status", json!("completed")),
-            ("/bound_line_closeout/target_line", json!("main")),
+            ("/bound_branch_closeout/status", json!("archived")),
+            ("/bound_branch_closeout/task_id", json!(context.task)),
+            ("/bound_branch_closeout/task_status", json!("completed")),
+            ("/bound_branch_closeout/target_branch", json!("main")),
             (
-                "/bound_line_closeout/expected_revision_snapshot_id",
+                "/bound_branch_closeout/expected_revision_commit_id",
                 identity.snapshot.clone(),
             ),
-            ("/bound_line_closeout/local/line/status", json!("archived")),
             (
-                "/bound_line_closeout/local/line/head_snapshot_id",
-                identity.snapshot.clone(),
+                "/bound_branch_closeout/local/line/status",
+                json!("archived"),
+            ),
+            (
+                "/bound_branch_closeout/local/line/head_snapshot_id",
+                identity.native_snapshot.clone(),
             ),
             ("/automatic_reconciliation/status", json!("completed")),
         ],
@@ -896,20 +894,19 @@ fn finish_complete(
 
 fn finish_identity(context: &FinishContext<'_>, value: &Value) -> Result<FinishIdentity, String> {
     let snapshot = if context.dirty {
-        value["auto_snapshot"]["snapshot_id"].clone()
+        value["auto_commit"]["commit_id"].clone()
     } else {
         context.checkpoint.clone()
     };
     if !snapshot.as_str().is_some_and(|id| {
         id.len() == 16
-            && id.starts_with("SNP-")
-            && id.as_bytes()[4..]
-                .iter()
-                .all(|b| b.is_ascii_digit() || (b'A'..=b'F').contains(b))
+            && id.starts_with("CMT-")
+            && id.as_bytes()[4..].iter().all(u8::is_ascii_hexdigit)
     }) {
         return Err("finish did not select the exact Task Snapshot".into());
     }
     Ok(FinishIdentity {
+        native_snapshot: json!(result_reader::native_id(snapshot.as_str().unwrap())),
         snapshot,
         receipt: value["local_finish"].clone(),
     })
@@ -943,7 +940,22 @@ fn worker_finish_initial(
     if !ok && stdout.is_empty() && stderr.contains("ait worktree rebase --onto main") {
         return Ok(None);
     }
+    if !ok && stderr.is_empty() {
+        if let Ok(result) = serde_json::from_str::<Value>(stdout) {
+            if result["contract"] == "ait-cli-result/v2"
+                && result["command"] == "task.finish"
+                && result["outcome"] == "error"
+                && result["error"]["code"] == "NATIVE_OPERATION_FAILED"
+                && result["error"]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("ait worktree rebase --onto main"))
+            {
+                return Ok(None);
+            }
+        }
+    }
     let value: Value = serde_json::from_str(stdout)
+        .map(result_reader::data)
         .map_err(|error| format!("Invalid worker finish JSON: {error}"))?;
     let identity = finish_identity(context, &value)?;
     if ok {
@@ -961,14 +973,7 @@ fn worker_finish_initial(
 pub fn finish_reply(context: &FinishContext<'_>, reply: &Value) -> Option<(Value, FinishIdentity)> {
     let command = cli_command(
         context.edit,
-        &[
-            "task",
-            "finish",
-            context.task,
-            "--local",
-            "--json",
-            "--full",
-        ],
+        &["task", "finish", context.task, "--local"],
         None,
     );
     let diagnostic = || {
@@ -980,17 +985,14 @@ pub fn finish_reply(context: &FinishContext<'_>, reply: &Value) -> Option<(Value
     let result = worker_finish_initial(context, reply, cfg!(windows))
         .unwrap_or_else(|error| panic!("{error}\n{}", diagnostic()));
     if result.is_none() {
-        let task = cli_json(
-            context.root,
-            &["task", "show", context.task, "--local", "--json"],
-        );
-        let head = cli_json(context.root, &["line", "show", "main", "--json"]);
+        let task = cli_json(context.root, &["task", "show", context.task, "--local"]);
+        let head = cli_json(context.root, &["line", "show", "main"]);
         assert!(
             task["task_id"] == context.task
                 && task["status"].as_str().is_some()
                 && task["status"] != "completed"
                 && task["local_finish"].is_null()
-                && head["head_snapshot_id"] != *context.baseline,
+                && head["head_commit_id"] != *context.baseline,
             "stale rejection must precede apply: {task}\n{}",
             diagnostic()
         );
@@ -1010,27 +1012,18 @@ pub fn finish_closeout(
         return first;
     }
     let receipts = fs::read(context.root.join(".ait/binary-db/land.bin")).unwrap();
-    let count = parsed_cli(context.root, &["status", "--json", "--full"], search_path)
-        ["snapshot_count"]
-        .clone();
+    let count = parsed_cli(context.root, &["status"], search_path)["snapshot_count"].clone();
     let (recovered, ()) = checked_cli_json(
         context.root,
-        &[
-            "task",
-            "finish",
-            context.task,
-            "--local",
-            "--json",
-            "--full",
-        ],
+        &["task", "finish", context.task, "--local"],
         search_path,
         |output, value| {
             finish_recovered(context, identity, value, output.status.code())?;
             let after = fs::read(context.root.join(".ait/binary-db/land.bin"))
                 .map_err(|error| error.to_string())?;
-            let state = parsed_cli(context.root, &["status", "--json", "--full"], search_path);
+            let state = parsed_cli(context.root, &["status"], search_path);
             finish_no_reapply(&receipts, &after, &count, &state["snapshot_count"])?;
-            if state["head_snapshot_id"] != identity.snapshot || context.edit.exists() {
+            if state["head_commit_id"] != identity.snapshot || context.edit.exists() {
                 return Err("root recovery changed target or left the worktree".into());
             }
             Ok(())
@@ -1085,13 +1078,13 @@ pub fn finish_guard_controls(
         "status":"failed", "task_id":context.task,
         "error":"The process cannot access the file because it is being used by another process. (os error 32)"
     });
-    partial["bound_line_closeout"] = json!({
+    partial["bound_branch_closeout"] = json!({
         "status":"failed", "reason":"feature_line_closeout_failed",
         "error":"Bound worktree cleanup failed before Line closeout.",
         "task_id":context.task, "task_status":"completed"
     });
     partial["main_seed_sync"] = json!({
-        "status":"pending", "reason":"task_closeout_recovery_pending", "line_name":"main"
+        "status":"pending", "reason":"task_closeout_recovery_pending", "branch_name":"main"
     });
     partial["automatic_reconciliation"] = json!({
         "status":"skipped", "reason":"task_closeout_recovery_pending"
@@ -1126,10 +1119,10 @@ pub fn finish_guard_controls(
     false_stale["stderr"] = json!("unrelated failure");
     assert!(worker_finish_initial(context, &false_stale, true).is_err());
     let mut wrong_selection = partial.clone();
-    wrong_selection["auto_snapshot"] = if context.dirty {
+    wrong_selection["auto_commit"] = if context.dirty {
         Value::Null
     } else {
-        json!({"snapshot_id":context.checkpoint,"newly_created":true})
+        json!({"commit_id":context.checkpoint,"newly_created":true})
     };
     assert!(worker_finish_initial(context, &worker(false, &wrong_selection), true).is_err());
     assert!(finish_initial(context, &partial, Some(2), false).is_err());
@@ -1137,13 +1130,13 @@ pub fn finish_guard_controls(
     assert!(finish_initial(context, &partial, Some(0), true).is_err());
     let common_drift = [
         ("/task_id", json!("LT-9999")),
-        ("/landed_snapshot_id", json!("wrong-snapshot")),
+        ("/result_commit_id", json!("wrong-snapshot")),
         (
             "/local_finish/land_ordinal",
             json!(identity.receipt["land_ordinal"].as_u64().unwrap() + 1),
         ),
         ("/task/local_finish/target_line", json!("other")),
-        ("/target_line", json!("other")),
+        ("/target_branch", json!("other")),
         ("/apply_status", json!("failed")),
         ("/task_status", json!("active")),
         ("/task/status", json!("active")),
@@ -1168,7 +1161,7 @@ pub fn finish_guard_controls(
             "/bound_worktree_cleanup/error",
             json!("Permission denied (os error 13)"),
         ),
-        ("/bound_line_closeout/reason", json!("unrelated")),
+        ("/bound_branch_closeout/reason", json!("unrelated")),
         ("/main_seed_sync/status", json!("failed")),
         ("/automatic_reconciliation/reason", json!("unrelated")),
         ("/post_finish_hooks/status", json!("failed")),
@@ -1191,17 +1184,17 @@ pub fn finish_guard_controls(
 
     let mut recovered = first.clone();
     recovered["execution_status"] = json!("already_landed");
-    recovered["auto_snapshot"] = Value::Null;
+    recovered["auto_commit"] = Value::Null;
     recovered["closeout_status"] = json!("complete");
     recovered["closeout_recovery"] = Value::Null;
     recovered["bound_worktree_cleanup"] = json!({
         "status":"removed", "task_id":context.task,
         "worktree":{"removed":true, "deleted_path":true, "path":context.edit}
     });
-    recovered["bound_line_closeout"] = json!({
+    recovered["bound_branch_closeout"] = json!({
         "status":"archived", "task_id":context.task, "task_status":"completed",
-        "target_line":"main", "expected_revision_snapshot_id":identity.snapshot,
-        "local":{"line":{"status":"archived", "head_snapshot_id":identity.snapshot}}
+        "target_branch":"main", "expected_revision_commit_id":identity.snapshot,
+        "local":{"line":{"status":"archived", "head_snapshot_id":identity.native_snapshot}}
     });
     recovered["main_seed_sync"] = json!({"status":"refreshed"});
     recovered["automatic_reconciliation"] = json!({"status":"completed"});
@@ -1211,7 +1204,7 @@ pub fn finish_guard_controls(
     assert!(finish_recovered(context, identity, &recovered, Some(2)).is_err());
     for (field, replacement) in common_drift.iter().cloned().chain([
         ("/execution_status", json!("applied")),
-        ("/auto_snapshot", json!({"newly_created":true})),
+        ("/auto_commit", json!({"newly_created":true})),
         ("/closeout_status", json!("partial")),
         ("/bound_worktree_cleanup/status", json!("failed")),
         ("/bound_worktree_cleanup/worktree/removed", json!(false)),
@@ -1219,7 +1212,7 @@ pub fn finish_guard_controls(
             "/bound_worktree_cleanup/worktree/path",
             json!("other-worktree"),
         ),
-        ("/bound_line_closeout/status", json!("active")),
+        ("/bound_branch_closeout/status", json!("active")),
         ("/main_seed_sync/status", json!("pending")),
         ("/repo_root_restore/plan/write_count", json!(1)),
         ("/repo_root_restore/plan/remove_count", json!(1)),

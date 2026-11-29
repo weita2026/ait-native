@@ -12,6 +12,11 @@ pub fn render_external_text(command: &str, payload: &JsonValue) -> Result<String
 }
 
 pub fn render_external_update_text(payload: &JsonValue) -> Result<String, String> {
+    let public = crate::cli_result::public_text_data(
+        crate::cli_result::CliCommandId::ExternalUpdate,
+        payload,
+    )?;
+    let payload = &public;
     let obj = payload
         .as_object()
         .ok_or_else(|| "external update payload must be an object".to_string())?;
@@ -109,6 +114,11 @@ pub fn render_external_update_text(payload: &JsonValue) -> Result<String, String
 }
 
 pub fn render_external_status_text(payload: &JsonValue) -> Result<String, String> {
+    let public = crate::cli_result::public_text_data(
+        crate::cli_result::CliCommandId::ExternalStatus,
+        payload,
+    )?;
+    let payload = &public;
     let obj = payload
         .as_object()
         .ok_or_else(|| "external status payload must be an object".to_string())?;
@@ -247,6 +257,11 @@ pub fn render_external_link_text(payload: &JsonValue) -> Result<String, String> 
 }
 
 pub fn render_external_unlink_text(payload: &JsonValue) -> Result<String, String> {
+    let public = crate::cli_result::public_text_data(
+        crate::cli_result::CliCommandId::ExternalUnlink,
+        payload,
+    )?;
+    let payload = &public;
     let obj = payload
         .as_object()
         .ok_or_else(|| "external unlink payload must be an object".to_string())?;

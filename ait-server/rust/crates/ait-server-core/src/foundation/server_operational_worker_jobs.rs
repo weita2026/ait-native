@@ -336,6 +336,7 @@ impl ServerOperationalWorkerJobStore {
         &self,
         entry: WorkerJobEntry,
         hash: [u8; 32],
+        format: crate::foundation::workflow_package_contract::PackageFormat,
     ) -> StoreResult<crate::foundation::prepared_ci_runtime::ManagedPackageDownload> {
         if entry.record.is_tombstoned() || entry.record.job_kind != WORKER_JOB_KIND_PATCHSET_CI {
             return Err(invalid(
@@ -346,6 +347,11 @@ impl ServerOperationalWorkerJobStore {
         if source.sha256() != hash {
             return Err(invalid(
                 "Package download hash differs from the original Job",
+            ));
+        }
+        if source.format() != format {
+            return Err(invalid(
+                "Package download media type differs from the original Job",
             ));
         }
         source.pin_download()
@@ -954,10 +960,19 @@ impl ServerOperationalWorkerJobStore {
     }
 
     pub fn ready_candidates(&self, now_s: u64, limit: usize) -> StoreResult<Vec<WorkerJobEntry>> {
+        self.ready_candidates_matching(now_s, limit, |_| true)
+    }
+
+    pub fn ready_candidates_matching(
+        &self,
+        now_s: u64,
+        limit: usize,
+        matches: impl Fn(WorkerJobEntry) -> bool,
+    ) -> StoreResult<Vec<WorkerJobEntry>> {
         self.validate_root_paths()?;
         let _lock = self.acquire_queue_lock(ServerBinaryDbLockMode::Shared)?;
         self.require_clean_read_state()?;
-        let candidates = self.ready_index_entries_unlocked(now_s, limit)?;
+        let candidates = self.ready_index_entries_unlocked(now_s, limit, matches)?;
         for entry in &candidates {
             self.validate_domain_references(entry.record)?;
         }
@@ -1216,6 +1231,7 @@ impl ServerOperationalWorkerJobStore {
         &self,
         now_s: u64,
         limit: usize,
+        matches: impl Fn(WorkerJobEntry) -> bool,
     ) -> StoreResult<Vec<WorkerJobEntry>> {
         if limit == 0 {
             return Ok(Vec::new());
@@ -1265,7 +1281,7 @@ impl ServerOperationalWorkerJobStore {
                     "{WORKER_READY_INDEX_FILE_NAME} is stale for Worker Job {worker_job_index}"
                 )));
             }
-            if entry.record.attempt_count < entry.record.max_attempts {
+            if entry.record.attempt_count < entry.record.max_attempts && matches(entry) {
                 entries.push(entry);
                 if entries.len() == limit {
                     break;
@@ -2756,6 +2772,26 @@ mod tests {
         let running = store.begin_attempt(live.key.worker_job_index, 229).unwrap();
         assert_eq!(running.record.state_kind, WORKER_JOB_STATE_RUNNING);
         assert!(store.validate().is_err());
+        cleanup(&root);
+    }
+
+    #[test]
+    fn ready_filter_skips_earlier_work_before_counting_toward_the_limit() {
+        let (root, store) = fixture("ready-compatibility-filter", 16);
+        store.initialize().unwrap();
+        let first = store
+            .enqueue(patchset_ci_spec(100), WorkerJobEnqueueDisposition::Queued)
+            .unwrap();
+        let compatible = store
+            .enqueue(patchset_ci_spec(101), WorkerJobEnqueueDisposition::Queued)
+            .unwrap();
+        assert_eq!(store.ready_candidates(101, 1).unwrap(), vec![first]);
+        assert_eq!(
+            store
+                .ready_candidates_matching(101, 1, |entry| entry.key == compatible.key)
+                .unwrap(),
+            vec![compatible]
+        );
         cleanup(&root);
     }
 

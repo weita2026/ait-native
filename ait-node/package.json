@@ -1,7 +1,7 @@
 {
   "name": "@wa120/ait-native",
-  "version": "1.2.1",
-  "description": "Agent-first, language-neutral workflow for verified repository changes",
+  "version": "1.2.0",
+  "description": "AIT is a local-first version control system for teams of coding agents.",
   "homepage": "https://ait-native.dev/",
   "license": "Apache-2.0",
   "repository": {
@@ -29,17 +29,17 @@
     "NOTICE"
   ],
   "optionalDependencies": {
-    "@wa120/ait-native-darwin-arm64": "1.2.1",
-    "@wa120/ait-native-darwin-x64": "1.2.1",
-    "@wa120/ait-native-linux-arm64": "1.2.1",
-    "@wa120/ait-native-linux-x64": "1.2.1",
-    "@wa120/ait-native-win32-arm64": "1.2.1",
-    "@wa120/ait-native-win32-x64": "1.2.1"
+    "@wa120/ait-native-darwin-arm64": "1.2.0",
+    "@wa120/ait-native-darwin-x64": "1.2.0",
+    "@wa120/ait-native-linux-arm64": "1.2.0",
+    "@wa120/ait-native-linux-x64": "1.2.0",
+    "@wa120/ait-native-win32-arm64": "1.2.0",
+    "@wa120/ait-native-win32-x64": "1.2.0"
   },
   "scripts": {
     "native:build": "node scripts/native-build.mjs build",
     "test": "node scripts/test-runner.mjs",
-    "check": "node --check bin/ait.mjs && node --check src/terminal.js && node --check src/terminal-help.js && node --check src/runtime.js && node --check src/agent.js && node --check src/index.js && node --check scripts/native-build.mjs && node --check scripts/npm-command.mjs && node --check scripts/fixture-payloads.mjs && node --check scripts/installed-smoke.mjs && node --check scripts/package-inventory.mjs && node --check release/npm-payload-package.mjs && node --check release/release-adapter.mjs && node --check scripts/test-runner.mjs"
+    "check": "node --check bin/ait.mjs && node --check src/terminal.js && node --check src/terminal-help.js && node --check src/runtime.js && node --check src/agent.js && node --check src/index.js && node --check scripts/native-build.mjs && node --check scripts/npm-command.mjs && node --check scripts/fixture-payloads.mjs && node --check scripts/installed-smoke.mjs && node --check scripts/package-inventory.mjs && node --check release/npm-payload-package.mjs && node --check release/release-adapter.mjs && node --check scripts/test-runner.mjs && node --check src/cli-capture.js && node --check scripts/vocabulary-fixture.mjs && node --check src/cli-metadata.js"
   },
   "bin": {
     "ait": "bin/ait.mjs"

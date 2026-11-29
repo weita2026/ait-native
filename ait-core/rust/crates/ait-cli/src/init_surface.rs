@@ -27,13 +27,13 @@ const DEFAULT_POLICY_PROFILE: &str = "prototype";
 const WORKSPACE_IGNORE_TEMPLATE: &str = "\
 # AIT workspace ignore rules. No rules below are active by default.
 # AIT does not automatically load .gitignore.
-# Before the first build/test or Snapshot-producing finish, review .aitignore
+# Before the first build/test or commit-producing finish, review .aitignore
 # in the Task edit_root and add only confirmed generated/cache/local-secret paths.
 # Examples only; uncomment and adapt paths that belong to this repository:
 # local-output/
 # local-cache/
 # Do not broadly exclude source data, datasets, checkpoints or test fixtures.
-# New rules can exclude paths present in earlier Snapshots from new Snapshots;
+# New rules can exclude paths present in earlier commits from new commits;
 # they do not erase old history or delete working files.
 ";
 const REPOSITORY_DIRECTORIES: &[&str] = &[

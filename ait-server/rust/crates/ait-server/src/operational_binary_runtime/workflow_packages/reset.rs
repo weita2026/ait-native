@@ -96,6 +96,7 @@ impl OperationalBinaryRuntime {
                 old.key.repository_index,
                 manifest_limit,
             )
+            .and_then(|manifest| manifest.require_format(source.format()))
             .map_err(invalid)?;
             if runtime.is_reprepared_from(replacement, old.key)? {
                 return Ok((raw, Some(replacement.worker_job_index)));
@@ -155,6 +156,10 @@ impl OperationalBinaryRuntime {
             manifest_limit,
         )
         .map_err(|e| invalid(format!("Original sealed package differs: {e}")))?;
+        if manifest.target_line != "main" {
+            return Err(invalid("TARGET_BINDING_UNAVAILABLE: Server reset lost the original non-main target identity; retained names cannot reconstruct it"));
+        }
+        let format = manifest.format().map_err(invalid)?;
         let source = ManagedCiPackage::open(
             old.key.repository_index,
             ManagedCiPackagePaths {
@@ -170,7 +175,8 @@ impl OperationalBinaryRuntime {
                 revision_snapshot_id: manifest.revision_snapshot_id,
             },
         )
-        .map_err(|e| invalid(format!("Original package source is unavailable: {e}")))?;
+        .map_err(|e| invalid(format!("Original package source is unavailable: {e}")))?
+        .with_format(format);
         if source.worktree() != worktree {
             return Err(invalid(
                 "Original package source differs from its native binding",
@@ -374,6 +380,9 @@ impl OperationalBinaryRuntime {
                 manifest_limit,
             )
             .map_err(invalid)?;
+            manifest
+                .require_format(new_source.format())
+                .map_err(invalid)?;
             let source = ManagedCiPackage::open(
                 old.key.repository_index,
                 ManagedCiPackagePaths {
@@ -388,7 +397,8 @@ impl OperationalBinaryRuntime {
                     base_snapshot_id: manifest.base_snapshot_id,
                     revision_snapshot_id: manifest.revision_snapshot_id,
                 },
-            )?;
+            )?
+            .with_format(new_source.format());
             #[cfg(windows)]
             let _parents = _old_scope.retain_parents();
             if !self.cleanup_owned_package(&source)? {

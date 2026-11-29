@@ -155,6 +155,7 @@ mod status_cache;
 mod task;
 mod task_quick;
 mod task_start_from;
+mod task_target;
 mod workflow;
 mod workspace;
 mod worktree;
@@ -212,21 +213,32 @@ pub use snapshot::{
 pub use stash::{stash_apply, stash_drop, stash_list, stash_pop, stash_save, stash_show};
 pub(in crate::primitives) use task::task_create;
 pub use task::{task_audit, task_list, task_show};
-pub(crate) use task_quick::task_quick_with_edit_root_and_progress;
+pub use task_quick::task_quick_with_target_and_edit_root_and_progress;
 #[cfg(test)]
 pub(crate) use task_quick::QUICK_TASK_REQUIRES_SPRINT_MESSAGE;
-pub(crate) use task_start_from::task_start_from_with_edit_root_and_progress;
 pub use task_start_from::task_start_from_with_progress;
+pub use task_start_from::task_start_from_with_target_and_edit_root_and_progress;
+pub(crate) use task_target::resolve_task_admission_target_line;
+pub(in crate::primitives) use task_target::{
+    active_local_task_target_binding, current_worktree_status_binding, local_task_target_binding,
+    pin_local_task_target,
+};
 pub(crate) use workflow::workflow_package_accepted_retry;
 #[cfg(test)]
 pub(crate) use workflow::{review_message_required_error, review_summary_missing_sections_error};
 pub use workflow::{
     task_land_apply, task_land_apply_scoped, task_land_payload, task_land_payload_scoped,
-    validate_workflow_expected_identity, workflow_finish_apply_guarded_with_reviewer,
-    workflow_identity_payload, workflow_land_apply, workflow_land_apply_guarded,
-    workflow_land_payload, workflow_package_abandon, workflow_package_finish,
-    workflow_package_ready, workflow_package_source_requested, workflow_package_task_review,
-    workflow_ready_apply, workflow_ready_apply_guarded_with_ci_wait_hook,
+    validate_workflow_expected_identity, validate_workflow_process_expected_identity,
+    workflow_finish_apply_guarded_with_reviewer,
+    workflow_finish_apply_guarded_with_target_and_reviewer, workflow_identity_payload,
+    workflow_land_apply, workflow_land_apply_guarded, workflow_land_payload,
+    workflow_package_abandon, workflow_package_abandon_with_target,
+    workflow_package_accepted_retry_with_target, workflow_package_finish,
+    workflow_package_finish_with_target, workflow_package_ready,
+    workflow_package_ready_with_target, workflow_package_source_requested,
+    workflow_package_task_review, workflow_package_task_review_with_target, workflow_ready_apply,
+    workflow_ready_apply_guarded_with_ci_wait_hook,
+    workflow_ready_apply_guarded_with_target_and_ci_wait_hook,
     workflow_ready_apply_with_ci_wait_hook, workflow_ready_payload, PackageReadyOptions,
 };
 pub(crate) use workspace::parse_snapshot_authoring_reference;
@@ -241,7 +253,7 @@ pub use workspace::{
     workflow_workspace_status, workspace_delta, workspace_dirty_diff, workspace_restore,
     workspace_restore_paths,
 };
-pub(crate) use worktree::task_start_with_progress;
+pub(crate) use worktree::task_start_with_target_and_progress;
 pub(crate) use worktree::worktree_show;
 pub use worktree::{
     task_ensure_main_seed_mirror, task_resolve_main_seed_mirror_location,
@@ -295,3 +307,4 @@ fn contextual_publication_remote_name(selected_remote_name: &str) -> Result<&'st
 
 #[cfg(test)]
 mod tests;
+pub(crate) use change_flow::task_abandon_with_closeout;

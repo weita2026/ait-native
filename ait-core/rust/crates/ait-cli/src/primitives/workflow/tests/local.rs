@@ -6,8 +6,7 @@ use crate::primitives::change_flow::{
 use crate::primitives::workflow::local_completion::{
     workflow_history_candidate_identity, workflow_history_idempotency_key,
     workflow_history_prepare_entries, workflow_history_remote_is_prepared,
-    workflow_staged_history_prepare_request, workflow_staged_history_promotion_id,
-    workflow_supported_correction_manifest, workflow_validate_history_publication_response,
+    workflow_staged_history_prepare_request, workflow_validate_history_publication_response,
 };
 use crate::primitives::worktree::create_local_line_with_line_store;
 
@@ -2850,68 +2849,94 @@ fn history_dispatch_fixture(
 }
 
 #[test]
-fn history_dispatch_legacy_batch_requires_prepare_while_exact_v3_reuses() {
+fn history_dispatch_descriptions_cannot_prove_batch_reuse() {
     for legacy in [true, false] {
-        let (_temp, repo, candidate, state, _) = history_dispatch_fixture(legacy);
-        let original = state.clone();
-        for _ in 0..2 {
-            assert_eq!(
-                workflow_history_remote_is_prepared(&repo, &candidate, &state).unwrap(),
-                !legacy
-            );
+        let (_temp, repo, candidate, mut state, _) = history_dispatch_fixture(legacy);
+        for summary in [
+            JsonValue::Null,
+            json!("Original description"),
+            json!("not JSON"),
+            state["patchset"]["summary"].clone(),
+        ] {
+            state["patchset"]["summary"] = summary;
+            let original = state.clone();
+            assert!(!workflow_history_remote_is_prepared(&repo, &candidate, &state).unwrap());
+            assert_eq!(state, original);
         }
-        assert_eq!(
-            state, original,
-            "read-only dispatch must not rewrite provenance"
+    }
+}
+
+#[test]
+fn history_dispatch_preserves_native_identity_and_staleness_guards() {
+    for mutation in 0..8 {
+        let (_temp, repo, candidate, mut state, _) = history_dispatch_fixture(false);
+        match mutation {
+            0 => state["task"]["task_id"] = json!("RCT-0099"),
+            1 => state["task"]["current_patchset_id"] = json!("RCT-0001/P-03"),
+            2 => state["task"]["status"] = json!("completed"),
+            3 => state["patchset"]["withdrawn"] = json!(true),
+            4 => state["patchset"]["invalidated"] = json!(true),
+            5 => state["patchset"]["base_snapshot_id"] = json!("SNP-000000000001"),
+            6 => state["patchset"]["revision_snapshot_id"] = json!("SNP-000000000002"),
+            7 => state["freshness"]["base_is_fresh"] = json!(false),
+            _ => unreachable!(),
+        }
+        assert!(
+            workflow_history_remote_is_prepared(&repo, &candidate, &state).is_err(),
+            "{mutation}"
         );
     }
 }
 
 #[test]
-fn history_dispatch_rejects_unknown_stale_foreign_and_partial_batches() {
-    for legacy in [true, false] {
-        let (_temp, repo, candidate, state, manifest) = history_dispatch_fixture(legacy);
-        for case in 0..14 {
-            let mut candidate = candidate.clone();
-            let mut state = state.clone();
-            let mut manifest = manifest.clone();
-            match case {
-                0 => manifest["contract"] = json!("ait-history-promotion/v99"),
-                1 => state["task"]["current_patchset_id"] = json!("RCT-0001/P-03"),
-                2 => manifest["aggregate"]["task_id"] = json!("RCT-OTHER"),
-                3 => manifest["base_snapshot_id"] = json!("SNP-FOREIGN"),
-                4 => manifest["entries"][0]["landed_at_s"] = json!(2),
-                5 => manifest["entries"][0]["task_id"] = json!("RCT-OTHER"),
-                6 => manifest["entries"] = json!([]),
-                7 => state["patchset"]["source_kind"] = json!("ordinary"),
-                8 => state["patchset"]["invalidated"] = json!(true),
-                9 => manifest["aggregate"]["patchset_id"] = json!("RCT-0001/C-01/P-03"),
-                10 => manifest["stage_ordinal"] = json!(0),
-                11 => candidate["history_entries"][0]["local_change_ref"] = json!("LCT-0001/C-01"),
-                12 => state["task"]["status"] = json!("completed"),
-                _ => state["freshness"] = json!({"base_is_fresh":false}),
-            }
-            state["patchset"]["summary"] = json!(format!("ait-history-promotion/v1 {manifest}"));
-            assert!(
-                workflow_history_remote_is_prepared(&repo, &candidate, &state).is_err(),
-                "legacy={legacy} case={case}"
-            );
-        }
-    }
-}
-
-#[test]
-fn history_dispatch_keeps_successful_receipt_authority_and_rejects_terminal_inference() {
-    let (_temp, repo, candidate, mut state, _) = history_dispatch_fixture(true);
-    state["task"]["status"] = json!("completed");
-    assert!(workflow_history_remote_is_prepared(&repo, &candidate, &state).is_err());
-    state["task"]["current_patchset_id"] = json!("RCT-0001/P-09");
+fn history_dispatch_keeps_real_successful_receipt_without_description_authority() {
+    let (_temp, repo, candidate, mut state, _) = history_dispatch_fixture(false);
     state["patchset_source"] = json!("accepted_task_receipt");
+    state["task"]["status"] = json!("completed");
+    state["task"]["current_patchset_id"] = json!("RCT-0001/P-03");
+    state["patchset"]["summary"] = JsonValue::Null;
     state["landing_summary"] =
         json!({"status":"succeeded","task_id":"RCT-0001","patchset_id":"RCT-0001/P-02"});
     assert!(workflow_history_remote_is_prepared(&repo, &candidate, &state).unwrap());
-    state["landing_summary"]["patchset_id"] = json!("RCT-0001/P-03");
+    state["landing_summary"]["task_id"] = json!("RCT-0099");
     assert!(workflow_history_remote_is_prepared(&repo, &candidate, &state).is_err());
+}
+
+#[test]
+fn source_less_aggregate_correction_preserves_candidate_and_never_falls_back() {
+    let (_temp, repo, _candidate, mut state, _) = history_dispatch_fixture(false);
+    let before = ait_core::task_store::TaskStore::list_tasks(&repo.task_store().unwrap()).unwrap();
+    let original = state.clone();
+    let error = super::super::local_completion::workflow_prepare_aggregate_correction(
+        &repo,
+        &state,
+        Some("Actual correction description"),
+        None,
+        None,
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("AGGREGATE_CORRECTION_SOURCE_UNAVAILABLE"),
+        "{error}"
+    );
+    assert!(error.contains("explicit replacement work"), "{error}");
+    assert!(
+        error.contains("normal same-Task Change corrections"),
+        "{error}"
+    );
+    assert_eq!(state, original);
+    assert_eq!(
+        ait_core::task_store::TaskStore::list_tasks(&repo.task_store().unwrap()).unwrap(),
+        before
+    );
+    state["patchset"]["source_kind"] = JsonValue::Null;
+    assert!(
+        super::super::local_completion::workflow_prepare_aggregate_correction(
+            &repo, &state, None, None, None
+        )
+        .unwrap()
+        .is_none()
+    );
 }
 
 #[test]
@@ -2939,90 +2964,7 @@ fn history_dispatch_versioned_retry_identity_and_guarded_refresh_stay_exact() {
 }
 
 #[test]
-fn history_dispatch_reuses_supported_descendant_correction_and_preserves_contract_prefix() {
-    let (temp, repo, candidate, mut state, mut manifest) = history_dispatch_fixture(false);
-    assert!(workflow_supported_correction_manifest(&state["patchset"]).is_ok());
-    fs::write(temp.path().join("history.txt"), "review correction").unwrap();
-    let correction = create_local_snapshot(
-        temp.path().to_str().unwrap(),
-        "fixture-ait",
-        "main",
-        Some("correction"),
-        false,
-    )
-    .unwrap();
-    let revision = required_string_field(&correction, "snapshot_id").unwrap();
-    manifest["contract"] = json!("ait-history-promotion-correction/v2");
-    manifest["correction"] =
-        json!({"receipt_revision_snapshot_id":candidate["revision_snapshot_id"]});
-    manifest["revision_snapshot_id"] = json!(revision);
-    state["patchset"]["revision_snapshot_id"] = json!(revision);
-    state["patchset"]["summary"] = json!(format!("ait-history-promotion/v1 {manifest}"));
-    assert!(workflow_supported_correction_manifest(&state["patchset"]).is_ok());
-    assert!(workflow_history_remote_is_prepared(&repo, &candidate, &state).unwrap());
-    for contract in [
-        "ait-history-promotion/v1",
-        "ait-history-promotion-correction/v1",
-        "ait-history-promotion-stage/v2",
-        "unknown",
-    ] {
-        manifest["contract"] = json!(contract);
-        state["patchset"]["summary"] = json!(format!("ait-history-promotion/v1 {manifest}"));
-        assert!(workflow_supported_correction_manifest(&state["patchset"]).is_err());
-    }
-    manifest["contract"] = json!("ait-history-promotion/v3");
-    manifest["stage_ordinal"] = json!(0);
-    state["patchset"]["summary"] = json!(format!("ait-history-promotion/v1 {manifest}"));
-    assert!(workflow_supported_correction_manifest(&state["patchset"]).is_err());
-}
-
-#[test]
-fn history_dispatch_reuses_exact_final_stage_without_enabling_staged_correction() {
-    let (_temp, repo, mut candidate, mut state, mut manifest) = history_dispatch_fixture(false);
-    let base = required_string_field(&candidate, "base_snapshot_id").unwrap();
-    let revision = required_string_field(&candidate, "revision_snapshot_id").unwrap();
-    let mut previous = base.clone();
-    let mut entries = Vec::new();
-    for n in 1..=65 {
-        let next = if n == 65 {
-            revision.clone()
-        } else {
-            format!("SNP-STAGE-{n}")
-        };
-        entries.push(json!({"local_task_id":format!("LCT-{n:04}"),"local_change_id":null,"local_change_ref":null,
-            "task":{"publication_state":"published","published_task_id":format!("RCT-{n:04}")},"change":null,
-            "pre_land_target_snapshot_id":previous,"landed_snapshot_id":next,"landed_at_s":n}));
-        previous = next;
-    }
-    let promotion_id =
-        workflow_staged_history_promotion_id(&repo, "main", &base, &revision, &entries).unwrap();
-    let mut receipt = entries[64].clone();
-    receipt["task_id"] = json!("RCT-0065");
-    receipt["change_ref"] = JsonValue::Null;
-    manifest["entries"] = json!([receipt]);
-    manifest["aggregate"]["task_id"] = json!("RCT-0065");
-    manifest["aggregate"]["patchset_id"] = json!("RCT-0065/P-02");
-    manifest["promotion_id"] = json!(promotion_id);
-    manifest["stage_ordinal"] = json!(1);
-    manifest["total_entry_count"] = json!(65);
-    manifest["final_stage"] = json!(true);
-    manifest["stage_base_snapshot_id"] = entries[64]["pre_land_target_snapshot_id"].clone();
-    manifest["stage_revision_snapshot_id"] = json!(revision);
-    candidate["history_entries"] = json!(entries);
-    candidate["state"]["task"]["published_task_id"] = json!("RCT-0065");
-    state["task"]["task_id"] = json!("RCT-0065");
-    state["task"]["current_patchset_id"] = json!("RCT-0065/P-02");
-    state["patchset"]["task_id"] = json!("RCT-0065");
-    state["patchset"]["patchset_id"] = json!("RCT-0065/P-02");
-    state["patchset"]["summary"] = json!(format!("ait-history-promotion/v1 {manifest}"));
-    assert!(workflow_history_remote_is_prepared(&repo, &candidate, &state).unwrap());
-    assert!(workflow_supported_correction_manifest(&state["patchset"]).is_err());
-    candidate["history_entries"][0]["local_task_id"] = json!("LCT-FOREIGN");
-    assert!(workflow_history_remote_is_prepared(&repo, &candidate, &state).is_err());
-}
-
-#[test]
-fn published_local_ready_reaches_history_dispatch_and_exact_retries_keep_remote_identity() {
+fn published_local_ready_requires_source_qualification_and_retries_keep_remote_identity() {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use tiny_http::{Response, Server};
@@ -3108,7 +3050,7 @@ fn published_local_ready_reaches_history_dispatch_and_exact_retries_keep_remote_
             }
         });
         let mut dispatches = 0;
-        for _ in 0..if legacy && !direct_remote { 1 } else { 2 } {
+        for _ in 0..2 {
             let result = workflow_ready_apply_guarded_with_ci_wait_hook(
                 &repo,
                 if direct_remote {
@@ -3137,7 +3079,7 @@ fn published_local_ready_reaches_history_dispatch_and_exact_retries_keep_remote_
                 }),
                 None::<fn(&mut JsonValue) -> Result<bool, String>>,
             );
-            if legacy && !direct_remote {
+            if !direct_remote {
                 assert_eq!(
                     result.unwrap_err(),
                     "fixture reached guarded history preparation"
@@ -3148,7 +3090,7 @@ fn published_local_ready_reaches_history_dispatch_and_exact_retries_keep_remote_
             }
         }
         handle.join().unwrap();
-        assert_eq!(dispatches, usize::from(legacy && !direct_remote));
+        assert_eq!(dispatches, if direct_remote { 0 } else { 2 });
         assert!(requests
             .lock()
             .unwrap()

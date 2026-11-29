@@ -8,10 +8,9 @@ use crate::operational_binary_runtime::{
 use crate::runtime_service::ServerRuntimeService;
 use ait_server_core::foundation::agent_protocol::agent_server_protocol_version;
 use ait_server_core::foundation::native_repositories::{
-    require_remote_sync_line_update_authority, LineCloseRequest, LineUpdateRequest,
-    NativeRepositoryError, NativeRepositoryErrorKind, NativeRepositoryService, NativeZstdPackKind,
-    RemoteSyncPlanJson, SnapshotExistsRequest, SnapshotExportQuery,
-    ZSTD_BULK_OBJECT_PACK_MEDIA_TYPE, ZSTD_BULK_TREE_PACK_MEDIA_TYPE,
+    LineCloseRequest, LineUpdateRequest, NativeRepositoryError, NativeRepositoryErrorKind,
+    NativeRepositoryService, NativeZstdPackKind, RemoteSyncPlanJson, SnapshotExistsRequest,
+    SnapshotExportQuery, ZSTD_BULK_OBJECT_PACK_MEDIA_TYPE, ZSTD_BULK_TREE_PACK_MEDIA_TYPE,
 };
 use ait_server_core::foundation::remote_binary_db::{
     binary_db_runtime_error_kind, BinaryDbErrorKind,

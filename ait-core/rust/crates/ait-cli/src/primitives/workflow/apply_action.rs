@@ -460,7 +460,8 @@ pub(in crate::primitives) fn workflow_ready_apply_action(
 /// The Patchset summary: the explicit `--summary`, else the Task title, else a
 /// neutral placeholder.
 pub(crate) fn ready_publish_summary(summary: Option<&str>, state: &JsonValue) -> String {
-    normalized_text(summary)
+    summary
+        .map(str::to_string)
         .or_else(|| workflow_nested_text(state, "task", "title"))
         .unwrap_or_else(|| "review summary".to_string())
 }
@@ -952,7 +953,7 @@ mod finish_attestation_tests {
     #[test]
     fn ready_summary_prefers_explicit_then_task_title() {
         let state = json!({"task": {"title": "Fix the badge"}});
-        assert_eq!(ready_publish_summary(Some(" custom "), &state), "custom");
+        assert_eq!(ready_publish_summary(Some(" custom "), &state), " custom ");
         assert_eq!(ready_publish_summary(None, &state), "Fix the badge");
         assert_eq!(ready_publish_summary(None, &json!({})), "review summary");
     }

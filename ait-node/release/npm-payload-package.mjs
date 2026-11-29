@@ -15,7 +15,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnNpmSync } from "../scripts/npm-command.mjs";
 import { ADDON_FILES, assertAddonImage, assertPackageFiles } from "../scripts/package-inventory.mjs";
-import { detectRuntimeLibc, requiredAddonExports, requiredAddonConstants, requiredAddonStringConstants } from "../src/runtime.js";
+import { CORE_BINDING_SNAPSHOT, sameSourceCommit } from "../src/contract.js";
+import { cliAddonExports, detectRuntimeLibc, requiredAddonExports, requiredAddonConstants, requiredAddonStringConstants } from "../src/runtime.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CONTRACT_PATH = path.join(ROOT, "lib", "npm-payload-contract.json");
@@ -99,7 +100,7 @@ export function validateContract(contract) {
   if (
     contract.schema !== "ait.node.napi-platform-packages/v2" ||
     contract.top_level_package !== "@wa120/ait-native" ||
-    contract.family_version !== "1.2.1" ||
+    contract.family_version !== "1.2.0" ||
     !Array.isArray(contract.payloads) ||
     contract.payloads.length !== 6
   ) {
@@ -123,7 +124,7 @@ export function validateContract(contract) {
       payload.package !== expectedPackage ||
       payload.version !== contract.family_version ||
       payload.binding_repository !== "ait-core" ||
-      payload.binding_snapshot !== "SNP-F6544D8EFE10" ||
+      !sameSourceCommit(payload.binding_snapshot, CORE_BINDING_SNAPSHOT) ||
       payload.license !== "Apache-2.0" ||
       payload.addon !== "native/ait_napi.node"
     ) {
@@ -226,7 +227,8 @@ function validateLoadedAddon(addonPath, payload) {
   } catch (error) {
     fail(`built addon cannot be loaded in the current Node.js process: ${error.message}`);
   }
-  for (const name of requiredAddonExports()) {
+  const required = requiredAddonExports();
+  for (const name of required) {
     if (typeof addon[name] !== "function") {
       fail(`built addon is missing required export ${name}`);
     }
@@ -234,8 +236,9 @@ function validateLoadedAddon(addonPath, payload) {
   if (typeof addon.runCli === "function") {
     fail("built addon exposes the removed CLI relay");
   }
+  const mapped = new Set([...required, ...cliAddonExports()]);
   for (const [name, value] of Object.entries(addon)) {
-    if (typeof value === "function" && !requiredAddonExports().includes(name)) {
+    if (typeof value === "function" && !mapped.has(name)) {
       fail(`built addon exposes an unmapped function: ${name}`);
     }
   }
@@ -377,7 +380,7 @@ async function buildPackage(inputs, outDir) {
         libc: payload.libc,
         addon: payload.addon,
         binding_repository: payload.binding_repository,
-        binding_snapshot: payload.binding_snapshot,
+        binding_snapshot: CORE_BINDING_SNAPSHOT,
       },
     };
     await writeFile(
@@ -395,7 +398,7 @@ async function buildPackage(inputs, outDir) {
       component: payload.component,
       package_source_repository: "ait-node",
       binding_repository: payload.binding_repository,
-      binding_snapshot: payload.binding_snapshot,
+      binding_snapshot: CORE_BINDING_SNAPSHOT,
       license: payload.license,
       license_file: {
         path: "LICENSE",
@@ -468,7 +471,7 @@ async function buildPackage(inputs, outDir) {
       sha256: sha256(tarballBytes),
       size_bytes: tarballEntry.size,
       binding_repository: payload.binding_repository,
-      binding_snapshot: payload.binding_snapshot,
+      binding_snapshot: CORE_BINDING_SNAPSHOT,
       source_sha256: sha256(addonBytes),
       status: "pass",
     };
@@ -492,7 +495,7 @@ async function main() {
         component: inputs.payload.component,
         target: inputs.payload.target,
         binding_repository: inputs.payload.binding_repository,
-        binding_snapshot: inputs.payload.binding_snapshot,
+        binding_snapshot: CORE_BINDING_SNAPSHOT,
         source_sha256: sha256(inputs.addonBytes),
         status: "pass",
       })}\n`,

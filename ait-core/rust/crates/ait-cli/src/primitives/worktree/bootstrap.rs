@@ -462,7 +462,12 @@ fn ensure_cargo_ssd_fallback(repo_root: &Path, reason: &str) -> Result<PathBuf, 
             path.display()
         )
     })?;
-    eprintln!("Cargo RAM-to-SSD fallback: {reason}; {}", path.display());
+    ait_core::native_diagnostic!(
+        "warning",
+        "cargo_projection",
+        "Cargo RAM-to-SSD fallback: {reason}; {}",
+        path.display()
+    );
     Ok(path)
 }
 
@@ -1567,9 +1572,23 @@ pub(in crate::primitives) fn task_start_bootstrap_with_progress(
         Some(&resolved_base_line_name),
     )
     .map_err(|err| format!("failed to register the task worktree metadata: {err}"))?;
+    if request.local {
+        pin_local_task_target(
+            repo,
+            &worktree_repo,
+            &worktree_name,
+            &resolved_base_line_name,
+        )?;
+    }
     set_active_root_worktree_binding(repo, &worktree_name)
         .map_err(|err| format!("failed to bind the active root worktree: {err}"))?;
     let mut bootstrap = JsonMap::new();
+    if request.local {
+        bootstrap.insert(
+            "binding".into(),
+            active_local_task_target_binding(&worktree_repo, &task_id)?,
+        );
+    }
     bootstrap.insert(
         "worktree".to_string(),
         worktree_summary_payload(
@@ -1946,6 +1965,37 @@ pub(crate) fn task_start_with_progress(
     plan_item_ref: Option<&str>,
     explicit_edit_root: Option<&Path>,
     debug_probe_override: Option<&JsonValue>,
+    progress: Option<&mut TaskStartProgressEmitter<'_>>,
+) -> Result<JsonValue, String> {
+    task_start_with_target_and_progress(
+        repo,
+        title,
+        intent,
+        local,
+        remote_name,
+        None,
+        plan_id,
+        plan_revision_id,
+        plan_item_ref,
+        explicit_edit_root,
+        debug_probe_override,
+        progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn task_start_with_target_and_progress(
+    repo: &RepoRuntime,
+    title: &str,
+    intent: &str,
+    local: bool,
+    remote_name: Option<&str>,
+    target_line: Option<&str>,
+    plan_id: Option<&str>,
+    plan_revision_id: Option<&str>,
+    plan_item_ref: Option<&str>,
+    explicit_edit_root: Option<&Path>,
+    debug_probe_override: Option<&JsonValue>,
     mut progress: Option<&mut TaskStartProgressEmitter<'_>>,
 ) -> Result<JsonValue, String> {
     let total_started = Instant::now();
@@ -1956,13 +2006,13 @@ pub(crate) fn task_start_with_progress(
         normalized_text(Some(title)).ok_or_else(|| "Task title must not be empty.".to_string())?;
     let resolved_intent = normalized_text(Some(intent))
         .ok_or_else(|| "Task intent must not be empty.".to_string())?;
-    let resolved_base_line = "main".to_string();
+    let use_local = repo.task_uses_local_scope(local, remote_name)?;
+    let resolved_base_line = resolve_task_admission_target_line(repo, target_line, use_local)?;
     task_start_context_preflight(repo)?;
     if let Some(explicit_edit_root) = explicit_edit_root {
         preflight_explicit_task_edit_root(repo, explicit_edit_root, plan_item_ref.is_some(), None)?;
     }
     let context_preflight_elapsed = elapsed_ms(context_preflight_started);
-    let use_local = repo.task_uses_local_scope(local, remote_name)?;
     if !use_local {
         let (remote, repo_name) = remote_context(repo, remote_name, None)?;
         crate::primitives::workspace::remote_capture::require_v2_authority(
@@ -2124,6 +2174,15 @@ pub(in crate::primitives) fn task_start_bootstrap_created_records_with_progress(
                 return Err(format!("Task {task_id} was created, but its existing worktree has a Remote capture authority and cannot be reused for Local work"));
             }
         }
+        let binding = if use_local {
+            let binding = local_task_target_binding(repo, &task_id)?;
+            if binding["target_line"].as_str() != Some(resolved_base_line) {
+                return Err(format!("Task {task_id} is already bound to a different target; admission cannot retarget it"));
+            }
+            Some(binding)
+        } else {
+            None
+        };
         let worktree = worktree_get(repo, Some(&existing.name), false)?;
         if let Some(explicit_location) = explicit_location.as_ref() {
             let registered_path = worktree
@@ -2170,6 +2229,9 @@ pub(in crate::primitives) fn task_start_bootstrap_created_records_with_progress(
             .ok_or_else(|| "task start payload must decode to an object.".to_string())?;
         if let Some(change_row) = change {
             payload.insert("change".to_string(), change_row);
+        }
+        if let Some(binding) = binding {
+            payload.insert("binding".into(), binding);
         }
         payload.insert("worktree".to_string(), worktree);
         payload.insert("worktree_reused".to_string(), JsonValue::Bool(true));

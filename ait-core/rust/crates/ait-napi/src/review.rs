@@ -275,3 +275,148 @@ pub fn project_review_show(payload: JsonInput) -> JsonValue {
 pub fn project_review_task_operation(operation: JsonInput) -> Result<JsonValue> {
     ait_cli::binding_output::project_review_task_operation(&operation).map_err(Error::from_reason)
 }
+
+/// Complete the native review.show operation once with shared process control.
+#[napi]
+pub fn cli_review_show(
+    root: String,
+    reference: String,
+    remote_name: Option<String>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("review.show", || {
+        review_show(root, reference, remote_name)
+    }))
+}
+
+/// Complete the native review.team.request operation once with shared process control.
+#[napi]
+pub fn cli_review_team_request(
+    root: String,
+    reference: String,
+    reviewer_groups: Vec<String>,
+    options: Option<ReviewRequestOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "review.team.request",
+        || review_team_request(root, reference, reviewer_groups, options),
+    ))
+}
+
+/// Complete the native review.team.approve operation once with shared process control.
+#[napi]
+pub fn cli_review_team_approve(
+    root: String,
+    reference: String,
+    options: Option<TeamReviewOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "review.team.approve",
+        || review_team_approve(root, reference, options),
+    ))
+}
+
+/// Complete the native review.team.request-changes operation once with shared process control.
+#[napi]
+pub fn cli_review_team_request_changes(
+    root: String,
+    reference: String,
+    options: Option<TeamReviewOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "review.team.request-changes",
+        || review_team_request_changes(root, reference, options),
+    ))
+}
+
+/// Complete the native review.team.comment operation once with shared process control.
+#[napi]
+pub fn cli_review_team_comment(
+    root: String,
+    reference: String,
+    options: Option<TeamReviewOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "review.team.comment",
+        || review_team_comment(root, reference, options),
+    ))
+}
+
+/// Complete the native review.team.defer operation once with shared process control.
+#[napi]
+pub fn cli_review_team_defer(
+    root: String,
+    reference: String,
+    options: Option<TeamReviewOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("review.team.defer", || {
+        review_team_defer(root, reference, options)
+    }))
+}
+
+/// Complete the native review.task.approve operation once with shared process control.
+#[napi]
+pub fn cli_review_task_approve(
+    root: String,
+    reference: String,
+    patchset_id: String,
+    message: String,
+    remote_name: Option<String>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "review.task.approve",
+        || review_task_approve(root, reference, patchset_id, message, remote_name),
+    ))
+}
+
+/// Complete the native review.task.request-changes operation once with shared process control.
+#[napi]
+pub fn cli_review_task_request_changes(
+    root: String,
+    reference: String,
+    options: Option<TaskReviewOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "review.task.request-changes",
+        || review_task_request_changes(root, reference, options),
+    ))
+}
+
+/// Complete the native review.task.comment operation once with shared process control.
+#[napi]
+pub fn cli_review_task_comment(
+    root: String,
+    reference: String,
+    options: Option<TaskReviewOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "review.task.comment",
+        || review_task_comment(root, reference, options),
+    ))
+}
+
+/// Complete the native review.task.defer operation once with shared process control.
+#[napi]
+pub fn cli_review_task_defer(
+    root: String,
+    reference: String,
+    options: Option<TaskReviewOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete("review.task.defer", || {
+        review_task_defer(root, reference, options)
+    }))
+}
+
+/// Complete the native review.code.submit operation once with shared process control.
+#[napi]
+pub fn cli_review_code_submit(
+    root: String,
+    reference: String,
+    patchset_id: String,
+    message: String,
+    options: Option<CodeReviewOptions>,
+) -> Result<JsonValue> {
+    Ok(crate::cli_completion::complete(
+        "review.code.submit",
+        || review_code_submit(root, reference, patchset_id, message, options),
+    ))
+}

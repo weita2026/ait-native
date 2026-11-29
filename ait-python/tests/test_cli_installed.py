@@ -9,21 +9,30 @@ import inspect
 import json
 import os
 from pathlib import Path
+import re
+import runpy
+import shutil
 import subprocess
 import sys
 import threading
+import tomllib
 
 import pytest
 
 from ait_python import NativeRuntime, cli
+from ait_python import _cli_control
+from ait_python._cli_control import metadata
+from ait_python._cli_results import read_result_data
 
 
 def run(root: Path, *arguments: str, status: int = 0,
-        block_native: bool = False) -> subprocess.CompletedProcess[str]:
+        block_native: bool = False, git: str | None = None) -> subprocess.CompletedProcess[str]:
     console = Path(sys.executable).parent / ("ait.exe" if os.name == "nt" else "ait")
     environment = os.environ.copy()
     environment.pop("PYTHONPATH", None)
     environment.update(PATH=str(console.parent), PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
+    if git is not None:
+        environment["PATH"] += os.pathsep + str(Path(git).parent)
     if block_native:
         environment["PYTHONPATH"] = str(root)
     result = subprocess.run(
@@ -31,11 +40,25 @@ def run(root: Path, *arguments: str, status: int = 0,
         capture_output=True, text=True, timeout=60,
     )
     assert result.returncode == status, (arguments, result.stdout, result.stderr)
+    assert result.stdout.endswith("\n") and result.stdout.count("\n") == 1
+    for line in result.stderr.splitlines():
+        assert json.loads(line)["contract"] == "ait-cli-event/v1"
     return result
 
 
 def payload(root: Path, *arguments: str) -> object:
-    return json.loads(run(root, *arguments, "--json").stdout)
+    result = json.loads(run(root, *arguments).stdout)
+    return read_result_data(result, contract="ait-cli-result/v2", command=".".join(arguments[:2])
+                            if arguments[0] != "init" else "init")
+
+
+def v2_payload(root: Path, operation: str, *arguments: str,
+               status: int = 0, outcome: str = "ok") -> dict[str, object]:
+    output = run(root, *arguments, status=status)
+    result = json.loads(output.stdout)
+    data = read_result_data(result, contract="ait-cli-result/v2", command=operation)
+    assert result["outcome"] == outcome
+    return data
 
 
 def initialize(root: Path) -> None:
@@ -61,7 +84,9 @@ def test_installed_help_commands_need_no_repository_or_domain_runtime(
     # An unavailable native module makes accidental domain execution observable.
     (tmp_path / "ait_py.py").write_text("raise AssertionError('help loaded PyO3')\n")
     blocked = run(tmp_path, "status", status=1, block_native=True)
-    assert "could not be imported" in blocked.stderr
+    failure = json.loads(blocked.stdout)
+    assert failure["command"] == "status" and failure["data"]["operation_started"] is False
+    assert failure["error"]["code"] == "cli.native_binding_unavailable"
     result = run(tmp_path, *arguments, block_native=True)
     assert result.stdout == run(tmp_path, *target, "--help", block_native=True).stdout
     assert result.stderr == ""
@@ -76,57 +101,310 @@ def test_installed_help_commands_need_no_repository_or_domain_runtime(
 def test_installed_invalid_help_paths_keep_parser_errors(tmp_path: Path, arguments: tuple[str, ...]) -> None:
     (tmp_path / "ait_py.py").write_text("raise AssertionError('help loaded PyO3')\n")
     result = run(tmp_path, *arguments, status=2, block_native=True)
-    assert "unrecognized subcommand" in result.stderr
-    assert "help loaded PyO3" not in result.stderr
-    assert result.stdout == ""
+    failure = json.loads(result.stdout)
+    assert failure["data"]["operation_started"] is False
+    assert failure["error"]["details"]["kind"] == "unknown_command"
+    assert result.stderr == ""
     assert sorted(path.name for path in tmp_path.iterdir()) == ["ait_py.py"]
+
+
+@pytest.mark.parametrize("arguments,target,kind", [
+    (("commit", "show"), ["commit", "show"], "missing_argument"),
+    (("snapshot", "show"), ["commit", "show"], "missing_argument"),
+    (("branch", "list", "--all", "--archived"), ["branch", "list"], "conflicting_arguments"),
+    (("line", "create", "review", "--from-commit", "one", "--from-snapshot", "two"),
+     ["branch", "create"], "conflicting_arguments"),
+    (("workflow", "ready", "LPT-1", "--snapshot-message", "msg"), ["workflow", "ready"], "missing_argument"),
+    (("workflow", "guide", "--json"), ["workflow", "guide"], "removed_output_option"),
+    (("diff", "--bogus", "--", "--json"), ["diff"], "unknown_option"),
+])
+def test_installed_usage_errors_do_not_require_native_loading(
+    tmp_path: Path, arguments: tuple[str, ...], target: list[str], kind: str,
+) -> None:
+    (tmp_path / "ait_py.py").write_text("raise AssertionError('usage loaded PyO3')\n")
+    result = run(tmp_path, *arguments, status=2, block_native=True)
+    failure = json.loads(result.stdout)
+    read_result_data(failure, contract="ait-cli-result/v2", command=None)
+    assert failure["outcome"] == "error" and failure["data"]["operation_started"] is False
+    assert failure["error"]["details"]["kind"] == kind
+    assert failure["error"]["details"]["target_path"] == target
+    assert result.stderr == ""
+
+
+@pytest.mark.parametrize("arguments,expected", [
+    (("workflow", "ready", "LPT-1", "--snapshot-message", "message"), "--commit-message requires --apply"),
+    (("line", "create", "alpha", "--from-commit", "one", "--from-snapshot", "two"),
+     "argument --from-commit cannot be used multiple times"),
+    (("blame", "file.py", "--via-parent", "CMT-000000000000"), "--via-parent requires --commit"),
+    (("commit", "replay", "CMT-000000000000", "--onto"), "argument --onto: expected one argument"),
+    (("change", "replay", "LPT-1/C-01", "--onto"), "argument --onto: expected one argument"),
+    (("worktree", "rebase", "--onto"), "argument --onto: expected one argument"),
+])
+def test_installed_compatibility_diagnostics_use_canonical_options(
+    tmp_path: Path, arguments: tuple[str, ...], expected: str,
+) -> None:
+    (tmp_path / "ait_py.py").write_text("raise AssertionError('syntax loaded PyO3')\n")
+    failure = json.loads(run(tmp_path, *arguments, status=2, block_native=True).stdout)
+    assert failure["error"]["message"] == expected
+    assert failure["data"]["operation_started"] is False
+
+
+@pytest.mark.parametrize("option", ["--all-branches-and-tags", "--all-lines-and-tags"])
+def test_installed_git_export_rejects_removed_selectors_before_loading_native(
+    tmp_path: Path, option: str,
+) -> None:
+    (tmp_path / "ait_py.py").write_text("raise AssertionError('binding unavailable')\n")
+    result = run(tmp_path, "git", "export", "destination", option, status=2, block_native=True)
+    failure = json.loads(result.stdout)
+    assert failure["command"] is None
+    assert failure["error"]["code"] == "USAGE_ERROR"
+    assert failure["error"]["details"]["kind"] == "unknown_option"
+    assert failure["error"]["details"]["argument"] == option
+    assert failure["data"]["operation_started"] is False
+    assert not (tmp_path / "destination").exists()
+
+
+@pytest.mark.parametrize("arguments,status", [
+    (("--bogus", "task"), 2),
+    (("--bogus", "commit"), 2),
+    (("--bogus", "snapshot"), 2),
+    (("--bogus", "team", "session"), 2),
+    (("task",), 0),
+    (("commit",), 0),
+    (("snapshot",), 0),
+    (("team", "session"), 0),
+    (("--bogus", "task", "--help"), 2),
+    (("--bogus", "line", "--help"), 2),
+    (("--bogus", "help", "task", "--help"), 2),
+    (("--bogus", "task", "help"), 2),
+    (("--bogus", "line", "help"), 2),
+    (("--bogus", "help", "task"), 2),
+    (("git", "export", "destination", "--all-lines-and-tags", "--help"), 2),
+    (("git", "export", "--all-branches-and-tags", "--help"), 2),
+    (("branch", "list", "--unknown", "--help"), 2),
+    (("line", "list", "--unknown", "--help"), 2),
+    (("commit", "show", "selected", "--unknown", "--help"), 2),
+    (("snapshot", "show", "selected", "--unknown", "--help"), 2),
+    (("status", "", "--help"), 2),
+    (("git", "export", "--help", "--all-lines-and-tags"), 0),
+    (("git", "export", "--help", "--all-branches-and-tags"), 0),
+    (("line", "list", "--help", "--unknown"), 0),
+    (("commit", "--help", "--unknown"), 0),
+])
+def test_installed_pre_entry_validation_preserves_help_argument_order(
+    tmp_path: Path, arguments: tuple[str, ...], status: int,
+) -> None:
+    (tmp_path / "ait_py.py").write_text("raise AssertionError('pre-entry validation loaded PyO3')\n")
+    result = json.loads(run(tmp_path, *arguments, status=status, block_native=True).stdout)
+    if status == 0:
+        assert result["command"] == "help" and result["outcome"] == "ok"
+    else:
+        assert result["command"] is None and result["outcome"] == "error"
+        assert result["error"]["code"] == "USAGE_ERROR"
+        assert result["error"]["details"]["kind"] == "unknown_option"
+        assert result["data"]["operation_started"] is False
+    assert not (tmp_path / "destination").exists()
+
+
+@pytest.mark.parametrize("arguments", [
+    ("status", ""),
+    ("status", " "),
+    ("git", "export", "destination", ""),
+])
+def test_installed_empty_unexpected_arguments_return_one_usage_error(
+    tmp_path: Path, arguments: tuple[str, ...],
+) -> None:
+    (tmp_path / "ait_py.py").write_text("raise AssertionError('invalid syntax loaded PyO3')\n")
+    result = json.loads(run(tmp_path, *arguments, status=2, block_native=True).stdout)
+    assert result["command"] is None and result["outcome"] == "error"
+    assert result["error"]["code"] == "USAGE_ERROR"
+    assert result["data"]["operation_started"] is False
+    assert not (tmp_path / "destination").exists()
+
+
+def test_installed_git_export_defaults_to_all_headed_branches_and_tags(tmp_path: Path) -> None:
+    git = shutil.which("git")
+    assert git is not None, "Git is required for the real export fixture"
+    root = tmp_path / "repo"
+    initialize(root)
+
+    def finish_branch(name: str, branch: str | None = None) -> str:
+        edit = tmp_path / name
+        arguments = ["task", "quick", "--intent", name, "--local", "--edit-root", str(edit)]
+        if branch is not None:
+            arguments += ["--target-branch", branch]
+        started = v2_payload(root, "task.quick", *arguments)
+        (edit / (name + ".txt")).write_text(name + "\n")
+        closed = v2_payload(edit, "task.finish", "task", "finish", started["task_id"], "--local",
+                            "--message", name)
+        return closed["result_commit_id"]
+
+    base = finish_branch("base")
+    v2_payload(root, "branch.create", "branch", "create", "alpha", "--from-commit", base)
+    alpha = finish_branch("alpha", "alpha")
+    v2_payload(root, "tag.create", "tag", "create", "off-main", "--commit", alpha, "--message", "Alpha history")
+    v2_payload(root, "branch.switch", "branch", "switch", "main")
+    branches = v2_payload(root, "branch.list", "branch", "list", "--all")["items"]
+    headed = {"refs/heads/" + item["branch_name"] for item in branches if item["head_commit_id"] is not None}
+    target = tmp_path / "export.git"
+    subprocess.run([git, "init", "--bare", "--initial-branch=main", str(target)], check=True, capture_output=True)
+    exported = json.loads(run(root, "git", "export", str(target), git=git).stdout)
+    assert exported["command"] == "git.export" and exported["outcome"] == "ok"
+
+    def read_git(*arguments: str) -> str:
+        return subprocess.run([git, "--git-dir", str(target), *arguments], check=True,
+                              text=True, capture_output=True).stdout
+
+    refs = set(read_git("for-each-ref", "--format=%(refname)").splitlines())
+    assert refs == headed | {"refs/tags/off-main"}
+    assert read_git("symbolic-ref", "HEAD").strip() == "refs/heads/main"
+    assert read_git("show", "refs/heads/main:base.txt") == "base\n"
+    assert read_git("show", "refs/heads/alpha:alpha.txt") == "alpha\n"
+    assert read_git("rev-parse", "refs/tags/off-main^{commit}") == read_git("rev-parse", "refs/heads/alpha")
+    read_git("merge-base", "--is-ancestor", "refs/heads/main", "refs/heads/alpha")
+    repeated = json.loads(run(root, "git", "export", str(target), git=git).stdout)
+    assert repeated["outcome"] == "ok"
+    assert repeated["data"]["status"] == "no_op" and repeated["data"]["mutated"] is False
+    assert v2_payload(root, "branch.list", "branch", "list", "--all")["items"] == branches
+
+
+def test_installed_retired_flag_precedes_repository_initialization(tmp_path: Path) -> None:
+    result = json.loads(run(tmp_path, "init", "--json", status=2).stdout)
+    assert result["error"]["code"] == "cli.removed_output_option"
+    assert result["error"]["details"]["corrected_invocation"] == ["ait", "init"]
+    assert not (tmp_path / ".ait").exists()
+
+
+def test_installed_version_and_help_read_packaged_metadata_without_loading_native(tmp_path: Path) -> None:
+    (tmp_path / "ait_py.py").write_text("raise AssertionError('loaded PyO3')\n")
+    controls = metadata()["controls"]
+    assert json.loads(run(tmp_path, "-V", block_native=True).stdout) == controls["version"]["result"]
+    root = json.loads(run(tmp_path, block_native=True).stdout)
+    assert root == controls["help"][""]["result"]
+    assert json.loads(run(tmp_path, "snapshot", "create", "--help", block_native=True).stdout) == (
+        controls["help"]["commit"]["result"])
+    for name in ("snapshot", "line"):
+        assert name not in {child["name"] for child in root["data"]["children"]}
+    aliases = v2_payload(tmp_path, "help", "worktree", "--help")
+    assert "open" in next(item for item in aliases["children"] if item["name"] == "path")["aliases"]
+
+
+@pytest.mark.parametrize("path,option,value_name", [
+    (("blame",), "commit", "COMMIT_ID"),
+    (("blame",), "via-parent", "VIA_PARENT_COMMIT_ID"),
+    (("workflow", "ready"), "commit-message", "COMMIT_MESSAGE"),
+    (("pull",), "branch", "BRANCH"),
+    (("push",), "branch", "BRANCH"),
+    (("release", "adapter", "check"), "branch", "BRANCH_NAME"),
+    (("release", "adapter", "build"), "branch", "BRANCH_NAME"),
+    (("release", "candidate", "create"), "branch", "BRANCH_NAME"),
+])
+def test_installed_help_uses_the_native_commit_and_branch_value_names(
+    tmp_path: Path, path: tuple[str, ...], option: str, value_name: str,
+) -> None:
+    result = json.loads(run(tmp_path, *path, "--help").stdout)
+    native = NativeRuntime().call("cli_help", list(path))
+    assert native["exit_code"] == 0 and result == native["result"]
+    argument = next(item for item in result["data"]["arguments"] if item.get("long") == option)
+    assert argument["value_names"] == [value_name]
+
+
+def test_installed_refuses_the_native_only_operation_without_running_child(tmp_path: Path) -> None:
+    result = json.loads(run(tmp_path, "current-source-cache", "run-cli", "--",
+                            "echo", "--json", status=2).stdout)
+    assert result["command"] == "current-source-cache.run-cli"
+    assert result["error"]["code"] == "cli.unavailable_frontend_operation"
+    assert result["data"]["operation_started"] is False
+
+
+def test_installed_release_smoke_accepts_matching_core_and_metadata() -> None:
+    adapter = runpy.run_path(str(Path(__file__).parents[1] / "release/release_adapter.py"))
+    exec(adapter["installed_smoke_code"]("1.2.1"), {})
+
+
+@pytest.mark.parametrize("mismatch", ["version", "metadata"])
+def test_installed_release_smoke_rejects_mismatched_core_or_metadata(
+    monkeypatch: pytest.MonkeyPatch, mismatch: str,
+) -> None:
+    adapter = runpy.run_path(str(Path(__file__).parents[1] / "release/release_adapter.py"))
+    if mismatch == "version":
+        info = NativeRuntime().binding_info() | {"version": "1.2.0"}
+        monkeypatch.setattr(NativeRuntime, "binding_info", lambda _self: info)
+        message = "Installed Core version does not match the release"
+    else:
+        inventory = metadata() | {"source_sha256": "0" * 64}
+        monkeypatch.setattr(_cli_control, "metadata", lambda: inventory)
+        message = "Packaged CLI metadata does not match installed Core inventory"
+    with pytest.raises(AssertionError, match=message):
+        exec(adapter["installed_smoke_code"]("1.2.1"), {})
+
+
+@pytest.mark.parametrize("optimization, reason", [
+    ("0", "Packaged CLI metadata does not match installed Core inventory"),
+    ("1", "Python wheel smoke requires assertions"),
+])
+def test_installed_release_smoke_rejects_metadata_mismatch_in_fresh_process(
+    optimization: str, reason: str,
+) -> None:
+    adapter = runpy.run_path(str(Path(__file__).parents[1] / "release/release_adapter.py"))
+    code = (
+        "from ait_python import _cli_control\n"
+        "inventory = _cli_control.metadata() | {'source_sha256': '0' * 64}\n"
+        "_cli_control.metadata = lambda: inventory\n"
+        + adapter["installed_smoke_code"]("1.2.1")
+    )
+    environment = os.environ.copy()
+    environment.pop("PYTHONPATH", None)
+    environment["PYTHONOPTIMIZE"] = optimization
+    result = subprocess.run([sys.executable, "-c", code], env=environment,
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode != 0 and reason in result.stderr
 
 
 def test_every_parser_route_resolves_in_the_selected_extension() -> None:
     runtime = NativeRuntime()
-    count = 0
+    inventory = runtime.call("cli_command_inventory")
+    assert inventory == metadata()
+    descriptors = {row["operation"]: row for row in inventory["result_descriptors"]}
+    native = {row["canonical_command"]: row["facade"]["python"] for row in inventory["commands"]
+              if row.get("facade", {}).get("python")}
+    observed: set[str] = set()
+    seen: set[argparse.ArgumentParser] = set()
 
     def visit(parser: argparse.ArgumentParser) -> None:
-        nonlocal count
+        if parser in seen:
+            return
+        seen.add(parser)
+        for removed in ("--json", "--full"):
+            assert removed not in parser._option_string_actions
+        operation = parser.get_default("operation")
+        completion = parser.get_default("completion_binding")
         binding = parser.get_default("binding")
         if binding is not None:
-            count += 1
-            options = {native: None for _, native in binding.options}
-            options.update(binding.constant_options)
-            if binding.payload:
-                options["payload"] = {}
-            if binding.human_progress:
-                options["human_progress"] = False
-            if binding.inspection_result:
-                options["include_delta"] = False
-            inspect.signature(runtime.resolve_callable(binding.export)).bind(
-                *([None] * (int(binding.repository) + len(binding.positional))), **options)
-            formatters = [binding.formatter, *(name for _, name in binding.formatter_choices)]
-            for formatter in formatters:
-                cli._resolve_command(runtime, binding, False, formatter)
-                if formatter:
-                    options = {native: None for _, native in binding.formatter_options}
-                    if binding.formatter_multiple:
-                        options["multiple"] = False
-                    inspect.signature(runtime.resolve_callable(formatter)).bind(
-                        *([None] * (1 + int(binding.requested is not None) + int(binding.formatter_request))),
-                        **options)
-            cli._resolve_command(runtime, binding, True, binding.formatter)
-            if binding.projector:
-                options = {native: None for _, native in binding.projector_options}
-                if binding.projector_full:
-                    options["full"] = False
-                inspect.signature(runtime.resolve_callable(binding.projector)).bind(
-                    *([None] * (1 + int(binding.projector_repository) + int(binding.projector_requested))),
-                    **options)
+            signature = inspect.signature(runtime.resolve_callable(native[operation]))
+            observed.add(operation)
+            if completion is not None:
+                descriptor = descriptors[operation]
+                assert completion.export == descriptor["pyo3_export"] == native[operation]
+                assert {field for _, field in completion.fields} == {
+                    field["name"] for field in descriptor["request"]["fields"]}
+                native_request = inventory["native_requests"]["python"][completion.export]["request_schema"]
+                assert {field for _, field in completion.fields} == set(
+                    native_request["properties"]["request"]["properties"])
+                signature.bind("/not-invoked", {})
+            else:
+                assert native[operation] == "cli_" + operation.replace(".", "_").replace("-", "_")
+                options = {name: None for _, name in binding.options}
+                if binding.payload:
+                    options["payload"] = {}
+                signature.bind(*([None] * (int(binding.repository) + len(binding.positional))), **options)
         for action in parser._actions:
             if isinstance(action, argparse._SubParsersAction):
-                assert "help" in action.choices
                 for child in action.choices.values():
                     visit(child)
 
     visit(cli.build_parser())
-    assert count == 170
+    assert observed == native.keys()
 
 
 @pytest.mark.parametrize("dirty", [True, False])
@@ -140,38 +418,331 @@ def test_installed_bound_task_capture_finish_and_native_presentations(tmp_path: 
                 "- [ ] Preserve sibling. [ref: binding/sibling]\n")
     card.write_text(original)
     edit = tmp_path / "edit"
-    started = payload(root, "task", "start", "--from", "docs/sprints/fixture.md#binding/finish",
-                      "--intent", "Exercise installed Python services", "--edit-root", str(edit),
-                      "--local", "--full")
+    started = v2_payload(root, "task.start", "task", "start", "--from", "docs/sprints/fixture.md#binding/finish",
+                         "--intent", "Exercise installed Python services", "--edit-root", str(edit), "--local")
     task = started["task_id"]
     assert Path(started["worktree"]["path"]).resolve() == edit.resolve()
     assert (edit / ".aitignore").is_file()
     (edit / "result.txt").write_text("native service applied\n")
-    captured = payload(edit, "snapshot", "create", task, "--message", "Capture Python fixture")
-    snapshot = captured["snapshot_id"]
-    shown = payload(edit, "snapshot", "show", snapshot)
-    assert shown["snapshot_id"] == snapshot
+    captured = v2_payload(edit, "commit.create", "snapshot", "create", task, "--message", "Capture Python fixture")
+    commit = captured["commit_id"]
+    shown = v2_payload(edit, "commit.show", "commit", "show", commit)
+    assert shown["commit_id"] == commit
     assert shown["files"]
-    assert run(edit, "diff").stdout == ""
+    for selector in ("--commit", "--snapshot"):
+        selected = v2_payload(edit, "worktree.status", "worktree", "status", selector, commit)
+        assert selected["baseline_commit_id"] == commit
+        assert selected["baseline_branch_name"] is None
+        assert "baseline_snapshot_id" not in selected and "native_result" not in selected
+    current = v2_payload(edit, "worktree.status", "worktree", "status")
+    branch = current["current_branch"]
+    assert current["baseline_branch_name"] == branch
+    selected = v2_payload(edit, "worktree.status", "worktree", "status", "--branch", branch)
+    assert selected["baseline_branch_name"] == branch
+    clean = v2_payload(edit, "diff", "diff")
+    assert clean == NativeRuntime().call("cli_diff", str(edit), {})["result"]["data"]
     if dirty:
         (edit / "result.txt").write_text("native service applied twice\n")
     runtime = NativeRuntime()
-    raw = runtime.call("task_workflow_task_show", str(edit), task, local=True)
-    assert run(edit, "task", "show", task, "--local").stdout == runtime.call("format_task_show", raw) + "\n"
+    completion = runtime.call("cli_task_show", str(edit), {"task_id": task, "local": True})
+    assert json.loads(run(edit, "task", "show", task, "--local").stdout) == completion["result"]
     missing = run(edit, "snapshot", "show", "SNP-000000000000", status=1)
-    assert missing.stderr == "Error: Unknown snapshot or tag: SNP-000000000000\n"
+    failure = json.loads(missing.stdout)
+    assert failure["command"] == "commit.show"
+    assert failure["error"]["message"] == "Unknown commit or tag: SNP-000000000000"
     run(edit, "task", "show", task, "--local", "--remote", "origin", status=2)
-    arguments = ["task", "finish", task, "--local", "--full"]
+    arguments = ["task", "finish", task, "--local"]
     if dirty:
         arguments += ["--message", "Finish dirty Python fixture"]
-    finished = payload(edit, *arguments)
+    finished = v2_payload(edit, "task.finish", *arguments)
     assert finished["closeout_status"] == "complete"
     assert finished["plan_checklist_closeout"]["status"] == "synced"
     assert card.read_text() == original.replace("- [ ] Finish", "- [x] Finish", 1)
     assert (root / "result.txt").read_text() == "native service applied" + (" twice" if dirty else "") + "\n"
     # Recovery reads the native receipt rather than reapplying the candidate.
-    repeated = payload(root, "task", "finish", task, "--local", "--full")
+    repeated = v2_payload(root, "task.finish", "task", "finish", task, "--local")
     assert repeated["execution_status"] == "already_landed"
+    assert repeated["result_commit_id"] == finished["result_commit_id"]
+
+
+def test_installed_commit_and_branch_aliases_preserve_identity_and_workspace(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    initialize(root)
+    card = root / "docs/sprints/vocabulary.md"
+    card.parent.mkdir(parents=True, exist_ok=True)
+    card.write_text("# Vocabulary [plan-ref: binding/vocabulary]\n\n"
+                    "- [ ] Record source. [ref: binding/source]\n"
+                    "- [ ] Merge source. [ref: binding/target]\n"
+                    "- [ ] Resolve conflict. [ref: binding/conflict]\n", encoding="utf-8")
+
+    def start(name: str) -> tuple[str, Path]:
+        edit = tmp_path / name
+        data = v2_payload(root, "task.start", "task", "start", "--local", "--edit-root", str(edit),
+                          "--intent", name, "--from", f"docs/sprints/vocabulary.md#binding/{name}")
+        return data["task_id"], edit
+
+    source_task, source = start("source")
+    _, target = start("target")
+    conflict_task, conflict_tree = start("conflict")
+    branch_name = "SNP-111111111111"
+    filename = f"snapshot_line_{branch_name}.txt"
+    old = f"snapshot line {branch_name}"
+    new = "snapshot line SNP-222222222222"
+    (source / filename).write_text(old + "\n", encoding="utf-8")
+    first = v2_payload(source, "commit.create", "commit", source_task, "-m", old)["commit_id"]
+    (source / filename).write_text(new + "\n", encoding="utf-8")
+    second = v2_payload(source, "commit.create", "snapshot", "create", source_task, "-m", new)["commit_id"]
+    assert first.startswith("CMT-") and second.startswith("CMT-") and first != second
+    history = v2_payload(source, "commit.list", "commit", "list", "--all")["items"]
+    assert [row["commit_id"] for row in history].count(first) == 1
+    assert [row["commit_id"] for row in history].count(second) == 1
+    shown = v2_payload(source, "commit.show", "commit", "show", second)
+    assert v2_payload(source, "commit.show", "snapshot", "show", "SNP-" + second[4:]) == shown
+    assert first in shown["parent_commit_ids"] and shown["message"] == new
+    diff = v2_payload(source, "commit.diff", "commit", "diff", "SNP-" + first[4:], second)
+    assert diff["old_commit_id"] == first and diff["new_commit_id"] == second
+    file_diff = next(row["text"] for row in diff["files"] if row["path"] == filename)
+    assert f"-{old}\n+{new}\n" in file_diff["diff"]
+
+    limited = v2_payload(source, "commit.diff", "commit", "diff", first, second,
+                         "--max-bytes", "7")
+    native = NativeRuntime().call("cli_commit_diff", str(source), {
+        "old_commit_id": first, "new_commit_id": second, "max_bytes": 7,
+    })
+    assert native["exit_code"] == 0
+    assert limited == read_result_data(native["result"], contract="ait-cli-result/v2", command="commit.diff")
+    limited_file = next(row["text"] for row in limited["files"] if row["path"] == filename)
+    assert limited_file == {"status": "oversized"}
+
+    assert v2_payload(source, "commit.is-ancestor", "commit", "is-ancestor", second, first,
+                      status=1)["is_ancestor"] is False
+    assert v2_payload(source, "commit.show", "commit", "show", "CMT-000000000000",
+                      status=1, outcome="error") == {}
+
+    branch = v2_payload(root, "branch.create", "branch", "create", branch_name, "--from-commit", first)
+    assert branch["head_commit_id"] == first and branch["branch_name"] == branch_name
+    v2_payload(root, "branch.create", "line", "create", "source-line", "--from-snapshot", "SNP-" + second[4:])
+    assert v2_payload(root, "branch.show", "line", "show", branch_name) == v2_payload(
+        root, "branch.show", "branch", "show", branch_name)
+    merged = v2_payload(target, "branch.merge", "branch", "merge", "source-line")
+    assert merged["status"] == "fast_forward" and merged["source_commit_id"] == second
+    assert (target / filename).read_text(encoding="utf-8") == new + "\n"
+    (conflict_tree / filename).write_text("different snapshot line\n", encoding="utf-8")
+    v2_payload(conflict_tree, "commit.create", "commit", conflict_task, "-m", "Conflicting file")
+    conflict = v2_payload(conflict_tree, "branch.merge", "line", "merge", "source-line", outcome="blocked")
+    assert conflict["conflict_paths"] == [filename]
+    v2_payload(conflict_tree, "branch.merge", "branch", "merge", "--abort")
+    v2_payload(source, "task.finish", "task", "finish", source_task, "--local")
+    v2_payload(root, "branch.switch", "branch", "switch", branch_name)
+    assert (root / filename).read_text(encoding="utf-8") == new + "\n"
+    v2_payload(root, "branch.switch", "line", "switch", branch_name, "--restore", "--force")
+    assert (root / filename).read_text(encoding="utf-8") == old + "\n"
+
+
+def test_installed_cleanup_zero_limit_keeps_native_domain_exits(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    initialize(root)
+    results = [run(root, name, "cleanup", "--limit", "0", status=1) for name in ("branch", "line")]
+    assert results[0].stdout == results[1].stdout
+    assert results[0].stderr == results[1].stderr == ""
+    error = json.loads(results[0].stdout)
+    read_result_data(error, contract="ait-cli-result/v2", command="branch.cleanup")
+    assert error["outcome"] == "error" and "greater than zero" in error["error"]["message"]
+    cleanup = v2_payload(root, "worktree.cleanup", "worktree", "cleanup", "--dry-run", "--limit", "0")
+    assert cleanup["removed_count"] == 0 and cleanup["removed_rows"] == []
+
+
+def test_installed_tasks_preserve_the_admitted_branch_through_finish_and_retry(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    initialize(root)
+    seed = tmp_path / "seed"
+    started = v2_payload(root, "task.quick", "task", "quick", "--intent", "Seed branch fixture",
+                         "--local", "--edit-root", str(seed))
+    (seed / "base.txt").write_text("base\n")
+    finished = v2_payload(seed, "task.finish", "task", "finish", started["task_id"], "--local",
+                          "--message", "Accepted base")
+    base = finished["result_commit_id"]
+    alpha = v2_payload(root, "branch.create", "branch", "create", "alpha", "--from-commit", base)
+    v2_payload(root, "branch.switch", "branch", "switch", "alpha")
+
+    default = tmp_path / "default"
+    main_task = v2_payload(root, "task.quick", "task", "quick", "--intent", "Default main",
+                           "--local", "--edit-root", str(default))
+    assert main_task["binding"]["target_branch"] == "main"
+    main_finished = v2_payload(default, "task.finish", "task", "finish", main_task["task_id"], "--local")
+    assert main_finished["target_branch"] == "main"
+
+    card = root / "docs/sprints/branch.md"
+    card.parent.mkdir(parents=True, exist_ok=True)
+    card.write_text("# Branch [plan-ref: binding/branch]\n\n- [ ] Advance alpha. [ref: binding/alpha]\n")
+    edit = tmp_path / "alpha"
+    branch_task = v2_payload(root, "task.start", "task", "start", "--from", "docs/sprints/branch.md#binding/alpha",
+                             "--intent", "Advance alpha", "--local", "--target-line", "alpha",
+                             "--edit-root", str(edit))
+    binding = branch_task["binding"]
+    assert binding["target_branch"] == "alpha" and binding["target_branch_id"] == alpha["branch_id"]
+    assert binding["base_commit_id"] == base
+    (edit / "alpha.txt").write_text("independent branch\n")
+    closed = v2_payload(edit, "task.finish", "task", "finish", branch_task["task_id"], "--local",
+                        "--message", "Alpha source")
+    assert closed["target_branch"] == "alpha"
+    assert closed["binding"]["target_branch_id"] == alpha["branch_id"]
+    assert closed["local_finish"]["target_line"] == "alpha"
+    assert closed["local_finish"]["target_line_id"] == alpha["branch_id"]
+    assert closed["local_finish"]["landed_snapshot_id"] == "SNP-" + closed["result_commit_id"][4:]
+    assert v2_payload(root, "branch.show", "branch", "show", "main")["head_commit_id"] == base
+    assert v2_payload(root, "branch.show", "branch", "show", "alpha")["head_commit_id"] == closed["result_commit_id"]
+
+    replay = v2_payload(root, "task.finish", "task", "finish", branch_task["task_id"], "--local")
+    assert replay["execution_status"] == "already_landed"
+    assert replay["result_commit_id"] == closed["result_commit_id"]
+    assert replay["binding"] == closed["binding"]
+
+
+@pytest.mark.parametrize("command", ["start", "quick"])
+def test_installed_remote_branch_admission_rejects_before_plan_or_worktree_writes(
+    tmp_path: Path, command: str,
+) -> None:
+    root = tmp_path / "repo"
+    initialize(root)
+    original = {str(path.relative_to(root)): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+    edit = tmp_path / "remote-branch"
+    arguments = ["task", command, "--intent", "Refuse direct remote branch", "--remote", "origin",
+                 "--target-branch", "alpha", "--edit-root", str(edit)]
+    if command == "start":
+        arguments += ["--from", "docs/missing.md#ref"]
+    failed = json.loads(run(root, *arguments, status=1).stdout)
+    assert failed["outcome"] == "error"
+    assert "non-main" in failed["error"]["message"]
+    assert not edit.exists()
+    current = {str(path.relative_to(root)): path.read_bytes() for path in root.rglob("*") if path.is_file()}
+    assert current == original
+
+
+@pytest.mark.parametrize("raw_first", [False, True])
+def test_installed_abandon_preserves_raw_errors_and_typed_cleanup_retry(tmp_path: Path, raw_first: bool) -> None:
+    root = tmp_path / "repo"
+    initialize(root)
+    card = root / "docs/sprints/abandon.md"
+    card.parent.mkdir(parents=True, exist_ok=True)
+    card.write_text("# Abandon [plan-ref: binding/abandon]\n\n- [ ] Abandon. [ref: binding/abandon]\n", encoding="utf-8")
+    edit = tmp_path / "SNP-111111111111" / "edit"
+    edit.parent.mkdir()
+    started = v2_payload(root, "task.start", "task", "start", "--from", "docs/sprints/abandon.md#binding/abandon",
+                         "--intent", "Preserve raw abandon behavior", "--edit-root", str(edit), "--local")
+    task = started["task_id"]
+    assert Path(started["worktree"]["path"]).resolve() == edit.resolve()
+    runtime = NativeRuntime()
+
+    def raw_abandon() -> None:
+        with pytest.raises(ValueError, match="owned worktree cleanup is incomplete"):
+            runtime.call("task_abandon_operation", str(root), task, local=True)
+
+    arguments = ("task", "abandon", task, "--local")
+    if raw_first:
+        raw_abandon()
+    first = v2_payload(root, "task.abandon", *arguments, status=1, outcome="partial")
+    assert first["status"] == "abandoned" and first["already_abandoned"] is raw_first
+    assert first["bound_worktree_cleanup"]["status"] == "failed"
+    assert first["next_action"]["code"] == "resume_task_abandon_cleanup"
+    assert first["next_action"]["command"] == f"ait task abandon {task} --local"
+    if not raw_first:
+        raw_abandon()
+    retry = v2_payload(root, "task.abandon", *arguments, status=1, outcome="partial")
+    assert retry["closed_at"] == first["closed_at"] and retry["already_abandoned"] is True
+    assert edit.is_dir()
+    v2_payload(root, "worktree.remove", "worktree", "remove", started["worktree"]["name"], "--delete-path", "--yes")
+    recovered = v2_payload(root, "task.abandon", *arguments)
+    raw = runtime.call("task_abandon_operation", str(root), task, local=True)
+    assert recovered["already_abandoned"] is True and recovered["closed_at"] == first["closed_at"]
+    assert raw["exit_code"] == 0 and raw["payload"]["status"] == "abandoned"
+    assert "contract" not in raw and not edit.exists()
+
+
+def test_installed_external_update_help_calls_the_selector_a_commit(tmp_path: Path) -> None:
+    output = run(tmp_path, "external", "update", "--help")
+    args = json.loads(output.stdout)["data"]["arguments"]
+    selector = next(arg for arg in args if arg.get("long") == "to")
+    assert selector["value_names"] == ["COMMIT"]
+
+
+@pytest.mark.parametrize("prefix", ["CMT-", "SNP-"])
+def test_installed_external_update_resolves_both_prefixes_and_writes_native_pin(tmp_path: Path, prefix: str) -> None:
+    root = tmp_path / "repo"
+    initialize(root)
+    card = root / "docs/sprints/external.md"
+    card.parent.mkdir(parents=True, exist_ok=True)
+    card.write_text("# External [plan-ref: binding/external]\n\n- [ ] Record. [ref: binding/external]\n", encoding="utf-8")
+    edit = tmp_path / "edit"
+    started = v2_payload(root, "task.start", "task", "start", "--from", "docs/sprints/external.md#binding/external",
+                         "--intent", "Record external inputs", "--edit-root", str(edit), "--local")
+    task = started["task_id"]
+    filename = "literal snapshot line.txt"
+    path = edit / filename
+    path.write_text("old snapshot line\n", encoding="utf-8")
+    old = v2_payload(edit, "commit.create", "commit", task, "-m", "Old input")["commit_id"]
+    path.write_text("new snapshot line\n", encoding="utf-8")
+    new = v2_payload(edit, "commit.create", "commit", task, "-m", "New input")["commit_id"]
+    v2_payload(edit, "task.finish", "task", "finish", task, "--local")
+
+    (root / "ait-external.toml").write_text(
+        '[[external]]\nname = "released-source"\nrepo_name = "repo"\nrepository_index = 0\n'
+        'remote = "origin"\nline = "main"\n' + f'snapshot = "SNP-{old[4:]}"\n'
+        'materialize_to = ".ait-external/released-source"\nlicense = "Apache-2.0"\n',
+        encoding="utf-8",
+    )
+    v2_payload(root, "external.update", "external", "update", "--no-recursive")
+    materialized = root / ".ait-external" / "released-source" / filename
+    assert materialized.read_text(encoding="utf-8") == "old snapshot line\n"
+    updated = v2_payload(root, "external.update", "external", "update", "released-source",
+                         "--to", prefix + new[4:], "--no-recursive")
+    change = updated["changed_pins"][0]
+    assert change["previous_commit_id"] == old and change["new_commit_id"] == new
+    assert materialized.read_text(encoding="utf-8") == "new snapshot line\n"
+    lock = (root / "ait-external.lock").read_text(encoding="utf-8")
+    assert tomllib.loads(lock)["node"][0]["snapshot"] == "SNP-" + new[4:]
+
+
+@pytest.mark.parametrize("topic,expected", [
+    ("inventory", "ait commit list --all"),
+    ("finish", "sync the target branch, complete the Task"),
+])
+def test_installed_workflow_guides_use_public_vocabulary(tmp_path: Path, topic: str, expected: str) -> None:
+    root = tmp_path / "repo"
+    initialize(root)
+    data = v2_payload(root, "workflow.guide", "workflow", "guide", topic)
+    assert expected in json.dumps(data)
+    for command, operation in ((("workflow", "guide", topic), "workflow.guide"),
+                               (("review", "code", "template"), "review.code.template")):
+        failure = json.loads(run(tmp_path, *command, status=1).stdout)
+        assert failure["command"] == operation and failure["error"]["code"] == "REPOSITORY_UNAVAILABLE"
+
+
+def test_installed_partial_finish_keeps_receipt_and_recovers_without_another_commit(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    initialize(root)
+    payload(root, "config", "set", "--post-finish-hooks", json.dumps([
+        {"run": [sys.executable, "-c", "raise SystemExit(9)"], "on_failure": "fail"},
+    ]))
+    card = root / "docs/sprints/partial.md"
+    card.parent.mkdir(parents=True, exist_ok=True)
+    card.write_text("# Partial [plan-ref: binding/partial]\n\n- [ ] Finish. [ref: binding/finish]\n", encoding="utf-8")
+    edit = tmp_path / "edit"
+    started = v2_payload(root, "task.start", "task", "start", "--from", "docs/sprints/partial.md#binding/finish",
+                         "--intent", "Preserve accepted apply", "--edit-root", str(edit), "--local")
+    task = started["task_id"]
+    (edit / "proof.txt").write_text("applied once\n", encoding="utf-8")
+    finished = v2_payload(edit, "task.finish", "task", "finish", task, "--local", "--message", "Accepted source",
+                          status=3, outcome="partial")
+    assert finished["execution_status"] == "applied"
+    assert finished["post_finish_hooks"]["status"] == "failed"
+    commit_id = finished["result_commit_id"]
+    assert finished["post_finish_hooks"]["current_head_snapshot_id"] == "SNP-" + commit_id[4:]
+    history = v2_payload(root, "commit.list", "commit", "list", "--all")["items"]
+    repeated = v2_payload(root, "task.finish", "task", "finish", task, "--local")
+    assert repeated["result_commit_id"] == commit_id and repeated["execution_status"] == "already_landed"
+    assert v2_payload(root, "commit.list", "commit", "list", "--all")["items"] == history
+    assert (root / "proof.txt").read_text(encoding="utf-8") == "applied once\n"
 
 
 @contextmanager
@@ -258,7 +829,7 @@ def test_installed_remote_plan_publication_error_and_recovery(tmp_path: Path) ->
         configuration.write_text(json.dumps(config))
         payload(root, "plan", "sync", str(card.relative_to(root)), "--local")
         state["fail"] = True
-        failed = run(root, "plan", "sync", str(card.relative_to(root)), "--remote", "origin", "--json", status=1)
+        failed = run(root, "plan", "sync", str(card.relative_to(root)), "--remote", "origin", status=1)
         assert "injected Python Plan publication failure" in failed.stderr + failed.stdout
         assert "[ ] Publish" in card.read_text()
         state["fail"] = False

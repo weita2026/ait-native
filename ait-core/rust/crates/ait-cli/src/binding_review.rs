@@ -192,14 +192,26 @@ fn task_review(
         .transpose()?
         .flatten()
     {
-        let payload = workflow_package_task_review(
-            repo,
-            reference,
-            &identity,
-            action.name(),
-            message,
-            remote,
-        )?;
+        use ait_core::workflow_expected_identity::WorkflowProcessExpectedIdentityInput as Expected;
+        let payload = match identity {
+            Expected::Package(identity) => workflow_package_task_review(
+                repo,
+                reference,
+                &identity,
+                action.name(),
+                message,
+                remote,
+            ),
+            Expected::PackageBound(identity) => workflow_package_task_review_with_target(
+                repo,
+                reference,
+                &identity,
+                action.name(),
+                message,
+                remote,
+            ),
+            _ => unreachable!("package selector validated"),
+        }?;
         return Ok(json!({"payload":payload,"package_review":true}));
     }
     let (reference, patchset) =

@@ -1024,7 +1024,7 @@ fn history_node_count(vcs: ProbeVcs, program: &PathBuf, root: &PathBuf) -> Resul
     command.current_dir(root);
     match vcs {
         ProbeVcs::Ait => {
-            command.args(["snapshot", "list", "--json"]);
+            command.args(["commit", "list", "--all"]);
         }
         ProbeVcs::Git => {
             command.args(["rev-list", "--count", "HEAD"]);
@@ -1047,8 +1047,17 @@ fn history_node_count(vcs: ProbeVcs, program: &PathBuf, root: &PathBuf) -> Resul
     }
     match vcs {
         ProbeVcs::Ait => {
-            let snapshots = serde_json::from_slice::<Vec<serde_json::Value>>(&output.stdout)
-                .map_err(|error| format!("AIT history probe did not emit a JSON array: {error}"))?;
+            let stdout = std::str::from_utf8(&output.stdout)
+                .map_err(|error| format!("AIT history probe is not UTF-8: {error}"))?;
+            let data = ait_benchmark::parse_current_cli_data(stdout, "commit.list")?;
+            if data["completeness"] != "complete" {
+                return Err(
+                    "AIT history probe did not return the complete selected inventory.".into(),
+                );
+            }
+            let snapshots = data["items"]
+                .as_array()
+                .ok_or("AIT history probe has no items array.")?;
             u64::try_from(snapshots.len())
                 .map_err(|error| format!("AIT history count exceeds u64: {error}"))
         }

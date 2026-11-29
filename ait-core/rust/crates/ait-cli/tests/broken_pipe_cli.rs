@@ -11,7 +11,7 @@ fn closed_stdout_pipe_terminates_without_a_rust_panic() {
     let binary = env!("CARGO_BIN_EXE_ait-cli");
     let init = Command::new(binary)
         .env("CODEX_HOME", native_home::path())
-        .args(["init", "--json"])
+        .args(["init"])
         .current_dir(repository.path())
         .output()
         .expect("initialize temporary AIT repository");

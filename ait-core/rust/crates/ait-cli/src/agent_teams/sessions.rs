@@ -2,7 +2,11 @@ use super::roles::Role;
 use super::*;
 
 pub(super) fn session_title(repo: &RepoRuntime, agent: &Agent, role: &Role) -> String {
-    format!("［{}］{}·{}", agent.name, role.title, repo.repo_name())
+    title_text(repo, &agent.name, &role.title)
+}
+
+pub(super) fn title_text(repo: &RepoRuntime, name: &str, role_title: &str) -> String {
+    format!("［{name}］{role_title}·{}", repo.repo_name())
 }
 
 pub(super) fn read_json(path: &Path) -> Result<JsonValue, String> {
@@ -36,15 +40,68 @@ pub(super) fn loaded_receipt(root: &Path, index: u32) -> Result<JsonValue, Strin
     Ok(r)
 }
 pub(super) fn receipt_matches(r: &JsonValue, a: &Agent, index: u32, role: &Role) -> bool {
-    r["version"] == 1
+    provider_evidence(r, a.provider)
+        && r["version"] == 1
         && r["agent_index"] == index
         && r["session_id"] == a.session
         && r["role_index"] == role.index
         && r["revision"] == role.revision
         && r["phase"] == "complete"
+        && (a.provider != SessionProvider::OpenCode
+            || super::opencode::receipt_body_matches(r, index, role))
 }
+pub(super) fn provider_evidence(r: &JsonValue, provider: SessionProvider) -> bool {
+    match provider {
+        ait_core::agent_binary_db::SessionProvider::Codex => {
+            r["delivery_method"].is_null() || r["delivery_method"] == "caller_acknowledged"
+        }
+        ait_core::agent_binary_db::SessionProvider::Claude => {
+            r["delivery_method"] == super::claude_desktop::DELIVERY
+        }
+        ait_core::agent_binary_db::SessionProvider::OpenCode => {
+            super::opencode::receipt_evidence(r)
+        }
+    }
+}
+/// Codex role delivery: the role plus repository AGENTS.md.
 pub(super) fn context(repo: &RepoRuntime, index: u32, role: &Role) -> Result<String, String> {
-    Ok(format!("AIT Agent Teams. Repository: {}. Agent index: {index}. Role index: {}. PlanRevision: {}.\nApply the complete role and repository guidance supplied below without fetching the same files again. This role supersedes prior role instructions. Preserve this session and existing Task ownership. A new Task alone requires no role reload or session ensure. After compaction re-read applicable AGENTS.md, this complete role MD and the current work order. Loaded-role metadata records delivery, not retained context. No new work is assigned by this delivery.\nRole MD:\n{}\nRepository AGENTS.md (permissions take precedence):\n{}",repo.authoritative_repo_root().display(),role.index,role.revision,role.body,fs::read_to_string(repo.authoritative_repo_root().join("AGENTS.md")).map_err(|e|e.to_string())?))
+    context_at(&repo.authoritative_repo_root(), index, role)
+}
+pub(super) fn context_at(root: &Path, index: u32, role: &Role) -> Result<String, String> {
+    let guidance = fs::read_to_string(root.join("AGENTS.md")).map_err(|e| e.to_string())?;
+    Ok(delivery(root, index, role, "AGENTS.md", "", &guidance))
+}
+/// Claude role delivery: Claude Agents follow CLAUDE.md, not AGENTS.md.
+pub(super) fn claude_context(
+    repo: &RepoRuntime,
+    index: u32,
+    role: &Role,
+) -> Result<String, String> {
+    let path = repo.authoritative_repo_root().join("CLAUDE.md");
+    let guidance = fs::read_to_string(&path).map_err(|e| {
+        format!(
+            "Claude role delivery requires repository CLAUDE.md at {}: {e}",
+            path.display()
+        )
+    })?;
+    Ok(delivery(
+        &repo.authoritative_repo_root(),
+        index,
+        role,
+        "CLAUDE.md",
+        " Where the role text names AGENTS.md, a Claude Agent reads CLAUDE.md.",
+        &guidance,
+    ))
+}
+fn delivery(
+    root: &Path,
+    index: u32,
+    role: &Role,
+    name: &str,
+    note: &str,
+    guidance: &str,
+) -> String {
+    format!("AIT Agent Teams. Repository: {}. Agent index: {index}. Role index: {}. PlanRevision: {}.\nApply the complete role and repository guidance supplied below without fetching the same files again. This role supersedes prior role instructions. Preserve this session and existing Task ownership. A new Task alone requires no role reload or session ensure. After compaction re-read applicable {name}, this complete role MD and the current work order. Loaded-role metadata records delivery, not retained context. No new work is assigned by this delivery.{note}\nRole MD:\n{}\nRepository {name} (permissions take precedence):\n{guidance}",root.display(),role.index,role.revision,role.body)
 }
 pub(super) fn current(repo: &RepoRuntime, index: u32) -> Result<Agent, String> {
     single_team::read(&repo.binary_db_stores::<1>().local_db())
@@ -92,6 +149,15 @@ pub(super) fn ensure_with_host(
     let op = root.join(".ait/team-session-bootstrap");
     fs::create_dir_all(&op).map_err(|e| e.to_string())?;
     let before = current(repo, index)?;
+    if before.session.is_empty() && super::opencode::held(repo, index)? {
+        return Err("An original OpenCode activation holds this Agent".into());
+    }
+    if before.provider != ait_core::agent_binary_db::SessionProvider::Codex {
+        return Err(
+            "Selected provider's native session preparation is unsupported; binding retained"
+                .into(),
+        );
+    }
     if before.archived {
         return Err("Archived Agent cannot be assigned".into());
     }
@@ -275,11 +341,11 @@ pub(super) fn ensure_with_host(
     }
     let agents =
         single_team::read(&repo.binary_db_stores::<1>().local_db()).map_err(|e| e.to_string())?;
-    if agents
-        .iter()
-        .enumerate()
-        .any(|(i, a)| i != index as usize && a.session == id)
-    {
+    if agents.iter().enumerate().any(|(i, a)| {
+        i != index as usize
+            && a.provider == ait_core::agent_binary_db::SessionProvider::Codex
+            && a.session == id
+    }) {
         return Err("Candidate belongs to another Agent".into());
     }
     verify(repo, index, &before, &role)?;

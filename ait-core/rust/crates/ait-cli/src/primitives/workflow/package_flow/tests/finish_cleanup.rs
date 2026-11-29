@@ -138,7 +138,7 @@ fn finish_script_with_formal(initially_committed: bool, replies: &[Reply], forma
                 let manifest = json!({"idempotency_key":format!("workflow-package:{}:{}",expected.package_hash,expected.worker_job_index),"target_line":"main","base_snapshot_id":expected.base_snapshot_id,"revision_snapshot_id":expected.revision_snapshot_id,"aggregate":{"task_id":"RT-0001","patchset_id":"RT-0001/P-01","patchset_index":9}});
                 (
                     200,
-                    json!({"patchset_id":"RT-0001/P-01","task_id":"RT-0001","base_snapshot_id":expected.base_snapshot_id,"revision_snapshot_id":expected.revision_snapshot_id,"summary":format!("ait-history-promotion/v1 {manifest}")}),
+                    json!({"patchset_id":"RT-0001/P-01","patchset_index":9,"task_id":"RT-0001","base_snapshot_id":expected.base_snapshot_id,"revision_snapshot_id":expected.revision_snapshot_id,"summary":format!("ait-history-promotion/v1 {manifest}")}),
                 )
             } else if path.ends_with("/worker-jobs/0") && method == "POST" {
                 assert!(
@@ -230,7 +230,13 @@ fn finish_script_with_formal(initially_committed: bool, replies: &[Reply], forma
             fresh.then_some(message),
         )
         .unwrap();
-        assert_eq!(result["expected_identity"], json!(identity));
+        if formal_available && !matches!(reply, Reply::Confirmed) {
+            assert_eq!(result.get("expected_identity"), Some(&JsonValue::Null));
+            assert_eq!(result["package_identity_verified"], false);
+            assert_eq!(result["completion"]["expected_identity"], json!(identity));
+        } else {
+            assert_eq!(result["expected_identity"], json!(identity));
+        }
         let after = TaskStore::get_task(&fixture.repo.task_store().unwrap(), &fixture.id).unwrap();
         let code = match reply {
             Reply::Confirmed => "done",

@@ -1,4 +1,7 @@
 fn run_worktree(repo: RepoRuntime, command: WorktreeCommand) -> Result<ExitCode, String> {
+    if worktree_vocabulary_json_command(&command).is_some() {
+        return run_worktree_vocabulary_json(&repo, command);
+    }
     match command {
         WorktreeCommand::Status(args) => {
             let payload = worktree_status(

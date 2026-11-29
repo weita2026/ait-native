@@ -35,6 +35,17 @@ export class NativeBridgeError extends Error {}
 export class NativeResolutionError extends NativeBridgeError {}
 export class NativeProtocolError extends NativeBridgeError {}
 
+/** Recorded producer context, never inferred from field names or ID prefixes. */
+export interface CliCaptureExpectation {
+  /** For a legacy action record, this must match its command. */
+  legacyOperation?: string;
+  v1Command?: string | null;
+  v2Command?: string | null;
+}
+
+/** Validate a supported recorded result and return the original value unchanged. */
+export function readCliCapture<T extends NativeJsonValue>(capture: T, expected: CliCaptureExpectation): T;
+
 /** Native scope selection. Omitted/undefined fields retain Rust defaults. */
 export interface ScopeOptions {
   local?: boolean;
@@ -1258,7 +1269,577 @@ export interface RemoteHeadRecoveryOptions {
   apply?: boolean;
 }
 
+/** Shared public vocabulary revision. Native data and wire evidence are unchanged here. */
+export type CliResultV2 = {
+  contract: "ait-cli-result/v2";
+  command: string | null;
+  outcome: "ok" | "blocked" | "partial" | "error";
+  data: Record<string, NativeJsonValue>;
+  error?: { code: string; message: string; details?: Record<string, NativeJsonValue> };
+  next_action?: { code: string; command?: string; message?: string };
+};
+
+/** N-API process control is camelCase; stdout carries only result. */
+export interface CliCompletionV2 { result: CliResultV2; exitCode: number }
+
+/** Semantic text flags. This does not select a result version or execute work. */
+export interface CliTextOptions {
+  all?: boolean | null;
+  files?: boolean | null;
+  include_protected?: boolean | null;
+  idle_for?: string | null;
+  kind?: string | null;
+  limit?: number | bigint | null;
+  remote_name?: string | null;
+  local?: boolean | null;
+  stat?: boolean | null;
+  name_only?: boolean | null;
+  verbose?: boolean | null;
+  shell_output?: boolean | null;
+  all_stale?: boolean | null;
+  dry_run?: boolean | null;
+  multiple?: boolean | null;
+}
+
+export interface CliCommitCreateRequest {
+  task_ref: string;
+  message?: string | null;
+  resume_commit_id?: string | null;
+}
+
+export interface CliCommitListRequest {
+  all?: boolean | null;
+}
+
+export interface CliCommitShowRequest {
+  commit_id: string;
+  files?: boolean | null;
+}
+
+export interface CliCommitDiffRequest {
+  old_commit_id: string;
+  new_commit_id: string;
+  max_bytes?: number | bigint | null;
+}
+
+export interface CliCommitRestoreLinesRequest {
+  commit_id: string;
+  path: string;
+  line?: number | bigint | null;
+  start_line?: number | bigint | null;
+  end_line?: number | bigint | null;
+  apply?: boolean | null;
+}
+
+export interface CliCommitRevertRequest {
+  commit_id: string;
+  force?: boolean | null;
+  dry_run?: boolean | null;
+}
+
+export interface CliCommitReplayRequest {
+  commit_id: string;
+  onto_branch?: string | null;
+  force?: boolean | null;
+  dry_run?: boolean | null;
+}
+
+export interface CliCommitAncestryRequest {
+  commit_id: string;
+  descendants?: boolean | null;
+  first_parent?: boolean | null;
+  max_depth?: number | bigint | null;
+  limit?: number | bigint | null;
+}
+
+export interface CliCommitIsAncestorRequest {
+  older_commit_id: string;
+  newer_commit_id: string;
+}
+
+export interface CliCommitMergeBaseRequest {
+  left_commit_id: string;
+  right_commit_id: string;
+  all?: boolean | null;
+}
+
+export interface CliBranchListRequest {
+  all?: boolean | null;
+  archived?: boolean | null;
+  remote_name?: string | null;
+}
+
+export interface CliBranchShowRequest {
+  name?: string | null;
+  remote_name?: string | null;
+}
+
+export interface CliBranchCreateRequest {
+  name: string;
+  from_commit_id?: string | null;
+  switch?: boolean | null;
+}
+
+export interface CliBranchSwitchRequest {
+  name: string;
+  restore?: boolean | null;
+  force?: boolean | null;
+}
+
+export interface CliBranchArchiveRequest {
+  name: string;
+  remote_name?: string | null;
+}
+
+export interface CliBranchRenameRequest {
+  old_name: string;
+  new_name: string;
+  remote_name?: string | null;
+}
+
+export interface CliBranchDeleteRequest {
+  name: string;
+  remote_name?: string | null;
+  apply: boolean;
+}
+
+export interface CliBranchMergeRequest {
+  source?: string | null;
+  message?: string | null;
+  continue_merge?: boolean | null;
+  abort_merge?: boolean | null;
+}
+
+export interface CliBranchCleanupRequest {
+  idle_for?: string | null;
+  kind?: string | null;
+  limit?: number | bigint | null;
+  include_protected?: boolean | null;
+  apply?: boolean | null;
+  all?: boolean | null;
+}
+
+export interface CliTaskScope {
+  local?: boolean | null;
+  remote_name?: string | null;
+}
+
+export interface CliTaskQuickRequest extends CliTaskScope {
+  target_branch?: string | null;
+  title?: string | null;
+  intent: string;
+  edit_root?: string | null;
+  human_progress?: boolean | null;
+}
+
+export interface CliTaskStartRequest extends CliTaskQuickRequest {
+  source?: string | null;
+}
+
+export interface CliTaskListRequest extends CliTaskScope {
+  all?: boolean | null;
+}
+
+export interface CliTaskReferenceRequest extends CliTaskScope {
+  task_id: string;
+}
+
+export interface CliTaskFinishRequest extends CliTaskReferenceRequest {
+  message?: string | null;
+  sync_plan_markdown?: boolean | null;
+}
+
+export interface CliWorkflowReadyRequest {
+  task_id: string;
+  apply?: boolean | null;
+  remote_name?: string | null;
+  expected_identity_path?: string | null;
+  commit_message?: string | null;
+  summary?: string | null;
+  tests?: string | null;
+  lint?: string | null;
+  security?: string | null;
+  license?: string | null;
+  author_mode?: string | null;
+  model?: string | null;
+  run_ci_once?: boolean | null;
+}
+
+export interface CliWorkflowFinishRequest {
+  task_id: string;
+  apply?: boolean | null;
+  remote_name?: string | null;
+  expected_identity_path?: string | null;
+  reviewer?: string | null;
+  review_message?: string | null;
+}
+
+type CliEmptyRequest = Record<string, never>;
+
+export interface CliWorkspaceDiffRequest {
+  paths?: string[] | null;
+}
+
+export interface CliBlameRequest {
+  path: string;
+  line?: number | bigint | null;
+  start_line?: number | bigint | null;
+  end_line?: number | bigint | null;
+  commit_id?: string | null;
+  via_parent_commit_id?: string | null;
+  patchset_id?: string | null;
+  remote_name?: string | null;
+  plan_id?: string | null;
+  plan_ref?: string | null;
+}
+
+export interface CliPullRequest {
+  remote_name?: string | null;
+  branch_name?: string | null;
+  merge?: boolean | null;
+  restore?: boolean | null;
+  force?: boolean | null;
+}
+
+export interface CliPushRequest {
+  remote_name?: string | null;
+  branch_name?: string | null;
+}
+
+export interface CliTagCreateRequest {
+  name: string;
+  commit_id?: string | null;
+  message: string;
+}
+
+export interface CliTagNameRequest {
+  name: string;
+}
+
+export interface CliStashSaveRequest {
+  message?: string | null;
+  keep_workspace?: boolean | null;
+}
+
+export interface CliStashReferenceRequest {
+  stash_id: string;
+}
+
+export interface CliStashRestoreRequest {
+  stash_id: string;
+  force?: boolean | null;
+}
+
+export interface CliWorktreeStatusRequest {
+  name?: string | null;
+  commit_id?: string | null;
+  branch_name?: string | null;
+}
+
+export interface CliWorktreeRestoreRequest {
+  name?: string | null;
+  commit_id?: string | null;
+  branch_name?: string | null;
+  paths?: string[] | null;
+  force?: boolean | null;
+  dry_run?: boolean | null;
+}
+
+export interface CliWorktreeNameRequest {
+  name?: string | null;
+}
+
+export interface CliWorktreeRefreshRequest {
+  refresh?: boolean | null;
+}
+
+export interface CliWorktreeCleanupCandidatesRequest {
+  older_than?: string | null;
+  cleanup_policy?: string | null;
+  include_protected?: boolean | null;
+  allow_manual_only?: boolean | null;
+}
+
+export interface CliWorktreeCleanupRequest {
+  older_than?: string | null;
+  cleanup_policy?: string | null;
+  allow_manual_only?: boolean | null;
+  limit?: number | bigint | null;
+  dry_run?: boolean | null;
+  apply?: boolean | null;
+}
+
+export interface CliWorktreePruneRequest {
+  dry_run?: boolean | null;
+  apply?: boolean | null;
+}
+
+export interface CliWorktreeSyncRequest {
+  name?: string | null;
+  branch_name?: string | null;
+  all_worktrees?: boolean | null;
+  force?: boolean | null;
+  dry_run?: boolean | null;
+}
+
+export interface CliWorktreeNamePreviewRequest {
+  name?: string | null;
+  dry_run?: boolean | null;
+}
+
+export interface CliWorktreeRecoverTaskRequest {
+  task_id: string;
+  change_ref?: string | null;
+  remote_name?: string | null;
+  dry_run?: boolean | null;
+}
+
+export interface CliWorktreeRebaseRequest {
+  name?: string | null;
+  onto_branch?: string | null;
+  continue_rebase?: boolean | null;
+  abort_rebase?: boolean | null;
+  dry_run?: boolean | null;
+}
+
+export interface CliWorktreeRemoveRequest {
+  names?: string[] | null;
+  all_stale?: boolean | null;
+  delete_path?: boolean | null;
+  force?: boolean | null;
+  dry_run?: boolean | null;
+  apply?: boolean | null;
+}
+
+export interface CliExternalUpdateRequest {
+  name?: string | null;
+  commit_id?: string | null;
+  latest?: boolean | null;
+  locked?: boolean | null;
+  validate?: boolean | null;
+  no_recursive?: boolean | null;
+}
+
+export interface CliChangeCreateRequest {
+  task_id: string;
+  title: string;
+  base_branch?: string | null;
+  fork_commit_id?: string | null;
+  local?: boolean | null;
+  remote_name?: string | null;
+}
+
+export interface CliChangeReferenceRequest {
+  reference: string;
+  local?: boolean | null;
+  remote_name?: string | null;
+}
+
+export interface CliChangeMutationRequest {
+  reference: string;
+  local?: boolean | null;
+  remote_name?: string | null;
+  force?: boolean | null;
+  dry_run?: boolean | null;
+}
+
+export interface CliChangeReplayRequest {
+  reference: string;
+  onto_branch?: string | null;
+  local?: boolean | null;
+  remote_name?: string | null;
+  force?: boolean | null;
+  dry_run?: boolean | null;
+}
+
+export interface CliChangePublishRequest {
+  reference: string;
+  remote_name?: string | null;
+}
+
+export interface CliPatchsetPublishRequest {
+  reference: string;
+  summary: string;
+  author_mode?: string | null;
+  remote_name?: string | null;
+}
+
+export interface CliPatchsetReferenceRequest {
+  patchset_id: string;
+  remote_name?: string | null;
+}
+
+export interface CliRemoteOnlyRequest {
+  remote_name?: string | null;
+}
+
 export interface NativeAddon {
+  cliCommitCreate?(root: string, request: CliCommitCreateRequest): CliCompletionV2;
+  cliCommitList?(root: string, request: CliCommitListRequest): CliCompletionV2;
+  cliCommitShow?(root: string, request: CliCommitShowRequest): CliCompletionV2;
+  cliCommitDiff?(root: string, request: CliCommitDiffRequest): CliCompletionV2;
+  cliCommitRestoreLines?(root: string, request: CliCommitRestoreLinesRequest): CliCompletionV2;
+  cliCommitRevert?(root: string, request: CliCommitRevertRequest): CliCompletionV2;
+  cliCommitReplay?(root: string, request: CliCommitReplayRequest): CliCompletionV2;
+  cliCommitAncestry?(root: string, request: CliCommitAncestryRequest): CliCompletionV2;
+  cliCommitIsAncestor?(root: string, request: CliCommitIsAncestorRequest): CliCompletionV2;
+  cliCommitMergeBase?(root: string, request: CliCommitMergeBaseRequest): CliCompletionV2;
+  cliBranchList?(root: string, request: CliBranchListRequest): CliCompletionV2;
+  cliBranchShow?(root: string, request: CliBranchShowRequest): CliCompletionV2;
+  cliBranchCreate?(root: string, request: CliBranchCreateRequest): CliCompletionV2;
+  cliBranchSwitch?(root: string, request: CliBranchSwitchRequest): CliCompletionV2;
+  cliBranchArchive?(root: string, request: CliBranchArchiveRequest): CliCompletionV2;
+  cliBranchRename?(root: string, request: CliBranchRenameRequest): CliCompletionV2;
+  cliBranchDelete?(root: string, request: CliBranchDeleteRequest): CliCompletionV2;
+  cliBranchMerge?(root: string, request: CliBranchMergeRequest): CliCompletionV2;
+  cliBranchCleanup?(root: string, request: CliBranchCleanupRequest): CliCompletionV2;
+  cliTaskStart?(root: string, request: CliTaskStartRequest): CliCompletionV2;
+  cliTaskQuick?(root: string, request: CliTaskQuickRequest): CliCompletionV2;
+  cliTaskList?(root: string, request: CliTaskListRequest): CliCompletionV2;
+  cliTaskShow?(root: string, request: CliTaskReferenceRequest): CliCompletionV2;
+  cliTaskAudit?(root: string, request: CliTaskReferenceRequest): CliCompletionV2;
+  cliTaskFinish?(root: string, request: CliTaskFinishRequest): CliCompletionV2;
+  cliTaskAbandon?(root: string, request: CliTaskReferenceRequest): CliCompletionV2;
+  cliWorkflowReady?(root: string, request: CliWorkflowReadyRequest): CliCompletionV2;
+  cliWorkflowFinish?(root: string, request: CliWorkflowFinishRequest): CliCompletionV2;
+  cliStatus?(root: string, request: CliEmptyRequest): CliCompletionV2;
+  cliDiff?(root: string, request: CliWorkspaceDiffRequest): CliCompletionV2;
+  cliBlame?(root: string, request: CliBlameRequest): CliCompletionV2;
+  cliPull?(root: string, request: CliPullRequest): CliCompletionV2;
+  cliPush?(root: string, request: CliPushRequest): CliCompletionV2;
+  cliTagCreate?(root: string, request: CliTagCreateRequest): CliCompletionV2;
+  cliTagList?(root: string, request: CliEmptyRequest): CliCompletionV2;
+  cliTagShow?(root: string, request: CliTagNameRequest): CliCompletionV2;
+  cliTagDelete?(root: string, request: CliTagNameRequest): CliCompletionV2;
+  cliStashSave?(root: string, request: CliStashSaveRequest): CliCompletionV2;
+  cliStashList?(root: string, request: CliEmptyRequest): CliCompletionV2;
+  cliStashShow?(root: string, request: CliStashReferenceRequest): CliCompletionV2;
+  cliStashApply?(root: string, request: CliStashRestoreRequest): CliCompletionV2;
+  cliStashPop?(root: string, request: CliStashRestoreRequest): CliCompletionV2;
+  cliStashDrop?(root: string, request: CliStashReferenceRequest): CliCompletionV2;
+  cliWorktreeStatus?(root: string, request: CliWorktreeStatusRequest): CliCompletionV2;
+  cliWorktreeRestore?(root: string, request: CliWorktreeRestoreRequest): CliCompletionV2;
+  cliWorktreeShow?(root: string, request: CliWorktreeNameRequest): CliCompletionV2;
+  cliWorktreePath?(root: string, request: CliWorktreeNameRequest): CliCompletionV2;
+  cliWorktreeDoctor?(root: string, request: CliWorktreeRefreshRequest): CliCompletionV2;
+  cliWorktreeCleanupCandidates?(root: string, request: CliWorktreeCleanupCandidatesRequest): CliCompletionV2;
+  cliWorktreeCleanup?(root: string, request: CliWorktreeCleanupRequest): CliCompletionV2;
+  cliWorktreePruneStale?(root: string, request: CliWorktreePruneRequest): CliCompletionV2;
+  cliWorktreeList?(root: string, request: CliWorktreeRefreshRequest): CliCompletionV2;
+  cliWorktreeSync?(root: string, request: CliWorktreeSyncRequest): CliCompletionV2;
+  cliWorktreeRecreate?(root: string, request: CliWorktreeNamePreviewRequest): CliCompletionV2;
+  cliWorktreeRecoverTask?(root: string, request: CliWorktreeRecoverTaskRequest): CliCompletionV2;
+  cliWorktreeRestoreOwnedHead?(root: string, request: CliWorktreeNamePreviewRequest): CliCompletionV2;
+  cliWorktreeRebase?(root: string, request: CliWorktreeRebaseRequest): CliCompletionV2;
+  cliWorktreeRemove?(root: string, request: CliWorktreeRemoveRequest): CliCompletionV2;
+  cliExternalStatus?(root: string, request: CliEmptyRequest): CliCompletionV2;
+  cliExternalUpdate?(root: string, request: CliExternalUpdateRequest): CliCompletionV2;
+  cliExternalUnlink?(root: string, request: CliTagNameRequest): CliCompletionV2;
+  cliChangeCreate?(root: string, request: CliChangeCreateRequest): CliCompletionV2;
+  cliChangeList?(root: string, request: CliTaskListRequest): CliCompletionV2;
+  cliChangeShow?(root: string, request: CliChangeReferenceRequest): CliCompletionV2;
+  cliChangeRevert?(root: string, request: CliChangeMutationRequest): CliCompletionV2;
+  cliChangeReplay?(root: string, request: CliChangeReplayRequest): CliCompletionV2;
+  cliChangeClose?(root: string, request: CliChangeReferenceRequest): CliCompletionV2;
+  cliChangePublish?(root: string, request: CliChangePublishRequest): CliCompletionV2;
+  cliPatchsetPublish?(root: string, request: CliPatchsetPublishRequest): CliCompletionV2;
+  cliPatchsetList?(root: string, request: CliChangePublishRequest): CliCompletionV2;
+  cliPatchsetShow?(root: string, request: CliPatchsetReferenceRequest): CliCompletionV2;
+  cliPatchsetSelect?(root: string, request: CliPatchsetReferenceRequest): CliCompletionV2;
+  cliPatchsetCiStatus?(root: string, request: CliPatchsetReferenceRequest): CliCompletionV2;
+  cliPatchsetRerunCi?(root: string, request: CliPatchsetReferenceRequest): CliCompletionV2;
+  cliQueueSummary?(root: string, request: CliRemoteOnlyRequest): CliCompletionV2;
+  cliFormatResult?(result: CliResultV2, options?: CliTextOptions | null): string;
+  cliCommandInventory?(): NativeJsonValue;
+
+  cliAttestPut?(root: string, options?: { "authorMode"?: string | null; "changeId"?: string | null; "license"?: string | null; "lint"?: string | null; "model"?: string | null; "patchsetId"?: string | null; "remoteName"?: string | null; "repoName"?: string | null; "security"?: string | null; "tests"?: string | null; } | null): CliCompletion;
+  cliAttestShow?(root: string, patchsetId: string, options?: { "remoteName"?: string | null; } | null): CliCompletion;
+  cliAuthBindings?(root: string, options?: { "remoteName"?: string | null; "repoName"?: string | null; } | null): CliCompletion;
+  cliAuthGrant?(root: string, actorIdentity: string, roles: Array<string>, options?: { "remoteName"?: string | null; "repoName"?: string | null; } | null): CliCompletion;
+  cliAuthWhoami?(root: string, options?: { "remoteName"?: string | null; "repoName"?: string | null; } | null): CliCompletion;
+  cliBinaryDbAgentPool50?(repoRoot: string, generationRoot: string, activate?: boolean | null): CliCompletion;
+  cliBinaryDbUpgradeU64Seconds?(repoRoot: string, generationRoot: string, sourceTimeWidth: string, activate?: boolean | null): CliCompletion;
+  cliConfigSet?(root: string, payload: NativeJsonValue): CliCompletion;
+  cliConfigShow?(root: string): CliCompletion;
+  cliConfigUnset?(root: string, key: string): CliCompletion;
+  cliCurrentSourceCacheActivate?(request: { "coreRepoRoot": string; "coreSourceFingerprint"?: string | null; "extSuffix": string; "namespaceRoot": string; "rustflags"?: string | null; "serverSourceFingerprint"?: string | null; "workerId"?: string | null; }, sourceMtimeNs: NativeJsonValue, options?: { "extraJson"?: string | null; "ownerPid"?: NativeJsonValue | null; "registerLease"?: boolean | null; } | null): CliCompletion;
+  cliCurrentSourceCacheBinaryFresh?(request: { "binaryPath": string; "metadataFingerprintKey": string; "metadataMtimeKey": string; "metadataPath": string; "metadataShaKey": string; "metadataSourceMtimeKey": string; "sourceFingerprint": string; "sourceMtimeNs": NativeJsonValue; }): CliCompletion;
+  cliCurrentSourceCacheContract?(request: { "coreRepoRoot": string; "coreSourceFingerprint"?: string | null; "extSuffix": string; "namespaceRoot": string; "rustflags"?: string | null; "serverSourceFingerprint"?: string | null; "workerId"?: string | null; }): CliCompletion;
+  cliCurrentSourceCacheCoreFingerprint?(repoRoot: string): CliCompletion;
+  cliCurrentSourceCacheCoreMtime?(repoRoot: string): CliCompletion;
+  cliCurrentSourceCacheExtensionFresh?(request: { "extensionPath": string; "metadataPath": string; "sourceFingerprint": string; "sourceMtimeNs": NativeJsonValue; }): CliCompletion;
+  cliCurrentSourceCacheMarkBuilding?(request: { "coreRepoRoot": string; "coreSourceFingerprint"?: string | null; "extSuffix": string; "namespaceRoot": string; "rustflags"?: string | null; "serverSourceFingerprint"?: string | null; "workerId"?: string | null; }, sourceMtimeNs: NativeJsonValue, extraJson?: string | null): CliCompletion;
+  cliCurrentSourceCachePrune?(namespaceRoot: string, options?: { "buildStaleSeconds"?: NativeJsonValue | null; "idleTtlSeconds"?: NativeJsonValue | null; "maxBytes"?: NativeJsonValue | null; "now"?: number | null; "removeUnleasedReady"?: boolean | null; } | null): CliCompletion;
+  cliCurrentSourceCacheReleaseLease?(leasePath: string, namespaceRoot: string, removeUnleasedReady?: boolean | null): CliCompletion;
+  cliCurrentSourceCacheSeedCanonical?(request: { "coreRepoRoot": string; "coreSourceFingerprint"?: string | null; "extSuffix": string; "namespaceRoot": string; "rustflags"?: string | null; "serverSourceFingerprint"?: string | null; "workerId"?: string | null; }, repoRoot: string, canonicalRepoRoot: string, coreSourceMtimeNs: NativeJsonValue): CliCompletion;
+  cliCurrentSourceCacheServerFingerprint?(repoRoot: string): CliCompletion;
+  cliCurrentSourceCacheServerMtime?(repoRoot: string): CliCompletion;
+  cliDoctorMemoryRoot?(root: string): CliCompletion;
+  cliDoctorPlanAuthority?(root: string): CliCompletion;
+  cliDoctorRuntimeRoot?(root: string): CliCompletion;
+  cliExternalDoctor?(root: string, failOnBlocking?: boolean | null): CliCompletion;
+  cliExternalLink?(root: string, name: string, path: string): CliCompletion;
+  cliGcPrune?(root: string, apply?: boolean | null): CliCompletion;
+  cliGcStats?(root: string): CliCompletion;
+  cliGcValidate?(root: string): CliCompletion;
+  cliGitExport?(root: string, target: string, options?: { "allLinesAndTags"?: boolean | null; "dryRun"?: boolean | null; "generation"?: string | null; "gitObject"?: string | null; } | null): CliCompletion;
+  cliGitImport?(root: string, source: string, options?: { "allBranchesAndTags"?: boolean | null; "dryRun"?: boolean | null; } | null): CliCompletion;
+  cliGitMigrate?(root: string, stagingRoot: string, apply?: boolean | null): CliCompletion;
+  cliGitMirror?(root: string, endpoint: string, direction: string, dryRun?: boolean | null): CliCompletion;
+  cliGitRecover?(root: string, apply?: boolean | null): CliCompletion;
+  cliGitRestore?(root: string, generation: string, gitObject: string, target: string): CliCompletion;
+  cliHelp?(commandPath: Array<string>): CliCompletion;
+  cliInit?(root: string, options?: { "defaultAuthorMode"?: string | null; "defaultLine"?: string | null; "defaultModel"?: string | null; "name"?: string | null; "policyProfile"?: string | null; "repairExisting"?: boolean | null; } | null): CliCompletion;
+  cliPlanCandidates?(root: string, options?: { "contains"?: string | null; "includeAll"?: boolean | null; "local"?: boolean | null; "remoteName"?: string | null; } | null): CliCompletion;
+  cliPlanInspect?(root: string, planId: string, options?: { "local"?: boolean | null; "remoteName"?: string | null; "revision"?: string | null; } | null): CliCompletion;
+  cliPlanItems?(root: string, planId: string, options?: { "local"?: boolean | null; "remoteName"?: string | null; "revision"?: string | null; } | null): CliCompletion;
+  cliPlanList?(root: string, options?: { "local"?: boolean | null; "remoteName"?: string | null; } | null): CliCompletion;
+  cliPlanRevisions?(root: string, planId: string, options?: { "local"?: boolean | null; "remoteName"?: string | null; } | null): CliCompletion;
+  cliPlanShow?(root: string, planId: string, options?: { "local"?: boolean | null; "remoteName"?: string | null; "revision"?: string | null; } | null): CliCompletion;
+  cliPlanSync?(root: string, target: string, options?: { "local"?: boolean | null; "planRef"?: string | null; "prune"?: boolean | null; "reconcile"?: boolean | null; "remoteName"?: string | null; } | null): CliCompletion;
+  cliPolicyEval?(root: string, patchsetId: string, options?: { "remoteName"?: string | null; "repoName"?: string | null; } | null): CliCompletion;
+  cliPolicyShow?(root: string, patchsetId: string, options?: { "remoteName"?: string | null; "repoName"?: string | null; } | null): CliCompletion;
+  cliPolicyWaive?(root: string, patchsetId: string, ruleName: string, reason: string, options?: { "expiresAt"?: string | null; "remoteName"?: string | null; "repoName"?: string | null; } | null): CliCompletion;
+  cliReleaseAdapterBuild?(root: string, version: string, options?: { "lineName"?: string | null; "target"?: string | null; } | null): CliCompletion;
+  cliReleaseAdapterCheck?(root: string, version: string, options?: { "lineName"?: string | null; "target"?: string | null; } | null): CliCompletion;
+  cliReleaseBuild?(root: string, releaseId: string, options?: { "nativeCommandDir"?: string | null; "nativeMatrixDir"?: string | null; "publicSourceRoot"?: string | null; "receipts"?: string | null; } | null): CliCompletion;
+  cliReleaseCandidateCreate?(root: string, version: string, options?: { "channel"?: string | null; "lineName"?: string | null; "profile"?: string | null; "publicSourceRoot"?: string | null; } | null): CliCompletion;
+  cliReleaseCheck?(root: string, releaseId: string, options?: { "publicSourceRoot"?: string | null; "receipts"?: string | null; "skipTestsReason"?: string | null; "testsCommand"?: string | null; } | null): CliCompletion;
+  cliReleaseFormula?(root: string, releaseId: string, name: string, pythonFormula?: string | null): CliCompletion;
+  cliReleaseNativeBundle?(root: string, releaseId: string, nativeMatrixDir: string): CliCompletion;
+  cliReleaseNativeSource?(root: string, request: { "releaseId": string; "runner": string; "runnerImage": string; "rustToolchain": string; "rustcPath": string; "sourceDir": string; "target": string; }): CliCompletion;
+  cliReleasePackage?(root: string, releaseId: string, channel: string, publicSourceRoot?: string | null): CliCompletion;
+  cliReleasePromote?(root: string, releaseId: string, channel: string, publicSourceRoot?: string | null): CliCompletion;
+  cliReleasePublish?(root: string, releaseId: string, remoteName?: string | null): CliCompletion;
+  cliReleaseShow?(root: string, releaseId: string, options?: { "publicSourceRoot"?: string | null; "remoteName"?: string | null; } | null): CliCompletion;
+  cliRemoteAdd?(root: string, payload: NativeJsonValue): CliCompletion;
+  cliRemoteList?(root: string): CliCompletion;
+  cliRemoteRecoverHead?(root: string, options?: { "apply"?: boolean | null; "jobs"?: NativeJsonValue | null; "remoteName"?: string | null; } | null): CliCompletion;
+  cliRepoCiCapabilities?(root: string, remoteName?: string | null): CliCompletion;
+  cliRepoJobs?(root: string, options?: { "limit"?: NativeJsonValue | null; "remoteName"?: string | null; "state"?: string | null; "workerJobIndex"?: NativeJsonValue | null; } | null): CliCompletion;
+  cliRepoRestore?(root: string, remoteName?: string | null): CliCompletion;
+  cliRepoRetire?(root: string, remoteName?: string | null, abort?: boolean | null): CliCompletion;
+  cliRepoShow?(root: string, remoteName?: string | null): CliCompletion;
+  cliReviewCodeSubmit?(root: string, reference: string, patchsetId: string, message: string, options?: { "remoteName"?: string | null; "reviewer"?: string | null; } | null): CliCompletion;
+  cliReviewCodeTemplate?(root: string, options?: { "style"?: string | null; } | null): CliCompletion;
+  cliReviewShow?(root: string, reference: string, remoteName?: string | null): CliCompletion;
+  cliReviewTaskApprove?(root: string, reference: string, patchsetId: string, message: string, remoteName?: string | null): CliCompletion;
+  cliReviewTaskComment?(root: string, reference: string, options?: { "message"?: string | null; "patchsetId"?: string | null; "remoteName"?: string | null; } | null): CliCompletion;
+  cliReviewTaskDefer?(root: string, reference: string, options?: { "message"?: string | null; "patchsetId"?: string | null; "remoteName"?: string | null; } | null): CliCompletion;
+  cliReviewTaskRequestChanges?(root: string, reference: string, options?: { "message"?: string | null; "patchsetId"?: string | null; "remoteName"?: string | null; } | null): CliCompletion;
+  cliReviewTeamApprove?(root: string, reference: string, options?: { "message"?: string | null; "patchsetId"?: string | null; "remoteName"?: string | null; "reviewer"?: string | null; } | null): CliCompletion;
+  cliReviewTeamComment?(root: string, reference: string, options?: { "message"?: string | null; "patchsetId"?: string | null; "remoteName"?: string | null; "reviewer"?: string | null; } | null): CliCompletion;
+  cliReviewTeamDefer?(root: string, reference: string, options?: { "message"?: string | null; "patchsetId"?: string | null; "remoteName"?: string | null; "reviewer"?: string | null; } | null): CliCompletion;
+  cliReviewTeamRequest?(root: string, reference: string, reviewerGroups: Array<string>, options?: { "note"?: string | null; "patchsetId"?: string | null; "remoteName"?: string | null; } | null): CliCompletion;
+  cliReviewTeamRequestChanges?(root: string, reference: string, options?: { "message"?: string | null; "patchsetId"?: string | null; "remoteName"?: string | null; "reviewer"?: string | null; } | null): CliCompletion;
+  cliTeamContacts?(root: string): CliCompletion;
+  cliTeamSessionAcknowledge?(root: string, activation: string): CliCompletion;
+  cliTeamSessionEnsure?(root: string, agent: NativeJsonValue, role?: NativeJsonValue | null): CliCompletion;
+  cliUsageError?(failure: { "argument"?: string | null; "constraints"?: NativeJsonValue | null; "correctedInvocation"?: Array<string> | null; "kind": string; "message": string; "targetPath": Array<string>; "value"?: string | null; }): CliCompletion;
+  cliVersion?(): CliCompletion;
+  cliWorkflowGuide?(root: string, topic?: string | null): CliCompletion;
+  cliWorkflowReconcile?(root: string, options?: { "apply"?: boolean | null; "limit"?: NativeJsonValue | null; "remoteName"?: string | null; "safeOnly"?: boolean | null; "scheduled"?: boolean | null; "taskId"?: string | null; } | null): CliCompletion;
+
   readonly CODE_REVIEW_SUMMARY_TEMPLATE: string;
   readonly CODE_REVIEW_SUMMARY_NUMBERED_TEMPLATE: string;
   readonly CODE_REVIEW_SUMMARY_TEMPLATE_HINT_COMMAND: string;
@@ -1998,7 +2579,203 @@ export interface LanguageBindingInfo extends JsonObject {
   supported_surfaces: ["ait-core"];
 }
 
+/** Core-owned CLI serialization; independent of the package version. */
+export type CliOutcome = "ok" | "blocked" | "partial" | "error";
+
+export interface CliError {
+  code: string;
+  message: string;
+  details?: Record<string, NativeJsonValue>;
+}
+
+export interface CliNextAction {
+  code: string;
+  command?: string;
+  message?: string;
+}
+
+export interface CliResult {
+  contract: "ait-cli-result/v2";
+  command: string | null;
+  outcome: CliOutcome;
+  data: Record<string, NativeJsonValue>;
+  error?: CliError;
+  next_action?: CliNextAction;
+}
+
+/** In-memory native control; only result is emitted to CLI stdout. */
+export interface CliCompletion {
+  result: CliResult;
+  exitCode: number;
+}
+
 export class NativeRuntime {
+  cliCommitCreate(root: string, request: CliCommitCreateRequest): CliCompletionV2;
+  cliCommitList(root: string, request: CliCommitListRequest): CliCompletionV2;
+  cliCommitShow(root: string, request: CliCommitShowRequest): CliCompletionV2;
+  cliCommitDiff(root: string, request: CliCommitDiffRequest): CliCompletionV2;
+  cliCommitRestoreLines(root: string, request: CliCommitRestoreLinesRequest): CliCompletionV2;
+  cliCommitRevert(root: string, request: CliCommitRevertRequest): CliCompletionV2;
+  cliCommitReplay(root: string, request: CliCommitReplayRequest): CliCompletionV2;
+  cliCommitAncestry(root: string, request: CliCommitAncestryRequest): CliCompletionV2;
+  cliCommitIsAncestor(root: string, request: CliCommitIsAncestorRequest): CliCompletionV2;
+  cliCommitMergeBase(root: string, request: CliCommitMergeBaseRequest): CliCompletionV2;
+  cliBranchList(root: string, request: CliBranchListRequest): CliCompletionV2;
+  cliBranchShow(root: string, request: CliBranchShowRequest): CliCompletionV2;
+  cliBranchCreate(root: string, request: CliBranchCreateRequest): CliCompletionV2;
+  cliBranchSwitch(root: string, request: CliBranchSwitchRequest): CliCompletionV2;
+  cliBranchArchive(root: string, request: CliBranchArchiveRequest): CliCompletionV2;
+  cliBranchRename(root: string, request: CliBranchRenameRequest): CliCompletionV2;
+  cliBranchDelete(root: string, request: CliBranchDeleteRequest): CliCompletionV2;
+  cliBranchMerge(root: string, request: CliBranchMergeRequest): CliCompletionV2;
+  cliBranchCleanup(root: string, request: CliBranchCleanupRequest): CliCompletionV2;
+  cliTaskStart(root: string, request: CliTaskStartRequest): CliCompletionV2;
+  cliTaskQuick(root: string, request: CliTaskQuickRequest): CliCompletionV2;
+  cliTaskList(root: string, request: CliTaskListRequest): CliCompletionV2;
+  cliTaskShow(root: string, request: CliTaskReferenceRequest): CliCompletionV2;
+  cliTaskAudit(root: string, request: CliTaskReferenceRequest): CliCompletionV2;
+  cliTaskFinish(root: string, request: CliTaskFinishRequest): CliCompletionV2;
+  cliTaskAbandon(root: string, request: CliTaskReferenceRequest): CliCompletionV2;
+  cliWorkflowReady(root: string, request: CliWorkflowReadyRequest): CliCompletionV2;
+  cliWorkflowFinish(root: string, request: CliWorkflowFinishRequest): CliCompletionV2;
+  cliStatus(root: string, request: CliEmptyRequest): CliCompletionV2;
+  cliDiff(root: string, request: CliWorkspaceDiffRequest): CliCompletionV2;
+  cliBlame(root: string, request: CliBlameRequest): CliCompletionV2;
+  cliPull(root: string, request: CliPullRequest): CliCompletionV2;
+  cliPush(root: string, request: CliPushRequest): CliCompletionV2;
+  cliTagCreate(root: string, request: CliTagCreateRequest): CliCompletionV2;
+  cliTagList(root: string, request: CliEmptyRequest): CliCompletionV2;
+  cliTagShow(root: string, request: CliTagNameRequest): CliCompletionV2;
+  cliTagDelete(root: string, request: CliTagNameRequest): CliCompletionV2;
+  cliStashSave(root: string, request: CliStashSaveRequest): CliCompletionV2;
+  cliStashList(root: string, request: CliEmptyRequest): CliCompletionV2;
+  cliStashShow(root: string, request: CliStashReferenceRequest): CliCompletionV2;
+  cliStashApply(root: string, request: CliStashRestoreRequest): CliCompletionV2;
+  cliStashPop(root: string, request: CliStashRestoreRequest): CliCompletionV2;
+  cliStashDrop(root: string, request: CliStashReferenceRequest): CliCompletionV2;
+  cliWorktreeStatus(root: string, request: CliWorktreeStatusRequest): CliCompletionV2;
+  cliWorktreeRestore(root: string, request: CliWorktreeRestoreRequest): CliCompletionV2;
+  cliWorktreeShow(root: string, request: CliWorktreeNameRequest): CliCompletionV2;
+  cliWorktreePath(root: string, request: CliWorktreeNameRequest): CliCompletionV2;
+  cliWorktreeDoctor(root: string, request: CliWorktreeRefreshRequest): CliCompletionV2;
+  cliWorktreeCleanupCandidates(root: string, request: CliWorktreeCleanupCandidatesRequest): CliCompletionV2;
+  cliWorktreeCleanup(root: string, request: CliWorktreeCleanupRequest): CliCompletionV2;
+  cliWorktreePruneStale(root: string, request: CliWorktreePruneRequest): CliCompletionV2;
+  cliWorktreeList(root: string, request: CliWorktreeRefreshRequest): CliCompletionV2;
+  cliWorktreeSync(root: string, request: CliWorktreeSyncRequest): CliCompletionV2;
+  cliWorktreeRecreate(root: string, request: CliWorktreeNamePreviewRequest): CliCompletionV2;
+  cliWorktreeRecoverTask(root: string, request: CliWorktreeRecoverTaskRequest): CliCompletionV2;
+  cliWorktreeRestoreOwnedHead(root: string, request: CliWorktreeNamePreviewRequest): CliCompletionV2;
+  cliWorktreeRebase(root: string, request: CliWorktreeRebaseRequest): CliCompletionV2;
+  cliWorktreeRemove(root: string, request: CliWorktreeRemoveRequest): CliCompletionV2;
+  cliExternalStatus(root: string, request: CliEmptyRequest): CliCompletionV2;
+  cliExternalUpdate(root: string, request: CliExternalUpdateRequest): CliCompletionV2;
+  cliExternalUnlink(root: string, request: CliTagNameRequest): CliCompletionV2;
+  cliChangeCreate(root: string, request: CliChangeCreateRequest): CliCompletionV2;
+  cliChangeList(root: string, request: CliTaskListRequest): CliCompletionV2;
+  cliChangeShow(root: string, request: CliChangeReferenceRequest): CliCompletionV2;
+  cliChangeRevert(root: string, request: CliChangeMutationRequest): CliCompletionV2;
+  cliChangeReplay(root: string, request: CliChangeReplayRequest): CliCompletionV2;
+  cliChangeClose(root: string, request: CliChangeReferenceRequest): CliCompletionV2;
+  cliChangePublish(root: string, request: CliChangePublishRequest): CliCompletionV2;
+  cliPatchsetPublish(root: string, request: CliPatchsetPublishRequest): CliCompletionV2;
+  cliPatchsetList(root: string, request: CliChangePublishRequest): CliCompletionV2;
+  cliPatchsetShow(root: string, request: CliPatchsetReferenceRequest): CliCompletionV2;
+  cliPatchsetSelect(root: string, request: CliPatchsetReferenceRequest): CliCompletionV2;
+  cliPatchsetCiStatus(root: string, request: CliPatchsetReferenceRequest): CliCompletionV2;
+  cliPatchsetRerunCi(root: string, request: CliPatchsetReferenceRequest): CliCompletionV2;
+  cliQueueSummary(root: string, request: CliRemoteOnlyRequest): CliCompletionV2;
+  cliFormatResult(result: CliResultV2, options?: CliTextOptions | null): string;
+  cliCommandInventory(): NativeJsonValue;
+
+  cliAttestPut(root: string, options?: { "authorMode"?: string | null; "changeId"?: string | null; "license"?: string | null; "lint"?: string | null; "model"?: string | null; "patchsetId"?: string | null; "remoteName"?: string | null; "repoName"?: string | null; "security"?: string | null; "tests"?: string | null; } | null): CliCompletion;
+  cliAttestShow(root: string, patchsetId: string, options?: { "remoteName"?: string | null; } | null): CliCompletion;
+  cliAuthBindings(root: string, options?: { "remoteName"?: string | null; "repoName"?: string | null; } | null): CliCompletion;
+  cliAuthGrant(root: string, actorIdentity: string, roles: Array<string>, options?: { "remoteName"?: string | null; "repoName"?: string | null; } | null): CliCompletion;
+  cliAuthWhoami(root: string, options?: { "remoteName"?: string | null; "repoName"?: string | null; } | null): CliCompletion;
+  cliBinaryDbAgentPool50(repoRoot: string, generationRoot: string, activate?: boolean | null): CliCompletion;
+  cliBinaryDbUpgradeU64Seconds(repoRoot: string, generationRoot: string, sourceTimeWidth: string, activate?: boolean | null): CliCompletion;
+  cliConfigSet(root: string, payload: NativeJsonValue): CliCompletion;
+  cliConfigShow(root: string): CliCompletion;
+  cliConfigUnset(root: string, key: string): CliCompletion;
+  cliCurrentSourceCacheActivate(request: { "coreRepoRoot": string; "coreSourceFingerprint"?: string | null; "extSuffix": string; "namespaceRoot": string; "rustflags"?: string | null; "serverSourceFingerprint"?: string | null; "workerId"?: string | null; }, sourceMtimeNs: NativeJsonValue, options?: { "extraJson"?: string | null; "ownerPid"?: NativeJsonValue | null; "registerLease"?: boolean | null; } | null): CliCompletion;
+  cliCurrentSourceCacheBinaryFresh(request: { "binaryPath": string; "metadataFingerprintKey": string; "metadataMtimeKey": string; "metadataPath": string; "metadataShaKey": string; "metadataSourceMtimeKey": string; "sourceFingerprint": string; "sourceMtimeNs": NativeJsonValue; }): CliCompletion;
+  cliCurrentSourceCacheContract(request: { "coreRepoRoot": string; "coreSourceFingerprint"?: string | null; "extSuffix": string; "namespaceRoot": string; "rustflags"?: string | null; "serverSourceFingerprint"?: string | null; "workerId"?: string | null; }): CliCompletion;
+  cliCurrentSourceCacheCoreFingerprint(repoRoot: string): CliCompletion;
+  cliCurrentSourceCacheCoreMtime(repoRoot: string): CliCompletion;
+  cliCurrentSourceCacheExtensionFresh(request: { "extensionPath": string; "metadataPath": string; "sourceFingerprint": string; "sourceMtimeNs": NativeJsonValue; }): CliCompletion;
+  cliCurrentSourceCacheMarkBuilding(request: { "coreRepoRoot": string; "coreSourceFingerprint"?: string | null; "extSuffix": string; "namespaceRoot": string; "rustflags"?: string | null; "serverSourceFingerprint"?: string | null; "workerId"?: string | null; }, sourceMtimeNs: NativeJsonValue, extraJson?: string | null): CliCompletion;
+  cliCurrentSourceCachePrune(namespaceRoot: string, options?: { "buildStaleSeconds"?: NativeJsonValue | null; "idleTtlSeconds"?: NativeJsonValue | null; "maxBytes"?: NativeJsonValue | null; "now"?: number | null; "removeUnleasedReady"?: boolean | null; } | null): CliCompletion;
+  cliCurrentSourceCacheReleaseLease(leasePath: string, namespaceRoot: string, removeUnleasedReady?: boolean | null): CliCompletion;
+  cliCurrentSourceCacheSeedCanonical(request: { "coreRepoRoot": string; "coreSourceFingerprint"?: string | null; "extSuffix": string; "namespaceRoot": string; "rustflags"?: string | null; "serverSourceFingerprint"?: string | null; "workerId"?: string | null; }, repoRoot: string, canonicalRepoRoot: string, coreSourceMtimeNs: NativeJsonValue): CliCompletion;
+  cliCurrentSourceCacheServerFingerprint(repoRoot: string): CliCompletion;
+  cliCurrentSourceCacheServerMtime(repoRoot: string): CliCompletion;
+  cliDoctorMemoryRoot(root: string): CliCompletion;
+  cliDoctorPlanAuthority(root: string): CliCompletion;
+  cliDoctorRuntimeRoot(root: string): CliCompletion;
+  cliExternalDoctor(root: string, failOnBlocking?: boolean | null): CliCompletion;
+  cliExternalLink(root: string, name: string, path: string): CliCompletion;
+  cliGcPrune(root: string, apply?: boolean | null): CliCompletion;
+  cliGcStats(root: string): CliCompletion;
+  cliGcValidate(root: string): CliCompletion;
+  cliGitExport(root: string, target: string, options?: { "allLinesAndTags"?: boolean | null; "dryRun"?: boolean | null; "generation"?: string | null; "gitObject"?: string | null; } | null): CliCompletion;
+  cliGitImport(root: string, source: string, options?: { "allBranchesAndTags"?: boolean | null; "dryRun"?: boolean | null; } | null): CliCompletion;
+  cliGitMigrate(root: string, stagingRoot: string, apply?: boolean | null): CliCompletion;
+  cliGitMirror(root: string, endpoint: string, direction: string, dryRun?: boolean | null): CliCompletion;
+  cliGitRecover(root: string, apply?: boolean | null): CliCompletion;
+  cliGitRestore(root: string, generation: string, gitObject: string, target: string): CliCompletion;
+  cliHelp(commandPath: Array<string>): CliCompletion;
+  cliInit(root: string, options?: { "defaultAuthorMode"?: string | null; "defaultLine"?: string | null; "defaultModel"?: string | null; "name"?: string | null; "policyProfile"?: string | null; "repairExisting"?: boolean | null; } | null): CliCompletion;
+  cliPlanCandidates(root: string, options?: { "contains"?: string | null; "includeAll"?: boolean | null; "local"?: boolean | null; "remoteName"?: string | null; } | null): CliCompletion;
+  cliPlanInspect(root: string, planId: string, options?: { "local"?: boolean | null; "remoteName"?: string | null; "revision"?: string | null; } | null): CliCompletion;
+  cliPlanItems(root: string, planId: string, options?: { "local"?: boolean | null; "remoteName"?: string | null; "revision"?: string | null; } | null): CliCompletion;
+  cliPlanList(root: string, options?: { "local"?: boolean | null; "remoteName"?: string | null; } | null): CliCompletion;
+  cliPlanRevisions(root: string, planId: string, options?: { "local"?: boolean | null; "remoteName"?: string | null; } | null): CliCompletion;
+  cliPlanShow(root: string, planId: string, options?: { "local"?: boolean | null; "remoteName"?: string | null; "revision"?: string | null; } | null): CliCompletion;
+  cliPlanSync(root: string, target: string, options?: { "local"?: boolean | null; "planRef"?: string | null; "prune"?: boolean | null; "reconcile"?: boolean | null; "remoteName"?: string | null; } | null): CliCompletion;
+  cliPolicyEval(root: string, patchsetId: string, options?: { "remoteName"?: string | null; "repoName"?: string | null; } | null): CliCompletion;
+  cliPolicyShow(root: string, patchsetId: string, options?: { "remoteName"?: string | null; "repoName"?: string | null; } | null): CliCompletion;
+  cliPolicyWaive(root: string, patchsetId: string, ruleName: string, reason: string, options?: { "expiresAt"?: string | null; "remoteName"?: string | null; "repoName"?: string | null; } | null): CliCompletion;
+  cliReleaseAdapterBuild(root: string, version: string, options?: { "lineName"?: string | null; "target"?: string | null; } | null): CliCompletion;
+  cliReleaseAdapterCheck(root: string, version: string, options?: { "lineName"?: string | null; "target"?: string | null; } | null): CliCompletion;
+  cliReleaseBuild(root: string, releaseId: string, options?: { "nativeCommandDir"?: string | null; "nativeMatrixDir"?: string | null; "publicSourceRoot"?: string | null; "receipts"?: string | null; } | null): CliCompletion;
+  cliReleaseCandidateCreate(root: string, version: string, options?: { "channel"?: string | null; "lineName"?: string | null; "profile"?: string | null; "publicSourceRoot"?: string | null; } | null): CliCompletion;
+  cliReleaseCheck(root: string, releaseId: string, options?: { "publicSourceRoot"?: string | null; "receipts"?: string | null; "skipTestsReason"?: string | null; "testsCommand"?: string | null; } | null): CliCompletion;
+  cliReleaseFormula(root: string, releaseId: string, name: string, pythonFormula?: string | null): CliCompletion;
+  cliReleaseNativeBundle(root: string, releaseId: string, nativeMatrixDir: string): CliCompletion;
+  cliReleaseNativeSource(root: string, request: { "releaseId": string; "runner": string; "runnerImage": string; "rustToolchain": string; "rustcPath": string; "sourceDir": string; "target": string; }): CliCompletion;
+  cliReleasePackage(root: string, releaseId: string, channel: string, publicSourceRoot?: string | null): CliCompletion;
+  cliReleasePromote(root: string, releaseId: string, channel: string, publicSourceRoot?: string | null): CliCompletion;
+  cliReleasePublish(root: string, releaseId: string, remoteName?: string | null): CliCompletion;
+  cliReleaseShow(root: string, releaseId: string, options?: { "publicSourceRoot"?: string | null; "remoteName"?: string | null; } | null): CliCompletion;
+  cliRemoteAdd(root: string, payload: NativeJsonValue): CliCompletion;
+  cliRemoteList(root: string): CliCompletion;
+  cliRemoteRecoverHead(root: string, options?: { "apply"?: boolean | null; "jobs"?: NativeJsonValue | null; "remoteName"?: string | null; } | null): CliCompletion;
+  cliRepoCiCapabilities(root: string, remoteName?: string | null): CliCompletion;
+  cliRepoJobs(root: string, options?: { "limit"?: NativeJsonValue | null; "remoteName"?: string | null; "state"?: string | null; "workerJobIndex"?: NativeJsonValue | null; } | null): CliCompletion;
+  cliRepoRestore(root: string, remoteName?: string | null): CliCompletion;
+  cliRepoRetire(root: string, remoteName?: string | null, abort?: boolean | null): CliCompletion;
+  cliRepoShow(root: string, remoteName?: string | null): CliCompletion;
+  cliReviewCodeSubmit(root: string, reference: string, patchsetId: string, message: string, options?: { "remoteName"?: string | null; "reviewer"?: string | null; } | null): CliCompletion;
+  cliReviewCodeTemplate(root: string, options?: { "style"?: string | null; } | null): CliCompletion;
+  cliReviewShow(root: string, reference: string, remoteName?: string | null): CliCompletion;
+  cliReviewTaskApprove(root: string, reference: string, patchsetId: string, message: string, remoteName?: string | null): CliCompletion;
+  cliReviewTaskComment(root: string, reference: string, options?: { "message"?: string | null; "patchsetId"?: string | null; "remoteName"?: string | null; } | null): CliCompletion;
+  cliReviewTaskDefer(root: string, reference: string, options?: { "message"?: string | null; "patchsetId"?: string | null; "remoteName"?: string | null; } | null): CliCompletion;
+  cliReviewTaskRequestChanges(root: string, reference: string, options?: { "message"?: string | null; "patchsetId"?: string | null; "remoteName"?: string | null; } | null): CliCompletion;
+  cliReviewTeamApprove(root: string, reference: string, options?: { "message"?: string | null; "patchsetId"?: string | null; "remoteName"?: string | null; "reviewer"?: string | null; } | null): CliCompletion;
+  cliReviewTeamComment(root: string, reference: string, options?: { "message"?: string | null; "patchsetId"?: string | null; "remoteName"?: string | null; "reviewer"?: string | null; } | null): CliCompletion;
+  cliReviewTeamDefer(root: string, reference: string, options?: { "message"?: string | null; "patchsetId"?: string | null; "remoteName"?: string | null; "reviewer"?: string | null; } | null): CliCompletion;
+  cliReviewTeamRequest(root: string, reference: string, reviewerGroups: Array<string>, options?: { "note"?: string | null; "patchsetId"?: string | null; "remoteName"?: string | null; } | null): CliCompletion;
+  cliReviewTeamRequestChanges(root: string, reference: string, options?: { "message"?: string | null; "patchsetId"?: string | null; "remoteName"?: string | null; "reviewer"?: string | null; } | null): CliCompletion;
+  cliTeamContacts(root: string): CliCompletion;
+  cliTeamSessionAcknowledge(root: string, activation: string): CliCompletion;
+  cliTeamSessionEnsure(root: string, agent: NativeJsonValue, role?: NativeJsonValue | null): CliCompletion;
+  cliUsageError(failure: { "argument"?: string | null; "constraints"?: NativeJsonValue | null; "correctedInvocation"?: Array<string> | null; "kind": string; "message": string; "targetPath": Array<string>; "value"?: string | null; }): CliCompletion;
+  cliVersion(): CliCompletion;
+  cliWorkflowGuide(root: string, topic?: string | null): CliCompletion;
+  cliWorkflowReconcile(root: string, options?: { "apply"?: boolean | null; "limit"?: NativeJsonValue | null; "remoteName"?: string | null; "safeOnly"?: boolean | null; "scheduled"?: boolean | null; "taskId"?: string | null; } | null): CliCompletion;
+
   readonly CODE_REVIEW_SUMMARY_TEMPLATE: string;
   readonly CODE_REVIEW_SUMMARY_NUMBERED_TEMPLATE: string;
   readonly CODE_REVIEW_SUMMARY_TEMPLATE_HINT_COMMAND: string;
@@ -2018,6 +2795,83 @@ export class NativeRuntime {
   workflowIdFamilies(): string[];
   workflowTaskChangeOriginNamespacePrefixes(): string[];
   policyRequirementFlags(): string[];
+  call(method: "cliCommitCreate", root: string, request: CliCommitCreateRequest): CliCompletionV2;
+  call(method: "cliCommitList", root: string, request: CliCommitListRequest): CliCompletionV2;
+  call(method: "cliCommitShow", root: string, request: CliCommitShowRequest): CliCompletionV2;
+  call(method: "cliCommitDiff", root: string, request: CliCommitDiffRequest): CliCompletionV2;
+  call(method: "cliCommitRestoreLines", root: string, request: CliCommitRestoreLinesRequest): CliCompletionV2;
+  call(method: "cliCommitRevert", root: string, request: CliCommitRevertRequest): CliCompletionV2;
+  call(method: "cliCommitReplay", root: string, request: CliCommitReplayRequest): CliCompletionV2;
+  call(method: "cliCommitAncestry", root: string, request: CliCommitAncestryRequest): CliCompletionV2;
+  call(method: "cliCommitIsAncestor", root: string, request: CliCommitIsAncestorRequest): CliCompletionV2;
+  call(method: "cliCommitMergeBase", root: string, request: CliCommitMergeBaseRequest): CliCompletionV2;
+  call(method: "cliBranchList", root: string, request: CliBranchListRequest): CliCompletionV2;
+  call(method: "cliBranchShow", root: string, request: CliBranchShowRequest): CliCompletionV2;
+  call(method: "cliBranchCreate", root: string, request: CliBranchCreateRequest): CliCompletionV2;
+  call(method: "cliBranchSwitch", root: string, request: CliBranchSwitchRequest): CliCompletionV2;
+  call(method: "cliBranchArchive", root: string, request: CliBranchArchiveRequest): CliCompletionV2;
+  call(method: "cliBranchRename", root: string, request: CliBranchRenameRequest): CliCompletionV2;
+  call(method: "cliBranchDelete", root: string, request: CliBranchDeleteRequest): CliCompletionV2;
+  call(method: "cliBranchMerge", root: string, request: CliBranchMergeRequest): CliCompletionV2;
+  call(method: "cliBranchCleanup", root: string, request: CliBranchCleanupRequest): CliCompletionV2;
+  call(method: "cliTaskStart", root: string, request: CliTaskStartRequest): CliCompletionV2;
+  call(method: "cliTaskQuick", root: string, request: CliTaskQuickRequest): CliCompletionV2;
+  call(method: "cliTaskList", root: string, request: CliTaskListRequest): CliCompletionV2;
+  call(method: "cliTaskShow", root: string, request: CliTaskReferenceRequest): CliCompletionV2;
+  call(method: "cliTaskAudit", root: string, request: CliTaskReferenceRequest): CliCompletionV2;
+  call(method: "cliTaskFinish", root: string, request: CliTaskFinishRequest): CliCompletionV2;
+  call(method: "cliTaskAbandon", root: string, request: CliTaskReferenceRequest): CliCompletionV2;
+  call(method: "cliWorkflowReady", root: string, request: CliWorkflowReadyRequest): CliCompletionV2;
+  call(method: "cliWorkflowFinish", root: string, request: CliWorkflowFinishRequest): CliCompletionV2;
+  call(method: "cliStatus", root: string, request: CliEmptyRequest): CliCompletionV2;
+  call(method: "cliDiff", root: string, request: CliWorkspaceDiffRequest): CliCompletionV2;
+  call(method: "cliBlame", root: string, request: CliBlameRequest): CliCompletionV2;
+  call(method: "cliPull", root: string, request: CliPullRequest): CliCompletionV2;
+  call(method: "cliPush", root: string, request: CliPushRequest): CliCompletionV2;
+  call(method: "cliTagCreate", root: string, request: CliTagCreateRequest): CliCompletionV2;
+  call(method: "cliTagList", root: string, request: CliEmptyRequest): CliCompletionV2;
+  call(method: "cliTagShow", root: string, request: CliTagNameRequest): CliCompletionV2;
+  call(method: "cliTagDelete", root: string, request: CliTagNameRequest): CliCompletionV2;
+  call(method: "cliStashSave", root: string, request: CliStashSaveRequest): CliCompletionV2;
+  call(method: "cliStashList", root: string, request: CliEmptyRequest): CliCompletionV2;
+  call(method: "cliStashShow", root: string, request: CliStashReferenceRequest): CliCompletionV2;
+  call(method: "cliStashApply", root: string, request: CliStashRestoreRequest): CliCompletionV2;
+  call(method: "cliStashPop", root: string, request: CliStashRestoreRequest): CliCompletionV2;
+  call(method: "cliStashDrop", root: string, request: CliStashReferenceRequest): CliCompletionV2;
+  call(method: "cliWorktreeStatus", root: string, request: CliWorktreeStatusRequest): CliCompletionV2;
+  call(method: "cliWorktreeRestore", root: string, request: CliWorktreeRestoreRequest): CliCompletionV2;
+  call(method: "cliWorktreeShow", root: string, request: CliWorktreeNameRequest): CliCompletionV2;
+  call(method: "cliWorktreePath", root: string, request: CliWorktreeNameRequest): CliCompletionV2;
+  call(method: "cliWorktreeDoctor", root: string, request: CliWorktreeRefreshRequest): CliCompletionV2;
+  call(method: "cliWorktreeCleanupCandidates", root: string, request: CliWorktreeCleanupCandidatesRequest): CliCompletionV2;
+  call(method: "cliWorktreeCleanup", root: string, request: CliWorktreeCleanupRequest): CliCompletionV2;
+  call(method: "cliWorktreePruneStale", root: string, request: CliWorktreePruneRequest): CliCompletionV2;
+  call(method: "cliWorktreeList", root: string, request: CliWorktreeRefreshRequest): CliCompletionV2;
+  call(method: "cliWorktreeSync", root: string, request: CliWorktreeSyncRequest): CliCompletionV2;
+  call(method: "cliWorktreeRecreate", root: string, request: CliWorktreeNamePreviewRequest): CliCompletionV2;
+  call(method: "cliWorktreeRecoverTask", root: string, request: CliWorktreeRecoverTaskRequest): CliCompletionV2;
+  call(method: "cliWorktreeRestoreOwnedHead", root: string, request: CliWorktreeNamePreviewRequest): CliCompletionV2;
+  call(method: "cliWorktreeRebase", root: string, request: CliWorktreeRebaseRequest): CliCompletionV2;
+  call(method: "cliWorktreeRemove", root: string, request: CliWorktreeRemoveRequest): CliCompletionV2;
+  call(method: "cliExternalStatus", root: string, request: CliEmptyRequest): CliCompletionV2;
+  call(method: "cliExternalUpdate", root: string, request: CliExternalUpdateRequest): CliCompletionV2;
+  call(method: "cliExternalUnlink", root: string, request: CliTagNameRequest): CliCompletionV2;
+  call(method: "cliChangeCreate", root: string, request: CliChangeCreateRequest): CliCompletionV2;
+  call(method: "cliChangeList", root: string, request: CliTaskListRequest): CliCompletionV2;
+  call(method: "cliChangeShow", root: string, request: CliChangeReferenceRequest): CliCompletionV2;
+  call(method: "cliChangeRevert", root: string, request: CliChangeMutationRequest): CliCompletionV2;
+  call(method: "cliChangeReplay", root: string, request: CliChangeReplayRequest): CliCompletionV2;
+  call(method: "cliChangeClose", root: string, request: CliChangeReferenceRequest): CliCompletionV2;
+  call(method: "cliChangePublish", root: string, request: CliChangePublishRequest): CliCompletionV2;
+  call(method: "cliPatchsetPublish", root: string, request: CliPatchsetPublishRequest): CliCompletionV2;
+  call(method: "cliPatchsetList", root: string, request: CliChangePublishRequest): CliCompletionV2;
+  call(method: "cliPatchsetShow", root: string, request: CliPatchsetReferenceRequest): CliCompletionV2;
+  call(method: "cliPatchsetSelect", root: string, request: CliPatchsetReferenceRequest): CliCompletionV2;
+  call(method: "cliPatchsetCiStatus", root: string, request: CliPatchsetReferenceRequest): CliCompletionV2;
+  call(method: "cliPatchsetRerunCi", root: string, request: CliPatchsetReferenceRequest): CliCompletionV2;
+  call(method: "cliQueueSummary", root: string, request: CliRemoteOnlyRequest): CliCompletionV2;
+  call(method: "cliFormatResult", result: CliResultV2, options?: CliTextOptions | null): string;
+  call(method: "cliCommandInventory"): NativeJsonValue;
   call(method: "remoteRecoverHead", repoRoot: string, options?: RemoteHeadRecoveryOptions | null): NativeJsonValue;
   call(method: "formatRemoteRecoverHead", payload: NativeJsonValue): string;
   call(method: "parseSnapshotAuthoringReference", reference: string): string;
@@ -3540,3 +4394,7 @@ export class AgentClient {
     options?: AgentWorkerContext,
   ): T;
 }
+
+export function cliMigrationExports(): string[];
+
+export function cliAddonExports(): string[];

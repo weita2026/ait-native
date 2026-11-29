@@ -1,6 +1,8 @@
 //! Read-only inspection must preserve publication identity after Task closeout.
 #[path = "support/native_home.rs"]
 mod native_home;
+#[path = "support/cli_result.rs"]
+mod result_reader;
 
 use ait_cli::runtime::RepoRuntime;
 use ait_core::task_store::TaskStore;
@@ -103,7 +105,7 @@ fn run(root: &Path, args: &[&str]) -> Output {
 
 fn fixture(remote: &InspectionRemote, status: &str) -> TempDir {
     let temp = TempDir::new().unwrap();
-    let init = run(temp.path(), &["init", "--json"]);
+    let init = run(temp.path(), &["init"]);
     assert!(
         init.status.success(),
         "{}",
@@ -168,14 +170,16 @@ fn terminal_published_task_inspection_preserves_exact_remote_mapping_and_workflo
         for reference in ["LCT-0001", "RCT-0001", "RCT-0001/C-01"] {
             let output = run(
                 temp.path(),
-                &["change", "show", reference, "--remote", "origin", "--json"],
+                &["change", "show", reference, "--remote", "origin"],
             );
             assert!(
                 output.status.success(),
                 "{}",
                 String::from_utf8_lossy(&output.stderr)
             );
-            let row: Value = serde_json::from_slice(&output.stdout).unwrap();
+            let row: Value = serde_json::from_slice(&output.stdout)
+                .map(result_reader::data)
+                .unwrap();
             assert_eq!(row["task_id"], "RCT-0001");
             assert_eq!(row["change_ref"], "RCT-0001/C-01");
             assert_eq!(row["status"], change_status);
@@ -205,14 +209,14 @@ fn terminal_published_task_inspection_preserves_exact_remote_mapping_and_workflo
         assert!(reads.iter().all(|(method, _)| method == "GET"));
         let wrong = run(
             temp.path(),
-            &["change", "show", "LCT-0001", "--remote", "other", "--json"],
+            &["change", "show", "LCT-0001", "--remote", "other"],
         );
         assert!(!wrong.status.success());
-        assert!(String::from_utf8_lossy(&wrong.stderr).contains("selected remote other"));
+        assert!(result_reader::error_text(&wrong).contains("selected remote other"));
         let ready = run(
             temp.path(),
             &[
-                "workflow", "ready", "LCT-0001", "--apply", "--remote", "origin", "--json",
+                "workflow", "ready", "LCT-0001", "--apply", "--remote", "origin",
             ],
         );
         let observed_after = remote.observed();
@@ -229,7 +233,7 @@ fn terminal_published_task_inspection_preserves_exact_remote_mapping_and_workflo
         assert_eq!(authority_after, before, "{diagnostic}");
         assert!(!ready.status.success(), "{diagnostic}");
         assert!(
-            String::from_utf8_lossy(&ready.stderr).contains("not active or completed"),
+            result_reader::error_text(&ready).contains("not active or completed"),
             "{diagnostic}",
         );
     }
@@ -247,16 +251,14 @@ fn terminal_published_task_inspection_reports_zero_and_multiple_without_guessing
         let before = authority_hash(temp.path());
         let output = run(
             temp.path(),
-            &["change", "show", "LCT-0001", "--remote", "origin", "--json"],
+            &["change", "show", "LCT-0001", "--remote", "origin"],
         );
         assert!(!output.status.success());
-        assert!(
-            String::from_utf8_lossy(&output.stderr).contains(if multiple {
-                "multiple Changes"
-            } else {
-                "has no Change"
-            })
-        );
+        assert!(result_reader::error_text(&output).contains(if multiple {
+            "multiple Changes"
+        } else {
+            "has no Change"
+        }));
         let reads = remote.observed();
         assert_eq!(reads.len(), 2);
         assert!(reads

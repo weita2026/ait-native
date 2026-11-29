@@ -480,10 +480,16 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
+import { pathToFileURL } from "node:url";
 
 const source = readFileSync(process.argv[2], "utf8");
+const phaseUrl = pathToFileURL(process.argv[2]);
+const { cliCollectionRows, cliResultData, parseNativeCliResult, readVocabularyResult, taskShowData } =
+  await import(new URL("./release_native_workflow.mjs", phaseUrl));
+const { nativeCommitId } = await import(new URL("./release_runner_dependency.mjs", phaseUrl));
 
 // Exercise the actual apt command builder against a repository with newer native versions.
 const aptFunction = source.slice(source.indexOf("function aptContext("), source.indexOf("\nfunction ", source.indexOf("function aptContext(") + 1));
@@ -507,6 +513,31 @@ assert.deepEqual(aptArgs("1.1.0"), ["ait-runner=1.1.0"]);
 assert.deepEqual(aptArgs("1.1.3", "/frozen"), ["/frozen/ait-native_1.1.3_arm64.deb", "/frozen/ait-runner_1.1.3_arm64.deb"]);
 assert.deepEqual(aptArgs("1.1.1", null, "product"), ["ait-native=1.1.1"]);
 
+const nativeCliStart = source.indexOf("function exactVersion(");
+const nativeCliReaders = source.slice(nativeCliStart, source.indexOf("function generatedWorkflowCurrent(", nativeCliStart));
+const nativeCalls = [];
+const cliReaders = vm.createContext({
+  parseNativeCliResult,
+  fail(message) { throw new Error(message); },
+  runSpec(_recorder, spec, args) {
+    nativeCalls.push(Array.from(args));
+    if (args[0] === "--version" && !spec.compactFixture) return { stdout: "ait 1.2.1\n", stderr: "" };
+    const version = args[0] === "--version";
+    const stdout = JSON.stringify({ contract: spec.compactFixture ? "ait-cli-result/v2" : "ait-cli-result/v1",
+      command: version ? "version" : "task.show", outcome: "ok",
+      data: version ? { program: "ait", version: "1.2.1" } : { task_id: "LT-0001" } });
+    return { stdout: stdout + "\n", stderr: "" };
+  },
+});
+vm.runInContext(nativeCliReaders + "\nthis.version = exactVersion; this.read = jsonSpec;", cliReaders);
+for (const compactFixture of [false, true]) {
+  const spec = { compactFixture };
+  cliReaders.version({}, spec, "ait", "1.2.1");
+  assert.equal(spec.outputContract, compactFixture ? "ait-cli-result/v2" : undefined);
+  assert.equal(cliReaders.read({}, spec, ["task", "show", "LT-0001", "--json"], { operation: "task.show" }).data.task_id, "LT-0001");
+  assert.deepEqual(nativeCalls.at(-1), compactFixture ? ["task", "show", "LT-0001"] : ["task", "show", "LT-0001", "--json"]);
+}
+
 // Exercise current and historical installed-package consumers. These fixtures
 // test package/entrypoint guards, not the pending real extension or API gates.
 const versionSource = source.slice(source.indexOf("function requiresRelease120("), source.indexOf("\nexport function requiresChatRetirement"));
@@ -514,9 +545,10 @@ const aliases = source.match(/^export function requires(?:ChatRetirement|Languag
   .map(line => line.replace(/^export /, "")).join("\n");
 // Run actual firstLand against the retained native result shapes. The command
 // boundary is simulated; the lifecycle, authority and cleanup checks are real.
-const firstLandStart = source.indexOf("function firstLand(");
+const firstLandStart = source.indexOf("export function firstLand(");
 const finishHelperSource = source.slice(source.indexOf("function firstTaskFinish("), firstLandStart);
-const firstLandSource = source.slice(firstLandStart, source.indexOf("\nasync function ", firstLandStart));
+const firstLandSource = source.slice(firstLandStart + "export ".length, source.indexOf("\nasync function ", firstLandStart));
+const firstLandCaptureLimit = Number(source.match(/^const FIRST_LAND_CAPTURE_LIMIT = (\d+) \* 1024;$/m)[1]) * 1024;
 const baselineId = "SNP-111111111111", landedId = "SNP-222222222222";
 const finishResult = (closeout = {}) => ({
   command: "task.finish", contract: "ait-agent-action/v1", task_id: "LT-0001",
@@ -532,10 +564,37 @@ const finishResult = (closeout = {}) => ({
 const cwdPartial = () => finishResult({ status: "partial", line_status: "failed", worktree_status: "failed",
   issues: { bound_worktree_cleanup: { error: "The process cannot access the file. (os error 32)" },
     bound_line_closeout: { reason: "feature_line_closeout_failed" } } });
+for (const [status, result, expected] of [
+  [3, { outcome: "partial", data: {
+    task_land_contract: { version: "task-land-plan-closeout/v1", scope: "local" },
+    apply_status: "done", closeout_status: "complete", task_status: "completed", result_commit_id: "CMT-222222222222",
+    local_finish: finishResult().local_finish,
+    post_finish_hooks: { status: "failed", hooks: [{ status: "failed", exit_code: 1 }] },
+  } }, /failed with 3: .*"post_finish_hooks":.*"apply_status":"done".*"result_commit_id":"CMT-222222222222".*"landed_snapshot_id":"SNP-222222222222"/],
+  [1, { outcome: "error", data: {}, error: { code: "native.operation_failed", message: "Unknown Task: LT-0001" } },
+    /failed with 1: .*"message":"Unknown Task: LT-0001"/],
+]) {
+  let calls = 0;
+  const context = vm.createContext({ parseNativeCliResult, nativeCommitId, FIRST_LAND_CAPTURE_LIMIT: firstLandCaptureLimit,
+    fail(message) { throw new Error(message); },
+    runSpec(_recorder, _spec, args, options) {
+      calls++;
+      assert.deepEqual(Array.from(args), ["task", "finish", "LT-0001", "--local"]);
+      assert(options.allowed.includes(status));
+      return { status, stderr: "", stdout: JSON.stringify({
+        contract: "ait-cli-result/v2", command: "task.finish", ...result,
+      }) + "\n" };
+    },
+  });
+  vm.runInContext(finishHelperSource + "\nthis.finish = firstTaskFinish;", context);
+  assert.throws(() => context.finish({}, { outputContract: "ait-cli-result/v2" },
+    ["task", "finish", "LT-0001", "--local", "--json"], { label: "candidate task finish", allowed: [0, 2] }, true), expected);
+  assert.equal(calls, 1);
+}
 let finishVectorIndex = 0;
 function exerciseFirstLand({ platform = "linux", initial = finishResult(), resumed = finishResult(),
   version = "1.2.0", mutate = () => {}, inventory = rows => rows,
-  retainRegistration = false, retainWorktree = false, archiveOnRecovery = true } = {}) {
+  retainRegistration = false, retainWorktree = false, archiveOnRecovery = true, publicVocabulary = false } = {}) {
   const parent = path.join(process.argv[3], `first-land-vector-${finishVectorIndex++}`);
   mkdirSync(parent);
   const root = path.join(parent, "repository"), worktree = path.join(parent, "lt-0001");
@@ -543,7 +602,10 @@ function exerciseFirstLand({ platform = "linux", initial = finishResult(), resum
   let applyCount = 0, resumedCount = 0, inventoryCount = 0, manualRemovals = 0;
   let archived = false, registered = true;
   const hash = value => createHash("sha256").update(value).digest("hex");
+  const publicId = value => value === null ? null : value.replace(/^SNP-/, "CMT-");
+  const envelope = (command, data, outcome = "ok") => ({ contract: "ait-cli-result/v2", command, outcome, data });
   const sandbox = vm.createContext({ path, process: { platform }, existsSync, mkdirSync, readFileSync,
+    cliCollectionRows, cliResultData, readVocabularyResult, taskShowData, nativeCommitId,
     writeFileSync, rmSync(...args) { manualRemovals++; return rmSync(...args); }, sha256Bytes: hash,
     sha256File: file => hash(readFileSync(file)),
     requireRegularFile(file) { assert(statSync(file).isFile()); },
@@ -561,10 +623,18 @@ function exerciseFirstLand({ platform = "linux", initial = finishResult(), resum
         plan_checklist_closeout: { status: result.closeout.plan_status },
         plan_markdown_materialization: { status: result.closeout.plan_markdown_status } };
       delete full.closeout; delete full.next_action;
-      return { status: result.closeout.status === "complete" ? 0 : 2, stdout: JSON.stringify(full), stderr: "" };
+      const status = result.closeout.status === "complete" ? 0 : 2;
+      if (!publicVocabulary) return { status, stdout: JSON.stringify(full), stderr: "" };
+      const { command, contract, landed_snapshot_id, target_line, bound_line_closeout, ...data } = full;
+      return { status, stdout: JSON.stringify(envelope("task.finish", { ...data,
+        result_commit_id: publicId(landed_snapshot_id), target_branch: target_line,
+        bound_branch_closeout: bound_line_closeout }, status === 0 ? "ok" : "partial")), stderr: "" };
     },
     jsonSpec(_recorder, _ait, args, options) {
       calls.push({ args: Array.from(args), label: options.label, cwd: options.cwd });
+      if (["init", "task.start", "commit.show"].includes(options.operation)) {
+        assert.equal(options.captureLimit, firstLandCaptureLimit);
+      }
       if (args[0] === "init") {
         mkdirSync(path.join(root, ".ait")); writeFileSync(path.join(root, ".ait/config.json"), "{}\n");
         writeFileSync(path.join(root, "AGENTS.md"), "current generated guidance\n");
@@ -573,12 +643,20 @@ function exerciseFirstLand({ platform = "linux", initial = finishResult(), resum
       if (args[0] === "task" && args[1] === "start") {
         mkdirSync(worktree); writeFileSync(path.join(worktree, "existing-project.mjs"),
           readFileSync(path.join(root, "existing-project.mjs")));
-        return { task_id: "LT-0001", edit_root: worktree, worktree_name: "lt-0001", head_snapshot_id: baselineId };
+        return publicVocabulary ? envelope("task.start", { task_id: "LT-0001",
+          worktree: { path: worktree, name: "lt-0001", head_commit_id: publicId(baselineId) } }) :
+          { task_id: "LT-0001", edit_root: worktree, worktree_name: "lt-0001", head_snapshot_id: baselineId };
       }
-      if (args[0] === "snapshot") return args[2] === baselineId ? {
-        snapshot_id: baselineId, parent_snapshot_id: null, message: "Initialize Task base",
-        files: [{ path: "existing-project.mjs", sha256: hash("export const existingProject = true;\n") }],
-      } : { snapshot_id: landedId, parent_snapshot_id: baselineId, line_name: "feature/lt-0001" };
+      if (args[0] === "snapshot") {
+        const result = args[2] === baselineId ? {
+          snapshot_id: baselineId, parent_snapshot_id: null, message: "Initialize Task base",
+          files: [{ path: "existing-project.mjs", sha256: hash("export const existingProject = true;\n") }],
+        } : { snapshot_id: landedId, parent_snapshot_id: baselineId, line_name: "feature/lt-0001" };
+        if (!publicVocabulary) return result;
+        const { snapshot_id, parent_snapshot_id, line_name, ...data } = result;
+        return envelope("commit.show", { ...data, commit_id: publicId(snapshot_id),
+          parent_commit_id: publicId(parent_snapshot_id), branch_name: line_name });
+      }
       if (args[0] === "task" && args[1] === "finish") {
         const recovery = options.label.includes("resume");
         if (recovery) {
@@ -605,7 +683,7 @@ function exerciseFirstLand({ platform = "linux", initial = finishResult(), resum
       }
       if (args[0] === "task" && args[1] === "show") {
         const result = { task_id: "LT-0001", status: "completed", local_finish: structuredClone(initial.local_finish) };
-        mutate(result, args); return result;
+        mutate(result, args); return publicVocabulary ? envelope("task.show", result) : result;
       }
       if (args[0] === "change") return { task_id: "LT-0001", status: "landed", landed_snapshot_id: landedId };
       if (args[0] === "worktree") {
@@ -617,24 +695,36 @@ function exerciseFirstLand({ platform = "linux", initial = finishResult(), resum
           registered_line_name: "feature/lt-0001", workspace_status: "detached",
           head_snapshot_id: null, bound_task_status: null, exists: true,
           auto_created_for_task: true, root_source: "repo_internal_fallback" };
-        return inventory(registered ? [row] : [], { recovered: resumedCount > 0, root, worktree });
+        const rows = inventory(registered ? [row] : [], { recovered: resumedCount > 0, root, worktree });
+        return publicVocabulary ? envelope("worktree.list", {
+          completeness: "complete", total: rows.length, shown: rows.length,
+          items: rows.map(({ line_name, ...fields }) => ({ ...fields, branch_name: line_name })),
+        }) : rows;
       }
       if (args[0] === "line") {
         if (args[1] === "archive") archived = true;
         const result = { line_name: args[2], status: args[2] === "main" ? "active" : archived ? "archived" : "active",
           head_snapshot_id: landedId };
-        mutate(result, args); return result;
+        mutate(result, args);
+        return publicVocabulary ? envelope("branch.show", { branch_name: result.line_name,
+          status: result.status, head_commit_id: publicId(result.head_snapshot_id) }) : result;
       }
       throw new Error(`unexpected command: ${args}`);
     },
   });
-  vm.runInContext(versionSource + "\n" + aliases + "\n" + finishHelperSource + "\n" + firstLandSource + "\nthis.firstLand = firstLand;", sandbox);
+  sandbox.FIRST_LAND_CAPTURE_LIMIT = firstLandCaptureLimit;
+  vm.runInContext(versionSource + "\n" + aliases + "\n" + finishHelperSource + "\n" + firstLandSource +
+    "\nthis.firstLand = firstLand;", sandbox);
   let error;
   try { sandbox.firstLand(recorder, {}, root, expectedText, null, null, version); } catch (failure) { error = failure; }
   return { error, calls, applyCount, resumedCount, inventoryCount, manualRemovals, recorder, worktree };
 }
 const linuxFinish = exerciseFirstLand();
 assert.equal(linuxFinish.error, undefined); assert.equal(linuxFinish.applyCount, 1);
+const publicWindowsFinish = exerciseFirstLand({ platform: "win32", initial: cwdPartial(), publicVocabulary: true });
+assert.equal(publicWindowsFinish.error, undefined);
+assert.equal(publicWindowsFinish.applyCount, 1);
+assert.equal(publicWindowsFinish.resumedCount, 1);
 const windowsFinish = exerciseFirstLand({ platform: "win32", initial: cwdPartial() });
 assert.equal(windowsFinish.error, undefined); assert.equal(windowsFinish.applyCount, 1);
 assert.equal(windowsFinish.resumedCount, 1); assert(!existsSync(windowsFinish.worktree));
@@ -714,7 +804,7 @@ const recorderStart = source.indexOf("class Recorder {");
 const recorderSource = source.slice(recorderStart, source.indexOf("\nfunction commandExists", recorderStart));
 const commandTextSource = source.slice(source.indexOf("function tail("), recorderStart);
 const capture = vm.createContext({ MAX_CAPTURE: 64 * 1024 * 1024, COMMAND_TIMEOUT_MS: 30_000,
-  process: { env: {} }, sha256Bytes: value => createHash("sha256").update(value).digest("hex"),
+  os, process: { env: {} }, sha256Bytes: value => createHash("sha256").update(value).digest("hex"),
   spawnSync() { return { status: 2, stdout: nativeDiagnostic, stderr: "" }; },
   fail(message) { throw new Error(message); } });
 vm.runInContext(commandTextSource + "\n" + recorderSource + "\nthis.Recorder = Recorder;", capture);
@@ -723,6 +813,26 @@ captured.run("/installed/ait", ["task", "finish", "LT-0001", "--json", "--full"]
   { allowed: [0, 2], captureLimit: 128 * 1024 });
 assert.equal(captured.commands[0].stdout_tail, nativeDiagnostic);
 assert.equal(captured.commands[0].stdout_sha256, createHash("sha256").update(nativeDiagnostic).digest("hex"));
+capture.spawnSync = spawnSync;
+const child = new capture.Recorder();
+assert.equal(child.run(process.execPath, ["-e", "process.exit(0)"]).status, 0);
+assert.equal(child.run(process.execPath, ["-e", "process.exit(2)"], { allowed: [2] }).status, 2);
+if (process.platform !== "win32") {
+  const terminate = ["-e", "process.kill(process.pid, 'SIGTERM')"];
+  const signalExit = 128 + os.constants.signals.SIGTERM;
+  assert.throws(() => child.run(process.execPath, terminate, { allowed: [0, signalExit] }), /SIGTERM/);
+  assert.equal(child.commands.at(-1).exit_status, signalExit);
+  assert.equal(child.commands.at(-1).signal, "SIGTERM");
+  assert.equal(child.run(process.execPath, terminate, { recordOnly: true }).signal, "SIGTERM");
+  assert.equal(child.commands.at(-1).signal, "SIGTERM");
+}
+assert.throws(() => child.run(path.join(process.argv[3], "missing-executable"), [], { allowed: [127] }), /ENOENT/);
+assert.equal(child.commands.at(-1).spawn_error.code, "ENOENT");
+assert.match(child.commands.at(-1).stderr_tail, /ENOENT/);
+assert.throws(() => child.run(process.execPath, ["-e", "setInterval(() => {}, 1000)"],
+  { allowed: [124], timeout: 100 }), /ETIMEDOUT/);
+assert.equal(child.commands.at(-1).spawn_error.code, "ETIMEDOUT");
+assert(child.commands.at(-1).stderr_tail);
 const pythonSource = source.slice(source.indexOf("function pythonContext("), source.indexOf("\nfunction npmPackageRoot("));
 const pyRoot = path.join(process.argv[3], "python-language-cli"), pySite = path.join(pyRoot, "site");
 const pyScripts = path.join(pyRoot, "bin"), pyModule = path.join(pySite, "ait_python");
@@ -887,10 +997,6 @@ assert.ok(
   "OCI server lifecycle must pass the documented arguments after the image reference",
 );
 assert.ok(
-  source.includes('const stderr = result.stderr || result.error?.message || "";'),
-  "clean-host command failures must retain spawn and timeout diagnostics",
-);
-assert.ok(
   source.includes('landed.next_action?.command !== `ait task finish ${taskId} --local`'),
   "partial Task closeout must bind its Task-only recovery command",
 );
@@ -940,7 +1046,7 @@ assert.ok(
   "the exact rc.6 GitHub prior row must match its signed historical family manifest",
 );
 assert.ok(
-  /if \(priorState\?\.available === true\) \{[\s\S]*?\} else \{\s*generatedWorkflowCurrent\(agents\);\s*\}/.test(source),
+  /if \(priorState\?\.available === true\) \{[\s\S]*?\} else \{\s*generatedWorkflowCurrent\(agents, publicVocabulary\);\s*\}/.test(source),
   "new installs must validate current generated guidance while upgrades preserve prior guidance",
 );
 for (const requiredWindowsCloseout of [
@@ -951,7 +1057,7 @@ for (const requiredWindowsCloseout of [
   '["line", "archive", featureLineName, "--json"]',
   "windows_partial_task_land_closeout",
   "second_land_applied: false",
-  "path.basename(worktree) !== started.worktree_name",
+  "path.basename(worktree) !== worktreeName",
 ]) {
   assert.ok(
     source.includes(requiredWindowsCloseout),
@@ -982,7 +1088,7 @@ for (const name of [
   assert.equal(rule.test(name), false, `expected unsafe checksum asset name: ${name}`);
 }
 NODE
-node --input-type=module - "${workflow}" <<'MAC_SEED_OBSERVATION_TEST'
+node --input-type=module - "${workflow}" "${repo_root}/ci" <<'MAC_SEED_OBSERVATION_TEST'
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -990,6 +1096,10 @@ import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import vm from 'node:vm';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+const ciModule = name => pathToFileURL(path.join(process.argv[3], name + '.mjs'));
+const { embeddedCliContract, parseNativeCliResult } = await import(ciModule('release_native_workflow'));
+const { nativeCommitId } = await import(ciModule('release_runner_dependency'));
 const source = readFileSync(process.argv[2], 'utf8');
 const install = source.slice(source.indexOf('  install:'), source.indexOf('  upgrade:'));
 assert(!source.includes('  mac_seed_observation:'));
@@ -1075,10 +1185,19 @@ console.log('Observation run boundaries/literal bodies, separate-shell preparati
 const marker = "<<'NODE_SEED_OBSERVATION'\n";
 const js = source.slice(source.indexOf(marker) + marker.length, source.indexOf('\n          NODE_SEED_OBSERVATION'))
   .split('\n').map(line => line.slice(10)).join('\n');
+const phaseSource = readFileSync(path.join(process.argv[3], 'release_clean_host_phase.mjs'), 'utf8');
+const closeoutSource = phaseSource.slice(phaseSource.indexOf('function validateMacSeedCloseout('),
+  phaseSource.indexOf('\nfunction firstTaskFinish('));
 const pure = js.slice(js.indexOf('const digest ='), js.indexOf('// Runtime observation:'));
-const sandbox = vm.createContext({ assert, createHash, path });
-vm.runInContext(pure + '\nthis.api = { selectOriginal, validateCloseout, validateObservation, commandText };', sandbox);
-const { selectOriginal, validateCloseout, validateObservation, commandText } = sandbox.api;
+function installResultReader(context) {
+  const parse = vm.runInContext('JSON.parse', context);
+  context.parseNativeCliResult = (...args) => parse(JSON.stringify(parseNativeCliResult(...args)));
+}
+const sandbox = vm.createContext({ assert, createHash, path, nativeCommitId });
+installResultReader(sandbox);
+vm.runInContext(closeoutSource + pure +
+  '\nthis.api = { selectOriginal, validateMacSeedCloseout, validateObservation, commandText };', sandbox);
+const { selectOriginal, validateMacSeedCloseout, validateObservation, commandText } = sandbox.api;
 const copy = value => JSON.parse(JSON.stringify(value));
 const repository = '/runner/temp/ait-clean-host-install-Ab1234/candidate-repository';
 const cli = path.join(path.dirname(repository), 'github-bin/ait');
@@ -1111,27 +1230,75 @@ function closeout(recovery) {
       error: `Failed to install staged main seed ${path.dirname(seed)}/.main-seed.tmp-1234-20261030T001313Z at ${seed}: Permission denied (os error 13)` },
     closeout_status: 'partial', closeout_recovery: { idempotent: true, command: `ait task finish ${task} --local` } };
 }
-function command(label, args, stdout = {}, status = 0, cwd = repository) {
-  const text = JSON.stringify(stdout);
+const compactContract = 'ait-cli-result/v2';
+const publicId = id => id.replace(/^SNP-/, 'CMT-');
+function compactCloseout(recovery) {
+  const result = closeout(recovery);
+  const { current_line, line_name, target_line, landed_snapshot_id, auto_snapshot,
+    bound_line_closeout, repo_root_restore, main_seed_sync, ...rest } = result;
+  const { target_line: lineTarget, expected_revision_snapshot_id, ...line } = bound_line_closeout;
+  const { target_snapshot_id, ...restore } = repo_root_restore;
+  const { line_name: seedBranch, seed_snapshot_id, baseline_seed_snapshot_id, ...sync } = main_seed_sync;
+  return { ...rest, current_branch: current_line, branch_name: line_name, target_branch: target_line,
+    result_commit_id: publicId(landed_snapshot_id),
+    auto_commit: auto_snapshot && { commit_id: publicId(auto_snapshot.snapshot_id),
+      newly_created: auto_snapshot.newly_created, files: auto_snapshot.files },
+    bound_branch_closeout: { ...line, target_branch: lineTarget, expected_revision_commit_id: publicId(expected_revision_snapshot_id) },
+    repo_root_restore: { ...restore, target_commit_id: publicId(target_snapshot_id) },
+    main_seed_sync: { ...sync, branch_name: seedBranch, seed_commit_id: publicId(seed_snapshot_id),
+      baseline_seed_commit_id: baseline_seed_snapshot_id } };
+}
+const wire = (operation, data, status = 0) =>
+  JSON.stringify({ contract: compactContract, command: operation, outcome: status === 2 ? 'partial' : 'ok', data }) + '\n';
+const hash = text => createHash('sha256').update(text).digest('hex');
+function command(label, args, stdout = {}, status = 0, cwd = repository, operation = null) {
+  const text = operation ? wire(operation, stdout, status) : JSON.stringify(stdout);
   return { label, command: commandText(cli, args), cwd, exit_status: status, stdout_tail: text,
-    stdout_sha256: createHash('sha256').update(text).digest('hex'), stderr_tail: '' };
+    stdout_sha256: hash(text), stderr_tail: '', stderr_sha256: hash('') };
 }
 const row = { channel: 'github', lifecycle: 'product', target: 'aarch64-apple-darwin', os: 'macos', architecture: 'arm64' };
-function phase() {
+function phase(compact = false) {
+  const args = (argv, full = false) => compact ? argv : [...argv, '--json', ...(full ? ['--full'] : [])];
+  const operation = name => compact ? name : null;
+  const start = compact ? { task_id: task, worktree: { path: worktree, repo_root: repository,
+    root_source: 'macos_ram_volume', creation_kind: 'task_auto_created', head_commit_id: publicId(receipt.pre_land_target_snapshot_id),
+    main_seed: { status: 'refreshed', phase_timings_ms: { materialization: Object.fromEntries(
+      Array.from({ length: 120 }, (_, index) => [`fixture_materialization_step_${index}`, index / 100])) } } } }
+    : { task_id: task, edit_root_source: 'managed', edit_root: worktree, head_snapshot_id: receipt.pre_land_target_snapshot_id };
+  const finish = compact ? compactCloseout : closeout;
+  const shown = compact ? { commit_id: publicId(snapshot), parent_commit_id: publicId(receipt.pre_land_target_snapshot_id),
+    files: finish(false).auto_commit.files } : { snapshot_id: snapshot, parent_snapshot_id: receipt.pre_land_target_snapshot_id,
+    files: finish(false).auto_snapshot.files };
   return { contract: 'ait.release.clean-host.phase/v1', phase: 'install', status: 'fail', row,
-    error: { category: 'lifecycle_failure' }, commands: [command('candidate ait init', ['init', '--json']),
-      command('candidate task start', ['task', 'start', '--from', 'docs/sprints/clean_host.md#clean-host/first-land',
-        '--intent', 'Prove exact clean-host first land', '--json'], { task_id: task, edit_root_source: 'managed',
-        edit_root: worktree, head_snapshot_id: receipt.pre_land_target_snapshot_id }),
-      command('candidate task finish', ['task', 'finish', task, '--message', 'Clean-host first Snapshot', '--local', '--json', '--full'], closeout(false), 2, worktree),
-      command('candidate integrated Snapshot show', ['snapshot', 'show', snapshot, '--json'], {
-        snapshot_id: snapshot, parent_snapshot_id: receipt.pre_land_target_snapshot_id, files: closeout(false).auto_snapshot.files }),
-      command('candidate task finish closeout resume', ['task', 'finish', task, '--local', '--json', '--full'], closeout(true), 2)] };
+    error: { category: 'lifecycle_failure' }, commands: [
+      command('candidate ait init', args(['init']), { repo_root: repository }, 0, repository, operation('init')),
+      command('candidate task start', args(['task', 'start', '--from', 'docs/sprints/clean_host.md#clean-host/first-land',
+        '--intent', 'Prove exact clean-host first land']), start, 0, repository, operation('task.start')),
+      command('candidate task finish', args(['task', 'finish', task, '--message', 'Clean-host first Snapshot', '--local'], true),
+        finish(false), 2, worktree, operation('task.finish')),
+      command('candidate integrated Snapshot show', args([compact ? 'commit' : 'snapshot', 'show', snapshot]),
+        shown, 0, repository, operation('commit.show')),
+      command('candidate task finish closeout resume', args(['task', 'finish', task, '--local'], true),
+        finish(true), 2, repository, operation('task.finish'))] };
 }
 // VM realm arrays must share the guard's realm for strict deep comparisons.
 const inside = value => vm.runInContext('(' + JSON.stringify(value) + ')', sandbox);
 const selected = selectOriginal(inside(phase()), inside(row));
 assert.equal(selected.task, task);
+assert(phase(true).commands[1].stdout_tail.length > 4096);
+assert.equal(selectOriginal(inside(phase(true)), inside(row), compactContract).task, task);
+for (const mutate of [
+  p => { p.commands[2].command += ' --json'; },
+  p => { p.commands[1].stdout_tail = p.commands[1].stdout_tail.slice(-4096); },
+  p => { p.commands[1].stdout_tail = '{}\n{}\n'; p.commands[1].stdout_sha256 = hash(p.commands[1].stdout_tail); },
+  p => { p.commands[2].stdout_tail = wire('task.finish', { ...compactCloseout(false), result_commit_id: publicId(receipt.pre_land_target_snapshot_id) }, 2);
+    p.commands[2].stdout_sha256 = hash(p.commands[2].stdout_tail); },
+  p => { p.commands[3].command = commandText(cli, ['commit', 'show', receipt.pre_land_target_snapshot_id]); },
+  p => { p.commands[4].stdout_tail = wire('task.finish', compactCloseout(true)); p.commands[4].stdout_sha256 = hash(p.commands[4].stdout_tail); },
+]) {
+  const changed = phase(true); mutate(changed);
+  assert.throws(() => selectOriginal(inside(changed), inside(row), compactContract));
+}
 for (const mutate of [p => { p.status = 'pass'; }, p => { p.commands.at(-1).exit_status = 0; },
   p => { p.commands[2].exit_status = 0; }, p => { p.commands[2].cwd = repository; },
   p => { p.commands.at(-1).command += ' --message changed'; },
@@ -1149,10 +1316,10 @@ for (const mutate of [v => { v.task_id = 'LT-0002'; }, v => { v.target_line = 'o
   v => { v.main_seed_sync.baseline_seed_snapshot_id = snapshot; }, v => { v.main_seed_sync.refresh_strategy = 'already_aligned'; },
   v => { v.main_seed_sync.error = v.main_seed_sync.error.replace('os error 13', 'os error 1'); },
   v => { v.main_seed_sync.path = '/other/main-seed'; }]) {
-  const changed = closeout(true); mutate(changed); assert.throws(() => validateCloseout(inside(changed), selected, true));
+  const changed = closeout(true); mutate(changed); assert.throws(() => validateMacSeedCloseout(inside(changed), selected, true));
 }
 const success = closeout(true); success.closeout_status = 'complete'; success.main_seed_sync.status = 'refreshed';
-validateCloseout(inside(success), selected, true, false);
+validateMacSeedCloseout(inside(success), selected, true, false);
 const pid = 4567;
 const rename = [`LOADED pid=${pid} euid=501 egid=20 executable=${cli}`,
   `RENAME pid=${pid} euid=501 egid=20 sfd=-2 src=${path.dirname(seed)}/.main-seed.tmp-4567-20261030T001313Z dfd=-2 dst=${seed}`,
@@ -1165,24 +1332,33 @@ for (const text of [rename.replace(`LOADED pid=${pid}`, 'LOADED pid=1'),
   rename.replace('/.main-seed.tmp-', '/other-'), rename.replace(`executable=${cli}`, 'executable=/other/ait')]) {
   assert.throws(() => validateObservation(text, pid, cli, seed));
 }
-assert.equal((js.match(/probe\('commands', cli, \['task', 'finish'/g) ?? []).length, 1);
+assert.equal((js.match(/probe\('commands', cli, outputArgs\(\['task', 'finish'/g) ?? []).length, 1);
 assert(!js.includes('mkdtempSync') && !js.includes('chmodSync') && !js.includes('exerciseLifecycle'));
 console.log('Same-context observation guards reject changed authority, unsafe closeout, wrong branch and unavailable capture; ordinary enforcement preserved');
 // Execute the complete inline orchestration with controlled child/filesystem
 // boundaries. This proves ordering and result preservation, not hosted capture.
 function runtime(options = {}) {
-  const p = phase(), bytes = Buffer.from('landed fixture\n');
+  const { compact } = options;
+  const p = phase(compact), bytes = Buffer.from('landed fixture\n');
   const files = [{ path: 'first-land.txt', sha256: createHash('sha256').update(bytes).digest('hex'), mode: '0o644' }];
   for (const item of p.commands) {
-    const value = JSON.parse(item.stdout_tail);
+    const envelope = JSON.parse(item.stdout_tail);
+    const value = compact ? envelope.data : envelope;
     if (value.auto_snapshot) value.auto_snapshot.files = files;
+    if (value.auto_commit) value.auto_commit.files = files;
     if (item.label === 'candidate integrated Snapshot show') value.files = files;
-    item.stdout_tail = JSON.stringify(value);
+    item.stdout_tail = JSON.stringify(envelope) + (compact ? '\n' : '');
     item.stdout_sha256 = createHash('sha256').update(item.stdout_tail).digest('hex');
   }
-  const assetBytes = Buffer.from('exact frozen CLI'), assetDigest = createHash('sha256').update(assetBytes).digest('hex');
-  const authority = { release: { id: 'REL-FAM-0123456789ABCDEF', version: '1.2.0', python_version: '1.2.0',
-    channel: 'stable', tag: 'v1.2.0', source_commit: 'b'.repeat(40) } };
+  const cliMetadata = { schema: 'ait.language-cli-inventory/v1', result_contract: compactContract,
+    source_path: 'rust/crates/ait-cli/src/main_app/cli_args.rs', source_sha256: 'a'.repeat(64),
+    commands: [], controls: { help: {}, version: {}, usage: {} } };
+  const assetBytes = Buffer.from(compact
+    ? 'AIT_CLI_METADATA_V1_BEGIN\0' + JSON.stringify(cliMetadata) + '\n\0AIT_CLI_METADATA_V1_END' : 'exact frozen CLI');
+  const assetDigest = createHash('sha256').update(assetBytes).digest('hex');
+  const version = compact ? '1.2.1' : '1.2.0';
+  const authority = { release: { id: 'REL-FAM-0123456789ABCDEF', version, python_version: version,
+    channel: 'stable', tag: 'v' + version, source_commit: 'b'.repeat(40) } };
   const status = { candidate: { stage_receipt_sha256: 'c'.repeat(64) } };
   const env = { RUNNER_TEMP: '/runner/temp', GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '1', GITHUB_JOB: 'install',
     ImageVersion: 'current', ImageOS: 'macos15', RUNNER_NAME: 'same-vm', AIT_SEED_OBSERVATION_ROW: 'github-arm',
@@ -1198,7 +1374,7 @@ function runtime(options = {}) {
     candidate_artifact_digest: options.wrongCandidate ? 'sha256:' + 'e'.repeat(64) : env.AIT_CLEAN_HOST_CANDIDATE_ARTIFACT_DIGEST };
   p.runner = { run_id: env.GITHUB_RUN_ID, run_attempt: '1', job: 'install', image_version: env.ImageVersion,
     image_os: env.ImageOS, runner_name: env.RUNNER_NAME, label: p.row.runner };
-  const assetName = `ait-1.2.0-${p.row.target}`;
+  const assetName = `ait-${version}-${p.row.target}`;
   p.observations = { github_assets: [{ name: assetName, source: 'frozen_candidate_stage', digest: 'sha256:' + assetDigest }] };
   const data = new Map(Object.entries({
     'evidence/install.json': JSON.stringify(p),
@@ -1213,7 +1389,7 @@ function runtime(options = {}) {
   const original = Buffer.from(data.get('evidence/install.json'));
   const calls = [], diagnostic = '/runner/temp/mac-seed-observation', proc = { platform: 'darwin', arch: 'arm64', env };
   const missing = file => Object.assign(new Error('not found: ' + file), { code: 'ENOENT' });
-  const context = vm.createContext({ assert, createHash, path, Buffer, process: proc,
+  const context = vm.createContext({ assert, createHash, path, Buffer, process: proc, embeddedCliContract, nativeCommitId,
     console: { log() {}, error() {} },
     readFileSync(file, encoding) { if (!data.has(file)) throw missing(file); return encoding ? data.get(file).toString() : data.get(file); },
     writeFileSync(file, text, settings) { data.set(file, Buffer.from((settings?.flag === 'a' ? data.get(file)?.toString() ?? '' : '') + text)); },
@@ -1249,30 +1425,41 @@ function runtime(options = {}) {
       if (command === cli) {
         assert.equal(settings.cwd, repository);
         if (args[0] !== 'task' || args[1] !== 'finish') assert.equal(settings.env.DYLD_INSERT_LIBRARIES, undefined);
-        if (args[0] === 'status') result.stdout = JSON.stringify({ current_line: 'main', head_snapshot_id: snapshot,
-          workspace_dirty: !!options.dirty, is_worktree: false, snapshot_count: 2 });
-        else if (args[0] === 'line') result.stdout = JSON.stringify({ head_snapshot_id: snapshot });
-        else if (args[0] === 'workflow') result.stdout = JSON.stringify({ status: 'completed', mutated: false,
-          findings: [], summary: { remaining_count: 0, total_finding_count: 0 },
-          inventory: { interrupted_operation_count: 0, worktree_count: 0, selected_change_count: 0 },
-          sources: { workspace_lock: { active: false } } });
-        else if (args[1] === 'show') result.stdout = JSON.stringify({ status: 'completed', local_finish: receipt });
-        else {
-          assert.deepEqual(args, vm.runInContext(JSON.stringify(['task', 'finish', task, '--local', '--json', '--full']), context));
+        if (compact) assert(!args.includes('--json') && !args.includes('--full'));
+        const encode = (operation, response) => compact ? wire(operation, response, result.status) : JSON.stringify(response);
+        if (args[0] === 'status') {
+          const identity = compact ? { current_branch: 'main', head_commit_id: publicId(snapshot), commit_count: 2 }
+            : { current_line: 'main', head_snapshot_id: snapshot, snapshot_count: 2 };
+          result.stdout = encode('status', { ...identity, workspace_dirty: !!options.dirty, is_worktree: false });
+        } else if (args[0] === (compact ? 'branch' : 'line')) {
+          result.stdout = encode('branch.show', compact ? { head_commit_id: publicId(snapshot), branch_name: 'main' }
+            : { head_snapshot_id: snapshot });
+        } else if (args[0] === 'workflow') {
+          result.stdout = encode('workflow.reconcile', { status: 'completed', mutated: false,
+            mode: 'dry_run', task_filter: task, receipts_created: 0,
+            findings: [], summary: { remaining_count: 0, total_finding_count: 0 },
+            inventory: { interrupted_operation_count: 0, worktree_count: 0, selected_change_count: 0 },
+            sources: { workspace_lock: { active: false } } });
+        } else if (args[1] === 'show') {
+          result.stdout = encode('task.show', { task_id: task, status: 'completed', local_finish: receipt });
+        } else {
+          const expected = ['task', 'finish', task, '--local', ...(compact ? [] : ['--json', '--full'])];
+          assert.deepEqual(Array.from(args), expected);
           assert.equal(settings.env.DYLD_INSERT_LIBRARIES, diagnostic + '/rename-observer.dylib');
           assert.equal(settings.env.CORE_SEED_RENAME_LOG, diagnostic + '/rename.log');
           result.status = options.success ? 0 : 2;
-          const response = closeout(true);
+          const response = compact ? compactCloseout(true) : closeout(true);
           if (options.success) { response.closeout_status = 'complete'; response.main_seed_sync.status = 'refreshed'; }
           if (options.childUnavailable) response.main_seed_sync = { status: 'skipped', reason: 'managed_ephemeral_root_unavailable' };
-          result.stdout = JSON.stringify(response);
+          result.stdout = encode('task.finish', response);
           if (!options.noCapture) data.set(diagnostic + '/rename.log', Buffer.from(rename));
         }
       }
       return result;
     },
   });
-  vm.runInContext(js.slice(js.indexOf('const digest =')), context);
+  installResultReader(context);
+  vm.runInContext(closeoutSource + js.slice(js.indexOf('const digest =')), context);
   const attempts = calls.filter(call => call.command === cli && call.args[0] === 'task' && call.args[1] === 'finish');
   assert.deepEqual(data.get('evidence/install.json'), original);
   assert.equal(JSON.parse(data.get('evidence/install.json')).status, 'fail');
@@ -1301,7 +1488,9 @@ function runtime(options = {}) {
   }
   return { attempts: attempts.length, exitCode: proc.exitCode ?? 0 };
 }
-for (const options of [{}, { unsetPython: true }, { success: true }]) assert.deepEqual(runtime(options), { attempts: 1, exitCode: 0 });
+for (const options of [{}, { unsetPython: true }, { success: true }, { compact: true }, { compact: true, success: true }]) {
+  assert.deepEqual(runtime(options), { attempts: 1, exitCode: 0 });
+}
 for (const options of [{ wrongCandidate: true }, { noRam: true }, { dirty: true }, { writer: true }, { compileFailure: true },
   { discoveryMismatch: true }, { discoveryFailure: true }, { invalidPlist: true }, { readonlyRam: true },
   { nonRam: true }, { wrongMount: true }, { missingParser: true }, { invalidParserJson: true }]) {

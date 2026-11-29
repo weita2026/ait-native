@@ -350,12 +350,16 @@ fn run(reset: bool) {
             .unwrap()["count"],
         0
     );
-    let mut fresh_args = vec![
-        "workflow", "ready", &task, "--apply", "--remote", "origin", "--json", "--full",
+    let fresh_args = [
+        "workflow",
+        "ready",
+        &task,
+        "--apply",
+        "--remote",
+        "origin",
+        "--summary",
+        "original sealed summary",
     ];
-    if reset {
-        fresh_args.extend(["--summary", "original sealed summary"]);
-    }
     let mut fresh_process = ChildProcess(Some(
         command(&fixture.root, &fresh_args)
             .stdout(Stdio::piped())
@@ -391,13 +395,11 @@ fn run(reset: bool) {
     }
     let pending = pending.expect("fresh CLI did not select its native package Job");
     assert_eq!(pending["package_execution"]["ci_state"], "queued");
-    let mut identity = pending["package_execution"]["expected_identity"].clone();
-    let mut pin = fixture.identity(&identity, "routed.identity.json");
+    let queued_identity = pending["package_execution"]["expected_identity"].clone();
     assert_eq!(
         pending["package_execution"]["author_mode"], MODE,
         "{pending}"
     );
-    assert_eq!(pending["package_execution"]["expected_identity"], identity);
     let mut original_snapshots = fixture.snapshots();
     let original_task = fixture.task(&task);
 
@@ -422,11 +424,15 @@ fn run(reset: bool) {
     assert_eq!(done["package_execution"]["author_mode"], MODE);
     let fresh = output_json(&fresh_process.output());
     assert_eq!(fresh["next_action"]["code"], "done", "{fresh}");
-    assert_eq!(fresh["expected_identity"], identity);
+    let mut identity = fresh["expected_identity"].clone();
+    assert_eq!(super::result_reader::native_pin(&identity), queued_identity);
+    assert_eq!(identity["target_branch"], "main");
+    assert_eq!(identity["target_branch_id"], "LNE-00000001");
+    let mut pin = fixture.identity(&identity, "routed.identity.json");
     defaults(&fixture, false, "human_only");
     let conflict = ready(&fixture, &task, Some(&pin), Some("human_only"));
     assert!(!conflict.status.success());
-    assert!(String::from_utf8_lossy(&conflict.stderr).contains("sealed package"));
+    assert!(super::result_reader::error_text(&conflict).contains("sealed package"));
     assert_eq!(client.get_worker_job(key).unwrap(), done);
     let resumed = output_json(&ready(&fixture, &task, Some(&pin), None));
     assert_eq!(resumed["next_action"]["code"], "done", "{resumed}");
@@ -441,7 +447,7 @@ fn run(reset: bool) {
     assert!(client.get_worker_job(key).unwrap()["job"]["patchset_index"].is_null());
 
     let retired_pin = if reset {
-        let old_identity = identity.clone();
+        let old_identity = super::result_reader::native_pin(&identity);
         let old_pin = pin.clone();
         let (later, edit) = fixture.start("later-after-original-ci");
         fs::write(edit.join("later.txt"), "must remain Local after reset\n").unwrap();
@@ -464,8 +470,6 @@ fn run(reset: bool) {
                 "origin",
                 "--expected-identity",
                 old_pin.to_str().unwrap(),
-                "--json",
-                "--full",
             ],
         ));
         assert_ne!(readonly["next_action"]["code"], "done");
@@ -492,8 +496,6 @@ fn run(reset: bool) {
                     "origin",
                     "--expected-identity",
                     old_pin.to_str().unwrap(),
-                    "--json",
-                    "--full",
                 ],
             )
             .stdout(Stdio::piped())
@@ -560,10 +562,22 @@ fn run(reset: bool) {
         );
         let replaced = output_json(&replacement_process.output());
         assert_eq!(replaced["next_action"]["code"], "done", "{replaced}");
-        assert_eq!(replaced["expected_identity"], new_identity);
+        let replaced_identity = &replaced["expected_identity"];
+        assert_eq!(
+            super::result_reader::native_pin(replaced_identity),
+            new_identity
+        );
+        assert_eq!(
+            replaced_identity["target_branch"],
+            identity["target_branch"]
+        );
+        assert_eq!(
+            replaced_identity["target_branch_id"],
+            identity["target_branch_id"]
+        );
         let replay = output_json(&ready(&fixture, &task, Some(&old_pin), None));
-        assert_eq!(replay["expected_identity"], new_identity, "{replay}");
-        identity = new_identity;
+        assert_eq!(replay["expected_identity"], *replaced_identity, "{replay}");
+        identity = replaced_identity.clone();
         pin = fixture.identity(&identity, "replacement.identity.json");
         assert_eq!(fixture.snapshots(), original_snapshots);
         assert_eq!(fixture.task(&task), original_task);
@@ -589,7 +603,7 @@ fn run(reset: bool) {
     }
     let conflict = ready(&fixture, &task, Some(&pin), Some("human_only"));
     assert!(!conflict.status.success());
-    assert!(String::from_utf8_lossy(&conflict.stderr).contains("sealed mode"));
+    assert!(super::result_reader::error_text(&conflict).contains("sealed mode"));
     assert_eq!(
         client
             .list_worker_jobs(RepositoryIndex::new(0), None, 100)

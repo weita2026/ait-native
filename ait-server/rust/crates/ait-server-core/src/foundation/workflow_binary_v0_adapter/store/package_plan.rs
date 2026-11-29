@@ -13,7 +13,7 @@ pub(super) struct ResolvedChange {
 }
 pub(super) struct ResolvedEntry {
     pub task_index: u32,
-    pub receipt: Option<(WorkflowOwner, u32, String, JsonValue)>,
+    pub existing: bool,
     pub changes: Vec<ResolvedChange>,
 }
 pub(super) struct PackageConversion {
@@ -153,9 +153,19 @@ impl<'a, A: ReadV0> Snapshots<'a, A> {
         Ok(value)
     }
     fn ancestors(&mut self, id: &str) -> Result<BTreeSet<String>, String> {
+        self.ancestors_of([id])
+    }
+
+    fn ancestors_of<'b>(
+        &mut self,
+        roots: impl IntoIterator<Item = &'b str>,
+    ) -> Result<BTreeSet<String>, String> {
         let mut result = BTreeSet::new();
         let mut active = BTreeSet::new();
-        let mut pending = vec![(id.to_string(), false)];
+        let mut pending = roots
+            .into_iter()
+            .map(|id| (id.to_string(), false))
+            .collect::<Vec<_>>();
         while let Some((id, exiting)) = pending.pop() {
             if exiting {
                 active.remove(&id);
@@ -176,6 +186,188 @@ impl<'a, A: ReadV0> Snapshots<'a, A> {
         }
         Ok(result)
     }
+
+    fn first_parent_interval(&mut self, base: &str, tip: &str) -> Result<Vec<String>, String> {
+        let mut id = tip.to_string();
+        let mut seen = BTreeSet::new();
+        let mut interval = Vec::new();
+        while id != base {
+            if !seen.insert(id.clone()) {
+                return Err("Mixed main first-parent history is cyclic".into());
+            }
+            let parent = self
+                .get(&id)?
+                .parents
+                .into_iter()
+                .next()
+                .ok_or("Mixed main history does not reach its base on first parents")?;
+            interval.push(id);
+            id = parent;
+        }
+        Ok(interval)
+    }
+
+    fn introducing_edges(
+        &mut self,
+        interval: &[String],
+        side_tips: &BTreeSet<&str>,
+    ) -> Result<BTreeMap<String, (usize, String)>, String> {
+        let mut introductions = BTreeMap::new();
+        for id in interval {
+            let parents = self.get(id)?.parents;
+            if parents.len() < 2 {
+                continue;
+            }
+            if !self.incoming.contains_key(id) {
+                return Err(format!(
+                    "Mixed main merge {id} has no sealed ordered parents"
+                ));
+            }
+            let primary = self.ancestors(&parents[0])?;
+            for (ordinal, parent) in parents.iter().enumerate().skip(1) {
+                let secondary = self.ancestors(parent)?;
+                for &tip in side_tips {
+                    if secondary.contains(tip)
+                        && !primary.contains(tip)
+                        && introductions
+                            .insert(tip.to_string(), (ordinal, parent.clone()))
+                            .is_some()
+                    {
+                        return Err(format!(
+                            "Side receipt {tip} has ambiguous introducing merge parents"
+                        ));
+                    }
+                }
+            }
+        }
+        if introductions.len() != side_tips.len() {
+            return Err("A side receipt has no unique introducing merge on main".into());
+        }
+        Ok(introductions)
+    }
+}
+
+fn require_receipt_chain(entries: &[PackageHistoryEntry]) -> Result<(), String> {
+    if entries
+        .windows(2)
+        .any(|pair| pair[0].landed_snapshot_id != pair[1].pre_land_target_snapshot_id)
+    {
+        return Err("Original Local receipts are discontinuous".into());
+    }
+    Ok(())
+}
+
+fn is_pure_noop(entry: &PackageHistoryEntry) -> bool {
+    entry.pre_land_target_snapshot_id == entry.landed_snapshot_id
+        && entry.changes.is_empty()
+        && entry.snapshots.is_empty()
+}
+
+fn validate_mixed_sources<A: ReadV0>(
+    package: &WorkflowPackageManifest,
+    snapshots: &mut Snapshots<'_, A>,
+    tested_scope: &BTreeSet<String>,
+) -> Result<(), String> {
+    let Some(groups) = &package.side_history else {
+        return Ok(());
+    };
+    let tested = snapshots
+        .first_parent_interval(&package.base_snapshot_id, &package.revision_snapshot_id)?;
+    let main = &package.history_entries;
+    let original_base = &main[0].pre_land_target_snapshot_id;
+    let original_tip = &main
+        .last()
+        .expect("checked main history")
+        .landed_snapshot_id;
+    let original = snapshots.first_parent_interval(original_base, original_tip)?;
+    let mut original_order = original.iter().rev();
+    for (position, entry) in main.iter().enumerate() {
+        // Receipt advancement is independent of owned checkpoints. Empty-row
+        // admission and exact numeric ownership are validated separately.
+        if position + 1 < main.len()
+            && entry.pre_land_target_snapshot_id == entry.landed_snapshot_id
+        {
+            continue;
+        }
+        if !original_order.any(|id| id == &entry.landed_snapshot_id) {
+            return Err("A main receipt is outside its original first-parent interval".into());
+        }
+    }
+
+    let mut side_tips = BTreeSet::new();
+    for group in groups {
+        require_receipt_chain(&group.history_entries)?;
+        let mut has_advancing_source = false;
+        for entry in &group.history_entries {
+            if is_pure_noop(entry) {
+                continue;
+            }
+            let tip = entry.landed_snapshot_id.as_str();
+            let base = entry.pre_land_target_snapshot_id.as_str();
+            if !tested_scope.contains(tip)
+                || !side_tips.insert(tip)
+                || !snapshots.incoming.contains_key(tip)
+                || !entry
+                    .snapshots
+                    .iter()
+                    .any(|snapshot| snapshot.snapshot_id == tip)
+                || snapshots.first_parent_interval(base, tip)?.is_empty()
+            {
+                return Err(format!(
+                    "Side receipt {tip} lacks an exact advancing source in the tested DAG"
+                ));
+            }
+            let prior = snapshots.ancestors(base)?;
+            let landed = snapshots.ancestors(tip)?;
+            if entry.snapshots.iter().any(|snapshot| {
+                let id = &snapshot.snapshot_id;
+                !landed.contains(id) || prior.contains(id) || !tested_scope.contains(id)
+            }) {
+                return Err(format!(
+                    "Side receipt {tip} contains ownership outside its selected cutoff"
+                ));
+            }
+            has_advancing_source = true;
+        }
+        // A group's no-ops inherit its proven receipt chain and introducing
+        // merge. A prior-history anchor alone cannot establish a side group.
+        if !has_advancing_source {
+            return Err(
+                "Side history has no advancing source with a proven introducing merge".into(),
+            );
+        }
+    }
+    let tested_edges = snapshots.introducing_edges(&tested, &side_tips)?;
+    if original != tested && snapshots.introducing_edges(&original, &side_tips)? != tested_edges {
+        return Err("Tested main replay changed an original secondary merge parent".into());
+    }
+
+    let roots = std::iter::once(package.base_snapshot_id.as_str())
+        .chain(std::iter::once(package.revision_snapshot_id.as_str()))
+        .chain(package.publication_entries().flat_map(|entry| {
+            [
+                entry.pre_land_target_snapshot_id.as_str(),
+                entry.landed_snapshot_id.as_str(),
+            ]
+            .into_iter()
+            .chain(
+                entry
+                    .snapshots
+                    .iter()
+                    .map(|snapshot| snapshot.snapshot_id.as_str()),
+            )
+            .chain(
+                entry
+                    .changes
+                    .iter()
+                    .filter_map(|change| change.change["fork_snapshot_id"].as_str()),
+            )
+        }));
+    let required = snapshots.ancestors_of(roots)?;
+    if snapshots.incoming.keys().any(|id| !required.contains(id)) {
+        return Err("Mixed package includes unrelated Snapshot content".into());
+    }
+    Ok(())
 }
 fn snapshot_id(read: &impl ReadV0, index: u32) -> Result<String, String> {
     let record = ServerBinarySnapshotCodec::<2>::decode_record(
@@ -313,7 +505,16 @@ where
         let mut errors = prepared.binding_errors.clone();
         let mut selected = BTreeMap::new();
         // Decode only required source content; unrelated Snapshot records are not loaded.
-        for entry in &package.history_entries {
+        for entry in package.publication_entries() {
+            // Prior-history anchors may be outside the newly replayed scope.
+            // Resolve their numeric owners too, without transferring ownership.
+            if is_pure_noop(entry) {
+                if let Ok(value) = snapshots.get(&entry.landed_snapshot_id) {
+                    if let Some(index) = value.index {
+                        selected.insert(index, entry.landed_snapshot_id.clone());
+                    }
+                }
+            }
             for snapshot in &entry.snapshots {
                 match snapshots.get(&snapshot.snapshot_id) {
                     Ok(value) if value.created_at_s == snapshot.created_at_s => {
@@ -334,10 +535,28 @@ where
                 selected.insert(index, package.revision_snapshot_id.clone());
             }
         }
+        let prior_history = snapshots.ancestors(&package.base_snapshot_id);
+        let replay_scope = (|| -> Result<BTreeSet<String>, String> {
+            let base = prior_history.as_ref().map_err(Clone::clone)?;
+            let tested = snapshots.ancestors(&package.revision_snapshot_id)?;
+            if !tested.contains(&package.base_snapshot_id) {
+                return Err("Tested revision does not descend from package base".into());
+            }
+            Ok(tested.difference(base).cloned().collect())
+        })();
+        // A merge can retain previously mapped foreign ancestry without making
+        // it a source receipt in this target's new aggregate. Resolve its exact
+        // existing owner in the same pass; publication never relinks it.
+        if let Ok(scope) = &replay_scope {
+            for id in scope {
+                if let Some(index) = snapshots.get(id)?.index {
+                    selected.insert(index, id.clone());
+                }
+            }
+        }
         // There is no content-owner secondary index in v0. One required family
         // traversal resolves all selected owners, rather than a proof per Snapshot.
         let mut owners = BTreeMap::new();
-        let mut selected_links = BTreeMap::new();
         let mut owner_counts = BTreeMap::<u32, usize>::new();
         for i in 0..read
             .record_count_v0(WorkflowBinaryV0Codec::snapshot_link_file())
@@ -353,7 +572,6 @@ where
             let Some(id) = selected.get(&link.content_snapshot_index) else {
                 continue;
             };
-            selected_links.insert(link.content_snapshot_index, link);
             let owner = if let Some(change) = link.change_index_plus1.checked_sub(1) {
                 let record = self.read_change(read, change).map_err(|e| e.to_string())?;
                 if record.task_index != link.task_index || record.remote_meta & 1 != 0 {
@@ -382,18 +600,44 @@ where
         let mut entries = Vec::new();
         let mut plan_owners = BTreeMap::new();
         let mut task_owners = BTreeSet::new();
-        let mut previous_receipt = None;
+        let mut chain_anchors = BTreeSet::new();
+        if let Err(error) = require_receipt_chain(&package.history_entries) {
+            errors.push(error);
+        }
         let mut attestation_slots = 64;
-        let mut next_patchset = read
+        let next_patchset = read
             .record_count_v0(WorkflowBinaryV0Codec::patchset_file())
             .map_err(|e| e.to_string())?;
-        let mut receipt_rows = Vec::new();
-        for (position, (entry, &binding)) in package
+        let final_task = &package
             .history_entries
-            .iter()
+            .last()
+            .expect("checked history")
+            .local_task_id;
+        let main_start = prepared.bindings.len() - package.history_entries.len();
+        let mixed_main_history = if package.side_history.is_some() {
+            let primary = snapshots
+                .first_parent_interval(&package.base_snapshot_id, &package.revision_snapshot_id)?;
+            let ancestry = snapshots.ancestors(&package.revision_snapshot_id)?;
+            Some((primary, ancestry))
+        } else {
+            None
+        };
+        let replays_main = package.history_entries[0].pre_land_target_snapshot_id
+            != package.base_snapshot_id
+            || package
+                .history_entries
+                .last()
+                .expect("checked history")
+                .landed_snapshot_id
+                != package.revision_snapshot_id;
+        for (position, (entry, &binding)) in package
+            .publication_entries()
             .zip(&prepared.bindings)
             .enumerate()
         {
+            let main_history = mixed_main_history
+                .as_ref()
+                .filter(|_| position >= main_start);
             let result = (|| -> Result<ResolvedEntry, String> {
                 let task_payload = V0TaskPayload {
                     title: Self::required_text(&entry.task, "title")?,
@@ -412,46 +656,60 @@ where
                     .transpose()?;
                 for snapshot in &entry.snapshots {
                     if let Some(owner) = owners.get(&snapshot.snapshot_id) {
+                        if entry.expected_remote_task_id.is_none() {
+                            return Err("SOURCE_MAPPING_UNAVAILABLE: existing source ownership requires its explicit Remote Task mapping".into());
+                        }
                         if known.is_some_and(|task| task != owner.task_index) {
                             return Err("Source Task exact numeric owners conflict".into());
                         }
                         known = Some(owner.task_index);
                     }
                 }
-                if known.is_none() && entry.snapshots.is_empty() {
+                let intermediate_noop = is_pure_noop(entry) && &entry.local_task_id != final_task;
+                snapshots.get(&entry.pre_land_target_snapshot_id)?;
+                let landed = snapshots.get(&entry.landed_snapshot_id)?;
+                if known.is_none() && entry.snapshots.is_empty() && !intermediate_noop {
                     return Err("Source Task has no Snapshot anchor or exact mapping".into());
+                }
+                if intermediate_noop {
+                    let anchor = &entry.landed_snapshot_id;
+                    if !chain_anchors.contains(anchor)
+                        && !(landed.index.is_some()
+                            && prior_history
+                                .as_ref()
+                                .is_ok_and(|prior| prior.contains(anchor)))
+                    {
+                        return Err("Pure no-op source has no validated chain anchor".into());
+                    }
+                    if known.is_some_and(|task| {
+                        owners
+                            .get(anchor)
+                            .is_some_and(|owner| owner.task_index == task)
+                    }) {
+                        return Err("Pure no-op source aliases its anchor author Task".into());
+                    }
                 }
                 let rows = entry.snapshots.iter().map(|s| Ok(json!({"snapshot_id":s.snapshot_id,"parent_snapshot_ids":snapshots.get(&s.snapshot_id)?.parents}))).collect::<Result<Vec<_>, String>>()?;
                 crate::foundation::workflow_package::validate_snapshot_order(&rows)?;
-                let original_base = snapshots.get(&entry.pre_land_target_snapshot_id)?;
-                let original_revision = snapshots.get(&entry.landed_snapshot_id)?;
                 let original_scope = snapshots.ancestors(&entry.landed_snapshot_id)?;
                 if !original_scope.contains(&entry.pre_land_target_snapshot_id) {
                     return Err("Original receipt endpoints do not form a content chain".into());
                 }
-                let receipt = known
-                    .map(|task| {
-                        self.package_reusable_receipt(
-                            read,
-                            entry,
-                            binding,
-                            &package.target_line,
-                            (
-                                original_base
-                                    .index
-                                    .ok_or("Published original base is missing")?,
-                                original_revision
-                                    .index
-                                    .ok_or("Published original revision is missing")?,
-                            ),
-                            task,
-                            &selected_links,
-                        )
-                    })
-                    .transpose()?
-                    .flatten();
-                if known.is_some() && receipt.is_none() {
-                    return Err("Known Remote Task has no exact original Local receipt".into());
+                if let Some((tested_primary, _)) = main_history {
+                    let prior = snapshots.ancestors(&entry.pre_land_target_snapshot_id)?;
+                    for snapshot in &entry.snapshots {
+                        let id = &snapshot.snapshot_id;
+                        let original = original_scope.contains(id) && !prior.contains(id);
+                        let replayed = replays_main && tested_primary.contains(id);
+                        // The mapped-owner checks below validate the exact stored Task and
+                        // optional Change for a detached checkpoint.
+                        if !original && !replayed && !owners.contains_key(id) {
+                            return Err(format!("Main source Snapshot {id} is outside its original and tested history"));
+                        }
+                    }
+                }
+                if let Some(task) = known {
+                    self.require_package_source_task(read, entry, binding, task)?;
                 }
                 let task_index = if let Some(task) = known {
                     task
@@ -475,7 +733,7 @@ where
                 {
                     return Err("Source Plan binding already owns another Task".into());
                 }
-                let final_entry = position + 1 == package.history_entries.len();
+                let final_entry = &entry.local_task_id == final_task;
                 let terminal = known
                     .map(|task| {
                         self.read_task(read, task)
@@ -553,8 +811,23 @@ where
                             return Err("Distinct source Changes alias one Remote Change".into());
                         }
                         proven_lines.insert(base.clone());
-                    } else if !anchored {
-                        return Err("New source Change has no owned Snapshot anchor".into());
+                    } else {
+                        if !anchored {
+                            return Err("New source Change has no owned Snapshot anchor".into());
+                        }
+                        if package.side_history.is_some()
+                            && !original_scope.contains(&fork)
+                            && !main_history.is_some_and(|(_, tested)| tested.contains(&fork))
+                        {
+                            let source = if main_history.is_some() {
+                                "main"
+                            } else {
+                                "side"
+                            };
+                            return Err(format!(
+                                "Mixed {source} Change fork {fork} is outside its proven history"
+                            ));
+                        }
                     }
                     changes.push(ResolvedChange {
                         existing: owner,
@@ -621,7 +894,7 @@ where
                     })
                     .transpose()?
                     .unwrap_or(0);
-                let new_patchsets = usize::from(receipt.is_none()) + usize::from(final_entry);
+                let new_patchsets = usize::from(final_entry);
                 if allocated_patchsets + new_patchsets > 64 {
                     return Err("Patchset64/Task capacity exhausted".into());
                 }
@@ -630,6 +903,11 @@ where
                     .iter()
                     .filter(|s| !owners.contains_key(&s.snapshot_id))
                     .count();
+                if terminal && new_links != 0 {
+                    return Err(
+                        "A terminal published source cannot acquire new Snapshot ownership".into(),
+                    );
+                }
                 let allocated_links = known
                     .map(|t| {
                         ordinal(read, t, "task_snapshot_index.bin")
@@ -677,87 +955,42 @@ where
                         return Err("Final aggregate Snapshot has no exact final source Task ownership; no-op form is unsupported".into());
                     }
                 }
-                let task_id = self.task_id(task_index);
-                let local = json!({"contract":"ait-local-land-receipt/v2","local_task_id":entry.local_task_id,"local_change_id":null,"local_change_ref":null,"task_id":task_id,"change_ref":null,"target_line":package.target_line,"pre_land_target_snapshot_id":entry.pre_land_target_snapshot_id,"landed_snapshot_id":entry.landed_snapshot_id,"landed_at_s":entry.landed_at_s,"source_kind":"imported_local_land_receipt"});
-                let (receipt_owner, receipt_index, receipt_id, local) =
-                    if let Some((owner, index, id, local)) = &receipt {
-                        (*owner, *index, id.clone(), local.clone())
-                    } else {
-                        u16::try_from(
-                            WorkflowBinaryV0Codec::encode_single_text_payload(
-                                &format!(
-                                    "{LOCAL_LAND_RECEIPT_SUMMARY_PREFIX}{}",
-                                    serde_json::to_string(&local).map_err(|e| e.to_string())?
-                                ),
-                                "Patchset summary",
-                            )
-                            .map_err(|e| e.to_string())?
-                            .len(),
-                        )
-                        .map_err(|_| "Source receipt summary exceeds u16 byte capacity")?;
-                        let index = next_patchset;
-                        next_patchset = next_patchset
-                            .checked_add(1)
-                            .ok_or("Patchset physical u32 capacity exhausted")?;
-                        (
-                            WorkflowOwner {
-                                task_index,
-                                change: None,
-                            },
-                            index,
-                            format!("{task_id}/P-01"),
-                            local,
-                        )
-                    };
-                receipt_rows.push(json!({"local_task_id":entry.local_task_id,"local_change_id":local["local_change_id"],"local_change_ref":local["local_change_ref"],"task_index":task_index,"task_id":task_id,"change_index":receipt_owner.change.map(|(i,_)|i),"change_ref":receipt_owner.change.map(|(_,r)|self.change_ref(task_index,r.change_ordinal)),"receipt_patchset_index":receipt_index,"receipt_patchset_id":receipt_id,"pre_land_target_snapshot_id":entry.pre_land_target_snapshot_id,"landed_snapshot_id":entry.landed_snapshot_id,"landed_at_s":entry.landed_at_s,"snapshot_link_count":entry.snapshots.len()}));
                 Ok(ResolvedEntry {
                     task_index,
-                    receipt,
+                    existing: known.is_some(),
                     changes,
                 })
             })();
-            if previous_receipt
-                .is_some_and(|previous: &String| previous != &entry.pre_land_target_snapshot_id)
-            {
-                errors.push("Original Local receipts are discontinuous".into());
-            }
-            previous_receipt = Some(&entry.landed_snapshot_id);
             match result {
-                Ok(entry) => entries.push(entry),
+                Ok(resolved) => {
+                    if entry
+                        .snapshots
+                        .iter()
+                        .any(|s| s.snapshot_id == entry.landed_snapshot_id)
+                        || owners
+                            .get(&entry.landed_snapshot_id)
+                            .is_some_and(|owner| owner.task_index == resolved.task_index)
+                    {
+                        chain_anchors.insert(entry.landed_snapshot_id.clone());
+                    }
+                    entries.push(resolved);
+                }
                 Err(e) => errors.push(format!("{}: {e}", entry.local_task_id)),
             }
         }
-        // Replay is a single-parent chain. Original metadata above may have
-        // several ordered parents, without flattening or changing authoring data.
+        // The tested DAG preserves every ordered parent. New source membership
+        // and existing dependency ownership are separate from receipt reuse.
         let replay = (|| -> Result<(), String> {
-            let base = snapshots.ancestors(&package.base_snapshot_id)?;
-            if !snapshots
-                .ancestors(&package.revision_snapshot_id)?
-                .contains(&package.base_snapshot_id)
-            {
-                return Err("Tested revision does not descend from package base".into());
-            }
+            let scope = replay_scope.as_ref().map_err(Clone::clone)?;
+            validate_mixed_sources(package, &mut snapshots, scope)?;
             let source = package
-                .history_entries
-                .iter()
+                .publication_entries()
                 .flat_map(|e| e.snapshots.iter().map(|s| s.snapshot_id.as_str()))
                 .collect::<BTreeSet<_>>();
-            let mut cursor = package.revision_snapshot_id.clone();
-            let mut seen = BTreeSet::new();
-            while !base.contains(&cursor) {
-                if !seen.insert(cursor.clone())
-                    || (!source.contains(cursor.as_str())
-                        && !owners
-                            .get(&cursor)
-                            .is_some_and(|owner| task_owners.contains(&owner.task_index)))
-                {
-                    return Err("Tested replay lacks explicit source ownership".into());
+            for id in scope {
+                if !source.contains(id.as_str()) && !owners.contains_key(id) {
+                    return Err(format!("UNMAPPED_INTEGRATION_SOURCE: Snapshot {id} has no explicit package source or existing Remote owner; publish its original target history before integration"));
                 }
-                let parents = snapshots.get(&cursor)?.parents;
-                if parents.len() != 1 {
-                    return Err("Tested replay requires a single-parent chain".into());
-                }
-                cursor = parents[0].clone();
             }
             let target =
                 line(read, package.target_line.trim())?.ok_or("Package target Line is missing")?;
@@ -785,8 +1018,7 @@ where
             .filter(|change| change.existing.is_none())
             .count();
         let new_links = package
-            .history_entries
-            .iter()
+            .publication_entries()
             .flat_map(|entry| &entry.snapshots)
             .filter(|snapshot| !owners.contains_key(&snapshot.snapshot_id))
             .count();
@@ -827,30 +1059,6 @@ where
         }
         if next_patchset.checked_add(1).is_none() {
             errors.push("Final Patchset physical u32 capacity exhausted".into());
-        }
-        if let Some(owner) = entries
-            .last()
-            .filter(|_| entries.len() == package.history_entries.len())
-        {
-            let ordinal = if owner.receipt.is_some() {
-                self.next_task_patchset_ordinal(read, owner.task_index)?
-            } else {
-                1
-            };
-            let task_id = self.task_id(owner.task_index);
-            let patchset_id = format!("{task_id}/P-{:02}", ordinal + 1);
-            let manifest = json!({"contract":"ait-history-promotion/v3","idempotency_key":format!("workflow-package:{}:{}", "0".repeat(64), u32::MAX),"request_sha256":prepared.fingerprint,"target_line":package.target_line,"base_snapshot_id":package.base_snapshot_id,"revision_snapshot_id":package.revision_snapshot_id,"display_summary":package.summary,"entries":receipt_rows,"aggregate":{"task_index":owner.task_index,"task_id":task_id,"change_index":null,"change_ref":null,"patchset_index":next_patchset,"patchset_id":patchset_id}});
-            let summary = format!(
-                "{HISTORY_PROMOTION_SUMMARY_PREFIX}{}",
-                serde_json::to_string(&manifest).map_err(|e| e.to_string())?
-            );
-            if WorkflowBinaryV0Codec::encode_single_text_payload(&summary, "Patchset summary")
-                .map_err(|e| e.to_string())?
-                .len()
-                > usize::from(u16::MAX)
-            {
-                errors.push("Aggregate summary exceeds u16 byte capacity".into());
-            }
         }
         if !errors.is_empty() {
             errors.truncate(16);

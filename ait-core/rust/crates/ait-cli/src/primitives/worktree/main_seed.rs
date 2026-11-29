@@ -766,7 +766,9 @@ fn trace_failed_seed_rename(source: &Path, target: &Path, error: &std::io::Error
     use std::os::macos::fs::MetadataExt as _;
     use std::os::unix::fs::MetadataExt as _;
 
-    eprintln!(
+    ait_core::native_diagnostic!(
+        "warning",
+        "worktree_seed",
         "main-seed rename failed: source={} target={} kind={:?} raw_os_error={:?}: {error}",
         source.display(),
         target.display(),
@@ -782,7 +784,9 @@ fn trace_failed_seed_rename(source: &Path, target: &Path, error: &std::io::Error
     for (label, path) in paths {
         let Some(path) = path else { continue };
         match fs::symlink_metadata(path) {
-            Ok(metadata) => eprintln!(
+            Ok(metadata) => ait_core::native_diagnostic!(
+                "warning",
+                "worktree_seed",
                 "{label}={} mode={:#o} uid={} gid={} flags={:#x} symlink={}",
                 path.display(),
                 metadata.mode(),
@@ -791,7 +795,12 @@ fn trace_failed_seed_rename(source: &Path, target: &Path, error: &std::io::Error
                 metadata.st_flags(),
                 metadata.file_type().is_symlink(),
             ),
-            Err(error) => eprintln!("{label}={}: metadata error: {error}", path.display()),
+            Err(error) => ait_core::native_diagnostic!(
+                "warning",
+                "worktree_seed",
+                "{label}={}: metadata error: {error}",
+                path.display()
+            ),
         }
     }
     // Keep ACLs and extended attributes in the failing operation's original stream.
@@ -801,13 +810,19 @@ fn trace_failed_seed_rename(source: &Path, target: &Path, error: &std::io::Error
         .args(paths.into_iter().filter_map(|(_, path)| path))
         .output()
     {
-        Ok(output) => eprintln!(
+        Ok(output) => ait_core::native_diagnostic!(
+            "warning",
+            "worktree_seed",
             "seed rename ACL/flags: status={:?}\n{}{}",
             output.status,
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr),
         ),
-        Err(error) => eprintln!("seed rename ACL/flags inspection failed: {error}"),
+        Err(error) => ait_core::native_diagnostic!(
+            "warning",
+            "worktree_seed",
+            "seed rename ACL/flags inspection failed: {error}"
+        ),
     }
 }
 

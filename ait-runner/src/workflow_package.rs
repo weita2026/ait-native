@@ -16,6 +16,8 @@ use crate::materialize::{
 };
 
 pub const WORKFLOW_PACKAGE_MEDIA_TYPE: &str = "application/vnd.ait.workflow-package.v1+zstd";
+pub const WORKFLOW_PACKAGE_V2_MEDIA_TYPE: &str = "application/vnd.ait.workflow-package.v2+zstd";
+pub(crate) const WORKFLOW_PACKAGE_V2_RUNNER_CONTRACT: &str = "ait.runner.workflow-package.v2";
 pub const MAX_WORKFLOW_PACKAGE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 const MAX_PACKAGE_MEMBERS: usize = 100_000;
@@ -23,9 +25,32 @@ const MAX_PACKAGE_MEMBERS: usize = 100_000;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkflowPackageReference {
     pub key: WorkerJobKey,
+    pub format: WorkflowPackageFormat,
     pub package_hash: String,
     pub base_snapshot_id: String,
     pub revision_snapshot_id: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkflowPackageFormat {
+    V1,
+    V2,
+}
+
+impl WorkflowPackageFormat {
+    pub fn media_type(self) -> &'static str {
+        match self {
+            Self::V1 => WORKFLOW_PACKAGE_MEDIA_TYPE,
+            Self::V2 => WORKFLOW_PACKAGE_V2_MEDIA_TYPE,
+        }
+    }
+
+    fn manifest_contract(self) -> &'static str {
+        match self {
+            Self::V1 => "workflow-package/v1",
+            Self::V2 => "workflow-package/v2",
+        }
+    }
 }
 
 pub(crate) fn materialize_workflow_package(
@@ -401,10 +426,12 @@ fn import_manifest(
         "content",
     ];
     if required.iter().any(|key| !object.contains_key(*key))
-        || object
-            .keys()
-            .any(|key| !required.contains(&key.as_str()) && key != "summary")
-        || manifest["contract"] != "workflow-package/v1"
+        || object.keys().any(|key| {
+            !required.contains(&key.as_str())
+                && key != "summary"
+                && !(source.format == WorkflowPackageFormat::V2 && key == "side_history")
+        })
+        || manifest["contract"] != source.format.manifest_contract()
         || manifest["repository_index"].as_u64()
             != Some(u64::from(source.key.repository_index.get()))
         || manifest["base_snapshot_id"] != source.base_snapshot_id
@@ -425,6 +452,9 @@ fn import_manifest(
         return Err(invalid(
             "package manifest identity or grammar does not match the claim",
         ));
+    }
+    if source.format == WorkflowPackageFormat::V2 {
+        validate_side_history(&manifest)?;
     }
     let content = manifest["content"]
         .as_object()
@@ -491,6 +521,51 @@ fn import_manifest(
 
 fn decode_error(error: std::io::Error) -> RunnerError {
     invalid(format!("invalid package archive: {error}"))
+}
+
+fn validate_side_history(manifest: &Value) -> Result<(), RunnerError> {
+    let groups = manifest["side_history"]
+        .as_array()
+        .filter(|groups| !groups.is_empty());
+    let mut count = manifest["history_entries"]
+        .as_array()
+        .expect("checked history")
+        .len();
+    let (Some(groups), "main", 1..=64) = (groups, manifest["target_line"].as_str().unwrap(), count)
+    else {
+        return Err(invalid(
+            "v2 requires main and nonempty main and side receipt arrays",
+        ));
+    };
+    let mut previous = None;
+    let mut names = BTreeSet::new();
+    for group in groups {
+        let index = group["local_line_index"]
+            .as_u64()
+            .and_then(|value| u32::try_from(value).ok());
+        let name = group["local_line_name"].as_str();
+        let entries = group["history_entries"].as_array();
+        let (Some(index), Some(name), Some(entries)) = (index, name, entries) else {
+            return Err(invalid("invalid v2 side receipt group"));
+        };
+        if group.as_object().is_none_or(|group| group.len() != 3)
+            || name.is_empty()
+            || name.trim() != name
+            || name == "main"
+            || !names.insert(name)
+            || previous.is_some_and(|last| last >= index)
+            || entries.is_empty()
+            || entries.iter().any(|entry| !entry.is_object())
+        {
+            return Err(invalid("invalid or unordered v2 side receipt group"));
+        }
+        count += entries.len();
+        if count > 64 {
+            return Err(invalid("v2 cannot exceed 64 source Task receipts"));
+        }
+        previous = Some(index);
+    }
+    Ok(())
 }
 fn invalid(message: impl Into<String>) -> RunnerError {
     RunnerError::InvalidRequest(format!("workflow_package: {}", message.into()))

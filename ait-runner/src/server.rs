@@ -17,6 +17,7 @@ use crate::protocol::{
     DELIVERY_CONTRACT, LEGACY_NATIVE_JOB_CONTRACT, MAX_REQUEST_BYTES, NATIVE_JOB_CONTRACT,
     NativeJobRequest, NativeResult, SourceSpec,
 };
+use crate::workflow_package::WORKFLOW_PACKAGE_V2_RUNNER_CONTRACT;
 use crate::{NativeExecutor, RunnerError};
 use crate::{RemotePackKind, RemoteSnapshotProvider, RemoteSnapshotReference};
 
@@ -476,7 +477,7 @@ impl ServerClient {
         let payload = self.binary_operation(
             &path,
             "claim",
-            json!({"accepted_runtime_contracts": [NATIVE_JOB_CONTRACT]}),
+            json!({"accepted_runtime_contracts": [NATIVE_JOB_CONTRACT, WORKFLOW_PACKAGE_V2_RUNNER_CONTRACT]}),
             None,
         )?;
         let claim =
@@ -502,7 +503,7 @@ impl ServerClient {
             json!({
                 "accepted_job_kinds": ACCEPTED_BINARY_JOB_KINDS,
                 "repository_indexes": repository_indexes,
-                "accepted_runtime_contracts": [NATIVE_JOB_CONTRACT],
+                "accepted_runtime_contracts": [NATIVE_JOB_CONTRACT, WORKFLOW_PACKAGE_V2_RUNNER_CONTRACT],
             }),
             None,
         )?;
@@ -1207,8 +1208,11 @@ fn parse_binary_claim_field(
         } if *repository_index == key.repository_index => {}
         SourceSpec::WorkflowPackage {
             repository_index, ..
+        }
+        | SourceSpec::WorkflowPackageV2 {
+            repository_index, ..
         } if *repository_index == key.repository_index && job_kind == 7 => {}
-        SourceSpec::WorkflowPackage { .. } => {
+        SourceSpec::WorkflowPackage { .. } | SourceSpec::WorkflowPackageV2 { .. } => {
             return Err(RunnerError::Server(
                 "workflow_package must match the claimed Repository and patchset.ci Job".into(),
             ));
@@ -1901,7 +1905,7 @@ mod tests {
         assert_eq!(requests[1].body["repository_indexes"], json!([1, 4]));
         assert_eq!(
             requests[1].body["accepted_runtime_contracts"],
-            json!([NATIVE_JOB_CONTRACT])
+            json!([NATIVE_JOB_CONTRACT, WORKFLOW_PACKAGE_V2_RUNNER_CONTRACT])
         );
         let encoded = requests[1].body.to_string();
         assert!(!encoded.contains("job_id"));

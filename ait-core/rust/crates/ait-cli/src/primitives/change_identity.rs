@@ -73,7 +73,7 @@ pub(super) fn select_task_change_reference(
             TaskChangeSelection::Finish => "finishable",
         };
         return Err(format!(
-            "Task {task_id} has multiple internal {kind} work records; no target was selected. Inspect `ait task audit {task_id} --json`."
+            "Task {task_id} has multiple internal {kind} work records; no target was selected. Inspect `ait task audit {task_id}`."
         ));
     }
     Ok(candidates.pop().map(|(reference, _)| reference))
@@ -170,9 +170,7 @@ fn resolve_task_change_input(
     let rows = change_list(repo, true, None)?;
     let rows = rows.as_array().ok_or("Change inventory must be an array")?;
     select_task_change_reference(rows, requested, selection)?.ok_or_else(|| {
-        format!(
-            "Task {requested} has no applicable work. Inspect `ait task audit {requested} --json`."
-        )
+        format!("Task {requested} has no applicable work. Inspect `ait task audit {requested}`.")
     })
 }
 

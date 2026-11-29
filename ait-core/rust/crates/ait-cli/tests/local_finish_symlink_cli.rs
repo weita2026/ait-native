@@ -2,6 +2,8 @@
 
 #[path = "support/native_home.rs"]
 mod native_home;
+#[path = "support/cli_result.rs"]
+mod result_reader;
 use serde_json::Value;
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
@@ -27,7 +29,9 @@ fn cli(root: &Path, args: &[&str]) -> Value {
         String::from_utf8_lossy(&output.stderr),
         String::from_utf8_lossy(&output.stdout)
     );
-    serde_json::from_slice(&output.stdout).unwrap()
+    serde_json::from_slice(&output.stdout)
+        .map(result_reader::data)
+        .unwrap()
 }
 
 fn assert_files(root: &Path) {
@@ -72,7 +76,7 @@ fn assert_files(root: &Path) {
 }
 
 fn snapshot_link_mode(edit: &Path, snapshot: &str) -> String {
-    let shown = cli(edit, &["snapshot", "show", snapshot, "--json"]);
+    let shown = cli(edit, &["snapshot", "show", snapshot]);
     let row = shown["files"]
         .as_array()
         .unwrap()
@@ -93,7 +97,7 @@ fn native_local_finish_and_next_task_preserve_symlinks_and_file_modes() {
     let root = temp.path().canonicalize().unwrap();
     let repo = root.join("repo");
     fs::create_dir(&repo).unwrap();
-    cli(&repo, &["init", "--json"]);
+    cli(&repo, &["init"]);
     cli(
         &repo,
         &[
@@ -111,7 +115,6 @@ fn native_local_finish_and_next_task_preserve_symlinks_and_file_modes() {
             "Symlink fixture",
             "--user-email",
             "symlink@example.test",
-            "--json",
         ],
     );
     let first_root = root.join("first");
@@ -127,11 +130,10 @@ fn native_local_finish_and_next_task_preserve_symlinks_and_file_modes() {
             "--edit-root",
             first_root.to_str().unwrap(),
             "--local",
-            "--json",
         ],
     );
     let first_task = first["task_id"].as_str().unwrap();
-    let edit = PathBuf::from(first["edit_root"].as_str().unwrap());
+    let edit = PathBuf::from(first["worktree"]["path"].as_str().unwrap());
     for (name, body, mode) in [
         ("secret.txt", "secret", 0o600),
         ("plain.txt", "plain\n", 0o644),
@@ -169,15 +171,11 @@ fn native_local_finish_and_next_task_preserve_symlinks_and_file_modes() {
             first_task,
             "--message",
             "Capture link fixture",
-            "--json",
         ],
     );
-    let snapshot = captured["snapshot_id"].as_str().unwrap();
+    let snapshot = captured["commit_id"].as_str().unwrap();
     let original_mode = snapshot_link_mode(&edit, snapshot);
-    cli(
-        &edit,
-        &["task", "finish", first_task, "--local", "--json", "--full"],
-    );
+    cli(&edit, &["task", "finish", first_task, "--local"]);
     assert_files(&repo);
 
     let next_root = root.join("next");
@@ -193,13 +191,12 @@ fn native_local_finish_and_next_task_preserve_symlinks_and_file_modes() {
             "--edit-root",
             next_root.to_str().unwrap(),
             "--local",
-            "--json",
         ],
     );
     let next_task = next["task_id"].as_str().unwrap();
-    let next_edit = PathBuf::from(next["edit_root"].as_str().unwrap());
+    let next_edit = PathBuf::from(next["worktree"]["path"].as_str().unwrap());
     assert_files(&next_edit);
-    let next_head = next["head_snapshot_id"].as_str().unwrap();
+    let next_head = next["worktree"]["head_commit_id"].as_str().unwrap();
     assert_eq!(next_head, snapshot);
     let unchanged = run(
         &next_edit,
@@ -209,11 +206,10 @@ fn native_local_finish_and_next_task_preserve_symlinks_and_file_modes() {
             next_task,
             "--message",
             "Capture unchanged links",
-            "--json",
         ],
     );
     assert!(!unchanged.status.success());
-    assert!(String::from_utf8_lossy(&unchanged.stderr).contains("workspace tree is unchanged"));
+    assert!(result_reader::error_text(&unchanged).contains("workspace tree is unchanged"));
     assert_eq!(snapshot_link_mode(&next_edit, next_head), original_mode);
     assert_files(&next_edit);
     assert_files(&repo);

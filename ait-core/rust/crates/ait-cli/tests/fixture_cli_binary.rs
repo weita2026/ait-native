@@ -4,6 +4,8 @@ mod cli_binary;
 mod native_home;
 #[path = "support/workflow_package_fixture.rs"]
 mod package_fixture;
+#[path = "support/cli_result.rs"]
+mod result_reader;
 #[path = "support/workflow_process.rs"]
 mod workflow_process;
 

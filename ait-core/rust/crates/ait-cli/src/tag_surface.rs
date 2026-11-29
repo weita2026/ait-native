@@ -18,6 +18,7 @@ pub struct TagCreateRequest {
 pub fn tag_create(repo: &RepoRuntime, request: TagCreateRequest) -> Result<JsonValue, String> {
     let (snapshot_id, source_line) = match normalized_text(request.snapshot_id.as_deref()) {
         Some(snapshot_id) => {
+            let snapshot_id = crate::commit_identity::native_commit_id(&snapshot_id)?;
             require_snapshot_exists(repo, &snapshot_id)?;
             (snapshot_id, None)
         }
@@ -66,10 +67,15 @@ pub fn tag_delete(repo: &RepoRuntime, name: &str) -> Result<JsonValue, String> {
 
 pub fn resolve_snapshot_ref(repo: &RepoRuntime, value: &str) -> Result<String, String> {
     let value =
-        normalized_text(Some(value)).ok_or_else(|| "snapshot ref must not be empty".to_string())?;
+        normalized_text(Some(value)).ok_or_else(|| "commit ref must not be empty".to_string())?;
     let snapshot_store = snapshot_store(repo)?;
-    let direct_lookup_error = match snapshot_exists_with_snapshot_store(&snapshot_store, &value) {
-        Ok(true) => return Ok(value),
+    let native = crate::commit_identity::native_commit_id(&value);
+    let direct_lookup_error = match native
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|id| snapshot_exists_with_snapshot_store(&snapshot_store, id))
+    {
+        Ok(true) => return native,
         Ok(false) => None,
         Err(error) => Some(error),
     };
@@ -78,12 +84,12 @@ pub fn resolve_snapshot_ref(repo: &RepoRuntime, value: &str) -> Result<String, S
         if let Some(error) = direct_lookup_error {
             return Err(error);
         }
-        return Err(format!("Unknown snapshot or tag: {value}"));
+        return Err(format!("Unknown commit or tag: {value}"));
     };
     if !snapshot_exists_with_snapshot_store(&snapshot_store, &tag.snapshot_id)? {
         return Err(format!(
-            "Tag {value} points to unavailable snapshot {}.",
-            tag.snapshot_id
+            "Tag {value} points to unavailable commit {}.",
+            crate::commit_identity::public_commit_id(&tag.snapshot_id)
         ));
     }
     Ok(tag.snapshot_id)
@@ -103,21 +109,24 @@ fn current_line_head_snapshot_id(repo: &RepoRuntime) -> Result<(String, String),
     let line_name = repo.current_line_name()?;
     let store = line_store(repo)?;
     let line = line_by_name_with_line_store(&store, &line_name)?
-        .ok_or_else(|| format!("Unknown current line: {line_name}"))?;
+        .ok_or_else(|| format!("Unknown current branch: {line_name}"))?;
     let snapshot_id = line
         .head_snapshot_id
-        .ok_or_else(|| format!("Current line {line_name} does not have a head snapshot."))?;
+        .ok_or_else(|| format!("Current branch {line_name} does not have a head commit."))?;
     Ok((line_name, snapshot_id))
 }
 
 fn require_snapshot_exists(repo: &RepoRuntime, snapshot_id: &str) -> Result<(), String> {
     let snapshot_id = normalized_text(Some(snapshot_id))
-        .ok_or_else(|| "snapshot_id must not be empty".to_string())?;
+        .ok_or_else(|| "commit_id must not be empty".to_string())?;
     let store = snapshot_store(repo)?;
     if snapshot_exists_with_snapshot_store(&store, &snapshot_id)? {
         Ok(())
     } else {
-        Err(format!("Unknown snapshot: {snapshot_id}"))
+        Err(format!(
+            "Unknown commit: {}",
+            crate::commit_identity::public_commit_id(&snapshot_id)
+        ))
     }
 }
 

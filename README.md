@@ -2,19 +2,21 @@
 
 **[English](README.md)** · [简体中文](README_CN.md) · [繁體中文](README_ZH.md)
 
+**AIT is a local-first version control system for teams of coding agents.**
+
+After the conversations end, maintainers can still trace a change on main to the request that prompted it and the commit that passed review.
+
 **Current stable: 1.2.0.**
 
 **Development target: 1.2.1.** Its source, consumer compatibility and final
 artifacts are being qualified. 1.2.1 packages and channel availability remain
 pending publication; installation examples below select published 1.2.0.
 
-**Turn parallel coding-agent sessions into verified, traceable Tasks.**
+**1.2.1 acceptance test for Task `LT-0003`**
 
-AIT is a local-first CLI for individual developers and maintainers who delegate
-code changes to agents and own the result. Connect each request to its isolated
-worktree, the revision that passed checks, and the history you need when a
-regression appears. Bring your own coding agent; keep intent and acceptance in
-your hands.
+- **Codex review.** The reviewer gave feedback on the change.
+- **OpenCode revision.** The developer revised it in the same Task.
+- **Same commit.** The reviewer approved `CMT-64E7D06BD661`. Local finish applied that same commit.
 
 [![Latest stable release](https://img.shields.io/github/v/release/weita2026/ait-native?label=stable)](https://github.com/weita2026/ait-native/releases)
 [![Documentation](https://img.shields.io/badge/docs-ait--native.dev-0ea5e9)](https://ait-native.dev/)
@@ -49,6 +51,30 @@ remain required. It retains these published 1.2.0 workflow boundaries:
 - **Chat integrations retired; source retained.** Standalone `ait-agent` and
   `ait-agent-worker` are excluded from 1.2.0. Agent Teams and core Python/Node
   bindings remain supported; source, licenses and historical releases remain.
+
+### Planned commit and branch commands
+
+The matching development release will use `commit` and `branch` as its public
+vocabulary. These examples are staged; published stable remains 1.2.0. Replace
+`TASK_ID` with the returned Task ID and `COMMIT_ID` with a commit ID. The migrated
+CLI displays `CMT-` followed by the original 12 hexadecimal digits. Both
+`CMT-` and `SNP-` identify the same commit. Shared lockfiles retain `SNP-`.
+
+```sh
+ait commit TASK_ID -m "Keep snapshot and line literally"
+ait commit show COMMIT_ID
+ait branch create demo/snapshot-line --from-commit COMMIT_ID
+ait branch switch demo/snapshot-line
+ait branch switch main --restore
+```
+
+`branch switch` selects the branch. Add `--restore` to restore its files.
+The expanded 1.2.1 target emits one `ait-cli-result/v2` JSON result on stdout.
+Invoke it without `--json`, `--full`, or `--include-text`. Eligible text
+diffs are included by default. Existing captures retain their original producer
+contracts. Compatibility inputs such as `snapshot` and `line` remain until an
+announced breaking release. Consumer cutover and publication require
+same-source Core, Node and Python acceptance.
 
 ## How Agent Teams work
 
@@ -91,11 +117,13 @@ and unresolved blockers still follow the existing escalation rules.
 
 ## Follow an AIT Task
 
-[![Recorded AIT Task: initialize, start isolated work, test, finish and trace the result](https://ait-native.dev/public/tour/ait-task-tour.gif)](https://ait-native.dev/demo/#in-action)
+[![LT-0003: OpenCode revision, Codex review and the same locally applied commit](https://ait-native.dev/public/tour/1.2.1/en/ait-task-tour.gif)](https://ait-native.dev/demo/#in-action)
 
-Actual AIT command output recorded on 2026-09-07, edited into a 33-second replay. It shows one
-Task completing the same downloadable example below. Paths are shortened;
-playback duration is not a performance measurement.
+Edited replay of the LT-0003 review and local finish described above: the
+reviewed and locally applied commit is the same. This 1.2.1 replay is staged;
+availability follows release and site deployment. Playback duration is not a
+performance measurement. The published 1.2.0 first-Task tutorial below retains
+its own version and scope.
 [Watch with captions and the full transcript](https://ait-native.dev/demo/#in-action).
 
 For multiple Tasks, explore the separate
@@ -343,16 +371,24 @@ version for commands and completion requirements.
 
 Agent Teams, sprint binding and Local/Remote scope are independent.
 Fresh `ait init` enables Agent Teams; existing repositories retain their settings.
-A supported agent host must still prepare usable sessions. `ait team contacts --json`
+A supported agent host must still prepare usable sessions. `ait team contacts`
 reports bindings and native availability. `ait team session ensure` prepares an
 existing member; assignment and desktop execution status remain separate.
 Preparing a Reviewer session requires server registration.
 
 Automatic session preparation and session checks currently use the native
-Codex host. AIT also generates `CLAUDE.md` repository guidance. Live Claude
-host orchestration, mixed-provider delivery and mobile workflows remain
-deferred and unqualified. Generated guidance and the incomplete benchmark
-do not establish Claude host qualification.
+Codex host. AIT also generates `CLAUDE.md` repository guidance. In the 1.2.1
+preparation, an isolated Codex/OpenCode pair completed a bounded two-way message
+exchange and a Local Task. This evidence covers that pair and operation.
+
+An isolated Claude/OpenCode pair completed one native round trip with the
+same Core candidate (`CMT-75997D091452`) on both sides. The original Claude
+session also passed separate reuse and acknowledgment checks with that candidate.
+The acknowledgment returned `instructions: null`. Fresh activation remains unverified.
+
+The external-PM return path is not implemented. General live Claude host
+orchestration and mobile workflows remain unqualified. Generated guidance and
+the incomplete benchmark do not establish Claude host qualification.
 
 Agent Teams and configuration reference:
 [Agent Teams contacts and sessions](https://ait-native.dev/technical/1.2.1/agent-teams/) ·
@@ -363,8 +399,8 @@ published-version scope. Generated Claude guidance currently requires an
 explicit safe `--edit-root`; AGENTS guidance may use the returned root.
 Follow the actual installed harness instructions.
 
-Follow generated instructions for `ait task start`, `ait snapshot create`
-checkpoints, Markdown lineage through `ait plan sync`, and the applicable
+For published 1.2.0, follow generated instructions for `ait task start`,
+`ait snapshot create` checkpoints, Markdown lineage through `ait plan sync`, and the applicable
 `ait task finish` or `ait workflow finish` closeout. In a team, the assigned
 independent Reviewer owns the required review and finish. Remote `ait workflow ready`
 checks readiness; `--apply` prepares the candidate. Preserve the returned exact
@@ -377,7 +413,7 @@ required review. Accepted formal retries reuse their original acceptance.
 - [Python CLI/API](https://ait-native.dev/technical/1.2.1/integrations/python/) and [Node.js CLI/API](https://ait-native.dev/technical/1.2.1/integrations/node/)
 - [Components](https://ait-native.dev/components/) and [release status](https://ait-native.dev/proof/)
 
-Source target: **v1.2.1**. `ait-monorepo-source.json` records
+Source target: **v1.2.0**. `ait-monorepo-source.json` records
 the exported component Snapshots. See [release status](https://ait-native.dev/proof/)
 for package-channel availability.
 

@@ -100,7 +100,30 @@ fn remote_pin_is_ready_before_success_progress_and_exact_retry_reuses_it() {
 #[test]
 fn local_start_keeps_capture_authority_null() {
     let (_temp, repo, _remote, edit) = fixture();
-    let result = start(&repo, None, &edit, None).unwrap();
+    let task = task_create(
+        &repo,
+        "Local capture",
+        "Keep Local capture independent",
+        true,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let result = task_start_bootstrap_created_records_with_progress(
+        &repo,
+        task,
+        None,
+        "main",
+        true,
+        None,
+        None,
+        Some(&edit),
+        None,
+        None,
+    )
+    .unwrap();
     let name = result["worktree"]["name"].as_str().unwrap();
     assert_eq!(
         worktree_show(&repo, Some(name), false).unwrap()["capture_authority"],

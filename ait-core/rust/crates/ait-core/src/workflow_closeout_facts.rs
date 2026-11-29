@@ -58,6 +58,8 @@ pub fn workflow_landed_facts(state: &JsonValue) -> Result<JsonValue, String> {
         "target_line": optional_string(state.get("target_line"))
             .or_else(|| optional_string(change.get("base_line")))
             .unwrap_or_else(|| "main".to_string()),
+        "target_line_id": optional_string(state.get("target_line_id")),
+        "target_binding_error": optional_string(state.get("target_binding_error")),
         "patchset_label": state
             .get("patchset")
             .and_then(JsonValue::as_object)
@@ -96,6 +98,8 @@ pub fn workflow_land_full_facts(state: &JsonValue) -> Result<JsonValue, String> 
         "target_line": optional_string(state.get("target_line"))
             .or_else(|| optional_string(change.get("base_line")))
             .unwrap_or_else(|| "main".to_string()),
+        "target_line_id": optional_string(state.get("target_line_id")),
+        "target_binding_error": optional_string(state.get("target_binding_error")),
         "remote_base_snapshot_id": optional_string(state.get("remote_base_snapshot_id")),
         "review_summary": JsonValue::Object(payload_dict(state.get("review_summary"))),
         "attestation": clone_if_object(state.get("attestation")),

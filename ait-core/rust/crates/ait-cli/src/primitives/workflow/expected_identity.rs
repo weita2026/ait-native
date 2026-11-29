@@ -1,5 +1,48 @@
 use super::*;
 pub use ait_core::workflow_expected_identity::WorkflowExpectedIdentity;
+use ait_core::workflow_expected_identity::{
+    WorkflowProcessPatchsetExpectedIdentity, WorkflowTargetIdentity,
+};
+
+pub(super) fn workflow_native_target_identity(
+    line: &JsonValue,
+    repo_name: &str,
+    target: &str,
+) -> Result<WorkflowTargetIdentity, String> {
+    if line["repo_name"].as_str() != Some(repo_name)
+        || line["line_name"].as_str() != Some(target)
+        || line["status"].as_str() != Some("active")
+        || line.get("archived_at") != Some(&JsonValue::Null)
+    {
+        return Err(
+            "TARGET_BINDING_UNAVAILABLE: exact active Server Line projection is unavailable".into(),
+        );
+    }
+    let identity = WorkflowTargetIdentity {
+        target_line: target.to_string(),
+        target_line_id: line["line_id"]
+            .as_str()
+            .ok_or("TARGET_BINDING_UNAVAILABLE: Server Line has no native line_id")?
+            .to_string(),
+    };
+    identity.validate()?;
+    Ok(identity)
+}
+
+pub fn validate_workflow_process_expected_identity(
+    repo: &RepoRuntime,
+    state: &JsonValue,
+    expected: &WorkflowProcessPatchsetExpectedIdentity,
+) -> Result<(), String> {
+    let native = expected.main_only_native_identity()?;
+    native.validate_patchset(repo.require_repository_index()?.get(), &state["patchset"])?;
+    if state["target_line"].as_str() != Some(expected.target_line.as_str())
+        || state["target_line_id"].as_str() != Some(expected.target_line_id.as_str())
+    {
+        return Err("EXPECTED_CANDIDATE_MISMATCH: original formal target name/ID is missing or differs; retain the supplied seal".into());
+    }
+    Ok(())
+}
 
 pub fn workflow_identity_payload(repo: &RepoRuntime, state: &JsonValue) -> JsonValue {
     json!({
@@ -7,6 +50,8 @@ pub fn workflow_identity_payload(repo: &RepoRuntime, state: &JsonValue) -> JsonV
         "patchset_id": state["patchset"]["patchset_id"],
         "revision_snapshot_id": state["patchset"]["revision_snapshot_id"],
         "base_snapshot_id": state["patchset"]["base_snapshot_id"],
+        "target_line": state["target_line"],
+        "target_line_id": state["target_line_id"],
         "dirty": state["workspace"]["clean"].as_bool().map(|clean| !clean),
         "workspace_matches_patchset": state["workspace"]["workspace_matches_patchset"],
         "base_is_fresh": state["freshness"]["base_is_fresh"],
@@ -192,6 +237,60 @@ fn merge_guarded_ci_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formal_process_pin_checks_original_target_id_and_cannot_authorize_branch_admission() {
+        let temp = tempfile::tempdir().unwrap();
+        crate::init_surface::init_repo(&crate::init_surface::InitRequest {
+            root: temp.path().into(),
+            name: Some("fixture".into()),
+            default_line: "main".into(),
+            policy_profile: "prototype".into(),
+            default_author_mode: "ai_with_human_review".into(),
+            default_model: None,
+            repair_existing: false,
+        })
+        .unwrap();
+        let mut repo = RepoRuntime::discover_from_path(temp.path()).unwrap();
+        repo.config.insert("repository_index".into(), json!(7));
+        let native = WorkflowExpectedIdentity::from_value(&json!({"repository_index":7,"patchset_id":"RT-1/P-01","revision_snapshot_id":"SNP-000000000002","base_snapshot_id":"SNP-000000000001"})).unwrap();
+        let mut bound = WorkflowProcessPatchsetExpectedIdentity::bind(
+            native.clone(),
+            WorkflowTargetIdentity::from_native_index("main".into(), 0).unwrap(),
+        )
+        .unwrap();
+        let state = json!({"patchset":native,"target_line":"main","target_line_id":"LNE-00000001"});
+        validate_workflow_process_expected_identity(&repo, &state, &bound).unwrap();
+        for (field, value) in [
+            ("target_line", json!("A")),
+            ("target_line_id", json!("LNE-00000002")),
+            ("target_line_id", JsonValue::Null),
+        ] {
+            let mut changed = state.clone();
+            changed[field] = value;
+            assert!(
+                validate_workflow_process_expected_identity(&repo, &changed, &bound).is_err(),
+                "{field}"
+            );
+        }
+        let original = workflow_native_target_identity(&json!({"repo_name":"fixture","line_name":"main","line_id":"LNE-00000001","status":"active","archived_at":null}), "fixture", "main").unwrap();
+        assert_eq!(original, bound.target_identity());
+        assert!(workflow_native_target_identity(&json!({"repo_name":"other","line_name":"main","line_id":"LNE-00000001","status":"active","archived_at":null}), "fixture", "main").is_err());
+        bound.target_line = "A".into();
+        type Progress = fn(&JsonValue) -> Result<(), String>;
+        type Wait = fn(&mut JsonValue) -> Result<bool, String>;
+        let finish = workflow_finish_apply_guarded_with_target_and_reviewer::<Progress>(
+            &repo, "RT-1", None, None, None, &bound, None,
+        )
+        .unwrap_err();
+        assert!(finish.contains("main-only"), "{finish}");
+        let ready = workflow_ready_apply_guarded_with_target_and_ci_wait_hook::<Progress, Wait>(
+            &repo, "RT-1", None, None, None, None, None, None, None, None, None, &bound, None, None,
+        )
+        .unwrap_err();
+        assert!(ready.contains("main-only"), "{ready}");
+    }
+
     #[test]
     fn guarded_full_ci_keeps_pending_runner_and_rejects_mixed_run_identity() {
         let expected = WorkflowExpectedIdentity::from_value(&json!({"repository_index":7,"patchset_id":"RT-1/P-01","revision_snapshot_id":"R","base_snapshot_id":"B"})).unwrap();

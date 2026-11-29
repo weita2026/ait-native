@@ -744,7 +744,7 @@ fn collect_git_refs(source: Option<&SourceInfo>) -> BTreeMap<String, String> {
 }
 
 fn collect_ait_refs(repo: &RepoRuntime) -> Result<BTreeMap<String, ExportRef>, String> {
-    Ok(selected_export_refs(repo, true)?
+    Ok(selected_export_refs(repo)?
         .into_iter()
         .map(|row| (row.git_ref_name.clone(), row))
         .collect())

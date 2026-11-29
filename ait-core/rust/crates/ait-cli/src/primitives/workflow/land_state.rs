@@ -320,9 +320,17 @@ where
             change_ref.as_deref(),
         )?;
         let target = required_string_field(&receipt, "target_line")?;
+        let target_identity =
+            ait_core::workflow_expected_identity::WorkflowTargetIdentity::from_native_index(
+                target.clone(),
+                receipt["target_line_index"]
+                    .as_u64()
+                    .and_then(|index| u32::try_from(index).ok())
+                    .ok_or("Successful receipt requires its native target Line index")?,
+            )?;
         return Ok(
             json!({"landed":true,"task":task,"change":change,"patchset":patchset,"patchset_source":"accepted_task_receipt",
-            "base_line_name":target,"target_line":target,"landing_summary":receipt,
+            "base_line_name":target,"target_line":target,"target_line_id":target_identity.target_line_id,"landing_summary":receipt,
             "resolved_task_id":task_id,"resolved_change_id":string_field(&change,"change_id"),"resolved_change_ref":change_ref}),
         );
     }
@@ -388,6 +396,7 @@ where
     let target_line = base_line_name.clone();
     let base_line =
         workflow_land_base_line_read_with_task_remote(task_remote, repo_name, &base_line_name)?;
+    let target_identity = workflow_native_target_identity(&base_line, repo_name, &target_line);
     let remote_base_snapshot_id = string_field(&base_line, "head_snapshot_id");
     let patchset_source = Some("task_latest".to_string());
     let mut review_summary = workflow_land_review_summary_read_with_closeout_remote(
@@ -533,6 +542,8 @@ where
         "patchset_source": if patchset.is_some() { patchset_source } else { None::<String> },
         "base_line_name": base_line_name,
         "target_line": target_line,
+        "target_line_id": target_identity.as_ref().ok().map(|target| &target.target_line_id),
+        "target_binding_error": target_identity.as_ref().err(),
         "remote_base_snapshot_id": remote_base_snapshot_id,
         "review_summary": review_summary,
         "attestation": attestation,

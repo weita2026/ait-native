@@ -14,19 +14,15 @@ fn run_attest(repo: RepoRuntime, command: AttestCommand) -> Result<(), String> {
                 args.remote.as_deref(),
                 None,
             )?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!("{}", crate::binding_output::format_attest_put(&payload)?);
             }
             Ok(())
         }
         AttestCommand::Show(args) => {
             let payload = attest_show_cmd(&repo, &args.patchset_id, args.remote.as_deref(), None)?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!("{}", crate::binding_output::format_attest_show(&payload)?);
             }
             Ok(())
         }
@@ -37,16 +33,14 @@ fn run_policy(repo: RepoRuntime, command: PolicyCommand) -> Result<(), String> {
     match command {
         PolicyCommand::Eval(args) => {
             let payload = policy_eval(&repo, &args.patchset_id, args.remote.as_deref(), None)?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!("{}", crate::binding_output::format_policy_eval(&payload)?);
             }
             Ok(())
         }
         PolicyCommand::Show(args) => {
             let payload = policy_show(&repo, &args.patchset_id, args.remote.as_deref(), None)?;
-            emit_policy_show_result(&payload, args.json)
+            print_json(&payload)
         }
         PolicyCommand::Waive(args) => {
             let payload = policy_waive(
@@ -58,10 +52,8 @@ fn run_policy(repo: RepoRuntime, command: PolicyCommand) -> Result<(), String> {
                 args.remote.as_deref(),
                 None,
             )?;
-            if args.json {
+            {
                 print_json(&payload)?;
-            } else {
-                println!("{}", crate::binding_output::format_policy_waive(&payload)?);
             }
             Ok(())
         }

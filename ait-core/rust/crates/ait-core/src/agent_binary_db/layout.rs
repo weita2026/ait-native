@@ -87,7 +87,7 @@ pub(super) fn membership_file_for_read(
 ) -> StoreResult<BinaryFileId> {
     let counts = (
         read.record_count(teams_file())?,
-        read.record_count(agents_file())?,
+        read.record_count(agents_file_for_read(read)?)?,
         read.record_count(roles_file())?,
     );
     let candidate = |file, legacy| -> StoreResult<Vec<Vec<u8>>> {
@@ -223,7 +223,10 @@ impl LegacyMembershipMigration {
             target_members,
             source_teams,
             dependencies: vec![
-                (agents_file(), read_rows(&read, agents_file())?),
+                (
+                    agents_file_for_read(&read)?,
+                    read_rows(&read, agents_file_for_read(&read)?)?,
+                ),
                 (roles_file(), roles),
             ],
         })
@@ -268,14 +271,19 @@ pub(super) fn read_agents_under(
     let mut agents = Vec::new();
     let mut sessions = BTreeSet::new();
     let role_count = read.record_count(roles_file())?;
-    for i in 0..read.record_count(agents_file())? {
-        let row = read.read_record(agents_file(), i)?;
+    let file = agents_file_for_read(read)?;
+    for i in 0..read.record_count(file.clone())? {
+        let row = read.read_record(file.clone(), i)?;
         let (offset, len) = locator(&row)?;
-        let agent = Agent::decode(&row, &read.read_payload(payload_file(), offset, len)?)?;
+        let agent = Agent::decode(
+            file.layout_id(),
+            &row,
+            &read.read_payload(payload_file(), offset, len)?,
+        )?;
         if agent.role.is_some_and(|role| role >= role_count) {
             return Err(invalid("Agent role reference is unresolved"));
         }
-        if !agent.session.is_empty() && !sessions.insert(agent.session.clone()) {
+        if !agent.session.is_empty() && !sessions.insert((agent.provider, agent.session.clone())) {
             return Err(invalid("Duplicate Agent session binding"));
         }
         agents.push(agent);

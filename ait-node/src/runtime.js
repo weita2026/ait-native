@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { LANGUAGE_BINDING_CONTRACT } from "./contract.js";
+import { CORE_BINDING_SNAPSHOT, LANGUAGE_BINDING_CONTRACT, sameSourceCommit } from "./contract.js";
 import {
   NativeProtocolError,
   NativeResolutionError,
@@ -29,6 +29,52 @@ const CONTRACT_PATH = fileURLToPath(
 const LOCAL_ADDON_PATH = fileURLToPath(
   new URL("../native/ait_napi.node", import.meta.url),
 );
+const CLI_MIGRATION_EXPORTS = Object.freeze([
+  "cliCommitCreate", "cliCommitList", "cliCommitShow", "cliCommitDiff",
+  "cliCommitRestoreLines", "cliCommitRevert", "cliCommitReplay", "cliCommitAncestry",
+  "cliCommitIsAncestor", "cliCommitMergeBase", "cliBranchList", "cliBranchShow",
+  "cliBranchCreate", "cliBranchSwitch", "cliBranchArchive", "cliBranchRename",
+  "cliBranchDelete", "cliBranchMerge", "cliBranchCleanup", "cliFormatResult", "cliCommandInventory",
+  "cliTaskStart", "cliTaskQuick", "cliTaskList", "cliTaskShow", "cliTaskAudit", "cliTaskFinish", "cliTaskAbandon",
+  "cliWorkflowReady", "cliWorkflowFinish",
+  "cliStatus", "cliDiff", "cliBlame", "cliPull",
+  "cliPush", "cliTagCreate", "cliTagList", "cliTagShow",
+  "cliTagDelete", "cliStashSave", "cliStashList", "cliStashShow",
+  "cliStashApply", "cliStashPop", "cliStashDrop", "cliWorktreeStatus",
+  "cliWorktreeRestore", "cliWorktreeShow", "cliWorktreePath", "cliWorktreeDoctor",
+  "cliWorktreeCleanupCandidates", "cliWorktreeCleanup", "cliWorktreePruneStale", "cliWorktreeList",
+  "cliWorktreeSync", "cliWorktreeRecreate", "cliWorktreeRecoverTask", "cliWorktreeRestoreOwnedHead",
+  "cliWorktreeRebase", "cliWorktreeRemove", "cliExternalStatus", "cliExternalUpdate",
+  "cliExternalUnlink", "cliChangeCreate", "cliChangeList", "cliChangeShow",
+  "cliChangeRevert", "cliChangeReplay", "cliChangeClose", "cliChangePublish",
+  "cliPatchsetPublish", "cliPatchsetList", "cliPatchsetShow", "cliPatchsetSelect",
+  "cliPatchsetCiStatus", "cliPatchsetRerunCi", "cliQueueSummary",
+]);
+const CLI_EXPORTS = Object.freeze([
+  ...CLI_MIGRATION_EXPORTS,
+  "cliAttestPut", "cliAttestShow", "cliAuthBindings", "cliAuthGrant",
+  "cliAuthWhoami", "cliBinaryDbAgentPool50", "cliBinaryDbUpgradeU64Seconds", "cliConfigSet",
+  "cliConfigShow", "cliConfigUnset", "cliCurrentSourceCacheActivate", "cliCurrentSourceCacheBinaryFresh",
+  "cliCurrentSourceCacheContract", "cliCurrentSourceCacheCoreFingerprint", "cliCurrentSourceCacheCoreMtime", "cliCurrentSourceCacheExtensionFresh",
+  "cliCurrentSourceCacheMarkBuilding", "cliCurrentSourceCachePrune", "cliCurrentSourceCacheReleaseLease", "cliCurrentSourceCacheSeedCanonical",
+  "cliCurrentSourceCacheServerFingerprint", "cliCurrentSourceCacheServerMtime", "cliDoctorMemoryRoot", "cliDoctorPlanAuthority",
+  "cliDoctorRuntimeRoot", "cliExternalDoctor", "cliExternalLink", "cliGcPrune",
+  "cliGcStats", "cliGcValidate", "cliGitExport", "cliGitImport",
+  "cliGitMigrate", "cliGitMirror", "cliGitRecover", "cliGitRestore",
+  "cliHelp", "cliInit", "cliPlanCandidates", "cliPlanInspect",
+  "cliPlanItems", "cliPlanList", "cliPlanRevisions", "cliPlanShow",
+  "cliPlanSync", "cliPolicyEval", "cliPolicyShow", "cliPolicyWaive",
+  "cliReleaseAdapterBuild", "cliReleaseAdapterCheck", "cliReleaseBuild", "cliReleaseCandidateCreate",
+  "cliReleaseCheck", "cliReleaseFormula", "cliReleaseNativeBundle", "cliReleaseNativeSource",
+  "cliReleasePackage", "cliReleasePromote", "cliReleasePublish", "cliReleaseShow",
+  "cliRemoteAdd", "cliRemoteList", "cliRemoteRecoverHead", "cliRepoCiCapabilities",
+  "cliRepoJobs", "cliRepoRestore", "cliRepoRetire", "cliRepoShow",
+  "cliReviewCodeSubmit", "cliReviewCodeTemplate", "cliReviewShow", "cliReviewTaskApprove",
+  "cliReviewTaskComment", "cliReviewTaskDefer", "cliReviewTaskRequestChanges", "cliReviewTeamApprove",
+  "cliReviewTeamComment", "cliReviewTeamDefer", "cliReviewTeamRequest", "cliReviewTeamRequestChanges",
+  "cliTeamContacts", "cliTeamSessionAcknowledge", "cliTeamSessionEnsure", "cliUsageError",
+  "cliVersion", "cliWorkflowGuide", "cliWorkflowReconcile",
+]);
 const REQUIRED_EXPORTS = Object.freeze([
   "bindingInfoJson",
   "taskWorkflowInit",
@@ -1245,7 +1291,7 @@ export class NativeRuntime {
       }
     }
     for (const [name, value] of Object.entries(addon)) {
-      if (typeof value === "function" && !REQUIRED_EXPORTS.includes(name)) {
+      if (typeof value === "function" && !REQUIRED_EXPORTS.includes(name) && !CLI_EXPORTS.includes(name)) {
         throw new NativeResolutionError(
           `Rust AIT binding exposes an unmapped function: ${name}`,
         );
@@ -1272,7 +1318,7 @@ export class NativeRuntime {
       );
     }
     const exportName = name.trim();
-    if (!REQUIRED_EXPORTS.includes(exportName)) {
+    if (!REQUIRED_EXPORTS.includes(exportName) && !CLI_EXPORTS.includes(exportName)) {
       throw new NativeResolutionError(
         `Rust AIT binding does not declare ${exportName} as a supported function`,
       );
@@ -1287,6 +1333,21 @@ export class NativeRuntime {
   }
 
   call(name, ...args) {
+    if (CLI_EXPORTS.includes(name)) {
+      let callable;
+      try {
+        callable = this.resolveCallable(name);
+      } catch (error) {
+        if (error !== null && typeof error === "object") error.cliOperationStarted = false;
+        throw error;
+      }
+      try {
+        return callable(...args);
+      } catch (error) {
+        if (error !== null && typeof error === "object") error.cliOperationStarted = null;
+        throw error;
+      }
+    }
     return this.resolveCallable(name)(...args);
   }
 
@@ -4123,7 +4184,7 @@ function loadContract() {
   if (
     contract.schema !== "ait.node.napi-platform-packages/v2" ||
     contract.top_level_package !== "@wa120/ait-native" ||
-    contract.family_version !== "1.2.1" ||
+    contract.family_version !== "1.2.0" ||
     !Array.isArray(contract.payloads) ||
     contract.payloads.length !== 6
   ) {
@@ -4146,7 +4207,7 @@ function loadContract() {
       payload.package !== expectedPackage ||
       payload.component !== "ait-node" ||
       payload.binding_repository !== "ait-core" ||
-      payload.binding_snapshot !== "SNP-F6544D8EFE10" ||
+      !sameSourceCommit(payload.binding_snapshot, CORE_BINDING_SNAPSHOT) ||
       payload.license !== "Apache-2.0" ||
       payload.version !== contract.family_version ||
       payload.addon !== "native/ait_napi.node"
@@ -4252,7 +4313,7 @@ function validatePlatformPackage(packageJson, payload) {
     metadata.libc !== payload.libc ||
     metadata.addon !== payload.addon ||
     metadata.binding_repository !== payload.binding_repository ||
-    metadata.binding_snapshot !== payload.binding_snapshot ||
+    !sameSourceCommit(metadata.binding_snapshot, payload.binding_snapshot) ||
     packageJson.dependencies !== undefined ||
     packageJson.optionalDependencies !== undefined ||
     packageJson.scripts !== undefined ||
@@ -4372,3 +4433,15 @@ function requiredText(payload, field, label) {
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
+
+// Each adapter resolves a named typed N-API function; no command or argv executor.
+for (const name of CLI_EXPORTS) {
+  Object.defineProperty(NativeRuntime.prototype, name, {
+    value: function (...parameters) { return this.call(name, ...parameters); },
+    configurable: false, enumerable: false, writable: false,
+  });
+}
+
+export function cliAddonExports() { return [...CLI_EXPORTS]; }
+
+export function cliMigrationExports() { return [...CLI_MIGRATION_EXPORTS]; }

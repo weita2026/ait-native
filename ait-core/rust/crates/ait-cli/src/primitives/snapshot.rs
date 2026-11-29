@@ -380,23 +380,24 @@ pub fn snapshot_replay(
     force: bool,
     dry_run: bool,
 ) -> Result<JsonValue, String> {
-    guard_no_active_line_merge(repo, None, "replaying Snapshot content")?;
+    guard_no_active_line_merge(repo, None, "replaying commit content")?;
     let snapshot = snapshot_show(repo, snapshot_id)?;
+    let public_id = crate::commit_identity::public_commit_id(snapshot_id);
     let snapshot_kind =
         string_field(&snapshot, "snapshot_kind").unwrap_or_else(|| "line".to_string());
     if snapshot_kind != "line" {
         return Err(format!(
-            "Snapshot {snapshot_id} is `{snapshot_kind}`. Use the matching first-class surface instead of `snapshot replay`."
+            "Commit {public_id} is `{snapshot_kind}`. Use the command for that resource."
         ));
     }
     let parent_snapshot_id = string_field(&snapshot, "parent_snapshot_id");
     let parent_snapshot_id = parent_snapshot_id.ok_or_else(|| {
         format!(
-            "Snapshot {snapshot_id} has no parent snapshot, so `snapshot replay` cannot compute a replay delta."
+            "Commit {public_id} has no parent commit, so `commit replay` cannot compute a replay delta."
         )
     })?;
     let (current_line_name, current_head_snapshot_id) =
-        require_current_line_target(repo, onto_line, "snapshot replay")?;
+        require_current_line_target(repo, onto_line, "commit replay")?;
     let result = apply_workspace_replay_range(
         repo,
         &parent_snapshot_id,
@@ -408,7 +409,7 @@ pub fn snapshot_replay(
     let mut payload = result
         .as_object()
         .cloned()
-        .ok_or_else(|| "snapshot replay payload must be an object".to_string())?;
+        .ok_or_else(|| "commit replay payload must be an object".to_string())?;
     payload.insert("repo_name".to_string(), JsonValue::String(repo.repo_name()));
     payload.insert(
         "snapshot_id".to_string(),

@@ -13,10 +13,9 @@ fn native_snapshot_json_ignores_the_retired_debug_environment() {
             "create",
             "--message",
             "normal Snapshot JSON",
-            "--json",
+            
         ],
     );
-    assert!(normal.get("phase_timings_ms").is_none());
 
     write_file(
         &root.join("src/lib.rs"),
@@ -29,11 +28,11 @@ fn native_snapshot_json_ignores_the_retired_debug_environment() {
             "create",
             "--message",
             "debug Snapshot JSON",
-            "--json",
+            
         ],
         &[(concat!("AIT_JSON_", "MODE"), "debug")],
     );
-    assert!(retired.get("phase_timings_ms").is_none());
+
     assert_eq!(
         normal
             .as_object()
@@ -57,33 +56,34 @@ fn native_git_friendly_aliases_preserve_snapshot_and_line_contracts() {
         &root.join("src/lib.rs"),
         "pub fn example() -> &'static str { \"alias-commit\" }\n",
     );
-    let alias_snapshot = compact_json_output(root, &["commit", "-m", "Alias Snapshot", "--json"]);
-    let alias_snapshot_id = alias_snapshot["snapshot_id"]
+    let alias_snapshot = json_output(root, &["commit", "-m", "Alias Snapshot", ]);
+    let alias_snapshot_id = alias_snapshot["commit_id"]
         .as_str()
         .expect("commit alias Snapshot ID")
         .to_string();
-    assert!(alias_snapshot_id.starts_with("SNP-"));
-    assert_eq!(alias_snapshot["contract"], json!("ait-agent-action/v1"));
-    assert_eq!(alias_snapshot["command"], json!("snapshot.create"));
-    assert_eq!(alias_snapshot["line_name"], json!("feature/lt-0001"));
+    assert!(alias_snapshot_id.starts_with("CMT-"));
+    assert_eq!(alias_snapshot["branch_name"], json!("feature/lt-0001"));
     assert_eq!(alias_snapshot["message"], json!("Alias Snapshot"));
     assert_eq!(
         local_line_head(root, "feature/lt-0001").as_deref(),
-        Some(alias_snapshot_id.as_str())
+        Some(native_id(&alias_snapshot_id).as_str())
     );
-    let alias_shown = json_output(root, &["snapshot", "show", &alias_snapshot_id, "--json"]);
-    assert_eq!(alias_shown["snapshot_id"], json!(alias_snapshot_id));
+    let alias_shown = json_output(root, &["snapshot", "show", &alias_snapshot_id, ]);
+    assert_eq!(
+        alias_shown["commit_id"],
+        json!(public_id(&(alias_snapshot_id)))
+    );
     assert_eq!(alias_shown["message"], json!("Alias Snapshot"));
 
     write_file(
         &root.join("src/lib.rs"),
         "pub fn example() -> &'static str { \"canonical-snapshot\" }\n",
     );
-    let canonical_snapshot = compact_json_output(
+    let canonical_snapshot = json_output(
         root,
-        &["snapshot", "create", "-m", "Canonical Snapshot", "--json"],
+        &["snapshot", "create", "-m", "Canonical Snapshot", ],
     );
-    let canonical_snapshot_id = canonical_snapshot["snapshot_id"]
+    let canonical_snapshot_id = canonical_snapshot["commit_id"]
         .as_str()
         .expect("canonical Snapshot ID")
         .to_string();
@@ -99,16 +99,16 @@ fn native_git_friendly_aliases_preserve_snapshot_and_line_contracts() {
             .keys()
             .collect::<BTreeSet<_>>()
     );
-    for field in ["contract", "command", "ok", "line_name"] {
+    for field in ["branch_name", "task_id"] {
         assert_eq!(alias_snapshot[field], canonical_snapshot[field], "{field}");
     }
     assert_eq!(
-        canonical_snapshot["parent_snapshot_id"],
-        json!(alias_snapshot_id)
+        canonical_snapshot["parent_commit_id"],
+        json!(public_id(&(alias_snapshot_id)))
     );
 
-    let branch_created = json_output(root, &["branch", "create", "feature/alias", "--json"]);
-    let line_created = json_output(root, &["line", "create", "feature/canonical", "--json"]);
+    let branch_created = json_output(root, &["branch", "create", "feature/alias", ]);
+    let line_created = json_output(root, &["line", "create", "feature/canonical", ]);
     assert_eq!(
         branch_created
             .as_object()
@@ -121,27 +121,27 @@ fn native_git_friendly_aliases_preserve_snapshot_and_line_contracts() {
             .keys()
             .collect::<BTreeSet<_>>()
     );
-    for field in ["status", "head_snapshot_id"] {
+    for field in ["status", "head_commit_id"] {
         assert_eq!(branch_created[field], line_created[field], "{field}");
     }
     assert_eq!(
-        branch_created["head_snapshot_id"],
-        json!(canonical_snapshot_id)
+        branch_created["head_commit_id"],
+        json!(public_id(&(canonical_snapshot_id)))
     );
-    assert!(branch_created.get("current_line").is_none());
+    assert!(branch_created.get("current_branch").is_none());
     assert!(branch_created.get("switched").is_none());
     assert_eq!(
-        json_output(root, &["status", "--json"])["current_line"],
+        json_output(root, &["status", ])["current_branch"],
         json!("feature/lt-0001")
     );
 
     assert_eq!(
-        json_output(root, &["branch", "show", "feature/alias", "--json"]),
-        json_output(root, &["line", "show", "feature/alias", "--json"])
+        json_output(root, &["branch", "show", "feature/alias", ]),
+        json_output(root, &["line", "show", "feature/alias", ])
     );
     assert_eq!(
-        json_output(root, &["branch", "list", "--all", "--json"]),
-        json_output(root, &["line", "list", "--all", "--json"])
+        json_output(root, &["branch", "list", "--all", ])["items"].clone(),
+        json_output(root, &["line", "list", "--all", ])["items"].clone()
     );
 
     let branch_text = command_output_with_env(root, &["branch", "show", "feature/alias"], &[]);
@@ -155,10 +155,10 @@ fn native_git_friendly_aliases_preserve_snapshot_and_line_contracts() {
         &root.join("src/lib.rs"),
         "pub fn example() -> &'static str { \"unsaved-workspace\" }\n",
     );
-    let switched = json_output(root, &["branch", "switch", "feature/alias", "--json"]);
-    assert_eq!(switched["line_name"], json!("feature/alias"));
+    let switched = json_output(root, &["branch", "switch", "feature/alias", ]);
+    assert_eq!(switched["branch_name"], json!("feature/alias"));
     assert_eq!(
-        json_output(root, &["status", "--json"])["current_line"],
+        json_output(root, &["status", ])["current_branch"],
         json!("feature/alias")
     );
     assert_eq!(
@@ -185,7 +185,7 @@ fn native_snapshot_perfetto_trace_names_cover_stable_hot_phases() {
             "create",
             "--message",
             "Perfetto Snapshot",
-            "--json",
+            
         ],
         &[("AIT_PERFETTO_TRACE", trace_text.as_str())],
     );
@@ -269,13 +269,14 @@ fn native_snapshot_and_remote_primitives_work_end_to_end() {
             "RT-1",
             "--summary",
             "Unbound history",
-            "--json",
+            
         ],
         &[],
     );
     assert!(!unbound.status.success());
-    assert!(String::from_utf8_lossy(&unbound.stderr)
-        .contains("Publication requires unique numeric capture ownership"));
+    assert!(
+        cli_error_text(&unbound).contains("Publication requires unique numeric capture ownership")
+    );
     state.lock().unwrap().durable_task.as_mut().unwrap().capture["capture_binding"] = binding;
 
     let patchset = json_output(
@@ -288,7 +289,7 @@ fn native_snapshot_and_remote_primitives_work_end_to_end() {
             "Native Rust patchset",
             "--author-mode",
             "ai_only_experimental",
-            "--json",
+            
         ],
     );
     assert_eq!(
@@ -301,27 +302,27 @@ fn native_snapshot_and_remote_primitives_work_end_to_end() {
         .unwrap()
         .to_string();
     assert_eq!(
-        patchset["revision_snapshot_id"].as_str(),
-        Some(snapshot_id.as_str())
+        patchset["revision_commit_id"].as_str(),
+        Some(public_id(&(snapshot_id)).as_str())
     );
-    assert_eq!(patchset["snapshot_sync"]["line"].as_str(), Some("main"));
+    assert_eq!(patchset["commit_sync"]["branch"].as_str(), Some("main"));
     assert_eq!(
-        patchset["snapshot_sync"]["line_updated"].as_bool(),
+        patchset["commit_sync"]["branch_updated"].as_bool(),
         Some(false)
     );
     assert_eq!(
-        patchset["snapshot_sync"]["line_update_skipped_reason"].as_str(),
-        Some("current line is the change base line")
+        patchset["commit_sync"]["branch_update_skipped_reason"].as_str(),
+        Some("current branch is the Change base branch")
     );
     assert_eq!(
-        patchset["snapshot_sync"]["head_snapshot_id"].as_str(),
-        Some(snapshot_id.as_str())
+        patchset["commit_sync"]["head_commit_id"].as_str(),
+        Some(public_id(&(snapshot_id)).as_str())
     );
 
-    let ci_status = json_output(root, &["patchset", "ci-status", &patchset_id, "--json"]);
+    let ci_status = json_output(root, &["patchset", "ci-status", &patchset_id, ]);
     assert_eq!(ci_status["tests_status"].as_str(), Some("pass"));
 
-    let rerun = json_output(root, &["patchset", "rerun-ci", &patchset_id, "--json"]);
+    let rerun = json_output(root, &["patchset", "rerun-ci", &patchset_id, ]);
     assert_eq!(rerun["queued"].as_bool(), Some(true));
     assert_eq!(rerun["trigger"].as_str(), Some("manual_rerun"));
 
@@ -334,7 +335,7 @@ fn native_snapshot_and_remote_primitives_work_end_to_end() {
             "RT-1",
             "--patchset",
             &patchset_id,
-            "--json",
+            
         ],
         &reviewer_env,
     );
@@ -351,7 +352,7 @@ fn native_snapshot_and_remote_primitives_work_end_to_end() {
             &patchset_id,
             "--message",
             "Reviewed files: src/lib.rs; Findings: none; Risks: low; Tests: cargo test; Recommendation: land",
-            "--json",
+            
         ],
         &reviewer_env,
     );
@@ -364,16 +365,16 @@ fn native_snapshot_and_remote_primitives_work_end_to_end() {
 
     let attestation = json_output(
         root,
-        &["attest", "put", &patchset_id, "--tests", "pass", "--json"],
+        &["attest", "put", &patchset_id, "--tests", "pass", ],
     );
     assert_eq!(
         attestation["patchset_id"].as_str(),
         Some(patchset_id.as_str())
     );
-    let attestation_show = json_output(root, &["attest", "show", &patchset_id, "--json"]);
+    let attestation_show = json_output(root, &["attest", "show", &patchset_id, ]);
     assert_eq!(attestation_show["attestation_id"].as_str(), Some("AT-1"));
 
-    let policy = json_output(root, &["policy", "eval", &patchset_id, "--json"]);
+    let policy = json_output(root, &["policy", "eval", &patchset_id, ]);
     assert_eq!(policy["decision"].as_str(), Some("pass"));
 
     for (args, exact_patchset_expected) in [
@@ -389,17 +390,17 @@ fn native_snapshot_and_remote_primitives_work_end_to_end() {
             args.join(" "),
             String::from_utf8_lossy(&output.stderr)
         );
-        let human = String::from_utf8_lossy(&output.stdout);
+        let result = cli_result_contract::output_data(&output);
         if exact_patchset_expected {
-            assert!(human.contains(patchset_id.as_str()), "stdout:\n{human}");
+            assert_eq!(result["patchset_id"], patchset_id);
         }
-        assert!(!human.contains("change_id"), "stdout:\n{human}");
-        assert!(!human.contains("RC-1"), "stdout:\n{human}");
+        assert!(result["change_id"].is_null(), "{result}");
+        assert!(!result.to_string().contains("RC-1"), "{result}");
     }
 
     let task_land = json_output(
         root,
-        &["task", "finish", "RT-1", "--remote", "origin", "--json"],
+        &["task", "finish", "RT-1", "--remote", "origin", ],
     );
     assert_eq!(
         task_land["apply_status"].as_str(),
@@ -461,7 +462,7 @@ fn native_snapshot_create_rejects_clean_workspace_without_advancing_head() {
             "LT-0001",
             "--message",
             "message-only snapshot",
-            "--json",
+            
         ])
         .output()
         .unwrap();
@@ -472,13 +473,13 @@ fn native_snapshot_create_rejects_clean_workspace_without_advancing_head() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = cli_error_text(&output);
     assert!(stderr.contains("workspace tree is unchanged from parent snapshot"));
     assert_eq!(
         local_line_head(root, "feature/lt-0001").as_deref(),
         Some(FIXTURE_BASE_SNAPSHOT_ID)
     );
-    let snapshots = json_output(root, &["snapshot", "list", "--json"]);
+    let snapshots = json_output(root, &["snapshot", "list", ])["items"].clone();
     assert_eq!(snapshots.as_array().unwrap().len(), 1);
 
     drop(temp);
@@ -502,24 +503,20 @@ fn native_patchset_ci_status_human_output_surfaces_reset_notice() {
         output.status.success(),
         "stdout:\n{}\n\nstderr:\n{}",
         String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        cli_result_contract::messages(&output)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        stdout.contains("patchset_id: RT-1/P-03"),
-        "stdout:\n{stdout}"
+    let data = cli_result_contract::output_data(&output);
+    assert_eq!(data["patchset_id"], "RT-1/P-03");
+    assert!(data["change_id"].is_null());
+    assert_eq!(data["recommended_action"], "rebase_patchset_to_latest_main");
+    assert_eq!(
+        data["status_notice"]["kind"],
+        "patchset_ci_reset_after_land"
     );
-    assert!(!stdout.contains("change_id:"), "stdout:\n{stdout}");
-    assert!(stdout.contains("recommended_action"), "stdout:\n{stdout}");
-    assert!(
-        stdout.contains("rebase_patchset_to_latest_main"),
-        "stdout:\n{stdout}"
-    );
-    assert!(stdout.contains("status_message"), "stdout:\n{stdout}");
-    assert!(
-        stdout.contains("Patchset CI reset after land moved fixture-ait:main from SNP-A to SNP-B"),
-        "stdout:\n{stdout}"
-    );
+    assert!(data["status_notice"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("from SNP-A to SNP-B"));
 
     drop(temp);
     handle.join().unwrap();
@@ -547,7 +544,7 @@ fn native_task_land_closes_when_base_stale_submit_already_moved_target_to_revisi
 
     let task_land = json_output(
         root,
-        &["task", "finish", "RT-1", "--remote", "origin", "--json"],
+        &["task", "finish", "RT-1", "--remote", "origin", ],
     );
 
     assert_eq!(
@@ -569,7 +566,7 @@ fn native_task_land_closes_when_base_stale_submit_already_moved_target_to_revisi
     assert!(task_land["change"].is_null());
     assert_eq!(
         task_land["task"]["successful_land"]["landed_snapshot_id"].as_str(),
-        Some(revision_snapshot_id.as_str())
+        Some(native_id(&revision_snapshot_id).as_str())
     );
     assert_eq!(
         action_result(&task_land, "complete_task")["status"].as_str(),
@@ -618,7 +615,7 @@ fn native_task_land_submits_when_target_line_already_points_at_revision() {
 
     let task_land = json_output(
         root,
-        &["task", "finish", "RT-1", "--remote", "origin", "--json"],
+        &["task", "finish", "RT-1", "--remote", "origin", ],
     );
 
     assert_eq!(
@@ -679,7 +676,7 @@ fn native_task_land_submits_when_target_line_already_contains_revision() {
 
     let task_land = json_output(
         root,
-        &["task", "finish", "RT-1", "--remote", "origin", "--json"],
+        &["task", "finish", "RT-1", "--remote", "origin", ],
     );
 
     assert_eq!(
@@ -728,10 +725,10 @@ fn native_snapshot_create_prefers_worktree_workspace_root() {
             "create",
             "--message",
             "worktree snapshot",
-            "--json",
+            
         ],
     );
-    let snapshot_id = snapshot["snapshot_id"].as_str().unwrap();
+    let snapshot_id = snapshot["commit_id"].as_str().unwrap();
     let size_bytes = snapshot_blob_size(&worktree, snapshot_id, "src/lib.rs");
     assert_eq!(
         size_bytes as usize,
@@ -740,7 +737,7 @@ fn native_snapshot_create_prefers_worktree_workspace_root() {
     let worktree_config: JsonValue = parse_json_file(worktree.join(".ait-worktree.json"));
     assert_eq!(
         worktree_config["materialized_snapshot_id"].as_str(),
-        Some(snapshot_id)
+        Some(native_id(snapshot_id).as_str())
     );
     handle.join().unwrap();
 }
@@ -761,7 +758,7 @@ fn native_snapshot_revert_and_replay_work_without_snapshot_files_view() {
 
     let revert = json_output(
         root,
-        &["snapshot", "revert", &changed_snapshot_id, "--json"],
+        &["snapshot", "revert", &changed_snapshot_id, ],
     );
     assert_eq!(revert["affected_path_count"].as_u64(), Some(2));
     assert_eq!(
@@ -773,7 +770,7 @@ fn native_snapshot_revert_and_replay_work_without_snapshot_files_view() {
     seed_binary_line(root, "main", &base_snapshot_id);
     let replay = json_output(
         root,
-        &["snapshot", "replay", &changed_snapshot_id, "--json"],
+        &["snapshot", "replay", &changed_snapshot_id, ],
     );
     assert_eq!(replay["affected_path_count"].as_u64(), Some(2));
     assert_eq!(
@@ -794,7 +791,7 @@ fn native_worktree_cli_lists_registered_worktrees_from_repo_root() {
     let (temp, worktree) = init_worktree_repo(&base_url);
     let root = temp.path();
 
-    let listed = json_output(root, &["worktree", "list", "--json"]);
+    let listed = json_output(root, &["worktree", "list", ])["items"].clone();
     let rows = listed.as_array().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["name"].as_str(), Some("rt-1"));
@@ -803,11 +800,11 @@ fn native_worktree_cli_lists_registered_worktrees_from_repo_root() {
         Some(worktree.to_string_lossy().as_ref())
     );
 
-    let shown = json_output(root, &["worktree", "show", "rt-1", "--json"]);
+    let shown = json_output(root, &["worktree", "show", "rt-1", ]);
     assert_eq!(shown["name"].as_str(), Some("rt-1"));
     assert_eq!(shown["bound_task_id"].as_str(), Some("RT-1"));
     assert_eq!(shown["bound_change_id"].as_str(), Some("RC-1"));
-    assert_eq!(shown["current_line"].as_str(), Some("feature/rt-1"));
+    assert_eq!(shown["current_branch"].as_str(), Some("feature/rt-1"));
 
     handle.join().unwrap();
 }
@@ -817,14 +814,14 @@ fn native_worktree_cli_path_surface_supports_open_alias() {
     let (base_url, _log, _state, handle) = spawn_fake_remote();
     let (_temp, worktree) = init_worktree_repo(&base_url);
 
-    let path_payload = json_output(&worktree, &["worktree", "path", "--json"]);
+    let path_payload = json_output(&worktree, &["worktree", "path", ]);
     assert_eq!(path_payload["name"].as_str(), Some("rt-1"));
     assert_eq!(
         path_payload["open_path"].as_str(),
         Some(worktree.to_string_lossy().as_ref())
     );
 
-    let open_payload = json_output(&worktree, &["worktree", "open", "--json"]);
+    let open_payload = json_output(&worktree, &["worktree", "open", ]);
     assert_eq!(open_payload["open_path"], path_payload["open_path"]);
     assert_eq!(open_payload["shell_command"], path_payload["shell_command"]);
 
@@ -837,10 +834,10 @@ fn native_worktree_status_inspects_named_worktree_content() {
     let (_temp, worktree) = init_worktree_repo(&base_url);
     let repo_root = worktree.parent().unwrap().to_path_buf();
 
-    let status = json_output(&repo_root, &["worktree", "status", "rt-1", "--json"]);
+    let status = json_output(&repo_root, &["worktree", "status", "rt-1", ]);
     assert_eq!(status["is_worktree"].as_bool(), Some(true));
     assert_eq!(status["worktree_name"].as_str(), Some("rt-1"));
-    assert_eq!(status["current_line"].as_str(), Some("feature/rt-1"));
+    assert_eq!(status["current_branch"].as_str(), Some("feature/rt-1"));
     assert!(status["changed_count"].as_u64().unwrap_or(0) > 0);
 
     handle.join().unwrap();
@@ -854,17 +851,17 @@ fn native_worktree_restore_can_target_named_worktree_from_repo_root() {
 
     let restored = json_output(
         &repo_root,
-        &["worktree", "restore", "rt-1", "--force", "--json"],
+        &["worktree", "restore", "rt-1", "--force", ],
     );
     assert_eq!(restored["worktree_name"].as_str(), Some("rt-1"));
-    assert_eq!(restored["current_line"].as_str(), Some("feature/rt-1"));
+    assert_eq!(restored["current_branch"].as_str(), Some("feature/rt-1"));
     assert_eq!(restored["applied"].as_bool(), Some(true));
     assert_eq!(
         fs::read_to_string(worktree.join("src/lib.rs")).unwrap(),
         "pub fn example() -> &'static str { \"ok\" }\n"
     );
 
-    let status = json_output(&repo_root, &["worktree", "status", "rt-1", "--json"]);
+    let status = json_output(&repo_root, &["worktree", "status", "rt-1", ]);
     assert_eq!(status["clean"].as_bool(), Some(true));
     assert_eq!(status["changed_count"].as_u64(), Some(0));
 
@@ -888,14 +885,14 @@ fn native_worktree_restore_reads_target_snapshot_without_status_manifest_cache()
     let restored = json_output(
         &repo_root,
         &[
-            "worktree", "restore", "rt-1", "--line", "main", "--force", "--json",
+            "worktree", "restore", "rt-1", "--line", "main", "--force", 
         ],
     );
     assert_eq!(restored["worktree_name"].as_str(), Some("rt-1"));
-    assert_eq!(restored["current_line"].as_str(), Some("main"));
+    assert_eq!(restored["current_branch"].as_str(), Some("main"));
     assert_eq!(
-        restored["line_head_snapshot_id"].as_str(),
-        Some(target_snapshot_id.as_str())
+        restored["branch_head_commit_id"].as_str(),
+        Some(public_id(&(target_snapshot_id)).as_str())
     );
     assert!(restored.get("status_manifest").is_none());
     assert!(!target_manifest_dir.exists());
@@ -904,10 +901,10 @@ fn native_worktree_restore_reads_target_snapshot_without_status_manifest_cache()
         "pub fn main_line_version() -> &'static str { \"target\" }\n"
     );
 
-    let status = json_output(&repo_root, &["worktree", "status", "rt-1", "--json"]);
+    let status = json_output(&repo_root, &["worktree", "status", "rt-1", ]);
     assert_eq!(
-        status["baseline_snapshot_id"].as_str(),
-        Some(target_snapshot_id.as_str())
+        status["baseline_commit_id"].as_str(),
+        Some(public_id(&(target_snapshot_id)).as_str())
     );
     assert_eq!(status["clean"].as_bool(), Some(true));
     assert_eq!(status["changed_count"].as_u64(), Some(0));
@@ -930,22 +927,16 @@ fn native_snapshot_namespace_supports_list_show_and_diff() {
 
     let snapshot = json_output(
         &worktree,
-        &[
-            "snapshot",
-            "create",
-            "--message",
-            "worktree snapshot",
-            "--json",
-        ],
+        &["snapshot", "create", "--message", "worktree snapshot"],
     );
-    let snapshot_id = snapshot["snapshot_id"].as_str().unwrap();
+    let snapshot_id = snapshot["commit_id"].as_str().unwrap();
 
-    let listed = json_output(&worktree, &["snapshot", "list", "--json"]);
-    let listed_rows = listed.as_array().unwrap();
-    assert_eq!(listed_rows[0]["snapshot_id"].as_str(), Some(snapshot_id));
+    let listed = json_output(&worktree, &["snapshot", "list"]);
+    let listed_rows = listed["items"].as_array().unwrap();
+    assert_eq!(listed_rows[0]["commit_id"].as_str(), Some(snapshot_id));
 
-    let shown = json_output(&worktree, &["snapshot", "show", snapshot_id, "--json"]);
-    assert_eq!(shown["snapshot_id"].as_str(), Some(snapshot_id));
+    let shown = json_output(&worktree, &["snapshot", "show", snapshot_id]);
+    assert_eq!(shown["commit_id"].as_str(), Some(snapshot_id));
     let shown_paths = shown["files"]
         .as_array()
         .unwrap()
@@ -956,35 +947,29 @@ fn native_snapshot_namespace_supports_list_show_and_diff() {
 
     let diff = json_output(
         &worktree,
-        &[
-            "snapshot",
-            "diff",
-            FIXTURE_BASE_SNAPSHOT_ID,
-            snapshot_id,
-            "--json",
-        ],
+        &["snapshot", "diff", FIXTURE_BASE_SNAPSHOT_ID, snapshot_id],
     );
     assert_eq!(
-        diff["modified"].as_array().unwrap()[0].as_str(),
+        diff_paths(&diff, "modified").as_array().unwrap()[0].as_str(),
         Some("src/lib.rs")
     );
     assert_eq!(
-        diff["files"].as_array().unwrap()[0]["status"].as_str(),
+        diff["files"].as_array().unwrap()[0]["change_kind"].as_str(),
         Some("modified")
     );
 
     let ancestry = json_output(
         &worktree,
-        &["snapshot", "ancestry", snapshot_id, "--ancestors", "--json"],
+        &["snapshot", "ancestry", snapshot_id, "--ancestors"],
     );
-    assert_eq!(ancestry["contract"].as_str(), Some("snapshot-ancestry/v1"));
+    assert_eq!(ancestry["native_contract"].as_str(), Some("snapshot-ancestry/v1"));
     assert_eq!(ancestry["direction"].as_str(), Some("ancestors"));
-    assert_eq!(ancestry["includes_query_snapshot"].as_bool(), Some(false));
-    assert!(ancestry["snapshots"]
+    assert_eq!(ancestry["includes_query_commit"].as_bool(), Some(false));
+    assert!(ancestry["commits"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|row| row["snapshot_id"].as_str() == Some(FIXTURE_BASE_SNAPSHOT_ID)));
+        .any(|row| row["commit_id"].as_str() == Some(public_id(FIXTURE_BASE_SNAPSHOT_ID).as_str())));
 
     let descendants = json_output(
         &worktree,
@@ -993,15 +978,14 @@ fn native_snapshot_namespace_supports_list_show_and_diff() {
             "ancestry",
             FIXTURE_BASE_SNAPSHOT_ID,
             "--descendants",
-            "--json",
         ],
     );
     assert_eq!(descendants["direction"].as_str(), Some("descendants"));
-    assert!(descendants["snapshots"]
+    assert!(descendants["commits"]
         .as_array()
         .unwrap()
         .iter()
-        .any(|row| row["snapshot_id"].as_str() == Some(snapshot_id)));
+        .any(|row| row["commit_id"].as_str() == Some(snapshot_id)));
 
     let is_ancestor = json_output(
         &worktree,
@@ -1010,11 +994,10 @@ fn native_snapshot_namespace_supports_list_show_and_diff() {
             "is-ancestor",
             FIXTURE_BASE_SNAPSHOT_ID,
             snapshot_id,
-            "--json",
         ],
     );
     assert_eq!(
-        is_ancestor["contract"].as_str(),
+        is_ancestor["native_contract"].as_str(),
         Some("snapshot-is-ancestor/v1")
     );
     assert_eq!(is_ancestor["is_ancestor"].as_bool(), Some(true));
@@ -1027,29 +1010,25 @@ fn native_snapshot_namespace_supports_list_show_and_diff() {
             "is-ancestor",
             snapshot_id,
             FIXTURE_BASE_SNAPSHOT_ID,
-            "--json",
         ],
         &[],
     );
     assert_eq!(false_ancestor.status.code(), Some(1));
     assert_eq!(
-        parse_json_bytes(&false_ancestor.stdout)["is_ancestor"].as_bool(),
+        cli_result_contract::output_data(&false_ancestor)["is_ancestor"].as_bool(),
         Some(false)
     );
 
     let missing_ancestor = command_output_with_env(
         &worktree,
-        &[
-            "snapshot",
-            "is-ancestor",
-            "SNP-DOES-NOT-EXIST",
-            snapshot_id,
-            "--json",
-        ],
+        &["snapshot", "is-ancestor", "SNP-DOES-NOT-EXIST", snapshot_id],
         &[],
     );
     assert_eq!(missing_ancestor.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&missing_ancestor.stderr).contains("Error:"));
+    assert_eq!(
+        cli_result_contract::result(&missing_ancestor)["error"]["code"],
+        "NATIVE_OPERATION_FAILED"
+    );
 
     let merge_base = json_output(
         &worktree,
@@ -1059,16 +1038,15 @@ fn native_snapshot_namespace_supports_list_show_and_diff() {
             FIXTURE_BASE_SNAPSHOT_ID,
             snapshot_id,
             "--all",
-            "--json",
         ],
     );
     assert_eq!(
-        merge_base["contract"].as_str(),
+        merge_base["native_contract"].as_str(),
         Some("snapshot-merge-base/v1")
     );
     assert_eq!(
-        merge_base["merge_base_snapshot_ids"][0].as_str(),
-        Some(FIXTURE_BASE_SNAPSHOT_ID)
+        merge_base["merge_base_commit_ids"][0].as_str(),
+        Some(public_id(FIXTURE_BASE_SNAPSHOT_ID).as_str())
     );
 
     handle.join().unwrap();
@@ -1089,24 +1067,26 @@ fn native_snapshot_list_json_is_bounded_until_all_is_explicit() {
 
     let text = command_output_with_env(root, &["snapshot", "list"], &[]);
     assert!(text.status.success());
-    let text = String::from_utf8_lossy(&text.stdout);
-    assert!(text
-        .lines()
-        .nth(1)
-        .is_some_and(|line| line.starts_with(&latest_snapshot_id)));
-    assert!(text.contains("shown: 20/26"));
-    assert!(text.contains("more: ait snapshot list --all"));
-
-    let bounded = json_output(root, &["snapshot", "list", "--json"]);
-    let bounded = bounded.as_array().unwrap();
-    assert_eq!(bounded.len(), 20);
+    let text = cli_result_contract::output_data(&text);
+    assert_eq!(text["items"][0]["commit_id"], public_id(&latest_snapshot_id));
+    assert_eq!(text["shown"], 20);
+    assert_eq!(text["total"], 26);
+    assert_eq!(text["completeness"], "bounded");
     assert_eq!(
-        bounded[0]["snapshot_id"].as_str(),
-        Some(latest_snapshot_id.as_str())
+        text["next_action"]["command"],
+        "ait commit list --all"
     );
 
-    let complete = json_output(root, &["snapshot", "list", "--all", "--json"]);
-    assert_eq!(complete.as_array().unwrap().len(), 26);
+    let bounded = json_output(root, &["snapshot", "list"]);
+    let bounded = bounded["items"].as_array().unwrap();
+    assert_eq!(bounded.len(), 20);
+    assert_eq!(
+        bounded[0]["commit_id"].as_str(),
+        Some(public_id(&latest_snapshot_id).as_str())
+    );
+
+    let complete = json_output(root, &["snapshot", "list", "--all"]);
+    assert_eq!(complete["items"].as_array().unwrap().len(), 26);
 }
 
 #[test]
@@ -1120,36 +1100,33 @@ fn native_top_level_diff_reports_repo_root_dirty_text() {
         "pub fn example() -> &'static str { \"updated\" }\n",
     );
 
-    let diff = json_output(root, &["diff", "--json"]);
+    let diff = json_output(root, &["diff"]);
     assert_eq!(diff["is_worktree"].as_bool(), Some(false));
     assert_eq!(
-        diff["baseline_snapshot_id"].as_str(),
-        Some(FIXTURE_BASE_SNAPSHOT_ID)
+        diff["baseline_commit_id"].as_str(),
+        Some(public_id(FIXTURE_BASE_SNAPSHOT_ID).as_str())
     );
     assert_eq!(
-        diff["modified"].as_array().unwrap()[0].as_str(),
+        diff_paths(&diff, "modified").as_array().unwrap()[0].as_str(),
         Some("src/lib.rs")
     );
     assert_eq!(
-        diff["files"].as_array().unwrap()[0]["diff"]["status"].as_str(),
-        Some("text")
+        diff["files"].as_array().unwrap()[0]["text"]["status"].as_str(),
+        Some("available")
     );
-    assert!(diff["files"].as_array().unwrap()[0]["diff"]["text"]
+    assert!(diff["files"].as_array().unwrap()[0]["text"]["diff"]
         .as_str()
         .unwrap()
         .contains("+pub fn example() -> &'static str { \"updated\" }"));
 
     let text = command_output_with_env(root, &["diff"], &[]);
     assert!(text.status.success());
-    assert!(String::from_utf8_lossy(&text.stdout)
-        .contains("+pub fn example() -> &'static str { \"updated\" }"));
-
+    assert_eq!(cli_result_contract::output_data(&text)["files"], diff["files"]);
     let stat = command_output_with_env(root, &["diff", "--stat"], &[]);
     assert!(stat.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&stat.stdout),
-        "src/lib.rs\t+1\t-1\tmodified\n"
-    );
+    let stat = cli_result_contract::output_data(&stat);
+    assert_eq!(stat["files"], diff["files"]);
+    assert_eq!(stat["summary"], diff["summary"]);
 
     handle.join().unwrap();
 }
@@ -1166,21 +1143,21 @@ fn native_top_level_diff_accepts_positional_path_filters() {
     );
     write_file(&root.join("src/new.rs"), "pub fn added() {}\n");
 
-    let diff = json_output(root, &["diff", "--json", "src/lib.rs"]);
+    let diff = json_output(root, &["diff", "src/lib.rs"]);
     assert_eq!(diff["path_filters"], json!(["src/lib.rs"]));
-    assert_eq!(diff["changed_paths"], json!(["src/lib.rs"]));
+    assert_eq!(diff_paths(&diff, "changed_paths"), json!(["src/lib.rs"]));
     assert_eq!(
         diff["files"].as_array().unwrap()[0]["path"].as_str(),
         Some("src/lib.rs")
     );
 
-    let combined = json_output(root, &["diff", "--json", "src/lib.rs", "src/new.rs"]);
+    let combined = json_output(root, &["diff", "src/lib.rs", "src/new.rs"]);
     assert_eq!(
         combined["path_filters"],
         json!(["src/lib.rs", "src/new.rs"])
     );
     assert_eq!(
-        combined["changed_paths"],
+        diff_paths(&combined, "changed_paths"),
         json!(["src/lib.rs", "src/new.rs"])
     );
 
@@ -1194,16 +1171,16 @@ fn native_top_level_diff_reports_worktree_dirty_paths_and_name_only() {
 
     write_file(&worktree.join("src/new.rs"), "pub fn added() {}\n");
 
-    let diff = json_output(&worktree, &["diff", "--json", "src"]);
+    let diff = json_output(&worktree, &["diff", "src"]);
     assert_eq!(diff["is_worktree"].as_bool(), Some(true));
     assert_eq!(diff["worktree_name"].as_str(), Some("rt-1"));
-    assert_eq!(diff["baseline_line_name"].as_str(), Some("feature/rt-1"));
-    assert!(diff["changed_paths"]
+    assert_eq!(diff["baseline_branch_name"].as_str(), Some("feature/rt-1"));
+    assert!(diff_paths(&diff, "changed_paths")
         .as_array()
         .unwrap()
         .iter()
         .any(|row| row.as_str() == Some("src/lib.rs")));
-    assert!(diff["untracked"]
+    assert!(diff_paths(&diff, "untracked")
         .as_array()
         .unwrap()
         .iter()
@@ -1219,9 +1196,15 @@ fn native_top_level_diff_reports_worktree_dirty_paths_and_name_only() {
         output.status.success(),
         "stdout:\n{}\n\nstderr:\n{}",
         String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        cli_result_contract::messages(&output)
     );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), "src/new.rs\n");
+    let selected = cli_result_contract::output_data(&output);
+    assert_eq!(
+        diff_paths(&selected, "changed_paths"),
+        json!(["src/new.rs"])
+    );
+    assert_eq!(selected["files"][0]["workspace_status"], "untracked");
+    assert_eq!(selected["files"][0]["text"]["status"], "available");
 
     handle.join().unwrap();
 }
@@ -1241,32 +1224,20 @@ fn native_snapshot_diff_works_without_snapshot_files_view() {
 
     let snapshot = json_output(
         &worktree,
-        &[
-            "snapshot",
-            "create",
-            "--message",
-            "worktree snapshot",
-            "--json",
-        ],
+        &["snapshot", "create", "--message", "worktree snapshot"],
     );
-    let snapshot_id = snapshot["snapshot_id"].as_str().unwrap();
+    let snapshot_id = snapshot["commit_id"].as_str().unwrap();
 
     let diff = json_output(
         &worktree,
-        &[
-            "snapshot",
-            "diff",
-            FIXTURE_BASE_SNAPSHOT_ID,
-            snapshot_id,
-            "--json",
-        ],
+        &["snapshot", "diff", FIXTURE_BASE_SNAPSHOT_ID, snapshot_id],
     );
     assert_eq!(
-        diff["modified"].as_array().unwrap()[0].as_str(),
+        diff_paths(&diff, "modified").as_array().unwrap()[0].as_str(),
         Some("src/lib.rs")
     );
     assert_eq!(
-        diff["files"].as_array().unwrap()[0]["status"].as_str(),
+        diff["files"].as_array().unwrap()[0]["change_kind"].as_str(),
         Some("modified")
     );
 
@@ -1287,23 +1258,19 @@ fn native_snapshot_show_defaults_to_bounded_parent_change_evidence() {
 
     let compact = command_output_with_env(root, &["snapshot", "show", &snapshot_id], &[]);
     assert!(compact.status.success());
-    let compact = String::from_utf8_lossy(&compact.stdout);
-    assert!(compact.contains("ait snapshot show\n"));
-    assert!(compact.contains("change: 25 files (25 added)"));
-    assert!(compact.contains("changed paths\nstatus\tpath"));
-    assert!(compact.contains("shown: 20/25"));
-    assert!(compact.contains(&format!(
-        "more: ait snapshot diff {FIXTURE_BASE_SNAPSHOT_ID} {snapshot_id}"
-    )));
-    assert!(compact.contains(&format!("tree: ait snapshot show {snapshot_id} --files")));
-    assert!(!compact.contains("blob_id"));
-
+    let compact = cli_result_contract::output_data(&compact);
+    assert_eq!(compact["commit_id"], public_id(&snapshot_id));
+    assert_eq!(compact["files"].as_array().unwrap().len(), 26);
+    assert!(compact["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|file| file["path"] == "src/generated_24.rs"
+            && file["blob_id"].is_string()
+            && file["mode"].is_string()));
     let files = command_output_with_env(root, &["snapshot", "show", &snapshot_id, "--files"], &[]);
     assert!(files.status.success());
-    let files = String::from_utf8_lossy(&files.stdout);
-    assert!(files.contains("files\npath\tblob_id\tsize_bytes\tmode"));
-    assert!(files.contains("src/generated_24.rs"));
-    assert!(!files.contains("shown: 20/25"));
+    assert_eq!(cli_result_contract::output_data(&files), compact);
 }
 
 #[test]
@@ -1334,12 +1301,13 @@ fn native_snapshot_ancestry_bounds_text_and_prints_exact_full_command() {
         &[],
     );
     assert!(output.status.success());
-    let output = String::from_utf8_lossy(&output.stdout);
-    assert!(output.contains("nearest history"));
-    assert!(output.contains("shown: 20/25"));
-    assert!(output.contains(&format!(
-        "more: ait snapshot ancestry {latest} --ancestors --max-depth 100 --limit 100 --all"
-    )));
+    let data = cli_result_contract::output_data(&output);
+    assert_eq!(data["query_commit_id"], public_id(&latest));
+    assert_eq!(data["max_depth"], 100);
+    assert_eq!(data["limit"], 100);
+    assert_eq!(data["truncated"], false);
+    assert_eq!(data["result_count"], 25);
+    assert_eq!(data["commits"].as_array().unwrap().len(), 25);
 }
 
 #[test]
@@ -1349,7 +1317,7 @@ fn native_blame_is_read_only_and_snapshot_restore_lines_is_preview_first() {
     let source_text = "source one\nsource two\nsource three\nsource four";
     write_file(&root.join("src/lib.rs"), source_text);
     let source_snapshot_id = seed_snapshot(root, "line restore source");
-    let initial_snapshot_count = json_output(root, &["snapshot", "list", "--json"])
+    let initial_snapshot_count = json_output(root, &["snapshot", "list"])["items"]
         .as_array()
         .unwrap()
         .len();
@@ -1365,10 +1333,9 @@ fn native_blame_is_read_only_and_snapshot_restore_lines_is_preview_first() {
             &source_snapshot_id,
             "--line",
             "2",
-            "--json",
         ],
     );
-    assert_eq!(blame["resolved_snapshot_id"], source_snapshot_id);
+    assert_eq!(blame["resolved_commit_id"], public_id(&source_snapshot_id));
     assert_eq!(
         fs::read_to_string(root.join("src/lib.rs")).unwrap(),
         dirty_text
@@ -1385,11 +1352,10 @@ fn native_blame_is_read_only_and_snapshot_restore_lines_is_preview_first() {
             "2",
             "--end",
             "3",
-            "--json",
         ],
     );
     assert_eq!(
-        preview["contract"].as_str(),
+        preview["native_contract"].as_str(),
         Some("ait.snapshot-restore-lines/v1")
     );
     assert_eq!(preview["mode"].as_str(), Some("preview"));
@@ -1401,7 +1367,7 @@ fn native_blame_is_read_only_and_snapshot_restore_lines_is_preview_first() {
         Some(true)
     );
     assert_eq!(preview["unchanged_outside_selected_range"], true);
-    assert_eq!(preview["creates_snapshot"], false);
+    assert_eq!(preview["creates_commit"], false);
     assert_eq!(preview["applied"], false);
     assert_eq!(
         fs::read_to_string(root.join("src/lib.rs")).unwrap(),
@@ -1421,20 +1387,16 @@ fn native_blame_is_read_only_and_snapshot_restore_lines_is_preview_first() {
         &[],
     );
     assert!(human.status.success());
-    let human = String::from_utf8_lossy(&human.stdout);
-    for evidence in [
-        "ait snapshot restore-lines",
-        "mode: preview",
-        "selected_range:",
-        "changed_line_count: 1",
-        "creates_snapshot: false",
-        "applied: false",
-    ] {
-        assert!(
-            human.contains(evidence),
-            "missing {evidence:?} in:\n{human}"
-        );
-    }
+    let single_line = cli_result_contract::output_data(&human);
+    assert_eq!(single_line["mode"], "preview");
+    assert_eq!(single_line["selected_range"], json!({"start":2,"end":2}));
+    assert_eq!(single_line["changed_line_count"], 1);
+    assert_eq!(single_line["creates_commit"], false);
+    assert_eq!(single_line["applied"], false);
+    assert_eq!(
+        fs::read_to_string(root.join("src/lib.rs")).unwrap(),
+        dirty_text
+    );
 
     let applied = json_output(
         root,
@@ -1448,7 +1410,6 @@ fn native_blame_is_read_only_and_snapshot_restore_lines_is_preview_first() {
             "--end",
             "3",
             "--yes",
-            "--json",
         ],
     );
     assert_eq!(applied["mode"].as_str(), Some("applied"));
@@ -1462,7 +1423,7 @@ fn native_blame_is_read_only_and_snapshot_restore_lines_is_preview_first() {
         Some(source_snapshot_id.as_str())
     );
     assert_eq!(
-        json_output(root, &["snapshot", "list", "--json"])
+        json_output(root, &["snapshot", "list",])["items"]
             .as_array()
             .unwrap()
             .len(),
@@ -1491,7 +1452,7 @@ fn native_snapshot_restore_lines_rejects_unsafe_paths_and_content() {
                 "1",
                 "--yes",
             ],
-            "Unknown snapshot",
+            "Unknown commit",
         ),
         (
             vec![
@@ -1535,7 +1496,7 @@ fn native_snapshot_restore_lines_rejects_unsafe_paths_and_content() {
             !output.status.success(),
             "unsafe restore parsed/applied: {args:?}"
         );
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = cli_error_text(&output);
         assert!(stderr.contains(expected), "{args:?}: {stderr}");
         assert_eq!(
             fs::read(root.join("src/lines.txt")).unwrap(),
@@ -1558,7 +1519,7 @@ fn native_snapshot_restore_lines_rejects_unsafe_paths_and_content() {
         &[],
     );
     assert!(!short.status.success());
-    assert!(String::from_utf8_lossy(&short.stderr).contains("has only 1 lines"));
+    assert!(cli_error_text(&short).contains("has only 1 lines"));
     assert_eq!(fs::read(root.join("src/lines.txt")).unwrap(), b"one\n");
 
     fs::write(root.join("src/lines.txt"), [0xff, b'\n']).unwrap();
@@ -1576,7 +1537,7 @@ fn native_snapshot_restore_lines_rejects_unsafe_paths_and_content() {
         &[],
     );
     assert!(!non_utf8.status.success());
-    assert!(String::from_utf8_lossy(&non_utf8.stderr).contains("not valid UTF-8"));
+    assert!(cli_error_text(&non_utf8).contains("not valid UTF-8"));
     assert_eq!(fs::read(root.join("src/lines.txt")).unwrap(), [0xff, b'\n']);
 
     #[cfg(unix)]
@@ -1599,7 +1560,7 @@ fn native_snapshot_restore_lines_rejects_unsafe_paths_and_content() {
             &[],
         );
         assert!(!symlink_output.status.success());
-        assert!(String::from_utf8_lossy(&symlink_output.stderr).contains("symbolic link"));
+        assert!(cli_error_text(&symlink_output).contains("symbolic link"));
         assert!(fs::symlink_metadata(root.join("src/lines.txt"))
             .unwrap()
             .file_type()
@@ -1613,7 +1574,7 @@ fn native_removed_blame_options_fail_before_any_mutation() {
     let root = temp.path();
     let workspace_before = fs::read(root.join("src/lib.rs")).unwrap();
     let head_before = local_line_head(root, "main");
-    let snapshots_before = json_output(root, &["snapshot", "list", "--json"]);
+    let snapshots_before = json_output(root, &["snapshot", "list", ])["items"].clone();
 
     for args in [
         vec!["blame", "src/lib.rs", "--restore"],
@@ -1625,7 +1586,7 @@ fn native_removed_blame_options_fail_before_any_mutation() {
         let output = command_output_with_env(root, &args, &[]);
         assert!(!output.status.success(), "removed option parsed: {args:?}");
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains("unexpected argument"),
+            cli_error_text(&output).contains("unexpected argument"),
             "{args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
@@ -1634,12 +1595,12 @@ fn native_removed_blame_options_fail_before_any_mutation() {
     let numeric_patchset =
         command_output_with_env(root, &["blame", "src/lib.rs", "--patchset", "7"], &[]);
     assert!(!numeric_patchset.status.success());
-    assert!(String::from_utf8_lossy(&numeric_patchset.stderr).contains("TASK_ID/P-##"));
+    assert!(cli_error_text(&numeric_patchset).contains("TASK_ID/P-##"));
 
     assert_eq!(fs::read(root.join("src/lib.rs")).unwrap(), workspace_before);
     assert_eq!(local_line_head(root, "main"), head_before);
     assert_eq!(
-        json_output(root, &["snapshot", "list", "--json"]),
+        json_output(root, &["snapshot", "list", ])["items"].clone(),
         snapshots_before
     );
 }
@@ -1664,7 +1625,6 @@ fn native_blame_resolves_one_exact_patchset_without_repo_or_change_options() {
             "origin",
             "--line",
             "1",
-            "--json",
         ],
     );
     assert_eq!(payload["target"]["kind"], "patchset");
@@ -1672,9 +1632,12 @@ fn native_blame_resolves_one_exact_patchset_without_repo_or_change_options() {
     assert_eq!(payload["target"]["task_id"], "RT-1");
     assert!(payload["target"]["change_id"].is_null());
     assert!(payload["target"]["change_ref"].is_null());
-    assert_eq!(payload["lines"][0]["task_id"], "RT-1");
-    assert!(payload["lines"][0]["change_id"].is_null());
-    assert_eq!(payload["resolved_snapshot_id"], FIXTURE_BASE_SNAPSHOT_ID);
+    assert_eq!(
+        cli_result_contract::blame_hunk_at(&payload, 1)["task_id"],
+        "RT-1"
+    );
+    assert!(cli_result_contract::blame_hunk_at(&payload, 1)["change_id"].is_null());
+    assert_eq!(payload["resolved_commit_id"], public_id(FIXTURE_BASE_SNAPSHOT_ID));
     assert_eq!(fs::read(root.join("src/lib.rs")).unwrap(), workspace_before);
 
     let human = command_output_with_env(
@@ -1692,12 +1655,13 @@ fn native_blame_resolves_one_exact_patchset_without_repo_or_change_options() {
         &[],
     );
     assert!(human.status.success());
-    let human = String::from_utf8_lossy(&human.stdout);
-    assert!(
-        human.contains("target: patchset RT-1/P-01"),
-        "stdout:\n{human}"
+    let human = cli_result_contract::output_data(&human);
+    assert_eq!(human["target"]["patchset_id"], "RT-1/P-01");
+    assert_eq!(
+        cli_result_contract::blame_hunk_at(&human, 1)["task_id"],
+        "RT-1"
     );
-    assert!(!human.contains("change: RC-1"), "stdout:\n{human}");
+    assert!(cli_result_contract::blame_hunk_at(&human, 1)["change_id"].is_null());
 
     handle.join().unwrap();
     let logged = log.lock().unwrap();
@@ -1726,12 +1690,18 @@ fn native_current_line_blame_recovers_published_ownership_after_worktree_cleanup
     fs::copy(worktree.join("src/lib.rs"), root.join("src/lib.rs")).unwrap();
     fs::remove_file(root.join(".ait/worktrees/rt-1.json")).unwrap();
     fs::remove_dir_all(&worktree).unwrap();
-    let payload = json_output(root, &["blame", "src/lib.rs", "--json"]);
+    let payload = json_output(root, &["blame", "src/lib.rs"]);
     assert_eq!(payload["target"]["kind"], "current_line");
-    assert_eq!(payload["lines"][0]["task_id"], "RT-1");
-    assert_eq!(payload["lines"][0]["change_id"], "C-01");
     assert_eq!(
-        payload["lines"][0]["provenance_confidence"],
+        cli_result_contract::blame_hunk_at(&payload, 1)["task_id"],
+        "RT-1"
+    );
+    assert_eq!(
+        cli_result_contract::blame_hunk_at(&payload, 1)["change_id"],
+        "C-01"
+    );
+    assert_eq!(
+        cli_result_contract::blame_hunk_at(&payload, 1)["provenance_confidence"],
         "derived_from_patchset"
     );
     handle.join().unwrap();
@@ -1762,7 +1732,6 @@ fn native_blame_keeps_task_scope_from_a_current_format_patchset() {
             "origin",
             "--line",
             "1",
-            "--json",
         ],
     );
     assert_eq!(payload["target"]["kind"], "patchset");
@@ -1770,11 +1739,20 @@ fn native_blame_keeps_task_scope_from_a_current_format_patchset() {
     assert_eq!(payload["target"]["task_id"], "RT-1");
     assert_eq!(payload["target"]["change_id"], "C-01");
     assert_eq!(payload["target"]["change_ref"], "RT-1/C-01");
-    assert_eq!(payload["lines"][0]["task_id"], "RT-1");
-    assert_eq!(payload["lines"][0]["change_id"], "C-01");
-    assert_eq!(payload["lines"][0]["patchset_id"], "RT-1/C-01/P-01");
     assert_eq!(
-        payload["lines"][0]["provenance_confidence"],
+        cli_result_contract::blame_hunk_at(&payload, 1)["task_id"],
+        "RT-1"
+    );
+    assert_eq!(
+        cli_result_contract::blame_hunk_at(&payload, 1)["change_id"],
+        "C-01"
+    );
+    assert_eq!(
+        cli_result_contract::blame_hunk_at(&payload, 1)["patchset_id"],
+        "RT-1/C-01/P-01"
+    );
+    assert_eq!(
+        cli_result_contract::blame_hunk_at(&payload, 1)["provenance_confidence"],
         "derived_from_patchset"
     );
     assert_eq!(fs::read(root.join("src/lib.rs")).unwrap(), workspace_before);

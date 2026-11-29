@@ -1,5 +1,7 @@
 use super::*;
-use crate::workflow_expected_identity::PackageWorkflowExpectedIdentity;
+use crate::workflow_expected_identity::{
+    PackageWorkflowExpectedIdentity, WorkflowProcessPackageExpectedIdentity,
+};
 use crate::workflow_package::{
     EncodedWorkflowPackage, WorkflowPackageManifest, WORKFLOW_PACKAGE_MEDIA_TYPE,
 };
@@ -28,6 +30,8 @@ pub fn build_prepare_workflow_package_request_spec(
     actor_key_index: u32,
     recovery: Option<&PackageWorkflowExpectedIdentity>,
 ) -> PlanHttpClientResult<PlanHttpBytesRequestSpec> {
+    crate::patchset_summary::require_aggregate_summary(manifest.summary.as_deref())
+        .map_err(PlanHttpClientError::Invalid)?;
     if config.repository_index.map(|index| index.get()) != Some(manifest.repository_index) {
         return Err(PlanHttpClientError::Invalid(
             "Prepared package Repository differs from HTTP authority".into(),
@@ -59,7 +63,7 @@ pub fn build_prepare_workflow_package_request_spec(
         Vec::new(),
         Some(package.bytes.clone()),
         "application/json",
-        Some(WORKFLOW_PACKAGE_MEDIA_TYPE),
+        Some(manifest.media_type()),
     )?;
     spec.headers
         .insert("X-Ait-Package-Sha256".into(), package.package_hash.clone());
@@ -200,4 +204,60 @@ pub fn build_abandon_workflow_package_request_spec(
             "idempotency_key":format!("workflow-package-abandon:{}:{}",identity.package_hash,identity.worker_job_index),
         })),
     )
+}
+
+/// Preserve the complete original target pair inside the guarded request.
+/// Native Server response DTOs remain the existing five-field identities.
+pub fn build_finish_workflow_package_with_target_request_spec(
+    config: &PlanHttpClientConfig,
+    identity: &WorkflowProcessPackageExpectedIdentity,
+    mode: &str,
+    actor_key_index: u32,
+) -> PlanHttpClientResult<PlanHttpRequestSpec> {
+    identity.validate().map_err(PlanHttpClientError::Invalid)?;
+    let mut spec = build_finish_workflow_package_request_spec(
+        config,
+        &identity.native_identity(),
+        &identity.target_line,
+        mode,
+        actor_key_index,
+    )?;
+    spec.body.as_mut().expect("finish body")["expected_identity"] = serde_json::json!(identity);
+    Ok(spec)
+}
+
+pub fn build_workflow_package_evidence_with_target_request_spec(
+    config: &PlanHttpClientConfig,
+    identity: &WorkflowProcessPackageExpectedIdentity,
+    operation: &str,
+    idempotency_key: &str,
+    actor_key_index: u32,
+    payload: Value,
+) -> PlanHttpClientResult<PlanHttpRequestSpec> {
+    identity.validate().map_err(PlanHttpClientError::Invalid)?;
+    let mut spec = build_workflow_package_evidence_request_spec(
+        config,
+        &identity.native_identity(),
+        operation,
+        idempotency_key,
+        actor_key_index,
+        payload,
+    )?;
+    spec.body.as_mut().expect("evidence body")["expected_identity"] = serde_json::json!(identity);
+    Ok(spec)
+}
+
+pub fn build_abandon_workflow_package_with_target_request_spec(
+    config: &PlanHttpClientConfig,
+    identity: &WorkflowProcessPackageExpectedIdentity,
+    actor_key_index: u32,
+) -> PlanHttpClientResult<PlanHttpRequestSpec> {
+    identity.validate().map_err(PlanHttpClientError::Invalid)?;
+    let mut spec = build_abandon_workflow_package_request_spec(
+        config,
+        &identity.native_identity(),
+        actor_key_index,
+    )?;
+    spec.body.as_mut().expect("abandon body")["expected_identity"] = serde_json::json!(identity);
+    Ok(spec)
 }

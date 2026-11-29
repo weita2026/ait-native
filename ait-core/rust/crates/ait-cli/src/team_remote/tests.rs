@@ -20,7 +20,7 @@ fn contact(session: &str) -> CoordinatorContact {
 }
 fn receipt() -> JsonValue {
     json!({"apply_status":"done", "closeout_status":"complete", "task_id":"T-1",
-        "landed_snapshot_id":"SNP-1", "patchset_id":"T-1/P-01",
+        "landed_snapshot_id":"SNP-0123456789AB", "patchset_id":"T-1/P-01",
         "plan_checklist_closeout":{"plan_item_ref":"ship", "artifact_path":"docs/sprints/test.md"}})
 }
 #[test]
@@ -40,11 +40,16 @@ fn handoff_reads_current_binding_and_preserves_exact_receipts() {
         );
         assert_eq!(payload["team_handoff"]["scope"], json!(scope.label()));
         assert_eq!(payload["team_handoff"]["plan_item_ref"], json!("ship"));
+        assert_eq!(
+            payload["team_handoff"]["landed_snapshot_id"],
+            "SNP-0123456789AB"
+        );
         assert_eq!(payload["team_handoff"]["notification_sent"], json!(false));
         let text = append_handoff_text("original receipt".into(), &payload);
         assert!(text.contains("Notify Coordinator: Newton"));
         assert!(text.contains(session));
         assert!(text.contains("Sprint ref: ship"));
+        assert!(text.contains("\nCommit: CMT-0123456789AB\n"));
         payload.as_object_mut().unwrap().remove("team_handoff");
         assert_eq!(payload, original);
     }

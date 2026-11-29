@@ -92,6 +92,11 @@ pub(super) fn binary_line_response(
         NativeRepositoryError::internal("Binary DB line payload is missing repo_name")
     })?;
     let repo_id = binary_json_text(value, "repo_id").unwrap_or_else(|| default_repo_id.to_string());
+    let line_id = binary_json_text(value, "line_id").ok_or_else(|| {
+        NativeRepositoryError::internal("Binary DB line payload is missing native line_id")
+    })?;
+    crate::foundation::server_content_binary_db::server_line_index_from_id(&line_id)
+        .map_err(binary_native_repository_store_error)?;
     let status = normalize_status(binary_json_text(value, "status").unwrap_or_else(|| {
         if value
             .get("archived_at")
@@ -106,6 +111,7 @@ pub(super) fn binary_line_response(
     Ok(json!({
         "repo_name": repo_name,
         "repo_id": repo_id,
+        "line_id": line_id,
         "line_name": line_name,
         "head_snapshot_id": binary_line_head(value),
         "status": status,
@@ -119,6 +125,7 @@ pub(super) fn binary_line_response(
 pub(super) fn binary_line_payload(
     repo_name: &str,
     repo_id: &str,
+    line_id: &str,
     line_name: &str,
     head_snapshot_id: Option<&str>,
     status: &str,
@@ -129,6 +136,7 @@ pub(super) fn binary_line_payload(
     json!({
         "repo_name": repo_name,
         "repo_id": repo_id,
+        "line_id": line_id,
         "repo_line_name": line_name,
         "line_name": line_name,
         "line": line_name,
