@@ -20,6 +20,8 @@ const PUBLISHED_LEGACY_NATIVE_BUNDLE_FROZEN_MANIFEST_SHA256: &str =
 const NPM_TOP_LEVEL_PACKAGE: &str = "@wa120/ait-native";
 const NPM_ADDON_PACKAGE_PREFIX: &str = "@wa120/ait-native-";
 const NPM_ARCHIVE_PREFIX: &str = "wa120-ait-native";
+const NPM_PRODUCT_DESCRIPTION: &str =
+    "AIT is a local-first version control system for teams of coding agents.";
 const PRODUCT_DESCRIPTION: &str =
     "Agent-first, language-neutral workflow for verified repository changes";
 const OFFICIAL_WEBSITE: &str = "https://ait-native.dev/";
@@ -3089,6 +3091,22 @@ fn parse_npm_addon_contract(
     Ok(definitions)
 }
 
+fn npm_cli_control_paths(version: &str) -> Result<&'static [&'static str], String> {
+    // The published 1.2.0 envelope has fourteen members. Its language CLI
+    // predates the capture reader and Core-generated control metadata.
+    if super::family_release::language_cli_bindings_required(version)?
+        && version.split("-rc.").next() != Some("1.2.0")
+    {
+        Ok(&[
+            "package/src/cli-capture.js",
+            "package/src/cli-metadata.js",
+            "package/lib/cli-control-metadata.json",
+        ])
+    } else {
+        Ok(&[])
+    }
+}
+
 fn validate_npm_envelope(
     input: &FamilyPackageInput,
     entries: &PackageEntries,
@@ -3115,6 +3133,8 @@ fn validate_npm_envelope(
             "package/src/terminal-help.js".to_string(),
         ]);
     }
+    let cli_control_paths = npm_cli_control_paths(&input.version)?;
+    expected_paths.extend(cli_control_paths.iter().map(|path| (*path).to_string()));
     if entries.keys().cloned().collect::<BTreeSet<_>>() != expected_paths {
         return Err(
             "Frozen npm envelope inventory differs from the direct Node-API contract.".to_string(),
@@ -3154,9 +3174,14 @@ fn validate_npm_envelope(
         "Frozen npm envelope package.json",
     )?;
     let node_component = required_component(input, "ait-node", "node")?;
+    let npm_description = if cli_control_paths.is_empty() {
+        PRODUCT_DESCRIPTION
+    } else {
+        NPM_PRODUCT_DESCRIPTION
+    };
     if string_field(&package_json, "name").as_deref() != Some(NPM_TOP_LEVEL_PACKAGE)
         || string_field(&package_json, "version").as_deref() != Some(input.version.as_str())
-        || string_field(&package_json, "description").as_deref() != Some(PRODUCT_DESCRIPTION)
+        || string_field(&package_json, "description").as_deref() != Some(npm_description)
         || string_field(&package_json, "homepage").as_deref() != Some(OFFICIAL_WEBSITE)
         || string_field(&package_json, "license").as_deref()
             != Some(node_component.license.as_str())
@@ -3284,6 +3309,12 @@ fn validate_npm_envelope(
     if language_cli {
         runtime_paths.extend(["package/src/terminal.js", "package/src/terminal-help.js"]);
     }
+    runtime_paths.extend(
+        cli_control_paths
+            .iter()
+            .copied()
+            .filter(|path| path.ends_with(".js")),
+    );
     let mut runtime_text = String::new();
     let mut runtime_members = BTreeMap::new();
     for path in runtime_paths {
@@ -4354,6 +4385,17 @@ mod tests {
                 .replace("1.2.0", "1.2.1")
                 .into_bytes();
         }
+        for (path, text) in [
+            ("package/src/cli-capture.js", "export function readCliCapture(capture) { return capture; }\n"),
+            ("package/src/cli-metadata.js", "export function loadCliMetadata() { return {}; }\n"),
+            ("package/lib/cli-control-metadata.json", "{\"schema\":\"ait.language-cli-inventory/v1\",\"result_contract\":\"ait-cli-result/v2\"}\n"),
+        ] {
+            entries.insert(path.to_string(), (text.as_bytes().to_vec(), 0o644));
+        }
+        let mut package: JsonValue =
+            serde_json::from_slice(&entries["package/package.json"].0).unwrap();
+        package["description"] = json!(NPM_PRODUCT_DESCRIPTION);
+        entries.get_mut("package/package.json").unwrap().0 = serde_json::to_vec(&package).unwrap();
         // Current copy from the original 1.2.1 portable Node component envelope.
         entries.get_mut("package/README.md").unwrap().0 = r#"# ait-native
 
@@ -4441,6 +4483,7 @@ at <https://github.com/weita2026/ait-native/blob/main/docs/distribution.md>.
     fn npm_current_storefront_admits_copy_without_retired_upgrade_section() {
         let (input, entries) = npm_current_storefront_fixture();
         let materials = npm_validation_materials();
+        assert_npm_language_inventory_controls(&input, &entries, &materials);
         let readme = std::str::from_utf8(&entries["package/README.md"].0).unwrap();
         assert!(!readme.contains("## Upgrading from 0.x"));
         assert!(!readme.contains("`ait install`"));
@@ -4636,19 +4679,29 @@ at <https://github.com/weita2026/ait-native/blob/main/docs/distribution.md>.
         entries: &PackageEntries,
         materials: &[(FrozenLicenseMaterial, Vec<u8>)],
     ) {
-        assert_eq!(entries.len(), 14);
+        let controls = npm_cli_control_paths(&input.version).unwrap();
+        assert_eq!(entries.len(), 14 + controls.len());
         assert_eq!(
             validate_npm_envelope(input, entries, materials)
                 .unwrap()
                 .len(),
             6
         );
-        for path in ["package/src/terminal.js", "package/src/terminal-help.js"] {
+        for path in entries.keys() {
             let mut missing = entries.clone();
             missing.remove(path);
             assert!(validate_npm_envelope(input, &missing, materials)
                 .unwrap_err()
                 .contains("inventory differs"));
+        }
+        let mut runtime_paths = vec!["package/src/terminal.js", "package/src/terminal-help.js"];
+        runtime_paths.extend(
+            controls
+                .iter()
+                .copied()
+                .filter(|path| path.ends_with(".js")),
+        );
+        for path in runtime_paths {
             for marker in ["node:child_process", "https://example.invalid/addon"] {
                 let mut forbidden = entries.clone();
                 forbidden
@@ -4747,15 +4800,26 @@ at <https://github.com/weita2026/ait-native/blob/main/docs/distribution.md>.
                 .unwrap_err()
                 .contains(expected));
         }
-        let mut wrong_version = entries.clone();
-        let mut package: JsonValue =
-            serde_json::from_slice(&wrong_version["package/package.json"].0).unwrap();
-        package["version"] = json!("1.2.1");
-        wrong_version.get_mut("package/package.json").unwrap().0 =
-            serde_json::to_vec(&package).unwrap();
-        assert!(validate_npm_envelope(input, &wrong_version, materials)
-            .unwrap_err()
-            .contains("one portable direct Node-API product"));
+        let original_package: JsonValue =
+            serde_json::from_slice(&entries["package/package.json"].0).unwrap();
+        for (field, value) in [
+            ("version", "0.0.0"),
+            ("description", PRODUCT_DESCRIPTION),
+            ("description", NPM_PRODUCT_DESCRIPTION),
+            ("description", "fixture"),
+        ] {
+            if original_package[field].as_str() == Some(value) {
+                continue;
+            }
+            let mut invalid = entries.clone();
+            let mut package = original_package.clone();
+            package[field] = json!(value);
+            invalid.get_mut("package/package.json").unwrap().0 =
+                serde_json::to_vec(&package).unwrap();
+            assert!(validate_npm_envelope(input, &invalid, materials)
+                .unwrap_err()
+                .contains("one portable direct Node-API product"));
+        }
         let mut wrong_authority = entries.clone();
         let mut contract: JsonValue =
             serde_json::from_slice(&wrong_authority["package/lib/npm-payload-contract.json"].0)

@@ -2,9 +2,9 @@
   "schema": "ait.release.family/v3",
   "family": {
     "name": "ait-native",
-    "version": "1.2.1",
+    "version": "1.2.0",
     "channel": "stable",
-    "tag": "v1.2.1"
+    "tag": "v1.2.0"
   },
   "targets": [
     "aarch64-apple-darwin",
@@ -77,11 +77,11 @@
     {
       "id": "ait",
       "source_repository": "ait-core",
-      "source_snapshot": "SNP-6F752A6AD1CC",
+      "source_snapshot": "SNP-4B658F524393",
       "ecosystem": "native",
       "license": "Apache-2.0",
       "version_scheme": "family",
-      "version": "1.2.1",
+      "version": "1.2.0",
       "artifacts": [
         {
           "kind": "native-executable",
@@ -103,7 +103,7 @@
       "ecosystem": "native",
       "license": "AGPL-3.0-only",
       "version_scheme": "family",
-      "version": "1.2.1",
+      "version": "1.2.0",
       "artifacts": [
         {
           "kind": "native-executable",
@@ -125,7 +125,7 @@
       "ecosystem": "native",
       "license": "Apache-2.0",
       "version_scheme": "family",
-      "version": "1.2.1",
+      "version": "1.2.0",
       "artifacts": [
         {
           "kind": "native-executable",
@@ -143,11 +143,11 @@
     {
       "id": "ait-python",
       "source_repository": "ait-python",
-      "source_snapshot": "SNP-20CD3110B690",
+      "source_snapshot": "SNP-EF074478C70E",
       "ecosystem": "python",
       "license": "Apache-2.0",
       "version_scheme": "pep440",
-      "version": "1.2.1",
+      "version": "1.2.0",
       "artifacts": [
         {
           "kind": "python-wheel",
@@ -165,11 +165,11 @@
     {
       "id": "ait-node",
       "source_repository": "ait-node",
-      "source_snapshot": "SNP-F642CED8E7E7",
+      "source_snapshot": "SNP-636D050442CE",
       "ecosystem": "node",
       "license": "Apache-2.0",
       "version_scheme": "family",
-      "version": "1.2.1",
+      "version": "1.2.0",
       "artifacts": [
         {
           "kind": "npm-napi-envelope",
