@@ -55,7 +55,7 @@ fn assert_capture_test_no_secrets(output: &Output) {
     ] {
         assert!(
             !text.contains(secret),
-            "disclosed private capture authority: {secret}"
+            "disclosed private capture authority"
         );
     }
 }

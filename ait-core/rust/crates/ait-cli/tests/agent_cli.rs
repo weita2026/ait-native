@@ -154,6 +154,22 @@ fn all_transport_crud_is_persisted_by_rust_and_public_output_is_redacted() {
         assert_eq!(listed[0]["name"], "main");
         assert!(!listed.to_string().contains(secret));
 
+        let plain = agent_command(root.path())
+            .args([transport, "list"])
+            .output()
+            .expect("plain list output");
+        assert_success(&plain, &[transport, "list"]);
+        let stdout = String::from_utf8_lossy(&plain.stdout);
+        assert!(!stdout.contains(secret), "secret leaked for {transport}");
+        if transport == "telegram" {
+            assert!(stdout.starts_with("telegram/main\tbot\t"));
+            assert_eq!(listed[0]["username"], "bot");
+        }
+        assert_eq!(
+            fs::read_to_string(&log_path).unwrap(),
+            "first\nsecond\nthird\n"
+        );
+
         let status = run_json(root.path(), &[transport, "status", "main", "--json"]);
         assert_eq!(status["running"], false);
         assert_eq!(status["config_valid"], true);
