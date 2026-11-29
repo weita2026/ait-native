@@ -4,6 +4,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET_DIR="$(bash -c 'source "$1"; cargo_target_dir' _ "${ROOT_DIR}/ait.sh")"
+BUILD_DIR="$(bash -c 'source "$1"; cargo_build_dir' _ "${ROOT_DIR}/ait.sh")"
 PROFILE="${AIT_CORE_BUILD_PROFILE:-release}"
 ARTIFACT_DIR="${TARGET_DIR}/${PROFILE}"
 TEMP_ROOT="$(mktemp -d)"
@@ -24,15 +25,101 @@ cmp "$(artifact_path ait-cli)" "${TEMP_ROOT}/bin/ait"
 cmp "$(artifact_path ait-agent)" "${TEMP_ROOT}/bin/ait-agent"
 cmp "$(artifact_path ait-agent-worker)" "${TEMP_ROOT}/bin/ait-agent-worker"
 cmp "$(artifact_path aitk)" "${TEMP_ROOT}/bin/aitk"
+cmp "${BUILD_DIR}/${PROFILE}/ait-cli-metadata.json" "${TEMP_ROOT}/bin/ait-cli-metadata.json"
 test -x "${TEMP_ROOT}/bin/ait"
 test -x "${TEMP_ROOT}/bin/ait-agent"
 test -x "${TEMP_ROOT}/bin/ait-agent-worker"
 test -x "${TEMP_ROOT}/bin/aitk"
 SEMVER_PATTERN='[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'
-"${TEMP_ROOT}/bin/ait" --version | grep -Eq "^ait ${SEMVER_PATTERN}$"
+version_output="$("${TEMP_ROOT}/bin/ait" --version)"
+test "$(printf '%s\n' "${version_output}" | wc -l | tr -d ' ')" = 1
+printf '%s\n' "${version_output}" | grep -F '"contract":"ait-cli-result/v2"' >/dev/null
+printf '%s\n' "${version_output}" | grep -F '"command":"version"' >/dev/null
+printf '%s\n' "${version_output}" | grep -Eq "\"program\":\"ait\",\"version\":\"${SEMVER_PATTERN}\""
+printf '%s\n' "${version_output}" | grep -F '"outcome":"ok"' >/dev/null
 "${TEMP_ROOT}/bin/ait-agent" --version | grep -Eq "^ait-agent ${SEMVER_PATTERN}$"
 "${TEMP_ROOT}/bin/ait-agent-worker" --version | grep -Eq "^ait-agent-worker ${SEMVER_PATTERN}$"
 "${TEMP_ROOT}/bin/aitk" --version | grep -Eq "^aitk ${SEMVER_PATTERN}$"
+
+WRONG_BUILD_DIR="${TEMP_ROOT}/wrong-build"
+mkdir -p "${WRONG_BUILD_DIR}/${PROFILE}"
+source_metadata="${BUILD_DIR}/${PROFILE}/ait-cli-metadata.json"
+wrong_metadata="${WRONG_BUILD_DIR}/${PROFILE}/ait-cli-metadata.json"
+sed 's|"ait-cli-result/v2"|"ait-cli-result/v9"|g' "${source_metadata}" > "${wrong_metadata}"
+test "$(wc -c < "${source_metadata}")" = "$(wc -c < "${wrong_metadata}")"
+if cmp -s "${source_metadata}" "${wrong_metadata}"; then
+  printf 'The mismatched sidecar fixture must differ from the embedded metadata.\n' >&2
+  exit 1
+fi
+mkdir "${TEMP_ROOT}/unchanged-bin"
+printf 'previous executable\n' > "${TEMP_ROOT}/unchanged-bin/ait"
+printf 'previous metadata\n' > "${TEMP_ROOT}/unchanged-bin/ait-cli-metadata.json"
+if CARGO_TARGET_DIR="${TARGET_DIR}" CARGO_BUILD_BUILD_DIR="${WRONG_BUILD_DIR}" \
+  "${ROOT_DIR}/ait.sh" core install --skip-build --bin-dir "${TEMP_ROOT}/unchanged-bin" \
+  >"${TEMP_ROOT}/rejected.stdout" 2>"${TEMP_ROOT}/rejected.stderr"; then
+  printf 'Mismatched metadata must fail before any installed file changes.\n' >&2
+  exit 1
+fi
+grep -F 'CLI metadata is missing or differs from the selected executable' "${TEMP_ROOT}/rejected.stderr" >/dev/null
+cmp <(printf 'previous executable\n') "${TEMP_ROOT}/unchanged-bin/ait"
+cmp <(printf 'previous metadata\n') "${TEMP_ROOT}/unchanged-bin/ait-cli-metadata.json"
+test ! -e "${TEMP_ROOT}/unchanged-bin/ait-agent"
+
+framed_metadata() {
+  printf 'AIT_CLI_METADATA_V1_BEGIN\0'
+  cat -- "$1"
+  printf '\0AIT_CLI_METADATA_V1_END'
+}
+
+FRAME_TARGET="${TEMP_ROOT}/frame-target"
+mkdir -p "${FRAME_TARGET}/${PROFILE}"
+for name in ait-agent ait-agent-worker aitk; do
+  artifact="$(artifact_path "${name}")"
+  cp -- "${artifact}" "${FRAME_TARGET}/${PROFILE}/${artifact##*/}"
+done
+cli_artifact="$(artifact_path ait-cli)"
+frame_binary="${FRAME_TARGET}/${PROFILE}/${cli_artifact##*/}"
+cp -- "${cli_artifact}" "${frame_binary}"
+
+conflicting_metadata="${TEMP_ROOT}/conflicting-metadata.json"
+cat > "${conflicting_metadata}" <<'JSON'
+{
+  "schema": "ait.language-cli-inventory/v1",
+  "result_contract": "ait-cli-result/v2",
+  "source_path": "rust/crates/ait-cli/src/main_app/cli_args.rs",
+  "source_sha256": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+  "commands": [],
+  "controls": {"help": {}, "version": {}, "usage": {}}
+}
+JSON
+invalid_metadata="${TEMP_ROOT}/invalid-metadata.json"
+printf '{"schema": "ait.language-cli-inventory/v1", invalid}\n' > "${invalid_metadata}"
+invalid_inventory="${TEMP_ROOT}/invalid-inventory.json"
+sed 's/"commands": \[\]/"commands": {}/' "${conflicting_metadata}" > "${invalid_inventory}"
+{
+  printf 'AIT_CLI_METADATA_V1_BEGIN is a bare marker.'
+  framed_metadata "${invalid_metadata}"
+  framed_metadata "${invalid_inventory}"
+  printf 'AIT_CLI_METADATA_V1_BEGIN\0{"truncated":'
+  framed_metadata "${source_metadata}"
+  printf 'AIT_CLI_METADATA_V1_BEGIN\0{"truncated":'
+} >> "${frame_binary}"
+CARGO_TARGET_DIR="${FRAME_TARGET}" CARGO_BUILD_BUILD_DIR="${BUILD_DIR}" \
+  "${ROOT_DIR}/ait.sh" core install --skip-build --bin-dir "${TEMP_ROOT}/duplicate-bin"
+cmp "${frame_binary}" "${TEMP_ROOT}/duplicate-bin/ait"
+cmp "${source_metadata}" "${TEMP_ROOT}/duplicate-bin/ait-cli-metadata.json"
+
+framed_metadata "${conflicting_metadata}" >> "${frame_binary}"
+if CARGO_TARGET_DIR="${FRAME_TARGET}" CARGO_BUILD_BUILD_DIR="${BUILD_DIR}" \
+  "${ROOT_DIR}/ait.sh" core install --skip-build --bin-dir "${TEMP_ROOT}/unchanged-bin" \
+  >"${TEMP_ROOT}/conflict.stdout" 2>"${TEMP_ROOT}/conflict.stderr"; then
+  printf 'Conflicting valid frames must fail before any installed file changes.\n' >&2
+  exit 1
+fi
+grep -F 'The selected executable contains conflicting CLI metadata assets.' "${TEMP_ROOT}/conflict.stderr"
+cmp <(printf 'previous executable\n') "${TEMP_ROOT}/unchanged-bin/ait"
+cmp <(printf 'previous metadata\n') "${TEMP_ROOT}/unchanged-bin/ait-cli-metadata.json"
+test ! -e "${TEMP_ROOT}/unchanged-bin/ait-agent"
 
 if "${ROOT_DIR}/ait.sh" core install --unknown-option >/dev/null 2>&1; then
   printf 'Unknown install options must fail closed.\n' >&2

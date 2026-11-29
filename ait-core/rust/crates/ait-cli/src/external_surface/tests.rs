@@ -318,7 +318,10 @@ fn external_update_materializes_local_snapshot_and_exact_pin_changes() {
     assert!(repo_root.path().join("ait-external.lock").exists());
     let initial_text = render_external_update_text(&initial).unwrap();
     assert!(initial_text.contains("ait external update"));
-    assert!(initial_text.contains(&format!("ait-db [materialized] {first_snapshot}")));
+    assert!(initial_text.contains(&format!(
+        "ait-db [materialized] {}",
+        crate::commit_identity::public_commit_id(&first_snapshot)
+    )));
     assert_eq!(
         render_external_text("update", &initial).unwrap(),
         initial_text
@@ -822,7 +825,10 @@ fn external_unlink_restores_pinned_snapshot_materialization() {
     assert!(!repo_root.path().join(EXTERNAL_LINKS_FILE).exists());
     let text = render_external_unlink_text(&unlinked).unwrap();
     assert!(text.contains("restored: true (restored)"));
-    assert!(text.contains(&format!("ait-db [materialized] {snapshot_id}")));
+    assert!(text.contains(&format!(
+        "ait-db [materialized] {}",
+        crate::commit_identity::public_commit_id(&snapshot_id)
+    )));
 }
 
 #[test]

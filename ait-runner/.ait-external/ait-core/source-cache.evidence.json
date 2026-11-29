@@ -1,0 +1,23 @@
+{
+  "contract": "ait.release.source-cache/v1",
+  "status": "ready",
+  "repo_name": "ait-core",
+  "repository_index": 0,
+  "namespace": "C",
+  "source_snapshot": "SNP-43AE055BA6AA",
+  "source_manifest_hash": "43ae055ba6aa7e7e6d7a606cce69e698c16bbe2cffb804bf7bae8e98937e2aa3",
+  "source_snapshot_created_at": "1793706833",
+  "source_line": "main",
+  "version": "1.2.1",
+  "license": "Apache-2.0",
+  "source_authority": "ait_remote_snapshot_boundary",
+  "local_selection_authority": "ait_external_lock",
+  "materialize_to": ".ait-external/ait-runner/.ait-external/ait-core",
+  "shallow_history_boundary": true,
+  "workspace_clean": true,
+  "workspace_external_materialized": false,
+  "remote_coordinates_embedded": false,
+  "adapter_manifest_sha256": "9765d128d263df7ab7667cc15cbe5f9453db9ff4c3be0422bdc3791f30708d93",
+  "family_manifest_sha256": null,
+  "public_publish": false
+}

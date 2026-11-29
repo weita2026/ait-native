@@ -2,6 +2,7 @@
 
 extern crate self as ait_cli;
 
+mod closeout_context;
 mod main_app;
 
 pub use main_app::{entry, entry_with_args};
@@ -24,7 +25,26 @@ pub mod agent_surface;
 pub mod agent_teams;
 pub mod aitk_surface;
 pub mod auth_surface;
+pub mod binding_binary_db;
+pub mod binding_changes;
+pub mod binding_external;
+pub mod binding_git;
+pub mod binding_maintenance;
+pub mod binding_output;
+pub mod binding_release;
+pub mod binding_review;
+pub mod binding_services;
+pub mod binding_source_cache;
+pub mod binding_team;
+pub mod binding_worktrees;
 pub mod blame_surface;
+mod child_output;
+pub mod cli_metadata_asset;
+pub mod cli_registry;
+pub mod cli_result;
+mod cli_result_projection;
+pub mod cli_schemas;
+pub mod commit_identity;
 pub mod config_surface;
 pub mod doctor_surface;
 pub(crate) mod external_readiness_gate;

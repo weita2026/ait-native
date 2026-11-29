@@ -23,12 +23,51 @@ const TOOL_DISCIPLINE: &str = "\
 Before a query, identify the missing fact and reuse authoritative facts still
 valid in context. Batch independent searches and reads; filter results before
 returning them to the model. After truncation, retrieve only the missing segment.";
+const REGISTERED_SERVER_PACKET_GUIDANCE: &str = "\
+For this registered AIT Server repository, perform AIT Server operations only
+through existing approved AIT commands. Agents must not handcraft, assemble or
+directly send request packets or upload packages for AIT Server through direct
+API calls or custom helpers that replace those commands. Normal command-internal
+packaging and transport remain allowed. This restriction does not prohibit
+authorized REST/API development for other services. Report a command's precise
+failure and repair the supported command; PM approval, urgency and AI-only mode
+do not authorize a bypass.";
+const REBASE_GUIDANCE: &str = "\
+Rebase as needed when main or the target Line advances, preserving others'
+accepted changes. With teams disabled, the current executor rebases and resolves
+in-scope conflicts. With teams enabled, Developer does this work and Reviewer
+verifies the integration before finish. Ordinary advancement and in-scope rebase
+need no PM relay or approval. Escalate only out-of-scope decisions or unresolved
+blockers. Existing owner authorization requirements, CI, Review, Policy and
+native finish guards still apply.";
 const WORKSPACE_IGNORE_GUIDANCE: &str = "\
-Before the first build/test or Snapshot-producing finish, review `.aitignore`
+Before the first build/test or commit-producing finish, review `.aitignore`
 in `edit_root`. AIT does not automatically load `.gitignore`. Exclude only
 confirmed generated/cache/local-secret paths, not broad data categories.
-New rules can exclude previously snapshotted paths from new Snapshots;
-inspect affected paths before capture. Old Snapshot history remains intact.";
+New rules can exclude previously committed paths from new commits;
+inspect affected paths before capture. Old commit history remains intact.";
+/// General rules for every ait-managed repository, in both audiences.
+const REPOSITORY_ROUTER_RULES: &str = "\
+### Repository rules
+
+- This generated block is the shared workflow router. Never duplicate local,
+  remote or sprint command paths in static guidance.
+- Treat `ait` state as authoritative and use `ait` commands instead of raw Git
+  for normal repository work.";
+const SPRINT_CARD_RULE: &str = "\
+- Keep sprint cards under `docs/sprints/`; never use `docs/sprints/README.md`
+  as a sprint artifact.";
+const DETAILED_DOCUMENTS_RULE: &str = "\
+- Open detailed architecture, sprint or recovery documents only when the
+  current task needs that domain.";
+/// Where the candidate ID comes from; follows the optional checkpoint step.
+const CANDIDATE_COMMIT_RULE: &str = "`ait commit` prints `commit_id`; that ID
+   is the candidate commit that review messages name.";
+/// Exact revision Change syntax. Generated guidance renders local scope only,
+/// so the scope flag is `--local`, as in the finish step.
+const REVISION_CHANGE_RULE: &str = r#"Before revising a reviewed candidate, run
+`ait change create <task-id> --title "<title>" --fork-commit <reviewed-commit> --local`
+once, then reuse that Change for corrections."#;
 /// Facts an agent otherwise learns from a refusal. Kept short and stable so
 /// every session reads them once at start; the sync command follows the
 /// effective scope.
@@ -52,7 +91,7 @@ pub fn render_worktree_facts(scope_label: &str, remote_name: &str) -> String {
 
 - `docs/` in a Task worktree is a shared link to the repository root.
 - Plan-backed Markdown moves through `{sync_command}`, never code
-  Snapshots{finish_clause}.
+  commits{finish_clause}.
 - Plan-backed Markdown outside `docs/` is absent from worktrees; edit it at the root.
 - One Markdown file may bind several Plans; `ait plan list` shows `head_match`.
 - {quick_rule}
@@ -382,16 +421,21 @@ fn render_workflow_block(repo: &RepoRuntime, audience: GuidanceAudience) -> Resu
     // Shared command routing remains local; team review affects fresh author mode.
     let worktree_facts = render_worktree_facts("local", "");
     let admission = render_effective_workflow_admission(repo, sprint_enabled);
+    let server_guidance = if repo.repository_index().is_some() {
+        format!("\n\n{REGISTERED_SERVER_PACKET_GUIDANCE}")
+    } else {
+        String::new()
+    };
     let plan_sync_command = "ait plan sync <markdown-file-or-dir> --local";
     let markdown_sync_rule = if sprint_enabled {
         format!(
             r#"- Sync authored Markdown other than the initial sprint card with
-  `{plan_sync_command}`; do not hide Markdown lineage in a code Snapshot."#
+  `{plan_sync_command}`; do not hide Markdown lineage in a code commit."#
         )
     } else {
         format!(
             r#"- Sync authored Markdown with `{plan_sync_command}`; do not hide
-  Markdown lineage in a code Snapshot."#
+  Markdown lineage in a code commit."#
         )
     };
     let local_finish = r#"For dirty work, run `ait task finish
@@ -418,8 +462,8 @@ fn render_workflow_block(repo: &RepoRuntime, audience: GuidanceAudience) -> Resu
 2. {task_start_verb} `ait task start --from <sprint-card-path>#<exact-ref> --intent
    "<intent>"{edit_root_argument}{enter_worktree_suffix}`. `--from` syncs and binds the card; do not
    pre-sync it or copy Plan IDs.
-3. Work only in the returned `edit_root`. Optional checkpoints: `ait snapshot create
-   <task-id> --message "<message>"`.
+3. Work only in the returned `edit_root`. Optional checkpoints: `ait commit
+   <task-id> --message "<message>"`. {CANDIDATE_COMMIT_RULE}
 4. {local_finish}
 
 After every context-window compaction, re-read the bound sprint card."#
@@ -430,8 +474,8 @@ After every context-window compaction, re-read the bound sprint card."#
 
 1. {task_start_verb} `ait task start --title "<title>" --intent "<intent>"{edit_root_argument}{enter_worktree_suffix}`; sprint
    mode is off, so `--from` is unavailable.
-2. Work only in the returned `edit_root`. Optional checkpoints: `ait snapshot create
-   <task-id> --message "<message>"`.
+2. Work only in the returned `edit_root`. Optional checkpoints: `ait commit
+   <task-id> --message "<message>"`. {CANDIDATE_COMMIT_RULE}
 3. {local_finish}"#
         )
     };
@@ -445,7 +489,7 @@ After every context-window compaction, re-read the bound sprint card."#
 retain the returned Task ID and verify that its `edit_root` is the selected path."#
         }
     };
-    let task_path = format!("{task_path}\n\n{edit_root_guidance}\n\nInitial Task work creates no Change. Revisions need a meaningfully titled\nChange from the exact reviewed Snapshot; reuse for corrections. Finish\napplies once; recovery reuses its receipt.");
+    let task_path = format!("{task_path}\n\n{edit_root_guidance}\n\nInitial Task work creates no Change. Revisions need a meaningfully titled\nChange from the exact reviewed commit. {REVISION_CHANGE_RULE} Finish applies once; recovery\nreuses its receipt.");
 
     let supplemental_guidance = if !sprint_enabled {
         format!(
@@ -454,7 +498,7 @@ retain the returned Task ID and verify that its `edit_root` is the selected path
 - Stay inside `edit_root`; do not search parent directories. `docs/` there is
   shared with the repository root.
 - Sync authored Markdown with `{plan_sync_command}`; never hide it in a code
-  Snapshot.
+  commit.
 - For regressions, run `ait blame <path>` before repair. If AIT reports
   `action_required` or ambiguity, follow its recovery and use `ait task audit`
   only when directed or when evidence is requested."#
@@ -469,10 +513,10 @@ retain the returned Task ID and verify that its `edit_root` is the selected path
   public-contract changes.
 - For a regression, use `ait blame <path>` before choosing a repair.
 {markdown_sync_rule}
-- A Snapshot is a checkpoint, not a substitute for the listed closeout.
+- A commit is a checkpoint, not a substitute for the listed closeout.
 - As needed: `ait queue summary` shows actionable work,
   `ait task audit <task-id>` shows readiness, and `ait task list --all` plus
-  `ait snapshot list --all` show history.
+  `ait commit list --all` show history.
 - Change IDs are internal to normal Task work. Do not create another Change
   for checkpoints, review corrections, or checklist steps. Patchset CI uses
   the public `TASK_ID/P-##` Patchset reference. If a Task reports ambiguous work, inspect `ait task
@@ -480,11 +524,19 @@ retain the returned Task ID and verify that its `edit_root` is the selected path
         )
     };
 
+    let sprint_card_rule = if sprint_enabled {
+        format!("\n{SPRINT_CARD_RULE}")
+    } else {
+        String::new()
+    };
+    let repository_rules =
+        format!("{REPOSITORY_ROUTER_RULES}{sprint_card_rule}\n{DETAILED_DOCUMENTS_RULE}");
+
     Ok(format!(
         r#"{MANAGED_START}
 ## Effective Ait Workflow (Generated)
 
-{admission}
+{admission}{server_guidance}
 
 {prose_guidance}
 
@@ -494,9 +546,13 @@ retain the returned Task ID and verify that its `edit_root` is the selected path
 
 {task_path}
 
+{REBASE_GUIDANCE}
+
 {WORKSPACE_IGNORE_GUIDANCE}
 
 {supplemental_guidance}
+
+{repository_rules}
 {MANAGED_END}"#,
     ))
 }
@@ -792,11 +848,11 @@ mod tests {
                     .split_whitespace()
                     .collect::<Vec<_>>()
                     .join(" ")
-                    .contains("ait snapshot create <task-id>"));
+                    .contains("ait commit <task-id>"));
                 assert!(!rendered.contains("--task-id"));
                 assert!(!rendered.contains("--change-id"));
                 assert_eq!(
-                    rendered.contains("A Snapshot is a checkpoint, not a substitute"),
+                    rendered.contains("A commit is a checkpoint, not a substitute"),
                     !lean_local_sprint_off
                 );
                 assert!(!rendered.contains("--base-line"));
@@ -815,20 +871,32 @@ mod tests {
                     .guidance();
                 let facts =
                     render_worktree_facts(if remote { "remote" } else { "local" }, "upstream");
+                let rules = format!(
+                    "{REPOSITORY_ROUTER_RULES}{}{DETAILED_DOCUMENTS_RULE}",
+                    if sprint == "on" { SPRINT_CARD_RULE } else { "" }
+                );
                 let byte_limit = base_byte_limit
                     + prose.len()
                     + facts.len()
+                    + rules.len()
+                    + CANDIDATE_COMMIT_RULE.len()
+                    + REVISION_CHANGE_RULE.len()
                     + WORKSPACE_IGNORE_GUIDANCE.len()
                     + GUIDANCE_REUSE.len()
                     + TOOL_DISCIPLINE.len()
+                    + REBASE_GUIDANCE.len()
                     + if teams { TEAM_REVIEW_GUIDANCE.len() } else { 0 }
                     + 40;
                 let word_limit = base_word_limit
                     + prose.split_whitespace().count()
                     + facts.split_whitespace().count()
+                    + rules.split_whitespace().count()
+                    + CANDIDATE_COMMIT_RULE.split_whitespace().count()
+                    + REVISION_CHANGE_RULE.split_whitespace().count()
                     + WORKSPACE_IGNORE_GUIDANCE.split_whitespace().count()
                     + GUIDANCE_REUSE.split_whitespace().count()
                     + TOOL_DISCIPLINE.split_whitespace().count()
+                    + REBASE_GUIDANCE.split_whitespace().count()
                     + if teams {
                         TEAM_REVIEW_GUIDANCE.split_whitespace().count()
                     } else {
@@ -897,6 +965,7 @@ mod tests {
                     assert_eq!(guidance.matches(WORKSPACE_IGNORE_GUIDANCE).count(), 1);
                     assert_eq!(guidance.matches(GUIDANCE_REUSE).count(), 1);
                     assert_eq!(guidance.matches(TOOL_DISCIPLINE).count(), 1);
+                    assert_eq!(guidance.matches(REBASE_GUIDANCE).count(), 1);
                     for team_rule in [
                         "docs/roles/",
                         "ait team",
@@ -909,16 +978,16 @@ mod tests {
                         assert!(!guidance.contains(team_rule), "{team_rule}: {guidance}");
                     }
                     assert!(guidance.contains("review `.aitignore`\nin `edit_root`"));
-                    assert!(guidance.contains("first build/test or Snapshot-producing finish"));
+                    assert!(guidance.contains("first build/test or commit-producing finish"));
                     assert!(guidance.contains("does not automatically load `.gitignore`"));
-                    assert!(guidance.contains("previously snapshotted paths from new Snapshots"));
+                    assert!(guidance.contains("previously committed paths from new commits"));
                     assert!(guidance.contains("not broad data categories"));
                 }
                 assert!(claude
                     .split_whitespace()
                     .collect::<Vec<_>>()
                     .join(" ")
-                    .contains("ait snapshot create <task-id>"));
+                    .contains("ait commit <task-id>"));
                 let shared_route = format!("Route: sprint=`{sprint}`; scope=`{scope}`");
                 let mut shared_guidance = vec![
                     shared_route.as_str(),
@@ -958,6 +1027,37 @@ mod tests {
     }
 
     #[test]
+    fn server_packet_guidance_requires_valid_registration_in_both_audiences() {
+        for teams in [false, true] {
+            for sprint in ["on", "off"] {
+                for (index, registered) in [
+                    (None, false),
+                    (Some(json!(0)), true),
+                    (Some(json!(7)), true),
+                    (Some(json!(-1)), false),
+                    (Some(json!("0")), false),
+                    (Some(json!(u64::MAX)), false),
+                ] {
+                    let mut runtime = repo(teams, sprint);
+                    runtime
+                        .config
+                        .insert("server_url".into(), json!("http://127.0.0.1:1"));
+                    if let Some(index) = index {
+                        runtime.config.insert("repository_index".into(), index);
+                    }
+                    for audience in [GuidanceAudience::Agents, GuidanceAudience::Claude] {
+                        let rendered = render_workflow_block(&runtime, audience).unwrap();
+                        assert_eq!(
+                            rendered.matches(REGISTERED_SERVER_PACKET_GUIDANCE).count(),
+                            usize::from(registered)
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn teams_preserve_shared_local_commands_and_add_independent_review_guidance() {
         for sprint in ["on", "off"] {
             for default in [Some("upstream"), None] {
@@ -991,11 +1091,16 @@ mod tests {
                     }
                     assert_eq!(team.matches(MANAGED_START).count(), 1);
                     assert_eq!(team.matches(WORKSPACE_IGNORE_GUIDANCE).count(), 1);
+                    assert_eq!(team.matches(REBASE_GUIDANCE).count(), 1);
+                    assert_eq!(solo.matches(REBASE_GUIDANCE).count(), 1);
                     assert_eq!(
                         team.contains("--from <sprint-card-path>#<exact-ref>"),
                         sprint == "on"
                     );
-                    assert_eq!(team.contains("--title \"<title>\""), sprint == "off");
+                    assert_eq!(
+                        team.contains("ait task start --title \"<title>\""),
+                        sprint == "off"
+                    );
                     assert_eq!(
                         team.contains("&& cd <absolute-path>"),
                         matches!(audience, GuidanceAudience::Claude)
@@ -1043,7 +1148,7 @@ mod tests {
     fn managed_refresh_is_idempotent_and_preserves_surrounding_governance() {
         let first = replace_or_insert_managed_block(
             "# AGENTS\n\nCustom before.\n",
-            &render_agent_workflow_block(&repo(false, "on")).unwrap(),
+            &render_agent_workflow_block(&repo(true, "on")).unwrap(),
             AGENT_HARNESS_PATH,
         )
         .unwrap();
@@ -1057,6 +1162,16 @@ mod tests {
         assert!(second.contains("Route: sprint=`off`; scope=`local`"));
         assert_eq!(second.matches(MANAGED_START).count(), 1);
         assert_eq!(second.matches(MANAGED_END).count(), 1);
+        assert_eq!(first.matches(REBASE_GUIDANCE).count(), 1);
+        assert_eq!(second.matches(REBASE_GUIDANCE).count(), 1);
+        assert!(!second.contains("Fresh team candidates"));
+        let regenerated = replace_or_insert_managed_block(
+            &second,
+            &render_agent_workflow_block(&repo(false, "off")).unwrap(),
+            AGENT_HARNESS_PATH,
+        )
+        .unwrap();
+        assert_eq!(regenerated, second);
     }
 
     #[test]
@@ -1334,6 +1449,118 @@ mod tests {
     }
 
     #[test]
+    fn every_block_names_the_candidate_commit_and_the_revision_change_command() {
+        let command = r#"`ait change create <task-id> --title "<title>" --fork-commit <reviewed-commit> --local`"#;
+        assert_eq!(REVISION_CHANGE_RULE.matches(command).count(), 1);
+        for teams in [false, true] {
+            for sprint in ["on", "off"] {
+                for audience in [GuidanceAudience::Agents, GuidanceAudience::Claude] {
+                    let rendered = render_workflow_block(&repo(teams, sprint), audience).unwrap();
+                    assert_eq!(rendered.matches(command).count(), 1);
+                    let words = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
+                    assert_eq!(
+                        words
+                            .matches(
+                                "`ait commit` prints `commit_id`; that ID is the candidate \
+                                 commit that review messages name."
+                            )
+                            .count(),
+                        1
+                    );
+                    assert!(words.contains(
+                        "Revisions need a meaningfully titled Change from the exact reviewed \
+                         commit. Before revising a reviewed candidate, run"
+                    ));
+                    assert!(words.contains("once, then reuse that Change for corrections."));
+                    // The candidate sentence follows the optional checkpoint step.
+                    let checkpoint = words.find("Optional checkpoints: `ait commit").unwrap();
+                    assert!(words.find("prints `commit_id`").unwrap() > checkpoint);
+                    // Rebuild the previous rendering: the block grows by at most 400 bytes.
+                    let previous = rendered
+                        .replace(&format!(" {CANDIDATE_COMMIT_RULE}"), "")
+                        .replace(
+                            &format!(". {REVISION_CHANGE_RULE} Finish applies once; recovery\nreuses its receipt."),
+                            "; reuse for corrections. Finish\napplies once; recovery reuses \
+                             its receipt.",
+                        );
+                    assert!(!previous.contains("commit_id"));
+                    assert!(!previous.contains("ait change create"));
+                    assert!(rendered.len() - previous.len() <= 400);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn general_rules_are_generated_for_both_audiences_and_refresh_keeps_local_rules() {
+        for teams in [false, true] {
+            for sprint in ["on", "off"] {
+                for audience in [GuidanceAudience::Agents, GuidanceAudience::Claude] {
+                    let rendered = render_workflow_block(&repo(teams, sprint), audience).unwrap();
+                    let general = rendered.find(REPOSITORY_ROUTER_RULES).unwrap();
+                    assert!(general < rendered.find(MANAGED_END).unwrap());
+                    assert_eq!(rendered.matches(REPOSITORY_ROUTER_RULES).count(), 1);
+                    assert_eq!(rendered.matches(DETAILED_DOCUMENTS_RULE).count(), 1);
+                    assert_eq!(
+                        rendered.matches(SPRINT_CARD_RULE).count(),
+                        usize::from(sprint == "on")
+                    );
+                    assert_eq!(rendered.contains("docs/sprints/README.md"), sprint == "on");
+                    assert!(rendered.contains("command paths in static guidance"));
+                    assert!(!rendered.contains("static AGENTS guidance"));
+                }
+            }
+        }
+
+        let temp = tempdir().unwrap();
+        init_repo(&InitRequest {
+            root: temp.path().to_path_buf(),
+            name: Some("demo".to_string()),
+            default_line: "main".to_string(),
+            policy_profile: "prototype".to_string(),
+            default_author_mode: "ai_with_human_review".to_string(),
+            default_model: None,
+            repair_existing: false,
+        })
+        .unwrap();
+        let repo = RepoRuntime::discover_from_path(temp.path()).unwrap();
+        let local = "\n\n## Repository Invariants\n\n- Repository-only rule.\n";
+        for name in [AGENT_HARNESS_PATH, CLAUDE_HARNESS_PATH] {
+            let heading = name.trim_end_matches(".md");
+            fs::write(
+                temp.path().join(name),
+                format!("# {heading}\n\n{MANAGED_START}\nstale\n{MANAGED_END}{local}"),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            refresh_agent_workflow_harness(&repo).unwrap()["changed"],
+            true
+        );
+        for (name, block) in [
+            (
+                AGENT_HARNESS_PATH,
+                render_agent_workflow_block(&repo).unwrap(),
+            ),
+            (
+                CLAUDE_HARNESS_PATH,
+                render_claude_workflow_block(&repo).unwrap(),
+            ),
+        ] {
+            let heading = name.trim_end_matches(".md");
+            assert_eq!(
+                fs::read_to_string(temp.path().join(name)).unwrap(),
+                format!("# {heading}\n\n{block}{local}"),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            refresh_agent_workflow_harness(&repo).unwrap()["changed"],
+            false
+        );
+    }
+
+    #[test]
     fn local_convergence_does_not_require_a_default_remote() {
         let temp = tempdir().unwrap();
         init_repo(&InitRequest {
@@ -1353,6 +1580,8 @@ mod tests {
                 "default_line": "main",
                 "current_line": "main",
                 "default_remote": null,
+                "repository_index": 0,
+                "agent_teams": false,
                 "workflow_default_scope": "remote",
                 "task_default_scope": "remote",
                 "change_default_scope": "remote",
@@ -1363,6 +1592,15 @@ mod tests {
         )
         .unwrap();
         let repo = RepoRuntime::discover_from_path(temp.path()).unwrap();
+        for name in [AGENT_HARNESS_PATH, CLAUDE_HARNESS_PATH] {
+            let path = temp.path().join(name);
+            let body = fs::read_to_string(&path).unwrap();
+            fs::write(
+                path,
+                format!("{body}\nCustom registered repository rule.\n"),
+            )
+            .unwrap();
+        }
         let mut executed = false;
 
         let convergence = converge_agent_workflow_harness_with_executor(&repo, |_| {
@@ -1376,5 +1614,24 @@ mod tests {
         let agents = fs::read_to_string(temp.path().join("AGENTS.md")).unwrap();
         assert!(agents.contains("Route: sprint=`on`; scope=`local`"));
         assert!(!agents.contains("required by `solo_remote`"));
+        let bodies = [AGENT_HARNESS_PATH, CLAUDE_HARNESS_PATH].map(|name| {
+            let body = fs::read_to_string(temp.path().join(name)).unwrap();
+            assert_eq!(body.matches(REGISTERED_SERVER_PACKET_GUIDANCE).count(), 1);
+            assert!(body.ends_with("Custom registered repository rule.\n"));
+            body
+        });
+        let repeated = converge_agent_workflow_harness_with_executor(&repo, |request| {
+            assert_eq!(request["local"], true);
+            assert!(request["base_url"].is_null());
+            Ok(json!({"status": "ok"}))
+        })
+        .unwrap();
+        assert_eq!(repeated["refresh"]["changed"], false);
+        for (name, body) in [AGENT_HARNESS_PATH, CLAUDE_HARNESS_PATH]
+            .into_iter()
+            .zip(bodies)
+        {
+            assert_eq!(fs::read_to_string(temp.path().join(name)).unwrap(), body);
+        }
     }
 }

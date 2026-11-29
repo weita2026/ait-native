@@ -128,8 +128,6 @@ impl PatchsetSmokeSuite for StableSmokeSuite {
                 "Verify the remote workflow",
                 "--remote",
                 "origin",
-                "--json",
-                "--full",
             ],
         )?;
         let task_id = string_field(&started, "task_id").ok_or("Task start omitted task_id")?;
@@ -154,12 +152,12 @@ impl PatchsetSmokeSuite for StableSmokeSuite {
                 &task_id,
                 "--message",
                 "reviewable snapshot",
-                "--json",
-                "--full",
             ],
         )?;
-        let snapshot_id = string_field(&snapshot, "snapshot_id")
-            .ok_or_else(|| "snapshot create did not return snapshot_id".to_string())?;
+        let snapshot_id = crate::commit_identity::native_commit_id(
+            &string_field(&snapshot, "commit_id")
+                .ok_or_else(|| "commit capture did not return commit_id".to_string())?,
+        )?;
         let capture = SnapshotCaptureBinding::from_value(&snapshot["capture_binding"])?;
         if capture.repository_index != 7
             || capture.snapshot_id != snapshot_id
@@ -187,7 +185,6 @@ impl PatchsetSmokeSuite for StableSmokeSuite {
                 &task_id,
                 "--summary",
                 "Native Rust patchset",
-                "--json",
             ],
         )?;
         let patchset_id = string_field(&patchset["patchset"], "patchset_id")
@@ -195,30 +192,33 @@ impl PatchsetSmokeSuite for StableSmokeSuite {
         if patchset_id != format!("{task_id}/P-01") {
             return Err("patchset publish smoke did not retain its exact Task owner".to_string());
         }
-        if string_field(&patchset, "revision_snapshot_id").as_deref() != Some(snapshot_id.as_str())
+        if string_field(&patchset, "revision_commit_id").as_deref()
+            != Some(crate::commit_identity::public_commit_id(&snapshot_id).as_ref())
         {
             return Err(
                 "patchset publish smoke did not use the fresh revision snapshot".to_string(),
             );
         }
 
-        let selected = json_output(root, &["patchset", "select", &patchset_id, "--json"])?;
+        let selected = json_output(root, &["patchset", "select", &patchset_id])?;
         if string_field(&selected, "current_patchset_id").as_deref() != Some(patchset_id.as_str())
             || selected["selection_changed"] != false
         {
             return Err("patchset select smoke did not select the revision Snapshot".to_string());
         }
-        let shown = json_output(root, &["patchset", "show", &patchset_id, "--json"])?;
-        if string_field(&shown, "revision_snapshot_id").as_deref() != Some(snapshot_id.as_str()) {
+        let shown = json_output(root, &["patchset", "show", &patchset_id])?;
+        if string_field(&shown, "revision_commit_id").as_deref()
+            != Some(crate::commit_identity::public_commit_id(&snapshot_id).as_ref())
+        {
             return Err("patchset show smoke did not resolve the selected revision".to_string());
         }
 
-        let ci_status = json_output(root, &["patchset", "ci-status", &patchset_id, "--json"])?;
+        let ci_status = json_output(root, &["patchset", "ci-status", &patchset_id])?;
         if string_field(&ci_status, "tests_status").as_deref() != Some("pass") {
             return Err("patchset ci-status smoke did not report pass".to_string());
         }
 
-        let rerun = json_output(root, &["patchset", "rerun-ci", &patchset_id, "--json"])?;
+        let rerun = json_output(root, &["patchset", "rerun-ci", &patchset_id])?;
         if rerun.get("queued").and_then(JsonValue::as_bool) != Some(true) {
             return Err("patchset rerun-ci smoke did not queue a job".to_string());
         }
@@ -232,7 +232,6 @@ impl PatchsetSmokeSuite for StableSmokeSuite {
                 &task_id,
                 "--patchset",
                 &patchset_id,
-                "--json",
             ],
         )?;
         if string_field(&approve, "action").as_deref() != Some("approve") {
@@ -252,7 +251,6 @@ impl PatchsetSmokeSuite for StableSmokeSuite {
                 "1. Reviewed files\nThe fixture src/lib.rs.\n2. Findings\nNo defects found.\n3. Risks\nDisposable fixture only.\n4. Tests\nThe fixture CI passed.\n5. Recommendation\nFinish this candidate.",
                 "--reviewer",
                 "Fixture Bot",
-                "--json",
             ],
         )?;
         if string_field(&code_review, "action").as_deref() != Some("code_review_summary") {
@@ -261,29 +259,21 @@ impl PatchsetSmokeSuite for StableSmokeSuite {
             );
         }
 
-        let attestation = json_output(
-            root,
-            &["attest", "put", &patchset_id, "--tests", "pass", "--json"],
-        )?;
+        let attestation = json_output(root, &["attest", "put", &patchset_id, "--tests", "pass"])?;
         if string_field(&attestation, "patchset_id").as_deref() != Some(patchset_id.as_str()) {
             return Err("attest put smoke did not target the published patchset".to_string());
         }
-        let attestation_show = json_output(root, &["attest", "show", &patchset_id, "--json"])?;
+        let attestation_show = json_output(root, &["attest", "show", &patchset_id])?;
         if string_field(&attestation_show, "patchset_id").as_deref() != Some(patchset_id.as_str()) {
             return Err("attest show smoke did not target the published patchset".to_string());
         }
 
-        let policy = json_output(root, &["policy", "eval", &patchset_id, "--json"])?;
+        let policy = json_output(root, &["policy", "eval", &patchset_id])?;
         if string_field(&policy, "decision").as_deref() != Some("pass") {
             return Err("policy eval smoke did not pass".to_string());
         }
 
-        let task_land = json_output(
-            root,
-            &[
-                "task", "finish", &task_id, "--remote", "origin", "--json", "--full",
-            ],
-        )?;
+        let task_land = json_output(root, &["task", "finish", &task_id, "--remote", "origin"])?;
         if string_field(&task_land, "apply_status").as_deref() != Some("done") {
             return Err("task finish smoke did not complete the Task closeout".to_string());
         }

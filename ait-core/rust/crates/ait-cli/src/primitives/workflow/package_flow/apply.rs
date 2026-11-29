@@ -18,7 +18,9 @@ pub struct PackageReadyOptions<'a> {
 #[derive(Clone, Copy)]
 struct FinishReadScope<'a> {
     target: &'a str,
+    target_identity: Option<&'a WorkflowTargetIdentity>,
     repo_name: &'a str,
+    accepted: Option<&'a PackageCompletion>,
 }
 
 pub(super) fn state(
@@ -107,12 +109,12 @@ fn ready_author_mode(
 fn evidence(
     client: &mut PlanHttpClientManager,
     identity: &PackageWorkflowExpectedIdentity,
+    target: Option<&WorkflowTargetIdentity>,
     operation: &str,
     key: &str,
     payload: JsonValue,
 ) -> Result<JsonValue, String> {
-    let response = client
-        .record_workflow_package_evidence(identity, operation, key, payload)
+    let response = target::evidence(client, identity, target, operation, key, payload)
         .map_err(|error| error.to_string())?;
     let data = ait_core::workflow_package::package_response_data(&response)?;
     let returned = PackageWorkflowExpectedIdentity::from_value(&data["expected_identity"])?;
@@ -130,12 +132,18 @@ fn evidence(
 
 fn review_api_action(
     identity: &PackageWorkflowExpectedIdentity,
+    target: Option<&WorkflowTargetIdentity>,
     actor_key: Option<u32>,
     key: &str,
     payload: JsonValue,
 ) -> JsonValue {
-    json!({"method":"POST","path":format!("/v1/native/repository-authorities/{}/worker-jobs/{}",identity.repository_index,identity.worker_job_index),
-        "body":{"contract":"workflow-package-evidence/v1","expected_identity":identity,"operation":"review","idempotency_key":key,"actor_key_index":actor_key,"payload":payload}})
+    let mut request = json!({"method":"POST","path":format!("/v1/native/repository-authorities/{}/worker-jobs/{}",identity.repository_index,identity.worker_job_index),
+        "body":{"contract":"workflow-package-evidence/v1","expected_identity":identity,"operation":"review","idempotency_key":key,"actor_key_index":actor_key,"payload":payload}});
+    if let Some(target) = target {
+        request["body"]["expected_identity"]["target_line"] = json!(target.target_line);
+        request["body"]["expected_identity"]["target_line_id"] = json!(target.target_line_id);
+    }
+    request
 }
 
 pub fn workflow_package_ready<C>(
@@ -145,149 +153,209 @@ pub fn workflow_package_ready<C>(
     expected: Option<&PackageWorkflowExpectedIdentity>,
     apply: bool,
     options: PackageReadyOptions<'_>,
+    ci_wait_hook: Option<C>,
+) -> Result<JsonValue, String>
+where
+    C: FnMut(&mut JsonValue) -> Result<bool, String>,
+{
+    workflow_package_ready_impl(
+        repo,
+        reference,
+        remote_name,
+        expected,
+        None,
+        apply,
+        options,
+        ci_wait_hook,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "ready retains the optional original target separately from the native response identity"
+)]
+pub(super) fn workflow_package_ready_impl<C>(
+    repo: &RepoRuntime,
+    reference: &str,
+    remote_name: Option<&str>,
+    expected: Option<&PackageWorkflowExpectedIdentity>,
+    target: Option<&WorkflowTargetIdentity>,
+    apply: bool,
+    options: PackageReadyOptions<'_>,
     mut ci_wait_hook: Option<C>,
 ) -> Result<JsonValue, String>
 where
     C: FnMut(&mut JsonValue) -> Result<bool, String>,
 {
-    use ait_core::attest_json::{AttestJson, RemoteAttestationStatement, RemoteVerificationState};
-    RemoteAttestationStatement::validate_manual_inputs(
-        options.tests,
-        options.lint,
-        options.security,
-        options.license,
-        options.model,
-    )?;
-    if options
-        .summary
-        .is_some_and(|text| text.trim().is_empty() || text.len() > usize::from(u16::MAX))
-    {
-        return Err("Package summary must contain 1..65535 UTF-8 bytes".into());
-    }
-    let (remote, repo_name) = remote_context(repo, remote_name, None)?;
-    // Validate the completed source before any network mutation.
-    workflow_completed_local_entry_if_present(repo,reference,Some(&remote.name))?.ok_or("Unfinished Local Task history requires a real successful receipt before package preparation")?;
-    let mut client = package_client(repo, &remote, &repo_name)?;
-    let (mut identity, mut sealed_author_mode) = if let Some(identity) = expected {
-        if options.summary.is_some() {
-            return Err("Package recovery retains its original summary; omit --summary or select an intentional fresh ready".into());
+    let mut target_identity = target.cloned();
+    let mut sealed_source_history = None;
+    let outcome = (|| -> Result<JsonValue, String> {
+        use ait_core::attest_json::{
+            AttestJson, RemoteAttestationStatement, RemoteVerificationState,
+        };
+        RemoteAttestationStatement::validate_manual_inputs(
+            options.tests,
+            options.lint,
+            options.security,
+            options.license,
+            options.model,
+        )?;
+        if let Some(summary) = options.summary {
+            ait_core::patchset_summary::validate_patchset_summary(summary)?;
         }
-        recover_source_history(repo, reference, &remote.name, identity)?;
-        (identity.clone(), None)
-    } else {
-        if !apply {
-            return Ok(state(
+        if apply && expected.is_none() {
+            ait_core::patchset_summary::require_aggregate_summary(options.summary)?;
+        }
+        let (remote, repo_name) = remote_context(repo, remote_name, None)?;
+        // Validate the completed source before any network mutation.
+        let source = workflow_completed_local_entry_if_present(repo,reference,Some(&remote.name))?.ok_or("Unfinished Local Task history requires a real successful receipt before package preparation")?;
+        if expected.is_some() {
+            target::validate_target(
+                &required_string_field(&source["state"]["local_finish"], "target_line")?,
+                target_identity.as_ref(),
+                true,
+            )?;
+        }
+        let mut client = package_client(repo, &remote, &repo_name)?;
+        let (mut identity, mut sealed_author_mode) = if let Some(identity) = expected {
+            if options.summary.is_some() {
+                return Err("Package recovery retains its original summary; omit --summary or select an intentional fresh ready".into());
+            }
+            (identity.clone(), None)
+        } else {
+            if !apply {
+                return Ok(state(
                 reference,
                 None,
                 "prepare_package",
                 "Apply ready to package existing completed Local history and select a package Job.",
             ));
-        }
-        guard_no_planning_only_artifact_drift(repo, "ait workflow ready")?;
-        let prepared = prepare_source_history(
-            repo,
-            &remote,
-            reference,
-            options.author_mode,
-            options.summary,
-        )?;
-        if prepared.mappings.is_empty() {
-            return Err("Prepared package has no exact source Task inventory".into());
-        }
-        let response = client
-            .prepare_workflow_package(&prepared.manifest, &prepared.package, None)
-            .map_err(|error| error.to_string())?;
-        let selected = PreparedPackageExecution::from_value(&response)?;
-        let identity = selected.expected_identity;
-        if identity.repository_index != prepared.manifest.repository_index
-            || identity.package_hash != prepared.package.package_hash
-            || identity.base_snapshot_id != prepared.manifest.base_snapshot_id
-            || identity.revision_snapshot_id != prepared.manifest.revision_snapshot_id
-        {
-            return Err("Prepare response selected another package candidate".into());
-        }
-        (identity, Some(prepared.manifest.author_mode))
-    };
-    let (mut result, retained_check) = read_execution(&mut client, reference, &identity);
-    if apply && expected.is_some() && retained_check {
-        sealed_author_mode = ready_author_mode(&result, None, options.author_mode)?;
-        if options.author_mode.is_some() && sealed_author_mode.is_none() {
-            return Ok(state(reference, Some(&identity), "author_mode_required_action", "The original sealed mode cannot yet be verified for this explicit override. Keep the original selector; do not reprepare merely to discover whether a mode matches."));
-        }
-        let response = match client.reprepare_workflow_package(&identity) {
+            }
+            guard_no_planning_only_artifact_drift(repo, "ait workflow ready")?;
+            let prepared = prepare_source_history(
+                repo,
+                &remote,
+                reference,
+                options.author_mode,
+                options.summary,
+            )?;
+            if prepared.mappings.is_empty() {
+                return Err("Prepared package has no exact source Task inventory".into());
+            }
+            target_identity = Some(prepared.remote_target.ok_or(
+                "TARGET_BINDING_UNAVAILABLE: preparation has no original Server target identity",
+            )?);
+            let response = client
+                .prepare_workflow_package(&prepared.manifest, &prepared.package, None)
+                .map_err(|error| error.to_string())?;
+            let selected = PreparedPackageExecution::from_value(&response)?;
+            let identity = selected.expected_identity;
+            if identity.repository_index != prepared.manifest.repository_index
+                || identity.package_hash != prepared.package.package_hash
+                || identity.base_snapshot_id != prepared.manifest.base_snapshot_id
+                || identity.revision_snapshot_id != prepared.manifest.revision_snapshot_id
+            {
+                return Err("Prepare response selected another package candidate".into());
+            }
+            sealed_source_history = Some(source::source_history_from_manifest(&prepared.manifest)?);
+            (identity, Some(prepared.manifest.author_mode))
+        };
+        let (mut result, retained_check) = read_execution(&mut client, reference, &identity);
+        if apply && expected.is_some() && retained_check {
+            sealed_author_mode = ready_author_mode(&result, None, options.author_mode)?;
+            if options.author_mode.is_some() && sealed_author_mode.is_none() {
+                return Ok(state(reference, Some(&identity), "author_mode_required_action", "The original sealed mode cannot yet be verified for this explicit override. Keep the original selector; do not reprepare merely to discover whether a mode matches."));
+            }
+            let response = match client.reprepare_workflow_package(&identity) {
             Ok(response) => response,
             Err(error) => return Ok(state(reference, Some(&identity), "execution_unknown", &format!("Retained-source reprepare was not confirmed: {error}. Keep the original selector for an explicit ready retry; no replacement identity is inferred."))),
         };
-        let selected = PreparedPackageExecution::from_value(&response)?;
-        let replacement = selected.expected_identity;
-        if replacement.repository_index != identity.repository_index
-            || replacement.package_hash != identity.package_hash
-            || replacement.base_snapshot_id != identity.base_snapshot_id
-            || replacement.revision_snapshot_id != identity.revision_snapshot_id
-            || replacement.worker_job_index == identity.worker_job_index
+            let selected = PreparedPackageExecution::from_value(&response)?;
+            let replacement = selected.expected_identity;
+            if replacement.repository_index != identity.repository_index
+                || replacement.package_hash != identity.package_hash
+                || replacement.base_snapshot_id != identity.base_snapshot_id
+                || replacement.revision_snapshot_id != identity.revision_snapshot_id
+                || replacement.worker_job_index == identity.worker_job_index
+            {
+                return Err("Retained-source reprepare must return a new Job for the same sealed Repository/hash/base/final".into());
+            }
+            identity = replacement;
+            result = read_execution(&mut client, reference, &identity).0;
+        }
+        let mut author_mode =
+            ready_author_mode(&result, sealed_author_mode.as_deref(), options.author_mode)?;
+        if apply
+            && author_mode.is_none()
+            && matches!(
+                result["next_action"]["code"].as_str(),
+                Some("waiting_for_ci" | "done")
+            )
         {
-            return Err("Retained-source reprepare must return a new Job for the same sealed Repository/hash/base/final".into());
+            return Ok(state(reference, Some(&identity), "author_mode_required_action", "The original Job has no verified sealed author mode. This Server may not expose it, or its sealed source is unavailable. Keep the same package and Job; an explicit --author-mode or current default cannot replace that evidence."));
         }
-        identity = replacement;
-        result = read_execution(&mut client, reference, &identity).0;
-    }
-    let mut author_mode =
-        ready_author_mode(&result, sealed_author_mode.as_deref(), options.author_mode)?;
-    if apply
-        && author_mode.is_none()
-        && matches!(
-            result["next_action"]["code"].as_str(),
-            Some("waiting_for_ci" | "done")
-        )
-    {
-        return Ok(state(reference, Some(&identity), "author_mode_required_action", "The original Job has no verified sealed author mode. This Server may not expose it, or its sealed source is unavailable. Keep the same package and Job; an explicit --author-mode or current default cannot replace that evidence."));
-    }
-    if apply && result["next_action"]["code"].as_str() == Some("waiting_for_ci") {
-        let wait = if let Some(hook) = ci_wait_hook.as_mut() {
-            hook(&mut result)?
-        } else {
-            true
-        };
-        if wait {
-            result = workflow_wait_for_pending_state(repo, &result, "waiting_for_ci", || {
-                Ok(read_execution(&mut client, reference, &identity).0)
-            })?;
-            author_mode = ready_author_mode(
-                &result,
-                sealed_author_mode.as_deref().or(author_mode.as_deref()),
-                options.author_mode,
-            )?;
-        }
-    }
-    if apply && result["next_action"]["code"].as_str() == Some("done") {
-        let Some(author_mode) = author_mode else {
-            return Ok(state(reference, Some(&identity), "author_mode_required_action", "The original Job has no verified sealed author mode. Keep the same package and Job; an explicit --author-mode cannot replace that evidence."));
-        };
-        let statement = RemoteAttestationStatement {
-            verification_state: if options.tests.is_some() {
-                RemoteAttestationStatement::manual_verification(options.tests)?
+        if apply && result["next_action"]["code"].as_str() == Some("waiting_for_ci") {
+            let wait = if let Some(hook) = ci_wait_hook.as_mut() {
+                hook(&mut result)?
             } else {
-                RemoteVerificationState::Pass
-            },
-            require_human_review: author_mode == "ai_with_human_review",
-            ..Default::default()
-        };
-        let payload = AttestJson::stateless()
-            .build_put_attestation_body(&author_mode, &statement)
-            .map_err(|error| error.to_string())?;
-        // A recovered invocation cannot silently replace an earlier statement.
-        let key = format!(
-            "workflow-package:{}:{}:ready-attestation",
-            identity.package_hash, identity.worker_job_index
-        );
-        if let Err(error) = evidence(&mut client, &identity, "attestation", &key, payload) {
-            result = state(
-                reference,
-                Some(&identity),
-                "attestation_required_action",
-                &format!("Exact package attestation was not confirmed: {error}"),
-            );
+                true
+            };
+            if wait {
+                result = workflow_wait_for_pending_state(repo, &result, "waiting_for_ci", || {
+                    Ok(read_execution(&mut client, reference, &identity).0)
+                })?;
+                author_mode = ready_author_mode(
+                    &result,
+                    sealed_author_mode.as_deref().or(author_mode.as_deref()),
+                    options.author_mode,
+                )?;
+            }
         }
+        if apply && result["next_action"]["code"].as_str() == Some("done") {
+            let Some(author_mode) = author_mode else {
+                return Ok(state(reference, Some(&identity), "author_mode_required_action", "The original Job has no verified sealed author mode. Keep the same package and Job; an explicit --author-mode cannot replace that evidence."));
+            };
+            let statement = RemoteAttestationStatement {
+                verification_state: if options.tests.is_some() {
+                    RemoteAttestationStatement::manual_verification(options.tests)?
+                } else {
+                    RemoteVerificationState::Pass
+                },
+                require_human_review: author_mode == "ai_with_human_review",
+                ..Default::default()
+            };
+            let payload = AttestJson::stateless()
+                .build_put_attestation_body(&author_mode, &statement)
+                .map_err(|error| error.to_string())?;
+            // A recovered invocation cannot silently replace an earlier statement.
+            let key = format!(
+                "workflow-package:{}:{}:ready-attestation",
+                identity.package_hash, identity.worker_job_index
+            );
+            if let Err(error) = evidence(
+                &mut client,
+                &identity,
+                target_identity.as_ref(),
+                "attestation",
+                &key,
+                payload,
+            ) {
+                result = state(
+                    reference,
+                    Some(&identity),
+                    "attestation_required_action",
+                    &format!("Exact package attestation was not confirmed: {error}"),
+                );
+            }
+        }
+        Ok(result)
+    })();
+    let mut result = outcome?;
+    target::project_process_identity(&mut result, target_identity.as_ref())?;
+    if let Some(history) = sealed_source_history {
+        result["source_history"] = history;
+    } else {
+        source_history_unavailable(&mut result);
     }
     Ok(result)
 }
@@ -339,7 +407,12 @@ fn admitted(
             Wait::Upgrading(progress) => {
                 let display = json!({"phase":health.phase,"processed":health.processed,"total":health.total,"last_progress_at":health.last_progress_at});
                 if previous.as_ref() != Some(&display) {
-                    eprintln!("Server upgrade: {display}");
+                    ait_core::diagnostics::emit(ait_core::diagnostics::NativeDiagnostic {
+                        level: "info",
+                        phase: "server_admission".into(),
+                        message: "Server upgrade".into(),
+                        details: Some(display.clone()),
+                    });
                     previous = Some(display.clone());
                 }
                 if progress.stalled {
@@ -372,6 +445,7 @@ fn confirmed(
         "The exact package finish and full batch mappings are confirmed.",
     );
     output["completion"] = json!(result);
+    output["package_identity_verified"] = json!(result.has_verified_package_identity());
     output["remote_task_id"] = json!(result.entries.last().map(|row| &row.remote_task_id));
     output["patchset_id"] = json!(result.patchset_id);
     output["submission_id"] = json!(result.submission_id);
@@ -403,14 +477,92 @@ pub(super) fn accepted_mapping_pending(
         reference,
         Some(&result.expected_identity),
         "restore_publication_mappings",
-        "The exact Remote package finish is accepted, but complete original mapping evidence is unavailable. Local publication mappings remain pending. Retain this identity for exact readback without resubmitting Remote finish or restarting CI.",
+        "The Remote native finish is accepted, but the original packet hash and complete mapping evidence are unavailable. Preserve the supplied original request; no new publication, CI or apply is authorized by this readback.",
     );
     output["apply_status"] = json!("partial");
     output["closeout_status"] = json!("partial");
+    output["package_identity_verified"] = json!(false);
+    output["expected_identity"] = JsonValue::Null;
+    output["package_identity_error"] = json!("Native acceptance is confirmed. The echoed request identity does not prove the original packet hash or complete source selection after source cleanup.");
     output["completion"] = json!(result);
     output["patchset_id"] = json!(result.patchset_id);
     output["submission_id"] = json!(result.submission_id);
     Some(output)
+}
+
+fn same_acceptance(left: &PackageCompletion, right: &PackageCompletion) -> bool {
+    left.is_accepted()
+        && right.is_accepted()
+        && left.expected_identity == right.expected_identity
+        && left.patchset_id == right.patchset_id
+        && left.submission_id == right.submission_id
+}
+
+fn accepted_reconciliation_pending(
+    reference: &str,
+    accepted: &PackageCompletion,
+    detail: &str,
+) -> JsonValue {
+    let mut output = accepted_mapping_pending(reference, accepted)
+        .expect("formal acceptance has no complete mapping response");
+    let summary = format!(
+        "{} {detail}",
+        output["next_action"]["summary"].as_str().unwrap()
+    );
+    output["next_action"]["summary"] = json!(summary);
+    output["apply_stopped_reason"] = json!(summary);
+    output
+}
+
+/// Explicit reconciliation uses only the original receipt/owner cutoff and
+/// the same guarded finish. It never enters fresh preparation or governance.
+pub(super) fn reconcile_accepted_finish(
+    repo: &RepoRuntime,
+    reference: &str,
+    remote: &RemoteRow,
+    repo_name: &str,
+    accepted: &PackageCompletion,
+    target_identity: Option<&WorkflowTargetIdentity>,
+) -> Result<JsonValue, String> {
+    let identity = &accepted.expected_identity;
+    let (target, source) = match recover_source_history(repo, reference, &remote.name, identity) {
+        Ok(source) => source,
+        Err(error) => return Ok(accepted_reconciliation_pending(reference, accepted, &error)),
+    };
+    if let Err(error) = target::validate_target(&target, target_identity, false) {
+        return Ok(accepted_reconciliation_pending(reference, accepted, &error));
+    }
+    let mut client = package_client(repo, remote, repo_name)?;
+    if let Some(wait) = admitted(&mut client, reference, identity) {
+        return Ok(accepted_reconciliation_pending(
+            reference,
+            accepted,
+            wait["next_action"]["summary"]
+                .as_str()
+                .unwrap_or("Server admission is unavailable."),
+        ));
+    }
+    let (current, committed) =
+        client.observe_workflow_package_completion(identity, &target, &source, repo_name);
+    if !committed || !same_acceptance(&current, accepted) {
+        return Ok(accepted_reconciliation_pending(
+            reference, accepted, "The original accepted Job and formal receipt could not be revalidated; no guarded finish was sent.",
+        ));
+    }
+    Ok(finish_committed_package(
+        repo,
+        &mut client,
+        reference,
+        identity,
+        FinishReadScope {
+            target: &target,
+            target_identity,
+            repo_name,
+            accepted: Some(&current),
+        },
+        &source,
+        true,
+    ))
 }
 
 fn finish_response(
@@ -424,6 +576,14 @@ fn finish_response(
 ) -> Option<JsonValue> {
     if let Ok(response) = response {
         if let Ok(completion) = PackageCompletion::from_value(response, identity, source) {
+            if let Some(accepted) = scope
+                .accepted
+                .filter(|accepted| !same_acceptance(&completion, accepted))
+            {
+                return Some(accepted_reconciliation_pending(
+                    reference, accepted, "Guarded readback differs from the original accepted Patchset or submission; no Local mappings were written.",
+                ));
+            }
             if completion.has_complete_mappings() {
                 return Some(confirmed(repo, reference, completion, source));
             }
@@ -442,6 +602,16 @@ fn finish_response(
     };
     let completion =
         client.lookup_workflow_package_completion(identity, scope.target, source, scope.repo_name);
+    if let Some(accepted) = scope
+        .accepted
+        .filter(|accepted| !same_acceptance(&completion, accepted))
+    {
+        return Some(accepted_reconciliation_pending(
+            reference,
+            accepted,
+            &format!("Original guarded cleanup remains unconfirmed: {detail}."),
+        ));
+    }
     if let Some(mut result) = accepted_mapping_pending(reference, &completion) {
         let summary = format!(
             "{} Server cleanup observation: {detail}.",
@@ -474,7 +644,7 @@ fn finish_committed_package(
     }
     // The Server must resolve the original result before cleanup and may not
     // publish again. This invocation sends exactly one guarded request.
-    let response = client.finish_workflow_package(identity, scope.target, "direct");
+    let response = target::finish(client, identity, scope.target, scope.target_identity);
     if let Some(result) =
         finish_response(repo, client, reference, identity, scope, source, &response)
     {
@@ -484,6 +654,9 @@ fn finish_committed_package(
         Ok(_) => "Finish response lacks the exact full original source mappings".into(),
         Err(error) => error.to_string(),
     };
+    if let Some(accepted) = scope.accepted {
+        return accepted_reconciliation_pending(reference, accepted, &detail);
+    }
     let mut result = state(reference, Some(identity), "completion_unknown", &format!(
         "{detail}. The exact full result and required cleanup are not confirmed. Finish was not resent; retain this identity, resolve any reported blocker, and retry the same finish. Do not run ready or CI."
     ));
@@ -495,6 +668,26 @@ pub fn workflow_package_task_review(
     repo: &RepoRuntime,
     reference: &str,
     identity: &PackageWorkflowExpectedIdentity,
+    action: &str,
+    message: Option<&str>,
+    remote_name: Option<&str>,
+) -> Result<JsonValue, String> {
+    workflow_package_task_review_impl(
+        repo,
+        reference,
+        identity,
+        None,
+        action,
+        message,
+        remote_name,
+    )
+}
+
+pub(super) fn workflow_package_task_review_impl(
+    repo: &RepoRuntime,
+    reference: &str,
+    identity: &PackageWorkflowExpectedIdentity,
+    target_identity: Option<&WorkflowTargetIdentity>,
     action: &str,
     message: Option<&str>,
     remote_name: Option<&str>,
@@ -518,7 +711,8 @@ pub fn workflow_package_task_review(
         "Task review requires configured user_name; reviewer identity cannot be overridden",
     )?;
     let (remote, repo_name) = remote_context(repo, remote_name, None)?;
-    let (_, source) = recover_source_history(repo, reference, &remote.name, identity)?;
+    let (target, source) = recover_source_history(repo, reference, &remote.name, identity)?;
+    target::validate_target(&target, target_identity, true)?;
     if source.last().map(|entry| entry.local_task_id.as_str()) != Some(reference) {
         return Err("Task review must select the final aggregate Local source Task".into());
     }
@@ -543,12 +737,20 @@ pub fn workflow_package_task_review(
         "workflow-package:{}:{}:{action}:{nonce}",
         identity.package_hash, identity.worker_job_index
     );
-    let mut response = match evidence(&mut client, identity, "review", &key, payload.clone()) {
+    let mut response = match evidence(
+        &mut client,
+        identity,
+        target_identity,
+        "review",
+        &key,
+        payload.clone(),
+    ) {
         Ok(response) => response,
         Err(error) => {
             let mut result=state(reference,Some(identity),"task_review_required_action",&format!("Task review acceptance was not confirmed: {error}. Retry this exact intent through the existing evidence API with its original key; a new CLI invocation is a new explicit decision."));
             result["next_action"]["request"] = review_api_action(
                 identity,
+                target_identity,
                 client.require_actor_key_index().ok(),
                 &key,
                 payload,
@@ -572,6 +774,34 @@ pub fn workflow_package_finish(
     reviewer: Option<&str>,
     review_message: Option<&str>,
 ) -> Result<JsonValue, String> {
+    let mut result = workflow_package_finish_impl(
+        repo,
+        reference,
+        remote_name,
+        identity,
+        None,
+        apply,
+        reviewer,
+        review_message,
+    )?;
+    source_history_unavailable(&mut result);
+    Ok(result)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "finish preserves the original target pair across governance and accepted cleanup"
+)]
+pub(super) fn workflow_package_finish_impl(
+    repo: &RepoRuntime,
+    reference: &str,
+    remote_name: Option<&str>,
+    identity: &PackageWorkflowExpectedIdentity,
+    target_identity: Option<&WorkflowTargetIdentity>,
+    apply: bool,
+    reviewer: Option<&str>,
+    review_message: Option<&str>,
+) -> Result<JsonValue, String> {
     let (remote, repo_name) = remote_context(repo, remote_name, None)?;
     identity.validate()?;
     if repo.require_repository_index()?.get() != identity.repository_index {
@@ -585,6 +815,7 @@ pub fn workflow_package_finish(
             return Ok(result);
         }
     };
+    target::validate_target(&target, target_identity, false)?;
     let mut client = package_client(repo, &remote, &repo_name)?;
     if apply {
         if let Some(wait) = admitted(&mut client, reference, identity) {
@@ -593,10 +824,7 @@ pub fn workflow_package_finish(
     }
     let (completion, committed) =
         client.observe_workflow_package_completion(identity, &target, &source, &repo_name);
-    if let Some(result) = accepted_mapping_pending(reference, &completion) {
-        return Ok(result);
-    }
-    if committed {
+    if committed && (apply || !completion.is_accepted()) {
         return Ok(finish_committed_package(
             repo,
             &mut client,
@@ -604,11 +832,16 @@ pub fn workflow_package_finish(
             identity,
             FinishReadScope {
                 target: &target,
+                target_identity,
                 repo_name: &repo_name,
+                accepted: completion.is_accepted().then_some(&completion),
             },
             &source,
             apply,
         ));
+    }
+    if let Some(result) = accepted_mapping_pending(reference, &completion) {
+        return Ok(result);
     }
     if completion.outcome != PackageCompletionOutcome::Incomplete {
         return Ok(state(
@@ -645,6 +878,7 @@ pub fn workflow_package_finish(
     evidence(
         &mut client,
         identity,
+        target_identity,
         "review",
         &key,
         json!({"reviewer":actor.name,"reviewer_kind":crate::reviewer_identity::ActingReviewer::ACTOR_KIND,"action":"code_review_summary","comment":message,"blocking":false}),
@@ -657,6 +891,7 @@ pub fn workflow_package_finish(
         evidence(
             &mut client,
             identity,
+            target_identity,
             "review",
             &key,
             json!({"reviewer":actor.name,"reviewer_kind":crate::reviewer_identity::ActingReviewer::ACTOR_KIND,"action":"task_approve","comment":AUTOMATIC_TASK_APPROVAL_COMMENT,"blocking":false}),
@@ -667,7 +902,7 @@ pub fn workflow_package_finish(
     }
     // Existing workflow finish uses direct mode. This request carries no archive
     // and is issued once; all subsequent work in this invocation is read-only.
-    let response = client.finish_workflow_package(identity, &target, "direct");
+    let response = target::finish(&mut client, identity, &target, target_identity);
     if let Some(result) = finish_response(
         repo,
         &mut client,
@@ -675,7 +910,9 @@ pub fn workflow_package_finish(
         identity,
         FinishReadScope {
             target: &target,
+            target_identity,
             repo_name: &repo_name,
+            accepted: None,
         },
         &source,
         &response,
@@ -724,6 +961,7 @@ pub fn workflow_package_finish(
             .map(|(lane, kind, action)| {
                 let mut request = review_api_action(
                     identity,
+                    target_identity,
                     None,
                     "<new-caller-stable-key-for-this-decision>",
                     json!({"reviewer":"<blocked-reviewer-name>","reviewer_kind":kind,"action":action,"comment":"<that principal's fresh explicit decision>","blocking":false}),
@@ -742,6 +980,7 @@ pub fn workflow_package_finish(
             };
             result["next_action"]["request"] = review_api_action(
                 identity,
+                target_identity,
                 if human_required {
                     None
                 } else {
@@ -760,6 +999,15 @@ pub fn workflow_package_abandon(
     remote_name: &str,
     identity: &PackageWorkflowExpectedIdentity,
 ) -> Result<JsonValue, String> {
+    workflow_package_abandon_impl(repo, remote_name, identity, None)
+}
+
+pub(super) fn workflow_package_abandon_impl(
+    repo: &RepoRuntime,
+    remote_name: &str,
+    identity: &PackageWorkflowExpectedIdentity,
+    target_identity: Option<&WorkflowTargetIdentity>,
+) -> Result<JsonValue, String> {
     use ait_core::workflow_package::{PackageAbandonment, PackageAbandonmentState};
     identity.validate()?;
     if remote_name.trim().is_empty() {
@@ -770,7 +1018,7 @@ pub fn workflow_package_abandon(
     }
     let (remote, repo_name) = remote_context(repo, Some(remote_name), None)?;
     let mut client = package_client(repo, &remote, &repo_name)?;
-    match client.abandon_workflow_package(identity) {
+    match target::abandon(&mut client, identity, target_identity) {
         Ok(response) => {
             let result = PackageAbandonment::from_value(&response, identity)?;
             Ok(

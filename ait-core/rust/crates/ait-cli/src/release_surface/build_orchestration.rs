@@ -979,7 +979,8 @@ pub(super) fn run_compileall_check(bundle: &ReleaseBundle) -> JsonValue {
             for target in targets {
                 command.arg(target);
             }
-            let output = command.current_dir(source_dir).output();
+            let output =
+                crate::child_output::output(command.current_dir(source_dir), "release_validation");
             match output {
                 Ok(output) if output.status.success() => check_result(
                     "compileall",
@@ -1040,11 +1041,9 @@ pub(super) fn run_tests_check(
     match materialize_bundle_to_temp(bundle, "ait-release-tests-") {
         Ok(temp_root) => {
             let source_dir = temp_root.source_dir();
-            let output = Command::new("sh")
-                .arg("-c")
-                .arg(&command_text)
-                .current_dir(source_dir)
-                .output();
+            let mut command = Command::new("sh");
+            command.arg("-c").arg(&command_text).current_dir(source_dir);
+            let output = crate::child_output::output(&mut command, "release_tests");
             match output {
                 Ok(output) if output.status.success() => check_result(
                     "tests",
@@ -1742,7 +1741,7 @@ pub(super) fn release_require_external_readiness(repo: &RepoRuntime) -> Result<(
         return Ok(());
     }
     Err(format!(
-        "Cannot create release candidate because external readiness failed. Run `ait external update --locked` and `ait external doctor --json` before release. {}",
+        "Cannot create release candidate because external readiness failed. Run `ait external update --locked` and `ait external doctor` before release. {}",
         external_readiness_blocker_details(&readiness)
     ))
 }

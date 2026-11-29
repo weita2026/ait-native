@@ -5,6 +5,42 @@ import { join } from 'node:path';
 import { WorkflowBlocked, assertIdentity, assertCIJobIdentity } from './workflow-adapter.mjs';
 
 const runFile = promisify(execFile);
+function nativeIdentity(data) {
+  const { base_commit_id, revision_commit_id, ...identity } = data;
+  const fields = { base_snapshot_id: base_commit_id, revision_snapshot_id: revision_commit_id };
+  for (const [key, value] of Object.entries(fields)) {
+    if (typeof value === 'string') {
+      identity[key] = value.replace(/^CMT-([0-9A-F]{12})$/, 'SNP-$1');
+    } else if (value === null) {
+      identity[key] = null;
+    }
+  }
+  return identity;
+}
+
+function readAitResult(process, command, evidence) {
+  let result;
+  try {
+    if (!process.stdout.endsWith('\n') || process.stdout.split('\n').length !== 2) throw new Error('A single compact final document is required');
+    result = JSON.parse(process.stdout);
+    if (result.contract !== 'ait-cli-result/v2' || result.command !== command || !['ok', 'blocked', 'partial', 'error'].includes(result.outcome) || !result.data || Array.isArray(result.data) || typeof result.data !== 'object') throw new Error('Unexpected native CLI contract');
+    for (const line of process.stderr.split('\n').filter(Boolean)) {
+      const event = JSON.parse(line);
+      if (event.contract !== 'ait-cli-event/v1' || !['info', 'warning', 'error'].includes(event.level) || typeof event.phase !== 'string' || typeof event.message !== 'string') throw new Error('Unexpected native diagnostic contract');
+    }
+  } catch {
+    throw new WorkflowBlocked('native_json_required', 'The current compact native result and diagnostic contracts are required', evidence);
+  }
+  if (!Number.isInteger(process.exit_code) || result.outcome === 'error' || (process.exit_code !== 0 && result.outcome === 'ok')) {
+    throw new WorkflowBlocked('native_command_failed', result.error?.message ?? 'Native command failed; retain the original result before recovery', { ...evidence, result, exit_code: process.exit_code });
+  }
+  const { data } = result;
+  if (command === 'patchset.ci-status') return nativeIdentity(data);
+  if ((command === 'workflow.ready' || command === 'workflow.finish') && data.identity) {
+    return { ...data, identity: nativeIdentity(data.identity) };
+  }
+  return data;
+}
 export async function executeNative(binary, args, cwd) {
   try {
     const result = await runFile(binary, args, { cwd, maxBuffer: 16 * 1024 * 1024 });
@@ -29,7 +65,7 @@ export function createNativePorts({ request, cwd, evidenceDir, ait = 'ait', rig 
     return { phase, path };
   };
   const invoke = async (phase, apply = false) => {
-    const args = ['workflow', phase, request.local_task_id, '--remote', request.remote, '--json', '--full'];
+    const args = ['workflow', phase, request.local_task_id, '--remote', request.remote];
     if (apply) {
       if (!guardWritten) { await mkdir(evidenceDir, { recursive: true }); await writeFile(guardPath, JSON.stringify(guard) + '\n', { mode: 0o600 }); guardWritten = true; }
       args.push('--apply', '--expected-identity', guardPath);
@@ -42,9 +78,7 @@ export function createNativePorts({ request, cwd, evidenceDir, ait = 'ait', rig 
     }
     const process = await execute(ait, args, cwd);
     const evidence = await recordEvidence(`${phase}-process`, { binary: ait, args, ...process });
-    if (process.exit_code !== 0) throw new WorkflowBlocked('native_command_failed', 'Native workflow command failed; inspect raw evidence', evidence);
-    let payload;
-    try { payload = JSON.parse(process.stdout); } catch { throw new WorkflowBlocked('native_json_required', 'Native workflow JSON/full is required; no text parsing fallback', evidence); }
+    const payload = readAitResult(process, `workflow.${phase}`, evidence);
     if (phase === 'finish' && payload.task_land_contract) {
       payload.closeout = { status: payload.closeout_status, task_status: payload.task_status, change_status: payload.change_status };
       // Reuse the existing authoritative recovery action after partial cleanup.
@@ -68,12 +102,10 @@ export function createNativePorts({ request, cwd, evidenceDir, ait = 'ait', rig 
     readCI: async () => {
       const state = await invoke('ready');
       assertIdentity(request.identity, state.identity);
-      const args = ['patchset', 'ci-status', state.identity.patchset_id, '--remote', request.remote, '--json'];
+      const args = ['patchset', 'ci-status', state.identity.patchset_id, '--remote', request.remote];
       const process = await execute(ait, args, cwd);
       const evidence = await recordEvidence('ci-status-process', { binary: ait, args, ...process });
-      if (process.exit_code !== 0) throw new WorkflowBlocked('native_command_failed', 'Native CI status read failed; no enqueue fallback', evidence);
-      let ci;
-      try { ci = JSON.parse(process.stdout); } catch { throw new WorkflowBlocked('native_json_required', 'Complete native CI status JSON is required', evidence); }
+      const ci = readAitResult(process, 'patchset.ci-status', evidence);
       if (ci.available !== true || ci.repository_index === undefined || !ci.patchset_id || !Number.isSafeInteger(ci.ci_run_seq) || ci.ci_run_seq < (state.patchset_ci_status?.ci_run_seq ?? 0)) throw new WorkflowBlocked('ci_run_changed', 'Native CI status is unavailable, incomplete or older than readiness', evidence);
       assertIdentity(state.identity, { ...state.identity, ...ci });
       const result = { ...state.identity, ...ci, native_next_action: state.next_action?.code };

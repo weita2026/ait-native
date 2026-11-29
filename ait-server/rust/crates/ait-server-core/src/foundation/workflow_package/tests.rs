@@ -1,9 +1,12 @@
 use super::*;
+use crate::foundation::workflow_package_contract::{
+    PACKAGE_MANIFEST_CONTRACT, PACKAGE_V2_MANIFEST_CONTRACT,
+};
 use serde_json::json;
 
 fn manifest() -> Value {
     json!({"contract":PACKAGE_MANIFEST_CONTRACT,"repository_index":0,"target_line":"main",
-        "base_snapshot_id":"SNP-000000000001","revision_snapshot_id":"SNP-000000000002","author_mode":"ai_with_human_review",
+        "base_snapshot_id":"SNP-000000000001","revision_snapshot_id":"SNP-000000000002","author_mode":"ai_with_human_review","summary":"Publish completed source history",
         "history_entries":[{"local_task_id":"LT-0001","expected_remote_task_id":null,
             "task":{"title":"Source Task","intent":"Publish completed history"},
             "pre_land_target_snapshot_id":"SNP-000000000001","landed_snapshot_id":"SNP-000000000002","landed_at_s":10,
@@ -58,8 +61,41 @@ fn hash(raw: &[u8]) -> String {
 }
 
 #[test]
-fn optional_summary_is_hashed_verbatim_and_null_is_rejected() {
-    let absent = manifest();
+fn side_history_is_required_only_in_v2_and_counts_toward_the_same_bound() {
+    let mut value = manifest();
+    value["side_history"] = json!([]);
+    let parse = |value: &Value| WorkflowPackageManifest::parse(&serde_json::to_vec(value).unwrap());
+    assert!(parse(&value).is_err());
+    value["side_history"] = Value::Null;
+    assert!(parse(&value).is_err());
+    value["contract"] = json!(PACKAGE_V2_MANIFEST_CONTRACT);
+    value.as_object_mut().unwrap().remove("side_history");
+    assert!(parse(&value).is_err());
+    value["side_history"] = json!([]);
+    assert!(parse(&value).is_err());
+
+    let mut side_entry = value["history_entries"][0].clone();
+    side_entry["local_task_id"] = json!("LT-0002");
+    side_entry["landed_snapshot_id"] = json!("SNP-000000000003");
+    side_entry["snapshots"][0]["snapshot_id"] = json!("SNP-000000000003");
+    value["side_history"] = json!([{"local_line_index":0,"local_line_name":"alpha",
+        "history_entries":[side_entry.clone()]}]);
+    let parsed = parse(&value).unwrap();
+    assert_eq!(parsed.format().unwrap(), PackageFormat::V2);
+    assert_eq!(parsed.publication_entries().count(), 2);
+    value["side_history"][0]["history_entries"] = json!(vec![side_entry; 64]);
+    assert!(parse(&value).unwrap_err().contains("64 source Tasks"));
+}
+
+#[test]
+fn actual_summary_is_required_and_hashed_verbatim() {
+    let mut absent = manifest();
+    absent.as_object_mut().unwrap().remove("summary");
+    assert!(
+        WorkflowPackageManifest::parse(&serde_json::to_vec(&absent).unwrap())
+            .unwrap_err()
+            .contains("AGGREGATE_DESCRIPTION_REQUIRED")
+    );
     let mut supplied = absent.clone();
     supplied["summary"] = json!("  Review summary\nsecond line  ");
     let bytes = serde_json::to_vec(&supplied).unwrap();

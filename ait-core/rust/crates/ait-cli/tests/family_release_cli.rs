@@ -1,3 +1,5 @@
+#[path = "support/cli_result.rs"]
+mod cli_result_contract;
 use ait_cli::init_surface::{init_repo, InitRequest};
 use assert_cmd::Command;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -12,7 +14,7 @@ use std::io::{Cursor, Read, Write};
 use std::path::Path;
 use tar::{Archive, Builder as TarBuilder, Header as TarHeader};
 use tempfile::TempDir;
-use zip::write::FileOptions;
+use zip::write::SimpleFileOptions as FileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 const TARGETS: &[&str] = &[
@@ -101,9 +103,9 @@ fn run_json(root: &Path, args: &[&str]) -> Value {
         "command failed: {:?}\nstdout:\n{}\nstderr:\n{}",
         args,
         String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        cli_result_contract::messages(&output)
     );
-    serde_json::from_slice(&output.stdout).expect("ait-cli JSON output")
+    cli_result_contract::output_data(&output)
 }
 
 fn initialize_internal_repo(root: &Path, name: &str, default_line: &str) {
@@ -235,7 +237,12 @@ fn zip_members(bytes: &[u8]) -> BTreeMap<String, Vec<u8>> {
         let mut entry = archive.by_index(index).expect("valid ZIP member");
         let mut content = Vec::new();
         entry.read_to_end(&mut content).expect("read ZIP member");
-        assert!(members.insert(entry.name().to_string(), content).is_none());
+        assert!(members
+            .insert(
+                entry.name().expect("valid ZIP member name").into_owned(),
+                content
+            )
+            .is_none());
     }
     members
 }
@@ -953,7 +960,7 @@ fn write_component_receipts_for_targets(
 fn public_family_release_freezes_six_targets_and_emits_rc_handoff_without_release_store() {
     let temp = TempDir::new().unwrap();
     let root = temp.path();
-    run_json(root, &["init", "--json"]);
+    run_json(root, &["init"]);
 
     let manifest = json!({
         "schema": "ait.release.family/v3",
@@ -1019,7 +1026,6 @@ fn public_family_release_freezes_six_targets_and_emits_rc_handoff_without_releas
             "1.0.0-rc.1",
             "--channel",
             "rc",
-            "--json",
         ],
     );
     assert_eq!(candidate["contract"], "ait.release.family.candidate/v1");
@@ -1041,7 +1047,6 @@ fn public_family_release_freezes_six_targets_and_emits_rc_handoff_without_releas
             "1.0.0-rc.1",
             "--channel",
             "rc",
-            "--json",
         ],
     );
     assert_eq!(repeated, candidate);
@@ -1103,17 +1108,10 @@ fn public_family_release_freezes_six_targets_and_emits_rc_handoff_without_releas
     .unwrap();
     let conflict = run(
         root,
-        &[
-            "release",
-            "check",
-            &release_id,
-            "--receipts",
-            receipt_arg,
-            "--json",
-        ],
+        &["release", "check", &release_id, "--receipts", receipt_arg],
     );
     assert!(!conflict.status.success());
-    assert!(String::from_utf8_lossy(&conflict.stderr)
+    assert!(cli_result_contract::messages(&conflict)
         .contains("license material conflicts across target receipts"));
     write_component_receipts(
         &receipts,
@@ -1126,14 +1124,7 @@ fn public_family_release_freezes_six_targets_and_emits_rc_handoff_without_releas
     );
     let checked = run_json(
         root,
-        &[
-            "release",
-            "check",
-            &release_id,
-            "--receipts",
-            receipt_arg,
-            "--json",
-        ],
+        &["release", "check", &release_id, "--receipts", receipt_arg],
     );
     assert_eq!(checked["status"], "checked");
     assert_eq!(checked["check_summary"]["decision"], "pass");
@@ -1144,14 +1135,7 @@ fn public_family_release_freezes_six_targets_and_emits_rc_handoff_without_releas
 
     let built = run_json(
         root,
-        &[
-            "release",
-            "build",
-            &release_id,
-            "--receipts",
-            receipt_arg,
-            "--json",
-        ],
+        &["release", "build", &release_id, "--receipts", receipt_arg],
     );
     assert_eq!(built["status"], "built");
     assert_eq!(built["promotion"]["registry_write"], false);
@@ -1178,21 +1162,11 @@ fn public_family_release_freezes_six_targets_and_emits_rc_handoff_without_releas
         2
     );
     assert_eq!(built["artifacts"].as_array().unwrap().len(), 18);
-    assert_eq!(
-        run_json(root, &["release", "show", &release_id, "--json"]),
-        built
-    );
+    assert_eq!(run_json(root, &["release", "show", &release_id,]), built);
 
     let promoted = run_json(
         root,
-        &[
-            "release",
-            "promote",
-            &release_id,
-            "--channel",
-            "rc",
-            "--json",
-        ],
+        &["release", "promote", &release_id, "--channel", "rc"],
     );
     assert_eq!(promoted["status"], "ready_for_protected_ci");
     assert_eq!(promoted["routes"]["github"]["prerelease"], true);
@@ -1212,7 +1186,11 @@ fn public_family_release_freezes_six_targets_and_emits_rc_handoff_without_releas
         "ait-native"
     );
     assert_eq!(promoted["mutation"]["registry_write"], false);
-    assert_eq!(promoted["mutation"]["credentials_loaded"], false);
+    assert_eq!(
+        promoted["mutation"]["credentials_loaded"], false,
+        "promotion mutation and authorization: {} {}",
+        promoted["mutation"], promoted["authorization"]
+    );
     assert_eq!(
         promoted["authorization"]["public_source_readback_required"],
         true
@@ -1241,14 +1219,11 @@ fn public_family_release_freezes_six_targets_and_emits_rc_handoff_without_releas
             .as_str()
             .unwrap()
             .ends_with("/tree/v1.0.0-rc.1")));
-    assert_eq!(
-        run_json(root, &["release", "show", &release_id, "--json"]),
-        promoted
-    );
+    assert_eq!(run_json(root, &["release", "show", &release_id,]), promoted);
 
-    let publish = run(root, &["release", "publish", &release_id, "--json"]);
+    let publish = run(root, &["release", "publish", &release_id]);
     assert!(!publish.status.success());
-    assert!(String::from_utf8_lossy(&publish.stderr).contains("use `ait release promote"));
+    assert!(cli_result_contract::messages(&publish).contains("use `ait release promote"));
 
     let first_frozen_license = built["artifacts"]
         .as_array()
@@ -1261,11 +1236,9 @@ fn public_family_release_freezes_six_targets_and_emits_rc_handoff_without_releas
     let frozen_license_path = root.join(first_frozen_license);
     let frozen_license_bytes = fs::read(&frozen_license_path).unwrap();
     fs::write(&frozen_license_path, b"tampered license\n").unwrap();
-    let tampered_license = run(root, &["release", "show", &release_id, "--json"]);
+    let tampered_license = run(root, &["release", "show", &release_id]);
     assert!(!tampered_license.status.success());
-    assert!(
-        String::from_utf8_lossy(&tampered_license.stderr).contains("does not match its SHA-256")
-    );
+    assert!(cli_result_contract::messages(&tampered_license).contains("does not match its SHA-256"));
     fs::write(&frozen_license_path, frozen_license_bytes).unwrap();
 
     let first_frozen_artifact = built["artifacts"]
@@ -1277,16 +1250,16 @@ fn public_family_release_freezes_six_targets_and_emits_rc_handoff_without_releas
         .as_str()
         .unwrap();
     fs::write(root.join(first_frozen_artifact), b"tampered\n").unwrap();
-    let tampered = run(root, &["release", "show", &release_id, "--json"]);
+    let tampered = run(root, &["release", "show", &release_id]);
     assert!(!tampered.status.success());
-    assert!(String::from_utf8_lossy(&tampered.stderr).contains("does not match its SHA-256"));
+    assert!(cli_result_contract::messages(&tampered).contains("does not match its SHA-256"));
 }
 
 #[test]
 fn family_package_assembles_native_channels_without_endpoint_mutation() {
     let temp = TempDir::new().unwrap();
     let root = temp.path();
-    run_json(root, &["init", "--json"]);
+    run_json(root, &["init"]);
 
     let linux_targets = ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"];
     let manifest = json!({
@@ -1388,7 +1361,6 @@ fn family_package_assembles_native_channels_without_endpoint_mutation() {
             "1.0.0-rc.1",
             "--channel",
             "rc",
-            "--json",
         ],
     );
     let release_id = candidate["release_id"].as_str().unwrap().to_string();
@@ -1424,59 +1396,24 @@ fn family_package_assembles_native_channels_without_endpoint_mutation() {
     let receipt_arg = receipts.to_str().unwrap();
     run_json(
         root,
-        &[
-            "release",
-            "check",
-            &release_id,
-            "--receipts",
-            receipt_arg,
-            "--json",
-        ],
+        &["release", "check", &release_id, "--receipts", receipt_arg],
     );
     run_json(
         root,
-        &[
-            "release",
-            "build",
-            &release_id,
-            "--receipts",
-            receipt_arg,
-            "--json",
-        ],
+        &["release", "build", &release_id, "--receipts", receipt_arg],
     );
 
     let homebrew = run_json(
         root,
-        &[
-            "release",
-            "package",
-            &release_id,
-            "--channel",
-            "homebrew",
-            "--json",
-        ],
+        &["release", "package", &release_id, "--channel", "homebrew"],
     );
     let apt = run_json(
         root,
-        &[
-            "release",
-            "package",
-            &release_id,
-            "--channel",
-            "apt",
-            "--json",
-        ],
+        &["release", "package", &release_id, "--channel", "apt"],
     );
     let winget = run_json(
         root,
-        &[
-            "release",
-            "package",
-            &release_id,
-            "--channel",
-            "winget",
-            "--json",
-        ],
+        &["release", "package", &release_id, "--channel", "winget"],
     );
     assert_eq!(homebrew["artifact_count"], 5);
     assert_eq!(apt["artifact_count"], 4);
@@ -1516,14 +1453,7 @@ fn family_package_assembles_native_channels_without_endpoint_mutation() {
     assert_eq!(
         run_json(
             root,
-            &[
-                "release",
-                "package",
-                &release_id,
-                "--channel",
-                "homebrew",
-                "--json",
-            ],
+            &["release", "package", &release_id, "--channel", "homebrew",],
         ),
         homebrew
     );
@@ -1867,18 +1797,11 @@ fn family_package_assembles_native_channels_without_endpoint_mutation() {
     fs::write(&formula_path, b"tampered formula\n").unwrap();
     let tampered = run(
         root,
-        &[
-            "release",
-            "package",
-            &release_id,
-            "--channel",
-            "homebrew",
-            "--json",
-        ],
+        &["release", "package", &release_id, "--channel", "homebrew"],
     );
     assert!(!tampered.status.success());
     assert!(
-        String::from_utf8_lossy(&tampered.stderr).contains("differs from deterministic assembly")
+        cli_result_contract::messages(&tampered).contains("differs from deterministic assembly")
     );
     assert_eq!(fs::read(&formula_path).unwrap(), b"tampered formula\n");
 }
@@ -1887,7 +1810,7 @@ fn family_package_assembles_native_channels_without_endpoint_mutation() {
 fn family_package_assembles_registry_channels_without_endpoint_mutation() {
     let temp = TempDir::new().unwrap();
     let root = temp.path();
-    run_json(root, &["init", "--json"]);
+    run_json(root, &["init"]);
 
     let manifest = json!({
         "schema": "ait.release.family/v3",
@@ -1983,7 +1906,6 @@ fn family_package_assembles_registry_channels_without_endpoint_mutation() {
             "1.0.0-rc.2",
             "--channel",
             "rc",
-            "--json",
         ],
     );
     let release_id = candidate["release_id"].as_str().unwrap().to_string();
@@ -2067,50 +1989,22 @@ fn family_package_assembles_registry_channels_without_endpoint_mutation() {
     let receipt_arg = receipts.to_str().unwrap();
     let checked = run_json(
         root,
-        &[
-            "release",
-            "check",
-            &release_id,
-            "--receipts",
-            receipt_arg,
-            "--json",
-        ],
+        &["release", "check", &release_id, "--receipts", receipt_arg],
     );
     assert_eq!(checked["artifacts"].as_array().unwrap().len(), 25);
     assert_eq!(checked["license_material"].as_array().unwrap().len(), 8);
     let built = run_json(
         root,
-        &[
-            "release",
-            "build",
-            &release_id,
-            "--receipts",
-            receipt_arg,
-            "--json",
-        ],
+        &["release", "build", &release_id, "--receipts", receipt_arg],
     );
 
     let pypi = run_json(
         root,
-        &[
-            "release",
-            "package",
-            &release_id,
-            "--channel",
-            "pypi",
-            "--json",
-        ],
+        &["release", "package", &release_id, "--channel", "pypi"],
     );
     let npm = run_json(
         root,
-        &[
-            "release",
-            "package",
-            &release_id,
-            "--channel",
-            "npm",
-            "--json",
-        ],
+        &["release", "package", &release_id, "--channel", "npm"],
     );
     assert_eq!(pypi["artifact_count"], 6);
     assert_eq!(npm["artifact_count"], 7);
@@ -2145,28 +2039,14 @@ fn family_package_assembles_registry_channels_without_endpoint_mutation() {
     assert_eq!(
         run_json(
             root,
-            &[
-                "release",
-                "package",
-                &release_id,
-                "--channel",
-                "pypi",
-                "--json",
-            ],
+            &["release", "package", &release_id, "--channel", "pypi",],
         ),
         pypi
     );
     assert_eq!(
         run_json(
             root,
-            &[
-                "release",
-                "package",
-                &release_id,
-                "--channel",
-                "npm",
-                "--json",
-            ],
+            &["release", "package", &release_id, "--channel", "npm",],
         ),
         npm
     );
@@ -2224,6 +2104,10 @@ fn family_package_assembles_registry_channels_without_endpoint_mutation() {
     assert!(metadata.contains(
         "Project-URL: Migration, https://github.com/weita2026/ait-native/blob/v1.0.0-rc.2/docs/distribution.md#public-0x-to-10-transition\n"
     ));
+    // This description is generated now; the version belongs to the fixture.
+    let (_, storefront_description) = metadata
+        .split_once("\n\n")
+        .expect("repacked wheel METADATA has a description body");
     for storefront_marker in [
         "AIT turns an ordinary coding request into an isolated, sprint-bound repository",
         "individual developers and maintainers",
@@ -2231,14 +2115,23 @@ fn family_package_assembles_registry_channels_without_endpoint_mutation() {
         "ait init",
         "## What initialization provides",
         "Official website: <https://ait-native.dev/>",
-        "## Upgrading from 0.x",
-        "There is no `ait install` command in 1.x.",
         "ait workflow ready <task-id> --apply",
         "ait workflow finish <task-id> --apply",
     ] {
         assert!(
-            metadata.contains(storefront_marker),
+            storefront_description.contains(storefront_marker),
             "missing {storefront_marker}"
+        );
+    }
+    for retired in [
+        "## Upgrading from 0.x",
+        "`ait install`",
+        "new 1.0 repository authority",
+        "public transition contract",
+    ] {
+        assert!(
+            !storefront_description.contains(retired),
+            "retired storefront copy {retired:?}"
         );
     }
     assert!(!metadata.contains("@AIT_"));
@@ -2388,36 +2281,115 @@ fn family_package_assembles_registry_channels_without_endpoint_mutation() {
     fs::write(&frozen_addon_path, b"tampered frozen addon\n").unwrap();
     let frozen_tamper = run(
         root,
-        &[
-            "release",
-            "package",
-            &release_id,
-            "--channel",
-            "npm",
-            "--json",
-        ],
+        &["release", "package", &release_id, "--channel", "npm"],
     );
     assert!(!frozen_tamper.status.success());
-    assert!(String::from_utf8_lossy(&frozen_tamper.stderr).contains("does not match its SHA-256"));
+    assert!(cli_result_contract::messages(&frozen_tamper).contains("does not match its SHA-256"));
     fs::write(&frozen_addon_path, frozen_addon_bytes).unwrap();
 
     fs::write(&addon_path, b"tampered addon package\n").unwrap();
     let tampered = run(
         root,
+        &["release", "package", &release_id, "--channel", "npm"],
+    );
+    assert!(!tampered.status.success());
+    assert!(
+        cli_result_contract::messages(&tampered).contains("differs from deterministic assembly")
+    );
+    assert_eq!(fs::read(&addon_path).unwrap(), b"tampered addon package\n");
+}
+
+#[test]
+#[ignore = "requires AIT_FAMILY_TEST_ROOT, AIT_FAMILY_TEST_RELEASE_ID and AIT_FAMILY_TEST_PUBLIC_SOURCE from the selected artifact freeze"]
+fn selected_family_apt_metadata_matches_native_platform_floor() {
+    let root = std::path::PathBuf::from(
+        std::env::var_os("AIT_FAMILY_TEST_ROOT").expect("selected frozen family workspace"),
+    );
+    let release_id =
+        std::env::var("AIT_FAMILY_TEST_RELEASE_ID").expect("selected frozen family release");
+    let public_source = std::path::PathBuf::from(
+        std::env::var_os("AIT_FAMILY_TEST_PUBLIC_SOURCE")
+            .expect("selected public source authority"),
+    );
+    let matrix: Value = serde_json::from_slice(
+        &fs::read(public_source.join("ci/native_bootstrap_matrix.json")).unwrap(),
+    )
+    .unwrap();
+    let floors = matrix["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|target| target["minimum_platform_kind"] == "glibc")
+        .map(|target| {
+            (
+                target["target"].as_str().unwrap(),
+                target["minimum_platform"].as_str().unwrap(),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(floors.len(), 2);
+    let package = run_json(
+        &root,
         &[
             "release",
             "package",
             &release_id,
             "--channel",
-            "npm",
-            "--json",
+            "apt",
+            "--public-source-root",
+            public_source.to_str().unwrap(),
         ],
     );
-    assert!(!tampered.status.success());
-    assert!(
-        String::from_utf8_lossy(&tampered.stderr).contains("differs from deterministic assembly")
+    assert_eq!(package["version"], matrix["version"]);
+    let rows = package["artifacts"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    let mut coverage = BTreeMap::<&str, BTreeMap<&str, bool>>::new();
+    for row in rows {
+        let target = row["target"].as_str().unwrap();
+        let identity = row["distribution_identity"].as_str().unwrap();
+        assert_eq!(row["kind"], "debian-package");
+        let members = ar_members(&fs::read(root.join(row["path"].as_str().unwrap())).unwrap());
+        let control = tar_gz_members(&members["control.tar.gz"]);
+        let control = std::str::from_utf8(&control["control"]).unwrap();
+        let dependencies = control
+            .lines()
+            .find_map(|line| line.strip_prefix("Depends: "))
+            .unwrap();
+        assert!(
+            dependencies.contains(&format!("libc6 (>= {})", floors[target])),
+            "{identity}/{target}: {dependencies}"
+        );
+        let data = tar_gz_members(&members["data.tar.gz"]);
+        match identity {
+            "ait-native" => {
+                for command in ["ait", "ait-server", "ait-runner"] {
+                    assert!(data.contains_key(&format!("usr/bin/{command}")));
+                }
+                assert!(control.contains("Breaks: ait-runner"));
+                assert!(control.contains("Replaces: ait-runner"));
+            }
+            "ait-runner" => {
+                assert!(dependencies.contains(&format!(
+                    "ait-native (= {})",
+                    package["version"].as_str().unwrap()
+                )));
+                assert!(!data.keys().any(|path| path.starts_with("usr/bin/")));
+                assert!(!control.contains("Breaks: ait-runner"));
+                assert!(!control.contains("Replaces: ait-runner"));
+            }
+            _ => panic!("unexpected APT package identity {identity:?}"),
+        }
+        assert!(coverage
+            .entry(target)
+            .or_default()
+            .insert(identity, true)
+            .is_none());
+    }
+    assert_eq!(
+        coverage.keys().copied().collect::<Vec<_>>(),
+        floors.keys().copied().collect::<Vec<_>>()
     );
-    assert_eq!(fs::read(&addon_path).unwrap(), b"tampered addon package\n");
+    assert!(coverage.values().all(|packages| packages.len() == 2));
 }
 
 #[test]
@@ -2439,7 +2411,7 @@ fn release_help_exposes_product_lifecycle_and_hides_internal_adapter() {
 fn family_release_cli_rejects_wrong_channel_and_missing_receipts() {
     let temp = TempDir::new().unwrap();
     let root = temp.path();
-    run_json(root, &["init", "--json"]);
+    run_json(root, &["init"]);
     let manifest = json!({
         "schema": "ait.release.family/v3",
         "family": {
@@ -2486,11 +2458,10 @@ fn family_release_cli_rejects_wrong_channel_and_missing_receipts() {
             "1.0.0-rc.1",
             "--channel",
             "stable",
-            "--json",
         ],
     );
     assert!(!wrong.status.success());
-    assert!(String::from_utf8_lossy(&wrong.stderr).contains("does not match"));
+    assert!(cli_result_contract::messages(&wrong).contains("does not match"));
 
     let candidate = run_json(
         root,
@@ -2502,13 +2473,12 @@ fn family_release_cli_rejects_wrong_channel_and_missing_receipts() {
             "1.0.0-rc.1",
             "--channel",
             "rc",
-            "--json",
         ],
     );
     let release_id = candidate["release_id"].as_str().unwrap();
-    let missing = run(root, &["release", "check", release_id, "--json"]);
+    let missing = run(root, &["release", "check", release_id]);
     assert!(!missing.status.success());
-    assert!(String::from_utf8_lossy(&missing.stderr).contains("requires --receipts"));
+    assert!(cli_result_contract::messages(&missing).contains("requires --receipts"));
 
     for command in ["check", "build"] {
         let rejected = run(
@@ -2519,11 +2489,10 @@ fn family_release_cli_rejects_wrong_channel_and_missing_receipts() {
                 "REL-LEGACY",
                 "--public-source-root",
                 root.to_str().unwrap(),
-                "--json",
             ],
         );
         assert!(!rejected.status.success());
-        assert!(String::from_utf8_lossy(&rejected.stderr)
+        assert!(cli_result_contract::messages(&rejected)
             .contains("--public-source-root applies only to a family release candidate"));
     }
 
@@ -2535,11 +2504,10 @@ fn family_release_cli_rejects_wrong_channel_and_missing_receipts() {
             "REL-LEGACY",
             "--public-source-root",
             root.to_str().unwrap(),
-            "--json",
         ],
     );
     assert!(!rejected_show.status.success());
-    assert!(String::from_utf8_lossy(&rejected_show.stderr)
+    assert!(cli_result_contract::messages(&rejected_show)
         .contains("--public-source-root applies only to a family release dossier"));
 }
 
@@ -2549,7 +2517,7 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
     let public_root = temp.path().join("public-source");
     let core_root = public_root.join("ait-core");
     fs::create_dir_all(&core_root).unwrap();
-    run_json(&core_root, &["init", "--json"]);
+    run_json(&core_root, &["init"]);
     let admission_root = temp.path().join("family-admission");
     fs::create_dir(&admission_root).unwrap();
     initialize_internal_repo(&admission_root, "ait-core", "release-bootstrap");
@@ -2635,7 +2603,7 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
         ],
     );
     assert!(!wrong_profile.status.success());
-    assert!(String::from_utf8_lossy(&wrong_profile.stderr).contains("requires --profile family"));
+    assert!(cli_result_contract::messages(&wrong_profile).contains("requires --profile family"));
 
     let candidate = run_json(
         &admission_root,
@@ -2651,7 +2619,6 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
             "family",
             "--public-source-root",
             public_root.to_str().unwrap(),
-            "--json",
         ],
     );
     assert_eq!(candidate["snapshot_id"], coordinator_snapshot);
@@ -2674,7 +2641,6 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
             "family",
             "--public-source-root",
             public_root.to_str().unwrap(),
-            "--json",
         ],
     );
     assert_eq!(adjacent_candidate, candidate);
@@ -2726,14 +2692,7 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
     let receipt_arg = receipts.to_str().unwrap();
     let missing_explicit_authority = run(
         &admission_root,
-        &[
-            "release",
-            "check",
-            &release_id,
-            "--receipts",
-            receipt_arg,
-            "--json",
-        ],
+        &["release", "check", &release_id, "--receipts", receipt_arg],
     );
     assert!(!missing_explicit_authority.status.success());
 
@@ -2747,7 +2706,6 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
             receipt_arg,
             "--public-source-root",
             public_root.to_str().unwrap(),
-            "--json",
         ],
     );
     assert_eq!(checked["check_summary"]["decision"], "pass");
@@ -2756,14 +2714,7 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
 
     let adjacent_checked = run_json(
         &core_root,
-        &[
-            "release",
-            "check",
-            &release_id,
-            "--receipts",
-            receipt_arg,
-            "--json",
-        ],
+        &["release", "check", &release_id, "--receipts", receipt_arg],
     );
     assert_eq!(adjacent_checked, checked);
 
@@ -2780,12 +2731,11 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
             receipt_arg,
             "--public-source-root",
             public_root.to_str().unwrap(),
-            "--json",
         ],
     );
     assert!(!rejected.status.success());
     assert!(
-        String::from_utf8_lossy(&rejected.stderr).contains("differs from ait-monorepo-source.json")
+        cli_result_contract::messages(&rejected).contains("differs from ait-monorepo-source.json")
     );
 
     let mut wrong_epoch = receipt.clone();
@@ -2805,12 +2755,11 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
             receipt_arg,
             "--public-source-root",
             public_root.to_str().unwrap(),
-            "--json",
         ],
     );
     assert!(!rejected.status.success());
     assert!(
-        String::from_utf8_lossy(&rejected.stderr).contains("differs from ait-monorepo-source.json")
+        cli_result_contract::messages(&rejected).contains("differs from ait-monorepo-source.json")
     );
 
     let mut mixed = receipt.clone();
@@ -2827,12 +2776,12 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
             receipt_arg,
             "--public-source-root",
             public_root.to_str().unwrap(),
-            "--json",
         ],
     );
     assert!(!rejected.status.success());
-    assert!(String::from_utf8_lossy(&rejected.stderr)
-        .contains("requires public-Git component receipts"));
+    assert!(
+        cli_result_contract::messages(&rejected).contains("requires public-Git component receipts")
+    );
 
     let mut mapping_drift = mapping.clone();
     mapping_drift["content_sha256"] = json!("9".repeat(64));
@@ -2852,12 +2801,11 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
             receipt_arg,
             "--public-source-root",
             public_root.to_str().unwrap(),
-            "--json",
         ],
     );
     assert!(!rejected.status.success());
     assert!(
-        String::from_utf8_lossy(&rejected.stderr).contains("differs from ait-monorepo-source.json")
+        cli_result_contract::messages(&rejected).contains("differs from ait-monorepo-source.json")
     );
 
     fs::write(&mapping_path, serde_json::to_vec_pretty(&mapping).unwrap()).unwrap();
@@ -2872,7 +2820,6 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
             receipt_arg,
             "--public-source-root",
             public_root.to_str().unwrap(),
-            "--json",
         ],
     );
     assert_eq!(built["status"], "built");
@@ -2889,40 +2836,26 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
         &restored_root.join("dist").join(&release_id),
     );
 
-    let missing_show_authority = run(&restored_root, &["release", "show", &release_id, "--json"]);
+    let missing_show_authority = run(&restored_root, &["release", "show", &release_id]);
     assert!(!missing_show_authority.status.success());
-    assert!(String::from_utf8_lossy(&missing_show_authority.stderr).contains("Unknown line: main"));
+    assert!(cli_result_contract::messages(&missing_show_authority).contains("Unknown line: main"));
 
     let missing_promote_authority = run(
         &restored_root,
-        &[
-            "release",
-            "promote",
-            &release_id,
-            "--channel",
-            "rc",
-            "--json",
-        ],
+        &["release", "promote", &release_id, "--channel", "rc"],
     );
     assert!(!missing_promote_authority.status.success());
     assert!(
-        String::from_utf8_lossy(&missing_promote_authority.stderr).contains("Unknown line: main")
+        cli_result_contract::messages(&missing_promote_authority).contains("Unknown line: main")
     );
 
     let missing_package_authority = run(
         &restored_root,
-        &[
-            "release",
-            "package",
-            &release_id,
-            "--channel",
-            "homebrew",
-            "--json",
-        ],
+        &["release", "package", &release_id, "--channel", "homebrew"],
     );
     assert!(!missing_package_authority.status.success());
     assert!(
-        String::from_utf8_lossy(&missing_package_authority.stderr).contains("Unknown line: main")
+        cli_result_contract::messages(&missing_package_authority).contains("Unknown line: main")
     );
     assert!(!restored_root
         .join("dist")
@@ -2944,7 +2877,6 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
             &release_id,
             "--public-source-root",
             public_root_arg,
-            "--json",
         ],
     );
     assert_eq!(shown, built);
@@ -2959,12 +2891,10 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
             "homebrew",
             "--public-source-root",
             public_root_arg,
-            "--json",
         ],
     );
     assert!(!package_reaches_declared_channel_validation.status.success());
-    let package_error =
-        String::from_utf8_lossy(&package_reaches_declared_channel_validation.stderr);
+    let package_error = cli_result_contract::messages(&package_reaches_declared_channel_validation);
     assert!(
         package_error.contains("Frozen family does not declare a homebrew distribution"),
         "unexpected package error: {package_error}"
@@ -2981,7 +2911,6 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
             "rc",
             "--public-source-root",
             public_root_arg,
-            "--json",
         ],
     );
     assert_eq!(promoted["status"], "ready_for_protected_ci");
@@ -2997,7 +2926,6 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
                 &release_id,
                 "--public-source-root",
                 public_root_arg,
-                "--json",
             ],
         ),
         promoted
@@ -3018,11 +2946,10 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
             &release_id,
             "--public-source-root",
             public_root_arg,
-            "--json",
         ],
     );
     assert!(!drifted_show.status.success());
-    assert!(String::from_utf8_lossy(&drifted_show.stderr)
+    assert!(cli_result_contract::messages(&drifted_show)
         .contains("does not match its immutable Snapshot manifest"));
     fs::write(&mapping_path, serde_json::to_vec_pretty(&mapping).unwrap()).unwrap();
 }

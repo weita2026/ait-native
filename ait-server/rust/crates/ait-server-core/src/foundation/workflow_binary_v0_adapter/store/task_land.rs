@@ -3,13 +3,18 @@ use super::*;
 pub(super) const ATOMIC_CONTRACT: &str = "task-land-atomic/v2";
 pub(super) const GUARDED_CONTRACT: &str = "task-land-atomic-guarded/v2";
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct ExpectedIdentity {
     repository_index: u32,
     patchset_id: String,
     revision_snapshot_id: String,
     base_snapshot_id: String,
+}
+
+fn original_expected_identity(value: &JsonValue) -> Result<ExpectedIdentity, String> {
+    serde_json::from_value(value.clone())
+        .map_err(|error| format!("Invalid guarded expected_identity: {error}"))
 }
 
 impl<D> BinaryDbServerWorkflowV0Store<D>
@@ -25,8 +30,7 @@ where
         let Some(value) = expected else {
             return Ok(());
         };
-        let expected: ExpectedIdentity = serde_json::from_value(value.clone())
-            .map_err(|e| format!("Invalid guarded expected_identity: {e}"))?;
+        let expected = original_expected_identity(value)?;
         if self.repository_index != Some(expected.repository_index) {
             return Err("EXPECTED_CANDIDATE_MISMATCH: numeric Repository authority differs or is unavailable".to_string());
         }
@@ -47,17 +51,40 @@ where
         Ok(())
     }
 
-    pub(super) fn validate_expected_identity_in_read<A: ReadV0>(
+    pub(super) fn validate_finish_target<A: ReadV0>(
         &self,
         read: &A,
-        task_index: u32,
-        expected: Option<&JsonValue>,
+        owner: WorkflowOwner,
+        target: &str,
+        target_index: u32,
+        accepted_target: Option<u32>,
+        package: bool,
     ) -> Result<(), String> {
-        let (index, patchset) = self
-            .current_task_patchset(read, task_index)?
-            .ok_or("EXPECTED_CANDIDATE_MISMATCH: Task has no current Patchset")?;
-        self.require_current_patchset(read, index, patchset)?;
-        self.validate_expected_patchset_in_read(read, index, expected)
+        if let Some(original) = accepted_target {
+            if original != target_index {
+                return Err("TASK_LAND_IDEMPOTENCY_CONFLICT: accepted target Line differs".into());
+            }
+            return Ok(());
+        }
+        if package {
+            // Only the internal package publisher supplies this path, after
+            // checking its original managed association under the same lock.
+            return Ok(());
+        }
+        if let Some((change_index, _)) = owner.change {
+            let change = self
+                .read_change(read, change_index)
+                .map_err(|e| e.to_string())?;
+            if change.base_line_index_plus1.checked_sub(1) != Some(target_index) {
+                return Err(
+                    "EXPECTED_TARGET_MISMATCH: target differs from the original Change base Line"
+                        .into(),
+                );
+            }
+        } else if target != "main" {
+            return Err("TARGET_BINDING_UNAVAILABLE: Task-only formal candidate has no original non-main target authority".into());
+        }
+        Ok(())
     }
 
     pub(super) fn resolve_task_land_change_ref_in_read<A: ReadV0>(
@@ -194,13 +221,15 @@ where
             "change_ref": change["change_ref"], "change_status": change["status"],
             "patchset_id": patchset["patchset_id"], "target_line": land["target_line"],
             "landed_snapshot_id": land["landed_snapshot_id"],
-            "history_promotion": self.history_manifest_for_patchset(write, patchset_index)?,
+            "history_promotion": JsonValue::Null,
             "task": task, "change": change, "patchset": patchset, "land": land,
         });
         if let Some(expected) = expected {
             result["contract"] = json!(GUARDED_CONTRACT);
             result["repository_index"] = json!(self.repository_index);
-            result["expected_identity"] = expected.clone();
+            let original = original_expected_identity(expected)?;
+            result["expected_identity"] =
+                serde_json::to_value(original).map_err(|e| e.to_string())?;
         }
         Ok(result)
     }

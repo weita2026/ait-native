@@ -45,7 +45,7 @@ fn patchset_json_builds_request_specs() {
         Some(json!({
             "base_snapshot_id": "SNP-BASE",
             "revision_snapshot_id": "SNP-REV",
-            "summary": "summary",
+            "summary": " summary ",
             "author_mode": "codex",
         }))
     );
@@ -127,6 +127,29 @@ fn patchset_json_builds_request_specs() {
             ("projection".to_string(), "readiness".to_string()),
         ]
     );
+}
+
+#[test]
+fn publish_rejects_machine_descriptions_without_building_a_request() {
+    for summary in [
+        "{}",
+        "\"encoded text\"",
+        "0",
+        "ait-history-promotion/v1 {}",
+        "ait-history-promotion-stage/v1 {}",
+    ] {
+        let error = PatchsetJson::stateless()
+            .build_publish_patchset_request_spec(
+                &config(),
+                "RT-0001",
+                "SNP-000000000001",
+                "SNP-000000000002",
+                summary,
+                "ai_only_experimental",
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("description text"), "{error}");
+    }
 }
 
 #[test]

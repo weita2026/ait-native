@@ -62,11 +62,16 @@ pub fn read_directory_for_team(
     let owner = u32_at(&team, 12);
     let mut agents = Vec::new();
     let mut sessions = BTreeSet::new();
-    for i in 0..read.record_count(agents_file())? {
-        let row = read.read_record(agents_file(), i)?;
+    let file = agents_file_for_read(read)?;
+    for i in 0..read.record_count(file.clone())? {
+        let row = read.read_record(file.clone(), i)?;
         let (offset, len) = locator(&row)?;
-        let agent = Agent::decode(&row, &read.read_payload(payload_file(), offset, len)?)?;
-        if !agent.session.is_empty() && !sessions.insert(agent.session.clone()) {
+        let agent = Agent::decode(
+            file.layout_id(),
+            &row,
+            &read.read_payload(payload_file(), offset, len)?,
+        )?;
+        if !agent.session.is_empty() && !sessions.insert((agent.provider, agent.session.clone())) {
             return Ok(DirectoryLookup::Ambiguous);
         }
         agents.push(agent);

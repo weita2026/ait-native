@@ -42,6 +42,7 @@ pub(super) fn workflow_completed_local_entry_if_present(
         Err(_) if !is_task_id(reference) => return Ok(None),
         Err(error) => return Err(error),
     };
+    workflow_validate_task_lifecycle(&task_id, &task)?;
     if string_field(&task, "status").as_deref() != Some("completed") {
         return Ok(None);
     }
@@ -241,12 +242,31 @@ fn workflow_history_snapshot_rows(
     pre_land_snapshot_id: &str,
     landed_snapshot_id: &str,
 ) -> Result<Vec<JsonValue>, String> {
-    let snapshot_ids = local_snapshot_chain_segment(
-        repo,
-        pre_land_snapshot_id,
-        landed_snapshot_id,
-        "workflow ready history promotion",
+    // Source membership follows this receipt's destination path. Secondary
+    // parents stay in immutable Snapshot metadata and package FK dependencies;
+    // they do not become Snapshots owned by this receipt's Task.
+    let snapshot_store = repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(
+        &repo.workspace_root(),
     )?;
+    let mut cursor = landed_snapshot_id.to_string();
+    let mut seen = BTreeSet::new();
+    let mut snapshot_ids = Vec::new();
+    while cursor != pre_land_snapshot_id {
+        if !seen.insert(cursor.clone()) || seen.len() > MAX_HISTORY_PROMOTION_SNAPSHOTS_PER_ENTRY {
+            return Err(
+                "History receipt primary path is cyclic or exceeds its bounded inventory".into(),
+            );
+        }
+        let snapshot = snapshot_by_id_with_snapshot_store(&snapshot_store, &cursor)?
+            .ok_or("History receipt Snapshot is unavailable")?;
+        snapshot_ids.push(cursor);
+        cursor = snapshot
+            .parent_snapshot_ids
+            .first()
+            .cloned()
+            .ok_or("History receipt base is not on its primary Snapshot path")?;
+    }
+    snapshot_ids.reverse();
     if snapshot_ids.is_empty() {
         return Err(format!(
             "Completed local Change {local_change_ref} has an empty Land Snapshot boundary."
@@ -259,9 +279,6 @@ fn workflow_history_snapshot_rows(
             MAX_HISTORY_PROMOTION_SNAPSHOTS_PER_ENTRY
         ));
     }
-    let workspace_root = repo.workspace_root();
-    let snapshot_store =
-        repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&workspace_root)?;
     snapshot_ids
         .into_iter()
         .map(|snapshot_id| {
@@ -481,6 +498,26 @@ pub(in crate::primitives) fn workflow_local_history_entries(
     let tasks = task_store
         .list_completed_tasks_with_landed_changes()
         .map_err(|e| e.to_string())?;
+    let selected_position = tasks
+        .iter()
+        .rposition(|task| {
+            let receipt = &task["local_finish"];
+            receipt["landed_snapshot_id"].as_str() == Some(revision_snapshot_id)
+                && (task["task_id"].as_str() == Some(selected_reference)
+                    || receipt["change_ref"].as_str().is_some_and(|reference| {
+                        reference == selected_reference
+                            || reference.rsplit('/').next() == Some(selected_reference)
+                    }))
+        })
+        .ok_or("Selected work has no exact successful receipt at the requested final Snapshot")?;
+    // The native store returns physical receipt order. Later finishes cannot
+    // enlarge an already selected source cohort, even at the same anchor.
+    let tasks = &tasks[..=selected_position];
+    let positions = tasks
+        .iter()
+        .enumerate()
+        .map(|(position, task)| Ok((required_string_field(task, "task_id")?, position)))
+        .collect::<Result<BTreeMap<_, _>, String>>()?;
     let receipts = tasks
         .iter()
         .filter_map(|task| task.get("local_finish"))
@@ -497,11 +534,30 @@ pub(in crate::primitives) fn workflow_local_history_entries(
     let mut entries = Vec::new();
     let mut seen_tasks = BTreeSet::new();
     let mut plan_paths = Vec::new();
+    let mut pending_noops = BTreeSet::new();
+    let is_noop = |receipt: &JsonValue| -> Result<bool, String> {
+        if receipt["pre_land_target_snapshot_id"] != receipt["landed_snapshot_id"] {
+            return Ok(false);
+        }
+        let task = required_string_field(receipt, "task_id")?;
+        Ok(task_store
+            .completed_task_source_snapshots(&task)
+            .map_err(|error| error.to_string())?
+            .is_empty())
+    };
     while cursor != base_snapshot_id {
-        let receipt=match by_snapshot.get(&cursor).map(Vec::as_slice).unwrap_or_default() {
+        let mut advancing = Vec::new();
+        for receipt in by_snapshot.get(&cursor).into_iter().flatten() {
+            if is_noop(receipt)? {
+                pending_noops.insert(required_string_field(receipt, "task_id")?);
+            } else {
+                advancing.push(*receipt);
+            }
+        }
+        let receipt=match advancing.as_slice() {
             []=>return Err(format!("Local Land history has a gap before Snapshot {cursor}; no successful Task receipt on {target_line} owns that target head.")),
             [receipt]=>*receipt,
-            _=>return Err(format!("Local Land history is ambiguous at Snapshot {cursor}; multiple Task receipts claim the same target head.")),
+            _=>return Err(format!("Local Land history is ambiguous at Snapshot {cursor}; multiple advancing Task receipts claim the same target head.")),
         };
         let task_id = required_string_field(receipt, "task_id")?;
         if !seen_tasks.insert(task_id.clone()) {
@@ -593,12 +649,79 @@ pub(in crate::primitives) fn workflow_local_history_entries(
         .iter()
         .any(|field| string_field(last, field).as_deref() == Some(selected_reference))
     {
+        if tasks[selected_position]["task_id"]
+            .as_str()
+            .is_some_and(|id| pending_noops.contains(id))
+        {
+            return Err("Selected final no-op has no exactly owned Snapshot boundary".into());
+        }
         return Err(format!("Selected local work {selected_reference} is not the final Task in the consecutive receipt chain."));
     }
+    let mut ordered = Vec::new();
+    let mut previous_position = None;
+    for entry in entries {
+        let anchor = required_string_field(&entry, "pre_land_target_snapshot_id")?;
+        let position = positions[&required_string_field(&entry, "local_task_id")?];
+        if previous_position.is_some_and(|previous| previous >= position) {
+            return Err("Advancing receipt chain conflicts with native receipt chronology".into());
+        }
+        for receipt in by_snapshot.get(&anchor).into_iter().flatten() {
+            if !is_noop(receipt)? {
+                continue;
+            }
+            let task_id = required_string_field(receipt, "task_id")?;
+            let noop_position = positions[&task_id];
+            if noop_position >= position
+                || previous_position.is_some_and(|previous| noop_position <= previous)
+            {
+                return Err(format!(
+                    "No-op Task {task_id} is outside its anchor's native receipt chronology"
+                ));
+            }
+            if !seen_tasks.insert(task_id.clone()) {
+                return Err("No-op source repeats a Task identity".into());
+            }
+            let task = &tasks[noop_position];
+            if let Some(path) = workflow_history_plan_artifact_path(repo, task)? {
+                plan_paths.push(path);
+            }
+            ordered.push(workflow_noop_history_entry(task)?);
+            pending_noops.remove(&task_id);
+        }
+        ordered.push(entry);
+        previous_position = Some(position);
+    }
+    if !pending_noops.is_empty() {
+        return Err("No-op receipt has no intermediate anchor in the selected chronology".into());
+    }
     Ok((
-        entries,
+        ordered,
         workflow_unique_history_plan_artifact_paths(plan_paths),
     ))
+}
+
+/// Call only after the native source inventory proves no Changes or links.
+pub(super) fn workflow_noop_history_entry(task: &JsonValue) -> Result<JsonValue, String> {
+    let receipt = &task["local_finish"];
+    let anchor = required_string_field(receipt, "landed_snapshot_id")?;
+    let task_id = required_string_field(task, "task_id")?;
+    if receipt["status"].as_str() != Some("succeeded")
+        || receipt["task_id"].as_str() != Some(task_id.as_str())
+        || receipt["pre_land_target_snapshot_id"].as_str() != Some(anchor.as_str())
+    {
+        return Err("No-op source requires its original equal-endpoint successful receipt".into());
+    }
+    let landed_at =
+        workflow_history_epoch_seconds(receipt.get("updated_at"), "No-op receipt updated_at")?;
+    Ok(
+        json!({"local_task_id":task_id,"local_change_id":null,"local_change_ref":null,
+        "task":task,"change":null,"local_finish":receipt,
+        "promotion_fork_snapshot_id":anchor,"promotion_fork_source":"task_receipt_boundary",
+        "pre_land_target_snapshot_id":anchor,"pre_land_boundary_source":"land_record",
+        "landed_snapshot_id":anchor,"landed_at_s":landed_at,
+        "adopted_boundary_snapshot_ids":[],"snapshots":[],
+        "already_published":task["publication_state"].as_str()==Some("published"),"publication_recovery_required":false}),
+    )
 }
 
 pub(super) fn workflow_recover_task_receipt_boundary(
@@ -1649,6 +1772,7 @@ pub(in crate::primitives) fn workflow_prepare_final_snapshot_promotion(
     remote_name: Option<&str>,
 ) -> Result<JsonValue, String> {
     let _prepare_range = perfetto_range!("ait.workflow_ready.history_promotion.prepare");
+    let display_summary = ait_core::patchset_summary::require_aggregate_summary(summary)?;
     let root_repo = workflow_root_repo(repo)?;
     let (remote_row, repo_name) = remote_context(&root_repo, remote_name, None)?;
     let publication_remote_name = contextual_publication_remote_name(remote_row.name.as_str())?;
@@ -1771,7 +1895,6 @@ pub(in crate::primitives) fn workflow_prepare_final_snapshot_promotion(
     };
     let mut closeout_remote = http_closeout_remote(&root_repo, &remote_row)?;
     let effective_author_mode = root_repo.effective_author_mode(author_mode);
-    let display_summary = summary.unwrap_or("solo-local workflow history promotion");
     let (prepared, publication_mappings) = if request_entries.len()
         <= HISTORY_PROMOTION_STAGE_ENTRY_COUNT
     {
@@ -1977,49 +2100,24 @@ pub(super) fn workflow_history_candidate_identity(
     })
 }
 
-fn workflow_history_manifest(patchset: &JsonValue) -> Result<JsonValue, String> {
-    let summary = required_string_field(patchset, "summary")?;
-    let encoded = summary.strip_prefix("ait-history-promotion/v1 ").ok_or(
-        "AGGREGATE_HISTORY_MANIFEST_REQUIRED: current candidate has no native aggregate manifest.",
-    )?;
-    crate::json_support::parse_value(encoded, "Invalid aggregate manifest")
-}
-
-pub(super) fn workflow_supported_correction_manifest(
-    patchset: &JsonValue,
-) -> Result<JsonValue, String> {
-    let manifest = workflow_history_manifest(patchset)?;
-    if !manifest["stage_ordinal"].is_null()
-        || !manifest["promotion_id"].is_null()
-        || !matches!(
-            manifest["contract"].as_str(),
-            Some("ait-history-promotion/v3" | "ait-history-promotion-correction/v2")
-        )
-    {
-        return Err("AGGREGATE_CORRECTION_UNSUPPORTED: aggregate correction requires an explicit supported contract.".into());
-    }
-    Ok(manifest)
-}
-
-// This is a read-only dispatch check. The existing prepare transaction still
-// validates the complete remote receipt/Plan/content/current-candidate window.
+// Current native tuples establish candidate identity, not historical receipt
+// membership. Preparation must revalidate the supplied Local source through
+// the existing Server boundary; description text supplies no authority.
 pub(super) fn workflow_history_remote_is_prepared(
     repo: &RepoRuntime,
     candidate: &JsonValue,
     state: &JsonValue,
 ) -> Result<bool, String> {
-    let task_id = required_string_field(&candidate["state"]["task"], "published_task_id")?;
-    if state["task"]["task_id"].as_str() != Some(&task_id) {
+    let task = required_string_field(&candidate["state"]["task"], "published_task_id")?;
+    if state["task"]["task_id"].as_str() != Some(task.as_str()) {
         return Err(
             "HISTORY_PROMOTION_CANDIDATE_MISMATCH: published Task ownership differs.".into(),
         );
     }
     let patchset = &state["patchset"];
-    // Accepted receipt readback has already validated its exact historical
-    // candidate. Do not replace that authority with the Task's newer latest.
     if state["patchset_source"].as_str() == Some("accepted_task_receipt") {
         if state["landing_summary"]["status"].as_str() == Some("succeeded")
-            && state["landing_summary"]["task_id"].as_str() == Some(&task_id)
+            && state["landing_summary"]["task_id"].as_str() == Some(task.as_str())
             && state["landing_summary"]["patchset_id"] == patchset["patchset_id"]
         {
             return Ok(true);
@@ -2031,437 +2129,48 @@ pub(super) fn workflow_history_remote_is_prepared(
     if patchset.is_null() && state["task"]["current_patchset_id"].is_null() {
         return Ok(false);
     }
-    let change =
-        ait_core::workflow_expected_identity::validate_patchset_owner_fields(patchset, &task_id)?;
+    let _ = ait_core::workflow_expected_identity::validate_patchset_owner_fields(patchset, &task)?;
+    workflow_history_candidate_identity(repo, patchset)?.validate()?;
     if state["task"]["current_patchset_id"] != patchset["patchset_id"]
         || state["task"]["status"].as_str() != Some("active")
         || patchset["withdrawn"].as_bool() == Some(true)
         || patchset["invalidated"].as_bool() == Some(true)
         || patchset["publish_state"].as_str() == Some("superseded")
         || state["freshness"]["base_is_fresh"].as_bool() == Some(false)
-        || patchset["source_kind"].as_str() != Some("history_promotion_aggregate")
+        || patchset["base_snapshot_id"] != candidate["base_snapshot_id"]
+        || patchset["revision_snapshot_id"] != candidate["revision_snapshot_id"]
     {
-        return Err("HISTORY_PROMOTION_CANDIDATE_MISMATCH: current aggregate is missing, stale or unrelated.".into());
+        return Err("HISTORY_PROMOTION_CANDIDATE_MISMATCH: current native candidate is stale, changed or unrelated; preserve it until its original source is qualified.".into());
     }
-    let manifest = workflow_history_manifest(patchset)?;
-    let contract = required_string_field(&manifest, "contract")?;
-    let legacy = contract == "ait-history-promotion/v1";
-    if !legacy
-        && !matches!(
-            contract.as_str(),
-            "ait-history-promotion/v3" | "ait-history-promotion-correction/v2"
-        )
-    {
-        return Err("HISTORY_PROMOTION_UNSUPPORTED: unknown aggregate cannot authorize preparation or reuse.".into());
-    }
-    let base = required_string_field(candidate, "base_snapshot_id")?;
-    let revision = required_string_field(candidate, "revision_snapshot_id")?;
-    let receipt_revision = if contract == "ait-history-promotion-correction/v2" {
-        required_string_field(&manifest["correction"], "receipt_revision_snapshot_id")?
-    } else {
-        if !manifest["correction"].is_null() {
-            return Err(
-                "HISTORY_PROMOTION_CANDIDATE_MISMATCH: unexpected correction metadata.".into(),
-            );
-        }
-        required_string_field(&manifest, "revision_snapshot_id")?
-    };
-    let target = string_field(candidate, "target_line")
-        .or_else(|| {
-            string_field(
-                workflow_local_completion_evidence(&candidate["state"]),
-                "target_line",
-            )
-        })
-        .ok_or("History candidate has no exact target Line")?;
-    if manifest["aggregate"]["task_id"].as_str() != Some(&task_id)
-        || manifest["base_snapshot_id"].as_str() != Some(&base)
-        || patchset["base_snapshot_id"].as_str() != Some(&base)
-        || manifest["target_line"].as_str() != Some(&target)
-        || receipt_revision != revision
-        || manifest["revision_snapshot_id"] != patchset["revision_snapshot_id"]
-    {
-        return Err(
-            "HISTORY_PROMOTION_CANDIDATE_MISMATCH: aggregate batch boundary differs.".into(),
-        );
-    }
-    let historical_id = required_string_field(&manifest["aggregate"], "patchset_id")?;
-    if legacy {
-        if change.is_some() {
-            return Err("HISTORY_PROMOTION_CANDIDATE_MISMATCH: legacy continuation requires Task-only current ownership.".into());
-        }
-        // Validate quoted source-era text only. Never resolve its removed Change
-        // or send this historical reference to a current lookup/mutation port.
-        let historical_change =
-            workflow_optional_history_text(&manifest["aggregate"], "change_ref")?;
-        ait_core::workflow_expected_identity::validate_patchset_reference_owner(
-            &historical_id,
-            &task_id,
-            historical_change.as_deref(),
-        )?;
-        if historical_id.rsplit_once("/P-").map(|p| p.1)
-            != patchset["patchset_id"]
-                .as_str()
-                .and_then(|id| id.rsplit_once("/P-").map(|p| p.1))
-        {
-            return Err(
-                "HISTORY_PROMOTION_CANDIDATE_MISMATCH: historical candidate ordinal differs."
-                    .into(),
-            );
-        }
-    } else {
-        let mut identity = workflow_history_candidate_identity(repo, patchset)?;
-        identity.patchset_id = historical_id;
-        identity.validate_patchset(identity.repository_index, patchset)?;
-        if workflow_optional_history_text(&manifest["aggregate"], "change_ref")? != change {
-            return Err(
-                "HISTORY_PROMOTION_CANDIDATE_MISMATCH: aggregate Change association differs."
-                    .into(),
-            );
-        }
-    }
-    let all_entries = candidate["history_entries"]
-        .as_array()
-        .ok_or("History candidate entries missing")?;
-    let staged = !manifest["stage_ordinal"].is_null() || !manifest["promotion_id"].is_null();
-    let entries = if staged {
-        let ordinal = all_entries.len().saturating_sub(1) / HISTORY_PROMOTION_STAGE_ENTRY_COUNT;
-        let start = ordinal * HISTORY_PROMOTION_STAGE_ENTRY_COUNT;
-        if contract != "ait-history-promotion/v3"
-            || all_entries.len() <= HISTORY_PROMOTION_STAGE_ENTRY_COUNT
-            || manifest["stage_ordinal"].as_u64() != Some(ordinal as u64)
-            || manifest["total_entry_count"].as_u64() != Some(all_entries.len() as u64)
-            || manifest["final_stage"].as_bool() != Some(true)
-            || manifest["stage_revision_snapshot_id"].as_str() != Some(&revision)
-            || manifest["stage_base_snapshot_id"]
-                != all_entries[start]["pre_land_target_snapshot_id"]
-            || manifest["promotion_id"].as_str()
-                != Some(&workflow_staged_history_promotion_id(
-                    repo,
-                    &target,
-                    &base,
-                    &revision,
-                    all_entries,
-                )?)
-        {
-            return Err(
-                "HISTORY_PROMOTION_CANDIDATE_MISMATCH: final staged batch identity differs.".into(),
-            );
-        }
-        &all_entries[start..]
-    } else {
-        all_entries.as_slice()
-    };
-    let receipts = manifest["entries"]
-        .as_array()
-        .ok_or("Aggregate receipt entries missing")?;
-    if entries.is_empty() || entries.len() != receipts.len() {
-        return Err("HISTORY_PROMOTION_CANDIDATE_MISMATCH: receipt batch size differs.".into());
-    }
-    let mut owners = BTreeSet::new();
-    let mut previous = if staged {
-        required_string_field(&entries[0], "pre_land_target_snapshot_id")?
-    } else {
-        base
-    };
-    for (entry, receipt) in entries.iter().zip(receipts) {
-        let (remote_task, remote_change) = workflow_expected_history_publication_ids(entry)?;
-        if remote_task.is_none()
-            || entry["pre_land_target_snapshot_id"].as_str() != Some(&previous)
-            || entry["landed_at_s"].as_u64().is_none_or(|time| time == 0)
-            || receipt["task_id"].as_str() != remote_task.as_deref()
-            || !owners.insert(remote_task)
-            || [
-                "local_task_id",
-                "pre_land_target_snapshot_id",
-                "landed_snapshot_id",
-                "landed_at_s",
-            ]
-            .iter()
-            .any(|key| entry[*key] != receipt[*key])
-            || (legacy
-                && (!entry["change"].is_null()
-                    || !entry["local_change_id"].is_null()
-                    || !entry["local_change_ref"].is_null()
-                    || remote_change.is_some()))
-            || (!legacy
-                && (workflow_optional_history_text(receipt, "change_ref")? != remote_change
-                    || ["local_change_id", "local_change_ref"]
-                        .iter()
-                        .any(|key| entry[*key] != receipt[*key])))
-        {
-            return Err(
-                "HISTORY_PROMOTION_CANDIDATE_MISMATCH: exact local/remote receipt tuple differs."
-                    .into(),
-            );
-        }
-        previous = required_string_field(entry, "landed_snapshot_id")?;
-    }
-    if previous != receipt_revision
-        || receipts.last().unwrap()["task_id"].as_str() != Some(&task_id)
-    {
-        return Err("HISTORY_PROMOTION_CANDIDATE_MISMATCH: receipt chain has another final boundary or owner.".into());
-    }
-    if contract == "ait-history-promotion-correction/v2" {
-        let current_revision = required_string_field(patchset, "revision_snapshot_id")?;
-        if current_revision == receipt_revision
-            || snapshot_distance_if_ancestor(
-                repo,
-                Some(&receipt_revision),
-                Some(&current_revision),
-            )?
-            .is_none()
-        {
-            return Err("HISTORY_PROMOTION_CANDIDATE_MISMATCH: correction does not descend from its receipt boundary.".into());
-        }
-    }
-    Ok(!legacy)
+    // Neither a matching tuple nor a description proves source eligibility or
+    // complete aggregate membership. The existing preparation path must check
+    // its retained execution evidence; do not reuse old CI from a summary.
+    Ok(false)
 }
 
 pub(super) fn workflow_prepare_aggregate_correction(
     repo: &RepoRuntime,
     state: &JsonValue,
     summary: Option<&str>,
-    author_mode: Option<&str>,
-    remote_name: Option<&str>,
+    _author_mode: Option<&str>,
+    _remote_name: Option<&str>,
 ) -> Result<Option<JsonValue>, String> {
-    let patchset = &state["patchset"];
-    if patchset["source_kind"].as_str() != Some("history_promotion_aggregate") {
+    if let Some(summary) = summary {
+        ait_core::patchset_summary::validate_patchset_summary(summary)?;
+    }
+    let task = required_string_field(&state["task"], "task_id")?;
+    let source_task = ait_core::task_store::TaskStore::list_tasks(&repo.task_store()?)
+        .map_err(|error| error.to_string())?
+        .iter()
+        .any(|local| {
+            local["status"].as_str() == Some("completed")
+                && local["published_task_id"].as_str() == Some(task.as_str())
+        });
+    // The legacy kind is a refusal hint only. It cannot authorize correction.
+    let legacy_aggregate =
+        state["patchset"]["source_kind"].as_str() == Some("history_promotion_aggregate");
+    if !source_task && !legacy_aggregate {
         return Ok(None);
     }
-    let (capture_target, _) = remote_context(repo, remote_name, None)?;
-    guard_capture_publication_target(repo, &capture_target)?;
-    if !repo.is_worktree() {
-        return Err(
-            "AGGREGATE_CORRECTION_REQUIRED: use the existing Task-bound authoring worktree."
-                .to_string(),
-        );
-    }
-    let prior_id = required_string_field(patchset, "patchset_id")?;
-    let prior_revision = required_string_field(patchset, "revision_snapshot_id")?;
-    let base_snapshot_id = required_string_field(patchset, "base_snapshot_id")?;
-    let base_line = string_field(&state["base_line"], "line_name")
-        .or_else(|| string_field(state, "base_line_name"))
-        .unwrap_or_else(|| repo.default_line_name());
-    let task_id = required_string_field(&state["task"], "task_id")?;
-    let prior_change = workflow_optional_history_text(patchset, "change_ref")?;
-    let worktree_name = resolve_runtime_worktree_name(repo, None)?;
-    let metadata = JsonValue::Object(load_worktree_metadata(repo, &worktree_name)?);
-    if string_field(&metadata, "bound_task_id").as_deref() != Some(task_id.as_str())
-        || string_field(&metadata, "rebase_state").as_deref() == Some("conflicted")
-    {
-        return Err(
-            "AGGREGATE_CORRECTION_REQUIRED: worktree ownership or recovery state differs."
-                .to_string(),
-        );
-    }
-    if workflow_workspace_status(repo, None, None)?["clean"].as_bool() != Some(true) {
-        return Err(
-            "AGGREGATE_CORRECTION_REQUIRED: capture the corrected source before preparation."
-                .to_string(),
-        );
-    }
-    let line_name = repo.current_line_name()?;
-    let revision_snapshot_id = local_line_head_snapshot_id(repo, &line_name)?
-        .ok_or_else(|| "Aggregate correction has no captured revision.".to_string())?;
-    if revision_snapshot_id == prior_revision
-        || snapshot_distance_if_ancestor(repo, Some(&prior_revision), Some(&revision_snapshot_id))?
-            .is_none()
-    {
-        return Err("AGGREGATE_CORRECTION_REQUIRED: correction must descend from the selected reviewed revision.".to_string());
-    }
-    let manifest = workflow_supported_correction_manifest(patchset)?;
-    if manifest["aggregate"]["patchset_id"] != prior_id
-        || manifest["aggregate"]["task_id"] != task_id
-        || workflow_optional_history_text(&manifest["aggregate"], "change_ref")? != prior_change
-        || manifest["base_snapshot_id"] != base_snapshot_id
-        || manifest["revision_snapshot_id"] != prior_revision
-        || manifest["entries"].as_array().is_none_or(Vec::is_empty)
-    {
-        return Err(
-            "AGGREGATE_HISTORY_MANIFEST_REQUIRED: selected manifest and candidate identity differ."
-                .to_string(),
-        );
-    }
-    let receipt_revision = manifest["correction"]["receipt_revision_snapshot_id"]
-        .as_str()
-        .unwrap_or(&prior_revision);
-    let snapshots =
-        workflow_history_snapshot_rows(repo, &task_id, receipt_revision, &revision_snapshot_id)?;
-    let ids = snapshots
-        .iter()
-        .map(|row| required_string_field(row, "snapshot_id"))
-        .collect::<Result<Vec<_>, _>>()?;
-    let provenance = resolved_snapshot_ownership_rows(repo, &ids)?;
-    let final_owners = provenance
-        .iter()
-        .filter(|row| row["snapshot_id"].as_str() == Some(&revision_snapshot_id))
-        .collect::<Vec<_>>();
-    let [final_owner] = final_owners.as_slice() else {
-        return Err("Correction revision requires unique live numeric ownership".into());
-    };
-    if string_field(final_owner, "task_id").as_deref() != Some(&task_id) {
-        return Err("Correction Snapshot belongs to another Task".into());
-    }
-    let change_ref = string_field(final_owner, "change_id")
-        .map(|child| change_reference_for_context(Some(&task_id), &child))
-        .transpose()?;
-    if prior_change.is_some() && change_ref.is_none() {
-        return Err("Correction cannot drop its real Change association".into());
-    }
-    if change_ref != prior_change {
-        if let Some(reference) = change_ref.as_deref() {
-            let change = change_show(repo, reference, false, remote_name, None)?;
-            if string_field(&change, "fork_snapshot_id").as_deref() != Some(&prior_revision) {
-                return Err(
-                    "New correction Change must fork at the exact reviewed prior revision".into(),
-                );
-            }
-        }
-    }
-    let suffix_start = if receipt_revision == prior_revision {
-        0
-    } else {
-        ids.iter()
-            .position(|id| id == &prior_revision)
-            .ok_or("Correction lost its original validated prefix")?
-            + 1
-    };
-    for (ordinal, id) in ids.iter().enumerate() {
-        let owners = provenance
-            .iter()
-            .filter(|row| row["snapshot_id"].as_str() == Some(id))
-            .collect::<Vec<_>>();
-        let snapshot_reader = repo
-            .local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(
-                &repo.workspace_root(),
-            )?;
-        let authoring_line = snapshot_by_id_with_snapshot_store(&snapshot_reader, id)?
-            .ok_or("Correction Snapshot missing")?
-            .line_name;
-        let expected_change = if ordinal >= suffix_start {
-            change_ref.clone()
-        } else {
-            owners
-                .first()
-                .and_then(|owner| string_field(owner, "change_id"))
-                .map(|child| change_reference_for_context(Some(&task_id), &child))
-                .transpose()?
-        };
-        if owners.len() != 1
-            || !workflow_aggregate_correction_owner_matches(
-                owners[0],
-                &task_id,
-                expected_change.as_deref(),
-                &worktree_name,
-                &authoring_line,
-            )
-        {
-            return Err(format!(
-                "Correction Snapshot {id} has missing, foreign or conflicting numeric ownership"
-            ));
-        }
-    }
-    let expected_receipts_sha256 = sha256_hex_bytes(&crate::json_support::encode_value_to_vec(
-        &manifest["entries"],
-        "Failed to encode aggregate receipts",
-    )?);
-    let repository_index = repo.require_repository_index()?.get();
-    let expected_identity = json!({"repository_index":repository_index,"patchset_id":prior_id,
-        "base_snapshot_id":base_snapshot_id,"revision_snapshot_id":prior_revision});
-    let mut request = json!({
-        "contract":"history-promotion-correction-prepare/v2",
-        "expected_identity":expected_identity,"expected_receipts_sha256":expected_receipts_sha256,
-        "target_line":base_line,"revision_snapshot_id":revision_snapshot_id,
-        "author_mode":repo.effective_author_mode(author_mode),
-        "summary":summary.unwrap_or("Preserve aggregate history through review correction"),
-        "snapshots":snapshots
-    });
-    let idempotency_key = format!(
-        "history-correction:{}",
-        sha256_hex_bytes(&crate::json_support::encode_value_to_vec(
-            &request,
-            "Failed to encode aggregate correction identity",
-        )?)
-    );
-    request["idempotency_key"] = json!(idempotency_key);
-    let (remote_row, repo_name) = remote_context(repo, remote_name, None)?;
-    let mut task_remote = http_task_remote(repo, &remote_row)?;
-    let remote_line = task_remote
-        .get_line(&repo_name, &base_line)
-        .map_err(|e| e.to_string())?;
-    if string_field(&remote_line, "head_snapshot_id").as_deref() != Some(base_snapshot_id.as_str())
-    {
-        return Err("STALE_HISTORY_PROMOTION_BASE: aggregate correction cannot change its promoted history base.".to_string());
-    }
-    let snapshot_sync = sync_patchset_revision_snapshot(
-        repo,
-        &remote_row,
-        &repo_name,
-        &line_name,
-        &revision_snapshot_id,
-        &base_line,
-    )?;
-    let mut closeout_remote = http_closeout_remote(repo, &remote_row)?;
-    let result = TaskWorkflowHistoryPromotionPreparer::prepare_history_promotion(
-        &mut closeout_remote,
-        &repo_name,
-        &request,
-    )
-    .map_err(|e| {
-        format!(
-            "Aggregate correction preparation failed; ordinary publication is not a fallback: {e}"
-        )
-    })?;
-    if workflow_optional_history_text(&result["aggregate"], "change_ref")? != change_ref
-        || string_field(&result["aggregate"], "task_id").as_deref() != Some(&task_id)
-    {
-        return Err(
-            "Correction response changed its exact captured Task/Change association".into(),
-        );
-    }
-    let expected_original = manifest["correction"]["original_patchset_id"]
-        .as_str()
-        .unwrap_or(&prior_id);
-    if result["correction"]["original_patchset_id"].as_str() != Some(expected_original)
-        || result["correction"]["receipt_revision_snapshot_id"].as_str() != Some(receipt_revision)
-    {
-        return Err(
-            "Aggregate correction response changed its original history authority.".to_string(),
-        );
-    }
-    let patchset_id = result["aggregate"]["patchset_id"]
-        .as_str()
-        .ok_or_else(|| "Aggregate correction response has no Patchset.".to_string())?
-        .to_string();
-    Ok(Some(
-        json!({"result":result,"patchset_id":patchset_id,"snapshot_sync":snapshot_sync,
-        "aggregate_correction":true,"current_candidate":{"status":"latest_committed"}}),
-    ))
-}
-
-// Current worktree hints are never historical Change ownership evidence.
-pub(super) fn workflow_aggregate_correction_owner_matches(
-    owner: &JsonValue,
-    task_id: &str,
-    change_ref: Option<&str>,
-    _worktree_name: &str,
-    line_name: &str,
-) -> bool {
-    if owner["task_id"].as_str() != Some(task_id)
-        || owner["line_name"].as_str() != Some(line_name)
-        || !matches!(
-            owner["ownership_source"].as_str(),
-            Some("durable_snapshot_binding" | "durable_remote_snapshot_binding")
-        )
-    {
-        return false;
-    }
-    match (owner["change_id"].as_str(), change_ref) {
-        (Some(actual), Some(expected)) => {
-            actual == expected || actual == expected.rsplit('/').next().unwrap_or(expected)
-        }
-        (None, None) => true,
-        _ => false,
-    }
+    Err("AGGREGATE_CORRECTION_SOURCE_UNAVAILABLE: correction/v2 has no binding to the exact original receipt set. Preserve this candidate; no automatic capture, upload, inferred digest or ordinary-publication fallback. For explicit replacement work with original Local source and mappings, finish a genuinely new Local correction Task on its original bound Line, then run ait workflow ready <new-local-task> --apply --remote <remote> --summary <original-description> and complete its new CI/Review/Policy/finish. Preserve terminal original Tasks and old Patchsets. This option does not qualify v2 or replace normal same-Task Change corrections for active Tasks.".into())
 }

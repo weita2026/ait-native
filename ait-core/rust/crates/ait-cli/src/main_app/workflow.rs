@@ -1,367 +1,80 @@
-fn reconciliation_scope_label(scope: &AutomaticReconciliationScope) -> &'static str {
-    match scope {
-        AutomaticReconciliationScope::Local => "local",
-        AutomaticReconciliationScope::Remote(_) => "remote",
-    }
-}
-
-fn run_automatic_reconciliation_locked(
-    repo: &RepoRuntime,
-    scope: AutomaticReconciliationScope,
-    task_filter: Option<&str>,
-    trigger: AutomaticReconciliationTrigger,
-) -> JsonValue {
-    let scope_label = reconciliation_scope_label(&scope);
-    let command = format!("ait-cli automatic reconciliation {}", trigger.label());
-    let root_repo = match RepoRuntime::discover_from_path(&repo.authoritative_repo_root()) {
-        Ok(root_repo) => root_repo,
-        Err(error) => {
-            return json!({
-                "contract": "workflow-automatic-reconciliation/v1",
-                "automatic": true,
-                "status": "failed_non_blocking",
-                "trigger": trigger.label(),
-                "scope": scope_label,
-                "task_filter": task_filter,
-                "safe_only": true,
-                "mutated": false,
-                "error": format!("Failed to run automatic repair from the main repository root: {error}"),
-                "next_command": "ait workflow reconcile --dry-run",
-            });
-        }
-    };
-    match run_locked_workspace_command(&root_repo, &command, || {
-        Ok(workflow_reconcile_automatic_best_effort(
-            &root_repo,
-            scope,
-            task_filter,
-            trigger,
-            None,
-        ))
-    }) {
-        Ok(payload) => payload,
-        Err(error) => json!({
-            "contract": "workflow-automatic-reconciliation/v1",
-            "automatic": true,
-            "status": "failed_non_blocking",
-            "trigger": trigger.label(),
-            "scope": scope_label,
-            "task_filter": task_filter,
-            "safe_only": true,
-            "mutated": false,
-            "error": error,
-            "next_command": "ait workflow reconcile --dry-run",
-        }),
-    }
-}
-
-fn attach_automatic_reconciliation(payload: &mut JsonValue, reconciliation: JsonValue) {
-    if let Some(object) = payload.as_object_mut() {
-        object.insert("automatic_reconciliation".to_string(), reconciliation);
-    }
-}
-
-fn workflow_payload_task_id(payload: &JsonValue) -> Option<String> {
-    payload
-        .get("task_id")
-        .and_then(JsonValue::as_str)
-        .or_else(|| {
-            payload
-                .get("task")
-                .and_then(JsonValue::as_object)
-                .and_then(|task| task.get("task_id"))
-                .and_then(JsonValue::as_str)
-        })
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToString::to_string)
-}
-
-fn task_land_automatic_trigger(payload: &JsonValue) -> AutomaticReconciliationTrigger {
-    let recovery = payload
-        .get("execution_status")
-        .and_then(JsonValue::as_str)
-        .is_some_and(|status| status == "already_landed")
-        || payload
-            .get("status")
-            .and_then(JsonValue::as_str)
-            .is_some_and(|status| status.contains("recovery"))
-        || payload.get("closeout_recovery").is_some();
-    if recovery {
-        AutomaticReconciliationTrigger::LandRecovery
-    } else {
-        AutomaticReconciliationTrigger::LandTerminal
-    }
-}
-
 fn run_workflow(repo: RepoRuntime, command: WorkflowCommand) -> Result<ExitCode, String> {
+    if workflow_vocabulary_json_requested(&command) {
+        return run_workflow_vocabulary_json(&repo, command);
+    }
     match command {
-        WorkflowCommand::Guide(args) => {
-            let payload = workflow_guide_payload(args.topic.as_deref())?;
-            println!("{}", render_workflow_guide_text(&payload)?);
-            Ok(ExitCode::SUCCESS)
-        }
+        WorkflowCommand::Guide(_) => unreachable!("guide uses shared CLI completion"),
         WorkflowCommand::Reconcile(args) => {
-            let payload = if args.scheduled {
-                run_locked_workspace_command(
-                    &repo,
-                    "ait-cli workflow reconcile --scheduled",
-                    || {
-                        workflow_reconcile_automatic(
-                            &repo,
-                            AutomaticReconciliationScope::Remote(args.remote.clone()),
-                            args.task.as_deref(),
-                            AutomaticReconciliationTrigger::ScheduledRemote,
-                            Some(args.limit),
-                        )
-                    },
-                )?
-            } else if args.apply {
-                run_locked_workspace_command(&repo, "ait-cli workflow reconcile --apply", || {
-                    workflow_reconcile_apply(
-                        &repo,
-                        args.remote.as_deref(),
-                        args.task.as_deref(),
-                        args.safe_only,
-                        Some(args.limit),
-                    )
-                })?
-            } else {
-                workflow_reconcile_inventory(
-                    &repo,
-                    args.remote.as_deref(),
-                    args.task.as_deref(),
-                    args.safe_only,
-                    Some(args.limit),
-                )?
-            };
-            if args.json {
+            let payload = crate::binding_services::reconcile_workflow(
+                &repo,
+                &crate::binding_services::WorkflowReconcileRequest {
+                    remote_name: args.remote.clone(),
+                    task_id: args.task.clone(),
+                    apply: args.apply,
+                    safe_only: args.safe_only,
+                    scheduled: args.scheduled,
+                    limit: args.limit,
+                },
+            )?;
+            {
                 print_json(&payload)?;
-            } else {
-                println!("{}", render_workflow_reconcile_text(&payload)?);
             }
             Ok(ExitCode::SUCCESS)
         }
         WorkflowCommand::Ready(args) => {
-            use ait_core::workflow_expected_identity::WorkflowExpectedIdentityInput as Expected;
-            let expected_path = args.expected_identity.as_deref()
-                .map(std::fs::canonicalize).transpose()
-                .map_err(|error| format!("Resolve expected identity: {error}"))?;
-            let input = read_workflow_expected_identity_input(expected_path.as_deref())?;
-            let mut runner_outcome = None;
-            let mut ci_wait_hook = |pending: &mut JsonValue| {
-                attach_runner_hint_best_effort(&repo, args.remote.as_deref(), pending);
-                let outcome = match pending.get(RUNNER_HINT_PAYLOAD_KEY) {
-                    Some(hint) => run_ci_once(hint),
-                    None => no_runner_hint_outcome(pending, args.remote.as_deref()),
-                };
-                let wait = outcome["status"].as_str() == Some("succeeded");
-                runner_outcome = Some(outcome);
-                Ok(wait)
-            };
-            if matches!(input,Some(Expected::Package(_))) || (input.is_none() && crate::primitives::workflow_package_source_requested(&repo,&args.change_id)?) {
-                if args.snapshot_message.is_some() {
-                    return Err("Completed package history preserves its Snapshot messages; --snapshot-message is not applicable".into());
-                }
-                let expected=match &input {Some(Expected::Package(identity))=>Some(identity),_=>None};
-                let mut payload=if let Some(payload)=crate::primitives::workflow_package_accepted_retry(&repo,&args.change_id,args.remote.as_deref(),expected,args.author_mode.map(ConfigAuthorModeArg::as_str),args.apply && expected.is_some())? {
-                    payload
-                } else {
-                    run_task_scoped_workspace_command(&repo,&args.change_id,true,true,args.remote.as_deref(),"ait-cli workflow ready",|execution_repo| {
-                    crate::primitives::workflow_package_ready(execution_repo,&args.change_id,args.remote.as_deref(),expected,args.apply,crate::primitives::PackageReadyOptions {
-                        summary:args.summary.as_deref(),tests:args.tests.as_deref(),lint:args.lint.as_deref(),security:args.security.as_deref(),license:args.license.as_deref(),author_mode:args.author_mode.map(ConfigAuthorModeArg::as_str),model:args.model.as_deref(),
-                    },args.run_ci_once.then_some(&mut ci_wait_hook))
-                    })?
-                };
-                attach_runner_hint_best_effort(&repo,args.remote.as_deref(),&mut payload);
-                if let Some(path) = expected_path.as_deref() {
-                    payload["expected_identity_path"] = json!(path);
-                }
-                if args.run_ci_once {payload[CI_RUNNER_ONCE_PAYLOAD_KEY]=runner_outcome.unwrap_or_else(||no_runner_hint_outcome(&payload,args.remote.as_deref()));}
-                emit_workflow_result(&repo,&mut payload,"ready",&args.change_id,args.remote.as_deref(),args.json,args.full)?;
-                return Ok(ExitCode::SUCCESS);
-            }
-            let expected=match input {Some(Expected::Patchset(identity))=>Some(identity),_=>None};
-            let mut apply_once = || {
-                run_task_scoped_workspace_command(
-                    &repo,
-                    &args.change_id,
-                    true,
-                    true,
-                    args.remote.as_deref(),
-                    "ait-cli workflow ready --apply",
-                    |execution_repo| {
-                        workflow_ready_apply_guarded_with_ci_wait_hook(
-                            execution_repo,
-                            &args.change_id,
-                            args.snapshot_message.as_deref(),
-                            args.summary.as_deref(),
-                            args.tests.as_deref(),
-                            args.lint.as_deref(),
-                            args.security.as_deref(),
-                            args.license.as_deref(),
-                            args.author_mode.map(ConfigAuthorModeArg::as_str),
-                            args.model.as_deref(),
-                            args.remote.as_deref(),
-                            expected.as_ref(),
-                            None::<fn(&JsonValue) -> Result<(), String>>,
-                            args.run_ci_once.then_some(&mut ci_wait_hook),
-                        )
-                    },
-                )
-            };
-            let mut payload = if args.apply {
-                apply_once()?
-            } else {
-                let execution_repo = resolve_task_scoped_execution_repo(
-                    &repo,
-                    &args.change_id,
-                    true,
-                    true,
-                    args.remote.as_deref(),
-                    "ait-cli workflow ready",
-                )?;
-                let state = workflow_ready_payload(
-                    &execution_repo,
-                    &args.change_id,
-                    args.remote.as_deref(),
-                )?;
-                validate_workflow_expected_identity(&execution_repo, &state, expected.as_ref())?;
-                state
-            };
-            attach_runner_hint_best_effort(&repo, args.remote.as_deref(), &mut payload);
-            if args.run_ci_once {
-                let outcome = runner_outcome
-                    .unwrap_or_else(|| no_runner_hint_outcome(&payload, args.remote.as_deref()));
-                if let Some(object) = payload.as_object_mut() {
-                    object.insert(CI_RUNNER_ONCE_PAYLOAD_KEY.to_string(), outcome);
-                }
-            }
+            let result = crate::binding_services::prepare_workflow(
+                &repo,
+                &crate::binding_services::WorkflowReadyRequest {
+                    task_id: args.change_id.clone(),
+                    apply: args.apply,
+                    remote_name: args.remote.clone(),
+                    expected_identity: args.expected_identity.clone(),
+                    snapshot_message: args.snapshot_message,
+                    summary: args.summary,
+                    tests: args.tests,
+                    lint: args.lint,
+                    security: args.security,
+                    license: args.license,
+                    author_mode: args.author_mode.map(|mode| mode.as_str().to_string()),
+                    model: args.model,
+                    run_ci_once: args.run_ci_once,
+                },
+            )?;
+            let mut payload = result.payload;
             emit_workflow_result(
                 &repo,
                 &mut payload,
                 "ready",
                 &args.change_id,
                 args.remote.as_deref(),
-                args.json,
-                args.full,
+                true,
+                true,
             )?;
-            Ok(ExitCode::SUCCESS)
+            Ok(ExitCode::from(result.exit_code))
         }
         WorkflowCommand::Finish(args) => {
-            let expected_path = args.expected_identity.as_deref().map(|path| {
-                std::fs::canonicalize(path).map_err(|error| format!("Resolve expected identity {}: {error}", path.display()))
-            }).transpose()?;
-            use ait_core::workflow_expected_identity::WorkflowExpectedIdentityInput as Expected;
-            let input = read_workflow_expected_identity_input(expected_path.as_deref())?;
-            if matches!(input,Some(Expected::Package(_))) || (input.is_none() && crate::primitives::workflow_package_source_requested(&repo,&args.change_id)?) {
-                let expected=match &input {Some(Expected::Package(identity))=>Some(identity),_=>None};
-                let mut payload=if let Some(payload)=crate::primitives::workflow_package_accepted_retry(&repo,&args.change_id,args.remote.as_deref(),expected,None,false)? {
-                    payload
-                } else {
-                    let Some(identity)=expected else {return Err("Package finish requires --expected-identity <PATH> containing the exact identity returned by ready".into());};
-                    run_task_scoped_workspace_command(&repo,&args.change_id,true,true,args.remote.as_deref(),"ait-cli workflow finish",|execution_repo|crate::primitives::workflow_package_finish(execution_repo,&args.change_id,args.remote.as_deref(),identity,args.apply,args.reviewer.as_deref(),args.review_message.as_deref()))?
-                };
-                let done=payload["next_action"]["code"].as_str()==Some("done");
-                if let Some(path) = expected_path.as_deref() {
-                    payload["expected_identity_path"] = json!(path);
-                }
-                emit_workflow_result(&repo,&mut payload,"finish",&args.change_id,args.remote.as_deref(),args.json,args.full)?;
-                return Ok(ExitCode::from(u8::from(args.apply && !done)));
-            }
-            let expected=match input {Some(Expected::Patchset(identity))=>Some(identity),_=>None};
-            let mut payload = if args.apply {
-                run_task_scoped_workspace_command(
-                    &repo,
-                    &args.change_id,
-                    true,
-                    true,
-                    args.remote.as_deref(),
-                    "ait-cli workflow finish --apply",
-                    |execution_repo| {
-                        workflow_finish_apply_guarded_with_reviewer(
-                            execution_repo,
-                            &args.change_id,
-                            args.review_message.as_deref(),
-                            args.reviewer.as_deref(),
-                            args.remote.as_deref(),
-                            expected.as_ref(),
-                            None::<fn(&JsonValue) -> Result<(), String>>,
-                        )
-                    },
-                )?
-            } else {
-                let execution_repo = resolve_task_scoped_execution_repo(
-                    &repo,
-                    &args.change_id,
-                    true,
-                    true,
-                    args.remote.as_deref(),
-                    "ait-cli workflow finish",
-                )?;
-                let state = workflow_land_payload(
-                    &execution_repo,
-                    &args.change_id,
-                    args.remote.as_deref(),
-                )?;
-                validate_workflow_expected_identity(&execution_repo, &state, expected.as_ref())?;
-                state
-            };
-            if workflow_finish_should_reconcile(args.apply, expected.is_some()) {
-                let task_id = workflow_payload_task_id(&payload);
-                let reconciliation = run_automatic_reconciliation_locked(
-                    &repo,
-                    AutomaticReconciliationScope::Remote(args.remote.clone()),
-                    task_id.as_deref(),
-                    task_land_automatic_trigger(&payload),
-                );
-                attach_automatic_reconciliation(&mut payload, reconciliation);
-            } else if args.apply && expected.is_some() {
-                attach_automatic_reconciliation(
-                    &mut payload,
-                    json!({
-                        "status": "skipped", "mutated": false,
-                        "reason": "expected_identity_scope",
-                        "detail": "Guarded finish retains only exact-candidate mutations; reconciliation is a separate explicit action."
-                    }),
-                );
-            }
-            attach_runner_hint_best_effort(&repo, args.remote.as_deref(), &mut payload);
-            if args.apply && payload["closeout_status"].as_str() == Some("partial") {
-                if let Some(path) = expected_path.as_deref() {
-                    let task = workflow_payload_task_id(&payload).unwrap_or_else(|| args.change_id.clone());
-                    let remote = payload["remote_name"].as_str().or(args.remote.as_deref());
-                    let remote_flag = remote.map(|name| format!(" --remote {}", shell_quote_text(name))).unwrap_or_default();
-                    payload["closeout_recovery"]["command"] = json!(format!(
-                        "ait workflow finish {} --apply --expected-identity {}{remote_flag}",
-                        shell_quote_text(&task), shell_quote_text(&path.to_string_lossy())
-                    ));
-                    payload["closeout_recovery"]["detail"] = json!("Repair the reported closeout condition and replay this guarded finish with the same frozen expected identity; the original apply receipt is reused.");
-                }
-            }
-            if args.apply {
-                crate::team_remote::attach_finish_handoff(
-                    crate::agent_teams::enabled(&repo),
-                    &repo.authoritative_repo_root(),
-                    crate::team_remote::FinishScope::Remote,
-                    &mut payload,
-                    &crate::agent_teams::CoordinatorSource,
-                );
-            }
+            let result = crate::binding_services::finish_workflow(
+                &repo,
+                &crate::binding_services::WorkflowFinishRequest {
+                    task_id: args.change_id.clone(),
+                    apply: args.apply,
+                    remote_name: args.remote.clone(),
+                    expected_identity: args.expected_identity.clone(),
+                    reviewer: args.reviewer,
+                    review_message: args.review_message,
+                },
+            )?;
+            let mut payload = result.payload;
             emit_workflow_result(
                 &repo,
                 &mut payload,
                 "finish",
                 &args.change_id,
                 args.remote.as_deref(),
-                args.json,
-                args.full,
+                true,
+                true,
             )?;
-            Ok(ExitCode::from(if args.apply {
-                task_finish_exit_code(&payload)
-            } else {
-                0
-            }))
+            Ok(ExitCode::from(result.exit_code))
         }
     }
 }
@@ -376,21 +89,25 @@ fn read_workflow_expected_identity(
 ) -> Result<Option<ait_core::workflow_expected_identity::WorkflowExpectedIdentity>, String> {
     read_workflow_expected_identity_input(path)?
         .map(|identity| match identity {
-            ait_core::workflow_expected_identity::WorkflowExpectedIdentityInput::Patchset(identity) => Ok(identity),
-            ait_core::workflow_expected_identity::WorkflowExpectedIdentityInput::Package(_) => {
-                Err("Package expected identity cannot select the formal-Patchset workflow path".into())
-            }
+            ait_core::workflow_expected_identity::WorkflowProcessExpectedIdentityInput::Patchset(
+                identity,
+            ) => Ok(identity),
+            ait_core::workflow_expected_identity::WorkflowProcessExpectedIdentityInput::PatchsetBound(identity) => identity.main_only_native_identity(),
+            _ => Err("Package expected identity cannot select the formal-Patchset workflow path".into()),
         })
         .transpose()
 }
 
 fn read_workflow_expected_identity_input(
     path: Option<&std::path::Path>,
-) -> Result<Option<ait_core::workflow_expected_identity::WorkflowExpectedIdentityInput>, String> {
+) -> Result<
+    Option<ait_core::workflow_expected_identity::WorkflowProcessExpectedIdentityInput>,
+    String,
+> {
     path.map(|path| {
         let bytes = std::fs::read(path)
             .map_err(|error| format!("Read expected identity {}: {error}", path.display()))?;
-        ait_core::workflow_expected_identity::WorkflowExpectedIdentityInput::from_slice(&bytes)
+        crate::cli_result::read_process_identity(&bytes)
     })
     .transpose()
 }
@@ -404,17 +121,35 @@ fn emit_workflow_result(
     json_output: bool,
     full: bool,
 ) -> Result<(), String> {
+    // The complete operation value is already authoritative. In particular,
+    // finish may have removed edit_root; never query it again to render output.
+    if crate::cli_result::retain_payload(payload) {
+        return Ok(());
+    }
     if json_output {
-        payload["remote_name"] = json!(remote);
-        payload["identity"] = workflow_identity_payload(repo, payload);
-        if full {
-            print_json(payload)
-        } else {
-            print_json(&compact_workflow_payload(payload, phase, task, remote))
-        }
+        print_json(&project_workflow_json(
+            repo, payload, phase, task, remote, full,
+        ))
     } else {
         println!("{}", render_requested_workflow_text(payload, phase, task)?);
         Ok(())
+    }
+}
+
+pub(crate) fn project_workflow_json(
+    repo: &RepoRuntime,
+    payload: &mut JsonValue,
+    phase: &str,
+    task: &str,
+    remote: Option<&str>,
+    full: bool,
+) -> JsonValue {
+    payload["remote_name"] = json!(remote);
+    payload["identity"] = workflow_identity_payload(repo, payload);
+    if full {
+        payload.clone()
+    } else {
+        compact_workflow_payload(payload, phase, task, remote)
     }
 }
 
@@ -449,8 +184,17 @@ fn compact_workflow_payload(
     if let Some(expected) = payload.get("expected_identity") {
         summary["expected_identity"] = expected.clone();
     }
-    for field in ["completion","package_execution","closeout_status","remote_task_id","patchset_id","submission_id"] {
-        if let Some(value)=payload.get(field) {summary[field]=value.clone();}
+    for field in [
+        "completion",
+        "package_execution",
+        "closeout_status",
+        "remote_task_id",
+        "patchset_id",
+        "submission_id",
+    ] {
+        if let Some(value) = payload.get(field) {
+            summary[field] = value.clone();
+        }
     }
     summary["remote_name"] = json!(remote);
     // Evidence is an exact native phase read. JSON identities are never replaced
@@ -458,18 +202,27 @@ fn compact_workflow_payload(
     let remote_flag = remote
         .map(|name| format!(" --remote {}", shell_quote_text(name)))
         .unwrap_or_default();
-    let package_pin = payload.get("expected_identity").is_some_and(|value|
-        ait_core::workflow_expected_identity::PackageWorkflowExpectedIdentity::from_value(value).is_ok());
+    let package_pin = payload.get("expected_identity").is_some_and(|value| {
+        use ait_core::workflow_expected_identity::WorkflowProcessExpectedIdentityInput as Expected;
+        matches!(
+            crate::cli_result::read_process_identity(value.to_string().as_bytes()),
+            Ok(Expected::Package(_) | Expected::PackageBound(_))
+        )
+    });
     let identity_flag = if package_pin {
-        let path = payload["expected_identity_path"].as_str().map(shell_quote_text)
+        let path = payload["expected_identity_path"]
+            .as_str()
+            .map(shell_quote_text)
             .unwrap_or_else(|| "<PATH>".into());
         format!(" --expected-identity {path}")
-    } else { String::new() };
-    summary["evidence"] = json!({"command": format!("ait workflow {phase} {}{remote_flag}{identity_flag} --json --full", shell_quote_text(requested_task))});
+    } else {
+        String::new()
+    };
+    summary["evidence"] = json!({"command": format!("ait workflow {phase} {}{remote_flag}{identity_flag}", shell_quote_text(requested_task))});
     summary
 }
 
-fn render_workflow_reconcile_text(payload: &JsonValue) -> Result<String, String> {
+pub(crate) fn render_workflow_reconcile_text(payload: &JsonValue) -> Result<String, String> {
     let object = payload
         .as_object()
         .ok_or_else(|| "workflow reconcile payload must decode to an object.".to_string())?;
@@ -599,7 +352,7 @@ fn public_workflow_reason(reason: String) -> String {
 fn task_command_text(text: &str, task: &str, mapped_task: &str, exact: &str) -> String {
     let mut result = text.to_string();
     for prefix in [
-        "ait snapshot create ",
+        "ait commit ",
         "ait commit ",
         "ait task finish ",
         "ait workflow ready ",
@@ -720,7 +473,7 @@ fn project_generated_workflow_text(
     }
 }
 
-fn task_workflow_display_payload(payload: &JsonValue, requested: &str) -> JsonValue {
+pub(crate) fn task_workflow_display_payload(payload: &JsonValue, requested: &str) -> JsonValue {
     let mut display = payload.clone();
     let mapped_task = workflow_payload_task_id(payload).unwrap_or_default();
     let exact = payload
@@ -786,22 +539,35 @@ fn task_workflow_display_payload(payload: &JsonValue, requested: &str) -> JsonVa
     display
 }
 
-fn render_requested_workflow_text(
+pub(crate) fn render_requested_workflow_text(
     payload: &JsonValue,
     phase: &str,
     requested: &str,
 ) -> Result<String, String> {
     let display = task_workflow_display_payload(payload, requested);
+    let display = crate::cli_result::public_text_data(
+        if phase == "ready" {
+            crate::cli_result::CliCommandId::WorkflowReady
+        } else {
+            crate::cli_result::CliCommandId::WorkflowFinish
+        },
+        &display,
+    )?;
     let mut rendered = render_workflow_phase_text(&display, phase)?;
     if payload["mode"].as_str() == Some("workflow_package") {
         if let (Some(patchset), Some(submission)) = (
             payload["patchset_id"].as_str(),
             payload["submission_id"].as_str(),
         ) {
-            rendered.push_str(&format!("\n\nOriginal Remote result: {patchset} · {submission}"));
+            rendered.push_str(&format!(
+                "\n\nOriginal Remote result: {patchset} · {submission}"
+            ));
         }
     }
-    Ok(crate::team_remote::append_handoff_text(append_runner_hint_text(rendered, &display), &display))
+    Ok(crate::team_remote::append_handoff_text(
+        append_runner_hint_text(rendered, &display),
+        &display,
+    ))
 }
 
 fn append_runner_hint_text(mut rendered: String, payload: &JsonValue) -> String {
@@ -898,7 +664,7 @@ fn render_workflow_phase_text(payload: &JsonValue, phase: &str) -> Result<String
         }
     ));
     lines.push(format!(
-        "- base line: {}",
+        "- base branch: {}",
         if base_line.is_empty() {
             "unknown".to_string()
         } else {
@@ -906,7 +672,7 @@ fn render_workflow_phase_text(payload: &JsonValue, phase: &str) -> Result<String
         }
     ));
     lines.push(format!(
-        "- current line: {}",
+        "- current branch: {}",
         if current_line.is_empty() {
             "unknown".to_string()
         } else {
@@ -924,16 +690,31 @@ fn render_workflow_phase_text(payload: &JsonValue, phase: &str) -> Result<String
         if !snapshot.is_empty() {
             lines.push(format!(
                 "- {}: {snapshot}",
-                key.trim_end_matches("_id").replace('_', " ")
+                key.trim_end_matches("_id")
+                    .replace("snapshot", "commit")
+                    .replace('_', " ")
             ));
         }
     }
     if !patchset_id.is_empty() && (phase == "finish" || next_action_code.contains("review")) {
         lines.push(format!("- review evidence: {patchset_id}"));
     }
-    if let Some(identity) = obj.get("expected_identity").filter(|value| !value.is_null()) {
-        ait_core::workflow_expected_identity::WorkflowExpectedIdentityInput::from_value(identity)?;
-        lines.push(format!("- expected_identity: {}", crate::json_support::encode_value(identity, "Encode expected identity")?));
+    if let Some(identity) = obj
+        .get("expected_identity")
+        .filter(|value| !value.is_null())
+    {
+        crate::cli_result::read_process_identity(identity.to_string().as_bytes())?;
+        let public_pin = crate::cli_result::project_owned_data(
+            crate::cli_result::CliCommandId::WorkflowReady,
+            &json!({"expected_identity": identity}),
+        )?;
+        lines.push(format!(
+            "- expected_identity: {}",
+            crate::json_support::encode_value(
+                &public_pin["expected_identity"],
+                "Encode expected identity"
+            )?
+        ));
     }
     if !next_action_code.is_empty()
         || !next_action_summary.is_empty()
@@ -993,7 +774,7 @@ fn render_workflow_phase_text(payload: &JsonValue, phase: &str) -> Result<String
         let reason = public_workflow_reason(string_field(closeout.get("reason")));
         let error = string_field(closeout.get("error"));
         lines.push(String::new());
-        lines.push("Feature Line closeout".to_string());
+        lines.push("Feature branch closeout".to_string());
         lines.push(format!("- {status}: {line_name}"));
         if !reason.is_empty() {
             lines.push(format!("  reason: {reason}"));
@@ -1047,7 +828,10 @@ fn render_workflow_phase_text(payload: &JsonValue, phase: &str) -> Result<String
         }
     }
     if let Some(log) = obj.get("team_finish_log") {
-        lines.push(format!("\nTeam sprint log: {}", string_field(log.get("status"))));
+        lines.push(format!(
+            "\nTeam sprint log: {}",
+            string_field(log.get("status"))
+        ));
         if let Some(error) = log.get("error").and_then(JsonValue::as_str) {
             lines.push(format!("  {error}"));
         }
@@ -1091,7 +875,10 @@ fn render_workflow_phase_text(payload: &JsonValue, phase: &str) -> Result<String
     Ok(lines.join("\n"))
 }
 
-fn render_task_finish_text(payload: &JsonValue) -> Result<String, String> {
+pub(crate) fn render_task_finish_text(payload: &JsonValue) -> Result<String, String> {
+    let public =
+        crate::cli_result::public_text_data(crate::cli_result::CliCommandId::TaskFinish, payload)?;
+    let payload = &public;
     let rendered = if payload.get("mode").and_then(JsonValue::as_str) == Some("local")
         && payload.get("apply_status").and_then(JsonValue::as_str) == Some("done")
     {
@@ -1101,7 +888,10 @@ fn render_task_finish_text(payload: &JsonValue) -> Result<String, String> {
         render_workflow_phase_text(payload, "finish")?.replacen(&old_title, "ait task finish", 1)
     };
     let rendered = append_task_land_contract_text(rendered, payload);
-    Ok(crate::team_remote::append_handoff_text(append_runner_hint_text(rendered, payload), payload))
+    Ok(crate::team_remote::append_handoff_text(
+        append_runner_hint_text(rendered, payload),
+        payload,
+    ))
 }
 
 fn append_task_land_contract_text(mut rendered: String, payload: &JsonValue) -> String {
@@ -1198,13 +988,13 @@ fn render_local_task_land_text(payload: &JsonValue) -> Result<String, String> {
             "unbound".to_string()
         });
         if matches!(status.as_str(), "archived" | "already_archived") {
-            closed.push("line");
+            closed.push("branch");
         } else if closeout_incomplete {
-            lines.push(format!("line: {status} ({line_name})"));
+            lines.push(format!("branch: {status} ({line_name})"));
         }
         let error = string_field(closeout.get("error"));
         if !error.is_empty() {
-            lines.push(format!("line error: {error}"));
+            lines.push(format!("branch error: {error}"));
         }
     }
     if let Some(closeout) = obj
@@ -1281,7 +1071,7 @@ fn render_local_task_land_text(payload: &JsonValue) -> Result<String, String> {
     Ok(lines.join("\n"))
 }
 
-fn workflow_guide_payload(topic: Option<&str>) -> Result<JsonValue, String> {
+pub(crate) fn workflow_guide_payload(topic: Option<&str>) -> Result<JsonValue, String> {
     let local_land_contract = task_land_scope_contract_json(true);
     let remote_land_contract = task_land_scope_contract_json(false);
     let inventory = json!({
@@ -1303,8 +1093,8 @@ fn workflow_guide_payload(topic: Option<&str>) -> Result<JsonValue, String> {
                 "detail": "Use the Task inventory instead of widening the actionable queue to terminal history."
             },
             {
-                "label": "Snapshot history",
-                "command": "ait snapshot list --all",
+                "label": "Commit history",
+                "command": "ait commit list --all",
                 "detail": "Inspect recorded checkpoints without expanding the actionable queue."
             },
             {
@@ -1314,8 +1104,7 @@ fn workflow_guide_payload(topic: Option<&str>) -> Result<JsonValue, String> {
             },
             {
                 "label": "Task diagnostic",
-                "command": "ait task audit <task-id> --json",
-                "detail": "Inspect complete Task evidence when history is ambiguous or recovery needs more detail."
+                "command": "ait task audit <task-id>",
             }
         ],
         "avoid": [
@@ -1338,12 +1127,12 @@ fn workflow_guide_payload(topic: Option<&str>) -> Result<JsonValue, String> {
             {
                 "label": "Workflow ready apply",
                 "command": "ait workflow ready <task-id> --apply",
-                "detail": "Create any needed snapshot or patchset updates, run patchset CI, and stop once attestation-backed ready state exists."
+                "detail": "Create any needed commit or patchset updates, run patchset CI, and stop once attestation-backed ready state exists."
             },
             {
                 "label": "Workflow finish apply",
                 "command": "ait workflow finish <task-id> --apply",
-                "detail": "Review the selected Patchset, record any required Task approval, check final Policy, then safely sync the target Line, complete the Task, and clean up. Add --review-message with the structured review when code-review evidence is required."
+                "detail": "Review the selected Patchset, record any required Task approval, check final Policy, then safely sync the target branch, complete the Task, and clean up. Add --review-message with the structured review when code-review evidence is required."
             },
             {
                 "label": "Task finish direct",
@@ -1379,7 +1168,7 @@ fn workflow_guide_payload(topic: Option<&str>) -> Result<JsonValue, String> {
     }
 }
 
-fn render_workflow_guide_text(data: &JsonValue) -> Result<String, String> {
+pub(crate) fn render_workflow_guide_text(data: &JsonValue) -> Result<String, String> {
     let topic = data
         .get("topic")
         .and_then(JsonValue::as_str)

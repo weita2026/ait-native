@@ -235,6 +235,18 @@ struct SelectedLineTracker {
 }
 
 pub fn blame(repo: &RepoRuntime, request: &BlameRequest) -> Result<JsonValue, String> {
+    let mut normalized = request.clone();
+    normalized.snapshot_id = request
+        .snapshot_id
+        .as_deref()
+        .map(crate::commit_identity::native_commit_id)
+        .transpose()?;
+    normalized.via_parent_snapshot_id = request
+        .via_parent_snapshot_id
+        .as_deref()
+        .map(crate::commit_identity::native_commit_id)
+        .transpose()?;
+    let request = &normalized;
     let _blame_range = perfetto_range!("ait.cli.blame");
     let rel_path = {
         let _range = perfetto_range!("ait.cli.blame.validate_and_normalize");
@@ -294,6 +306,10 @@ pub fn blame(repo: &RepoRuntime, request: &BlameRequest) -> Result<JsonValue, St
 }
 
 pub fn render_human_blame(payload: &JsonValue) {
+    println!("{}", human_blame_text(payload));
+}
+
+pub fn human_blame_text(payload: &JsonValue) -> String {
     let target = payload
         .get("target")
         .and_then(JsonValue::as_object)
@@ -321,16 +337,24 @@ pub fn render_human_blame(payload: &JsonValue) {
                 )
             ));
             if let Some(base_snapshot_id) = string_field_obj(&target, "base_snapshot_id") {
-                header.push(format!("base: {base_snapshot_id}"));
+                header.push(format!(
+                    "base: {}",
+                    crate::commit_identity::public_commit_id(&base_snapshot_id)
+                ));
             }
             if let Some(revision_snapshot_id) = string_field_obj(&target, "revision_snapshot_id") {
-                header.push(format!("revision: {revision_snapshot_id}"));
+                header.push(format!(
+                    "revision: {}",
+                    crate::commit_identity::public_commit_id(&revision_snapshot_id)
+                ));
             }
         }
         "snapshot" => {
             header.push(format!(
-                "target: snapshot {}",
-                string_field(payload, "resolved_snapshot_id").unwrap_or_default()
+                "target: commit {}",
+                crate::commit_identity::public_commit_id(
+                    &string_field(payload, "resolved_snapshot_id").unwrap_or_default()
+                )
             ));
         }
         "markdown_plan" => {
@@ -344,12 +368,14 @@ pub fn render_human_blame(payload: &JsonValue) {
         }
         _ => {
             header.push(format!(
-                "target: current line {}",
+                "target: current branch {}",
                 current_line_target_name(payload, &target)
             ));
             header.push(format!(
-                "resolved snapshot: {}",
-                string_field(payload, "resolved_snapshot_id").unwrap_or_default()
+                "resolved commit: {}",
+                crate::commit_identity::public_commit_id(
+                    &string_field(payload, "resolved_snapshot_id").unwrap_or_default()
+                )
             ));
         }
     }
@@ -362,7 +388,10 @@ pub fn render_human_blame(payload: &JsonValue) {
         .and_then(JsonValue::as_object)
     {
         if let Some(selected_parent) = string_field_obj(selection, "selected_parent_snapshot_id") {
-            header.push(format!("blame parent: {selected_parent}"));
+            header.push(format!(
+                "blame parent: {}",
+                crate::commit_identity::public_commit_id(&selected_parent)
+            ));
         }
         let alternates = selection
             .get("alternate_parent_snapshot_ids")
@@ -370,6 +399,7 @@ pub fn render_human_blame(payload: &JsonValue) {
             .into_iter()
             .flatten()
             .filter_map(JsonValue::as_str)
+            .map(|id| crate::commit_identity::public_commit_id(id).into_owned())
             .collect::<Vec<_>>();
         if !alternates.is_empty() {
             header.push(format!("alternate parents: {}", alternates.join(", ")));
@@ -387,20 +417,19 @@ pub fn render_human_blame(payload: &JsonValue) {
             json_u64_field_obj(&selected_range, "end").unwrap_or(0)
         ));
     }
-    println!("{}", header.join("\n"));
-    println!();
+    let mut output = vec![header.join("\n"), String::new()];
     if hunks.is_empty() {
-        println!("no blameable lines");
+        output.push("no blameable lines".to_string());
     } else {
         let rendered = hunks
             .iter()
             .map(format_hunk)
             .collect::<Result<Vec<_>, _>>()
             .unwrap_or_default();
-        println!("{}", rendered.join("\n"));
+        output.push(rendered.join("\n"));
     }
     if !warnings.is_empty() {
-        println!();
+        output.push(String::new());
         for warning in warnings {
             if let Some(message) = warning
                 .get("message")
@@ -408,10 +437,11 @@ pub fn render_human_blame(payload: &JsonValue) {
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
             {
-                println!("warning: {message}");
+                output.push(format!("warning: {message}"));
             }
         }
     }
+    output.join("\n")
 }
 
 fn current_line_target_name(payload: &JsonValue, target: &JsonMap<String, JsonValue>) -> String {
@@ -493,7 +523,6 @@ fn resolve_blame_target(
         let patchset = closeout_remote
             .get_patchset(&patchset_id, Some(&resolved_repo_name), None)
             .map_err(|err| err.to_string())?;
-        let mut task_remote = http_task_remote(repo, &remote_row)?;
         let resolved_snapshot_id = string_field(&patchset, "revision_snapshot_id")
             .ok_or_else(|| format!("Patchset {patchset_id} is missing a revision snapshot id."))?;
         if get_local_snapshot_metadata_for_repo(repo, &resolved_snapshot_id).is_err() {
@@ -503,22 +532,47 @@ fn resolve_blame_target(
                 "Patchset {resolved_patchset_id} resolved to revision snapshot {resolved_snapshot_id}, but that snapshot is not available in the local store. Materialize or import the snapshot first."
             ));
         }
-        let (change_id, change_ref, scoped_task_id) =
-            resolve_patchset_change_identity(&patchset, &patchset_id)?;
-        let change = task_remote
-            .get_change_detail(&change_ref, Some(&resolved_repo_name))
-            .map_err(|err| err.to_string())?;
-        let task = change.get("task").and_then(JsonValue::as_object).cloned();
+        let (change_id, change_ref, task_id) =
+            if patchset.get("change_id").is_some_and(JsonValue::is_null)
+                && patchset.get("change_ref").is_some_and(JsonValue::is_null)
+            {
+                let task_id = required_string_field(&patchset, "task_id")?;
+                ait_core::workflow_expected_identity::validate_patchset_owner_fields(
+                    &patchset, &task_id,
+                )?;
+                let returned_id = required_string_field(&patchset, "patchset_id")?;
+                if returned_id != patchset_id {
+                    return Err(format!(
+                    "Patchset lookup for {patchset_id} returned unrelated Patchset {returned_id}."
+                ));
+                }
+                ait_core::workflow_expected_identity::validate_patchset_reference_owner(
+                    &returned_id,
+                    &task_id,
+                    None,
+                )?;
+                (None, None, Some(task_id))
+            } else {
+                let (change_id, change_ref, scoped_task_id) =
+                    resolve_patchset_change_identity(&patchset, &patchset_id)?;
+                let mut task_remote = http_task_remote(repo, &remote_row)?;
+                let change = task_remote
+                    .get_change_detail(&change_ref, Some(&resolved_repo_name))
+                    .map_err(|err| err.to_string())?;
+                let task = change.get("task").and_then(JsonValue::as_object).cloned();
+                let task_id = task
+                    .as_ref()
+                    .and_then(|value| string_field_obj(value, "task_id"))
+                    .or_else(|| string_field(&change, "task_id"))
+                    .or(scoped_task_id);
+                (Some(change_id), Some(change_ref), task_id)
+            };
         return Ok(BlameTarget {
             kind: "patchset".to_string(),
             patchset_id: string_field(&patchset, "patchset_id").or(Some(patchset_id)),
-            change_id: Some(change_id),
-            change_ref: Some(change_ref),
-            task_id: task
-                .as_ref()
-                .and_then(|value| string_field_obj(value, "task_id"))
-                .or_else(|| string_field(&change, "task_id"))
-                .or(scoped_task_id),
+            change_id,
+            change_ref,
+            task_id,
             base_snapshot_id: string_field(&patchset, "base_snapshot_id"),
             revision_snapshot_id: string_field(&patchset, "revision_snapshot_id"),
             resolved_snapshot_id: Some(resolved_snapshot_id),
@@ -2454,7 +2508,7 @@ fn format_hunk(row: &JsonValue) -> Result<String, String> {
     let owner_id = string_field(row, "snapshot_id")
         .or_else(|| string_field(row, "plan_revision_id"))
         .unwrap_or_default();
-    let mut details = vec![owner_id];
+    let mut details = vec![crate::commit_identity::public_commit_id(&owner_id).into_owned()];
     if let Some(plan_id) = string_field(row, "plan_id") {
         details.push(format!("plan={plan_id}"));
     }

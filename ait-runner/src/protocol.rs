@@ -2,11 +2,12 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path};
 
 use ait_core::server_operational::{
-    NATIVE_JOB_REPOSITORY_CI_ARGV0, NATIVE_JOB_V3_CONTRACT, RepositoryIndex,
+    NATIVE_JOB_REPOSITORY_CI_ARGV0, NATIVE_JOB_V3_CONTRACT, RepositoryIndex, WorkerJobKey,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::RunnerError;
+use crate::workflow_package::{WorkflowPackageFormat, WorkflowPackageReference};
 
 pub const NATIVE_JOB_CONTRACT: &str = NATIVE_JOB_V3_CONTRACT;
 pub(crate) const LEGACY_NATIVE_JOB_CONTRACT: &str = "ait.runner.native-job.v1";
@@ -55,6 +56,13 @@ pub enum SourceSpec {
         external_repository_indexes: BTreeMap<String, RepositoryIndex>,
     },
     WorkflowPackage {
+        repository_index: RepositoryIndex,
+        package_hash: String,
+        base_snapshot_id: String,
+        revision_snapshot_id: String,
+    },
+    #[serde(rename = "workflow_package_v2")]
+    WorkflowPackageV2 {
         repository_index: RepositoryIndex,
         package_hash: String,
         base_snapshot_id: String,
@@ -353,7 +361,45 @@ impl SourceSpec {
             Self::LocalDirectory { .. } => "local_directory",
             Self::RemoteSnapshot { .. } | Self::LegacyRemoteSnapshot { .. } => "remote_snapshot",
             Self::WorkflowPackage { .. } => "workflow_package",
+            Self::WorkflowPackageV2 { .. } => "workflow_package_v2",
         }
+    }
+
+    pub(crate) fn workflow_package_reference(
+        &self,
+        key: WorkerJobKey,
+    ) -> Option<WorkflowPackageReference> {
+        let (repository_index, package_hash, base_snapshot_id, revision_snapshot_id) = match self {
+            Self::WorkflowPackage {
+                repository_index,
+                package_hash,
+                base_snapshot_id,
+                revision_snapshot_id,
+            }
+            | Self::WorkflowPackageV2 {
+                repository_index,
+                package_hash,
+                base_snapshot_id,
+                revision_snapshot_id,
+            } => (
+                repository_index,
+                package_hash,
+                base_snapshot_id,
+                revision_snapshot_id,
+            ),
+            _ => return None,
+        };
+        (*repository_index == key.repository_index).then(|| WorkflowPackageReference {
+            key,
+            format: if matches!(self, Self::WorkflowPackageV2 { .. }) {
+                WorkflowPackageFormat::V2
+            } else {
+                WorkflowPackageFormat::V1
+            },
+            package_hash: package_hash.clone(),
+            base_snapshot_id: base_snapshot_id.clone(),
+            revision_snapshot_id: revision_snapshot_id.clone(),
+        })
     }
 
     fn validate_v3(&self) -> Result<(), RunnerError> {
@@ -383,6 +429,12 @@ impl SourceSpec {
                 base_snapshot_id,
                 revision_snapshot_id,
                 ..
+            }
+            | Self::WorkflowPackageV2 {
+                package_hash,
+                base_snapshot_id,
+                revision_snapshot_id,
+                ..
             } => {
                 validate_package_hash(package_hash)?;
                 validate_remote_identity(base_snapshot_id, "source.base_snapshot_id")?;
@@ -408,11 +460,11 @@ impl SourceSpec {
                 }
                 validate_remote_identity(snapshot_id, "source.snapshot_id")
             }
-            Self::RemoteSnapshot { .. } | Self::WorkflowPackage { .. } => {
-                Err(RunnerError::InvalidRequest(
-                    "legacy native-job.v1 cannot carry Binary Repository index routing".to_string(),
-                ))
-            }
+            Self::RemoteSnapshot { .. }
+            | Self::WorkflowPackage { .. }
+            | Self::WorkflowPackageV2 { .. } => Err(RunnerError::InvalidRequest(
+                "legacy native-job.v1 cannot carry Binary Repository index routing".to_string(),
+            )),
         }
     }
 }

@@ -2,6 +2,8 @@ include!("support.rs");
 include!("status_worktree_remote_tests.rs");
 include!("worktree_capture_authority_tests.rs");
 include!("fake_remote.rs");
+include!("durable_task_fixture.rs");
+include!("current_closeout_fixture.rs");
 include!("snapshot_worktree_diff_tests.rs");
 include!("line_merge_tests.rs");
 include!("line_lifecycle_tests.rs");

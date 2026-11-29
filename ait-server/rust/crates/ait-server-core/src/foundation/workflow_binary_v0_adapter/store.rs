@@ -971,7 +971,7 @@ where
             WorkflowBinaryV0Codec::decode_single_text_payload(&summary_raw, "Patchset summary")
                 .map_err(|error| Self::error("Patchset summary decode", error))?;
         let (source_kind, governance_authority) =
-            history_promotion::source_kind_for_summary(summary);
+            history_promotion::patchset_governance_projection(summary);
         let base_snapshot_id = self
             .content_snapshot_id(read, record.base_snapshot_index)
             .map_err(|error| format!("Patchset base Snapshot read failed: {error}"))?;
@@ -1010,6 +1010,7 @@ where
             serde_json::to_string(&diff_stats).map_err(|error| error.to_string())?;
         Ok(json!({
             "patchset_id": patchset_id,
+            "patchset_index": index,
             "repo_name": self.db.repo_name().as_str(),
             "repo_id": self.db.repo_id().as_str(),
             "task_id": self.task_id(owner.task_index),
@@ -1018,7 +1019,7 @@ where
             "patchset_number": u64::from(record.patch_ordinal) + 1,
             "base_snapshot_id": base_snapshot_id,
             "revision_snapshot_id": revision_snapshot_id,
-            "summary": summary,
+            "summary": crate::foundation::patchset_summary::patchset_summary_description(summary),
             "source_kind": source_kind,
             "governance_authority": governance_authority,
             "author_mode": author_mode,
@@ -1174,7 +1175,7 @@ where
         )
         .map_err(|e| e.to_string())?;
         let (source_kind, governance_authority) =
-            history_promotion::source_kind_for_summary(summary);
+            history_promotion::patchset_governance_projection(summary);
         let snapshots =
             ServerBinaryDbSnapshotStore::<D, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(self.db.clone());
         let base_snapshot_id = snapshots
@@ -2256,21 +2257,8 @@ where
             if task.task_meta & TASK_META_COMPLETED == 0 {
                 return Err("Successful Remote receipt has an incomplete Task".to_string());
             }
-            let raw = read
-                .read_payload(
-                    WorkflowBinaryV0Codec::patchset_summary_file(),
-                    patchset.summary_offset,
-                    u32::from(patchset.summary_len),
-                )
-                .map_err(|e| e.to_string())?;
-            let summary =
-                WorkflowBinaryV0Codec::decode_single_text_payload(&raw, "accepted Patchset")
-                    .map_err(|e| e.to_string())?;
-            if !history_promotion::source_kind_for_summary(summary).1 {
-                return Err(
-                    "Provenance-only history cannot own a Remote successful receipt".to_string(),
-                );
-            }
+            // Historical acceptance is the native Land/Task fact. A legacy
+            // description cannot create or erase an already committed result.
             if let Some(ordinal) = record.change_ordinal_plus1.checked_sub(1) {
                 let change_index = *change_by_owner
                     .get(&(record.task_index, ordinal))

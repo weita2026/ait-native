@@ -191,7 +191,7 @@ fn line_show_helper_accepts_line_store_trait() {
 
     assert_eq!(
         line_show_with_line_store(&store, "missing").unwrap_err(),
-        "Unknown line: missing"
+        "Unknown branch: missing"
     );
 }
 

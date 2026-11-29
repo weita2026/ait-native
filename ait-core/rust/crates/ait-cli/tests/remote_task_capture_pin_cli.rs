@@ -29,7 +29,8 @@ fn isolated(command: &mut Command, home: &Path) {
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("CODEX_HOME", home.join("codex"))
         .env_remove("CODEX_THREAD_ID")
-        .env_remove("CODEX_SESSION_ID");
+        .env_remove("CODEX_SESSION_ID")
+        .env_remove("CLAUDE_CODE_HOST_SESSION_ID");
 }
 
 fn server(binary: &Path, root: &Path, home: &Path) -> Server {
@@ -101,7 +102,7 @@ fn json(binary: &Path, root: &Path, home: &Path, args: &[&str]) -> Value {
 fn repository(binary: &Path, parent: &Path, home: &Path) -> PathBuf {
     let root = parent.join("repo");
     fs::create_dir_all(&root).unwrap();
-    json(binary, &root, home, &["init", "--json"]);
+    json(binary, &root, home, &["init"]);
     json(
         binary,
         &root,
@@ -115,7 +116,6 @@ fn repository(binary: &Path, parent: &Path, home: &Path) -> PathBuf {
             "Capture pin fixture",
             "--user-email",
             "capture-pin@example.invalid",
-            "--json",
         ],
     );
     fs::write(root.join("code.rs"), "fn baseline() {}\n").unwrap();
@@ -125,7 +125,7 @@ fn repository(binary: &Path, parent: &Path, home: &Path) -> PathBuf {
 }
 
 fn remote(binary: &Path, root: &Path, home: &Path, name: &str, url: &str, default: bool) {
-    let mut args = vec!["remote", "add", name, url, "--json"];
+    let mut args = vec!["remote", "add", name, url];
     if default {
         args.push("--default");
     }
@@ -163,8 +163,6 @@ fn start(
             selected,
             "--edit-root",
             edit.to_str().unwrap(),
-            "--json",
-            "--full",
         ],
     )
 }
@@ -241,12 +239,7 @@ fn explicit_remote_start_pins_before_first_capture_with_same_numbered_server_aut
         &control_edit,
         "Remote A control",
     );
-    let control_proof = json(
-        &baseline,
-        &control_edit,
-        &home,
-        &["worktree", "show", "--json"],
-    );
+    let control_proof = json(&baseline, &control_edit, &home, &["worktree", "show"]);
     assert_eq!(
         control_proof["capture_authority"],
         Value::Null,
@@ -263,12 +256,7 @@ fn explicit_remote_start_pins_before_first_capture_with_same_numbered_server_aut
     );
     assert_eq!(selected_task["task_id"], control_task["task_id"]);
     let task = selected_task["task_id"].as_str().unwrap();
-    let proof = json(
-        candidate,
-        &selected_edit,
-        &home,
-        &["worktree", "show", "--json"],
-    );
+    let proof = json(candidate, &selected_edit, &home, &["worktree", "show"]);
     let index = proof["capture_authority"]["repository_index"]
         .as_u64()
         .unwrap() as u32;
@@ -280,15 +268,10 @@ fn explicit_remote_start_pins_before_first_capture_with_same_numbered_server_aut
         candidate,
         &selected,
         &home,
-        &[
-            "worktree",
-            "show",
-            proof["name"].as_str().unwrap(),
-            "--json",
-        ],
+        &["worktree", "show", proof["name"].as_str().unwrap()],
     );
     assert_eq!(named["capture_authority"], proof["capture_authority"]);
-    let config_a = json(candidate, &control, &home, &["config", "show", "--json"]);
+    let config_a = json(candidate, &control, &home, &["config", "show"]);
     assert_eq!(
         config_a["repository_index"].as_u64(),
         Some(u64::from(index))
@@ -297,7 +280,7 @@ fn explicit_remote_start_pins_before_first_capture_with_same_numbered_server_aut
         candidate,
         &selected,
         &home,
-        &["task", "list", "--remote", "a", "--all", "--json"],
+        &["task", "list", "--remote", "a", "--all"],
     );
     fs::write(
         selected_edit.join("code.rs"),
@@ -314,8 +297,6 @@ fn explicit_remote_start_pins_before_first_capture_with_same_numbered_server_aut
             task,
             "--message",
             "first Task capture",
-            "--json",
-            "--full",
         ],
     );
     assert_eq!(captured["task_id"].as_str(), Some(task));
@@ -335,7 +316,7 @@ fn explicit_remote_start_pins_before_first_capture_with_same_numbered_server_aut
             candidate,
             &selected,
             &home,
-            &["task", "list", "--remote", "a", "--all", "--json"]
+            &["task", "list", "--remote", "a", "--all",]
         ),
         tasks_a_before
     );
@@ -355,19 +336,9 @@ fn explicit_remote_start_pins_before_first_capture_with_same_numbered_server_aut
         candidate,
         &selected,
         &home,
-        &[
-            "worktree",
-            "recreate",
-            proof["name"].as_str().unwrap(),
-            "--json",
-        ],
+        &["worktree", "recreate", proof["name"].as_str().unwrap()],
     );
-    let recreated = json(
-        candidate,
-        &selected_edit,
-        &home,
-        &["worktree", "show", "--json"],
-    );
+    let recreated = json(candidate, &selected_edit, &home, &["worktree", "show"]);
     assert_eq!(recreated["capture_authority"], proof["capture_authority"]);
     assert_eq!(recreated["head_snapshot_id"].as_str(), Some(id));
 
@@ -375,7 +346,7 @@ fn explicit_remote_start_pins_before_first_capture_with_same_numbered_server_aut
         candidate,
         &selected_edit,
         &home,
-        &["snapshot", "list", "--all", "--json"],
+        &["snapshot", "list", "--all"],
     );
     inject_configured_url(&selected, &a.url);
     let wrong = run(
@@ -388,7 +359,6 @@ fn explicit_remote_start_pins_before_first_capture_with_same_numbered_server_aut
             task,
             "--message",
             "must reject changed endpoint",
-            "--json",
         ],
     );
     assert!(!wrong.status.success());
@@ -397,7 +367,7 @@ fn explicit_remote_start_pins_before_first_capture_with_same_numbered_server_aut
             candidate,
             &selected_edit,
             &home,
-            &["snapshot", "list", "--all", "--json"]
+            &["snapshot", "list", "--all",]
         ),
         snapshots_before
     );
@@ -408,7 +378,7 @@ fn explicit_remote_start_pins_before_first_capture_with_same_numbered_server_aut
         candidate,
         &unbound,
         &home,
-        &["config", "set", "--sprint", "off", "--json"],
+        &["config", "set", "--sprint", "off"],
     );
     let unbound_edit = root.join("unbound-edit");
     let unbound_task = json(
@@ -426,18 +396,11 @@ fn explicit_remote_start_pins_before_first_capture_with_same_numbered_server_aut
             "b",
             "--edit-root",
             unbound_edit.to_str().unwrap(),
-            "--json",
-            "--full",
         ],
     );
     assert!(unbound_task["change"].is_null());
     assert_eq!(
-        json(
-            candidate,
-            &unbound_edit,
-            &home,
-            &["worktree", "show", "--json"]
-        )["capture_authority"],
+        json(candidate, &unbound_edit, &home, &["worktree", "show",])["capture_authority"],
         proof["capture_authority"]
     );
 
@@ -452,7 +415,7 @@ fn explicit_remote_start_pins_before_first_capture_with_same_numbered_server_aut
             candidate,
             &failed_repo,
             &home,
-            &["task", "list", "--remote", "b", "--all", "--json"],
+            &["task", "list", "--remote", "b", "--all"],
         );
         let registry = failed_repo.join(".ait/worktrees");
         fs::create_dir_all(&registry).unwrap();
@@ -473,7 +436,6 @@ fn explicit_remote_start_pins_before_first_capture_with_same_numbered_server_aut
             "b",
             "--edit-root",
             failed_edit.to_str().unwrap(),
-            "--json",
         ];
         let failed = run(candidate, &failed_repo, &home, &args);
         drop(restore);
@@ -482,7 +444,7 @@ fn explicit_remote_start_pins_before_first_capture_with_same_numbered_server_aut
             candidate,
             &failed_repo,
             &home,
-            &["task", "list", "--remote", "b", "--all", "--json"],
+            &["task", "list", "--remote", "b", "--all"],
         );
         assert_eq!(
             after.as_array().unwrap().len(),
@@ -514,7 +476,7 @@ fn explicit_remote_start_pins_before_first_capture_with_same_numbered_server_aut
                 candidate,
                 &failed_repo,
                 &home,
-                &["task", "list", "--remote", "b", "--all", "--json"]
+                &["task", "list", "--remote", "b", "--all",]
             ),
             after
         );
@@ -536,16 +498,10 @@ fn explicit_remote_start_pins_before_first_capture_with_same_numbered_server_aut
             "--local",
             "--edit-root",
             local_edit.to_str().unwrap(),
-            "--json",
         ],
     );
     assert_eq!(
-        json(
-            candidate,
-            &local_edit,
-            &home,
-            &["worktree", "show", "--json"]
-        )["capture_authority"],
+        json(candidate, &local_edit, &home, &["worktree", "show",])["capture_authority"],
         Value::Null
     );
 }

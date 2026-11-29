@@ -335,13 +335,14 @@ fn family_distribution_identity(
 
 fn family_snapshot_id(value: Option<&JsonValue>, context: &str) -> Result<String, String> {
     let text = family_text(value, context)?;
+    let text = crate::commit_identity::native_commit_id(&text)?;
     let suffix = text.strip_prefix("SNP-").unwrap_or_default();
     if suffix.len() < 12
         || suffix.len() > 64
         || !suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
         return Err(format!(
-            "{context} must be an exact SNP- prefixed hexadecimal Snapshot identity."
+            "{context} must be an exact CMT- or historical SNP- hexadecimal commit identity."
         ));
     }
     Ok(text)
@@ -455,6 +456,23 @@ pub(super) fn native_runner_bundle_required(version: &str) -> Result<bool, Strin
         .parse::<u64>()
         .map_err(|_| format!("Family version {version:?} has an out-of-range minor component."))?;
     Ok(major > 1 || (major == 1 && minor >= 1))
+}
+
+pub(super) fn language_cli_bindings_required(version: &str) -> Result<bool, String> {
+    let base = version
+        .rsplit_once("-rc.")
+        .map(|(base, _)| base)
+        .unwrap_or(version);
+    let (major, minor, _) = stable_version_parts(base).ok_or_else(|| {
+        format!("Family version {version:?} cannot select the language CLI binding contract.")
+    })?;
+    let major = major
+        .parse::<u64>()
+        .map_err(|_| format!("Family version {version:?} has an out-of-range major component."))?;
+    let minor = minor
+        .parse::<u64>()
+        .map_err(|_| format!("Family version {version:?} has an out-of-range minor component."))?;
+    Ok(major > 1 || (major == 1 && minor >= 2))
 }
 
 pub(super) fn is_exact_published_legacy_native_bundle_source(
@@ -4337,6 +4355,15 @@ mod tests {
     }
 
     #[test]
+    fn language_cli_gate_preserves_legacy_families_and_includes_prereleases() {
+        assert!(!language_cli_bindings_required("1.1.4").unwrap());
+        assert!(language_cli_bindings_required("1.2.0-rc.1").unwrap());
+        assert!(language_cli_bindings_required("1.2.0").unwrap());
+        assert!(language_cli_bindings_required("2.0.0").unwrap());
+        assert!(language_cli_bindings_required("invalid").is_err());
+    }
+
+    #[test]
     fn native_runner_bundle_gate_preserves_only_the_exact_published_legacy_family() {
         let bytes = include_bytes!("../../../../../release/families/1.1.0/ait-release-family.json");
         assert_eq!(
@@ -4492,7 +4519,7 @@ mod tests {
         bad_snapshot["components"][0]["source_snapshot"] = json!("main");
         assert!(parse_family_release_manifest(&bad_snapshot)
             .unwrap_err()
-            .contains("Snapshot identity"));
+            .contains("commit identity"));
 
         let mut unknown = manifest("1.0.0-rc.1", "rc", "1.0.0rc1");
         unknown["registry"] = json!("latest");

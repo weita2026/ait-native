@@ -323,13 +323,21 @@ pub(super) async fn native_operational_worker_job(
     let worker_job_index = parse_canonical_index(&worker_job_index, "worker_job_index")?;
     let runtime = require_operational_runtime(&state)?;
     use ait_server_core::foundation::workflow_package_contract::{
-        parse_package_hash, PACKAGE_CONTENT_TYPE,
+        parse_package_hash, PackageFormat,
     };
-    if headers
+    if let Some(format) = headers
         .get(header::ACCEPT)
         .and_then(|value| value.to_str().ok())
-        == Some(PACKAGE_CONTENT_TYPE)
+        .and_then(PackageFormat::from_media_type)
     {
+        if format == PackageFormat::V2
+            && (headers.get_all(header::ACCEPT).iter().count() != 1
+                || headers.get_all("x-ait-package-sha256").iter().count() != 1)
+        {
+            return Err(ApiError::bad_request(
+                "Mixed package download requires one Accept and one X-Ait-Package-Sha256 header",
+            ));
+        }
         let hash_text = headers
             .get("x-ait-package-sha256")
             .and_then(|value| value.to_str().ok())
@@ -350,7 +358,7 @@ pub(super) async fn native_operational_worker_job(
             package_download_header(&headers, "x-ait-worker-lease-token")?,
         ).map_err(map_operational_error)?;
         let bytes = task::spawn_blocking(move || {
-            runtime.worker_job_package(repository_index, worker_job_index, hash, attempt_count, token)
+            runtime.worker_job_package(repository_index, worker_job_index, hash, attempt_count, token, format)
         })
         .await
         .map_err(|error| ApiError::internal(format!("Package download worker failed: {error}")))?
@@ -365,7 +373,7 @@ pub(super) async fn native_operational_worker_job(
         .ok_or_else(|| ApiError::not_found("The original managed package source is unavailable"))?;
         return Ok((
             [
-                (header::CONTENT_TYPE, PACKAGE_CONTENT_TYPE.to_string()),
+                (header::CONTENT_TYPE, format.media_type().to_string()),
                 (HeaderName::from_static("x-ait-package-sha256"), hash_text),
             ],
             bytes,

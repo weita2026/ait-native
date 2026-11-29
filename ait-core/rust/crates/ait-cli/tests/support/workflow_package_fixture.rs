@@ -1,7 +1,7 @@
 //! Isolated native/HTTP package fixture shared by the CLI acceptance targets.
 #![allow(dead_code)]
-#[path = "native_home.rs"]
-mod native_home;
+use crate::result_reader;
+use crate::{cli_binary, native_home};
 
 use ait_cli::init_surface::{init_repo, InitRequest};
 use ait_cli::runtime::RepoRuntime;
@@ -33,12 +33,13 @@ pub fn fixture_phase(phase: &str) {
 }
 
 pub fn command(root: &Path, args: &[&str]) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ait-cli"));
+    let mut command = Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")));
     command
         .current_dir(root)
         .env("CODEX_HOME", native_home::path())
         .env_remove("CODEX_THREAD_ID")
         .env_remove("CODEX_SESSION_ID")
+        .env_remove("CLAUDE_CODE_HOST_SESSION_ID")
         .args(args);
     command
 }
@@ -48,13 +49,15 @@ pub fn run(root: &Path, args: &[&str]) -> Output {
 }
 
 pub fn output_json(output: &Output) -> JsonValue {
-    serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
-        panic!(
-            "{error}: {}\n{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        )
-    })
+    serde_json::from_slice(&output.stdout)
+        .map(result_reader::data)
+        .unwrap_or_else(|error| {
+            panic!(
+                "{error}: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+        })
 }
 
 pub fn cli(root: &Path, args: &[&str]) -> JsonValue {
@@ -83,12 +86,13 @@ pub struct RemoteState {
     pub mappings: BTreeMap<String, String>,
     pub requests: Vec<(String, String)>,
     pub finishes: Vec<JsonValue>,
+    pub accepted_mutations: usize,
     pub uploads: Vec<JsonValue>,
     pub archive_missing: bool,
     pub fail_formal_reads: bool,
-    pub omit_membership: bool,
     pub corrupt_key: bool,
     pub incomplete_response: bool,
+    pub accepted_reply: Option<(u16, JsonValue)>,
     pub lose_response: bool,
     pub cleanup_error: Option<&'static str>,
     pub policy_requires_human: bool,
@@ -105,6 +109,15 @@ pub struct RemoteState {
     pub reprepare_requests: Vec<usize>,
     pub lose_reprepare_response: bool,
     pub reprepare_response_override: Option<JsonValue>,
+}
+
+fn assert_package_request_identity(actual: &JsonValue, batch: &Batch) {
+    let mut expected = batch.identity.clone();
+    if actual.get("target_line").is_some() || actual.get("target_line_id").is_some() {
+        expected["target_line"] = batch.manifest["target_line"].clone();
+        expected["target_line_id"] = json!("LNE-00000001");
+    }
+    assert_eq!(actual, &expected);
 }
 
 fn response(
@@ -129,7 +142,8 @@ fn response(
     if method == "GET" && path.ends_with("/lines/main") {
         return (
             200,
-            json!({"line_name":"main","head_snapshot_id":state.head}),
+            json!({"repo_name":"fixture","line_name":"main","line_id":"LNE-00000001",
+                "status":"active","archived_at":null,"head_snapshot_id":state.head}),
         );
     }
     if method == "GET" && path == "/v1/native/repository-authorities/0" {
@@ -235,7 +249,7 @@ fn response(
         }
         assert_eq!(method, "POST");
         let body: JsonValue = serde_json::from_slice(bytes).unwrap();
-        assert_eq!(body["expected_identity"], batch.identity);
+        assert_package_request_identity(&body["expected_identity"], batch);
         assert_eq!(body["actor_key_index"], 0);
         let operation = body["operation"].as_str().unwrap();
         let payload = &body["payload"];
@@ -271,11 +285,14 @@ fn response(
             .as_u64()
             .unwrap() as usize;
         let batch = &state.batches[index];
-        assert_eq!(body["expected_identity"], batch.identity);
+        assert_package_request_identity(&body["expected_identity"], batch);
         assert_eq!(body["actor_key_index"], 0);
         assert_eq!(body["target_line"], "main");
         if let Some(accepted) = &batch.accepted {
-            return (200, accepted.clone());
+            return state
+                .accepted_reply
+                .clone()
+                .unwrap_or((200, accepted.clone()));
         }
         if state.head != batch.identity["base_snapshot_id"] {
             return (
@@ -316,6 +333,7 @@ fn response(
             .unwrap()
             .into();
         state.batches[index].accepted = Some(accepted.clone());
+        state.accepted_mutations += 1;
         if let Some(code) = state.cleanup_error {
             return (
                 if code.ends_with("PENDING") { 503 } else { 409 },
@@ -372,31 +390,21 @@ fn formal_read(path: &str, state: &RemoteState) -> Option<(u16, JsonValue)> {
             return Some((200, receipt));
         }
         if kind == "/patchsets/" && accepted["patchset_id"] == id {
-            let entries = if state.omit_membership {
-                Vec::new()
+            let summary = if state.corrupt_key {
+                let legacy = json!({"contract":"ait-history-promotion/v3",
+                    "idempotency_key":format!("workflow-package:{}:{index}", "00".repeat(32)),
+                    "target_line":"main","base_snapshot_id":batch.identity["base_snapshot_id"],
+                    "revision_snapshot_id":batch.identity["revision_snapshot_id"],
+                    "entries":[],"aggregate":{"task_id":receipt["task_id"],"patchset_id":id,"patchset_index":index}});
+                json!(format!("ait-history-promotion/v1 {legacy}"))
             } else {
-                batch.manifest["history_entries"].as_array().unwrap().iter().map(|source| {
-                    json!({"local_task_id":source["local_task_id"],"task_id":state.mappings[source["local_task_id"].as_str().unwrap()],
-                        "pre_land_target_snapshot_id":source["pre_land_target_snapshot_id"],"landed_snapshot_id":source["landed_snapshot_id"],"landed_at_s":source["landed_at_s"]})
-                }).collect()
+                batch.manifest["summary"].clone()
             };
-            let key = format!(
-                "workflow-package:{}:{}",
-                if state.corrupt_key {
-                    "00".repeat(32)
-                } else {
-                    batch.identity["package_hash"].as_str().unwrap().to_string()
-                },
-                index
-            );
-            let manifest = json!({"contract":"ait-history-promotion/v3","idempotency_key":key,"target_line":"main",
-                "base_snapshot_id":batch.identity["base_snapshot_id"],"revision_snapshot_id":batch.identity["revision_snapshot_id"],
-                "entries":entries,"aggregate":{"task_id":receipt["task_id"],"patchset_id":id,"patchset_index":index}});
             return Some((
                 200,
                 json!({"repository_index":0,"task_id":receipt["task_id"],"patchset_id":id,"patchset_index":index,
                 "ci_worker_job_index":index,"base_snapshot_id":batch.identity["base_snapshot_id"],"revision_snapshot_id":batch.identity["revision_snapshot_id"],
-                "author_mode":batch.manifest["author_mode"],"source_kind":"history_promotion_aggregate","summary":format!("ait-history-promotion/v1 {manifest}")}),
+                "author_mode":batch.manifest["author_mode"],"summary":summary}),
             ));
         }
         for source in batch.manifest["history_entries"].as_array().unwrap() {
@@ -481,6 +489,9 @@ impl Fixture {
     }
 
     fn with_origin(repo_name: &str, origin: Option<&str>) -> Self {
+        // Validate a supplied binary before this fixture's in-process init and
+        // baseline Snapshot authoring, not only before its first CLI command.
+        let _ = cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli"));
         let temp = tempfile::tempdir().unwrap();
         let scratch = temp.path().canonicalize().unwrap();
         let root = scratch.join("repo");
@@ -553,12 +564,13 @@ impl Fixture {
             mappings: BTreeMap::new(),
             requests: Vec::new(),
             finishes: Vec::new(),
+            accepted_mutations: 0,
             uploads: Vec::new(),
             archive_missing: false,
             fail_formal_reads: false,
-            omit_membership: false,
             corrupt_key: false,
             incomplete_response: false,
+            accepted_reply: None,
             lose_response: false,
             cleanup_error: None,
             policy_requires_human: false,
@@ -668,7 +680,6 @@ impl Fixture {
                 label,
                 "--edit-root",
                 edit.to_str().unwrap(),
-                "--json",
             ],
         );
         (started["task_id"].as_str().unwrap().into(), edit)
@@ -684,8 +695,6 @@ impl Fixture {
                 "--message",
                 "Fixture Local result",
                 "--local",
-                "--json",
-                "--full",
             ],
         );
         fixture_phase("local_finish.initial_cli.returned");
@@ -709,7 +718,8 @@ impl Fixture {
         );
         assert!(!edit.exists());
         fixture_phase("local_finish.complete");
-        finished["landed_snapshot_id"].as_str().unwrap().into()
+        ait_core::commit_identity::native_commit_id(finished["result_commit_id"].as_str().unwrap())
+            .unwrap()
     }
 
     #[cfg(windows)]
@@ -738,14 +748,11 @@ impl Fixture {
         // The first CLI has exited, releasing its cwd handle. Only an empty or
         // absent root may use the existing receipt-authorized closeout path.
         fixture_phase("local_finish.closeout_resume.begin");
-        let resumed = run(
-            &self.root,
-            &["task", "finish", id, "--local", "--json", "--full"],
-        );
+        let resumed = run(&self.root, &["task", "finish", id, "--local"]);
         fixture_phase("local_finish.closeout_resume.returned");
         let finished = output_json(&resumed);
         assert_eq!(finished["local_finish"], first["local_finish"]);
-        assert!(finished["auto_snapshot"].is_null());
+        assert!(finished["auto_commit"].is_null());
         fixture_phase("local_finish.closeout_resume.verified");
         resumed
     }
@@ -763,9 +770,8 @@ impl Fixture {
                 &b,
                 "--message",
                 "Reviewed initial fixture work",
-                "--json",
             ],
-        )["snapshot_id"]
+        )["commit_id"]
             .as_str()
             .unwrap()
             .to_string();
@@ -780,7 +786,6 @@ impl Fixture {
                 "--fork-snapshot",
                 &fork,
                 "--local",
-                "--json",
             ],
         );
         fs::write(edit.join("revision.txt"), "revision\n").unwrap();
@@ -797,11 +802,11 @@ impl Fixture {
             "origin",
             "--author-mode",
             MODE,
-            "--json",
-            "--full",
         ];
         if let Some(path) = identity {
             args.extend(["--expected-identity", path.to_str().unwrap()]);
+        } else {
+            args.extend(["--summary", "Publish the selected Local fixture history"]);
         }
         cli(&self.root, &args)
     }
@@ -826,8 +831,6 @@ impl Fixture {
                 "Faraday",
                 "--review-message",
                 REVIEW,
-                "--json",
-                "--full",
             ],
         )
     }

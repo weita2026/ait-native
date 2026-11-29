@@ -227,4 +227,108 @@ if grep -F "${inventory_message}" "${temporary_root}/exact.stderr" >/dev/null; t
   fail 'the exact contract dossier was rejected by the inventory gate'
 fi
 
+node --input-type=module - "${promotion}" <<'PROTECTED_COUNT_TEST'
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+const source = readFileSync(process.argv[2], 'utf8');
+const filter = source.match(/--argjson packages "\$\{packages\}" '([\s\S]*?)\n  ' >"\$\{evidence_output\}"/)[1];
+for (const [version, channel, tag, expected] of [
+  ['1.2.0', 'stable', 'v1.2.0', 24], ['1.2.1', 'stable', 'v1.2.1', 32],
+  ['1.1.4', 'stable', 'v1.1.4', 32], ['1.2.0', 'rc', 'v1.2.0', 32],
+  ['1.2.0', 'stable', 'v1.2.1', 32], ['1.2.0', '', 'v1.2.0', 32],
+]) {
+  const values = { version, channel, tag };
+  const args = ['-n'];
+  for (const name of new Set([...filter.matchAll(/\$([a-zA-Z_][a-zA-Z_0-9]*)/g)].map(match => match[1]))) {
+    if (name === 'packages') args.push('--argjson', name, '[]');
+    else args.push('--arg', name, values[name] ?? 'fixture');
+  }
+  const result = spawnSync('jq', [...args, filter], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).pre_tag_qualification.clean_host_rows, expected);
+}
+PROTECTED_COUNT_TEST
+
+node --input-type=module - "${repo_root}" "${temporary_root}" <<'PROMOTION_TYPED_TEST'
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+const [root, temporary] = process.argv.slice(2);
+const source = readFileSync(path.join(root, 'ci/release_protected_promotion.sh'), 'utf8');
+const helpers = source.slice(source.indexOf('sha256_file() {'), source.indexOf('\nrequire_real_directory "${dossier_root}"'));
+const body = source.slice(source.indexOf('read_cli_result() {'), source.indexOf('\npackages=$(jq -s'));
+const script = path.join(temporary, 'typed-promotion.sh');
+writeFileSync(script, '#!/usr/bin/env bash\nset -euo pipefail\n' + helpers + '\n' + body);
+assert.equal(spawnSync('bash', ['-n', script]).status, 0);
+const cli = path.join(temporary, 'typed-promotion-cli');
+writeFileSync(cli, `#!/usr/bin/env node
+const fs=require('node:fs'),path=require('node:path'),a=process.argv.slice(2),fault=process.env.AIT_PROMOTION_TEST_FAULT;
+fs.appendFileSync(process.env.AIT_PROMOTION_TEST_CALLS,JSON.stringify(a)+'\\n');
+if(a.some(x=>['--json','--full','--include-text'].includes(x)))process.exit(2);
+const contract=fault==='v2'?'ait-cli-result/v2':'ait-cli-result/v1';
+const command=a[0]==='--version'?'version':a[0]==='init'?'init':
+  a[0]==='branch'&&contract==='ait-cli-result/v1'?'line.'+a[1]:a.slice(0,2).join('.');
+if(command==='version'&&fault==='old-frozen'){console.log('ait 1.2.1');process.exit(0);}
+let data=command==='version'?{program:'ait',version:fault==='wrong-built-version'&&path.basename(process.argv[1])==='ait-cli'?'9.9.9':'1.2.1'}:command==='release.promote'?JSON.parse(fs.readFileSync(process.env.AIT_PROMOTION_TEST_EXPECTED)):{};
+let value={contract,command,outcome:command==='release.promote'&&fault==='promotion-blocked'?'blocked':'ok',data};
+if(command==='init'&&fault==='wrong-init-command')value.command='line.rename';
+if(command==='line.rename'&&fault==='partial-rename'){value.outcome='partial';value.data={renamed:true,native_diagnostic:'original partial rename'};}
+if(command==='release.promote'&&fault==='domain-error'){value.outcome='error';value.data.native_effect_retained=true;value.error={code:'native.operation_failed',message:'Original promotion failure'};}
+if(command==='release.promote'&&fault==='partial-promotion'){value.outcome='partial';value.data.native_effect_retained=true;value.next_action={code:'inspect_original_result',message:'Original partially completed phase'};}
+if(command==='release.promote'&&fault==='wrong-promote-command')value.command='release.package';
+if(command==='release.promote'&&fault==='different-promotion')value.data.status='different';
+console.log(JSON.stringify(value));
+if(command==='init'&&fault==='two-init-results')console.log(JSON.stringify(value));
+if(command==='init'&&fault==='raw-diagnostic')console.error('raw child output');
+else console.error(JSON.stringify({contract:'ait-cli-event/v1',command,level:'info',phase:command,message:'original native diagnostic'}));
+if(command==='release.promote'&&fault==='partial-promotion')process.exit(1);
+if(value.outcome==='partial'||value.outcome==='error')process.exit(2);
+`, { mode: 0o755 });
+const tools = path.join(temporary, 'typed-promotion-tools'); mkdirSync(tools);
+writeFileSync(path.join(tools, 'git'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+writeFileSync(path.join(tools, 'rustup'), `#!/usr/bin/env node
+const fs=require('node:fs'),path=require('node:path'),a=process.argv.slice(2);
+if(a[0]==='run'){const target=a[a.indexOf('--target-dir')+1];fs.mkdirSync(path.join(target,'release'),{recursive:true});fs.copyFileSync(process.env.AIT_PROMOTION_TEST_CLI,path.join(target,'release/ait-cli'));fs.chmodSync(path.join(target,'release/ait-cli'),0o755);}
+`, { mode: 0o755 });
+for (const fault of ['', 'v2', 'promotion-blocked', 'old-frozen', 'wrong-built-version', 'wrong-init-command', 'two-init-results', 'partial-rename', 'partial-promotion', 'raw-diagnostic', 'domain-error', 'wrong-promote-command', 'different-promotion']) {
+  const run = path.join(temporary, 'typed-promotion-' + (fault || 'valid')); mkdirSync(run);
+  const publicRoot = path.join(run, 'source'), familySource = path.join(publicRoot, 'ait-core/rust/crates/ait-cli/src/release_surface');
+  mkdirSync(familySource, { recursive: true });
+  for (const name of ['family_packages.rs', 'family_release.rs']) writeFileSync(path.join(familySource, name), 'owned source\n');
+  writeFileSync(path.join(publicRoot, 'ait-core/rust/Cargo.lock'), 'owned lock\n');
+  const platform = path.join(run, 'platform.json'); writeFileSync(platform, JSON.stringify({ rust_toolchain: '1.90.0' }));
+  const promotion = path.join(run, 'promotion.json');
+  writeFileSync(promotion, JSON.stringify({ contract: 'ait.release.family.promotion/v1', release_id: process.env.AIT_RELEASE_ID,
+    status: 'ready_for_protected_ci', authorization: { required: true, granted: false }, native_fact: false }));
+  const frozen = path.join(run, 'frozen'); mkdirSync(frozen);
+  const calls = path.join(run, 'calls.jsonl');
+  const result = spawnSync('bash', [script], { encoding: 'utf8', env: { ...process.env,
+    PATH: tools + path.delimiter + process.env.PATH, temporary_root: run, control_root: root, version: '1.2.1',
+    frozen_ait: cli, frozen_root: frozen, public_source_root: publicRoot, platform_contract: platform,
+    candidate: promotion, check: promotion, build: promotion, promotion,
+    AIT_PROMOTION_TEST_CLI: cli, AIT_PROMOTION_TEST_CALLS: calls, AIT_PROMOTION_TEST_FAULT: fault, AIT_PROMOTION_TEST_EXPECTED: promotion } });
+  if (['', 'v2', 'promotion-blocked'].includes(fault)) {
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(path.join(run, 'promotion-readback.json'))), JSON.parse(readFileSync(promotion)));
+    assert.equal(JSON.parse(readFileSync(path.join(run, 'promotion-readback.stdout'))).command, 'release.promote');
+  } else assert.notEqual(result.status, 0, fault);
+  const invoked = readFileSync(calls, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert(invoked.filter(a => a[0] === 'init').length <= 1, 'never retry initialization for another output format');
+  const attemptedPromotion = invoked.filter(a => a[0] === 'release' && a[1] === 'promote');
+  assert.equal(attemptedPromotion.length, ['', 'v2', 'promotion-blocked', 'partial-promotion', 'domain-error', 'wrong-promote-command', 'different-promotion'].includes(fault) ? 1 : 0, 'no mutation retry or unvalidated next phase');
+  if (fault === 'partial-rename' || fault === 'domain-error') assert.equal(result.status, 2, 'preserve the native exit');
+  if (fault === 'partial-promotion') {
+    assert.equal(result.status, 1, 'preserve a distinct native partial exit');
+    assert.equal(JSON.parse(readFileSync(path.join(run, 'promotion-readback.stdout'))).data.native_effect_retained, true);
+  }
+  if (fault === 'partial-rename') assert.equal(JSON.parse(readFileSync(path.join(run, 'admission-line-rename.stdout'))).data.renamed, true);
+  if (fault === 'domain-error') assert.equal(JSON.parse(readFileSync(path.join(run, 'promotion-readback.stdout'))).data.native_effect_retained, true);
+  if (fault === 'domain-error') assert.match(result.stderr, /Original promotion failure/, 'retain the native actionable failure in the control log');
+  if (!fault || fault === 'promotion-blocked') assert.match(result.stderr, /original native diagnostic/, 'keep required diagnostics visible');
+}
+console.log('Protected promotion typed CLI, diagnostics and native failure fixtures passed');
+PROMOTION_TYPED_TEST
+
 printf 'release protected promotion contract: pass\n'

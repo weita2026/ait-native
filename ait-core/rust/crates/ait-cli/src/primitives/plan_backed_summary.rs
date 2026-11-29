@@ -53,7 +53,7 @@ pub(crate) fn plan_backed_markdown_summary(repo: &RepoRuntime, edit_root: &Path)
         "tracked_count": tracked.len(),
         "absent_in_worktree_count": absent,
         "sync_command_template": "ait plan sync <path> --local",
-        "detail": "These Markdown paths travel through Plan lineage, not code Snapshots. After editing one, run `ait plan sync <path> --local` before `ait task finish`; the finish gate refuses unsynced drift.",
+        "detail": "These Markdown paths travel through Plan lineage, not code commits. After editing one, run `ait plan sync <path> --local` before `ait task finish`; the finish gate refuses unsynced drift.",
     })
 }
 

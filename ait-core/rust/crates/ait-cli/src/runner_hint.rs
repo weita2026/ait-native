@@ -259,7 +259,7 @@ pub fn run_ci_once(hint: &JsonValue) -> JsonValue {
         attempt_root.to_string_lossy().to_string(),
     ];
     let started = Instant::now();
-    let outcome = Command::new(&executable).args(&argv).output();
+    let outcome = crate::child_output::output(Command::new(&executable).args(&argv), "ci_runner");
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let command_text = format!("{} {}", executable.display(), argv.join(" "));
     match outcome {

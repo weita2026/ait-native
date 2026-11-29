@@ -352,9 +352,7 @@ fn render_sync_prune_decisions<'py>(
     Ok(output)
 }
 
-fn parse_plan_item_seeds(
-    items: Option<Bound<'_, PyAny>>,
-) -> PyResult<Vec<NormalizedPlanItemSeed>> {
+fn parse_plan_item_seeds(items: Option<Bound<'_, PyAny>>) -> PyResult<Vec<NormalizedPlanItemSeed>> {
     let Some(items) = items else {
         return Ok(Vec::new());
     };
@@ -445,11 +443,11 @@ fn parse_dispatch_revision(revision: &Bound<'_, PyDict>) -> PyResult<DispatchRev
 
 fn parse_dispatch_plan(plan: Bound<'_, PyDict>) -> PyResult<DispatchPlanInput> {
     let head_revision = match plan.get_item("head_revision")? {
-        Some(value) if !value.is_none() => Some(parse_dispatch_revision(
-            value
-                .cast::<PyDict>()
-                .map_err(|_| PyValueError::new_err("Plan head_revision must be an object."))?,
-        )?),
+        Some(value) if !value.is_none() => {
+            Some(parse_dispatch_revision(value.cast::<PyDict>().map_err(
+                |_| PyValueError::new_err("Plan head_revision must be an object."),
+            )?)?)
+        }
         _ => None,
     };
     Ok(DispatchPlanInput {
@@ -794,10 +792,7 @@ fn heading_path_value(item: &Bound<'_, PyDict>, plan_item_ref: &str) -> PyResult
     Ok(heading_path)
 }
 
-fn line_number_value(
-    item: &Bound<'_, PyDict>,
-    plan_item_ref: &str,
-) -> PyResult<i64> {
+fn line_number_value(item: &Bound<'_, PyDict>, plan_item_ref: &str) -> PyResult<i64> {
     let Some(value) = item.get_item("line_number")? else {
         return Ok(0);
     };
@@ -809,10 +804,7 @@ fn line_number_value(
     }
     if let Ok(number) = value.extract::<f64>() {
         const I64_UPPER_EXCLUSIVE_F64: f64 = 9_223_372_036_854_775_808.0;
-        if number.is_finite()
-            && number >= i64::MIN as f64
-            && number < I64_UPPER_EXCLUSIVE_F64
-        {
+        if number.is_finite() && number >= i64::MIN as f64 && number < I64_UPPER_EXCLUSIVE_F64 {
             return Ok(number.trunc() as i64);
         }
     }
@@ -860,36 +852,6 @@ fn normalize_namespace_prefix_value(value: Option<Bound<'_, PyAny>>) -> Option<S
     value.and_then(normalize_namespace_prefix_from_any)
 }
 
-fn string_or_empty(root: &Map<String, JsonValue>, object_key: &str, field_key: &str) -> String {
-    root.get(object_key)
-        .and_then(JsonValue::as_object)
-        .and_then(|value| value.get(field_key))
-        .and_then(JsonValue::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .unwrap_or_default()
-}
-
-fn string_or_empty_root(root: &Map<String, JsonValue>, field_key: &str) -> String {
-    root.get(field_key)
-        .and_then(JsonValue::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_string)
-        .unwrap_or_default()
-}
-
-fn int_or_zero_root(root: &Map<String, JsonValue>, field_key: &str) -> i64 {
-    root.get(field_key).and_then(JsonValue::as_i64).unwrap_or(0)
-}
-
-fn bool_or_false_root(root: &Map<String, JsonValue>, field_key: &str) -> bool {
-    root.get(field_key)
-        .and_then(JsonValue::as_bool)
-        .unwrap_or(false)
-}
-
 fn normalize_text_from_any(value: Bound<'_, PyAny>) -> Option<String> {
     if value.is_none() {
         return None;
@@ -910,6 +872,9 @@ fn normalize_namespace_prefix_from_any(value: Bound<'_, PyAny>) -> Option<String
 }
 
 fn render_json_dict(py: Python<'_>, value: JsonValue) -> PyResult<Py<PyDict>> {
+    if ait_cli::cli_result::retain_binding_payload(&value) {
+        return Ok(PyDict::new(py).unbind());
+    }
     match value {
         JsonValue::Object(values) => {
             let output = PyDict::new(py);
@@ -925,45 +890,17 @@ fn render_json_dict(py: Python<'_>, value: JsonValue) -> PyResult<Py<PyDict>> {
 }
 
 fn render_json_value(py: Python<'_>, value: JsonValue) -> PyResult<Py<PyAny>> {
+    if ait_cli::cli_result::retain_binding_payload(&value) {
+        return Ok(py.None());
+    }
     json_value_to_py(py, &value)
 }
-
 
 fn render_plan_http_client_stats(
     py: Python<'_>,
     stats: PlanHttpClientStats,
 ) -> PyResult<Py<PyDict>> {
-    render_json_dict(
-        py,
-        JsonValue::Object(ait_core::json_support::JsonMap::from_iter([
-            ("base_url".to_string(), JsonValue::String(stats.base_url)),
-            (
-                "default_timeout_ms".to_string(),
-                JsonValue::Number(stats.default_timeout_ms.into()),
-            ),
-            (
-                "retry_attempts".to_string(),
-                JsonValue::Number((stats.retry_attempts as u64).into()),
-            ),
-            (
-                "retry_backoff_ms".to_string(),
-                JsonValue::Number(stats.retry_backoff_ms.into()),
-            ),
-            (
-                "pool_max_idle_per_host".to_string(),
-                JsonValue::Number((stats.pool_max_idle_per_host as u64).into()),
-            ),
-            (
-                "request_count".to_string(),
-                JsonValue::Number((stats.request_count as u64).into()),
-            ),
-            (
-                "retry_count".to_string(),
-                JsonValue::Number((stats.retry_count as u64).into()),
-            ),
-            ("closed".to_string(), JsonValue::Bool(stats.closed)),
-        ])),
-    )
+    render_json_dict(py, ait_core::plan_http_sdk::client_stats_payload(stats))
 }
 
 #[pyfunction(name = "plan_ports_normalize_plan_store_read_request")]
@@ -1536,7 +1473,6 @@ fn plan_command_execute_sync_py(py: Python<'_>, payload_json: &str) -> PyResult<
     render_json_dict(py, payload)
 }
 
-
 #[pyfunction(name = "plan_provenance_normalize_revision_provenance")]
 fn plan_provenance_normalize_revision_provenance_py(
     py: Python<'_>,
@@ -1708,7 +1644,6 @@ fn json_value_to_py(py: Python<'_>, value: &JsonValue) -> PyResult<Py<PyAny>> {
         }
     }
 }
-
 
 fn release_store_py_error(message: String) -> PyErr {
     if message.starts_with("Unknown local release") || message.starts_with("Unknown release") {

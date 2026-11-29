@@ -1,5 +1,9 @@
+#[path = "support/cli_binary.rs"]
+mod cli_binary;
 #[path = "support/native_home.rs"]
 mod native_home;
+#[path = "support/cli_result.rs"]
+mod result_reader;
 #[path = "support/workflow_process.rs"]
 mod workflow_process;
 use ait_cli::runtime::RepoRuntime;
@@ -12,7 +16,7 @@ use std::process::{Command, Output};
 use tempfile::TempDir;
 
 fn run(root: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_ait-cli"))
+    Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")))
         .env("CODEX_HOME", native_home::path())
         .current_dir(root)
         .args(args)
@@ -25,25 +29,21 @@ fn json(root: &Path, args: &[&str]) -> Value {
     assert!(
         output.status.success(),
         "{args:?}\n{}",
-        String::from_utf8_lossy(&output.stderr)
+        workflow_process::failure_output(&output)
     );
-    serde_json::from_slice(&output.stdout).unwrap()
+    serde_json::from_slice(&output.stdout)
+        .map(result_reader::data)
+        .unwrap()
 }
 
 fn initialized() -> (TempDir, PathBuf) {
     let temp = TempDir::new().unwrap();
     let root = temp.path().canonicalize().unwrap().join("repo");
     fs::create_dir(&root).unwrap();
-    json(&root, &["init", "--json"]);
+    json(&root, &["init"]);
     json(
         &root,
-        &[
-            "config",
-            "set",
-            "--user-name",
-            "snapshot-regression",
-            "--json",
-        ],
+        &["config", "set", "--user-name", "snapshot-regression"],
     );
     (temp, root)
 }
@@ -67,8 +67,6 @@ fn start(root: &Path, edit_root: &Path, name: &str) -> (String, String, PathBuf)
             "Verify Snapshot ownership",
             "--edit-root",
             edit_root.to_str().unwrap(),
-            "--json",
-            "--full",
         ],
     );
     // These fixtures exercise explicit revision APIs. Ordinary Task-only work
@@ -84,7 +82,6 @@ fn start(root: &Path, edit_root: &Path, name: &str) -> (String, String, PathBuf)
             "--title",
             "Explicit revision fixture",
             "--local",
-            "--json",
         ],
     );
     (
@@ -103,14 +100,12 @@ fn create(root: &Path, task: &str, change: &str, message: &str) -> Value {
             &format!("{task}/{change}"),
             "--message",
             message,
-            "--json",
-            "--full",
         ],
     )
 }
 
 fn snapshots(root: &Path) -> Value {
-    json(root, &["snapshot", "list", "--all", "--json"])
+    json(root, &["snapshot", "list", "--all"])["items"].clone()
 }
 
 fn seed_baseline(parent: &Path, root: &Path, files: &[(&str, &str)]) {
@@ -127,7 +122,6 @@ fn seed_baseline(parent: &Path, root: &Path, files: &[(&str, &str)]) {
             "--local",
             "--message",
             "baseline",
-            "--json",
         ],
     );
 }
@@ -149,7 +143,6 @@ fn sibling_changes_share_one_task_worktree_and_keep_exact_snapshot_history() {
             "--title",
             "Second Change",
             "--local",
-            "--json",
         ],
     );
     let second_ref = second_change["change_ref"].as_str().unwrap();
@@ -165,7 +158,7 @@ fn sibling_changes_share_one_task_worktree_and_keep_exact_snapshot_history() {
     )
     .unwrap();
     let first_again = create(&edit, &task, &first_change, "first Change again");
-    let worktrees = json(&root, &["worktree", "list", "--json"]);
+    let worktrees = json(&root, &["worktree", "list"])["items"].clone();
     assert_eq!(worktrees.as_array().unwrap().len(), 1);
     assert_eq!(worktrees[0]["path"], edit.to_str().unwrap());
     for (reference, expected) in [
@@ -174,19 +167,9 @@ fn sibling_changes_share_one_task_worktree_and_keep_exact_snapshot_history() {
     ] {
         let preview = json(
             &root,
-            &[
-                "change",
-                "replay",
-                &reference,
-                "--local",
-                "--dry-run",
-                "--json",
-            ],
+            &["change", "replay", &reference, "--local", "--dry-run"],
         );
-        assert_eq!(
-            preview["latest_change_snapshot_id"],
-            expected["snapshot_id"]
-        );
+        assert_eq!(preview["latest_change_commit_id"], expected["commit_id"]);
     }
     json(
         &edit,
@@ -195,7 +178,6 @@ fn sibling_changes_share_one_task_worktree_and_keep_exact_snapshot_history() {
             "close",
             &format!("{task}/{first_change}"),
             "--local",
-            "--json",
         ],
     );
     fs::write(edit.join("code.rs"), "fn baseline() {}\nfn first() {}\nfn second() {}\nfn first_again() {}\nfn final_second() {}\n").unwrap();
@@ -208,21 +190,29 @@ fn sibling_changes_share_one_task_worktree_and_keep_exact_snapshot_history() {
             "--local",
             "--message",
             "finish second Change",
-            "--json",
         ],
     );
-    assert_eq!(finish["closeout"]["task_status"], "completed");
+    assert_eq!(finish["task_status"], "completed");
     assert!(!edit.exists());
-    let blame = json(&root, &["blame", "code.rs", "--json"]);
+    let blame = json(&root, &["blame", "code.rs"]);
     for (index, change, snapshot) in [
-        (1, first_change.as_str(), &first["snapshot_id"]),
-        (2, "C-02", &second["snapshot_id"]),
-        (3, first_change.as_str(), &first_again["snapshot_id"]),
-        (4, "C-02", &finish["landed_snapshot_id"]),
+        (1, first_change.as_str(), &first["commit_id"]),
+        (2, "C-02", &second["commit_id"]),
+        (3, first_change.as_str(), &first_again["commit_id"]),
+        (4, "C-02", &finish["result_commit_id"]),
     ] {
-        assert_eq!(blame["lines"][index]["task_id"], task);
-        assert_eq!(blame["lines"][index]["change_id"], change);
-        assert_eq!(&blame["lines"][index]["snapshot_id"], snapshot);
+        assert_eq!(
+            result_reader::blame_hunk_at(&blame, index + 1)["task_id"],
+            task
+        );
+        assert_eq!(
+            result_reader::blame_hunk_at(&blame, index + 1)["change_id"],
+            change
+        );
+        assert_eq!(
+            &result_reader::blame_hunk_at(&blame, index + 1)["commit_id"],
+            snapshot
+        );
     }
 }
 
@@ -248,37 +238,33 @@ fn change_replay_preserves_later_saved_edits_and_rejects_conflicts_before_writes
             "--local",
             "--message",
             "source delta",
-            "--json",
         ],
     );
     let (task, change, edit) = start(&root, &parent.join("target"), "target");
     fs::write(edit.join("b.txt"), "alpha=1\nbeta=2\n").unwrap();
     create(&edit, &task, &change, "later saved edit");
     let before = snapshots(&root);
-    let heads = json(&root, &["line", "list", "--all", "--json"]);
+    let heads = json(&root, &["line", "list", "--all"])["items"].clone();
     for _ in 0..2 {
-        json(
-            &edit,
-            &["change", "replay", &source_ref, "--local", "--json"],
-        );
+        json(&edit, &["change", "replay", &source_ref, "--local"]);
         assert_eq!(
             fs::read_to_string(edit.join("b.txt")).unwrap(),
             "alpha=1\nbeta=2\n"
         );
     }
     assert_eq!(snapshots(&root), before);
-    assert_eq!(json(&root, &["line", "list", "--all", "--json"]), heads);
+    assert_eq!(
+        json(&root, &["line", "list", "--all",])["items"].clone(),
+        heads
+    );
     fs::write(edit.join("a.txt"), "old\n").unwrap();
     fs::write(edit.join("b.txt"), "alpha=2\nbeta=2\n").unwrap();
     create(&edit, &task, &change, "later conflicting edit");
     let before = snapshots(&root);
-    let heads = json(&root, &["line", "list", "--all", "--json"]);
-    let conflict = run(
-        &edit,
-        &["change", "replay", &source_ref, "--local", "--json"],
-    );
+    let heads = json(&root, &["line", "list", "--all"])["items"].clone();
+    let conflict = run(&edit, &["change", "replay", &source_ref, "--local"]);
     assert!(!conflict.status.success());
-    assert!(String::from_utf8_lossy(&conflict.stderr)
+    assert!(result_reader::error_text(&conflict)
         .to_lowercase()
         .contains("conflict"));
     assert_eq!(fs::read_to_string(edit.join("a.txt")).unwrap(), "old\n");
@@ -287,7 +273,10 @@ fn change_replay_preserves_later_saved_edits_and_rejects_conflicts_before_writes
         "alpha=2\nbeta=2\n"
     );
     assert_eq!(snapshots(&root), before);
-    assert_eq!(json(&root, &["line", "list", "--all", "--json"]), heads);
+    assert_eq!(
+        json(&root, &["line", "list", "--all",])["items"].clone(),
+        heads
+    );
 }
 
 #[test]
@@ -307,7 +296,6 @@ fn finish_uses_the_complete_task_head_once_with_optional_revision_provenance() {
             "--title",
             "Independent second revision",
             "--local",
-            "--json",
         ],
     );
     fs::write(
@@ -318,16 +306,9 @@ fn finish_uses_the_complete_task_head_once_with_optional_revision_provenance() {
     let final_snapshot = create(&edit, &task, "C-02", "complete final candidate");
     let finish = json(
         &edit,
-        &[
-            "task",
-            "finish",
-            &format!("{task}/C-01"),
-            "--local",
-            "--json",
-            "--full",
-        ],
+        &["task", "finish", &format!("{task}/C-01"), "--local"],
     );
-    assert_eq!(finish["landed_snapshot_id"], final_snapshot["snapshot_id"]);
+    assert_eq!(finish["result_commit_id"], final_snapshot["commit_id"]);
     assert_eq!(finish["task_status"], "completed");
     assert_eq!(finish["change_id"], "C-02");
     assert!(!edit.exists());
@@ -337,18 +318,12 @@ fn finish_uses_the_complete_task_head_once_with_optional_revision_provenance() {
     assert_eq!(
         json(
             &root,
-            &[
-                "change",
-                "show",
-                &format!("{task}/C-01"),
-                "--local",
-                "--json"
-            ]
+            &["change", "show", &format!("{task}/C-01"), "--local",]
         )["status"],
         "archived"
     );
     let before = fs::read(root.join(".ait/binary-db/land.bin")).unwrap();
-    json(&root, &["task", "finish", &task, "--local", "--json"]);
+    json(&root, &["task", "finish", &task, "--local"]);
     assert_eq!(
         fs::read(root.join(".ait/binary-db/land.bin")).unwrap(),
         before
@@ -377,33 +352,21 @@ fn replay_and_revert_merge_add_delete_and_dirty_paths_without_mutating_history()
     fs::write(edit.join("value.txt"), "alpha=0\nbeta=2\n").unwrap();
     create(&edit, &task, &change, "compatible later change");
     fs::write(edit.join("outside.txt"), "unsaved outside\n").unwrap();
-    json(
-        &edit,
-        &["change", "replay", &reference, "--local", "--json"],
-    );
+    json(&edit, &["change", "replay", &reference, "--local"]);
     assert_eq!(
         fs::read_to_string(edit.join("value.txt")).unwrap(),
         "alpha=1\nbeta=2\n"
     );
     json(
         &edit,
-        &[
-            "change", "revert", &reference, "--local", "--force", "--json",
-        ],
+        &["change", "revert", &reference, "--local", "--force"],
     );
     fs::write(edit.join("value.txt"), "alpha=0\nbeta=3\n").unwrap();
     let inventory = snapshots(&root);
-    let heads = json(&root, &["line", "list", "--all", "--json"]);
+    let heads = json(&root, &["line", "list", "--all"])["items"].clone();
     let preview = json(
         &edit,
-        &[
-            "change",
-            "replay",
-            &reference,
-            "--local",
-            "--dry-run",
-            "--json",
-        ],
+        &["change", "replay", &reference, "--local", "--dry-run"],
     );
     assert_eq!(preview["applied"], false);
     assert_eq!(
@@ -422,9 +385,7 @@ fn replay_and_revert_merge_add_delete_and_dirty_paths_without_mutating_history()
     for _ in 0..2 {
         json(
             &edit,
-            &[
-                "change", "replay", &reference, "--local", "--force", "--json",
-            ],
+            &["change", "replay", &reference, "--local", "--force"],
         );
         assert_eq!(
             fs::read_to_string(edit.join("value.txt")).unwrap(),
@@ -439,9 +400,7 @@ fn replay_and_revert_merge_add_delete_and_dirty_paths_without_mutating_history()
     for _ in 0..2 {
         json(
             &edit,
-            &[
-                "change", "revert", &reference, "--local", "--force", "--json",
-            ],
+            &["change", "revert", &reference, "--local", "--force"],
         );
         assert_eq!(
             fs::read_to_string(edit.join("value.txt")).unwrap(),
@@ -461,14 +420,7 @@ fn replay_and_revert_merge_add_delete_and_dirty_paths_without_mutating_history()
     fs::write(edit.join("added.txt"), "independent addition\n").unwrap();
     let preview = json(
         &edit,
-        &[
-            "change",
-            "replay",
-            &reference,
-            "--local",
-            "--dry-run",
-            "--json",
-        ],
+        &["change", "replay", &reference, "--local", "--dry-run"],
     );
     assert_eq!(preview["conflict_kinds"]["added.txt"], "add_add");
     assert!(!run(
@@ -496,7 +448,10 @@ fn replay_and_revert_merge_add_delete_and_dirty_paths_without_mutating_history()
     .success());
     assert!(edit.join("deleted.txt").exists());
     assert_eq!(snapshots(&root), inventory);
-    assert_eq!(json(&root, &["line", "list", "--all", "--json"]), heads);
+    assert_eq!(
+        json(&root, &["line", "list", "--all",])["items"].clone(),
+        heads
+    );
 }
 
 #[test]
@@ -507,9 +462,7 @@ fn rebase_continues_the_second_change_without_rebinding_its_task_worktree() {
     let (task, _, edit) = start(&root, &parent.join("edit"), "rebase-siblings");
     json(
         &edit,
-        &[
-            "change", "create", &task, "--title", "Second", "--local", "--json",
-        ],
+        &["change", "create", &task, "--title", "Second", "--local"],
     );
     fs::write(edit.join("feature.txt"), "second Change\n").unwrap();
     create(&edit, &task, "C-02", "second Change before rebase");
@@ -524,11 +477,10 @@ fn rebase_continues_the_second_change_without_rebinding_its_task_worktree() {
             "--local",
             "--message",
             "advance main",
-            "--json",
         ],
     );
-    let rebased = json(&edit, &["worktree", "rebase", "--onto", "main", "--json"]);
-    let revision = rebased["rebase"]["new_head_snapshot_id"]
+    let rebased = json(&edit, &["worktree", "rebase", "--onto", "main"]);
+    let revision = rebased["rebase"]["new_head_commit_id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -536,11 +488,11 @@ fn rebase_continues_the_second_change_without_rebinding_its_task_worktree() {
     let owners = runtime
         .task_store()
         .unwrap()
-        .snapshot_ownership_rows(std::slice::from_ref(&revision))
+        .snapshot_ownership_rows(&[result_reader::native_id(&revision)])
         .unwrap();
     assert_eq!(owners[0]["task_id"], task);
     assert_eq!(owners[0]["change_id"], "C-02");
-    let worktrees = json(&root, &["worktree", "list", "--json"]);
+    let worktrees = json(&root, &["worktree", "list"])["items"].clone();
     assert_eq!(worktrees.as_array().unwrap().len(), 1);
     assert!(worktrees[0]["bound_change_id"].is_null());
     assert_eq!(
@@ -559,10 +511,9 @@ fn rebase_continues_the_second_change_without_rebinding_its_task_worktree() {
             &format!("{task}/C-02"),
             "--local",
             "--dry-run",
-            "--json",
         ],
     );
-    assert_eq!(preview["latest_change_snapshot_id"], revision);
+    assert_eq!(preview["latest_change_commit_id"], revision);
 }
 
 #[test]
@@ -572,9 +523,7 @@ fn duplicate_task_registration_is_rejected_for_sibling_snapshot_before_mutation(
     let (task, _, edit) = start(&root, &parent.join("edit"), "duplicate");
     json(
         &edit,
-        &[
-            "change", "create", &task, "--title", "Second", "--local", "--json",
-        ],
+        &["change", "create", &task, "--title", "Second", "--local"],
     );
     fs::write(edit.join("code.rs"), "fn pending() {}\n").unwrap();
     let registry = root.join(".ait/worktrees");
@@ -585,12 +534,15 @@ fn duplicate_task_registration_is_rejected_for_sibling_snapshot_before_mutation(
         .unwrap();
     fs::copy(original, registry.join("duplicate.json")).unwrap();
     let inventory = snapshots(&root);
-    let heads = json(&root, &["line", "list", "--all", "--json"]);
+    let heads = json(&root, &["line", "list", "--all"])["items"].clone();
     let failure = run(&edit, &["snapshot", "create", &format!("{task}/C-02")]);
     assert!(!failure.status.success());
-    assert!(String::from_utf8_lossy(&failure.stderr).contains("exactly one registered worktree"));
+    assert!(result_reader::error_text(&failure).contains("exactly one registered worktree"));
     assert_eq!(snapshots(&root), inventory);
-    assert_eq!(json(&root, &["line", "list", "--all", "--json"]), heads);
+    assert_eq!(
+        json(&root, &["line", "list", "--all",])["items"].clone(),
+        heads
+    );
     assert_eq!(
         fs::read_to_string(edit.join("code.rs")).unwrap(),
         "fn pending() {}\n"
@@ -606,19 +558,11 @@ fn task_snapshot_and_commit_keep_exact_identity_and_reject_ambiguous_siblings() 
         "task-input",
     );
     fs::write(edit.join("code.rs"), "fn first() {}\n").unwrap();
-    let first = json(
-        &edit,
-        &[
-            "snapshot", "create", &task, "-m", "first", "--json", "--full",
-        ],
-    );
+    let first = json(&edit, &["snapshot", "create", &task, "-m", "first"]);
     assert_eq!(first["task_id"], task);
     assert_eq!(first["change_id"], first_change);
     fs::write(edit.join("code.rs"), "fn first() {}\nfn second() {}\n").unwrap();
-    let committed = json(
-        &edit,
-        &["commit", &task, "-m", "second", "--json", "--full"],
-    );
+    let committed = json(&edit, &["commit", &task, "-m", "second"]);
     assert_eq!(committed["change_id"], first_change);
     let second = json(
         &edit,
@@ -629,7 +573,6 @@ fn task_snapshot_and_commit_keep_exact_identity_and_reject_ambiguous_siblings() 
             "--title",
             "Replacement",
             "--local",
-            "--json",
         ],
     );
     let second_ref = second["change_ref"].as_str().unwrap();
@@ -639,13 +582,17 @@ fn task_snapshot_and_commit_keep_exact_identity_and_reject_ambiguous_siblings() 
     )
     .unwrap();
     let before = snapshots(&root);
-    let heads = json(&root, &["line", "list", "--all", "--json"]);
+    let heads = json(&root, &["line", "list", "--all"])["items"].clone();
     let rejected = run(&edit, &["snapshot", "create", &task, "-m", "ambiguous"]);
     assert!(!rejected.status.success());
-    assert!(String::from_utf8_lossy(&rejected.stderr)
-        .contains("multiple internal writable work records"));
+    assert!(
+        result_reader::error_text(&rejected).contains("multiple internal writable work records")
+    );
     assert_eq!(snapshots(&root), before);
-    assert_eq!(json(&root, &["line", "list", "--all", "--json"]), heads);
+    assert_eq!(
+        json(&root, &["line", "list", "--all",])["items"].clone(),
+        heads
+    );
     // Closing C-01 must select the sole C-02 without rebinding the worktree.
     json(
         &edit,
@@ -654,35 +601,20 @@ fn task_snapshot_and_commit_keep_exact_identity_and_reject_ambiguous_siblings() 
             "close",
             &format!("{task}/{first_change}"),
             "--local",
-            "--json",
         ],
     );
-    let replacement = json(
-        &edit,
-        &[
-            "snapshot", "create", &task, "-m", "third", "--json", "--full",
-        ],
-    );
+    let replacement = json(&edit, &["snapshot", "create", &task, "-m", "third"]);
     assert_eq!(replacement["change_id"], second["change_id"]);
-    assert_eq!(
-        json(&edit, &["worktree", "show", "--json"])["bound_task_id"],
-        task
-    );
-    let finished = json(
-        &edit,
-        &["task", "finish", &task, "--local", "--json", "--full"],
-    );
+    assert_eq!(json(&edit, &["worktree", "show",])["bound_task_id"], task);
+    let finished = json(&edit, &["task", "finish", &task, "--local"]);
     assert_eq!(finished["change_ref"], second_ref);
     assert!(!edit.exists());
-    let blame = json(&root, &["blame", "code.rs", "--line", "3", "--json"]);
-    assert_eq!(blame["lines"][0]["task_id"], task);
-    assert_eq!(blame["lines"][0]["change_id"], "C-02");
-    assert_eq!(blame["lines"][0]["snapshot_id"], replacement["snapshot_id"]);
-    let text = run(&root, &["blame", "code.rs", "--line", "3"]);
-    assert!(text.status.success());
-    let text = String::from_utf8_lossy(&text.stdout);
-    assert!(text.contains(&task), "{text}");
-    assert!(!text.contains("C-02"), "{text}");
+    let blame = json(&root, &["blame", "code.rs", "--line", "3"]);
+    let attribution = result_reader::blame_hunk_at(&blame, 3);
+    assert_eq!(attribution["task_id"], task);
+    assert_eq!(attribution["change_id"], "C-02");
+    assert_eq!(attribution["commit_id"], replacement["commit_id"]);
+    assert!(blame.get("lines").is_none());
 }
 
 #[test]
@@ -716,7 +648,7 @@ fn ordinary_task_text_workflow_needs_no_change_and_creates_none() {
     let output = String::from_utf8_lossy(&started.stdout);
     assert!(output.contains("Preserve Task title"), "{output}");
     assert!(!output.contains("C-01"), "{output}");
-    let task = json(&edit, &["worktree", "show", "--json"])["bound_task_id"]
+    let task = json(&edit, &["worktree", "show"])["bound_task_id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -749,8 +681,6 @@ fn ordinary_task_text_workflow_needs_no_change_and_creates_none() {
             &task,
             "-m",
             "Reviewed Task-only candidate",
-            "--json",
-            "--full",
         ],
     );
     assert!(frozen["change_id"].is_null());
@@ -763,7 +693,8 @@ fn ordinary_task_text_workflow_needs_no_change_and_creates_none() {
         assert!(!String::from_utf8_lossy(&inspected.stdout).contains("C-01"));
     }
     assert_eq!(
-        json(&edit, &["change", "list", "--local", "--all", "--json"])
+        json(&edit, &["change", "list", "--local", "--all",])["items"]
+            .clone()
             .as_array()
             .unwrap()
             .len(),
@@ -773,25 +704,25 @@ fn ordinary_task_text_workflow_needs_no_change_and_creates_none() {
     assert!(
         finished.status.success(),
         "{}",
-        String::from_utf8_lossy(&finished.stderr)
+        workflow_process::failure_output(&finished)
     );
     let output = String::from_utf8_lossy(&finished.stdout);
     assert!(output.contains(&task), "{output}");
     assert!(!output.contains("C-01"), "{output}");
     assert!(!edit.exists());
-    let task_record = json(&root, &["task", "show", &task, "--local", "--json"]);
+    let task_record = json(&root, &["task", "show", &task, "--local"]);
     assert_eq!(
         task_record["local_finish"]["landed_snapshot_id"],
-        frozen["snapshot_id"]
+        result_reader::native_id(frozen["commit_id"].as_str().unwrap())
     );
     assert!(task_record["local_finish"]["change_ref"].is_null());
-    let audit = json(&root, &["task", "audit", &task, "--local", "--json"]);
+    let audit = json(&root, &["task", "audit", &task, "--local"]);
     assert_eq!(
         audit["local_closeout_evidence"]["receipt"]["status"],
         "done"
     );
-    let blame = json(&root, &["blame", "code.rs", "--json"]);
-    assert!(blame["lines"]
+    let blame = json(&root, &["blame", "code.rs"]);
+    assert!(blame["hunks"]
         .as_array()
         .unwrap()
         .iter()
@@ -804,7 +735,7 @@ fn ordinary_task_text_workflow_needs_no_change_and_creates_none() {
     assert!(fs::read_to_string(root.join("docs/sprints/plain.md"))
         .unwrap()
         .contains("- [x]"));
-    json(&root, &["task", "finish", &task, "--local", "--json"]);
+    json(&root, &["task", "finish", &task, "--local"]);
     assert_eq!(fs::read(root.join(".ait/binary-db/land.bin")).unwrap(), raw);
 }
 
@@ -856,21 +787,11 @@ fn snapshot_blame_preserves_earlier_and_final_ownership_after_finish_and_cleanup
     let change_ref = format!("{task}/{change}");
     let second = json(
         &worktree,
-        &[
-            "commit",
-            &change_ref,
-            "-m",
-            "second checkpoint",
-            "--json",
-            "--full",
-        ],
+        &["commit", &change_ref, "-m", "second checkpoint"],
     );
     assert_eq!(second["task_id"], task);
     assert_eq!(second["change_id"], change);
-    let selected = json(
-        &worktree,
-        &["change", "show", &change_ref, "--local", "--json"],
-    );
+    let selected = json(&worktree, &["change", "show", &change_ref, "--local"]);
     assert_eq!(selected["task_id"], task);
     assert_eq!(selected["change_id"], change);
     fs::write(
@@ -887,43 +808,36 @@ fn snapshot_blame_preserves_earlier_and_final_ownership_after_finish_and_cleanup
             "--local",
             "--message",
             "finish checkpoint",
-            "--json",
-            "--full",
         ],
     );
     assert!(!worktree.exists(), "Task finish must clean up its worktree");
-    let completed = json(&root, &["task", "show", &task, "--local", "--json"]);
+    let completed = json(&root, &["task", "show", &task, "--local"]);
     assert_eq!(completed["status"], "completed");
-    let blame = json(&root, &["blame", "code.rs", "--json"]);
-    let lines = blame["lines"].as_array().unwrap();
-    assert_eq!(lines.len(), 3);
-    for line in lines {
+    let blame = json(&root, &["blame", "code.rs"]);
+    let lines = (1..=3)
+        .map(|line| result_reader::blame_hunk_at(&blame, line))
+        .collect::<Vec<_>>();
+    for line in &lines {
         assert_eq!(line["task_id"], task);
         assert_eq!(line["change_id"], change);
         assert_eq!(line["provenance_confidence"], "durable_snapshot_binding");
     }
-    assert_eq!(lines[0]["snapshot_id"], first["snapshot_id"]);
-    assert_eq!(lines[1]["snapshot_id"], second["snapshot_id"]);
+    assert_eq!(lines[0]["commit_id"], first["commit_id"]);
+    assert_eq!(lines[1]["commit_id"], second["commit_id"]);
     let explicit = json(
         &root,
         &[
             "blame",
             "code.rs",
             "--snapshot",
-            first["snapshot_id"].as_str().unwrap(),
-            "--json",
+            first["commit_id"].as_str().unwrap(),
         ],
     );
-    assert_eq!(explicit["lines"][0]["task_id"], task);
+    assert_eq!(result_reader::blame_hunk_at(&explicit, 1)["task_id"], task);
     // Historical inspection remains available without starting another Task.
     json(
         &root,
-        &[
-            "snapshot",
-            "show",
-            first["snapshot_id"].as_str().unwrap(),
-            "--json",
-        ],
+        &["snapshot", "show", first["commit_id"].as_str().unwrap()],
     );
     let before = snapshots(&root);
     assert!(
@@ -944,7 +858,7 @@ fn wrong_task_change_and_terminal_task_are_rejected_before_snapshot_creation() {
     );
     fs::write(worktree.join("code.rs"), "fn pending() {}\n").unwrap();
     let before = snapshots(&root);
-    let heads_before = json(&root, &["line", "list", "--all", "--json"]);
+    let heads_before = json(&root, &["line", "list", "--all"])["items"].clone();
     for prefix in [vec!["snapshot", "create"], vec!["commit"]] {
         for reference in [
             format!("LT-9999/{change}"),
@@ -965,7 +879,7 @@ fn wrong_task_change_and_terminal_task_are_rejected_before_snapshot_creation() {
             assert!(!result.status.success(), "{args:?}");
             assert_eq!(snapshots(&root), before);
             assert_eq!(
-                json(&root, &["line", "list", "--all", "--json"]),
+                json(&root, &["line", "list", "--all",])["items"].clone(),
                 heads_before
             );
             assert_eq!(
@@ -983,7 +897,7 @@ fn wrong_task_change_and_terminal_task_are_rejected_before_snapshot_creation() {
     for reference in [task.clone(), format!("{task}/{change}")] {
         let result = run(&worktree, &["snapshot", "create", &reference]);
         assert!(!result.status.success());
-        assert!(String::from_utf8_lossy(&result.stderr).contains("active Task"));
+        assert!(result_reader::error_text(&result).contains("active Task"));
         assert_eq!(snapshots(&root), before);
     }
 }
@@ -996,11 +910,11 @@ fn two_active_tasks_cannot_snapshot_each_others_workspace_or_line() {
     let (second, _, _) = start(&root, &parent.join("second"), "second");
     fs::write(edit.join("private.rs"), "fn belongs_to_first() {}\n").unwrap();
     let before = snapshots(&root);
-    let heads = json(&root, &["line", "list", "--all", "--json"]);
+    let heads = json(&root, &["line", "list", "--all"])["items"].clone();
     for reference in [second.clone(), format!("{second}/{change}")] {
         let denied = run(&edit, &["snapshot", "create", &reference]);
         assert!(!denied.status.success());
-        assert!(String::from_utf8_lossy(&denied.stderr).contains("does not match"));
+        assert!(result_reader::error_text(&denied).contains("does not match"));
     }
     let overlay = edit.join(".ait-worktree.json");
     let bytes = fs::read(&overlay).unwrap();
@@ -1015,7 +929,10 @@ fn two_active_tasks_cannot_snapshot_each_others_workspace_or_line() {
     assert!(!run(&edit, &["snapshot", "create", &first]).status.success());
     fs::write(&overlay, bytes).unwrap();
     assert_eq!(snapshots(&root), before);
-    assert_eq!(json(&root, &["line", "list", "--all", "--json"]), heads);
+    assert_eq!(
+        json(&root, &["line", "list", "--all",])["items"].clone(),
+        heads
+    );
     create(&edit, &first, &change, "correct workspace");
 }
 
@@ -1024,7 +941,7 @@ fn legacy_receipt_fixture() -> (TempDir, PathBuf, PathBuf, Vec<u8>) {
     let parent = temp.path().canonicalize().unwrap();
     let root = parent.join("ait-core");
     fs::create_dir(&root).unwrap();
-    json(&root, &["init", "--json"]);
+    json(&root, &["init"]);
     json(
         &root,
         &[
@@ -1034,7 +951,6 @@ fn legacy_receipt_fixture() -> (TempDir, PathBuf, PathBuf, Vec<u8>) {
             "C",
             "--user-name",
             "legacy-fixture",
-            "--json",
         ],
     );
     let (task, change, edit) = start(&root, &parent.join("legacy-edit"), "legacy-source");
@@ -1044,7 +960,7 @@ fn legacy_receipt_fixture() -> (TempDir, PathBuf, PathBuf, Vec<u8>) {
     create(&edit, &task, &change, "Retained revision Snapshot");
     fs::write(edit.join("source.rs"), "fn accepted() {}\n").unwrap();
     create(&edit, &task, &change, "Accepted legacy Snapshot");
-    json(&edit, &["task", "finish", &task, "--local", "--json"]);
+    json(&edit, &["task", "finish", &task, "--local"]);
     let db = root.join(".ait/binary-db");
     let original_task = fs::read(db.join("task.bin")).unwrap()[4..].to_vec();
     let original_change = fs::read(db.join("change.bin")).unwrap()[4..].to_vec();
@@ -1247,7 +1163,7 @@ fn legacy_receipt_fixture() -> (TempDir, PathBuf, PathBuf, Vec<u8>) {
     (temp, root, generation, lands)
 }
 fn upgrade(root: &Path, _target: &Path, _activate: bool) -> Output {
-    run(root, &["task", "list", "--local", "--json"])
+    run(root, &["task", "list", "--local"])
 }
 #[test]
 fn automatic_admission_compacts_exact_cohort_preserves_acceptance_and_cursors_once() {
@@ -1335,39 +1251,35 @@ fn automatic_admission_compacts_exact_cohort_preserves_acceptance_and_cursors_on
     assert_eq!(links.len(), 48);
     assert_eq!(links[26] & 1, 1);
     assert_eq!(&links[32..36], &3u32.to_le_bytes());
-    let retained = json(
-        &root,
-        &["change", "show", "LCT-0003/C-01", "--local", "--json"],
-    );
+    let retained = json(&root, &["change", "show", "LCT-0003/C-01", "--local"]);
     assert!(retained["published_change_id"].is_null());
     assert!(retained["published_remote_name"].is_null());
     assert_eq!(retained["publication_state"], "local_draft");
     assert_eq!(retained["published_at"], "1970-01-01T00:00:01Z");
-    let published_task = json(&root, &["task", "show", "LCT-0003", "--local", "--json"]);
+    let published_task = json(&root, &["task", "show", "LCT-0003", "--local"]);
     assert_eq!(published_task["published_task_id"], "RCT-0982");
-    let task = json(&root, &["task", "show", "LCT-0001", "--local", "--json"]);
+    let task = json(&root, &["task", "show", "LCT-0001", "--local"]);
     let accepted = task["local_finish"]["landed_snapshot_id"].as_str().unwrap();
-    let blame = json(
-        &root,
-        &["blame", "source.rs", "--snapshot", accepted, "--json"],
-    );
-    assert_eq!(blame["lines"][0]["task_id"], "LCT-0001");
-    assert!(blame["lines"][0]["change_id"].is_null());
+    let blame = json(&root, &["blame", "source.rs", "--snapshot", accepted]);
     assert_eq!(
-        blame["lines"][0]["provenance_confidence"],
+        result_reader::blame_hunk_at(&blame, 1)["task_id"],
+        "LCT-0001"
+    );
+    assert!(result_reader::blame_hunk_at(&blame, 1)["change_id"].is_null());
+    assert_eq!(
+        result_reader::blame_hunk_at(&blame, 1)["provenance_confidence"],
         "derived_from_recorded_task_receipt"
     );
-    assert!(!run(
-        &root,
-        &["change", "show", "LCT-0001/C-01", "--local", "--json"]
-    )
-    .status
-    .success());
+    assert!(
+        !run(&root, &["change", "show", "LCT-0001/C-01", "--local",])
+            .status
+            .success()
+    );
     let repo = RepoRuntime::discover_from_path(&root).unwrap();
     let owners = repo
         .task_store()
         .unwrap()
-        .snapshot_ownership_rows(&[accepted.into()])
+        .snapshot_ownership_rows(&[result_reader::native_id(accepted)])
         .unwrap();
     assert_eq!(owners.len(), 1);
     assert_eq!(owners[0]["task_id"], "LCT-0001");
@@ -1386,7 +1298,7 @@ fn automatic_admission_compacts_exact_cohort_preserves_acceptance_and_cursors_on
         )
         .unwrap();
     assert_eq!(first["change_id"], "C-01");
-    json(&root, &["task", "list", "--local", "--json"]);
+    json(&root, &["task", "list", "--local"]);
     let next = changes
         .create_change(
             "ait-core",
@@ -1425,7 +1337,7 @@ fn common_repository_admission_upgrades_before_plan_and_agent_access() {
                 );
             result.unwrap();
         } else {
-            let output = run(&root, &["plan", "list", "--local", "--json"]);
+            let output = run(&root, &["plan", "list", "--local"]);
             assert!(
                 output.status.success(),
                 "{}",
@@ -1476,8 +1388,8 @@ fn retained_revision_inspection_returns_old_c02_content_after_reopen() {
     for (position, (task, title, fork, _)) in originals.iter().enumerate() {
         let task_id = format!("LCT-{task:04}");
         let reference = format!("{task_id}/C-01");
-        let explicit = json(&root, &["change", "show", &reference, "--local", "--json"]);
-        let task_only = json(&root, &["change", "show", &task_id, "--local", "--json"]);
+        let explicit = json(&root, &["change", "show", &reference, "--local"]);
+        let task_only = json(&root, &["change", "show", &task_id, "--local"]);
         assert_eq!(explicit, task_only);
         assert_eq!(explicit["change_ref"], reference);
         assert_eq!(explicit["title"], *title);
@@ -1492,31 +1404,25 @@ fn retained_revision_inspection_returns_old_c02_content_after_reopen() {
         );
         if *task == 621 {
             let repo = RepoRuntime::discover_from_path(&root).unwrap();
-            let accepted = explicit["landed_snapshot_id"].as_str().unwrap();
+            let accepted = explicit["result_commit_id"].as_str().unwrap();
             let owners = repo
                 .task_store()
                 .unwrap()
-                .snapshot_ownership_rows(&[accepted.into()])
+                .snapshot_ownership_rows(&[result_reader::native_id(accepted)])
                 .unwrap();
             assert_eq!(owners[0]["task_id"], task_id);
             assert_eq!(owners[0]["change_id"], "C-01");
         }
         assert!(!run(
             &root,
-            &[
-                "change",
-                "show",
-                &format!("{task_id}/C-02"),
-                "--local",
-                "--json"
-            ]
+            &["change", "show", &format!("{task_id}/C-02"), "--local",]
         )
         .status
         .success());
     }
-    let no_change = run(&root, &["change", "show", "LCT-0001", "--local", "--json"]);
+    let no_change = run(&root, &["change", "show", "LCT-0001", "--local"]);
     assert!(!no_change.status.success());
-    assert!(String::from_utf8_lossy(&no_change.stderr).contains("has no Change"));
+    assert!(result_reader::error_text(&no_change).contains("has no Change"));
 }
 
 #[test]
@@ -1608,8 +1514,6 @@ fn quick_initial(root: &Path, edit: &Path, intent: &str) -> String {
             intent,
             "--edit-root",
             edit.to_str().unwrap(),
-            "--json",
-            "--full",
         ],
     );
     assert!(started["change"].is_null());
@@ -1635,7 +1539,7 @@ fn fixed_task_worktree_name_survives_recreate_at_an_explicit_physical_path() {
     let registered: Value = serde_json::from_slice(&fs::read(&registry).unwrap()).unwrap();
     assert_eq!(registered["path"].as_str(), edit.to_str());
     fs::remove_dir_all(&edit).unwrap();
-    let recreated = json(&root, &["worktree", "recreate", &name, "--json"]);
+    let recreated = json(&root, &["worktree", "recreate", &name]);
     assert!(edit.is_dir(), "{recreated}");
     assert_eq!(
         serde_json::from_slice::<Value>(&fs::read(&registry).unwrap()).unwrap()["name"],
@@ -1650,8 +1554,6 @@ fn fixed_task_worktree_name_survives_recreate_at_an_explicit_physical_path() {
             &task,
             "--message",
             "Recreated fixed worktree",
-            "--json",
-            "--full",
         ],
     );
     assert_eq!(captured["task_id"], task);
@@ -1671,8 +1573,6 @@ fn actual_revision_forks_reviewed_task_snapshot_and_reuses_c01_for_two_candidate
             &task,
             "--message",
             "Reviewed Task-only baseline",
-            "--json",
-            "--full",
         ],
     );
     assert!(baseline["change_id"].is_null());
@@ -1689,11 +1589,9 @@ fn actual_revision_forks_reviewed_task_snapshot_and_reuses_c01_for_two_candidate
             &task,
             "--message",
             "Initial development while review runs",
-            "--json",
-            "--full",
         ],
     );
-    assert_ne!(later["snapshot_id"], baseline["snapshot_id"]);
+    assert_ne!(later["commit_id"], baseline["commit_id"]);
     let change = json(
         &edit,
         &[
@@ -1703,13 +1601,12 @@ fn actual_revision_forks_reviewed_task_snapshot_and_reuses_c01_for_two_candidate
             "--title",
             "Repair reviewed behavior",
             "--fork-snapshot",
-            baseline["snapshot_id"].as_str().unwrap(),
+            baseline["commit_id"].as_str().unwrap(),
             "--local",
-            "--json",
         ],
     );
     assert_eq!(change["change_id"], "C-01");
-    assert_eq!(change["fork_snapshot_id"], baseline["snapshot_id"]);
+    assert_eq!(change["fork_commit_id"], baseline["commit_id"]);
     for (body, message) in [
         ("fn reviewed() {}\nfn first_fix() {}\n", "Resolve R01/F01"),
         (
@@ -1718,31 +1615,18 @@ fn actual_revision_forks_reviewed_task_snapshot_and_reuses_c01_for_two_candidate
         ),
     ] {
         fs::write(edit.join("code.rs"), body).unwrap();
-        let snapshot = json(
-            &edit,
-            &[
-                "snapshot",
-                "create",
-                &task,
-                "--message",
-                message,
-                "--json",
-                "--full",
-            ],
-        );
+        let snapshot = json(&edit, &["snapshot", "create", &task, "--message", message]);
         assert_eq!(snapshot["change_id"], "C-01");
     }
     assert_eq!(
-        json(&edit, &["change", "list", "--local", "--all", "--json"])
+        json(&edit, &["change", "list", "--local", "--all",])["items"]
+            .clone()
             .as_array()
             .unwrap()
             .len(),
         1
     );
-    let finish = json(
-        &edit,
-        &["task", "finish", &task, "--local", "--json", "--full"],
-    );
+    let finish = json(&edit, &["task", "finish", &task, "--local"]);
     assert_eq!(finish["local_finish"]["change_ref"], format!("{task}/C-01"));
 }
 #[test]
@@ -1752,39 +1636,44 @@ fn old_receipt_retry_preserves_the_newer_target_and_files() {
     let first = parent.join("first");
     let task = quick_initial(&root, &first, "First complete Task");
     fs::write(first.join("code.rs"), "fn first() {}\n").unwrap();
-    json(
-        &first,
-        &[
-            "task",
-            "finish",
-            &task,
-            "--local",
-            "--message",
-            "first",
-            "--json",
-        ],
+    let baseline =
+        workflow_process::cli_json(&root, &["line", "show", "main"])["head_commit_id"].clone();
+    let older = workflow_process::finish_from_edit(
+        &workflow_process::FinishContext {
+            task: &task,
+            root: &root,
+            edit: &first,
+            baseline: &baseline,
+            checkpoint: &baseline,
+            dirty: true,
+        },
+        &["task", "finish", &task, "--local", "--message", "first"],
     );
     let second = parent.join("second");
     let next = quick_initial(&root, &second, "Second complete Task");
     fs::write(second.join("code.rs"), "fn first() {}\nfn second() {}\n").unwrap();
-    let newer = json(
-        &second,
-        &[
-            "task",
-            "finish",
-            &next,
-            "--local",
-            "--message",
-            "second",
-            "--json",
-            "--full",
-        ],
+    let baseline =
+        workflow_process::cli_json(&root, &["line", "show", "main"])["head_commit_id"].clone();
+    let newer = workflow_process::finish_from_edit(
+        &workflow_process::FinishContext {
+            task: &next,
+            root: &root,
+            edit: &second,
+            baseline: &baseline,
+            checkpoint: &baseline,
+            dirty: true,
+        },
+        &["task", "finish", &next, "--local", "--message", "second"],
     );
+    assert!(!first.exists() && !second.exists());
+    let snapshot_count = json(&root, &["status"])["commit_count"].clone();
     let receipts = fs::read(root.join(".ait/binary-db/land.bin")).unwrap();
-    let retry = json(
-        &root,
-        &["task", "finish", &task, "--local", "--json", "--full"],
-    );
+    let retry = json(&root, &["task", "finish", &task, "--local"]);
+    assert_eq!(retry["execution_status"], "already_landed");
+    assert_eq!(retry["local_finish"], older["local_finish"]);
+    assert_eq!(retry["result_commit_id"], older["result_commit_id"]);
+    assert_ne!(older["result_commit_id"], newer["result_commit_id"]);
+    assert_eq!(json(&root, &["status",])["commit_count"], snapshot_count);
     assert_eq!(
         retry["repo_root_restore"]["reason"],
         "target_advanced_after_successful_apply"
@@ -1793,8 +1682,8 @@ fn old_receipt_retry_preserves_the_newer_target_and_files() {
         .unwrap()
         .contains("second"));
     assert_eq!(
-        json(&root, &["line", "show", "main", "--json"])["head_snapshot_id"],
-        newer["landed_snapshot_id"]
+        json(&root, &["line", "show", "main",])["head_commit_id"],
+        newer["result_commit_id"]
     );
     assert_eq!(
         fs::read(root.join(".ait/binary-db/land.bin")).unwrap(),
@@ -1814,14 +1703,7 @@ fn parallel_same_task_attempts_create_only_one_successful_receipt() {
     fs::write(edit.join("code.rs"), "fn one_apply() {}\n").unwrap();
     let frozen = json(
         &edit,
-        &[
-            "snapshot",
-            "create",
-            &task,
-            "--message",
-            "Frozen candidate",
-            "--json",
-        ],
+        &["snapshot", "create", &task, "--message", "Frozen candidate"],
     );
     let mut workers = Workers::spawn(
         "parallel_same_task_attempts_create_only_one_successful_receipt",
@@ -1830,34 +1712,20 @@ fn parallel_same_task_attempts_create_only_one_successful_receipt() {
     // The stable canonical cwd avoids racing worktree deletion before spawn.
     let attempts = workers.together(
         (0..2)
-            .map(|i| {
-                (
-                    i,
-                    request(
-                        &root,
-                        &["task", "finish", &task, "--local", "--json", "--full"],
-                    ),
-                )
-            })
+            .map(|i| (i, request(&root, &["task", "finish", &task, "--local"])))
             .collect(),
     );
     let mut succeeded = false;
     for (_, reply) in &attempts {
         if reply["ok"] == true {
             succeeded = true;
-            assert_eq!(
-                reply_json(reply)["landed_snapshot_id"],
-                frozen["snapshot_id"]
-            );
+            assert_eq!(reply_json(reply)["result_commit_id"], frozen["commit_id"]);
         } else {
             // The winner can remove the resolved execution root between the
             // other process's binding lookup and guarded execution. Only that
             // exact missing-root race is recoverable by the canonical retry.
-            let error = reply["stderr"].as_str().unwrap();
-            let expected = format!(
-                "Error: Unable to verify execution root `{}`:",
-                edit.display()
-            );
+            let error = result_reader::reply_error(reply);
+            let expected = format!("Unable to verify execution root `{}`:", edit.display());
             assert!(
                 error.starts_with(&expected)
                     && (error.contains("(os error 2)")
@@ -1874,54 +1742,106 @@ fn parallel_same_task_attempts_create_only_one_successful_receipt() {
         succeeded,
         "one concurrent attempt must finish the frozen candidate"
     );
-    let completed = json(
-        &root,
-        &["task", "finish", &task, "--local", "--json", "--full"],
-    );
-    assert_eq!(completed["landed_snapshot_id"], frozen["snapshot_id"]);
+    let completed = json(&root, &["task", "finish", &task, "--local"]);
+    assert_eq!(completed["result_commit_id"], frozen["commit_id"]);
     assert!(!edit.exists());
     assert_eq!(
         fs::read_to_string(root.join("code.rs")).unwrap(),
         "fn one_apply() {}\n"
     );
     assert_eq!(
-        json(&root, &["task", "show", &task, "--local", "--json"])["status"],
+        json(&root, &["task", "show", &task, "--local",])["status"],
         "completed"
     );
     let receipts = fs::read(root.join(".ait/binary-db/land.bin")).unwrap();
     assert_eq!(receipts.len(), 48);
     for (_, reply) in workers.together(
         (0..2)
-            .map(|i| {
-                (
-                    i,
-                    request(
-                        &root,
-                        &["task", "finish", &task, "--local", "--json", "--full"],
-                    ),
-                )
-            })
+            .map(|i| (i, request(&root, &["task", "finish", &task, "--local"])))
             .collect(),
     ) {
-        assert_eq!(
-            reply_json(&reply)["landed_snapshot_id"],
-            frozen["snapshot_id"]
-        );
+        assert_eq!(reply_json(&reply)["result_commit_id"], frozen["commit_id"]);
     }
     assert_eq!(
         fs::read(root.join(".ait/binary-db/land.bin")).unwrap(),
         receipts
     );
     assert_eq!(
-        json(&root, &["line", "show", "main", "--json"])["head_snapshot_id"],
-        frozen["snapshot_id"]
+        json(&root, &["line", "show", "main",])["head_commit_id"],
+        frozen["commit_id"]
     );
     assert_eq!(
-        json(&root, &["blame", "code.rs", "--json"])["lines"][0]["task_id"],
+        result_reader::blame_hunk_at(&json(&root, &["blame", "code.rs"]), 1)["task_id"],
         task
     );
     workers.finish();
 }
+#[test]
+fn replay_and_rebase_diagnostics_use_public_commit_and_branch_words() {
+    let (temp, root) = initialized();
+    let (task, change, edit) = start(
+        &root,
+        &temp.path().canonicalize().unwrap().join("display-edit"),
+        "display-vocabulary",
+    );
+    let change_ref = format!("{task}/{change}");
+    let missing_revision = run(
+        &edit,
+        &[
+            "change",
+            "replay",
+            &change_ref,
+            "--local",
+            "--onto",
+            "different",
+        ],
+    );
+    assert!(!missing_revision.status.success());
+    let message = result_reader::error_text(&missing_revision);
+    assert!(message.contains("revision commit"), "{message}");
+    assert!(message.contains("branch head"), "{message}");
+
+    fs::write(edit.join("owned.txt"), "recorded revision\n").unwrap();
+    let recorded = create(&edit, &task, &change, "Record an owned revision");
+    let commit = recorded["commit_id"].as_str().unwrap();
+    let before = snapshots(&root);
+    for command in ["commit", "snapshot"] {
+        let output = run(&edit, &[command, "replay", commit, "--onto", "different"]);
+        assert!(!output.status.success());
+        let message = result_reader::error_text(&output);
+        assert!(message.contains("`commit replay`"), "{message}");
+        assert!(message.contains("current branch"), "{message}");
+    }
+    let output = run(
+        &edit,
+        &[
+            "change",
+            "replay",
+            &change_ref,
+            "--local",
+            "--onto",
+            "different",
+        ],
+    );
+    assert!(!output.status.success());
+    let message = result_reader::error_text(&output);
+    assert!(message.contains("`change replay`"), "{message}");
+    assert!(message.contains("current branch"), "{message}");
+
+    let output = run(&edit, &["worktree", "rebase", "--onto", "different"]);
+    assert!(!output.status.success());
+    let message = result_reader::error_text(&output);
+    assert!(
+        message.contains("--onto cannot retarget a Task"),
+        "{message}"
+    );
+    assert_eq!(snapshots(&root), before);
+    assert_eq!(
+        fs::read_to_string(edit.join("owned.txt")).unwrap(),
+        "recorded revision\n"
+    );
+}
+
 #[test]
 fn unfinished_zero_change_remote_ready_has_no_publication_or_binding_side_effects() {
     let (temp, root) = initialized();
@@ -1946,37 +1866,41 @@ fn unfinished_zero_change_remote_ready_has_no_publication_or_binding_side_effect
             &task,
             "--message",
             "Task-only candidate",
-            "--json",
         ],
     );
-    let before = json(&edit, &["task", "show", &task, "--local", "--json"]);
+    let before = json(&edit, &["task", "show", &task, "--local"]);
     let snapshots_before = snapshots(&root);
-    let main_before = json(&root, &["line", "show", "main", "--json"])["head_snapshot_id"].clone();
+    let main_before = json(&root, &["line", "show", "main"])["head_commit_id"].clone();
     let rejected = run(
         &edit,
         &[
-            "workflow", "ready", &task, "--apply", "--remote", "origin", "--json",
+            "workflow",
+            "ready",
+            &task,
+            "--apply",
+            "--remote",
+            "origin",
+            "--summary",
+            "Verify unfinished source history has no publication effects",
         ],
     );
     assert!(!rejected.status.success());
     assert!(
-        String::from_utf8_lossy(&rejected.stderr).contains(
+        result_reader::error_text(&rejected).contains(
             "Unfinished Local Task history requires a real successful receipt before package preparation"
         ),
         "{}",
         String::from_utf8_lossy(&rejected.stderr)
     );
-    assert_eq!(
-        json(&edit, &["task", "show", &task, "--local", "--json"]),
-        before
-    );
+    assert_eq!(json(&edit, &["task", "show", &task, "--local",]), before);
     assert_eq!(snapshots(&root), snapshots_before);
     assert_eq!(
-        json(&root, &["line", "show", "main", "--json"])["head_snapshot_id"],
+        json(&root, &["line", "show", "main",])["head_commit_id"],
         main_before
     );
     assert!(
-        json(&edit, &["change", "list", "--local", "--all", "--json"])
+        json(&edit, &["change", "list", "--local", "--all",])["items"]
+            .clone()
             .as_array()
             .unwrap()
             .is_empty()
@@ -2030,10 +1954,7 @@ fn clean_noop_finish_and_cancellation_keep_distinct_terminal_outcomes() {
     let parent = temp.path().canonicalize().unwrap();
     let edit = parent.join("noop");
     let task = quick_initial(&root, &edit, "No-op complete Task");
-    let finish = json(
-        &edit,
-        &["task", "finish", &task, "--local", "--json", "--full"],
-    );
+    let finish = json(&edit, &["task", "finish", &task, "--local"]);
     assert_eq!(finish["task_status"], "completed");
     assert!(!edit.exists());
     assert_eq!(
@@ -2042,22 +1963,23 @@ fn clean_noop_finish_and_cancellation_keep_distinct_terminal_outcomes() {
     );
     let canceled_edit = parent.join("canceled");
     let canceled = quick_initial(&root, &canceled_edit, "Canceled initial work");
-    let abandoned = run(&root, &["task", "abandon", &canceled, "--local", "--json"]);
+    let abandoned = run(&root, &["task", "abandon", &canceled, "--local"]);
     assert!(!abandoned.status.success());
-    assert!(String::from_utf8_lossy(&abandoned.stderr).contains("cleanup is incomplete"));
+    let partial: Value = serde_json::from_slice(&abandoned.stdout).unwrap();
+    assert_eq!(partial["outcome"], "partial");
+    assert_eq!(
+        partial["data"]["bound_worktree_cleanup"]["status"],
+        "failed"
+    );
     assert!(canceled_edit.is_dir(), "explicit roots remain caller-owned");
     assert_eq!(
-        json(&root, &["task", "show", &canceled, "--local", "--json"])["status"],
+        json(&root, &["task", "show", &canceled, "--local",])["status"],
         "abandoned"
     );
-    assert!(
-        !run(&root, &["task", "finish", &canceled, "--local", "--json"])
-            .status
-            .success()
-    );
-    assert!(
-        json(&root, &["task", "show", &canceled, "--local", "--json"])["local_finish"].is_null()
-    );
+    assert!(!run(&root, &["task", "finish", &canceled, "--local",])
+        .status
+        .success());
+    assert!(json(&root, &["task", "show", &canceled, "--local",])["local_finish"].is_null());
     assert_eq!(
         fs::read(root.join(".ait/binary-db/land.bin"))
             .unwrap()
@@ -2076,14 +1998,7 @@ fn committed_apply_survives_task_close_failure_and_retry_closes_only_remaining_p
     fs::write(edit.join("code.rs"), "fn durable_apply() {}\n").unwrap();
     json(
         &edit,
-        &[
-            "snapshot",
-            "create",
-            &task,
-            "--message",
-            "Frozen candidate",
-            "--json",
-        ],
+        &["snapshot", "create", &task, "--message", "Frozen candidate"],
     );
     let path = root.join(".ait/binary-db/task.bin");
     let original = fs::metadata(&path).unwrap().permissions();
@@ -2092,22 +2007,18 @@ fn committed_apply_survives_task_close_failure_and_retry_closes_only_remaining_p
         fs::set_permissions(&path, original).unwrap();
         return; // privileged test host
     }
-    let attempted = run(
-        &edit,
-        &["task", "finish", &task, "--local", "--json", "--full"],
-    );
+    let attempted = run(&edit, &["task", "finish", &task, "--local"]);
     fs::set_permissions(&path, original).unwrap();
-    let partial: Value = serde_json::from_slice(&attempted.stdout).unwrap();
+    let partial: Value = serde_json::from_slice(&attempted.stdout)
+        .map(result_reader::data)
+        .unwrap();
     assert_eq!(partial["apply_status"], "partial");
     assert_eq!(partial["task_status"], "active");
     assert_eq!(partial["task_closeout"]["status"], "failed");
     assert!(edit.exists());
     let receipt = fs::read(root.join(".ait/binary-db/land.bin")).unwrap();
     assert_eq!(receipt.len(), 48);
-    let recovered = json(
-        &edit,
-        &["task", "finish", &task, "--local", "--json", "--full"],
-    );
+    let recovered = json(&edit, &["task", "finish", &task, "--local"]);
     assert_eq!(recovered["task_status"], "completed");
     assert!(!edit.exists());
     assert_eq!(
@@ -2126,14 +2037,7 @@ fn plan_closeout_failure_retains_successful_receipt_and_recovers_without_reapply
     fs::write(edit.join("code.rs"), "fn saved_before_plan_closeout() {}\n").unwrap();
     json(
         &edit,
-        &[
-            "snapshot",
-            "create",
-            &task,
-            "--message",
-            "Frozen candidate",
-            "--json",
-        ],
+        &["snapshot", "create", &task, "--message", "Frozen candidate"],
     );
     let directory = root.join("docs/sprints");
     let original = fs::metadata(&directory).unwrap().permissions();
@@ -2144,25 +2048,21 @@ fn plan_closeout_failure_retains_successful_receipt_and_recovers_without_reapply
         fs::set_permissions(&directory, original).unwrap();
         return;
     }
-    let attempted = run(
-        &edit,
-        &["task", "finish", &task, "--local", "--json", "--full"],
-    );
+    let attempted = run(&edit, &["task", "finish", &task, "--local"]);
     fs::set_permissions(&directory, original).unwrap();
-    let partial: Value = serde_json::from_slice(&attempted.stdout).unwrap();
+    let partial: Value = serde_json::from_slice(&attempted.stdout)
+        .map(result_reader::data)
+        .unwrap();
     assert!(partial.to_string().contains("failed"), "{partial}");
     let receipt = fs::read(root.join(".ait/binary-db/land.bin")).unwrap();
     assert_eq!(receipt.len(), 48);
-    json(
-        &root,
-        &["task", "finish", &task, "--local", "--json", "--full"],
-    );
+    json(&root, &["task", "finish", &task, "--local"]);
     assert_eq!(
         fs::read(root.join(".ait/binary-db/land.bin")).unwrap(),
         receipt
     );
     assert_eq!(
-        json(&root, &["task", "show", &task, "--local", "--json"])["status"],
+        json(&root, &["task", "show", &task, "--local",])["status"],
         "completed"
     );
 }
@@ -2200,14 +2100,7 @@ fn failed_worktree_removal_recovers_from_the_receipt_without_another_apply() {
     fs::write(edit.join("code.rs"), "fn applied_once() {}\n").unwrap();
     json(
         &edit,
-        &[
-            "snapshot",
-            "create",
-            &task,
-            "--message",
-            "Frozen candidate",
-            "--json",
-        ],
+        &["snapshot", "create", &task, "--message", "Frozen candidate"],
     );
     let original = fs::metadata(&parent).unwrap().permissions();
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
@@ -2217,20 +2110,16 @@ fn failed_worktree_removal_recovers_from_the_receipt_without_another_apply() {
         fs::set_permissions(&parent, original).unwrap();
         return;
     }
-    let attempted = run(
-        &edit,
-        &["task", "finish", &task, "--local", "--json", "--full"],
-    );
+    let attempted = run(&edit, &["task", "finish", &task, "--local"]);
     fs::set_permissions(&parent, original).unwrap();
-    let partial: Value = serde_json::from_slice(&attempted.stdout).unwrap();
+    let partial: Value = serde_json::from_slice(&attempted.stdout)
+        .map(result_reader::data)
+        .unwrap();
     let receipt = fs::read(root.join(".ait/binary-db/land.bin")).unwrap();
     assert_eq!(receipt.len(), 48);
     assert!(partial.to_string().contains("failed"), "{partial}");
     assert!(edit.exists());
-    let recovered = json(
-        &root,
-        &["task", "finish", &task, "--local", "--json", "--full"],
-    );
+    let recovered = json(&root, &["task", "finish", &task, "--local"]);
     assert_eq!(
         recovered["bound_worktree_cleanup"]["status"], "removed",
         "{recovered}"
@@ -2377,7 +2266,7 @@ fn admission_rejects_incomplete_cursors_after_metadata_switch_without_repair() {
     fs::rename(target.join("local"), root.join(".ait/binary-db")).unwrap();
     let metadata = fs::read(root.join(".ait/binary-db/change.bin")).unwrap();
     for _ in 0..2 {
-        let rejected = run(&root, &["task", "list", "--local", "--json"]);
+        let rejected = run(&root, &["task", "list", "--local"]);
         assert!(!rejected.status.success());
         assert_eq!(fs::read(&cursor).unwrap(), old);
         assert_eq!(
@@ -2448,7 +2337,7 @@ fn legacy_bootstrap_can_add_an_initial_only_task_without_fixed_total_assumptions
         (fs::metadata(db.join("change.bin")).unwrap().len() - 4) / 68,
         3
     );
-    let task = json(&root, &["task", "show", "LCT-1114", "--local", "--json"]);
+    let task = json(&root, &["task", "show", "LCT-1114", "--local"]);
     assert_eq!(task["status"], "active");
     let runtime = RepoRuntime::discover_from_path(&root).unwrap();
     assert!(runtime
@@ -2489,7 +2378,7 @@ fn unexpected_valid_legacy_revision_or_changed_remote_mapping_blocks_cleanup() {
         fs::write(db.join("change.bin"), changes.clone()).unwrap();
         let denied = upgrade(&root, &target, true);
         assert!(!denied.status.success());
-        let message = String::from_utf8_lossy(&denied.stderr);
+        let message = result_reader::error_text(&denied);
         assert!(
             message.contains(if unexpected_revision {
                 "Unexpected legacy revision"
@@ -2514,7 +2403,7 @@ fn automatic_admission_upgrades_known_empty_format_without_repository_approval()
         1u32.to_le_bytes(),
     )
     .unwrap();
-    let admitted = run(&root, &["task", "list", "--local", "--json"]);
+    let admitted = run(&root, &["task", "list", "--local"]);
     assert!(
         admitted.status.success(),
         "{}",
@@ -2540,7 +2429,7 @@ fn admission_does_not_restore_a_missing_authority_from_old_staging() {
     .unwrap();
     let retired = root.join(".ait/.binary-db.retired-interrupted");
     fs::rename(root.join(".ait/binary-db"), &retired).unwrap();
-    let rejected = run(&root, &["task", "list", "--local", "--json"]);
+    let rejected = run(&root, &["task", "list", "--local"]);
     assert!(!rejected.status.success());
     assert!(!root.join(".ait/binary-db").exists());
     assert_eq!(fs::read(retired.join("land.bin")).unwrap(), source);

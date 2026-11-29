@@ -190,11 +190,13 @@ jq 'del(.gates.core_quality)' \
   >"${missing_core_quality_evidence}/ait-release.pre-rc-qualification.json"
 qualification_run=${temporary_root}/qualification-run.json
 qualification_artifact=${temporary_root}/qualification-artifact.json
-jq -S -n --arg commit "${qualified_commit}" '
+jq -S -n --arg commit "${qualified_commit}" \
+  --arg name "AIT pre-RC qualification / ${qualified_commit}" '
   {
     id: 90,
     run_attempt: 1,
-    name: "ait pre-RC qualification",
+    name: $name,
+    display_title: $name,
     path: ".github/workflows/ait-release-pre-rc-qualification.yml",
     event: "workflow_dispatch",
     status: "completed",
@@ -212,6 +214,67 @@ jq -S -n --arg name "ait-pre-rc-qualification-${qualified_commit}" '
   }
 ' >"${qualification_artifact}"
 
+expect_bad_qualification_run() {
+  local label=$1
+  local filter=$2
+  local expected_error=$3
+  local record=${temporary_root}/${label}-run.json
+  jq --arg commit "${qualified_commit}" "${filter}" \
+    "${qualification_run}" >"${record}"
+  expect_failure "${label}" "${operator}" bind-qualification \
+    --source-root "${source_root}" \
+    --run-record "${record}" \
+    --artifact-record "${qualification_artifact}" \
+    --evidence-root "${qualification_evidence}" \
+    --output "${temporary_root}/${label}-qualification.json"
+  grep -F "${expected_error}" "${temporary_root}/${label}.stderr" >/dev/null
+}
+
+run_rejection="workflow run 90 is not the exact successful AIT pre-RC qualification / ${qualified_commit} run"
+expect_bad_qualification_run retained-source-qa \
+  '.name = ("Native retained-source QA / " + $commit)' "${run_rejection}"
+expect_bad_qualification_run old-static-name \
+  '.name = "ait pre-RC qualification"' "${run_rejection}"
+expect_bad_qualification_run wrong-name-commit \
+  '.name = ("AIT pre-RC qualification / " + ("0" * 40))' "${run_rejection}"
+expect_bad_qualification_run wrong-workflow-path \
+  '.path = ".github/workflows/other.yml"' "${run_rejection}"
+expect_bad_qualification_run incomplete-qualification \
+  '.status = "in_progress"' "${run_rejection}"
+expect_bad_qualification_run failed-qualification \
+  '.conclusion = "failure"' "${run_rejection}"
+expect_bad_qualification_run invalid-run-attempt \
+  '.run_attempt = 0' "${run_rejection}"
+expect_bad_qualification_run wrong-control-commit \
+  '.head_sha = ("0" * 40)' \
+  'pre-RC qualification workflow did not run from the repair commit'
+
+wrong_qualification_artifact=${temporary_root}/wrong-qualification-artifact.json
+jq '.workflow_run.id = 91' "${qualification_artifact}" \
+  >"${wrong_qualification_artifact}"
+expect_failure wrong-qualification-artifact "${operator}" bind-qualification \
+  --source-root "${source_root}" \
+  --run-record "${qualification_run}" \
+  --artifact-record "${wrong_qualification_artifact}" \
+  --evidence-root "${qualification_evidence}" \
+  --output "${temporary_root}/wrong-qualification-artifact-output.json"
+grep -F 'workflow artifact 190 is not the exact' \
+  "${temporary_root}/wrong-qualification-artifact.stderr" >/dev/null
+
+wrong_control_evidence=${temporary_root}/wrong-control-evidence
+mkdir "${wrong_control_evidence}"
+jq '.source.workflow_control_commit = ("0" * 40)' \
+  "${qualification_evidence}/ait-release.pre-rc-qualification.json" \
+  >"${wrong_control_evidence}/ait-release.pre-rc-qualification.json"
+expect_failure wrong-control-evidence "${operator}" bind-qualification \
+  --source-root "${source_root}" \
+  --run-record "${qualification_run}" \
+  --artifact-record "${qualification_artifact}" \
+  --evidence-root "${wrong_control_evidence}" \
+  --output "${temporary_root}/wrong-control-evidence-qualification.json"
+grep -F 'pre-RC qualification evidence is incomplete or inconsistent' \
+  "${temporary_root}/wrong-control-evidence.stderr" >/dev/null
+
 expect_failure missing-core-quality "${operator}" bind-qualification \
   --source-root "${source_root}" \
   --run-record "${qualification_run}" \
@@ -220,15 +283,6 @@ expect_failure missing-core-quality "${operator}" bind-qualification \
   --output "${temporary_root}/missing-core-quality-qualification.json"
 grep -F 'pre-RC qualification evidence is incomplete or inconsistent' \
   "${temporary_root}/missing-core-quality.stderr" >/dev/null
-
-jq '.conclusion = "failure"' "${qualification_run}" \
-  >"${temporary_root}/failed-qualification-run.json"
-expect_failure failed-qualification "${operator}" bind-qualification \
-  --source-root "${source_root}" \
-  --run-record "${temporary_root}/failed-qualification-run.json" \
-  --artifact-record "${qualification_artifact}" \
-  --evidence-root "${qualification_evidence}" \
-  --output "${temporary_root}/failed-qualification.json"
 
 tagged_repair=${temporary_root}/tagged-repair
 git clone -q "${source_root}" "${tagged_repair}"
@@ -724,8 +778,10 @@ jq -S -n \
     release: {
       id: $release_id,
       version: "1.2.3-rc.5",
+      tag: "v1.2.3-rc.5",
       source_commit: $source_commit,
       verification_stage: "pre_tag",
+      channel: "rc",
       candidate_artifact_digest: $artifact_digest,
       candidate_stage_receipt_sha256: $stage_sha,
       operator_status_sha256: $status_sha
@@ -779,6 +835,7 @@ candidate_binding=${temporary_root}/candidate-binding.json
 jq -e '
   .contract == "ait.release.operator.pre-tag-candidate-binding/v1" and
   .status == "ready_for_immutable_tag" and
+  .release.prior_version == "1.2.3-rc.4" and
   .qualification.clean_host_rows == 32 and
   .qualification.tag_state_at_closeout == "absent" and
   .tag == {created: false, verified: false} and
@@ -1110,5 +1167,191 @@ jq -e '
   .terminal_for_release == false and
   .next_action == "promote_mutable_aliases"
 ' "${status_output}" >/dev/null
+
+# Exercise the scoped count through the actual existing commands, using only
+# isolated fixture records and a fresh local Git authority.
+node --input-type=module - "${repo_root}" "${temporary_root}" <<'SCOPED_OPERATOR_TEST'
+import assert from 'node:assert/strict';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import path from 'node:path';
+const [root, temporary] = process.argv.slice(2);
+const scope = path.join(temporary, 'stable-120'); mkdirSync(scope);
+const read = file => JSON.parse(readFileSync(file, 'utf8'));
+const run = (command, args, expected = 0) => {
+  const result = spawnSync(command, args, { encoding: 'utf8' });
+  if (expected === 0) assert.equal(result.status, 0, result.stderr);
+  else assert.notEqual(result.status, 0, 'expected rejection');
+  return result.stdout.trim();
+};
+const json = (file, value) => {
+  const encoded = spawnSync('jq', ['-S', '.'], { input: JSON.stringify(value), encoding: 'utf8' });
+  assert.equal(encoded.status, 0, encoded.stderr); writeFileSync(file, encoded.stdout);
+};
+const sha = file => createHash('sha256').update(readFileSync(file)).digest('hex');
+const files = directory => readdirSync(directory, { withFileTypes: true }).flatMap(entry =>
+  entry.isDirectory() ? files(path.join(directory, entry.name)) : [path.join(directory, entry.name)]);
+const inventory = (directory, name) => writeFileSync(path.join(directory, name), files(directory)
+  .filter(file => path.basename(file) !== name).sort().map(file => `${sha(file)}  ${path.relative(directory, file)}\n`).join(''));
+const operator = path.join(root, 'ci/release_operator.sh');
+const source = path.join(scope, 'source'); mkdirSync(source);
+run('git', ['-C', source, 'init', '-q']);
+run('git', ['-C', source, 'config', 'user.name', 'scoped fixture']);
+run('git', ['-C', source, 'config', 'user.email', 'fixture@localhost']);
+run('git', ['-C', source, 'commit', '-q', '--allow-empty', '-m', 'isolated release authority']);
+const commit = run('git', ['-C', source, 'rev-parse', 'HEAD']);
+const release = value => ({ ...value, version: '1.2.0', python_version: '1.2.0', channel: 'stable', tag: 'v1.2.0', source_commit: commit });
+const receipts = read(path.join(temporary, 'receipts.json'));
+receipts.release = release(receipts.release);
+const authority = receipts.candidate_authority.record;
+authority.release = release(authority.release);
+receipts.prior_release = { version: '1.1.4', python_version: '1.1.4' };
+authority.prior_release = { ...receipts.prior_release };
+const defaults = read(path.join(root, 'release/endpoint-publication.defaults.json'));
+authority.endpoints = {
+  github: { ...defaults.endpoints.github, prerelease: false }, pypi: defaults.endpoints.pypi,
+  npm: { ...defaults.endpoints.npm, dist_tag: 'latest' },
+  homebrew: { ...authority.endpoints.homebrew, formula_path: defaults.endpoints.homebrew.formula_paths.stable },
+  apt: { ...authority.endpoints.apt, suite: defaults.endpoints.apt.suites.stable },
+  winget: { identity: defaults.endpoints.winget.identity, ...defaults.endpoints.winget.routes.stable },
+  oci: { ...defaults.endpoints.oci, immutable_tag: '1.2.0', moving_tag: 'latest' },
+};
+const candidate = path.join(scope, 'candidate'), aggregate = path.join(scope, 'aggregate');
+cpSync(path.join(temporary, 'pre-tag-candidate'), candidate, { recursive: true });
+cpSync(path.join(temporary, 'pre-tag-aggregate'), aggregate, { recursive: true });
+const configFile = path.join(candidate, 'ait-release.endpoints.authority.json'); json(configFile, authority);
+receipts.candidate_authority.sha256 = sha(configFile);
+const receiptsFile = path.join(scope, 'receipts.json'); json(receiptsFile, receipts);
+const stageFile = path.join(candidate, 'ait-release.prepublish-stage.json'), stage = read(stageFile);
+stage.release = { id: authority.release.id, version: '1.2.0', tag: 'v1.2.0', source_commit: commit };
+stage.authority.endpoint_config_sha256 = sha(configFile);
+for (const component of Object.values(stage.oci)) for (const row of Object.values(component)) row.reference = row.reference.replace('1.2.3-rc.5', '1.2.0');
+json(stageFile, stage);
+const statusFile = path.join(candidate, 'ait-release.prepublish-candidate.json'), status = read(statusFile);
+status.release = stage.release; status.candidate.stage_receipt_sha256 = sha(stageFile); status.candidate.oci = stage.oci;
+json(statusFile, status); inventory(candidate, 'PREPUBLISH_SHA256SUMS');
+const aggregateFile = path.join(aggregate, 'ait-release.clean-host-status.json'), result = read(aggregateFile);
+result.release = { ...result.release, ...authority.release, operator_status_sha256: sha(statusFile), candidate_stage_receipt_sha256: sha(stageFile) };
+result.matrix = { ...result.matrix, expected_rows: 24, admitted_rows: 24, evidence_files: 24 };
+for (const name of readdirSync(path.join(aggregate, 'rows')).sort().slice(24)) rmSync(path.join(aggregate, 'rows', name));
+json(aggregateFile, result); cpSync(statusFile, path.join(aggregate, 'ait-release.prepublish-candidate.json')); inventory(aggregate, 'SHA256SUMS');
+const bindingFile = path.join(scope, 'candidate.json');
+const bindArgs = ['bind-candidate', '--source-root', source, '--receipts', receiptsFile,
+  '--run-record', path.join(temporary, 'candidate-run.json'), '--candidate-artifact-record', path.join(temporary, 'candidate-artifact.json'),
+  '--candidate-root', candidate, '--aggregate-artifact-record', path.join(temporary, 'aggregate-artifact.json'), '--aggregate-root', aggregate];
+run(operator, [...bindArgs, '--output', bindingFile]);
+assert.equal(read(bindingFile).qualification.clean_host_rows, 24);
+assert.equal(read(bindingFile).release.prior_version, '1.1.4');
+assert.equal(Object.hasOwn(receipts.release, 'prior_version'), false, 'the receipt keeps its existing prior_release authority');
+for (const [label, change] of [
+  ['missing-prior', value => { delete value.prior_release; }],
+  ['different-prior', value => { value.prior_release.version = '1.1.3'; }],
+  ['conflicting-release-prior', value => { value.release.prior_version = '1.1.3'; }],
+  ['release-prior-without-authority', value => { value.release.prior_version = '1.1.4'; delete value.prior_release; }],
+  ['missing-authority-prior', value => { delete value.candidate_authority.record.prior_release; }],
+  ['invalid-transition', value => { value.prior_release = value.candidate_authority.record.prior_release = { version: '1.2.0', python_version: '1.2.0' }; }],
+]) {
+  const rejected = structuredClone(receipts); change(rejected);
+  const authorityFile = path.join(scope, `${label}-authority.json`); json(authorityFile, rejected.candidate_authority.record);
+  rejected.candidate_authority.sha256 = sha(authorityFile);
+  const rejectedReceipts = path.join(scope, `${label}-receipts.json`); json(rejectedReceipts, rejected);
+  const rejectedArgs = [...bindArgs]; rejectedArgs[rejectedArgs.indexOf('--receipts') + 1] = rejectedReceipts;
+  const rejectedOutput = path.join(scope, `${label}-candidate.json`);
+  run(operator, [...rejectedArgs, '--output', rejectedOutput], 1);
+  assert.equal(existsSync(rejectedOutput), false);
+}
+
+// The local Native control tree includes Web orchestration. The public
+// monorepo export runs the existing operator checks without that local scope.
+if (existsSync(path.join(root, 'ci/release_web_admission.sh'))) {
+  // Carry a real bind-candidate result through the actual input producer, full
+  // operation validator and existing admission status/preflight. The Plan has
+  // its own release role; no candidate field is supplied by a shared fixture.
+  const { validateWebOperation } = await import(pathToFileURL(path.join(root, 'ci/release_web_controls.mjs')).href);
+  const { digest } = await import(pathToFileURL(path.join(root, 'ci/release_receipt_transaction.mjs')).href);
+  const webRoot = path.join(scope, 'web'), webOutput = path.join(scope, 'web-admission');
+  mkdirSync(path.join(webRoot, 'acceptance/manifests'), { recursive: true }); mkdirSync(webOutput);
+  writeFileSync(path.join(webRoot, 'acceptance/manifests/ait-command-matrix.tsv'), 'fixture\n');
+  const native = path.join(scope, 'web-ait.mjs'), service = path.join(scope, 'web-service'), dispatched = path.join(scope, 'unexpected-dispatch');
+  const webSnapshot = 'SNP-CCCCCCCCCCCC';
+  const config = { repo_name: 'ait-web-test', repository_index: 23, id_namespace_prefix: { value: 'WT' },
+    workflow_default_scope: Object.fromEntries(['workflow', 'task', 'change'].map(key => [key, { value: 'local', source: 'fixture' }])),
+    agent_teams: false, sprint: { value: 'off', enabled: false, source: 'fixture' } };
+  const webStatus = { current_line: 'main', workspace_dirty: false, worktree_name: null, head_snapshot_id: webSnapshot,
+    worktree_hygiene: { manual_review_candidate_count: 0, stale_count: 0 }, reconciliation: { total_finding_count: 0 } };
+  const queue = { summary: { attention_required_count: 0, dirty_worktree_count: 0 }, remote: { reviewer_inbox: { count: 0 } } };
+  const remote = { repository: { repository_index: 23, repository_name: 'ait-web-test', namespace: 'WT', tombstoned: false } };
+  const communityRoot = path.join(scope, 'community'); mkdirSync(communityRoot);
+  const communityStatus = { repo_name: 'ait-web-community', line_name: 'main', head_snapshot_id: webSnapshot,
+    worktree: null, workspace: { dirty: false, changed_count: 0 } };
+  writeFileSync(native, `#!/usr/bin/env node\nimport fs from 'node:fs';const rows=${JSON.stringify({ config, status: webStatus, queue, worktree: [], repo: remote })};if(!(process.argv[2] in rows))process.exit(99);console.log(JSON.stringify(process.cwd()===fs.realpathSync(${JSON.stringify(communityRoot)})&&process.argv[2]==='status'?${JSON.stringify(communityStatus)}:rows[process.argv[2]]));\n`, { mode: 0o755 });
+  writeFileSync(service, `#!/usr/bin/env node\nrequire('node:fs').writeFileSync(${JSON.stringify(dispatched)},'unexpected service or acceptance launch');process.exit(99);\n`, { mode: 0o755 });
+  const componentsFile = path.join(scope, 'web-components.json');
+  json(componentsFile, Object.fromEntries(['core', 'server', 'runner', 'python', 'node', 'web_test', 'community'].map(key => [key, webSnapshot])));
+  const webInput = path.join(webOutput, 'qualification-input.json');
+  const initArgs = [path.join(root, 'ci/release_web_admission_init.mjs'), '--candidate', bindingFile, '--components', componentsFile,
+    '--repository', webRoot, '--ait', native, '--server-bin', service, '--community-root', communityRoot, '--community-bin', service, '--community-cli-bin', service,
+    '--server-url', 'http://127.0.0.1:8088/', '--seed', '42', '--output', webInput];
+  const isolated = { ...process.env, AIT_RELEASE_OPERATION_ROOT: '', AIT_RELEASE_OPERATION_TOKEN: '' };
+  const initialized = spawnSync(process.execPath, initArgs, { encoding: 'utf8', env: isolated });
+  assert.equal(initialized.status, 0, initialized.stderr);
+  const webInputRecord = read(webInput), boundCandidate = read(bindingFile);
+  assert.deepEqual(webInputRecord.release, boundCandidate.release);
+  assert.equal(webInputRecord.candidate_authority_sha256, receipts.candidate_authority.sha256);
+  const webPlanRelease = { channel: 'stable', prior_version: '1.1.4', version: '1.2.0', tag: 'v1.2.0' };
+  const plan = { contract: 'ait.release.conductor-plan/v1', records_root: scope, release: webPlanRelease,
+    phases: [{ id: 'web_admission', actions: [{ id: 'bind-web-admission-input', type: 'command', argv: [process.execPath, ...initArgs], outputs: [webInput] }] }] };
+  const planFile = path.join(scope, 'conductor-plan.json'), stateFile = path.join(scope, 'conductor-state.json');
+  json(planFile, plan);
+  json(stateFile, { contract: 'ait.release.conductor-state/v1', plan_sha256: sha(planFile), release: webPlanRelease,
+    phases: [{ id: 'web_admission', actions: [{ id: 'bind-web-admission-input', status: 'complete', outputs: { [webInput]: digest(webInput) } }] }] });
+  validateWebOperation(webInput, webInputRecord, webRoot);
+  const preflight = spawnSync('bash', [path.join(root, 'ci/release_web_admission.sh'), 'status', '--input', webInput,
+    '--repository', webRoot, '--ait', native, '--server-bin', service, '--server-data', scope,
+    '--community-bin', service, '--community-cli-bin', service, '--server-url', 'http://127.0.0.1:8088/',
+    '--chrome', service, '--output-dir', webOutput], { encoding: 'utf8', env: isolated });
+  assert.equal(preflight.status, 0, preflight.stderr);
+  for (const step of ['foundation', 'solo_local', 'solo_remote', 'randomized_3000', 'closeout']) assert(preflight.stdout.includes(`${step}: pending`));
+  assert.equal(existsSync(dispatched), false);
+  assert.equal(readdirSync(path.join(webOutput, 'receipts')).length, 0);
+}
+const failedRun = path.join(scope, 'failed-run.json'); json(failedRun, { ...read(path.join(temporary, 'candidate-run.json')), conclusion: 'failure' });
+const failedArgs = [...bindArgs]; failedArgs[failedArgs.indexOf('--run-record') + 1] = failedRun;
+run(operator, [...failedArgs, '--output', path.join(scope, 'rejected-failed-e.json')], 1);
+run('git', ['-C', source, 'tag', '-a', 'v1.2.0', '-m', 'isolated fixture tag']);
+const tagFile = path.join(scope, 'tag.json');
+run(operator, ['authorize', '--source-root', source, '--candidate', bindingFile, '--output', tagFile]);
+assert.equal(read(tagFile).qualification.clean_host_rows, 24);
+const protectedFile = path.join(scope, 'protected.json'), protectedRecord = read(path.join(temporary, 'protected-evidence.json'));
+Object.assign(protectedRecord, { version: '1.2.0', channel: 'stable', tag: 'v1.2.0' });
+protectedRecord.public_source.git_commit = commit;
+protectedRecord.authorization.protected_environment = 'stable-promotion';
+protectedRecord.pre_tag_qualification = { ...read(bindingFile).qualification };
+for (const key of ['workflow_run_id', 'workflow_run_attempt', 'candidate_artifact_id', 'aggregate_artifact_id'])
+  protectedRecord.pre_tag_qualification[key] = String(protectedRecord.pre_tag_qualification[key]);
+json(protectedFile, protectedRecord);
+const endpointFile = path.join(scope, 'endpoints.json');
+run(operator, ['bind-authorization', '--receipts', tagFile, '--run-record', path.join(temporary, 'protected-run.json'),
+  '--artifact-record', path.join(temporary, 'protected-artifact.json'), '--protected-evidence', protectedFile, '--output', endpointFile]);
+run(operator, ['validate-config', '--config', endpointFile]);
+assert.equal(read(endpointFile).pre_tag_qualification.clean_host_rows, 24);
+assert.equal(read(endpointFile).endpoints.npm.packages.length, 7);
+const payloadSha = sha(path.join(candidate, 'assets/fixture.bin'));
+run(path.join(root, 'ci/release_candidate_promote.sh'), [endpointFile, protectedFile, aggregate, candidate]);
+assert.equal(read(path.join(candidate, 'ait-release.endpoint-publication.json')).pre_tag_qualification.clean_host_rows, 24);
+assert.equal(sha(path.join(candidate, 'assets/fixture.bin')), payloadSha);
+const evidence = path.join(scope, 'evidence'); cpSync(path.join(temporary, 'endpoint-evidence'), evidence, { recursive: true });
+const readbackFile = path.join(evidence, 'ait-release.endpoint-readback.json'), readback = read(readbackFile);
+readback.release = { ...readback.release, version: '1.2.0', python_version: '1.2.0', channel: 'stable', tag: 'v1.2.0', source_commit: commit, endpoint_config_sha256: sha(endpointFile) };
+readback.endpoints.winget = 'community_manifest_assets_published_submission_required';
+readback.endpoints.oci.immutable_tag = '1.2.0'; readback.endpoints.oci.moving_tag = 'latest';
+readback.prepublication.clean_host_rows = 24; json(readbackFile, readback);
+const published = path.join(scope, 'published.json');
+run(operator, ['status', '--config', endpointFile, '--run-record', path.join(temporary, 'endpoint-run.json'),
+  '--artifact-record', path.join(temporary, 'endpoint-artifact.json'), '--evidence-root', evidence, '--output', published]);
+assert.equal(read(published).prepublication.clean_host_rows, 24);
+SCOPED_OPERATOR_TEST
 
 printf 'release operator contract: pass\n'

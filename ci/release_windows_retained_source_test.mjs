@@ -5,7 +5,8 @@ import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
-import { requiresRetainedSource, selectNativeCase, requirePassedCase, runNativeWindowsQa, selectCoreEditRootCases, runCoreEditRootCases, CORE_EDIT_ROOT_PREFIX, CORE_CLEANUP_PREFIX, FIXTURE_LOCAL_FINISH_PREFIX, CORE_WORKSPACE_LOCK_CASE, CORE_WORKSPACE_LOCK_PREFIX, runCoreWorkspaceLockCases, CORE_WINDOWS_CI_FIXTURE_CASE, runCoreWindowsCiFixtureCase, selectNativePrefixCases, runCoreCloseoutPrerequisites, SERVER_CASES, CORE_CASE } from "./release_windows_retained_source.mjs";
+import { installedCoreCases, requireExecutedCoreCase } from "./release_core_installed_cases.mjs";
+import { requiresRetainedSource, selectNativeCase, requirePassedCase, runNativeWindowsQa, selectCoreEditRootCases, runCoreEditRootCases, CORE_EDIT_ROOT_PREFIX, CORE_CLEANUP_PREFIX, FIXTURE_LOCAL_FINISH_PREFIX, CORE_WORKSPACE_LOCK_CASE, CORE_WORKSPACE_LOCK_PREFIX, runCoreWorkspaceLockCases, CORE_WINDOWS_CI_FIXTURE_CASE, runCoreWindowsCiFixtureCase, CORE_WINDOWS_CONFIG_CASES, runCoreWindowsConfigCases, CORE_GITLESS_CASE, runCoreGitlessCase, selectNativePrefixCases, runCoreCloseoutPrerequisites, SERVER_CASES, WINDOWS_OWNER_CASES, CORE_CASE } from "./release_windows_retained_source.mjs";
 // The workflow imports this module from inline Node with the target as argv[1].
 // That argument is not a script path and must not trigger CLI entry detection.
 const imported = spawnSync(process.execPath, ["--input-type=module", "-e",
@@ -30,6 +31,21 @@ assert.throws(() => selectNativeCase(`${name}: test\nother::${SERVER_CASES[0]}: 
 requirePassedCase(`running 1 test\ntest ${name} ... ok\r\ntest result: ok. 1 passed; 0 failed\n`, name);
 for (const output of ["running 0 tests\ntest result: ok. 0 passed; 0 failed\n", `test ${name} ... ignored\n`,
   `test other::case ... ok\n`, `test ${name} ... FAILED\n`]) assert.throws(() => requirePassedCase(output, name));
+
+const singleCaseFunction = fs.readFileSync(new URL('./release_windows_retained_source.mjs', import.meta.url), 'utf8')
+  .match(/export function runSingleCargoCase\([\s\S]+?\n\}/)[0].replace(/^export /, '');
+for (const nocapture of [false, true]) for (const outcome of ['pass', 'zero', 'ignored']) {
+  let argv;
+  const output = outcome === 'pass' ? `test ${name} ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored;\n`
+    : outcome === 'ignored' ? `test ${name} ... ignored\ntest result: ok. 0 passed; 0 failed; 1 ignored;\n`
+    : 'test result: ok. 0 passed; 0 failed; 0 ignored;\n';
+  const execute = () => vm.runInNewContext(singleCaseFunction + `\nrunSingleCargoCase(['--lib'], ${JSON.stringify(name)}, { nocapture: ${nocapture} });`, {
+    assert, requirePassedCase, process: { stdout: { write() {} }, stderr: { write() {} } },
+    spawnSync(command, args) { assert.equal(command, 'cargo'); argv = Array.from(args); return { status: 0, stdout: output, stderr: '' }; },
+  });
+  if (outcome === 'pass') execute(); else assert.throws(execute);
+  assert.deepEqual(argv, ['test', '--locked', '--lib', name, '--', '--exact', ...(nocapture ? ['--nocapture'] : []), '--test-threads=1', '--color', 'never']);
+}
 
 const roots = ["inspects_complete_windows_drive_roots", "rejects_non_directory_ancestors",
   "rejects_symbolic_link_components"].map(suffix => CORE_EDIT_ROOT_PREFIX + suffix);
@@ -62,6 +78,241 @@ const finishNames = ["closes_the_worktree_with_one_apply_receipt", "preserves_no
 const listing = names => names.map(name => `${name}: test`).join("\r\n") + "\r\n";
 const passed = names => names.map(name => `test ${name} ... ok`).join("\r\n") +
   `\r\ntest result: ok. ${names.length} passed; 0 failed; 0 ignored; 0 measured\r\n`;
+assert.equal(CORE_WINDOWS_CONFIG_CASES.length, 4);
+const configManifest = "/fixed/ait-core/rust/Cargo.toml";
+for (const failure of [null, "missing", "duplicate-list", "wrong-list", "prefixed-list", "extra-list",
+  "wrong-case", "ignored", "zero", "partial", "missing-summary", "duplicate-summary", "duplicate-output", "extra-output", "message-only", "failed-case", "command-failure"]) {
+  const calls = [];
+  const execute = () => runCoreGitlessCase((label, manifest, flags) => {
+    calls.push({ label, manifest, flags });
+    if (label.endsWith("-case-list")) {
+      if (failure === "missing") return listing([]);
+      if (failure === "duplicate-list") return listing([CORE_GITLESS_CASE, CORE_GITLESS_CASE]);
+      if (failure === "wrong-list") return listing(["another_case"]);
+      if (failure === "prefixed-list") return listing(["unreviewed::" + CORE_GITLESS_CASE]);
+      if (failure === "extra-list") return listing([CORE_GITLESS_CASE, "another_case"]);
+      return listing([CORE_GITLESS_CASE]);
+    }
+    if (failure === "command-failure") throw new Error("Git-free command failed");
+    let output = "ordinary case output\r\nrecovery diagnostic (test fixture)\r\n" + passed([CORE_GITLESS_CASE]);
+    if (failure === "wrong-case") output = passed(["another_case"]);
+    if (failure === "ignored") output = output.replace(" ... ok", " ... ignored");
+    if (failure === "zero") output = "test result: ok. 0 passed; 0 failed; 0 ignored;\n";
+    if (failure === "partial") output = output.replace("1 passed; 0 failed; 0 ignored;", "1 passed; 0 failed; 1 ignored;");
+    if (failure === "missing-summary") output = `test ${CORE_GITLESS_CASE} ... ok\n`;
+    if (failure === "duplicate-summary") output += "test result: ok. 1 passed; 0 failed; 0 ignored;\n";
+    if (failure === "duplicate-output") output += `test ${CORE_GITLESS_CASE} ... ok\n`;
+    if (failure === "extra-output") output += "test another_case ... ok\n";
+    if (failure === "message-only") output = "recovery diagnostic (test fixture)\ntest result: ok. 1 passed; 0 failed; 0 ignored;\n";
+    if (failure === "failed-case") output = `test ${CORE_GITLESS_CASE} ... FAILED\ntest result: FAILED. 0 passed; 1 failed; 0 ignored;\n`;
+    return output;
+  }, configManifest);
+  if (failure === null) execute(); else assert.throws(execute);
+  assert.equal(calls.length, ["missing", "duplicate-list", "wrong-list", "prefixed-list", "extra-list"].includes(failure) ? 1 : 2);
+  assert.equal(calls[0].manifest, configManifest);
+  assert.deepEqual(calls[0].flags, ["-p", "ait-cli", "--test", "workflow_recovery_cli", CORE_GITLESS_CASE, "--", "--exact", "--list"]);
+  if (calls.length === 2) assert.deepEqual(calls[1].flags,
+    ["-p", "ait-cli", "--test", "workflow_recovery_cli", CORE_GITLESS_CASE, "--", "--exact", "--test-threads=1", "--nocapture", "--color", "never"]);
+}
+// Exercise both normal-Q versions and explicit QA through the real dispatch.
+// Every independent selector runs once after an ordinary failure. Fatal
+// execution conditions stop only the unexecuted remainder.
+for (const target of ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]) {
+  for (const entry of ["q-prior", "q-current", "qa"]) {
+    const scenarios = [null, "build", "missing-executable", "missing-runtime",
+      ...installedCoreCases.map((_, index) => ({ kind: "command-failure", index })),
+      ...[4, 11].flatMap(index => ["spawn", "timeout", "budget", "listing-build"].map(kind => ({ kind, index }))),
+      ...["missing", "duplicate-list", "prefixed-list", "wrong-list", "extra-list", "wrong-case", "ignored", "zero",
+        "duplicate-output", "duplicate-summary", "extra-failed", "message-only"].map(kind => ({ kind, index: 11 }))];
+    for (const failure of scenarios) {
+      const source = fs.readFileSync(new URL("./release_windows_retained_source.mjs", import.meta.url), "utf8");
+      const builds = [], calls = [], reached = [];
+      const env = { AIT_TEST_CLI_BIN: "/ambient/wrong-architecture/ait.exe", TEST_REVIEWED_SERVER_BIN: "/ambient/server",
+        TEST_SERVER_CI_RAM_ROOT: "/fixed/current-ci" }, prior = { ...env };
+      const targetDir = "/fixed/current-qa-target";
+      const binaries = ["ait-cli", "ait-server", "ait-runner"].map(bin => path.join(targetDir, target, `debug/${bin}.exe`));
+      const native = { target, root: "/fixed", env, targetDir,
+        run(label, command, args) {
+          builds.push(label); assert.equal(command, "cargo");
+          const pkg = ["ait-cli", "ait-server", "ait-runner"][builds.length - 1];
+          const manifest = pkg === "ait-cli" ? configManifest : pkg === "ait-server"
+            ? "/fixed/ait-server/rust/Cargo.toml" : "/fixed/ait-runner/Cargo.toml";
+          assert.deepEqual(Array.from(args), ["build", "--locked", "--manifest-path", manifest,
+            "-p", pkg, "--bin", pkg, "--target", target, "--target-dir", targetDir]);
+          for (const key of ["AIT_TEST_CLI_BIN", "TEST_REVIEWED_SERVER_BIN", "TEST_NATIVE_RUNNER_BIN", "TEST_SERVER_CI_RAM_ROOT"])
+            assert.equal(env[key], undefined);
+          if (failure === "build" && builds.length === 2) throw new Error("Server QA build failed");
+        },
+        cargo(label, manifest, flags) {
+          assert.equal(manifest, configManifest);
+          const test = flags[flags.indexOf("--test") + 1], selector = flags[flags.indexOf("--test") + 2];
+          const index = installedCoreCases.findIndex(row => row[0] === test && row[1] === selector);
+          assert(index >= 0); const mode = installedCoreCases[index][2];
+          assert.equal(env.AIT_TEST_CLI_BIN, binaries[0]);
+          assert.equal(env.TEST_REVIEWED_SERVER_BIN, mode === "paired" ? binaries[1] : undefined);
+          assert.equal(env.TEST_NATIVE_RUNNER_BIN, mode === "paired" ? binaries[2] : undefined);
+          assert.equal(env.TEST_SERVER_CI_RAM_ROOT, mode === "paired" ? prior.TEST_SERVER_CI_RAM_ROOT : undefined);
+          const isList = label.endsWith("-case-list");
+          assert.deepEqual(Array.from(flags), ["-p", "ait-cli", "--test", test, selector, "--", "--exact",
+            ...(mode === "paired" ? ["--ignored"] : []), ...(isList ? ["--list"] : ["--test-threads=1", "--nocapture", "--color", "never"])]);
+          calls.push({ index, selector, isList });
+          const kind = failure?.index === index ? failure.kind : null;
+          if (isList) {
+            if (kind === "listing-build") throw Object.assign(new Error("unit fixture harness build failed"),
+              { code: "ERR_NATIVE_COMMAND_EXIT", cause: { status: 101, pid: 37 } });
+            if (kind === "missing") return listing([]);
+            if (kind === "duplicate-list") return listing([selector, selector]);
+            if (kind === "prefixed-list") return listing(["unreviewed::" + selector]);
+            if (kind === "wrong-list") return listing(["another_case"]);
+            if (kind === "extra-list") return listing([selector, "another_case"]);
+            return listing([selector]);
+          }
+          if (kind === "command-failure") throw Object.assign(new Error("selected command failed"),
+            { code: "ERR_NATIVE_COMMAND_EXIT", cause: { status: 101, pid: 37 } });
+          if (kind === "spawn" || kind === "timeout") throw Object.assign(new Error(`unit fixture ${kind} failure`),
+            { code: "ERR_NATIVE_COMMAND_FATAL", cause: { status: null, pid: kind === "timeout" ? 37 : 0 } });
+          if (kind === "budget") throw new Error("unit fixture execution budget exhausted");
+          let output = "running 1 test\n" + passed([selector]).replace("0 measured", "0 measured; 5 filtered out;");
+          if (kind === "wrong-case") output = output.replace(selector, "another_case");
+          if (kind === "ignored") output = output.replace(" ... ok", " ... ignored");
+          if (kind === "zero") output = "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out;\n";
+          if (kind === "duplicate-output") output += `test ${selector} ... ok\n`;
+          if (kind === "duplicate-summary") output += "test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out;\n";
+          if (kind === "extra-failed") output += "test another_case ... FAILED\n";
+          if (kind === "message-only") output = "unit fixture diagnostic\ntest result: ok. 1 passed; 0 failed; 0 ignored;\n";
+          return output;
+        },
+      };
+      const context = vm.createContext({ assert, path, requiresRetainedSource, installedCoreCases, requireExecutedCoreCase,
+        selectNativeCase, CORE_GITLESS_CASE, runCoreGitlessCase,
+        process: { argv: ["node", "helper", "--target", target, "--source-root", "/fixed", "--output", "/fixed/logs"],
+          stdout: { write(text) { assert.match(text, /Core acceptance prerequisites completed/); reached.push("prior-scope"); } } },
+        nativeContext() { return native; },
+        readFileSync() { assert.notEqual(entry, "qa"); return JSON.stringify({ family: { version: entry === "q-prior" ? "1.1.4" : "1.2.0" } }); },
+        statSync(file) {
+          if (file === prior.TEST_SERVER_CI_RAM_ROOT) return { isDirectory: () => failure !== "missing-runtime" };
+          assert(binaries.includes(file)); return { isFile: () => failure !== "missing-executable" };
+        },
+        executeCases() { reached.push("later"); },
+      });
+      vm.runInContext(source.slice(source.indexOf("function runCoreAcceptancePrerequisite("), source.indexOf("function executeCases(")) +
+        source.slice(source.indexOf("export function runNativeWindowsQa("), source.indexOf("function main(")).replace("export function", "function") +
+        source.slice(source.indexOf("function main("), source.indexOf("\nif (process.argv[1]")) +
+        "\nthis.q = main; this.qa = runNativeWindowsQa;", context);
+      const execute = () => entry === "qa" ? context.qa({ target, root: "/fixed", logs: "/fixed/logs" }) : context.q();
+      const fatal = typeof failure === "object" && failure !== null && ["spawn", "timeout", "budget", "listing-build"].includes(failure.kind);
+      if (failure === null) execute(); else assert.throws(execute, error => {
+        if (fatal || typeof failure === "string") {
+          assert.match(error.message, /Core acceptance interrupted; unreached/);
+          const remaining = typeof failure === "string" ? installedCoreCases :
+            installedCoreCases.slice(failure.index + (failure.kind === "timeout" ? 1 : 0));
+          assert(error.message.includes(`unreached (${remaining.length})`));
+          for (const [test, selector] of remaining) assert(error.message.includes(`${test}/${selector}`));
+        } else {
+          assert.match(error.message, /Core acceptance group failed \(1\/13 selectors\)/);
+          assert.match(error.message, /private Core worker inner CLI exit is unavailable/);
+        }
+        return true;
+      });
+      assert.deepEqual(env, prior, "restore present and absent environment bindings even on failure");
+      if (failure === null) {
+        assert.deepEqual(builds, ["core-native-build", "server-native-build", "runner-native-build"]);
+        assert.deepEqual(calls.filter(call => !call.isList).map(call => call.selector), installedCoreCases.map(row => row[1]));
+        assert.deepEqual(reached, [entry === "q-prior" ? "prior-scope" : "later"]);
+      } else {
+        assert.deepEqual(reached, []);
+        if (typeof failure === "object") {
+          if (fatal) {
+            assert.equal(calls.at(-1).index, failure.index);
+            assert.equal(calls.filter(call => !call.isList).length, failure.index + (failure.kind === "listing-build" ? 0 : 1));
+          } else {
+            const listingFailed = ["missing", "duplicate-list", "prefixed-list", "wrong-list", "extra-list"].includes(failure.kind);
+            assert.deepEqual(calls.filter(call => !call.isList).map(call => call.selector),
+              installedCoreCases.filter((_, index) => !listingFailed || index !== failure.index).map(row => row[1]));
+            assert.equal(calls.filter(call => call.isList).length, installedCoreCases.length);
+          }
+        } else assert.equal(calls.length, 0);
+      }
+    }
+  }
+}
+// The later protocol group keeps its original controls without rebuilding or
+// repeating either acceptance case already executed by the catalog preflight.
+{
+  const source = fs.readFileSync(new URL("./release_windows_retained_source.mjs", import.meta.url), "utf8");
+  const controls = [], executed = [];
+  const context = vm.createContext({ path, SERVER_CASES, WINDOWS_OWNER_CASES, selectNativeCase, requirePassedCase,
+    process: { stdout: { write() {} } },
+    runCoreEditRootCases() { controls.push("edit-root"); },
+    runCoreCloseoutPrerequisites() { controls.push("closeout"); },
+    runCoreWindowsCiFixtureCase() { controls.push("ci-fixture"); },
+    runCoreWindowsConfigCases() { controls.push("config"); },
+  });
+  vm.runInContext(source.slice(source.indexOf("function executeCases("), source.indexOf("// Explicit non-release QA")) +
+    "\nthis.execute = executeCases;", context);
+  context.execute({ root: "/fixed", cargo(label, manifest, flags) {
+    assert.equal(manifest, "/fixed/ait-server/rust/Cargo.toml");
+    if (label === "server-native-case-list") return listing(SERVER_CASES);
+    if (label === "server-windows-owner-case-list") return listing(WINDOWS_OWNER_CASES);
+    const selector = flags[flags.indexOf("--") - 1]; executed.push(selector);
+    return passed([selector]);
+  } });
+  assert.deepEqual(controls, ["edit-root", "closeout", "ci-fixture", "config"]);
+  assert.deepEqual(executed, [...WINDOWS_OWNER_CASES, ...SERVER_CASES]);
+}
+for (const failure of [null, "missing", "duplicate-list", "wrong-list", "wrong-case", "ignored", "zero", "duplicate-output", "duplicate-summary", "command-failure"]) {
+  const calls = [];
+  const execute = () => runCoreWindowsConfigCases((label, manifest, flags) => {
+    calls.push({ label, manifest, flags });
+    const index = Number(/^core-windows-config-(\d)/.exec(label)?.[1]) - 1;
+    const name = CORE_WINDOWS_CONFIG_CASES[index];
+    if (label.endsWith("-case-list")) {
+      if (index === 0 && failure === "missing") return listing([]);
+      if (index === 0 && failure === "duplicate-list") return listing([name, name]);
+      if (index === 0 && failure === "wrong-list") return listing([`unreviewed::${name}`]);
+      return listing([name]);
+    }
+    if (index === 0 && failure === "command-failure") throw new Error("config command failed");
+    let output = passed([name]);
+    if (index === 0 && failure === "wrong-case") output = output.replace(name, "another_case");
+    if (index === 0 && failure === "ignored") output = output.replace(" ... ok", " ... ignored");
+    if (index === 0 && failure === "zero") output = "test result: ok. 0 passed; 0 failed; 0 ignored;\n";
+    if (index === 0 && failure === "duplicate-output") output = `test ${name} ... ok\n` + output;
+    if (index === 0 && failure === "duplicate-summary") output += "test result: ok. 1 passed; 0 failed; 0 ignored;\n";
+    return output;
+  }, configManifest);
+  if (failure === null) execute(); else assert.throws(execute);
+  assert.equal(calls.length, failure === null ? 8 : ["missing", "duplicate-list", "wrong-list"].includes(failure) ? 1 : 2);
+  for (const call of calls) {
+    const index = Number(/^core-windows-config-(\d)/.exec(call.label)?.[1]) - 1;
+    const name = CORE_WINDOWS_CONFIG_CASES[index];
+    assert.equal(call.manifest, configManifest);
+    assert.deepEqual(call.flags, call.label.endsWith("-case-list")
+      ? ["-p", "ait-cli", "--lib", name, "--", "--exact", "--list"]
+      : ["-p", "ait-cli", "--lib", name, "--", "--exact", "--test-threads=1", "--color", "never"]);
+  }
+}
+// The release path must invoke the four controls, not merely export a helper.
+{
+  const source = fs.readFileSync(new URL("./release_windows_retained_source.mjs", import.meta.url), "utf8");
+  const reached = [];
+  const context = vm.createContext({ path,
+    runCoreEditRootCases() { reached.push("edit-root"); },
+    runCoreCloseoutPrerequisites() { reached.push("closeout"); },
+    runCoreWindowsCiFixtureCase() { reached.push("ci-fixture"); },
+    runCoreWindowsConfigCases(cargo, manifest) { reached.push("config"); runCoreWindowsConfigCases(cargo, manifest); } });
+  vm.runInContext(source.slice(source.indexOf("function executeCases("), source.indexOf("// Explicit non-release QA")) + "\nthis.execute = executeCases;", context);
+  assert.throws(() => context.execute({ root: "/fixed", cargo(label, manifest, flags) {
+    if (!label.startsWith("core-windows-config-")) throw new Error("stop after config dispatch");
+    assert.equal(manifest, configManifest);
+    const index = Number(/^core-windows-config-(\d)/.exec(label)?.[1]) - 1;
+    const name = CORE_WINDOWS_CONFIG_CASES[index];
+    reached.push(label);
+    return label.endsWith("-case-list") ? listing([name]) : passed([name]);
+  } }), /stop after config dispatch/);
+  assert.deepEqual(reached, ["edit-root", "closeout", "ci-fixture", "config",
+    ...CORE_WINDOWS_CONFIG_CASES.flatMap((_, index) => [`core-windows-config-${index + 1}-case-list`, `core-windows-config-${index + 1}`])]);
+}
 for (const failure of [null, "missing", "duplicate-list", "prefixed-identity", "wrong-identity", "ignored", "zero", "partial", "duplicate-summary", "command-failure"]) {
   const calls = [];
   const execute = () => runCoreWindowsCiFixtureCase((label, manifest, flags) => {
@@ -181,16 +432,41 @@ try {
   const contextSource = source.slice(source.indexOf("function nativeCommandEvent("), source.indexOf("function executeCases("));
   let now = 0;
   const calls = [];
+  const caseOutput = "ordinary case output\nrunning 1 test\n" + passed([CORE_GITLESS_CASE]).replace("0 measured", "0 measured; 5 filtered out;");
+  const caseDiagnostic = "uncaptured successful case diagnostic\n".repeat(8192) + "case diagnostic end\n";
+  const preflightStdout = "unit fixture original stdout start\n" + "unit fixture stdout padding\n".repeat(8192) + "unit fixture stdout end\n";
+  const preflightStderr = "unit fixture initiating-cli failure status=17\n" + "unit fixture stderr padding\n".repeat(8192) + "unit fixture stderr end\n";
+  const cargoScript = "const fs=require('node:fs'),path=require('node:path');const args=process.argv.slice(1);" +
+    "if(args.includes('--bin')){const file=path.join(args[args.indexOf('--target-dir')+1],args[args.indexOf('--target')+1],'debug',args[args.indexOf('--bin')+1]+'.exe');fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,'unit fixture executable');process.exit(0);}" +
+    "const selector=args[args.indexOf('--')-1];" +
+    "if(args.includes('--list'))fs.writeSync(1,selector+': test\\n');" +
+    `else if(${JSON.stringify([installedCoreCases[1][1], installedCoreCases[3][1]])}.includes(selector)){` +
+    "fs.writeSync(1,'unit fixture original stdout start\\n'+'unit fixture stdout padding\\n'.repeat(8192)+'unit fixture stdout end\\n');" +
+    "fs.writeSync(2,'unit fixture initiating-cli failure status=17\\n'+'unit fixture stderr padding\\n'.repeat(8192)+'unit fixture stderr end\\n');process.exit(101);}else{" +
+    `fs.writeSync(1,${JSON.stringify(caseOutput)}.replaceAll(${JSON.stringify(CORE_GITLESS_CASE)},selector));` +
+    "if(args.includes('--nocapture'))fs.writeSync(2,'uncaptured successful case diagnostic\\n'.repeat(8192)+'case diagnostic end\\n');}";
+  assert(Buffer.byteLength(cargoScript, "utf8") < 8 * 1024,
+    "generate large fixture streams inside the child; keep its actual -e argument portable");
+  function requireSimulatedLaunch(call) {
+    assert.equal(call.error, null, `simulated ${call.command} spawn.error: ${call.error}`);
+    assert.notEqual(call.status, null, `simulated ${call.command} has no child exit: ${JSON.stringify(call)}`);
+  }
   const context = vm.createContext({ ...fs, assert, path, Buffer, performance, spawn,
+    installedCoreCases, requireExecutedCoreCase, selectNativeCase, CORE_GITLESS_CASE, runCoreGitlessCase,
     Date: class extends Date { static now() { return now; } },
     process: { platform: "win32", arch: "x64", env: process.env, stdout: process.stdout, pid: process.pid },
     spawnSync(command, args, options) {
-      calls.push({ command, timeout: options.timeout });
-      return command === "rustc" ? spawnSync(process.execPath, ["-e", "process.stdout.write('host: x86_64-pc-windows-msvc\\n')"], options)
+      const result = command === "rustc" ? spawnSync(process.execPath, ["-e", "process.stdout.write('host: x86_64-pc-windows-msvc\\n')"], options)
+        : command === "cargo" ? spawnSync(process.execPath, ["-e", cargoScript, ...args], options)
         : spawnSync(command, args, options);
+      const call = { command, timeout: options.timeout, status: result.status, signal: result.signal, pid: result.pid,
+        error: result.error ? `${result.error.code ?? "unknown"}: ${result.error.message}` : null };
+      calls.push(call);
+      if (command === "rustc" || command === "cargo") requireSimulatedLaunch(call);
+      return result;
     },
   });
-  vm.runInContext(contextSource + "\nthis.makeContext = nativeContext;", context);
+  vm.runInContext(contextSource + "\nthis.makeContext = nativeContext; this.preflight = runCoreAcceptancePrerequisite;", context);
   const logs = path.join(scratch, "logs");
   const native = context.makeContext({ target: "x86_64-pc-windows-msvc", root: scratch, logs });
   const stdout = "retained stdout before exit\n", stderr = "retained stderr before exit\n";
@@ -198,16 +474,58 @@ try {
     `if(fs.readFileSync(${JSON.stringify(path.join(directory, label + ".stdout"))},'utf8')!==${JSON.stringify(stdout)})throw Error('stdout was not retained while running');` +
     `if(!fs.readFileSync(${JSON.stringify(path.join(directory, label + ".stderr"))},'utf8').includes(${JSON.stringify(stderr)}))throw Error('stderr was not retained while running');`;
   assert.equal(native.run("live-output", process.execPath, ["-e", script("live-output")]), stdout);
-  assert.throws(() => native.run("failed-child", process.execPath, ["-e", script("failed-child") + "process.exit(17)"]), /failed-child failed/);
-  assert.equal(fs.readFileSync(path.join(logs, "failed-child.stdout"), "utf8"), stdout);
-  assert(fs.readFileSync(path.join(logs, "failed-child.stderr"), "utf8").includes(stderr));
+  // This simulated Cargo child emits its diagnostic only with --nocapture.
+  // The production invocation must retain it and still require a passing case.
+  runCoreGitlessCase(native.cargo, configManifest);
+  assert.equal(fs.readFileSync(path.join(logs, "core-gitless-lifecycle.stdout"), "utf8"), caseOutput);
+  assert(fs.readFileSync(path.join(logs, "core-gitless-lifecycle.stderr"), "utf8").includes(caseDiagnostic));
+  assert(fs.readFileSync(path.join(logs, "core-gitless-lifecycle.argv"), "utf8").split("\n").includes("--nocapture"));
+  // Run the complete production preflight through real child I/O. This unit
+  // Cargo fixture fails cases2/4; its first bytes must survive the full group.
+  const groupLogs = path.join(scratch, "group-logs");
+  const group = context.makeContext({ target: "x86_64-pc-windows-msvc", root: scratch, logs: groupLogs });
+  group.env.TEST_SERVER_CI_RAM_ROOT = scratch;
+  const beforeGroup = calls.length;
+  assert.throws(() => context.preflight(group), /Core acceptance group failed \(2\/13 selectors\)/);
+  const groupCalls = calls.slice(beforeGroup);
+  assert.equal(groupCalls.filter(call => call.status === 101).length, 2, "retain both deliberate fixture exits");
+  assert(groupCalls.every(call => call.error === null && [0, 101].includes(call.status)));
+  assert.equal(fs.readFileSync(path.join(groupLogs, "core-acceptance-2.stdout"), "utf8"), preflightStdout);
+  assert(fs.readFileSync(path.join(groupLogs, "core-acceptance-2.stderr"), "utf8").includes(preflightStderr));
+  assert(fs.readFileSync(path.join(groupLogs, "core-acceptance-2.argv"), "utf8").includes(installedCoreCases[1][1]));
+  for (const [index, [, selector]] of installedCoreCases.entries()) {
+    const label = index === 0 ? "core-gitless-lifecycle" : `core-acceptance-${index + 1}`;
+    assert(fs.readFileSync(path.join(groupLogs, label + ".argv"), "utf8").includes(selector));
+    if (index > 1 && index !== 3) requireExecutedCoreCase(fs.readFileSync(path.join(groupLogs, label + ".stdout"), "utf8"), selector);
+  }
+  assert.equal(fs.readdirSync(groupLogs).filter(file => file.endsWith(".argv") &&
+    (file === "core-gitless-lifecycle.argv" || /^core-acceptance-\d+\.argv$/.test(file))).length, installedCoreCases.length);
+  const fullStdout = "original child stdout\n".repeat(8192) + "stdout end\n";
+  const fullStderr = "original child stderr\n".repeat(8192) + "command=init status=17 stderr end\n";
+  const failedScript = "const fs=require('node:fs');fs.writeSync(1,'original child stdout\\n'.repeat(8192)+'stdout end\\n');" +
+    "fs.writeSync(2,'original child stderr\\n'.repeat(8192)+'command=init status=17 stderr end\\n');process.exit(17)";
+  assert.throws(() => native.run("failed-child", process.execPath, ["-e", failedScript]), /failed-child failed/);
+  assert.equal(calls.at(-1).status, 17, `require the deliberate child exit: ${JSON.stringify(calls.at(-1))}`);
+  assert.equal(calls.at(-1).error, null);
+  assert.equal(fs.readFileSync(path.join(logs, "failed-child.stdout"), "utf8"), fullStdout);
+  assert(fs.readFileSync(path.join(logs, "failed-child.stderr"), "utf8").includes(fullStderr),
+    "full failure streams and the final child identity/status must survive beyond an E-sized tail");
   assert.throws(() => native.run("unavailable-command", path.join(scratch, "absent-command"), []), /unavailable-command failed/);
+  assert.equal(calls.at(-1).status, null);
+  assert.match(calls.at(-1).error, /^ENOENT: /);
+  assert.throws(() => requireSimulatedLaunch(calls.at(-1)), /spawn\.error: ENOENT: .*spawnSync/,
+    "an actual spawn failure must remain diagnostic and cannot count as a deliberate case failure");
   assert.match(fs.readFileSync(path.join(logs, "unavailable-command.stderr"), "utf8"), /ENOENT/);
   const budget = calls[0].timeout;
-  assert(budget > 0 && budget <= 105 * 60 * 1000, "reserve time before the hosted job timeout to retain diagnostics");
+  assert.equal(budget, 90 * 60 * 1000, "keep the original shared budget and reserve hosted-job time for diagnostics");
   now = budget - 200;
   assert.throws(() => native.run("timed-out-child", process.execPath,
     ["-e", script("timed-out-child") + "setInterval(()=>{},1000)"]), /timed-out-child failed/);
+  assert.equal(calls.at(-1).status, null);
+  assert(calls.at(-1).pid > 0, "the deliberate timeout must follow an actual child launch");
+  assert.match(calls.at(-1).error, /^ETIMEDOUT: /);
+  assert.throws(() => requireSimulatedLaunch({ ...calls.at(-1), error: null }), /has no child exit/,
+    "a null status alone cannot count as the expected negative child exit");
   assert.equal(fs.readFileSync(path.join(logs, "timed-out-child.stdout"), "utf8"), stdout);
   assert.match(fs.readFileSync(path.join(logs, "timed-out-child.stderr"), "utf8"), /retained stderr before exit[\s\S]*ETIMEDOUT/);
   now = budget + 1;
@@ -309,8 +627,19 @@ foreach ($item in @(Rows $entries $null)) {
     assert.match(program, /-pvr -pd -noshell -netsyms:no/);
     assert.doesNotMatch(program, /-pv -p /, "stack capture must not suspend the owned target");
     checkStackAttribution(program);
-    const simulation = `const fs=require('node:fs');fs.writeSync(2,'[native-observe] ready root=${rootId} watcher='+process.pid+'\\n');setInterval(()=>{if(fs.existsSync(${JSON.stringify(stop)})){fs.writeSync(2,'[native-observe] stopped root=${rootId} watcher='+process.pid+'\\n');process.exit(0)}},10);`;
-    const child = spawn(process.execPath, ["-e", simulation], options);
+    const simulation = `
+      const fs = require("node:fs");
+      const [rootId, stop] = process.argv.slice(1);
+      const identity = " root=" + rootId + " watcher=" + process.pid + "\\n";
+      fs.writeSync(2, "[native-observe] ready" + identity);
+      setInterval(() => {
+        if (fs.existsSync(stop)) {
+          fs.writeSync(2, "[native-observe] stopped" + identity);
+          process.exit(0);
+        }
+      }, 10);
+    `;
+    const child = spawn(process.execPath, ["-e", simulation, "--", String(rootId), stop], options);
     const kill = child.kill.bind(child); child.kill = signal => { forcedObserverStops++; return kill(signal); };
     observers.push({ child, closed: new Promise(resolve => child.once("close", resolve)) });
     return child;
@@ -364,9 +693,10 @@ if (process.env.NATIVE_CAPTURE_TEST_BINARY) {
   const logs = path.join(records, "logs");
   const hostStub = "process.stdout.write(" + JSON.stringify("host: x86_64-pc-windows-msvc\n") + ")";
   const wrapper = `import assert from 'node:assert/strict';import * as fs from 'node:fs';import path from 'node:path';import vm from 'node:vm';import {spawnSync} from 'node:child_process';
+import {installedCoreCases} from ${JSON.stringify(new URL("./release_core_installed_cases.mjs", import.meta.url).href)};
 const source=fs.readFileSync(${JSON.stringify(executor)},'utf8');
 const body=source.slice(source.indexOf('function nativeContext('),source.indexOf('function executeCases('));
-const ctx=vm.createContext({...fs,assert,path,Date,process:{platform:'win32',arch:'x64',env:process.env},spawnSync(command,args,options){return command==='rustc'?spawnSync(process.execPath,['-e',${JSON.stringify(hostStub)}],options):spawnSync(command,args,options)}});
+const ctx=vm.createContext({...fs,assert,path,Date,installedCoreCases,process:{platform:'win32',arch:'x64',env:process.env},spawnSync(command,args,options){return command==='rustc'?spawnSync(process.execPath,['-e',${JSON.stringify(hostStub)}],options):spawnSync(command,args,options)}});
 vm.runInContext(body+'\\nthis.makeContext=nativeContext;',ctx);
 const native=ctx.makeContext({target:'x86_64-pc-windows-msvc',root:${JSON.stringify(records)},logs:${JSON.stringify(logs)}});
 process.stdout.write(native.run('rust-live-marker',${JSON.stringify(binary)},${JSON.stringify([testName, "--exact", "--test-threads=1", "--color", "never"])}));`;

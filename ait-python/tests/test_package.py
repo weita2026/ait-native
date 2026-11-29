@@ -19,7 +19,8 @@ def test_package_builds_the_pinned_pyo3_extension() -> None:
 
     assert pyproject["build-system"]["build-backend"] == "maturin"
     assert pyproject["build-system"]["requires"] == ["maturin==1.13.3"]
-    assert "scripts" not in pyproject["project"]
+    assert pyproject["project"]["scripts"] == {"ait": "ait_python.cli:main"}
+    assert pyproject["project"]["dependencies"] == []
     assert (
         pyproject["tool"]["maturin"]["manifest-path"]
         == ".ait-external/ait-core/rust/crates/ait-py/Cargo.toml"
@@ -55,19 +56,22 @@ def test_package_builds_the_pinned_pyo3_extension() -> None:
         assert target_dir.parts[-3] == "cargo-target"
         assert target_dir.parts[-2] == "task-workspaces"
         assert target_dir.name == worktree_name
-        assert "cargo-build" in build_dir.parts
+        assert any(
+            part in {"cargo-build", "cargo-build-ssd"}
+            for part in build_dir.parts
+        )
         assert build_dir.parts[-2] == "task-workspaces"
         assert build_dir.name == worktree_name != "main-seed"
         assert target_dir != build_dir
 
 
-def test_package_declares_the_apache_rc_identity() -> None:
+def test_package_declares_the_current_apache_identity() -> None:
     pyproject = tomllib.loads(
         (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     )
     project = pyproject["project"]
 
-    assert project["version"] == ait_python.__version__ == "1.1.4"
+    assert project["version"] == ait_python.__version__ == "1.2.0"
     assert project["license"] == "Apache-2.0"
     assert project["license-files"] == ["LICENSE", "NOTICE"]
     assert "Apache License" in (ROOT / "LICENSE").read_text(encoding="utf-8")
@@ -102,12 +106,15 @@ def test_package_declares_the_apache_rc_identity() -> None:
     assert ".ait-external/ait-core/rust/Cargo.toml" in generator
 
     installed = metadata("ait-python")
-    assert installed["Version"] == "1.1.4"
+    assert installed["Version"] == "1.2.0"
     assert installed["License-Expression"] == "Apache-2.0"
     assert installed.get_all("License-File") == ["LICENSE", "NOTICE"]
 
 
 def test_materialized_core_matches_the_external_lock() -> None:
+    declaration = tomllib.loads(
+        (ROOT / "ait-external.toml").read_text(encoding="utf-8")
+    )["external"][0]
     lock = tomllib.loads(
         (ROOT / "ait-external.lock").read_text(encoding="utf-8")
     )
@@ -122,7 +129,8 @@ def test_materialized_core_matches_the_external_lock() -> None:
     node = lock["node"][0]
 
     assert node["repository_index"] == 0
-    assert node["snapshot"] == "SNP-D8DD5ACBA74B"
+    assert node["snapshot"] == declaration["snapshot"] == "SNP-75997D091452"
+    assert node["version"] == ait_python.__version__ == "1.2.0"
     assert marker["format"] == "ait.external.materialized"
     assert marker["name"] == node["name"] == "ait-core"
     assert marker["repo_name"] == node["repo_name"] == "ait-core"
@@ -182,7 +190,7 @@ def test_runtime_source_has_no_process_api_relay() -> None:
 
     assert "subprocess" not in source
     assert "os.exec" not in source
-    assert not (ROOT / "src" / "ait_python" / "cli.py").exists()
+    assert (ROOT / "src" / "ait_python" / "cli.py").is_file()
     assert not (ROOT / "src" / "ait_python" / "bundle.py").exists()
 
 

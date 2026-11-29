@@ -6,7 +6,7 @@ use crate::foundation::workflow_binary_v0::{
     CI_STATUS_ERROR, CI_STATUS_FAIL, CI_STATUS_NONE, CI_STATUS_PASS,
 };
 use crate::foundation::workflow_package_contract::{
-    PackageAbandonRequest, PackageEvidenceOperation, PackageEvidenceRequest,
+    PackageAbandonRequest, PackageEvidenceOperation, PackageEvidenceRequest, PackageFormat,
 };
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,7 +48,9 @@ pub struct ManagedCiPackage {
     sources: PathBuf,
     package: PathBuf,
     sha256: [u8; 32],
+    format: PackageFormat,
     target: PreparedCiTarget,
+    target_line_index: Option<u32>,
     downloads: Arc<PackageDownloads>,
 }
 
@@ -66,7 +68,9 @@ impl PartialEq for ManagedCiPackage {
             && self.sources == other.sources
             && self.package == other.package
             && self.sha256 == other.sha256
+            && self.format == other.format
             && self.target == other.target
+            && self.target_line_index == other.target_line_index
     }
 }
 impl Eq for ManagedCiPackage {}
@@ -141,7 +145,9 @@ impl ManagedCiPackage {
             sources,
             package,
             sha256,
+            format: PackageFormat::V1,
             target,
+            target_line_index: None,
             downloads: Arc::new(PackageDownloads::default()),
         };
         source.verify()?;
@@ -163,8 +169,25 @@ impl ManagedCiPackage {
     pub fn sha256(&self) -> [u8; 32] {
         self.sha256
     }
+    pub fn format(&self) -> PackageFormat {
+        self.format
+    }
+    pub fn with_format(mut self, format: PackageFormat) -> Self {
+        self.format = format;
+        self
+    }
     pub fn target(&self) -> &PreparedCiTarget {
         &self.target
+    }
+
+    pub fn bind_target_line(mut self, line_index: u32) -> StoreResult<Self> {
+        crate::foundation::server_content_binary_db::server_line_id_from_index(line_index)?;
+        self.target_line_index = Some(line_index);
+        Ok(self)
+    }
+
+    pub fn target_line_index(&self) -> Option<u32> {
+        self.target_line_index
     }
 
     /// Called under Queue ownership before releasing its short validation lock.
@@ -275,7 +298,7 @@ impl ManagedCiPackage {
 
 #[derive(Clone)]
 struct PreparedCiExecution {
-    source: ManagedCiPackage,
+    source: Option<ManagedCiPackage>,
     evidence: Option<WorkerJobCompactCiEvidence>,
     success_order: Option<u64>,
     released: bool,
@@ -289,7 +312,7 @@ struct PreparedCiExecution {
 
 #[derive(Clone)]
 struct PreparedAbandonment {
-    request: PackageAbandonRequest,
+    request_fingerprint: [u8; 32],
     stopped: bool,
     cleaned: bool,
 }
@@ -344,6 +367,12 @@ pub fn prepared_ci_state(evidence: Option<WorkerJobCompactCiEvidence>) -> &'stat
 }
 
 impl PreparedCiExecution {
+    fn source(&self) -> StoreResult<&ManagedCiPackage> {
+        self.source
+            .as_ref()
+            .ok_or_else(|| invalid("prepared CI source has been released"))
+    }
+
     fn review_released(&self) -> bool {
         fold_package_reviews(&self.actions).has_objection()
     }
@@ -362,6 +391,20 @@ pub struct PreparedCiRuntime {
 }
 
 impl PreparedCiRuntime {
+    fn abandonment_fingerprint(request: &PackageAbandonRequest) -> StoreResult<[u8; 32]> {
+        let mut digest = Sha256::new();
+        digest.update(serde_json::to_vec(request).map_err(|error| invalid(&error.to_string()))?);
+        if let Some(pin) = &request.target_pin {
+            digest.update([1]);
+            digest.update((pin.target_line.len() as u64).to_le_bytes());
+            digest.update(pin.target_line.as_bytes());
+            digest.update(pin.line_index.to_le_bytes());
+        } else {
+            digest.update([0]);
+        }
+        Ok(digest.finalize().into())
+    }
+
     pub fn cancel_requested(&self, key: WorkerJobKey) -> StoreResult<bool> {
         Ok(self
             .lock()?
@@ -383,11 +426,12 @@ impl PreparedCiRuntime {
             return Err(invalid("Package abandonment path or Actor differs"));
         }
         let mut state = self.lock()?;
+        let request_fingerprint = Self::abandonment_fingerprint(request)?;
         let Some(execution) = state.executions.get(&key) else {
             return Ok(PackageAbandonState::Unknown);
         };
         if let Some(previous) = &execution.abandonment {
-            if previous.request != *request {
+            if previous.request_fingerprint != request_fingerprint {
                 return Err(invalid("Package abandonment request changed during retry"));
             }
             return Ok(if previous.cleaned {
@@ -396,28 +440,34 @@ impl PreparedCiRuntime {
                 PackageAbandonState::Abandoning
             });
         }
-        if execution
-            .source
+        let source = execution.source()?;
+        if let Some(pin) = &request.target_pin {
+            let original = source.target_line_index().ok_or_else(|| {
+                invalid(
+                    "TARGET_BINDING_UNAVAILABLE: original package target identity is unavailable",
+                )
+            })?;
+            pin.require(&source.target().target_line, original)
+                .map_err(|error| invalid(&error))?;
+        }
+        if source
             .expected_identity(key)
             .map_err(|error| invalid(&error))?
             != request.expected_identity
-            || state
-                .selected
-                .get(&(key.repository_index, execution.source.sha256))
-                != Some(&key)
+            || state.selected.get(&(key.repository_index, source.sha256)) != Some(&key)
         {
             return Err(invalid(
                 "Package abandonment differs from the exact selected Job",
             ));
         }
-        execution.source.verify()?;
+        source.verify()?;
         let execution = state
             .executions
             .get_mut(&key)
             .expect("execution stays locked");
         execution.released = true;
         execution.abandonment = Some(PreparedAbandonment {
-            request: request.clone(),
+            request_fingerprint,
             stopped: false,
             cleaned: false,
         });
@@ -451,14 +501,21 @@ impl PreparedCiRuntime {
         if abandonment.cleaned {
             return Ok(PackageAbandonState::Abandoned);
         }
-        if abandonment.stopped && cleanup(&execution.source) {
-            abandonment.cleaned = true;
+        if !abandonment.stopped || !cleanup(execution.source()?) {
+            return Ok(PackageAbandonState::Abandoning);
         }
-        Ok(if abandonment.cleaned {
-            PackageAbandonState::Abandoned
-        } else {
-            PackageAbandonState::Abandoning
-        })
+        let source = execution.source.take().expect("cleaned source");
+        let selection = (key.repository_index, source.sha256);
+        execution.evidence = None;
+        execution.success_order = None;
+        execution.actions = Vec::new();
+        execution.committed_result = None;
+        execution.reprepare_origins.clear();
+        execution.abandonment.as_mut().expect("abandonment").cleaned = true;
+        if state.selected.get(&selection) == Some(&key) {
+            state.selected.remove(&selection);
+        }
+        Ok(PackageAbandonState::Abandoned)
     }
 
     pub fn selected_job(
@@ -487,7 +544,7 @@ impl PreparedCiRuntime {
         state.executions.insert(
             key,
             PreparedCiExecution {
-                source,
+                source: Some(source),
                 evidence: None,
                 success_order: None,
                 released: false,
@@ -506,7 +563,7 @@ impl PreparedCiRuntime {
         self.lock()?
             .executions
             .get(&key)
-            .map(|execution| execution.source.clone())
+            .and_then(|execution| execution.source.clone())
             .ok_or_else(|| {
                 invalid("prepared CI Job has no recoverable managed package association")
             })
@@ -524,13 +581,11 @@ impl PreparedCiRuntime {
             .executions
             .get(&key)
             .ok_or_else(|| invalid("Replacement execution is unavailable"))?;
+        let source = execution.source()?;
         if key == origin
             || key.repository_index != origin.repository_index
             || execution.released
-            || state
-                .selected
-                .get(&(key.repository_index, execution.source.sha256))
-                != Some(&key)
+            || state.selected.get(&(key.repository_index, source.sha256)) != Some(&key)
         {
             return Err(invalid(
                 "Replacement execution is not the unique selected source",
@@ -559,17 +614,15 @@ impl PreparedCiRuntime {
             .executions
             .get(&key)
             .ok_or_else(|| invalid("prepared CI Job has no managed package association"))?;
-        if state
-            .selected
-            .get(&(key.repository_index, execution.source.sha256))
-            != Some(&key)
+        let source = execution.source()?;
+        if state.selected.get(&(key.repository_index, source.sha256)) != Some(&key)
             || execution.released
         {
             return Err(invalid(
                 "prepared CI Job is superseded, rejected or abandoned",
             ));
         }
-        Ok(execution.source.clone())
+        Ok(source.clone())
     }
 
     pub(crate) fn record_result(
@@ -583,10 +636,8 @@ impl PreparedCiRuntime {
             .executions
             .get(&key)
             .ok_or_else(|| invalid("prepared CI completion has no managed source"))?;
-        if state
-            .selected
-            .get(&(key.repository_index, execution.source.sha256))
-            != Some(&key)
+        let source = execution.source()?;
+        if state.selected.get(&(key.repository_index, source.sha256)) != Some(&key)
             || execution.released
         {
             return Err(invalid(
@@ -641,12 +692,21 @@ impl PreparedCiRuntime {
             .executions
             .iter()
             .filter(|(key, _)| key.repository_index == repository_index)
-            .map(|(key, execution)| (*key, execution.source.sha256))
+            .filter_map(|(key, execution)| {
+                execution
+                    .source
+                    .as_ref()
+                    .map(|source| (*key, source.sha256))
+            })
             .collect())
     }
 
     pub fn recoverable_selection(&self, key: WorkerJobKey) -> bool {
         self.require_selected(key).is_ok()
+    }
+
+    pub fn selected_format(&self, key: WorkerJobKey) -> StoreResult<PackageFormat> {
+        Ok(self.require_selected(key)?.format())
     }
 
     /// The caller validates the live Actor and existing review/attestation rules
@@ -687,14 +747,11 @@ impl PreparedCiRuntime {
             .executions
             .get(&key)
             .ok_or_else(|| invalid("Package evidence has no managed execution"))?;
-        if state
-            .selected
-            .get(&(key.repository_index, execution.source.sha256))
-            != Some(&key)
+        let source = execution.source()?;
+        if state.selected.get(&(key.repository_index, source.sha256)) != Some(&key)
             || execution.released
             || !execution.evidence.is_some_and(prepared_ci_passed)
-            || execution
-                .source
+            || source
                 .expected_identity(key)
                 .map_err(|error| invalid(&error))?
                 != request.expected_identity
@@ -703,7 +760,7 @@ impl PreparedCiRuntime {
                 "Package evidence requires the exact selected passed execution",
             ));
         }
-        execution.source.verify()?;
+        source.verify()?;
         for previous in &execution.actions {
             if previous.request.operation == request.operation
                 && previous.actor_index_plus1 == actor_index_plus1
@@ -754,7 +811,7 @@ impl PreparedCiRuntime {
             .executions
             .get_mut(&key)
             .ok_or_else(|| invalid("prepared CI Job is unknown"))?;
-        if execution.source.sha256 != hash {
+        if execution.source()?.sha256 != hash {
             return Err(invalid("prepared CI approval hash differs"));
         }
         execution.released = true;
@@ -775,13 +832,13 @@ impl PreparedCiRuntime {
                 key.repository_index == repository_index
                     && !execution.released
                     && !execution.review_released()
-                    && execution.source.target.target_line == target_line
-                    && execution.source.target.base_snapshot_id == base_snapshot_id
                     && execution.success_order.is_some()
-                    && state
-                        .selected
-                        .get(&(key.repository_index, execution.source.sha256))
-                        == Some(key)
+                    && execution.source.as_ref().is_some_and(|source| {
+                        source.target.target_line == target_line
+                            && source.target.base_snapshot_id == base_snapshot_id
+                            && state.selected.get(&(key.repository_index, source.sha256))
+                                == Some(key)
+                    })
             })
             .min_by_key(|(_, execution)| execution.success_order)
             .map(|(key, _)| *key))
@@ -804,7 +861,7 @@ impl PreparedCiRuntime {
             .executions
             .get(&key)
             .ok_or_else(|| invalid("prepared finish has no recoverable execution"))?;
-        let source = execution.source.clone();
+        let source = execution.source()?.clone();
         if execution.review_released() {
             return Err(invalid("PACKAGE_REVIEW_BLOCKED"));
         }
@@ -824,13 +881,16 @@ impl PreparedCiRuntime {
                 candidate.repository_index == key.repository_index
                     && !execution.released
                     && !execution.review_released()
-                    && execution.source.target.target_line == source.target.target_line
-                    && execution.source.target.base_snapshot_id == source.target.base_snapshot_id
                     && execution.success_order.is_some()
-                    && state
-                        .selected
-                        .get(&(candidate.repository_index, execution.source.sha256))
-                        == Some(candidate)
+                    && execution.source.as_ref().is_some_and(|candidate_source| {
+                        candidate_source.target.target_line == source.target.target_line
+                            && candidate_source.target.base_snapshot_id
+                                == source.target.base_snapshot_id
+                            && state
+                                .selected
+                                .get(&(candidate.repository_index, candidate_source.sha256))
+                                == Some(candidate)
+                    })
             })
             .min_by_key(|(_, execution)| execution.success_order)
             .map(|(key, _)| *key);
@@ -847,8 +907,11 @@ impl PreparedCiRuntime {
         // leaves them eligible, and a failed operation changes no priority.
         for (candidate, execution) in &mut state.executions {
             if candidate.repository_index == key.repository_index
-                && execution.source.target.target_line == source.target.target_line
-                && execution.source.target.base_snapshot_id == source.target.base_snapshot_id
+                && execution.source.as_ref().is_some_and(|candidate_source| {
+                    candidate_source.target.target_line == source.target.target_line
+                        && candidate_source.target.base_snapshot_id
+                            == source.target.base_snapshot_id
+                })
             {
                 execution.released = true;
             }
@@ -865,9 +928,12 @@ impl PreparedCiRuntime {
     /// Observe only this process's committed owner. Retained files alone never
     /// reconstruct authority after RAM loss, nor grant broad orphan deletion.
     pub fn committed_source(&self, key: WorkerJobKey) -> StoreResult<Option<ManagedCiPackage>> {
-        Ok(self.lock()?.executions.get(&key).and_then(|execution| {
-            (execution.committed && execution.released).then(|| execution.source.clone())
-        }))
+        Ok(self
+            .lock()?
+            .executions
+            .get(&key)
+            .filter(|execution| execution.committed && execution.released)
+            .and_then(|execution| execution.source.clone()))
     }
 
     /// Keep only the original native response in the existing volatile owner.
@@ -886,7 +952,7 @@ impl PreparedCiRuntime {
         if result["expected_identity"]
             != serde_json::to_value(
                 execution
-                    .source
+                    .source()?
                     .expected_identity(key)
                     .map_err(|error| invalid(&error))?,
             )
@@ -950,11 +1016,9 @@ impl PreparedCiRuntime {
             return Ok(false);
         }
         let mut state = self.lock()?;
-        if state
-            .executions
-            .get(&key)
-            .is_some_and(|execution| execution.committed && execution.source == source)
-        {
+        if state.executions.get(&key).is_some_and(|execution| {
+            execution.committed && execution.source.as_ref() == Some(&source)
+        }) {
             let execution = state.executions.get_mut(&key).expect("committed owner");
             execution.cleanup_complete = true;
             if execution.committed_result.is_none() {

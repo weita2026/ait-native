@@ -91,7 +91,82 @@ impl SessionHost for Host {
         }
     }
 }
-fn fixture() -> (TempDir, RepoRuntime) {
+#[test]
+fn deferred_provider_bindings_cannot_reuse_codex_role_evidence_or_preparation() {
+    for executable in ["claude", "opencode"] {
+        let (_temp, repo) = fixture();
+        let before = sessions::current(&repo, 2).unwrap();
+        let role = roles::load(&repo, 1).unwrap();
+        single_team::assign_for_executable(
+            &repo.binary_db_stores::<1>().local_db(),
+            2,
+            &before,
+            1,
+            "same-native-id",
+            Path::new(executable),
+        )
+        .unwrap();
+        let bound = sessions::current(&repo, 2).unwrap();
+        let receipt =
+            sessions::loaded_record(&repo.authoritative_repo_root(), 2, &bound.session, &role);
+        assert!(!sessions::receipt_matches(&receipt, &bound, 2, &role));
+        let operational = repo
+            .authoritative_repo_root()
+            .join(".ait/team-session-bootstrap");
+        fs::create_dir_all(&operational).unwrap();
+        fs::write(operational.join("agent-2.role-loaded"), receipt.to_string()).unwrap();
+        let contacts = directory(&repo).unwrap();
+        let member = contacts["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["agent_index"] == 2)
+            .unwrap();
+        assert_eq!(member["provider"], executable);
+        assert_eq!(member["role_reload_status"], "pending");
+        assert!(member["loaded_role_revision_index"].is_null());
+        let mut host = Host::default();
+        assert!(sessions::ensure_with_host(&repo, &mut host, 2, None)
+            .unwrap_err()
+            .contains("unsupported"));
+        assert_eq!((host.creates, host.injects), (0, 0));
+        assert_eq!(sessions::current(&repo, 2).unwrap(), bound);
+        let mut codex = bound.clone();
+        codex.provider = ait_core::agent_binary_db::SessionProvider::Codex;
+        assert!(sessions::receipt_matches(&receipt, &codex, 2, &role));
+        for key in ["session_id", "role_index", "revision"] {
+            let mut stale = receipt.clone();
+            stale[key] = json!("wrong");
+            assert!(!sessions::receipt_matches(&stale, &codex, 2, &role));
+        }
+        let owner = sessions::current(&repo, 0).unwrap();
+        single_team::assign_for_executable(
+            &repo.binary_db_stores::<1>().local_db(),
+            0,
+            &owner,
+            0,
+            "deferred-owner",
+            Path::new(executable),
+        )
+        .unwrap();
+        use crate::team_remote::CoordinatorSource as _;
+        let query = crate::team_remote::ContactQuery {
+            repository_root: repo.authoritative_repo_root(),
+            task_id: "fixture-task".into(),
+            scope: crate::team_remote::FinishScope::Local,
+        };
+        assert!(matches!(
+            CoordinatorSource.resolve(&query),
+            Err(crate::team_remote::ContactUnavailable::MissingBinding)
+        ));
+    }
+}
+
+pub(crate) fn role_context(repo: &RepoRuntime, index: u32, role: u32) -> String {
+    sessions::context(repo, index, &roles::load(repo, role).unwrap()).unwrap()
+}
+
+pub(crate) fn fixture() -> (TempDir, RepoRuntime) {
     let temp = TempDir::new().unwrap();
     init_repo(&InitRequest {
         root: temp.path().to_path_buf(),
@@ -107,6 +182,58 @@ fn fixture() -> (TempDir, RepoRuntime) {
     roles::initialize(&repo).unwrap();
     single_team::ensure_pool(&repo.binary_db_stores::<1>().local_db()).unwrap();
     (temp, repo)
+}
+
+#[test]
+fn legacy_contacts_and_session_noop_do_not_grow_then_refresh_enables_the_100th_seat() {
+    use ait_core::agent_binary_db::agents_file;
+    use ait_core::binary_db::{BinaryDbCommandScope, BinaryDbWriteTxn, BinaryFileId};
+    let (_temp, repo) = fixture();
+    let db = repo.binary_db_stores::<1>().local_db();
+    let mut host = Host::default();
+    sessions::ensure_with_host(&repo, &mut host, 2, None).unwrap();
+    // A legitimate Codex-only layout-1, 50-seat authority. Leave payload bytes
+    // untouched; unreferenced suffix bytes do not select a file layout.
+    let mut write = BinaryDbWriteTxn::begin(&db, BinaryDbCommandScope::General).unwrap();
+    let mut legacy = 1u32.to_le_bytes().to_vec();
+    for index in 0..50 {
+        let row = write.read_record(agents_file(), index).unwrap();
+        assert!(matches!(row[1], 0 | 1));
+        legacy.extend(row);
+    }
+    write
+        .commit_with_atomic_file_replacement(
+            BinaryFileId::new("agents.bin", 1, 16),
+            &legacy,
+            "legacy-pool-fixture",
+        )
+        .unwrap();
+    drop(write);
+    let authority = repo.authoritative_repo_root().join(".ait/binary-db");
+    let payload = fs::read(authority.join("agents_payload.bin")).unwrap();
+    assert_eq!(directory(&repo).unwrap()["mutated"], false);
+    sessions::ensure_with_host(&repo, &mut host, 2, None).unwrap();
+    assert_eq!(fs::read(authority.join("agents.bin")).unwrap(), legacy);
+    assert_eq!(
+        fs::read(authority.join("agents_payload.bin")).unwrap(),
+        payload
+    );
+    assert_eq!((host.creates, host.injects), (1, 1));
+
+    let refresh = synchronize_assets(&repo).unwrap();
+    assert_eq!(refresh["contacts"]["entry_count"], 100);
+    assert_eq!(refresh["contacts"]["added_count"], 50);
+    let grown = fs::read(authority.join("agents.bin")).unwrap();
+    assert_eq!(&grown[..legacy.len()], &legacy);
+    let last = sessions::ensure_with_host(&repo, &mut host, 99, Some(1)).unwrap();
+    assert_eq!(last["name"], "Ada Yonath");
+    assert_eq!(
+        fs::read(authority.join("agents.bin")).unwrap()[..4],
+        2u32.to_le_bytes()
+    );
+    assert_eq!((host.creates, host.injects), (2, 2));
+    assert!(sessions::ensure_with_host(&repo, &mut host, 100, Some(1)).is_err());
+    assert_eq!((host.creates, host.injects), (2, 2));
 }
 
 struct CallerHost {
@@ -620,7 +747,7 @@ fn four_seats_newton_only_dynamic_assignment_and_same_id_reuse() {
         single_team::read(&repo.binary_db_stores::<1>().local_db())
             .unwrap()
             .len(),
-        50
+        100
     );
     for file in [
         "agent_roles.bin",
@@ -697,7 +824,7 @@ fn collaboration_is_delivered_only_in_the_selected_complete_role() {
         assert!(delivered.contains(&body));
         assert!(delivered.contains("without fetching the same files again"));
         assert!(delivered.contains("A new Task alone requires no role reload or session ensure"));
-        assert!(delivered.contains("After compaction re-read applicable AGENTS.md"));
+        assert!(delivered.contains("After compaction re-read applicable repository guidance"));
         assert!(delivered.contains("current work order"));
     }
     assert_eq!(host.injects, 3);

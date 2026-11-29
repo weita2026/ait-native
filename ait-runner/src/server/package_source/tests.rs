@@ -1,4 +1,7 @@
 use super::*;
+use crate::workflow_package::{
+    WORKFLOW_PACKAGE_MEDIA_TYPE, WORKFLOW_PACKAGE_V2_MEDIA_TYPE, WorkflowPackageFormat,
+};
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
@@ -7,9 +10,13 @@ use tempfile::TempDir;
 const TOKEN: &str = "00112233445566778899aabbccddeeff";
 
 fn claim(hash: &str) -> BinaryClaim {
+    claim_with_kind(hash, "workflow_package")
+}
+
+fn claim_with_kind(hash: &str, kind: &str) -> BinaryClaim {
     let key = WorkerJobKey::new(RepositoryIndex::new(4), WorkerJobIndex::new(0));
     let request = NativeJobRequest::parse_bounded(&serde_json::to_vec(&json!({
-        "contract":NATIVE_JOB_CONTRACT,"source":{"kind":"workflow_package","repository_index":4,
+        "contract":NATIVE_JOB_CONTRACT,"source":{"kind":kind,"repository_index":4,
             "package_hash":hash,"base_snapshot_id":"SNP-000000000001","revision_snapshot_id":"SNP-000000000003"},
         "command":{"argv":["./ci/run"]}
     })).unwrap()).unwrap();
@@ -22,21 +29,11 @@ fn claim(hash: &str) -> BinaryClaim {
 }
 
 fn reference(claim: &BinaryClaim) -> WorkflowPackageReference {
-    let SourceSpec::WorkflowPackage {
-        package_hash,
-        base_snapshot_id,
-        revision_snapshot_id,
-        ..
-    } = &claim.request.source
-    else {
-        unreachable!()
-    };
-    WorkflowPackageReference {
-        key: claim.proof.key(),
-        package_hash: package_hash.clone(),
-        base_snapshot_id: base_snapshot_id.clone(),
-        revision_snapshot_id: revision_snapshot_id.clone(),
-    }
+    claim
+        .request
+        .source
+        .workflow_package_reference(claim.proof.key())
+        .unwrap()
 }
 
 type Request = (String, Vec<(String, String)>, Vec<u8>);
@@ -158,6 +155,48 @@ fn package_get_carries_exact_claim_proof_and_accepts_original_bytes_without_snap
             .map(|(_, value)| value.as_str())
             .collect();
         assert_eq!(values, vec![value], "{name}");
+    }
+}
+
+#[test]
+fn mixed_claim_accepts_only_v2_media_with_the_same_original_proof() {
+    let bytes = b"mixed package bytes";
+    let hash = format!("{:x}", Sha256::digest(bytes));
+    let claim = claim_with_kind(&hash, "workflow_package_v2");
+    let reference = reference(&claim);
+    assert_eq!(reference.format, WorkflowPackageFormat::V2);
+    for media in [WORKFLOW_PACKAGE_MEDIA_TYPE, WORKFLOW_PACKAGE_V2_MEDIA_TYPE] {
+        let mut reply = headers(&hash);
+        reply[0].1 = media.into();
+        let (url, server) = server(200, reply, bytes.to_vec());
+        let client = ServerClient::new(&url, None).unwrap();
+        let control = ExecutionControl::default();
+        let provider = ClaimedSourceProvider {
+            client: &client,
+            claim: &claim,
+            control: &control,
+        };
+        let root = TempDir::new().unwrap();
+        let destination = root.path().join("source");
+        let mut wrong = reference.clone();
+        wrong.format = WorkflowPackageFormat::V1;
+        assert!(matches!(
+            provider.download_workflow_package(&wrong, &destination, 100),
+            Err(RunnerError::InvalidRequest(_))
+        ));
+        let result = provider.download_workflow_package(&reference, &destination, 100);
+        assert_eq!(result.is_ok(), media == WORKFLOW_PACKAGE_V2_MEDIA_TYPE);
+        let (_, headers, _) = server.join().unwrap();
+        assert!(
+            headers
+                .iter()
+                .any(|(key, value)| key == "accept" && value == WORKFLOW_PACKAGE_V2_MEDIA_TYPE)
+        );
+        assert!(
+            headers
+                .iter()
+                .any(|(key, value)| key == "x-ait-worker-lease-token" && value == TOKEN)
+        );
     }
 }
 

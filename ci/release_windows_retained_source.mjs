@@ -6,6 +6,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { installedCoreCases, requireExecutedCoreCase } from "./release_core_installed_cases.mjs";
 
 export const SERVER_CASES = [
   "package_restart_reprepares_same_sealed_mode_with_new_ci_and_agent_review",
@@ -23,12 +24,19 @@ export const WINDOWS_OWNER_CASES = [
   "windows_empty_cleanup_is_atomic_and_preserves_inserted_files_and_active_handles",
 ];
 export const CORE_CASE = "reviewed_routed_server_restart_reprepares_the_original_sealed_candidate";
+export const CORE_GITLESS_CASE = "native_lifecycle_preserves_content_history_and_cleanup_without_git";
 export const CORE_EDIT_ROOT_PREFIX = "task_worktree_layout::tests::explicit_task_edit_root_";
 export const CORE_CLEANUP_PREFIX = "primitives::worktree::cleanup::tests::directory_link_cleanup_";
 export const FIXTURE_LOCAL_FINISH_PREFIX = "fixture_local_finish_";
 export const CORE_WORKSPACE_LOCK_CASE = "workspace_lock::tests::nested_rust_workspace_command_borrows_outer_lock";
 export const CORE_WORKSPACE_LOCK_PREFIX = "workspace_lock::tests::";
 export const CORE_WINDOWS_CI_FIXTURE_CASE = "routed_resume::windows_ci_entry_checks_proof_from_normal_and_verbatim_workspaces";
+export const CORE_WINDOWS_CONFIG_CASES = [
+  "config_surface::tests::config_mutation_holds_exclusive_ownership_through_validation_and_write",
+  "config_surface::tests::config_mutations_respect_shared_cleanup_and_exclusive_provisioning_guards",
+  "config_surface::tests::config_mutation_reuses_the_config_inode_across_repeated_set_and_unset",
+  "config_surface::tests::config_validation_and_write_errors_preserve_original_bytes_and_release_lock",
+];
 const CORE_WORKSPACE_LOCK_CASES = [
   "workspace_command_lock_path_matches_hash_contract_shape",
   "workspace_command_lock_records_metadata_after_blocking_acquire",
@@ -65,9 +73,9 @@ export function requirePassedCase(stdout, name) {
     `native case did not execute and pass: ${name}; ignored/zero-test output is not a pass`);
 }
 
-export function runSingleCargoCase(flags, name) {
+export function runSingleCargoCase(flags, name, { nocapture = false } = {}) {
   const result = spawnSync("cargo", ["test", "--locked", ...flags, name,
-    "--", "--exact", "--test-threads=1", "--color", "never"],
+    "--", "--exact", ...(nocapture ? ["--nocapture"] : []), "--test-threads=1", "--color", "never"],
     { encoding: "utf8", maxBuffer: 32 * 1024 * 1024 });
   process.stdout.write(result.stdout ?? "");
   process.stderr.write(result.stderr ?? "");
@@ -160,6 +168,48 @@ export function runCoreWindowsCiFixtureCase(cargo, manifest) {
   assert.equal((stdout.match(/^test result:/gm) ?? []).length, 1, "Windows CI fixture needs one complete summary");
   assert(/^test result: ok\. 1 passed; 0 failed; 0 ignored;/m.test(stdout),
     "Windows CI fixture must execute once with zero ignored");
+}
+
+export function runCoreWindowsConfigCases(cargo, manifest) {
+  const flags = ["-p", "ait-cli", "--lib"];
+  for (const [index, name] of CORE_WINDOWS_CONFIG_CASES.entries()) {
+    const label = `core-windows-config-${index + 1}`;
+    const listing = cargo(`${label}-case-list`, manifest,
+      [...flags, name, "--", "--exact", "--list"]);
+    assert.equal(selectNativeCase(listing, name), name, `require the exact Windows config identity: ${name}`);
+    assert.equal((listing.match(/: test\r?$/gm) ?? []).length, 1,
+      `Windows config listing must contain exactly one case: ${name}`);
+    const stdout = cargo(label, manifest,
+      [...flags, name, "--", "--exact", "--test-threads=1", "--color", "never"]);
+    requirePassedCase(stdout, name);
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    assert.equal((stdout.match(new RegExp(`^test ${escaped} \\.\\.\\. ok\\r?$`, "gm")) ?? []).length, 1,
+      `Windows config case must pass once: ${name}`);
+    assert.equal((stdout.match(/^test result:/gm) ?? []).length, 1,
+      `Windows config case needs one complete summary: ${name}`);
+    assert(/^test result: ok\. 1 passed; 0 failed; 0 ignored;/m.test(stdout),
+      `Windows config case must execute once with zero ignored: ${name}`);
+  }
+}
+
+export function runCoreGitlessCase(cargo, manifest) {
+  const flags = ["-p", "ait-cli", "--test", "workflow_recovery_cli"];
+  const listing = cargo("core-gitless-case-list", manifest,
+    [...flags, CORE_GITLESS_CASE, "--", "--exact", "--list"]);
+  assert.equal(selectNativeCase(listing, CORE_GITLESS_CASE), CORE_GITLESS_CASE,
+    "require the exact reviewed Git-free lifecycle identity");
+  assert.equal((listing.match(/: test\r?$/gm) ?? []).length, 1,
+    "Git-free lifecycle listing must contain exactly one case");
+  const stdout = cargo("core-gitless-lifecycle", manifest,
+    [...flags, CORE_GITLESS_CASE, "--", "--exact", "--test-threads=1", "--nocapture", "--color", "never"]);
+  requirePassedCase(stdout, CORE_GITLESS_CASE);
+  assert.equal((stdout.match(/^test .+ \.\.\. (?:ok|FAILED|ignored)\r?$/gm) ?? []).length, 1,
+    "Git-free lifecycle case must execute exactly once");
+  assert.equal((stdout.match(/^test result:/gm) ?? []).length, 1,
+    "Git-free lifecycle case needs one complete summary");
+  assert(/^test result: ok\. 1 passed; 0 failed; 0 ignored;/m.test(stdout),
+    "Git-free lifecycle case must execute once with zero ignored");
+  return stdout;
 }
 
 function nativeCommandEvent(descriptor, event, detail) {
@@ -411,65 +461,158 @@ function startWindowsObservation({ label, logs, descriptor, env, budgetMs }) {
 }
 
 function nativeContext({ target, root, logs }) {
-  const arches = { "x86_64-pc-windows-msvc": "x64", "aarch64-pc-windows-msvc": "arm64" };
-  assert.equal(process.platform, "win32", "actual native Windows execution is required");
-  assert.equal(process.arch, arches[target], "Node host architecture must match the selected Windows lane");
-  assert(arches[target] && path.isAbsolute(root) && path.isAbsolute(logs));
-  assert(!existsSync(logs), "preserve the original attempt's logs"); mkdirSync(logs, { recursive: true });
-  const env = { ...process.env };
-  // Leave time for the existing always-upload step before the 120-minute job
-  // limit. Every command shares this budget; a new command never resets it.
-  const deadline = Date.now() + 90 * 60 * 1000;
-  function run(label, command, argv) {
-    writeFileSync(path.join(logs, label + ".argv"), [command, ...argv].join("\n") + "\n");
-    const stdoutFile = path.join(logs, label + ".stdout"), stderrFile = path.join(logs, label + ".stderr");
-    const lockCase = label === "core-workspace-lock-reentry";
-    const shortCase = lockCase || label === "core-windows-ci-fixture";
-    const observe = lockCase || /^core-fixture-local-finish-case-[12]$/.test(label);
-    const cleanupReserve = observe ? 30000 : 0;
-    const timeout = Math.min(deadline - Date.now() - cleanupReserve, shortCase ? 120000 : observe ? 10 * 60 * 1000 : Infinity);
-    if (timeout <= 0) {
-      writeFileSync(stdoutFile, "");
-      writeFileSync(stderrFile, "Native retained-source execution budget exhausted before command launch\n");
-      throw new Error(`${label}: native retained-source execution budget exhausted`);
+  try {
+    const arches = { "x86_64-pc-windows-msvc": "x64", "aarch64-pc-windows-msvc": "arm64" };
+    assert.equal(process.platform, "win32", "actual native Windows execution is required");
+    assert.equal(process.arch, arches[target], "Node host architecture must match the selected Windows lane");
+    assert(arches[target] && path.isAbsolute(root) && path.isAbsolute(logs));
+    assert(!existsSync(logs), "preserve the original attempt's logs"); mkdirSync(logs, { recursive: true });
+    const env = { ...process.env };
+    // Leave time for the existing always-upload step before the 120-minute job
+    // limit. Every command shares this budget; a new command never resets it.
+    const deadline = Date.now() + 90 * 60 * 1000;
+    function run(label, command, argv) {
+      writeFileSync(path.join(logs, label + ".argv"), [command, ...argv].join("\n") + "\n");
+      const stdoutFile = path.join(logs, label + ".stdout"), stderrFile = path.join(logs, label + ".stderr");
+      const lockCase = label === "core-workspace-lock-reentry";
+      const shortCase = lockCase || label === "core-windows-ci-fixture";
+      const observe = lockCase || /^core-fixture-local-finish-case-[12]$/.test(label);
+      const cleanupReserve = observe ? 30000 : 0;
+      const timeout = Math.min(deadline - Date.now() - cleanupReserve, shortCase ? 120000 : observe ? 10 * 60 * 1000 : Infinity);
+      if (timeout <= 0) {
+        writeFileSync(stdoutFile, "");
+        writeFileSync(stderrFile, "Native retained-source execution budget exhausted before command launch\n");
+        throw new Error(`${label}: native retained-source execution budget exhausted`);
+      }
+      const descriptors = [];
+      let result;
+      let stopObservation = () => {};
+      try {
+        descriptors.push(openSync(stdoutFile, "wx"));
+        descriptors.push(openSync(stderrFile, "wx"));
+        nativeCommandEvent(descriptors[1], "launch-requested", { label, parent_pid: process.pid, command, argv, timeout_ms: timeout });
+        if (observe) stopObservation = startWindowsObservation({ label, logs, descriptor: descriptors[1], env, budgetMs: timeout });
+        const remaining = Math.min(deadline - Date.now() - cleanupReserve, timeout);
+        if (remaining <= 0) throw new Error(`${label}: native retained-source execution budget exhausted before launch`);
+        const started = Date.now();
+        result = spawnSync(command, argv, { cwd: root, env, encoding: "utf8", timeout: remaining,
+          stdio: ["ignore", ...descriptors] });
+        nativeCommandEvent(descriptors[1], "command-returned", { label, pid: result.pid, status: result.status,
+          signal: result.signal, error: result.error ? String(result.error) : null, elapsed_ms: Date.now() - started });
+      } finally {
+        try { stopObservation(); } finally { for (const descriptor of descriptors) closeSync(descriptor); }
+      }
+      if (result.error) appendFileSync(stderrFile, "\n" + String(result.error) + "\n");
+      if (result.status !== 0 || result.error || result.signal) {
+        const failure = new Error(`${label} failed; outer command exit: ${result.status ?? "unavailable"}; original output: ${logs}`,
+          { cause: result });
+        failure.code = Number.isInteger(result.status) && !result.error && !result.signal
+          ? "ERR_NATIVE_COMMAND_EXIT" : "ERR_NATIVE_COMMAND_FATAL";
+        throw failure;
+      }
+      return readFileSync(stdoutFile, "utf8");
     }
-    const descriptors = [];
-    let result;
-    let stopObservation = () => {};
-    try {
-      descriptors.push(openSync(stdoutFile, "wx"));
-      descriptors.push(openSync(stderrFile, "wx"));
-      nativeCommandEvent(descriptors[1], "launch-requested", { label, parent_pid: process.pid, command, argv, timeout_ms: timeout });
-      if (observe) stopObservation = startWindowsObservation({ label, logs, descriptor: descriptors[1], env, budgetMs: timeout });
-      const remaining = Math.min(deadline - Date.now() - cleanupReserve, timeout);
-      assert(remaining > 0, `${label}: native retained-source execution budget exhausted before launch`);
-      const started = Date.now();
-      result = spawnSync(command, argv, { cwd: root, env, encoding: "utf8", timeout: remaining,
-        stdio: ["ignore", ...descriptors] });
-      nativeCommandEvent(descriptors[1], "command-returned", { label, pid: result.pid, status: result.status,
-        signal: result.signal, error: result.error ? String(result.error) : null, elapsed_ms: Date.now() - started });
-    } finally {
-      try { stopObservation(); } finally { for (const descriptor of descriptors) closeSync(descriptor); }
-    }
-    if (result.error) appendFileSync(stderrFile, "\n" + String(result.error) + "\n");
-    assert.equal(result.status, 0, `${label} failed; original output: ${logs}`);
-    return readFileSync(stdoutFile, "utf8");
+    const rust = run("native-rust-host", "rustc", ["-vV"]);
+    assert.equal(/^host: (.+)$/m.exec(rust)?.[1].trim(), target, "cross-compilation is not native evidence");
+    const targetDir = logs + "-cargo-target";
+    env.CARGO_BUILD_BUILD_DIR = logs + "-cargo-build";
+    const cargo = (label, manifest, flags) => run(label, "cargo", ["test", "--locked", "--manifest-path", manifest,
+      "--target", target, "--target-dir", targetDir, ...flags]);
+    return { target, root, env, run, targetDir, cargo };
+  } catch (error) {
+    throw new Error(`${error.message}; all ${installedCoreCases.length} Core acceptance selectors unreached during host/context setup`,
+      { cause: error });
   }
-  const rust = run("native-rust-host", "rustc", ["-vV"]);
-  assert.equal(/^host: (.+)$/m.exec(rust)?.[1].trim(), target, "cross-compilation is not native evidence");
-  const targetDir = logs + "-cargo-target";
-  env.CARGO_BUILD_BUILD_DIR = logs + "-cargo-build";
-  const cargo = (label, manifest, flags) => run(label, "cargo", ["test", "--locked", "--manifest-path", manifest,
-    "--target", target, "--target-dir", targetDir, ...flags]);
-  return { target, root, env, run, targetDir, cargo };
 }
 
-function executeCases({ target, root, env, run, targetDir, cargo }) {
+function runCoreAcceptancePrerequisite({ target, root, env, run, targetDir, cargo }) {
+  const coreManifest = path.join(root, "ait-core/rust/Cargo.toml");
+  const ciRoot = env.TEST_SERVER_CI_RAM_ROOT;
+  const keys = ["AIT_TEST_CLI_BIN", "TEST_REVIEWED_SERVER_BIN", "TEST_NATIVE_RUNNER_BIN", "TEST_SERVER_CI_RAM_ROOT"];
+  const prior = keys.map(key => env[key]);
+  const pairedKeys = keys.slice(1);
+  const failures = [];
+  let unreachedIndex = 0;
+  try {
+    assert(ciRoot && path.isAbsolute(ciRoot) && statSync(ciRoot).isDirectory(),
+      "native Windows CI runtime root TEST_SERVER_CI_RAM_ROOT is unavailable; qualification remains HOLD");
+    for (const key of keys) delete env[key];
+    for (const [label, manifest, pkg, bin] of [
+      ["core-native-build", coreManifest, "ait-cli", "ait-cli"],
+      ["server-native-build", path.join(root, "ait-server/rust/Cargo.toml"), "ait-server", "ait-server"],
+      ["runner-native-build", path.join(root, "ait-runner/Cargo.toml"), "ait-runner", "ait-runner"],
+    ]) run(label, "cargo", ["build", "--locked", "--manifest-path", manifest, "-p", pkg, "--bin", bin,
+      "--target", target, "--target-dir", targetDir]);
+    const binaries = ["ait-cli", "ait-server", "ait-runner"].map(bin => path.join(targetDir, target, `debug/${bin}.exe`));
+    for (const binary of binaries) assert(path.isAbsolute(binary) && statSync(binary).isFile(),
+      "matching current native QA executable is unavailable; qualification remains HOLD");
+    env.AIT_TEST_CLI_BIN = binaries[0];
+    for (const [index, [test, selector, mode]] of installedCoreCases.entries()) {
+      unreachedIndex = index;
+      for (const key of pairedKeys) delete env[key];
+      if (mode === "paired") Object.assign(env, { TEST_REVIEWED_SERVER_BIN: binaries[1],
+        TEST_NATIVE_RUNNER_BIN: binaries[2], TEST_SERVER_CI_RAM_ROOT: ciRoot });
+      let outputReady = false;
+      const caseCargo = (label, manifest, flags) => {
+        outputReady = false;
+        const executing = !flags.includes("--list");
+        try {
+          const stdout = cargo(label, manifest, flags);
+          outputReady = true;
+          if (executing) unreachedIndex = index + 1;
+          return stdout;
+        } catch (error) {
+          // Listing compiles the harness. Its failed build/setup cannot count
+          // as an ordinary completed selector invocation.
+          if (executing && error.code === "ERR_NATIVE_COMMAND_EXIT") outputReady = true;
+          if (executing && (error.code === "ERR_NATIVE_COMMAND_EXIT" || error.cause?.pid > 0)) unreachedIndex = index + 1;
+          throw error;
+        }
+      };
+      try {
+        let stdout;
+        if (selector === CORE_GITLESS_CASE && test === "workflow_recovery_cli") {
+          stdout = runCoreGitlessCase(caseCargo, coreManifest);
+        } else {
+          const label = `core-acceptance-${index + 1}`;
+          const flags = ["-p", "ait-cli", "--test", test, selector, "--", "--exact",
+            ...(mode === "paired" ? ["--ignored"] : [])];
+          const listing = caseCargo(`${label}-case-list`, coreManifest, [...flags, "--list"]);
+          assert.equal(selectNativeCase(listing, selector), selector, "require the exact Core acceptance identity");
+          assert.equal((listing.match(/: test\r?$/gm) ?? []).length, 1, "Core acceptance listing must contain exactly one case");
+          stdout = caseCargo(label, coreManifest, [...flags, "--test-threads=1", "--nocapture", "--color", "never"]);
+        }
+        requireExecutedCoreCase(stdout, selector);
+        assert.equal((stdout.match(/^test .+ \.\.\. (?:ok|FAILED|ignored)\r?$/gm) ?? []).length, 1,
+          "Core acceptance case must execute exactly once");
+      } catch (error) {
+        if (!outputReady) throw error;
+        failures.push(`${test}/${selector}: ${error.message}`);
+      }
+      unreachedIndex = index + 1;
+    }
+  } catch (error) {
+    const unreached = installedCoreCases.slice(unreachedIndex).map(([test, selector]) => `${test}/${selector}`);
+    throw new Error(`${error.message}\nCore acceptance interrupted; unreached (${unreached.length}): ${unreached.join(", ") || "none"}` +
+      (failures.length ? `\nEarlier selector failures (${failures.length}):\n${failures.join("\n")}` : ""), { cause: error });
+  }
+  finally {
+    for (const [index, key] of keys.entries()) {
+      if (prior[index] === undefined) delete env[key];
+      else env[key] = prior[index];
+    }
+  }
+  if (failures.length) throw new Error(`Core acceptance group failed (${failures.length}/${installedCoreCases.length} selectors):\n` +
+    failures.join("\n") + "\nOuter Cargo exits remain in the original diagnostics; private Core worker inner CLI exit is unavailable.");
+}
+
+function executeCases({ root, cargo }) {
   const serverManifest = path.join(root, "ait-server/rust/Cargo.toml");
   const coreManifest = path.join(root, "ait-core/rust/Cargo.toml");
   runCoreEditRootCases(cargo, coreManifest);
   runCoreCloseoutPrerequisites(cargo, coreManifest);
   runCoreWindowsCiFixtureCase(cargo, coreManifest);
+  runCoreWindowsConfigCases(cargo, coreManifest);
   const serverFlags = ["-p", "ait-server", "--lib"];
   const serverList = cargo("server-native-case-list", serverManifest, [...serverFlags, "--", "--list"]);
   const serverNames = SERVER_CASES.map(name => selectNativeCase(serverList, name));
@@ -482,29 +625,15 @@ function executeCases({ target, root, env, run, targetDir, cargo }) {
         [...flags, names[index], "--", "--exact", "--test-threads=1", "--color", "never"]), names[index]);
     }
   }
-  const coreFlags = ["-p", "ait-cli", "--test", "workflow_package_accepted_retry_cli"];
-  const coreList = cargo("core-native-case-list", coreManifest, [...coreFlags, "--", "--list"]);
-  const coreName = selectNativeCase(coreList, CORE_CASE);
-  const ciRoot = env.TEST_SERVER_CI_RAM_ROOT;
-  assert(ciRoot && path.isAbsolute(ciRoot) && statSync(ciRoot).isDirectory(),
-    "native Windows CI runtime root TEST_SERVER_CI_RAM_ROOT is unavailable; qualification remains HOLD");
-  for (const [label, manifest, pkg, bin] of [
-    ["core-native-build", coreManifest, "ait-cli", "ait-cli"],
-    ["server-native-build", serverManifest, "ait-server", "ait-server"],
-    ["runner-native-build", path.join(root, "ait-runner/Cargo.toml"), "ait-runner", "ait-runner"],
-  ]) run(label, "cargo", ["build", "--locked", "--manifest-path", manifest, "-p", pkg, "--bin", bin,
-    "--target", target, "--target-dir", targetDir]);
-  env.TEST_REVIEWED_SERVER_BIN = path.join(targetDir, target, "debug/ait-server.exe");
-  env.TEST_NATIVE_RUNNER_BIN = path.join(targetDir, target, "debug/ait-runner.exe");
-  requirePassedCase(cargo("core-native-runner-restart", coreManifest,
-    [...coreFlags, coreName, "--", "--exact", "--ignored", "--test-threads=1", "--color", "never"]), coreName);
   process.stdout.write("Native retained-source protocol regressions completed; actual agent and platform qualification gates remain separate.\n");
 }
 
 // Explicit non-release QA runs the same guarded native cases without changing
 // family versions or producing the release qualification carrier.
 export function runNativeWindowsQa(input) {
-  executeCases(nativeContext(input));
+  const context = nativeContext(input);
+  runCoreAcceptancePrerequisite(context);
+  executeCases(context);
 }
 
 function main() {
@@ -513,8 +642,10 @@ function main() {
   const root = input["--source-root"];
   const context = nativeContext({ target: input["--target"], root, logs: input["--output"] });
   const family = JSON.parse(readFileSync(path.join(root, "ait-release-family.json")));
-  if (!requiresRetainedSource(family.family?.version)) {
-    process.stdout.write("Selected earlier family retains its existing Windows init/run scope.\n"); return;
+  const retainedSource = requiresRetainedSource(family.family?.version);
+  runCoreAcceptancePrerequisite(context);
+  if (!retainedSource) {
+    process.stdout.write("Core acceptance prerequisites completed; selected earlier family retains its existing Windows init/run scope.\n"); return;
   }
   executeCases(context);
 }

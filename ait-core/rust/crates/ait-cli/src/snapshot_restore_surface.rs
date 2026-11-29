@@ -36,11 +36,15 @@ fn snapshot_restore_lines_unlocked(
     repo: &RepoRuntime,
     request: &SnapshotRestoreLinesRequest,
 ) -> Result<JsonValue, String> {
-    let snapshot_id = require_non_empty(&request.snapshot_id, "Snapshot ID")?;
+    let snapshot_id = crate::commit_identity::native_commit_id(&require_non_empty(
+        &request.snapshot_id,
+        "Commit ID",
+    )?)?;
+    let public_id = crate::commit_identity::public_commit_id(&snapshot_id);
     let rel_path = normalize_workspace_path(repo, &request.path)?;
     if is_lineage_only_markdown_artifact_path(&rel_path) {
         return Err(format!(
-            "Path {rel_path} is a planning-only Markdown file and cannot be restored from a Snapshot."
+            "Path {rel_path} is a planning-only Markdown file and cannot be restored from a commit."
         ));
     }
 
@@ -49,21 +53,20 @@ fn snapshot_restore_lines_unlocked(
     )?;
     store
         .get_snapshot(&snapshot_id)
-        .map_err(|_| format!("Unknown snapshot: {snapshot_id}"))?;
+        .map_err(|_| format!("Unknown commit: {public_id}"))?;
     let row = store
         .snapshot_tree_path_row(&snapshot_id, &rel_path)?
-        .ok_or_else(|| format!("Path {rel_path} does not exist in snapshot {snapshot_id}."))?;
+        .ok_or_else(|| format!("Path {rel_path} does not exist in commit {public_id}."))?;
     let blob_id = row
         .get("blob_id")
         .and_then(JsonValue::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
-            format!("Snapshot {snapshot_id} path {rel_path} is missing its Blob identity.")
+            format!("Commit {public_id} path {rel_path} is missing its Blob identity.")
         })?;
     let source_bytes = store.read_blob_bytes(blob_id)?;
-    let source_lines =
-        decode_text_lines(&source_bytes, &format!("Snapshot {snapshot_id}:{rel_path}"))?;
+    let source_lines = decode_text_lines(&source_bytes, &format!("Commit {public_id}:{rel_path}"))?;
     let (start_line, end_line) = selected_range(
         source_lines.len(),
         request.line,
@@ -202,11 +205,11 @@ fn selected_range(
         return Err("The selected range must have end >= start.".to_string());
     }
     if total_lines == 0 {
-        return Err("The selected Snapshot file is empty and has no restorable lines.".to_string());
+        return Err("The selected commit file is empty and has no restorable lines.".to_string());
     }
     if end_line > total_lines {
         return Err(format!(
-            "Selected range {start_line}-{end_line} exceeds Snapshot file length {total_lines}."
+            "Selected range {start_line}-{end_line} exceeds commit file length {total_lines}."
         ));
     }
     Ok((start_line, end_line))

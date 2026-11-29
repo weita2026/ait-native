@@ -1277,16 +1277,38 @@ impl<B: BinaryDb, const WRITE_LAYOUT: u32> TaskStore for BinaryDbWorkflowStore<B
     }
 
     fn list_completed_tasks_with_landed_changes(&self) -> PlanStoreResult<Vec<JsonValue>> {
-        let rows = self.read_rows()?;
-        Ok(rows
+        let read = BinaryDbReadTxn::new(&self.db);
+        let rows = self.read_rows_with_access(&read).map_err(storage_error)?;
+        let mut completed = Vec::new();
+        for task in rows
             .tasks
-            .into_values()
+            .values()
             .filter(|task| string_value(task, "status").as_deref() == Some("completed"))
             .filter(|task| {
                 task.get("local_finish")
                     .is_some_and(|value| !value.is_null())
             })
-            .collect())
+        {
+            let id = required_row_text(task, "task_id", "Task").map_err(storage_error)?;
+            let index = self.task_index_for_id(&rows, &id)?;
+            let receipt = TaskLandIndexRecord::decode(
+                &read
+                    .read_record(Self::task_land_index_file(), index)
+                    .map_err(storage_error)?,
+            )
+            .map_err(storage_error)?;
+            let ordinal = receipt
+                .latest_land_index_plus1
+                .checked_sub(1)
+                .ok_or_else(|| {
+                    PlanStoreError::Invalid("Completed Task has no native receipt position".into())
+                })?;
+            completed.push((ordinal, task.clone()));
+        }
+        // Whole-second timestamps and Task creation order cannot order finishes
+        // that occur in the same tick. Native Land positions already can.
+        completed.sort_by_key(|(ordinal, _)| *ordinal);
+        Ok(completed.into_iter().map(|(_, task)| task).collect())
     }
 
     fn get_task(&self, task_id: &str) -> PlanStoreResult<JsonValue> {

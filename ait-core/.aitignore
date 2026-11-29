@@ -1,4 +1,4 @@
-# Mirror repo-local Git ignore rules that ait snapshot and status should honor.
+# Repository-local rules for ait commit and status.
 .ait/agent-runtime/*.env
 build/
 dist/

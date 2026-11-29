@@ -44,6 +44,7 @@ fn start(
     edit: &Path,
     progress: Option<&mut TaskStartProgressEmitter<'_>>,
 ) -> Result<JsonValue, String> {
+    let base = local_line_head_snapshot_id(repo, "main")?;
     task_start_bootstrap_created_records_with_progress(
         repo,
         json!({"task_id": "RT-1", "repo_name": "capture-pin", "status": "active"}),
@@ -51,6 +52,7 @@ fn start(
         "main",
         remote.is_none(),
         remote,
+        remote.and(base.as_deref()),
         Some(edit),
         None,
         progress,
@@ -98,7 +100,30 @@ fn remote_pin_is_ready_before_success_progress_and_exact_retry_reuses_it() {
 #[test]
 fn local_start_keeps_capture_authority_null() {
     let (_temp, repo, _remote, edit) = fixture();
-    let result = start(&repo, None, &edit, None).unwrap();
+    let task = task_create(
+        &repo,
+        "Local capture",
+        "Keep Local capture independent",
+        true,
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let result = task_start_bootstrap_created_records_with_progress(
+        &repo,
+        task,
+        None,
+        "main",
+        true,
+        None,
+        None,
+        Some(&edit),
+        None,
+        None,
+    )
+    .unwrap();
     let name = result["worktree"]["name"].as_str().unwrap();
     assert_eq!(
         worktree_show(&repo, Some(name), false).unwrap()["capture_authority"],
@@ -243,4 +268,38 @@ fn changed_target_during_setup_cannot_return_ready_or_repin_on_retry() {
     assert!(start(&repo, Some(&remote), &edit, None)
         .unwrap_err()
         .contains("supported recovery"));
+}
+
+#[test]
+fn remote_initial_bootstrap_requires_verified_base_and_local_scope_rejects_remote_input() {
+    for local in [false, true] {
+        let (_temp, repo, remote, edit) = fixture();
+        let base = local_line_head_snapshot_id(&repo, "main").unwrap().unwrap();
+        let before = snapshots(&repo);
+        let error = task_start_bootstrap_created_records_with_progress(
+            &repo,
+            json!({"task_id":"RT-1","repo_name":"capture-pin","status":"active"}),
+            None,
+            "main",
+            local,
+            if local { None } else { Some(&remote) },
+            if local { Some(base.as_str()) } else { None },
+            Some(&edit),
+            None,
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains(if local {
+                "Local Task bootstrap cannot use a Remote base"
+            } else {
+                "Remote Task bootstrap requires its verified base"
+            }),
+            "{error}"
+        );
+        assert!(!edit.exists());
+        assert!(!worktree_registry_path(&repo, "rt-1").exists());
+        assert!(local_line_row(&repo, "feature/rt-1").is_err());
+        assert_eq!(snapshots(&repo), before);
+    }
 }

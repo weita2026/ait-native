@@ -1,30 +1,6 @@
-fn parse_compact_attestation_statement(
-    value: JsonValue,
-) -> Result<ait_core::attest_json::RemoteAttestationStatement, String> {
-    let fields = value
-        .as_object()
-        .ok_or("statement must be a compact Attestation object")?;
-    const ALLOWED: &[&str] = &[
-        "verification_state",
-        "require_tests_pass",
-        "require_human_review",
-        "require_lint_pass",
-        "revoked",
-    ];
-    if let Some(field) = fields
-        .keys()
-        .find(|field| !ALLOWED.contains(&field.as_str()))
-    {
-        return Err(format!(
-            "Unsupported compact Attestation statement field {field:?}"
-        ));
-    }
-    ait_core::json_support::JsonCodec::from_value_deserializable(value)
-        .map_err(|error| format!("Invalid compact Attestation statement: {error}"))
-}
+use ait_core::plan_http_sdk::{DEFAULT_REQUEST_TIMEOUT_SECONDS, LONG_RUNNING_REQUEST_TIMEOUT_SECONDS};
 
-const DEFAULT_REQUEST_TIMEOUT_SECONDS: f64 = 30.0;
-const LONG_RUNNING_REQUEST_TIMEOUT_SECONDS: f64 = 1_800.0;
+use ait_core::plan_http_sdk::parse_compact_attestation_statement;
 
 #[pyclass(name = "PlanRemoteTransportConfig")]
 struct PlanRemoteTransportConfigPy {

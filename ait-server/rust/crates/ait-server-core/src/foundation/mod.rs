@@ -25,6 +25,7 @@ pub mod pack_substrate;
 pub mod patchset_ci;
 pub mod patchset_ci_host;
 pub mod patchset_ci_runtime;
+pub mod patchset_summary;
 pub mod plan_revision;
 pub mod policy_gate;
 pub mod prepared_ci_runtime;

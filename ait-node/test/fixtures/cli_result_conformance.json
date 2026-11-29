@@ -1,0 +1,1179 @@
+{
+  "event_contract": "ait-cli-event/v1",
+  "result_contract": "ait-cli-result/v1",
+  "schema": "ait.cli-result-conformance/v1",
+  "vectors": [
+    {
+      "command": "snapshot.is-ancestor",
+      "completion": {
+        "exit_code": 1,
+        "result": {
+          "command": "snapshot.is-ancestor",
+          "contract": "ait-cli-result/v1",
+          "data": {
+            "contract": "ait-snapshot-is-ancestor/v1",
+            "distance": null,
+            "is_ancestor": false,
+            "newer_snapshot_id": "SNP-B",
+            "older_snapshot_id": "SNP-A"
+          },
+          "outcome": "ok"
+        }
+      },
+      "id": "relation_false",
+      "kind": "native_completion",
+      "native": {
+        "data": {
+          "contract": "ait-snapshot-is-ancestor/v1",
+          "distance": null,
+          "is_ancestor": false,
+          "newer_snapshot_id": "SNP-B",
+          "older_snapshot_id": "SNP-A"
+        },
+        "error": null,
+        "exit_code": 1
+      }
+    },
+    {
+      "command": "snapshot.is-ancestor",
+      "completion": {
+        "exit_code": 2,
+        "result": {
+          "command": "snapshot.is-ancestor",
+          "contract": "ait-cli-result/v1",
+          "data": {},
+          "error": {
+            "code": "native.operation_failed",
+            "message": "Unknown Snapshot: SNP-MISSING"
+          },
+          "outcome": "error"
+        }
+      },
+      "id": "relation_lookup_error",
+      "kind": "native_completion",
+      "native": {
+        "data": {},
+        "error": "Unknown Snapshot: SNP-MISSING",
+        "exit_code": 2
+      }
+    },
+    {
+      "command": "workflow.ready",
+      "completion": {
+        "exit_code": 0,
+        "result": {
+          "command": "workflow.ready",
+          "contract": "ait-cli-result/v1",
+          "data": {
+            "apply_status": "stopped",
+            "next_action": {
+              "code": "wait_for_ci",
+              "summary": "CI is running."
+            },
+            "source_history": null,
+            "source_history_error": "Original compliant binary packet seal is unavailable."
+          },
+          "next_action": {
+            "code": "wait_for_ci",
+            "message": "CI is running."
+          },
+          "outcome": "blocked"
+        }
+      },
+      "id": "workflow_blocked",
+      "kind": "native_completion",
+      "native": {
+        "data": {
+          "apply_status": "stopped",
+          "next_action": {
+            "code": "wait_for_ci",
+            "summary": "CI is running."
+          },
+          "source_history": null,
+          "source_history_error": "Original compliant binary packet seal is unavailable."
+        },
+        "error": null,
+        "exit_code": 0
+      }
+    },
+    {
+      "command": "workflow.finish",
+      "completion": {
+        "exit_code": 1,
+        "result": {
+          "command": "workflow.finish",
+          "contract": "ait-cli-result/v1",
+          "data": {
+            "apply_status": "partial",
+            "completion": {
+              "entries": [],
+              "expected_identity": {
+                "base_snapshot_id": "SNP-B",
+                "package_hash": "sha256:seal",
+                "repository_index": 0,
+                "revision_snapshot_id": "SNP-R",
+                "worker_job_index": 0
+              },
+              "outcome": "incomplete",
+              "patchset_id": "RCT-1/P-01",
+              "submission_id": "SUB-1"
+            },
+            "source_history": null,
+            "source_history_error": "Original compliant binary packet seal is unavailable."
+          },
+          "outcome": "partial"
+        }
+      },
+      "id": "accepted_mapping_partial",
+      "kind": "native_completion",
+      "native": {
+        "data": {
+          "apply_status": "partial",
+          "completion": {
+            "entries": [],
+            "expected_identity": {
+              "base_snapshot_id": "SNP-B",
+              "package_hash": "sha256:seal",
+              "repository_index": 0,
+              "revision_snapshot_id": "SNP-R",
+              "worker_job_index": 0
+            },
+            "outcome": "incomplete",
+            "patchset_id": "RCT-1/P-01",
+            "submission_id": "SUB-1"
+          },
+          "source_history": null,
+          "source_history_error": "Original compliant binary packet seal is unavailable."
+        },
+        "error": null,
+        "exit_code": 1
+      }
+    },
+    {
+      "command": "workflow.finish",
+      "completion": {
+        "exit_code": 0,
+        "result": {
+          "command": "workflow.finish",
+          "contract": "ait-cli-result/v1",
+          "data": {
+            "apply_status": "done",
+            "completion": {
+              "entries": [],
+              "expected_identity": {
+                "base_snapshot_id": "SNP-B",
+                "package_hash": "sha256:seal",
+                "repository_index": 0,
+                "revision_snapshot_id": "SNP-R",
+                "worker_job_index": 0
+              },
+              "outcome": "confirmed",
+              "patchset_id": "RCT-1/P-01",
+              "submission_id": "SUB-1"
+            },
+            "source_history": null,
+            "source_history_error": "Original compliant binary packet seal is unavailable."
+          },
+          "outcome": "ok"
+        }
+      },
+      "id": "accepted_membership_unknown",
+      "kind": "native_completion",
+      "native": {
+        "data": {
+          "apply_status": "done",
+          "completion": {
+            "entries": [],
+            "expected_identity": {
+              "base_snapshot_id": "SNP-B",
+              "package_hash": "sha256:seal",
+              "repository_index": 0,
+              "revision_snapshot_id": "SNP-R",
+              "worker_job_index": 0
+            },
+            "outcome": "confirmed",
+            "patchset_id": "RCT-1/P-01",
+            "submission_id": "SUB-1"
+          },
+          "source_history": null,
+          "source_history_error": "Original compliant binary packet seal is unavailable."
+        },
+        "error": null,
+        "exit_code": 0
+      }
+    },
+    {
+      "command": "workflow.finish",
+      "completion": {
+        "exit_code": 0,
+        "result": {
+          "command": "workflow.finish",
+          "contract": "ait-cli-result/v1",
+          "data": {
+            "apply_status": "done",
+            "expected_identity": null,
+            "native_expected_identity": {
+              "base_snapshot_id": "SNP-B",
+              "patchset_id": "RCT-1/P-01",
+              "repository_index": 0,
+              "revision_snapshot_id": "SNP-R"
+            },
+            "native_receipt": {
+              "land_id": "L-01",
+              "patchset_id": "RCT-1/P-01",
+              "target_line": "main"
+            },
+            "package_identity_error": "Original package identity is unavailable after cleanup.",
+            "package_identity_verified": false,
+            "source_history": null,
+            "source_history_error": "Original sealed membership is unavailable."
+          },
+          "outcome": "ok"
+        }
+      },
+      "id": "accepted_receipt_without_packet_proof",
+      "kind": "native_completion",
+      "native": {
+        "data": {
+          "apply_status": "done",
+          "expected_identity": null,
+          "native_expected_identity": {
+            "base_snapshot_id": "SNP-B",
+            "patchset_id": "RCT-1/P-01",
+            "repository_index": 0,
+            "revision_snapshot_id": "SNP-R"
+          },
+          "native_receipt": {
+            "land_id": "L-01",
+            "patchset_id": "RCT-1/P-01",
+            "target_line": "main"
+          },
+          "package_identity_error": "Original package identity is unavailable after cleanup.",
+          "package_identity_verified": false,
+          "source_history": null,
+          "source_history_error": "Original sealed membership is unavailable."
+        },
+        "error": null,
+        "exit_code": 0
+      }
+    },
+    {
+      "command": "task.finish",
+      "completion": {
+        "exit_code": 2,
+        "result": {
+          "command": "task.finish",
+          "contract": "ait-cli-result/v1",
+          "data": {
+            "apply_status": "done",
+            "bound_worktree_cleanup": {
+              "error": "Worktree is busy.",
+              "status": "failed"
+            },
+            "closeout_status": "partial",
+            "land_id": "L-01"
+          },
+          "outcome": "partial"
+        }
+      },
+      "id": "finish_closeout_partial",
+      "kind": "native_completion",
+      "native": {
+        "data": {
+          "apply_status": "done",
+          "bound_worktree_cleanup": {
+            "error": "Worktree is busy.",
+            "status": "failed"
+          },
+          "closeout_status": "partial",
+          "land_id": "L-01"
+        },
+        "error": null,
+        "exit_code": 2
+      }
+    },
+    {
+      "command": "task.finish",
+      "completion": {
+        "exit_code": 0,
+        "result": {
+          "command": "task.finish",
+          "contract": "ait-cli-result/v1",
+          "data": {
+            "apply_status": "done",
+            "land_id": "L-01",
+            "post_finish_hooks": {
+              "status": "partial"
+            }
+          },
+          "outcome": "partial"
+        }
+      },
+      "id": "finish_hook_warning",
+      "kind": "native_completion",
+      "native": {
+        "data": {
+          "apply_status": "done",
+          "land_id": "L-01",
+          "post_finish_hooks": {
+            "status": "partial"
+          }
+        },
+        "error": null,
+        "exit_code": 0
+      }
+    },
+    {
+      "command": "task.finish",
+      "completion": {
+        "exit_code": 3,
+        "result": {
+          "command": "task.finish",
+          "contract": "ait-cli-result/v1",
+          "data": {
+            "apply_status": "done",
+            "land_id": "L-01",
+            "post_finish_hooks": {
+              "status": "failed"
+            }
+          },
+          "outcome": "partial"
+        }
+      },
+      "id": "finish_hook_error",
+      "kind": "native_completion",
+      "native": {
+        "data": {
+          "apply_status": "done",
+          "land_id": "L-01",
+          "post_finish_hooks": {
+            "status": "failed"
+          }
+        },
+        "error": null,
+        "exit_code": 0
+      }
+    },
+    {
+      "command": "plan.sync",
+      "completion": {
+        "exit_code": 1,
+        "result": {
+          "command": "plan.sync",
+          "contract": "ait-cli-result/v1",
+          "data": {
+            "error": {
+              "code": "plan.artifact_unavailable",
+              "message": "Artifact is unavailable."
+            },
+            "results": [
+              {
+                "action": "updated",
+                "plan_id": "LPR-1",
+                "plan_revision_id": "plan-revision:1"
+              }
+            ],
+            "status": "partial_success"
+          },
+          "error": {
+            "code": "plan.artifact_unavailable",
+            "details": {
+              "code": "plan.artifact_unavailable",
+              "message": "Artifact is unavailable."
+            },
+            "message": "Plan sync partially succeeded: Artifact is unavailable.. Local Plan history and completed remote publications were kept; retry the same `ait plan sync` command."
+          },
+          "outcome": "partial"
+        }
+      },
+      "id": "plan_partial",
+      "kind": "native_completion",
+      "native": {
+        "data": {
+          "error": {
+            "code": "plan.artifact_unavailable",
+            "message": "Artifact is unavailable."
+          },
+          "results": [
+            {
+              "action": "updated",
+              "plan_id": "LPR-1",
+              "plan_revision_id": "plan-revision:1"
+            }
+          ],
+          "status": "partial_success"
+        },
+        "error": null,
+        "exit_code": 0
+      }
+    },
+    {
+      "command": "worktree.sync",
+      "completion": {
+        "exit_code": 2,
+        "result": {
+          "command": "worktree.sync",
+          "contract": "ait-cli-result/v1",
+          "data": {
+            "dry_run": false,
+            "error_count": 1,
+            "error_rows": [
+              {
+                "error": "Worktree is detached.",
+                "name": "worker"
+              }
+            ],
+            "ok": false,
+            "requested_count": 1,
+            "skipped_count": 0,
+            "skipped_rows": [],
+            "synced_count": 0,
+            "synced_rows": [],
+            "target": "all"
+          },
+          "outcome": "error"
+        }
+      },
+      "id": "worktree_all_failed",
+      "kind": "native_completion",
+      "native": {
+        "data": {
+          "dry_run": false,
+          "error_count": 1,
+          "error_rows": [
+            {
+              "error": "Worktree is detached.",
+              "name": "worker"
+            }
+          ],
+          "ok": false,
+          "requested_count": 1,
+          "skipped_count": 0,
+          "skipped_rows": [],
+          "synced_count": 0,
+          "synced_rows": [],
+          "target": "all"
+        },
+        "error": null,
+        "exit_code": 0
+      }
+    },
+    {
+      "command": "worktree.sync",
+      "completion": {
+        "exit_code": 2,
+        "result": {
+          "command": "worktree.sync",
+          "contract": "ait-cli-result/v1",
+          "data": {
+            "dry_run": false,
+            "error_count": 1,
+            "error_rows": [
+              {
+                "error": "Worktree is detached.",
+                "name": "worker-b"
+              }
+            ],
+            "ok": false,
+            "requested_count": 2,
+            "skipped_count": 0,
+            "skipped_rows": [],
+            "synced_count": 1,
+            "synced_rows": [
+              {
+                "name": "worker-a"
+              }
+            ],
+            "target": "all"
+          },
+          "outcome": "partial"
+        }
+      },
+      "id": "worktree_some_synced",
+      "kind": "native_completion",
+      "native": {
+        "data": {
+          "dry_run": false,
+          "error_count": 1,
+          "error_rows": [
+            {
+              "error": "Worktree is detached.",
+              "name": "worker-b"
+            }
+          ],
+          "ok": false,
+          "requested_count": 2,
+          "skipped_count": 0,
+          "skipped_rows": [],
+          "synced_count": 1,
+          "synced_rows": [
+            {
+              "name": "worker-a"
+            }
+          ],
+          "target": "all"
+        },
+        "error": null,
+        "exit_code": 0
+      }
+    },
+    {
+      "completion": {
+        "exit_code": 2,
+        "result": {
+          "command": null,
+          "contract": "ait-cli-result/v1",
+          "data": {
+            "operation_started": false
+          },
+          "error": {
+            "code": "cli.removed_output_option",
+            "details": {
+              "argument": "--json",
+              "corrected_invocation": [
+                "ait",
+                "task",
+                "start",
+                "--intent",
+                "Update the parser",
+                "--local"
+              ],
+              "kind": "removed_output_option",
+              "target_path": [
+                "task",
+                "start"
+              ]
+            },
+            "message": "AIT emits one compact JSON result. Remove the retired output option and invoke the command explicitly."
+          },
+          "outcome": "error"
+        }
+      },
+      "id": "removed_option_before_entry",
+      "input": {
+        "argument": "--json",
+        "corrected_invocation": [
+          "ait",
+          "task",
+          "start",
+          "--intent",
+          "Update the parser",
+          "--local"
+        ],
+        "kind": "removed_output_option",
+        "message": "AIT emits one compact JSON result. Remove the retired output option and invoke the command explicitly.",
+        "target_path": [
+          "task",
+          "start"
+        ]
+      },
+      "kind": "usage"
+    },
+    {
+      "completion": {
+        "exit_code": 2,
+        "result": {
+          "command": "current-source-cache.run-cli",
+          "contract": "ait-cli-result/v1",
+          "data": {
+            "operation_started": false
+          },
+          "error": {
+            "code": "cli.unavailable_frontend_operation",
+            "details": {
+              "corrected_invocation": [
+                "ait",
+                "status",
+                "--token",
+                "[REDACTED]"
+              ],
+              "kind": "unavailable_frontend_operation",
+              "target_path": [
+                "current-source-cache",
+                "run-cli"
+              ]
+            },
+            "message": "Use the supported native operation."
+          },
+          "outcome": "error"
+        }
+      },
+      "id": "unavailable_frontend_operation",
+      "input": {
+        "corrected_invocation": [
+          "ait",
+          "status",
+          "--token",
+          "private-token"
+        ],
+        "kind": "unavailable_frontend_operation",
+        "message": "Use the supported native operation.",
+        "target_path": [
+          "current-source-cache",
+          "run-cli"
+        ]
+      },
+      "kind": "usage"
+    },
+    {
+      "completion": {
+        "exit_code": 2,
+        "result": {
+          "command": null,
+          "contract": "ait-cli-result/v1",
+          "data": {
+            "operation_started": false
+          },
+          "error": {
+            "code": "cli.invalid_usage",
+            "message": "The requested frontend refusal has no registered unavailable operation."
+          },
+          "outcome": "error"
+        }
+      },
+      "id": "malformed_frontend_refusal",
+      "input": {
+        "corrected_invocation": [
+          "ait",
+          "status",
+          "--token",
+          "private-token"
+        ],
+        "kind": "unavailable_frontend_operation",
+        "message": "Use the supported native operation.",
+        "target_path": [
+          "unknown-operation"
+        ]
+      },
+      "kind": "usage"
+    },
+    {
+      "completion": {
+        "exit_code": 2,
+        "result": {
+          "command": null,
+          "contract": "ait-cli-result/v1",
+          "data": {
+            "operation_started": false
+          },
+          "error": {
+            "code": "cli.invalid_usage",
+            "message": "Unknown native usage failure kind."
+          },
+          "outcome": "error"
+        }
+      },
+      "id": "unknown_usage_failure_kind",
+      "input": {
+        "corrected_invocation": [
+          "ait",
+          "status",
+          "--token",
+          "private-token"
+        ],
+        "kind": "not_a_usage_kind",
+        "message": "Use the supported native operation.",
+        "target_path": []
+      },
+      "kind": "usage"
+    },
+    {
+      "completion": {
+        "exit_code": 1,
+        "result": {
+          "command": "status",
+          "contract": "ait-cli-result/v1",
+          "data": {
+            "operation_started": false
+          },
+          "error": {
+            "code": "cli.native_binding_unavailable",
+            "message": "Unable to load native binding from https://[REDACTED]@example.test/native."
+          },
+          "outcome": "error"
+        }
+      },
+      "id": "native_binding_unavailable_before_entry",
+      "input": {
+        "command": "status",
+        "exit_code": 1,
+        "message": "Unable to load native binding from https://user:secret@example.test/native."
+      },
+      "kind": "bootstrap"
+    },
+    {
+      "event": {
+        "command": "workflow.ready",
+        "contract": "ait-cli-event/v1",
+        "details": {
+          "bytes": 24,
+          "excerpt": "Run --token [REDACTED]",
+          "stream": "stderr"
+        },
+        "level": "warning",
+        "message": "Read https://[REDACTED]@example.test/log",
+        "phase": "runner"
+      },
+      "id": "redacted_runner_diagnostic",
+      "input": {
+        "command": "workflow.ready",
+        "details": {
+          "bytes": 24,
+          "excerpt": "Run --token private-token",
+          "stream": "stderr"
+        },
+        "level": "warning",
+        "message": "Read https://user:secret@example.test/log",
+        "phase": "runner"
+      },
+      "kind": "diagnostic"
+    },
+    {
+      "completion": {
+        "exit_code": 0,
+        "result": {
+          "command": "version",
+          "contract": "ait-cli-result/v1",
+          "data": {
+            "program": "ait",
+            "version": "1.2.1"
+          },
+          "outcome": "ok"
+        }
+      },
+      "id": "version",
+      "kind": "version"
+    },
+    {
+      "completion": {
+        "exit_code": 0,
+        "result": {
+          "command": "help",
+          "contract": "ait-cli-result/v1",
+          "data": {
+            "arguments": [
+              {
+                "action": "Help",
+                "help": "Print help",
+                "id": "help",
+                "long": "help",
+                "num_args": "0",
+                "short": "h",
+                "value_hint": "Unknown",
+                "value_type": "boolean"
+              },
+              {
+                "action": "Version",
+                "help": "Print version",
+                "id": "version",
+                "long": "version",
+                "num_args": "0",
+                "short": "V",
+                "value_hint": "Unknown",
+                "value_type": "boolean"
+              }
+            ],
+            "children": [
+              {
+                "aliases": [],
+                "canonical_command": "init",
+                "hidden": false,
+                "kind": "command",
+                "name": "init",
+                "path": [
+                  "init"
+                ]
+              },
+              {
+                "aliases": [
+                  "branch"
+                ],
+                "hidden": false,
+                "kind": "namespace",
+                "name": "line",
+                "path": [
+                  "line"
+                ]
+              },
+              {
+                "aliases": [],
+                "hidden": false,
+                "kind": "namespace",
+                "name": "git",
+                "path": [
+                  "git"
+                ]
+              },
+              {
+                "aliases": [],
+                "canonical_command": "blame",
+                "hidden": false,
+                "kind": "command",
+                "name": "blame",
+                "path": [
+                  "blame"
+                ]
+              },
+              {
+                "aliases": [],
+                "hidden": false,
+                "kind": "namespace",
+                "name": "doctor",
+                "path": [
+                  "doctor"
+                ]
+              },
+              {
+                "aliases": [],
+                "hidden": false,
+                "kind": "namespace",
+                "name": "queue",
+                "path": [
+                  "queue"
+                ]
+              },
+              {
+                "aliases": [],
+                "hidden": false,
+                "kind": "namespace",
+                "name": "remote",
+                "path": [
+                  "remote"
+                ]
+              },
+              {
+                "aliases": [],
+                "hidden": false,
+                "kind": "namespace",
+                "name": "release",
+                "path": [
+                  "release"
+                ]
+              },
+              {
+                "aliases": [],
+                "hidden": false,
+                "kind": "namespace",
+                "name": "repo",
+                "path": [
+                  "repo"
+                ]
+              },
+              {
+                "aliases": [],
+                "hidden": false,
+                "kind": "namespace",
+                "name": "config",
+                "path": [
+                  "config"
+                ]
+              },
+              {
+                "aliases": [],
+                "hidden": false,
+                "kind": "namespace",
+                "name": "team",
+                "path": [
+                  "team"
+                ]
+              },
+              {
+                "aliases": [],
+                "hidden": false,
+                "kind": "namespace",
+                "name": "external",
+                "path": [
+                  "external"
+                ]
+              },
+              {
+                "aliases": [],
+                "canonical_command": "status",
+                "hidden": false,
+                "kind": "command",
+                "name": "status",
+                "path": [
+                  "status"
+                ]
+              },
+              {
+                "aliases": [],
+                "canonical_command": "diff",
+                "hidden": false,
+                "kind": "command",
+                "name": "diff",
+                "path": [
+                  "diff"
+                ]
+              },
+              {
+                "aliases": [],
+                "canonical_command": "pull",
+                "hidden": false,
+                "kind": "command",
+                "name": "pull",
+                "path": [
+                  "pull"
+                ]
+              },
+              {
+                "aliases": [],
+                "canonical_command": "push",
+                "hidden": false,
+                "kind": "command",
+                "name": "push",
+                "path": [
+                  "push"
+                ]
+              },
+              {
+                "aliases": [],
+                "hidden": false,
+                "kind": "namespace",
+                "name": "gc",
+                "path": [
+                  "gc"
+                ]
+              },
+              {
+                "aliases": [],
+                "hidden": false,
+                "kind": "namespace",
+                "name": "stash",
+                "path": [
+                  "stash"
+                ]
+              },
+              {
+                "aliases": [],
+                "hidden": false,
+                "kind": "namespace",
+                "name": "plan",
+                "path": [
+                  "plan"
+                ]
+              },
+              {
+                "aliases": [],
+                "hidden": false,
+                "kind": "namespace",
+                "name": "task",
+                "path": [
+                  "task"
+                ]
+              },
+              {
+                "aliases": [],
+                "hidden": false,
+                "kind": "namespace",
+                "name": "snapshot",
+                "path": [
+                  "snapshot"
+                ]
+              },
+              {
+                "aliases": [],
+                "canonical_command": "snapshot.create",
+                "hidden": false,
+                "kind": "command",
+                "name": "commit",
+                "path": [
+                  "commit"
+                ]
+              },
+              {
+                "aliases": [],
+                "hidden": false,
+                "kind": "namespace",
+                "name": "tag",
+                "path": [
+                  "tag"
+                ]
+              },
+              {
+                "aliases": [],
+                "hidden": false,
+                "kind": "namespace",
+                "name": "patchset",
+                "path": [
+                  "patchset"
+                ]
+              },
+              {
+                "aliases": [],
+                "hidden": false,
+                "kind": "namespace",
+                "name": "review",
+                "path": [
+                  "review"
+                ]
+              },
+              {
+                "aliases": [],
+                "hidden": false,
+                "kind": "namespace",
+                "name": "attest",
+                "path": [
+                  "attest"
+                ]
+              },
+              {
+                "aliases": [],
+                "hidden": false,
+                "kind": "namespace",
+                "name": "policy",
+                "path": [
+                  "policy"
+                ]
+              },
+              {
+                "aliases": [],
+                "hidden": false,
+                "kind": "namespace",
+                "name": "worktree",
+                "path": [
+                  "worktree"
+                ]
+              },
+              {
+                "aliases": [],
+                "hidden": false,
+                "kind": "namespace",
+                "name": "workflow",
+                "path": [
+                  "workflow"
+                ]
+              },
+              {
+                "aliases": [],
+                "hidden": false,
+                "kind": "control",
+                "name": "help",
+                "path": [
+                  "help"
+                ]
+              }
+            ],
+            "constraints": [
+              {
+                "args": [],
+                "id": "Cli",
+                "required": false
+              }
+            ],
+            "description": "AIT native local repository and workflow tool.",
+            "target_path": [],
+            "usage": {
+              "parameters": [
+                "help",
+                "version"
+              ],
+              "program": "ait"
+            }
+          },
+          "outcome": "ok"
+        }
+      },
+      "id": "root_help",
+      "input": [],
+      "kind": "help"
+    },
+    {
+      "completion": {
+        "exit_code": 0,
+        "result": {
+          "command": "help",
+          "contract": "ait-cli-result/v1",
+          "data": {
+            "arguments": [
+              {
+                "action": "Set",
+                "conflicts": [
+                  "message"
+                ],
+                "help": "Resume one exact remote capture already acknowledged by the server; never backfill ownership.",
+                "id": "resume_snapshot_id",
+                "long": "resume",
+                "num_args": "1",
+                "value_hint": "Unknown",
+                "value_names": [
+                  "SNAPSHOT_ID"
+                ],
+                "value_type": "string"
+              },
+              {
+                "action": "Set",
+                "help": "Active Task or full Task/Change reference owning the current worktree.",
+                "id": "change_id",
+                "index": 1,
+                "num_args": "1",
+                "required": true,
+                "value_hint": "Unknown",
+                "value_names": [
+                  "TASK_ID"
+                ],
+                "value_type": "string"
+              },
+              {
+                "action": "Set",
+                "help": "Record an optional human-readable Snapshot message.",
+                "id": "message",
+                "long": "message",
+                "num_args": "1",
+                "short": "m",
+                "value_hint": "Unknown",
+                "value_names": [
+                  "MESSAGE"
+                ],
+                "value_type": "string"
+              },
+              {
+                "action": "Help",
+                "help": "Print help (see more with '--help')",
+                "id": "help",
+                "long": "help",
+                "long_help": "Print help (see a summary with '-h')",
+                "num_args": "0",
+                "short": "h",
+                "value_hint": "Unknown",
+                "value_type": "boolean"
+              }
+            ],
+            "children": [],
+            "constraints": [
+              {
+                "args": [
+                  "resume_snapshot_id",
+                  "change_id",
+                  "message"
+                ],
+                "id": "SnapshotCreateArgs",
+                "required": false
+              }
+            ],
+            "description": "Git-friendly alias for `ait snapshot create`. Capture the managed workspace as a new immutable local Snapshot and advance the current Line head. The result remains an AIT Snapshot, uses the same output and safety checks, and does not publish remote data.",
+            "target_path": [
+              "snapshot",
+              "create"
+            ],
+            "usage": {
+              "parameters": [
+                "resume_snapshot_id",
+                "change_id",
+                "message",
+                "help"
+              ],
+              "program": "ait"
+            }
+          },
+          "outcome": "ok"
+        }
+      },
+      "id": "alias_commit_help",
+      "input": [
+        "commit"
+      ],
+      "kind": "help"
+    }
+  ]
+}

@@ -606,6 +606,13 @@ pub fn admit_activated_binary_db_generation_for_runtime(
     std::sync::Arc<std::sync::Mutex<BinaryDbReadLockSet>>,
 )> {
     let _range = perfetto_range!("ait.database.admission.complete");
+    let config_path = repo_root.join(".ait/config.json");
+    // Take config before metadata locks. Cleanup can own an exclusive config
+    // lease while retiring metadata; a reader must not hold metadata waiting
+    // for that writer. Keep this guard only through admission, never runtime
+    // waits or later configuration mutation.
+    let _configuration = crate::repo_state_json::RootConfigLease::read(&config_path)
+        .map_err(|error| format!("failed to read {}: {error}", config_path.display()))?;
     super::local_land_upgrade::admit_local_receipt_upgrade(
         repo_root,
         authority,
@@ -1415,7 +1422,7 @@ fn validate_lock_directory(lock_root: &Path) -> GenerationResult<()> {
 pub(crate) fn configured_repo_name(repo_root: &Path) -> GenerationResult<String> {
     let config_path = repo_root.join(".ait/config.json");
     let value: serde_json::Value = serde_json::from_slice(
-        &fs::read(&config_path)
+        &crate::repo_state_json::read_root_config_bytes(&config_path)
             .map_err(|error| format!("failed to read {}: {error}", config_path.display()))?,
     )
     .map_err(|error| format!("failed to parse {}: {error}", config_path.display()))?;
@@ -1511,12 +1518,22 @@ fn validate_local_binary_file_layout(
     } else {
         1
     };
-    if layout != expected {
+    let supported = if relative_path == "local/agents.bin" {
+        matches!(layout, 1 | 2)
+    } else {
+        layout == expected
+    };
+    if !supported {
         if relative_path == "local/land.bin" && layout == 1 && expected == 2 {
             return Err(
                 "Local receipt upgrade must complete at native repository admission".into(),
             );
         }
+        let expected = if relative_path == "local/agents.bin" {
+            "1 or 2".to_string()
+        } else {
+            expected.to_string()
+        };
         return Err(format!(
             "Binary DB generation file has unsupported layout {layout} at {relative_path:?}; expected {expected}. Local layout-1 receipts require complete native repository admission"
         ));
@@ -1525,6 +1542,7 @@ fn validate_local_binary_file_layout(
         return Ok(());
     };
     let record_size = match name {
+        "agents.bin" => Some(16_u64),
         "plan.bin" => Some(48_u64),
         "plan_revision.bin" => Some(56),
         "plan_item.bin" => Some(16),
@@ -1691,6 +1709,49 @@ mod tests {
     };
     use serde_json::json;
     use tempfile::TempDir;
+
+    #[test]
+    fn agent_layout_admission_accepts_only_declared_legacy_and_current_agent16() {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("agents.bin");
+        for layout in 1..=3u32 {
+            let mut bytes = layout.to_le_bytes().to_vec();
+            bytes.extend([0; 16]);
+            fs::write(&path, &bytes).unwrap();
+            assert_eq!(
+                validate_local_binary_file(&path, "local/agents.bin", bytes.len() as u64).is_ok(),
+                matches!(layout, 1 | 2)
+            );
+            if layout == 2 {
+                assert!(validate_layout1_upgrade_file(
+                    &path,
+                    "local/agents.bin",
+                    bytes.len() as u64
+                )
+                .is_ok());
+                assert!(validate_local_binary_file(
+                    &path,
+                    "local/agents_payload.bin",
+                    bytes.len() as u64
+                )
+                .is_err());
+                assert!(validate_local_binary_file(
+                    &path,
+                    "local/agent_roles.bin",
+                    bytes.len() as u64
+                )
+                .is_err());
+            }
+        }
+        for layout in [1, 2u32] {
+            let mut bytes = layout.to_le_bytes().to_vec();
+            bytes.extend([0; 15]);
+            fs::write(&path, &bytes).unwrap();
+            assert!(
+                validate_local_binary_file(&path, "local/agents.bin", bytes.len() as u64).is_err()
+            );
+        }
+    }
 
     fn write_repo(root: &Path, repo_name: &str) {
         fs::create_dir_all(root.join(".ait/binary-db")).unwrap();

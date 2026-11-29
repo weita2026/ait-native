@@ -1,10 +1,32 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { cp, lstat, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+test("release adapter rejects description drift before producing an artifact", async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ait-node-description-reject-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  await Promise.all(["release", "scripts", "src", "lib"].map((name) =>
+    cp(path.join(ROOT, name), path.join(root, name), { recursive: true })));
+  const manifest = JSON.parse(await readFile(path.join(ROOT, "package.json"), "utf8"));
+  manifest.description = "Agent-first, language-neutral workflow for verified repository changes";
+  await writeFile(path.join(root, "package.json"), JSON.stringify(manifest));
+  const result = spawnSync(process.execPath, ["release/release-adapter.mjs", "build", "portable", "1.2.0"], {
+    cwd: root, encoding: "utf8", windowsHide: true,
+  });
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.ok(result.stderr.includes(manifest.description));
+  assert.ok(result.stderr.includes("AIT is a local-first version control system for teams of coding agents."));
+  await assert.rejects(lstat(path.join(root, "dist", "wa120-ait-native-1.2.0.tgz")), { code: "ENOENT" });
+});
 
 test("release adapter declares the portable envelope and six native addons", async () => {
   const manifest = JSON.parse(
@@ -13,8 +35,8 @@ test("release adapter declares the portable envelope and six native addons", asy
   assert.equal(manifest.schema, "ait.release.adapter/v1");
   assert.deepEqual(manifest.package, {
     name: "@wa120/ait-native",
-    version: "1.1.4",
-    description: "Agent-first, language-neutral workflow for verified repository changes",
+    version: "1.2.0",
+    description: "AIT is a local-first version control system for teams of coding agents.",
     license_files: [
       { path: "LICENSE", role: "license" },
       { path: "NOTICE", role: "notice" },
@@ -26,7 +48,7 @@ test("release adapter declares the portable envelope and six native addons", asy
   assert.equal(component.ecosystem, "node");
   assert.equal(component.artifacts.length, 7);
   assert.deepEqual(component.artifacts[0], {
-    path: "dist/wa120-ait-native-1.1.4.tgz",
+    path: "dist/wa120-ait-native-1.2.0.tgz",
     kind: "npm-napi-envelope",
   });
   assert.equal(component.artifacts[0].target, undefined);
@@ -37,13 +59,13 @@ test("release adapter declares the portable envelope and six native addons", asy
   assert.deepEqual(
     component.artifacts.map((artifact) => artifact.path),
     [
-      "dist/wa120-ait-native-1.1.4.tgz",
-      "dist/npm-addons/wa120-ait-native-darwin-arm64-1.1.4.tgz",
-      "dist/npm-addons/wa120-ait-native-darwin-x64-1.1.4.tgz",
-      "dist/npm-addons/wa120-ait-native-linux-arm64-1.1.4.tgz",
-      "dist/npm-addons/wa120-ait-native-linux-x64-1.1.4.tgz",
-      "dist/npm-addons/wa120-ait-native-win32-arm64-1.1.4.tgz",
-      "dist/npm-addons/wa120-ait-native-win32-x64-1.1.4.tgz",
+      "dist/wa120-ait-native-1.2.0.tgz",
+      "dist/npm-addons/wa120-ait-native-darwin-arm64-1.2.0.tgz",
+      "dist/npm-addons/wa120-ait-native-darwin-x64-1.2.0.tgz",
+      "dist/npm-addons/wa120-ait-native-linux-arm64-1.2.0.tgz",
+      "dist/npm-addons/wa120-ait-native-linux-x64-1.2.0.tgz",
+      "dist/npm-addons/wa120-ait-native-win32-arm64-1.2.0.tgz",
+      "dist/npm-addons/wa120-ait-native-win32-x64-1.2.0.tgz",
     ],
   );
   assert.deepEqual(
@@ -61,6 +83,8 @@ test("release adapter declares the portable envelope and six native addons", asy
     "ait-external.toml",
     "ait-external.lock",
     "bin/ait.mjs",
+    "src/terminal.js",
+    "src/terminal-help.js",
     "ci/generate_notice.sh",
     "lib/npm-payload-contract.json",
     "src/runtime.js",
@@ -70,6 +94,7 @@ test("release adapter declares the portable envelope and six native addons", asy
     "scripts/native-build.mjs",
     "scripts/npm-command.mjs",
     "scripts/fixture-payloads.mjs",
+    "scripts/package-inventory.mjs",
   ]) {
     assert.equal(component.dependency_files.includes(dependency), true);
   }
@@ -125,26 +150,13 @@ test("release tools are registry-inert and package direct addon fixtures", async
     path.join(ROOT, "release", "npm-readme.txt"),
     "utf8",
   );
-  assert.match(npmReadme, /AIT turns an ordinary coding request/);
-  assert.match(npmReadme, /individual developers and maintainers/);
+  assert.match(npmReadme, /direct in-process Node-API binding/);
   assert.match(npmReadme, /npm install --global @wa120\/ait-native@@AIT_NPM_VERSION@/);
   assert.equal(npmReadme.match(/@AIT_NPM_VERSION@/g)?.length, 1);
-  assert.match(npmReadme, /ait init/);
-  assert.match(npmReadme, /What initialization provides/);
+  assert.match(npmReadme, /taskWorkflowConfigShow/);
   assert.match(npmReadme, /https:\/\/ait-native\.dev\//);
-  assert.match(npmReadme, /Upgrading from 0\.x/);
-  assert.match(npmReadme, /There is no `ait install` command in 1\.0\./);
-  assert.match(npmReadme, /ait workflow ready <task-id> --apply/);
-  assert.match(npmReadme, /ait workflow finish <task-id> --apply/);
-  assert.doesNotMatch(npmReadme, /\b(?:land|lands|landed|landing|Task Land)\b/);
-  assert.doesNotMatch(
-    npmReadme,
-    /90 seconds|task-DAG positioning|Jira-like|parallel AI execution|compact task DAG/,
-  );
-  assert.match(npmReadme, /direct in-process Node-API binding/);
-  assert.match(npmReadme, /does not launch an `ait` executable/);
-  assert.match(npmReadme, /`ait-server`\s+is distributed separately/);
-  assert.match(npmReadme, /does not use\s+install hooks, downloads/);
+  assert.match(npmReadme, /JavaScript CLI/);
+  assert.doesNotMatch(npmReadme, /runCli|entry_with_args/);
   assert.match(packager, /ait\.node\.napi-platform-addon\/v2/);
   assert.match(packager, /ait-node built addon/);
   assert.match(packager, /libc: \[payload\.libc\]/);
@@ -152,6 +164,6 @@ test("release tools are registry-inert and package direct addon fixtures", async
 
   const ci = await readFile(path.join(ROOT, "ci", "run.sh"), "utf8");
   assert.match(ci, /npm run native:build/);
-  assert.match(ci, /release-adapter\.mjs build portable 1\.1\.4/);
-  assert.match(ci, /release-adapter\.mjs smoke portable 1\.1\.4/);
+  assert.match(ci, /release-adapter\.mjs build portable 1\.2\.0/);
+  assert.match(ci, /release-adapter\.mjs smoke portable 1\.2\.0/);
 });

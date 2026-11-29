@@ -670,7 +670,7 @@ fn line_record_view_for_layout<A: LineReadAccess>(
     })
 }
 
-fn line_identity_from_index(line_index: u32) -> String {
+pub(crate) fn line_identity_from_index(line_index: u32) -> String {
     format!("LNE-{:08X}", line_index.saturating_add(1))
 }
 

@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::primitives::task_start_from::{
-    task_start_from_with_edit_root_and_progress, validate_quick_task_title,
+    task_start_from_with_target_and_edit_root_and_progress, validate_quick_task_title,
 };
 use crate::primitives::worktree::task_start_context_preflight;
 
@@ -116,6 +116,7 @@ pub(crate) fn select_quick_sprint_card(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(crate) fn task_quick_with_edit_root_and_progress(
     repo: &RepoRuntime,
     title: Option<&str>,
@@ -125,12 +126,37 @@ pub(crate) fn task_quick_with_edit_root_and_progress(
     explicit_edit_root: Option<&Path>,
     progress: Option<&mut TaskStartProgressEmitter<'_>>,
 ) -> Result<JsonValue, String> {
+    task_quick_with_target_and_edit_root_and_progress(
+        repo,
+        title,
+        intent,
+        local,
+        remote_name,
+        None,
+        explicit_edit_root,
+        progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn task_quick_with_target_and_edit_root_and_progress(
+    repo: &RepoRuntime,
+    title: Option<&str>,
+    intent: &str,
+    local: bool,
+    remote_name: Option<&str>,
+    target_line: Option<&str>,
+    explicit_edit_root: Option<&Path>,
+    progress: Option<&mut TaskStartProgressEmitter<'_>>,
+) -> Result<JsonValue, String> {
     if !repo.sprint_enabled() {
         return Err(QUICK_TASK_REQUIRES_SPRINT_MESSAGE.to_string());
     }
     // Every start guard runs before the card exists, so a refused start never
     // leaves a stray generated card behind.
     task_start_context_preflight(repo)?;
+    let use_local = repo.task_uses_local_scope(local, remote_name)?;
+    let resolved_target = resolve_task_admission_target_line(repo, target_line, use_local)?;
     let intent = normalized_text(Some(intent))
         .ok_or_else(|| "Task intent must not be empty.".to_string())?;
     let title = validate_quick_task_title(title.unwrap_or(&intent))?;
@@ -153,12 +179,13 @@ pub(crate) fn task_quick_with_edit_root_and_progress(
             )
         })?;
     }
-    let mut payload = task_start_from_with_edit_root_and_progress(
+    let mut payload = task_start_from_with_target_and_edit_root_and_progress(
         repo,
         &card.source,
         &intent,
         local,
         remote_name,
+        Some(&resolved_target),
         explicit_edit_root,
         None,
         progress,

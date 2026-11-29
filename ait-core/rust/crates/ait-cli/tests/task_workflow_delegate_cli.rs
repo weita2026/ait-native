@@ -1,3 +1,5 @@
+#[path = "support/cli_result.rs"]
+mod result_reader;
 use assert_cmd::Command;
 use predicates::prelude::*;
 use std::fs;
@@ -25,8 +27,8 @@ fn task_namespace_unknown_subcommand_fails_closed() {
 
     let mut cmd = Command::cargo_bin("ait-cli").unwrap();
     cmd.current_dir(repo.path())
-        .args(["task", "unknown-subcommand", "--title", "Demo", "--json"]);
-    cmd.assert().failure().stderr(predicate::str::contains(
+        .args(["task", "unknown-subcommand", "--title", "Demo"]);
+    cmd.assert().failure().stdout(predicate::str::contains(
         "unrecognized subcommand 'unknown-subcommand'",
     ));
 }
@@ -42,7 +44,7 @@ fn workflow_ready_help_is_consumed_by_clap_without_delegate() {
         .success()
         .stdout(predicate::str::contains("preparation requires --apply"))
         .stdout(predicate::str::contains("<TASK_ID>"))
-        .stdout(predicate::str::contains("--snapshot-message"))
+        .stdout(predicate::str::contains("--commit-message"))
         .stdout(predicate::str::contains("--author-mode"))
         .stdout(predicate::str::contains("--remote"))
         .stdout(predicate::str::contains("--json"));
@@ -55,7 +57,7 @@ fn workflow_json_flags_parse_and_mistyped_values_fail_before_runtime() {
         Command::cargo_bin("ait-cli")
             .unwrap()
             .current_dir(repo.path())
-            .args(["workflow", subcommand, "RCC-1", "--json", "--help"])
+            .args(["workflow", subcommand, "RCC-1", "--help"])
             .assert()
             .success();
         Command::cargo_bin("ait-cli")
@@ -64,7 +66,7 @@ fn workflow_json_flags_parse_and_mistyped_values_fail_before_runtime() {
             .args(["workflow", subcommand, "RCC-1", "--json=true"])
             .assert()
             .failure()
-            .stderr(predicate::str::contains(
+            .stdout(predicate::str::contains(
                 "unexpected value 'true' for '--json'",
             ));
     }
@@ -113,12 +115,12 @@ fn workflow_finish_help_replaces_land_without_top_level_land_or_task_complete() 
         .assert()
         .success()
         .stdout(predicate::str::contains(
-            "Task's selected submission, then safely finish the ready work",
+            "Task's current candidate, then safely finish the ready work",
         ))
         .stdout(predicate::str::contains("--apply"))
         .stdout(predicate::str::contains("--review-message"))
         .stdout(predicate::str::contains("--remote"))
-        .stdout(predicate::str::contains("--snapshot-message").not())
+        .stdout(predicate::str::contains("--commit-message").not())
         .stdout(predicate::str::contains("--summary").not())
         .stdout(predicate::str::contains("--tests").not())
         .stdout(predicate::str::contains("--lint").not())
@@ -126,7 +128,7 @@ fn workflow_finish_help_replaces_land_without_top_level_land_or_task_complete() 
         .stdout(predicate::str::contains("--license").not())
         .stdout(predicate::str::contains("--author-mode").not())
         .stdout(predicate::str::contains("--model").not())
-        .stdout(predicate::str::contains("--reviewer").not())
+        .stdout(predicate::str::contains("--reviewer <REVIEWER>"))
         .stdout(predicate::str::contains("--target").not())
         .stdout(predicate::str::contains("--mode").not())
         .stdout(predicate::str::contains("--local").not())
@@ -182,7 +184,7 @@ fn task_finish_and_plan_sync_help_publish_the_same_scope_contract() {
         .assert()
         .success()
         .stdout(predicate::str::contains(
-            "Plan sync never creates a Snapshot or advances a Line",
+            "Plan sync never creates a commit or advances a branch",
         ))
         .stdout(predicate::str::contains("local Plan revision history"))
         .stdout(predicate::str::contains("--remote explicitly publishes"));
@@ -216,9 +218,13 @@ fn workflow_guide_is_native_and_not_delegated() {
 fn assert_unknown_subcommand_fails_closed(repo: &TempDir, args: &[&str], expected_error: &str) {
     let mut cmd = Command::cargo_bin("ait-cli").unwrap();
     cmd.current_dir(repo.path()).args(args);
-    cmd.assert()
-        .failure()
-        .stderr(predicate::str::contains(expected_error));
+    let output = cmd.output().unwrap();
+    assert!(!output.status.success());
+    let observed = result_reader::error_text(&output);
+    assert!(
+        observed.contains(expected_error),
+        "{args:?}: expected {expected_error:?}; got {observed}"
+    );
 }
 
 #[test]
@@ -227,7 +233,7 @@ fn unsupported_snapshot_subcommand_fails_closed() {
     assert_unknown_subcommand_fails_closed(
         &repo,
         &["snapshot", "legacy-export", "SNP-1"],
-        "unrecognized subcommand 'legacy-export'",
+        "cannot be used with",
     );
 }
 
@@ -250,9 +256,9 @@ fn standalone_change_create_help_is_native_and_not_delegated() {
     cmd.assert()
         .success()
         .stdout(predicate::str::contains("--title <TITLE>"))
-        .stdout(predicate::str::contains("--base-line <LINE>"))
+        .stdout(predicate::str::contains("--base-branch <BRANCH>"))
         .stdout(predicate::str::contains(
-            "defaults to the bound worktree target Line",
+            "local revisions default to the current Task branch",
         ));
 }
 

@@ -1,6 +1,6 @@
-//! The released transient workflow-package/v1 container. It never commits DB data.
+//! Transient workflow-package containers. Decoding never commits DB data.
 use crate::foundation::server_content_binary_db::server_snapshot_hash48_from_id;
-use crate::foundation::workflow_package_contract::{parse_package_hash, PACKAGE_MANIFEST_CONTRACT};
+use crate::foundation::workflow_package_contract::{parse_package_hash, PackageFormat};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -47,6 +47,14 @@ pub struct PackageHistoryEntry {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct PackageSideHistory {
+    pub local_line_index: u32,
+    pub local_line_name: String,
+    pub history_entries: Vec<PackageHistoryEntry>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct PackageContent {
     pub object_packs: Vec<Value>,
     pub tree_packs: Vec<Value>,
@@ -73,6 +81,12 @@ pub struct WorkflowPackageManifest {
     )]
     pub summary: Option<String>,
     pub history_entries: Vec<PackageHistoryEntry>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "optional_nonnull"
+    )]
+    pub side_history: Option<Vec<PackageSideHistory>>,
     pub content: PackageContent,
 }
 
@@ -115,9 +129,62 @@ impl WorkflowPackageManifest {
         Ok(manifest)
     }
 
+    pub fn format(&self) -> Result<PackageFormat, String> {
+        PackageFormat::from_manifest_contract(&self.contract)
+    }
+
+    pub fn require_format(&self, expected: PackageFormat) -> Result<(), String> {
+        if self.format()? != expected {
+            return Err("Package media type differs from its sealed manifest contract".into());
+        }
+        Ok(())
+    }
+
+    /// Use the same order for symbolic allocation, publication and readback.
+    /// The final main receipt owns the single formal candidate.
+    pub fn publication_entries(&self) -> impl Iterator<Item = &PackageHistoryEntry> + Clone {
+        self.side_history
+            .iter()
+            .flatten()
+            .flat_map(|group| &group.history_entries)
+            .chain(&self.history_entries)
+    }
+
+    fn validate_side_history(&self) -> Result<(), String> {
+        let groups = match (self.format()?, self.side_history.as_deref()) {
+            (PackageFormat::V1, None) => return Ok(()),
+            (PackageFormat::V2, Some(groups))
+                if self.target_line == "main" && !groups.is_empty() =>
+            {
+                groups
+            }
+            _ => {
+                return Err(
+                    "Package v2 requires nonempty side_history for main; v1 cannot carry it".into(),
+                )
+            }
+        };
+        let mut names = BTreeSet::new();
+        let mut previous_index = None;
+        for group in groups {
+            let name = group.local_line_name.as_str();
+            require_ordinary_remote_line(name)?;
+            if name.is_empty()
+                || name != name.trim()
+                || name == "main"
+                || !names.insert(name)
+                || previous_index.is_some_and(|index| index >= group.local_line_index)
+                || group.history_entries.is_empty()
+            {
+                return Err("Package side groups require distinct original branches in source index order and nonempty receipts".into());
+            }
+            previous_index = Some(group.local_line_index);
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<(), String> {
-        if self.contract != PACKAGE_MANIFEST_CONTRACT
-            || self.target_line.trim().is_empty()
+        if self.target_line.trim().is_empty()
             || self.history_entries.is_empty()
             || !self.content.line_update.is_null()
             || !self.content.capture_binding.is_null()
@@ -127,7 +194,13 @@ impl WorkflowPackageManifest {
             );
         }
         require_ordinary_remote_line(&self.target_line)?;
-        if self.history_entries.len() > 64 {
+        self.validate_side_history()?;
+        let summary = self
+            .summary
+            .as_deref()
+            .ok_or("AGGREGATE_DESCRIPTION_REQUIRED: supply the original aggregate description")?;
+        crate::foundation::patchset_summary::validate_patchset_summary(summary)?;
+        if self.publication_entries().count() > 64 {
             return Err("Package exceeds 64 source Tasks".into());
         }
         for snapshot in [&self.base_snapshot_id, &self.revision_snapshot_id] {
@@ -141,7 +214,7 @@ impl WorkflowPackageManifest {
         }
         let mut tasks = BTreeSet::new();
         let mut snapshots = BTreeSet::new();
-        for entry in &self.history_entries {
+        for entry in self.publication_entries() {
             for snapshot in [
                 &entry.pre_land_target_snapshot_id,
                 &entry.landed_snapshot_id,
@@ -226,7 +299,7 @@ impl WorkflowPackageManifest {
             .iter()
             .filter_map(|row| row["snapshot_id"].as_str().map(|id| (id, row)))
             .collect::<BTreeMap<_, _>>();
-        for entry in &self.history_entries {
+        for entry in self.publication_entries() {
             // Existing canonical content may be omitted from a delta. Validate
             // every entry whose parent metadata is supplied in this package.
             if let Some(owned) = entry
@@ -247,7 +320,7 @@ impl WorkflowPackageManifest {
     /// The lossless fixed-owner readback path needs at least one Snapshot for
     /// each newly mapped Change. Known explicit mappings do not need inference.
     pub fn require_supported_change_readback(&self) -> Result<(), String> {
-        for entry in &self.history_entries {
+        for entry in self.publication_entries() {
             for change in &entry.changes {
                 if change.expected_remote_change_ref.is_none()
                     && !entry.snapshots.iter().any(|snapshot| {
@@ -548,6 +621,12 @@ fn optional_nonnull_string<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<String>, D::Error> {
     String::deserialize(deserializer).map(Some)
+}
+
+fn optional_nonnull<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 fn parse_change_ordinal(id: &str) -> Result<u8, String> {
     let ordinal = id

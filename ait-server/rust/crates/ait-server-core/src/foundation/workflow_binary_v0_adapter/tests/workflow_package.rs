@@ -27,6 +27,15 @@ impl WorkerJobDomainAuthority for Domain {
 
 #[test]
 fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_atomically() {
+    publish_rebased_history(false);
+}
+
+#[test]
+fn package_pure_noop_mapping_survives_atomic_rollback_and_overlapping_history() {
+    publish_rebased_history(true);
+}
+
+fn publish_rebased_history(with_noop: bool) {
     let root = tempfile::tempdir().unwrap();
     let original = initialized_db("package-atomic");
     let authority = root.path().join(canonical_repository_directory_name(0));
@@ -106,6 +115,11 @@ fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_at
         entries.push(json!({"local_task_id":local,"expected_remote_task_id":null,"task":{"title":format!("Source {task}"),"intent":"Publish original completed Local history"},
             "pre_land_target_snapshot_id":original_base,"landed_snapshot_id":format!("SNP-{:012X}",0xB00+task*16+2),"landed_at_s":20+task*40,"changes":changes,"snapshots":owned}));
     }
+    if with_noop {
+        let anchor = entries[0]["landed_snapshot_id"].clone();
+        entries.insert(1, json!({"local_task_id":"LSET-2001","expected_remote_task_id":null,"task":{"title":"Intermediate pure no-op","intent":"Preserve a separate completed source Task"},"pre_land_target_snapshot_id":anchor,"landed_snapshot_id":anchor,"landed_at_s":30,"changes":[],"snapshots":[]}));
+    }
+    let source_count = entries.len() as u32;
     let manifest=WorkflowPackageManifest::parse(&serde_json::to_vec(&json!({"contract":"workflow-package/v1","repository_index":0,"target_line":"main","base_snapshot_id":"SNP-0000000000A2","revision_snapshot_id":"SNP-000000000C42",
         "author_mode":"ai_with_human_review","summary":"Human supplied description","history_entries":entries,"content":{"object_packs":[],"tree_packs":[],"blob_locators":[],"tree_locators":[],"snapshots":[],"line_update":null,"capture_binding":null}})).unwrap()).unwrap();
     lines.archive_line("feature/package", 900).unwrap();
@@ -285,6 +299,83 @@ fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_at
         );
     };
     assert_empty();
+    if with_noop {
+        let mut unintroduced = manifest.clone();
+        unintroduced.contract = "workflow-package/v2".into();
+        unintroduced.side_history = Some(serde_json::from_value(json!([{
+            "local_line_index":1,"local_line_name":"unintroduced","history_entries":[{
+                "local_task_id":"LSET-2002","expected_remote_task_id":null,
+                "task":{"title":"Unintroduced no-op","intent":"Must not create a mapping"},
+                "pre_land_target_snapshot_id":manifest.base_snapshot_id,"landed_snapshot_id":manifest.base_snapshot_id,
+                "landed_at_s":15,"changes":[],"snapshots":[]
+            }]
+        }])).unwrap());
+        let prepared = workflow
+            .prepare_workflow_package_history(&unintroduced, &identity)
+            .unwrap();
+        let rejected = jobs
+            .finish_prepared_ci(
+                &db,
+                job.key.worker_job_index,
+                source.sha256(),
+                |tx, context| {
+                    workflow
+                        .publish_workflow_package_in_write(
+                            tx,
+                            prepared,
+                            &identity,
+                            actor,
+                            context.evidence,
+                            &context.actions,
+                            "direct",
+                        )
+                        .map_err(BinaryDbError::invalid_domain_data)
+                },
+            )
+            .err()
+            .expect("unintroduced side no-op must not publish any mapping");
+        assert!(
+            rejected
+                .to_string()
+                .contains("Side history has no advancing source"),
+            "{rejected}"
+        );
+        assert_empty();
+        assert_eq!(
+            jobs.get(job.key.worker_job_index)
+                .unwrap()
+                .record
+                .patchset_index_plus1,
+            0
+        );
+    }
+    let prepared = workflow
+        .prepare_workflow_package_history(&manifest, &identity)
+        .unwrap();
+    let wrong_target: StoreResult<_> = jobs.finish_prepared_ci(
+        &db,
+        job.key.worker_job_index,
+        source.sha256(),
+        |tx, context| {
+            workflow
+                .publish_workflow_package_with_target_in_write(
+                    tx,
+                    prepared,
+                    &identity,
+                    actor,
+                    context.evidence,
+                    &context.actions,
+                    "direct",
+                    Some(u32::MAX - 1),
+                )
+                .map_err(BinaryDbError::invalid_domain_data)
+        },
+    );
+    assert!(wrong_target
+        .err()
+        .unwrap()
+        .contains("EXPECTED_TARGET_MISMATCH"));
+    assert_empty();
     let prepared = workflow
         .prepare_workflow_package_history(&manifest, &identity)
         .unwrap();
@@ -428,7 +519,52 @@ fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_at
             (name, record)
         })
         .collect::<Vec<_>>();
-    assert_eq!(result["entries"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        result["entries"].as_array().unwrap().len(),
+        source_count as usize
+    );
+    if with_noop {
+        let noop = &result["entries"][1];
+        assert_eq!(noop["local_task_id"], "LSET-2001");
+        assert_eq!(noop["remote_task_id"], "RCPT-0002");
+        assert_eq!(noop["changes"], json!([]));
+        let read = BinaryDbReadTxn::new(&db);
+        let task = WorkflowBinaryV0Codec::decode_task(
+            &read
+                .read_record(WorkflowBinaryV0Codec::task_file(), 1)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(!task.is_terminal());
+        assert_eq!(task.closed_at_s, 0);
+        for index in 0..read
+            .record_count(WorkflowBinaryV0Codec::snapshot_link_file())
+            .unwrap()
+        {
+            let link = WorkflowBinaryV0Codec::decode_snapshot_link(
+                &read
+                    .read_record(WorkflowBinaryV0Codec::snapshot_link_file(), index)
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_ne!(link.task_index, 1);
+            let snapshot = ServerBinarySnapshotCodec::<2>::decode_record(
+                &read
+                    .read_record(
+                        ServerBinarySnapshotCodec::<2>::record_file(),
+                        link.content_snapshot_index,
+                    )
+                    .unwrap(),
+            )
+            .unwrap();
+            if snapshot.snapshot_hash48
+                == server_snapshot_hash48_from_id(&manifest.history_entries[0].landed_snapshot_id)
+                    .unwrap()
+            {
+                assert_eq!(link.task_index, 0);
+            }
+        }
+    }
     assert_eq!(
         result["entries"][0]["changes"][0]["local_change_ref"],
         "LSET-1001/C-03"
@@ -445,7 +581,7 @@ fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_at
     assert_eq!(
         read.record_count(WorkflowBinaryV0Codec::task_file())
             .unwrap(),
-        5
+        source_count
     );
     assert_eq!(
         read.record_count(WorkflowBinaryV0Codec::land_file())
@@ -455,7 +591,22 @@ fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_at
     assert_eq!(
         read.record_count(WorkflowBinaryV0Codec::patchset_file())
             .unwrap(),
-        6
+        1
+    );
+    let aggregate = WorkflowBinaryV0Codec::decode_frozen_patchset(
+        &read
+            .read_record(WorkflowBinaryV0Codec::patchset_file(), 0)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        read.read_payload(
+            WorkflowBinaryV0Codec::patchset_summary_file(),
+            aggregate.summary_offset,
+            u32::from(aggregate.summary_len),
+        )
+        .unwrap(),
+        manifest.summary.as_deref().unwrap().as_bytes()
     );
     assert_eq!(
         WorkflowBinaryV0Codec::decode_review(
@@ -480,29 +631,12 @@ fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_at
     drop(read);
     let bound = jobs.get(job.key.worker_job_index).unwrap();
     validate_frozen_server_workflow_v0(&db).unwrap();
-    assert_eq!(bound.record.patchset_index_plus1, 6);
+    assert_eq!(bound.record.patchset_index_plus1, 1);
     assert_eq!(bound.record.attempt_count, 1);
-    let accepted = workflow
-        .lookup_accepted_workflow_package(bound, &identity.package_hash, actor)
-        .unwrap()
-        .unwrap();
-    assert_eq!(accepted["outcome"], "incomplete");
-    assert_eq!(accepted["expected_identity"], result["expected_identity"]);
-    assert_eq!(accepted["patchset_id"], result["patchset_id"]);
-    assert_eq!(accepted["submission_id"], result["submission_id"]);
-    assert_eq!(accepted["entries"], json!([]));
-    assert!(workflow
-        .lookup_accepted_workflow_package(bound, &"ff".repeat(32), actor)
-        .unwrap()
-        .is_none());
-    assert!(workflow
-        .lookup_accepted_workflow_package(
-            jobs.get(failed_job.key.worker_job_index).unwrap(),
-            &identity.package_hash,
-            actor,
-        )
-        .unwrap()
-        .is_none());
+    assert!(workflow.selected_package_job_is_accepted(bound).unwrap());
+    assert!(!workflow
+        .selected_package_job_is_accepted(jobs.get(failed_job.key.worker_job_index).unwrap())
+        .unwrap());
     for conflict in ["repository", "job", "state", "kind"] {
         let mut invalid = bound;
         match conflict {
@@ -513,9 +647,7 @@ fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_at
             _ => unreachable!(),
         }
         assert!(
-            workflow
-                .lookup_accepted_workflow_package(invalid, &identity.package_hash, actor)
-                .is_err(),
+            workflow.selected_package_job_is_accepted(invalid).is_err(),
             "{conflict}"
         );
     }
@@ -530,26 +662,69 @@ fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_at
     );
     assert!(failed_source.worktree().exists());
     let request=PackageFinishRequest::parse(&json!({"contract":"task-land-package-guarded/v1","idempotency_key":identity.idempotency_key(),"actor_key_index":actor,"target_line":"main","mode":"direct","expected_identity":identity})).unwrap();
-    assert_eq!(
-        workflow
-            .lookup_workflow_package_finish(bound, &request, Some(&manifest))
+    if with_noop {
+        let restarted = BinaryDbServerWorkflowV0Store::new_remote_frozen(db.clone(), "CP")
             .unwrap()
-            .unwrap()["outcome"],
-        "incomplete"
-    );
+            .with_repository_index(0);
+        let reopened_jobs =
+            ServerOperationalWorkerJobStore::new(0, &authority, Arc::new(Domain)).unwrap();
+        let accepted = reopened_jobs.get(job.key.worker_job_index).unwrap();
+        assert!(restarted
+            .selected_package_job_is_accepted(accepted)
+            .unwrap());
+        assert_eq!(
+            restarted
+                .lookup_workflow_package_finish(accepted, &request)
+                .unwrap()
+                .unwrap()["outcome"],
+            "incomplete"
+        );
+        // Once committed, the exact original Job cannot allocate or apply again.
+        let error = reopened_jobs
+            .finish_prepared_ci(
+                &db,
+                job.key.worker_job_index,
+                source.sha256(),
+                |_, _| -> StoreResult<PreparedCiPublication<JsonValue>> {
+                    panic!("accepted exact retry must not publish again")
+                },
+            )
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("unbound kind7 Job"), "{error}");
+        assert_eq!(
+            reopened_jobs
+                .get(job.key.worker_job_index)
+                .unwrap()
+                .record
+                .attempt_count,
+            1
+        );
+        assert_eq!(
+            BinaryDbReadTxn::new(&db)
+                .record_count(WorkflowBinaryV0Codec::task_file())
+                .unwrap(),
+            source_count
+        );
+    }
+    let mut foreign_actor = request.clone();
+    foreign_actor.actor_key_index ^= 1;
+    assert!(workflow
+        .lookup_workflow_package_finish(bound, &foreign_actor)
+        .is_err());
     assert_eq!(
         workflow
-            .lookup_workflow_package_finish(bound, &request, None)
+            .lookup_workflow_package_finish(bound, &request)
             .unwrap()
             .unwrap()["outcome"],
         "incomplete"
     );
     let read = BinaryDbReadTxn::new(&db);
     let completed_source = read
-        .read_record(WorkflowBinaryV0Codec::task_file(), 4)
+        .read_record(WorkflowBinaryV0Codec::task_file(), source_count - 1)
         .unwrap();
     let original_receipt = read
-        .read_record(WorkflowBinaryV0Codec::patchset_file(), 4)
+        .read_record(WorkflowBinaryV0Codec::patchset_file(), 0)
         .unwrap();
     let (_, template) = snapshots
         .snapshot_by_id(&read, &manifest.revision_snapshot_id)
@@ -596,6 +771,21 @@ fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_at
             .collect::<Vec<_>>()
     };
     let mut extended = manifest.clone();
+    for (entry, mapping) in extended
+        .history_entries
+        .iter_mut()
+        .zip(result["entries"].as_array().unwrap())
+    {
+        entry.expected_remote_task_id = Some(mapping["remote_task_id"].as_str().unwrap().into());
+        for (change, mapped) in entry
+            .changes
+            .iter_mut()
+            .zip(mapping["changes"].as_array().unwrap())
+        {
+            change.expected_remote_change_ref =
+                Some(mapped["remote_change_ref"].as_str().unwrap().into());
+        }
+    }
     extended.base_snapshot_id = manifest.revision_snapshot_id.clone();
     extended.revision_snapshot_id = tested_id.into();
     extended.summary = Some("Overlapping source batch".into());
@@ -713,13 +903,10 @@ fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_at
             .as_ref()
             .map(|reference| reference.replace(&original_label, &entry.local_task_id));
     }
+    mirror.history_entries[0].expected_remote_task_id = None;
     let mut explicit_mirror = mirror.clone();
     explicit_mirror.history_entries[0].expected_remote_task_id = Some(first_remote.into());
-    for (candidate, same_remote) in [
-        (&independent, false),
-        (&mirror, true),
-        (&explicit_mirror, true),
-    ] {
+    for (candidate, same_remote) in [(&independent, false), (&explicit_mirror, true)] {
         let candidate = workflow
             .prepare_workflow_package_history(candidate, &extended_identity)
             .unwrap();
@@ -744,8 +931,11 @@ fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_at
                         publication.result["entries"][0]["remote_task_id"] == first_remote,
                         same_remote
                     );
-                    assert_eq!(tx.record_count(WorkflowBinaryV0Codec::task_file())?, 6);
-                    assert_eq!(tx.record_count(WorkflowBinaryV0Codec::patchset_file())?, 8);
+                    assert_eq!(
+                        tx.record_count(WorkflowBinaryV0Codec::task_file())?,
+                        source_count + 1
+                    );
+                    assert_eq!(tx.record_count(WorkflowBinaryV0Codec::patchset_file())?, 2);
                     assert_eq!(tx.record_count(WorkflowBinaryV0Codec::land_file())?, 2);
                     // Roll back each successful scoped translation so the real overlap
                     // below uses the same unchanged Job, original receipts and head.
@@ -764,7 +954,7 @@ fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_at
         assert_eq!(
             read.record_count(WorkflowBinaryV0Codec::task_file())
                 .unwrap(),
-            5
+            source_count
         );
         assert_eq!(
             read.record_count(WorkflowBinaryV0Codec::land_file())
@@ -774,15 +964,24 @@ fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_at
         assert_eq!(
             read.record_count(WorkflowBinaryV0Codec::patchset_file())
                 .unwrap(),
-            6
+            1
         );
     }
     let mut wrong_explicit = independent.clone();
     wrong_explicit.history_entries[0].expected_remote_task_id = Some(first_remote.into());
     let mut wrong_receipt = extended.clone();
-    wrong_receipt.history_entries[0].landed_at_s += 1;
+    wrong_receipt.history_entries[0].landed_snapshot_id = extended.base_snapshot_id.clone();
     let mut mixed_owners = independent.clone();
-    for entry in manifest.history_entries[..2].iter().rev() {
+    mixed_owners.history_entries[0].expected_remote_task_id = Some(first_remote.into());
+    for entry in manifest
+        .history_entries
+        .iter()
+        .filter(|entry| !entry.snapshots.is_empty())
+        .take(2)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+    {
         let mut snapshot = entry.snapshots[0].clone();
         snapshot.local_change_ref = None;
         mixed_owners.history_entries[0]
@@ -790,8 +989,9 @@ fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_at
             .insert(0, snapshot);
     }
     for (candidate, expected_error) in [
-        (&wrong_explicit, "immutable published Local receipt"),
-        (&wrong_receipt, "immutable published Local receipt"),
+        (&wrong_explicit, "immutable Remote Task/Plan mapping"),
+        (&mirror, "SOURCE_MAPPING_UNAVAILABLE"),
+        (&wrong_receipt, "discontinuous"),
         (&mixed_owners, "numeric owners conflict"),
     ] {
         let candidate = workflow
@@ -823,7 +1023,7 @@ fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_at
         assert_eq!(
             read.record_count(WorkflowBinaryV0Codec::task_file())
                 .unwrap(),
-            5
+            source_count
         );
         assert_eq!(
             read.record_count(WorkflowBinaryV0Codec::land_file())
@@ -833,7 +1033,7 @@ fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_at
         assert_eq!(
             read.record_count(WorkflowBinaryV0Codec::patchset_file())
                 .unwrap(),
-            6
+            1
         );
     }
     for explicit in [true, false] {
@@ -885,7 +1085,7 @@ fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_at
         assert_eq!(
             read.record_count(WorkflowBinaryV0Codec::task_file())
                 .unwrap(),
-            5
+            source_count
         );
         assert_eq!(
             read.record_count(WorkflowBinaryV0Codec::change_file())
@@ -900,7 +1100,7 @@ fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_at
         assert_eq!(
             read.record_count(WorkflowBinaryV0Codec::patchset_file())
                 .unwrap(),
-            6
+            1
         );
         drop(read);
         assert_eq!(
@@ -910,51 +1110,6 @@ fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_at
                 .patchset_index_plus1,
             0
         );
-    }
-    for variant in [
-        "omitted-snapshot",
-        "substituted-time",
-        "extra-change",
-        "omitted-changes",
-        "invalid-source",
-    ] {
-        let mut source = manifest.clone();
-        match variant {
-            "omitted-snapshot" => {
-                source.history_entries[0].snapshots.pop();
-            }
-            "substituted-time" => source.history_entries[0].snapshots[0].created_at_s += 1,
-            "extra-change" => {
-                let mut change = source.history_entries[0].changes[0].clone();
-                change.local_change_id = "C-09".into();
-                change.local_change_ref =
-                    format!("{}/C-09", source.history_entries[0].local_task_id);
-                change.expected_remote_change_ref = Some(
-                    result["entries"][0]["changes"][0]["remote_change_ref"]
-                        .as_str()
-                        .unwrap()
-                        .into(),
-                );
-                source.history_entries[0].changes.push(change);
-            }
-            "omitted-changes" => {
-                source.history_entries[0].changes.clear();
-                for snapshot in &mut source.history_entries[0].snapshots {
-                    snapshot.local_change_ref = None;
-                }
-            }
-            "invalid-source" => source.author_mode = "unavailable-local-source".into(),
-            _ => unreachable!(),
-        }
-        let lookup = workflow
-            .lookup_workflow_package_finish(bound, &request, Some(&source))
-            .unwrap()
-            .unwrap();
-        assert_eq!(lookup["outcome"], "incomplete", "{variant}: {lookup}");
-        assert_eq!(lookup["expected_identity"], result["expected_identity"]);
-        assert_eq!(lookup["patchset_id"], result["patchset_id"]);
-        assert_eq!(lookup["submission_id"], result["submission_id"]);
-        assert_eq!(lookup["entries"], json!([]));
     }
     let extended_committed = jobs
         .finish_prepared_ci(
@@ -995,21 +1150,21 @@ fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_at
         );
     }
     let mapped = extended_committed.result["entries"].as_array().unwrap();
-    assert_eq!(mapped.len(), 6);
+    assert_eq!(mapped.len(), source_count as usize + 1);
     assert_eq!(
-        &mapped[..5],
+        &mapped[..source_count as usize],
         result["entries"].as_array().unwrap().as_slice()
     );
     let read = BinaryDbReadTxn::new(&db);
     assert_eq!(
         read.record_count(WorkflowBinaryV0Codec::task_file())
             .unwrap(),
-        6
+        source_count + 1
     );
     assert_eq!(
         read.record_count(WorkflowBinaryV0Codec::patchset_file())
             .unwrap(),
-        8
+        2
     );
     assert_eq!(
         read.record_count(WorkflowBinaryV0Codec::land_file())
@@ -1017,12 +1172,12 @@ fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_at
         2
     );
     assert_eq!(
-        read.read_record(WorkflowBinaryV0Codec::task_file(), 4)
+        read.read_record(WorkflowBinaryV0Codec::task_file(), source_count - 1)
             .unwrap(),
         completed_source
     );
     assert_eq!(
-        read.read_record(WorkflowBinaryV0Codec::patchset_file(), 4)
+        read.read_record(WorkflowBinaryV0Codec::patchset_file(), 0)
             .unwrap(),
         original_receipt
     );
@@ -1030,7 +1185,7 @@ fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_at
     validate_frozen_server_workflow_v0(&db).unwrap();
     assert_eq!(
         workflow
-            .lookup_workflow_package_finish(bound, &request, Some(&manifest))
+            .lookup_workflow_package_finish(bound, &request)
             .unwrap()
             .unwrap()["outcome"],
         "incomplete"
@@ -1086,11 +1241,11 @@ fn package_five_task_rebased_mixed_history_rolls_back_then_binds_original_job_at
         .unwrap();
     write.commit().unwrap();
     assert!(workflow
-        .lookup_workflow_package_finish(bound, &request, None)
+        .lookup_workflow_package_finish(bound, &request)
         .unwrap_err()
         .contains("multiple successful receipts"));
     assert!(workflow
-        .lookup_accepted_workflow_package(bound, &identity.package_hash, actor)
+        .selected_package_job_is_accepted(bound)
         .unwrap_err()
         .contains("multiple successful receipts"));
 }

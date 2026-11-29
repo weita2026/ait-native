@@ -1,12 +1,21 @@
-# ait-native
+# AIT
 
 [English](README.md) · **[简体中文](README_CN.md)** · [繁體中文](README_ZH.md)
 
-**将多个并行的 coding agent 对话，变成经过验证、可追溯的 Task。**
+**AIT 是为多个 coding agent 协作设计的本地优先版本控制系统。**
 
-AIT 是以本地工作为主的 CLI，适合将代码修改交给 agent、并对结果负责的个人开发者与维护者。
-它将每个需求关联到独立 worktree、通过检查的确切版本，以及发生回归时需要的历史记录。
-使用你自己的 coding agent，由你掌握任务意图与验收。
+对话结束后，维护者仍能从 main 上的一项变更，查到最初的需求，以及通过审查的 commit。
+
+**当前稳定版：1.2.0。**
+
+**开发目标：1.2.1。** 源代码、依赖组件兼容性与最终产物仍在验证中。
+1.2.1 软件包与渠道可用性须待实际发布；下方安装示例选用已发布的 1.2.0。
+
+**1.2.1 验收实例 Task `LT-0003`**
+
+- **Codex 审查。** 审查者对修改提出意见。
+- **OpenCode 修正。** 开发者在同一个 Task 里修改。
+- **同一个 commit。** 通过审查的是 `CMT-64E7D06BD661`，本地完成任务时应用的也是它。
 
 [![最新稳定版本](https://img.shields.io/github/v/release/weita2026/ait-native?label=stable)](https://github.com/weita2026/ait-native/releases)
 [![文档](https://img.shields.io/badge/docs-ait--native.dev-0ea5e9)](https://ait-native.dev/)
@@ -14,18 +23,88 @@ AIT 是以本地工作为主的 CLI，适合将代码修改交给 agent、并对
 
 **[试用第一个 Task](https://ait-native.dev/zh-cn/local-quickstart/#first-task)** ·
 [观看演示](https://ait-native.dev/zh-cn/demo/#in-action) ·
-[技术文档](https://ait-native.dev/technical/) ·
+[1.2.1 手册准备](https://ait-native.dev/zh-cn/technical/1.2.1/) ·
 [获取帮助](https://github.com/weita2026/ait-native/discussions)
 
 [简体中文入门](https://ait-native.dev/zh-cn/local-quickstart/#first-task) ·
 [繁體中文入門](https://ait-native.dev/zh-tw/local-quickstart/#first-task)
 
+## 1.2.1 开发目标
+
+开发版本整合经过审查的安全与平台修复，以及共用的自主 rebase 指引。
+完整源代码准入、匹配软件包产物、跨平台与 Web 验证、发布后回读仍须完成。
+以下已发布的 1.2.0 工作流边界继续适用：
+
+- **[新仓库默认启用 Agent Teams。](#agent-teams-如何运作)** 全新 `ait init` 默认启用团队；已有仓库的设置与
+  session 绑定保持不变。团队设置、sprint 绑定与 Local/Remote 范围各自独立；
+  可用对话仍需受支持的 agent host 准备。
+- **固定远程审查内容，支持故障后继续执行。** 后续 Local finish 不会改变已封存的远程内容。
+  Server 在正式接受前重启，重新准备时须取得新的 CI 与必要审查；
+  已接受的 finish 重试则沿用原 acceptance。
+- **Python 与 JavaScript CLI 直接调用 Rust。** 两种 `ait` 前端通过带类型的
+  PyO3 或 Node-API 操作，在同一进程执行，不以子进程启动 Rust CLI。
+- **聊天集成退役，源代码保留。** 1.2.0 不再提供独立的 `ait-agent` 与
+  `ait-agent-worker`；Agent Teams 与核心 Python/Node 绑定继续支持，
+  源代码、许可与历史发行保留。
+
+### 规划中的 commit 与 branch 命令
+
+匹配的开发版本将以 `commit` 与 `branch` 作为公开用语。以下示例仍属准备内容，
+已发布的稳定版仍为 1.2.0。请以实际返回的值替换 `TASK_ID` 与 `COMMIT_ID`；
+新版 CLI 以 `CMT-` 加上原有的 12 位十六进制数字显示提交 ID。
+`CMT-` 与 `SNP-` 都指向同一条提交。共享锁文件仍使用 `SNP-`。
+
+```sh
+ait commit TASK_ID -m "Keep snapshot and line literally"
+ait commit show COMMIT_ID
+ait branch create demo/snapshot-line --from-commit COMMIT_ID
+ait branch switch demo/snapshot-line
+ait branch switch main --restore
+```
+
+`branch switch` 选择分支。加上 `--restore` 即可还原文件。
+扩展后的 1.2.1 目标会在 stdout 输出一份 `ait-cli-result/v2` JSON 结果。
+执行时省略 `--json`、`--full` 和 `--include-text`，符合条件的文本差异会默认输出。
+已有捕获保留生成时的契约。`snapshot`、`line` 等兼容输入保留至公告的 breaking release。
+消费端切换与发布须先完成同一来源的 Core、Node、Python 验收。
+
+## Agent Teams 如何运作
+
+你定义意图与验收标准。Product Manager 明确产品方向与可衡量的验收条件；
+Project Manager 组织工作，指派 Developer 与独立的 Reviewer。
+Developer 在各自的 Task worktree 中实现变更并执行相关检查。
+Reviewer 检查实现与验证证据；需要修正时，将发现的问题退回负责的 Developer，
+并负责必要的审查与 finish 步骤。仅准备 session 不代表已指派工作或开始实现。
+
+新的团队候选版本以 `ai_only_experimental` 作为有效默认模式：
+由独立 agent 审查代码，无须额外的人工代码审查批准步骤。
+明确选择且有效的 author mode 优先。启用 Teams 不会改写保存的单人工作 author-mode 默认值；
+已封存的候选版本保留原有模式。实际 CI、Task approval 与强制 Policy 仍然适用。
+
+例如，两位 Developer 可以并行处理不同 Task，各自使用隔离的 worktree；
+启用 sprint 绑定时，每个 Task 都绑定自己的需求与验收标准。
+通过独立审查与适用检查后，AIT 会对照共享目标重新检查每个 Task，再依序应用。
+兼容的变更可在完成必要验证后协调合入；实际冲突会阻止完成，
+退回负责的 Developer 修正并重新审查。成功的 Task finish 会报告完成、
+worktree 清理，以及有绑定时的 sprint 条目关闭。后续 Local finish 不会改变已封存的远程内容。
+
+全新 `ait init` 启用 Teams 并生成仓库工作流说明。
+重新初始化已有仓库会保留设置与 session 绑定。可用对话仍需受支持的 agent host。
+Teams、sprint 绑定与 Local/Remote 范围是各自独立的选择；本地初始化不需要运行中的 Server。
+准确命令与 session 准备前提请遵循生成的说明及已安装版本的指南。
+
+规划中的 [1.2.1 Agent Teams 指南](https://ait-native.dev/zh-cn/technical/1.2.1/agent-teams/)
+说明开发版本的契约。Teams 关闭时，执行者自行处理范围内必要的 rebase；
+Teams 开启时，由 Developer rebase 并解决范围内冲突，Reviewer 在 finish 前验证整合。
+一般目标前进无须通过 PM 中转；范围决策与未解决的阻碍仍依现有规则升级处理。
+
 ## 走完一个 AIT 任务
 
-[![AIT Task 实际录制：初始化、开始隔离工作、测试、完成并追溯结果](https://ait-native.dev/public/tour/ait-task-tour.gif)](https://ait-native.dev/zh-cn/demo/#in-action)
+[![LT-0003：OpenCode 修改、Codex 审查与同一个本地应用 commit](https://ait-native.dev/public/tour/1.2.1/zh-cn/ait-task-tour.gif)](https://ait-native.dev/zh-cn/demo/#in-action)
 
-这是 2026-09-07 实际执行 AIT 命令的录制，剪辑成 33 秒的回放，展示一个 Task 如何完成下方可下载的同一个示例。
-路径已简化；播放时间不是性能测量。
+这是上述 LT-0003 审查与本地完成记录的编辑后回放：通过审查与本地应用的是同一个 commit。
+1.2.1 回放仍属分期准备，可用性根据实际发布与网站部署更新。播放时间不是性能测量。
+下方已发布的 1.2.0 第一个 Task 教程保留其原有版本和范围。
 [观看附字幕与完整文字记录的版本](https://ait-native.dev/zh-cn/demo/#in-action)。
 
 若要了解多个 Task，请查看另外提供的
@@ -37,12 +116,16 @@ AIT 是以本地工作为主的 CLI，适合将代码修改交给 agent、并对
 请从全新的示例文件夹开始。你需要自己的 coding agent，以及执行此小示例所需的 Node.js 22+；
 Node.js 并非 AIT 对仓库的通用要求。
 
-**1. 安装 AIT。**
+**1. 安装 AIT 1.2.0。**
+
+从 [v1.2.0 发行](https://github.com/weita2026/ait-native/releases/tag/v1.2.0) 或[安装指南](https://ait-native.dev/zh-cn/local-quickstart/)
+选择适用平台的原生软件包，然后检查安装版本：
 
 ```sh
-python -m pip install ait-native==1.1.4
 ait --version
 ```
+
+版本应为 1.2.0。下方列出 Python 与 JavaScript 软件包安装方式。
 
 其他软件包渠道请参阅[安装指南](https://ait-native.dev/zh-cn/local-quickstart/)。
 
@@ -61,7 +144,7 @@ ait config set --user-name "your-name"
 
 三项基准测试应全部通过。Task start 的初始化流程会记录起始基准。
 之后仅能在返回的 Task worktree 内，使用 Task ID 建立 checkpoint。
-若使用现有项目，请改依[入门指南](https://ait-native.dev/technical/getting-started/)操作。
+若使用现有项目，请改依[已发布版本的快速入门](https://ait-native.dev/zh-cn/local-quickstart/)操作。
 
 **3. 初始化完成后，从示例文件夹打开全新的 coding agent 对话。**
 
@@ -73,8 +156,8 @@ ait config set --user-name "your-name"
 > 保持 taskTitles 正常工作，加入针对性的测试。不要修改 checks/、移除现有测试或新增依赖包。
 > 完成 Task 前，执行现有测试及 node checks/first-task.mjs。
 
-Agent 会记录 sprint 项目，在返回的 Task worktree 中实现修改并执行检查。
-生成的指引区块会提供该仓库适用的确切命令与完成要求。
+Agent 根据生成的路由，在需要时记录 sprint 项目，在返回的 Task worktree 中实现修改并执行检查。
+生成的区块提供已安装版本适用的确切命令与完成要求。
 
 若工具不会自动加载仓库指引，请先设置其指引文件集成，或请它读取生成的文件后再试。
 详见[快速上手排错](https://ait-native.dev/zh-cn/local-quickstart/#first-task)。
@@ -90,12 +173,15 @@ node checks/first-task.mjs
 worktree 已清理，并在适用时关闭绑定的 sprint 项目。功能验收与工作流完成是两项分开的检查。
 审阅修改后，再到自己的项目尝试一个小任务。
 
+若结果显示 partial、pending 或 blocked，即使命令返回 0 或 Task 已完成，仍有未完成的必要步骤。
+保留已成功的应用与原始身份，只恢复尚未完成的步骤，不重复应用。
+
 ## 你能得到什么
 
 - **让需求与工作持续相连。** 明确的 Markdown sprint 项目及其 Plan 版本会绑定至 Task。
   上下文压缩后，生成的指示要求 agent 重新阅读该项目。
 - **以项目当前的状态完成工作。** 独立 Task 各自拥有 worktree。AIT 会重新检查目标，
-  对兼容修改进行 rebase，遇到实质冲突则停止，并在 Task finish 成功后清理工作区。
+  由负责的执行者在必要时 rebase 并验证整合。实质冲突须先修复，才能成功 finish 并清理工作区。
 - **出问题时找到相关上下文。** `ait blame` 将受影响的代码或 Plan 文字关联到已记录的版本与可用工作流历史。
   Agent 可据此诊断问题、做出范围明确的修正，并验证结果。
 
@@ -148,16 +234,15 @@ Sprint 启用的重复实验分别使用 45,432,262 与 71,238,660 tokens（减�
 [已发布基准的证据](https://github.com/weita2026/ait-native/tree/v1.1.0/ait-core/release/benchmarks/game-v1-g56s-max-complete200-fx27-20260826) ·
 [Sprint 启用重复实验的证据](https://github.com/weita2026/ait-native/tree/benchmark-sprint-on-20260829/ait-core/release/benchmarks/game-v1-g56s-max-sprint-on-natural-complete200-20260828)
 
-### Claude Fable 评测——仍在进行
+### Claude Fable 评测——未完成的检查点
 
-我们正在执行一轮设置已固定的 200-session 评测，比较 AIT 的任务导向工作流与 agent 自行管理的本地 Git worktree，
+这轮未完成、设置已固定的 200-session 评测，比较 AIT 的任务导向工作流与 agent 自行管理的本地 Git worktree，
 两组使用相同的五种游戏开发工作负载。
 
-**进度：22 / 200 个 session**
+**已记录进度：22 / 200 个 session**
 
-当前观察到的 22 次执行全部有效且通过验收，没有切换至备用模型。
-实验尚未完成，仍为 `claim_eligible=false`。
-无论剩余结果偏向 AIT 或 Git，我们都会继续完成全部 200 个 session。
+该检查点观察到的 22 次执行全部有效且通过验收，没有切换至备用模型。
+实验尚未完成，仍为 `claim_eligible=false`；这是保留的中期记录，不能视为已完成的 Claude/Fable 评测或新的成效宣称。
 
 最新的平衡检查点为 20/200，每种工作负载各有两组完整 AIT/Git 配对：
 
@@ -223,37 +308,80 @@ AIT 不限定仓库使用哪种语言，也不尝试检测项目类型；构建�
 Coding agent 负责实现及选定的检查；AIT 管理任务生命周期，并执行适用的工作流条件。
 
 `ait init` 建立本地 `.ait` 权威数据，并在 `AGENTS.md` 与 `CLAUDE.md` 生成受管理的工作流区块。
-该生成的区块是有效命令的依据；本地工作不需要执行中的 `ait-server`。
+该生成的区块是有效命令的依据；本地仓库初始化不需要执行中的 `ait-server`。
 
-AIT 有两种工作流默认模式：`solo_local` 将工作与 Task finish 保留在本地；
-`solo_remote` 加入明确选定的服务器与经审查的完成流程。
-Agent 根据生成的指示执行 `ait task start`、以 `ait snapshot create` 保存中途检查点、
-以 `ait plan sync` 保存 Markdown 沿革，并使用适用的 `ait task finish` 或 `ait workflow finish` 收尾。
+**AIT 1.2.1 开发工作流：**命令与完成要求，请以已安装版本生成的指引为准。
 
-- [Git 导入、导出与退出路径](https://ait-native.dev/technical/cli/reference/git/)
-- [功能工作流](https://ait-native.dev/technical/workflows/feature/)与[回归修复](https://ait-native.dev/technical/workflows/regression/)
+Agent Teams、sprint 绑定与 Local/Remote 范围各自独立。
+全新 `ait init` 默认启用 Agent Teams；已有仓库保留原设置，仍需受支持的 agent host 准备可用对话。
+`ait team contacts` 提供绑定与原生可用性；`ait team session ensure` 准备已有成员，
+不等于派发工作，也不提供桌面执行状态。准备 Reviewer 对话需要 server registration。
+
+自动 session 准备与检查目前使用原生 Codex host。AIT 也会生成 `CLAUDE.md` 仓库指引；
+1.2.1 准备中，一组隔离的 Codex/OpenCode 对话已完成指定范围的双向消息交换与 Local Task。
+此证据仅涵盖该组对话与操作。
+
+一组隔离的 Claude/OpenCode 对话使用同一个 Core 候选版本（`CMT-75997D091452`）完成一次原生双向消息交换。
+原 Claude 对话也使用同一候选版本，分别通过已有绑定沿用与角色确认检查。角色确认返回 `instructions: null`。
+首次启用仍待验证。
+
+external-PM 回程尚未实现。一般的 live Claude host 编排与移动工作流仍未通过资格验证。
+生成指引与未完成的 benchmark 不能证明 Claude host 已通过验证。
+
+Agent Teams 与配置参考：
+[Agent Teams 联系信息与 session](https://ait-native.dev/zh-cn/technical/1.2.1/agent-teams/) ·
+[原生命令参考，包含 init 与 config](https://ait-native.dev/zh-cn/technical/1.2.1/cli/reference/ait/)。
+这些是规划中的 1.2.1 参考文档；已有 [1.2.0 文档](https://ait-native.dev/zh-cn/development/1.2.0/)
+保留已发布版本的范围。目前生成的 Claude 指引要求明确指定安全的 `--edit-root`，
+AGENTS 指引则可使用返回的目录。请遵循实际安装版本的 harness 说明。
+
+已发布的 1.2.0 依生成指示执行 `ait task start`、`ait snapshot create` 检查点、`ait plan sync` Markdown 沿革，
+以及适用的 `ait task finish` 或 `ait workflow finish`。团队所需的独立审查与 finish 由指派的 Reviewer 负责。
+Remote `ait workflow ready` 只读检查 readiness；加 `--apply` 才准备 candidate，后续 CI 与 guarded finish
+保留实际返回的确切 identity。Server 在 formal acceptance 前重启后，可经明确的 ready apply
+以相同 sealed 内容和 mode 重新准备新 Job、CI 及所需审查。已接受的 formal retry 复用原 acceptance。
+
+- [1.2.1 使用与恢复手册](https://ait-native.dev/zh-cn/technical/1.2.1/)
+- [完整命令目录](https://ait-native.dev/zh-cn/technical/1.2.1/cli/reference/)与[原生命令，包含 Git 互通](https://ait-native.dev/zh-cn/technical/1.2.1/cli/reference/ait/)
+- [Python CLI/API](https://ait-native.dev/zh-cn/technical/1.2.1/integrations/python/)与[Node.js CLI/API](https://ait-native.dev/zh-cn/technical/1.2.1/integrations/node/)
 - [组件](https://ait-native.dev/zh-cn/components/)与[发行状态](https://ait-native.dev/zh-cn/proof/)
 
-当前公开版本：**v1.1.4**。如需该版本的确切源代码，请使用不可变的发行标签；
-`ait-monorepo-source.json` 记录组件 Snapshot 映射。两次发行之间，`main` 的文档可能继续更新。
+源代码目标：**v1.2.0**。`ait-monorepo-source.json` 记录导出的组件 Snapshot。
+软件包渠道可用性请参阅[发行状态](https://ait-native.dev/zh-cn/proof/)。
 
-核对日期 2026-10-07：稳定版 1.1.4 已通过 GitHub、PyPI、npm、Homebrew、APT 与 GHCR 发布，稳定别名也已回读。[WinGet 1.1.4 PR 448064](https://github.com/microsoft/winget-pkgs/pull/448064) 已合并，并通过新的公共源查询与 Windows x64 实际安装验证。[安装证据](https://github.com/weita2026/ait-native/actions/runs/37589427613)。Windows 用户可先使用[已核对的 1.1.4 发行归档](https://github.com/weita2026/ait-native/releases/tag/v1.1.4)。此时间点之后的变化请查看[发布状态](https://ait-native.dev/zh-cn/proof/)。
+<details>
+<summary>已发布的 1.1.4 发行验证（2026-10-07）</summary>
 
-官网技术参考与 PDF 保留归档的 1.1.1 源码及命令回执。安装请使用[当前快速上手](https://ait-native.dev/zh-cn/local-quickstart/)，工作流命令以已安装版本生成的 AGENTS.md 为准。录制演示与 benchmark 实验保留原版本及日期。
+核对日期 2026-10-07：稳定版 1.1.4 已通过 GitHub、PyPI、npm、Homebrew、APT 与 GHCR 发布，稳定别名也已回读。[WinGet 1.1.4 PR 448064](https://github.com/microsoft/winget-pkgs/pull/448064) 已合并，并通过新的公共源查询与 Windows x64 实际安装验证。[安装证据](https://github.com/weita2026/ait-native/actions/runs/37589427613)。[已核对的 1.1.4 发行归档](https://github.com/weita2026/ait-native/releases/tag/v1.1.4) 保留该历史发行。此时间点之后的变化请查看[发布状态](https://ait-native.dev/zh-cn/proof/)。
+
+</details>
+
+规划中的 1.2.1 手册包括[使用](https://ait-native.dev/zh-cn/technical/1.2.1/#user-manual-pdf)、
+[命令](https://ait-native.dev/zh-cn/technical/1.2.1/#command-manual-pdf)与
+[Agent Teams](https://ait-native.dev/zh-cn/technical/1.2.1/#agent-teams-pdf) PDF。
+这些链接属于协调中的准备工作，仍待部署及最终产物回读。归档的 1.1.1 技术手册、PDF 与录制演示
+保留原版本及日期。已发布版本的安装请使用[快速上手](https://ait-native.dev/zh-cn/local-quickstart/)
+及已安装版本的指引。
 
 ## 各安装渠道提供什么
 
 <details>
 <summary>软件包内容与历史版本差异</summary>
 
-| 渠道 | 安装内容 |
+已发布的 AIT 1.2.0 软件包内容：
+
+| 渠道 | 声明内容 |
 | --- | --- |
-| PyPI `ait-native` | `ait`、默认不启动的 `ait-server`，以及直接 `ait-python` 绑定。 |
-| npm `@wa120/ait-native` | `ait` 及直接在进程内运作的 Node-API 绑定；不安装 `ait-server`。 |
-| Homebrew 与 WinGet | 1.1.4 产品组合包含原生 `ait`、`ait-server` 与 `ait-runner`。安装时不启动任何后台进程；渠道可用性请查阅发行状态。 |
-| APT | 在 1.1.4，`ait-native` 拥有全部三个命令；`ait-runner` 是仅声明依赖关系的过渡别名。软件包内的服务仍仅适用服务器。 |
-| OCI | 分开提供 `ait-server` 与 `ait-runner` 镜像。 |
+| PyPI `ait-native` | 调用带类型 PyO3 操作的 Python `ait` 前端；不含独立原生 CLI、Server 或 Runner。 |
+| npm `@wa120/ait-native` | JavaScript/TypeScript API、Node-API 附加组件与 JavaScript `ait` 前端；不含独立原生 CLI、Server 或 Runner。 |
+| Homebrew | 原生产品组合包含 `ait`、`ait-server` 与 `ait-runner`，安装时不启动任何后台进程。 |
+| APT | `ait-native` 拥有全部三个原生命令；`ait-runner` 是仅声明依赖关系的过渡别名。软件包内的服务仍仅适用服务器。 |
+| WinGet | [1.2.0 提交](https://github.com/microsoft/winget-pkgs/pull/468379) 正在等待社区审查。在 WinGet 公共目录列出 1.2.0 前，请使用 GitHub 的 Windows 归档。 |
+| OCI | 分开提供 `ait-server` 与 `ait-runner` 镜像，版本标签为 `1.2.0`。 |
 | GitHub Release | 绑定校验码的原生压缩包，以及各声明渠道使用的软件包资产。 |
+
+AIT 1.2.0 使用调用带类型 PyO3 与 Node-API 操作的 Python 和 JavaScript `ait` 前端，
+在进程内执行 Core 操作。独立的原生 CLI、Server 与 Runner 可执行文件请使用原生发行渠道。
 
 不可变的 1.1.0 Homebrew、apt 与 WinGet 产品软件包包含 `ait`／`ait-server` 组合，apt 另外提供 runner。
 这项历史例外保持不变。现行渠道操作请参阅[安装指南](https://ait-native.dev/zh-cn/local-quickstart/)，
@@ -261,13 +389,28 @@ Agent 根据生成的指示执行 `ait task start`、以 `ait snapshot create` �
 
 </details>
 
-## 从 0.x 升级
+## 安装 Python 或 JavaScript 软件包
 
-1.x 没有 `ait install` 命令。请通过软件包管理工具升级，并以 `ait --version` 确认版本。
-保留现有 `.ait` 权威数据，迁移前先查看确切版本的转换指示。
-建立新的权威数据与升级现有历史，是不同的操作。
-请参阅[转换契约](ait-core/docs/distribution.md#public-0x-to-10-transition)
-与[Git 退出参考](https://ait-native.dev/technical/cli/reference/git/)。
+选择其中一种软件包安装 `ait` 命令，再以 `ait --version` 确认版本：
+
+Python 软件包需要 Python 3.11+；npm 软件包需要 Node.js 20+。
+
+```sh
+python -m pip install ait-native==1.2.0
+npm install --global @wa120/ait-native@1.2.0
+```
+
+Python wheel 提供 Python `ait` 前端与 PyO3 绑定；npm 软件包提供 JavaScript `ait` 前端与
+Node-API 附加组件。两者均不含独立的原生 CLI、Server 或 Runner 可执行文件。
+这些命令固定安装 1.2.0。GitHub 最新发行、npm `latest` 与 Server、Runner 的 OCI `latest` 标签
+已核对为 1.2.0。各渠道当前可用性请查看[发布状态](https://ait-native.dev/zh-cn/proof/)。
+
+## 迁移至 1.2.0
+
+已发布的 1.2.0 发行组合排除独立聊天命令
+`ait-agent` 与 `ait-agent-worker`；Agent Teams 及核心 Python/Node
+绑定保留。旧聊天绑定符号仍可导入，调用时返回明确的退役错误。保留设置、仓库数据及手动安装文件；
+软件包升级依据对应渠道记录的文件所有权，不按 PATH 中的命令名称删除文件。
 
 ## 构建这份源代码
 
@@ -287,12 +430,12 @@ Agent 根据生成的指示执行 `ait task start`、以 `ait snapshot create` �
 ```
 
 构建会在 `dist/source-build/` 生成本地原生命令、直接 PyO3 Python wheel、
-可移植的 JS/TS 软件包，以及当前主机适用的直接 Node-API addon。
+可移植的 JS/TS 软件包，以及当前主机适用的 Node-API addon。
 这些源码构建产物及其凭据明确标示为不可发布；受保护的发行 CI 只会提升另外通过准入的家族产物。
 
-在 Node.js，`import { NativeRuntime, AgentClient } from "@wa120/ait-native"`
+在 Node.js，`import { NativeRuntime } from "@wa120/ait-native"`
 会在当前进程加载软件包自有的 `native/ait_napi.node`。
-npm 的 `ait` 命令通过 `NativeRuntime.runCli()` 调用同一个 Rust 绑定，不会寻找或启动子可执行文件。
+npm 的 `ait` JavaScript 前端调用带类型的绑定操作，不会寻找或启动子可执行文件。
 
 </details>
 
@@ -311,6 +454,5 @@ npm 的 `ait` 命令通过 `NativeRuntime.runCli()` 调用同一个 Rust 绑定�
 `ait-runner/**`、`ait-python/**` 与 `ait-node/**` 采用 Apache-2.0。
 唯一的组件例外为 `ait-server/**`，采用 AGPL-3.0-only。
 各组件子树保留其确切的 `LICENSE` 与 `NOTICE`；捆绑发行不会变更任一组件的许可。
-公开 1.0 源代码路径不适用商业或专有许可。
 
 完整的软件包、源代码、构建与许可契约位于 [`docs/distribution.md`](docs/distribution.md)。

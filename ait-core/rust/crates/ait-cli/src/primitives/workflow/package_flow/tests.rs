@@ -9,7 +9,11 @@ use ait_core::task_workflow_http_adapter::{
 use ait_core::workflow_package::PackageCompletion;
 
 mod authority;
+mod dependencies;
 mod finish_cleanup;
+mod noop;
+mod replay;
+mod retry;
 
 struct AncestryRemote {
     rows: BTreeMap<String, JsonValue>,
@@ -147,7 +151,7 @@ fn no_op_final_task_is_not_omitted_or_rebound_to_the_previous_snapshot() {
         &entry,
         &fixture.base,
         None,
-        None,
+        Some("Publish completed fixture history"),
     )
     .err()
     .unwrap();
@@ -169,7 +173,7 @@ fn no_op_final_task_is_not_omitted_or_rebound_to_the_previous_snapshot() {
 }
 
 #[test]
-fn incomparable_merge_bases_and_owned_merge_replay_stop_before_capture() {
+fn incomparable_bases_and_unmapped_secondary_dependencies_stop_before_capture() {
     let fixture = fixture();
     let content = fixture
         .repo
@@ -248,12 +252,338 @@ fn incomparable_merge_bases_and_owned_merge_replay_stop_before_capture() {
         &entry,
         &fixture.base,
         None,
-        None,
+        Some("Publish completed fixture history"),
     )
     .err()
     .unwrap();
-    assert!(error.contains("owned merge Snapshot"), "{error}");
+    assert!(error.contains("UNMAPPED_INTEGRATION_SOURCE"), "{error}");
     assert_eq!(content.snapshots().list_line_snapshots().unwrap(), before);
+}
+
+#[test]
+fn owned_merge_preserves_ordered_parents_and_each_receipts_snapshot_membership() {
+    let f = fixture();
+    let tasks = f.repo.task_store().unwrap();
+    let task = TaskStore::create_task(
+        &tasks,
+        "fixture",
+        "Integrate pinned source",
+        "Keep the original DAG",
+        None,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    let id = required_string_field(&task, "task_id").unwrap();
+    f.repo
+        .line_store()
+        .unwrap()
+        .create_line(
+            "integration-feature",
+            Some(&f.original),
+            "2026-10-21T00:00:00Z",
+        )
+        .unwrap();
+    let owner = SnapshotWorkflowBinding {
+        task_id: id.clone(),
+        change_id: String::new(),
+        line_name: "integration-feature".into(),
+    };
+    let content = f
+        .repo
+        .local_content_maintenance_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>()
+        .unwrap();
+    let merged = content
+        .create_snapshot_content_with_workflow_binding(
+            "fixture",
+            "integration-feature",
+            &[f.original.clone(), f.base.clone()],
+            Some("Preserve both parents"),
+            true,
+            SnapshotAuthoringOptions::default(),
+            Some((&owner, "")),
+        )
+        .unwrap();
+    let merged = required_string_field(&merged, "snapshot_id").unwrap();
+    tasks
+        .finish_local_task(&id, &merged, "main", Some(&f.original), None, None)
+        .unwrap();
+    let entry = workflow_completed_local_entry_if_present(&f.repo, &id, Some("origin"))
+        .unwrap()
+        .unwrap();
+    let prepared = prepare_source_history_at_base(
+        &f.repo,
+        &f.remote,
+        &entry,
+        &f.base,
+        None,
+        Some("Publish completed fixture history"),
+    )
+    .unwrap();
+    assert_eq!(prepared.manifest.revision_snapshot_id, merged);
+    assert_eq!(prepared.manifest.history_entries.len(), 2);
+    assert_eq!(prepared.manifest.history_entries[0]["local_task_id"], f.id);
+    assert_eq!(prepared.manifest.history_entries[1]["local_task_id"], id);
+    assert_eq!(
+        prepared.manifest.history_entries[1]["snapshots"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        prepared.manifest.history_entries[1]["snapshots"][0]["snapshot_id"],
+        merged
+    );
+    let actual = prepared
+        .manifest
+        .content
+        .snapshots
+        .iter()
+        .find(|row| row.snapshot_id == merged)
+        .unwrap();
+    assert_eq!(actual.parent_snapshot_ids, [f.original, f.base]);
+}
+
+#[test]
+fn mixed_main_package_selects_only_introduced_side_receipts_in_completion_order() {
+    assert_mixed_main_package_noops(0);
+}
+
+#[test]
+fn mixed_main_package_preserves_intermediate_side_noops() {
+    assert_mixed_main_package_noops(1);
+}
+
+#[test]
+fn mixed_main_package_preserves_trailing_side_noops_before_the_main_owner() {
+    assert_mixed_main_package_noops(2);
+}
+
+#[test]
+fn mixed_main_package_binds_noops_to_their_own_branch_introduction() {
+    assert_mixed_main_package_noops(3);
+}
+
+fn assert_mixed_main_package_noops(kind: u8) {
+    let f = fixture();
+    let tasks = f.repo.task_store().unwrap();
+    let lines = f.repo.line_store().unwrap();
+    let content = f
+        .repo
+        .local_content_maintenance_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>()
+        .unwrap();
+    let capture = |line: &str, parents: &[String], message: &str| {
+        let task = TaskStore::create_task(
+            &tasks,
+            "fixture",
+            message,
+            "Publish exact source",
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let task_id = required_string_field(&task, "task_id").unwrap();
+        let owner = SnapshotWorkflowBinding {
+            task_id: task_id.clone(),
+            change_id: String::new(),
+            line_name: line.into(),
+        };
+        fs::write(f.temp.path().join(format!("{message}.txt")), message).unwrap();
+        let row = content
+            .create_snapshot_content_with_workflow_binding(
+                "fixture",
+                line,
+                parents,
+                Some(message),
+                true,
+                SnapshotAuthoringOptions::default(),
+                Some((&owner, "")),
+            )
+            .unwrap();
+        let id = required_string_field(&row, "snapshot_id").unwrap();
+        tasks
+            .finish_local_task(&task_id, &id, line, Some(&parents[0]), None, None)
+            .unwrap();
+        (task_id, id)
+    };
+    for line in ["alpha", "beta"] {
+        lines
+            .create_line(line, Some(&f.base), "2026-10-21T00:00:00Z")
+            .unwrap();
+    }
+    let (side_first, first) = capture("alpha", std::slice::from_ref(&f.base), "alpha-first");
+    let early_main =
+        (kind == 3).then(|| capture("main", &[f.original.clone(), first.clone()], "early-merge"));
+    let side_noop = (kind != 0).then(|| {
+        let id = noop::empty_task(&f);
+        noop::finish_empty_on(&f, &id, &first, "alpha");
+        id
+    });
+    let (side_last, second) = if kind == 2 {
+        (side_first.clone(), first.clone())
+    } else {
+        capture("alpha", std::slice::from_ref(&first), "alpha-second")
+    };
+    lines
+        .create_line("gamma", Some(&first), "2026-10-21T00:00:00Z")
+        .unwrap();
+    let gamma = noop::empty_task(&f);
+    noop::finish_empty_on(&f, &gamma, &first, "gamma");
+    let unintroduced = noop::empty_task(&f);
+    noop::finish_empty_on(&f, &unintroduced, &f.base, "beta");
+    let main_parent = early_main
+        .as_ref()
+        .map(|(_, id)| id.clone())
+        .unwrap_or_else(|| f.original.clone());
+    let (main_last, merge) = capture("main", &[main_parent.clone(), second.clone()], "main-merge");
+    let late = noop::empty_task(&f);
+    noop::finish_empty_on(&f, &late, &second, "alpha");
+    let (_, later) = capture("alpha", std::slice::from_ref(&second), "alpha-later");
+    let (_, unrelated) = capture("beta", std::slice::from_ref(&f.base), "beta-unrelated");
+    let entry = workflow_completed_local_entry_if_present(&f.repo, &main_last, Some("origin"))
+        .unwrap()
+        .unwrap();
+    let prepared = prepare_source_history_at_base(
+        &f.repo,
+        &f.remote,
+        &entry,
+        &f.base,
+        None,
+        Some("Publish exact mixed history"),
+    )
+    .unwrap();
+    let value =
+        ait_core::workflow_package::inspect_workflow_package_manifest(&prepared.package.bytes)
+            .unwrap();
+    assert_eq!(value["contract"], "workflow-package/v2");
+    assert_eq!(value["side_history"].as_array().unwrap().len(), 1);
+    let group = &value["side_history"][0];
+    assert_eq!(group["local_line_name"], "alpha");
+    let mut side_ids = vec![side_first.clone()];
+    if let Some(id) = &side_noop {
+        side_ids.push(id.clone());
+    }
+    if side_last != side_first {
+        side_ids.push(side_last.clone());
+    }
+    assert_eq!(
+        group["history_entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["local_task_id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        side_ids.iter().map(String::as_str).collect::<Vec<_>>()
+    );
+    if side_noop.is_some() {
+        assert_eq!(group["history_entries"][1]["snapshots"], json!([]));
+        assert_eq!(group["history_entries"][1]["changes"], json!([]));
+    }
+    let gamma_task = TaskStore::get_task(&tasks, &gamma).unwrap();
+    let gamma_id = gamma_task["local_finish"]["target_line_id"]
+        .as_str()
+        .unwrap();
+    let gamma_index = u32::from_str_radix(gamma_id.strip_prefix("LNE-").unwrap(), 16).unwrap() - 1;
+    let gamma_native = local_completion::workflow_noop_history_entry(&gamma_task).unwrap();
+    let mut gamma_entry = prepared.manifest.side_history[0].history_entries[0].clone();
+    gamma_entry["local_task_id"] = json!(gamma);
+    gamma_entry["task"]["title"] = gamma_task["title"].clone();
+    gamma_entry["task"]["intent"] = gamma_task["intent"].clone();
+    gamma_entry["pre_land_target_snapshot_id"] = json!(first);
+    gamma_entry["landed_snapshot_id"] = json!(first);
+    gamma_entry["landed_at_s"] = gamma_native["landed_at_s"].clone();
+    gamma_entry["changes"] = json!([]);
+    gamma_entry["snapshots"] = json!([]);
+    let mut invalid = prepared.manifest.clone();
+    invalid.side_history.push(WorkflowPackageSideHistory {
+        local_line_index: gamma_index,
+        local_line_name: "gamma".into(),
+        history_entries: vec![gamma_entry],
+    });
+    assert!(invalid.to_value().unwrap_err().contains("advancing side"));
+    let mut main_ids = vec![f.id.clone()];
+    if let Some((id, _)) = early_main {
+        main_ids.push(id);
+    }
+    main_ids.push(main_last.clone());
+    assert_eq!(
+        value["history_entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["local_task_id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        main_ids.iter().map(String::as_str).collect::<Vec<_>>()
+    );
+    let rows = &prepared.manifest.content.snapshots;
+    assert!(rows
+        .iter()
+        .all(|row| row.snapshot_id != later && row.snapshot_id != unrelated));
+    assert_eq!(
+        rows.iter()
+            .find(|row| row.snapshot_id == merge)
+            .unwrap()
+            .parent_snapshot_ids,
+        [main_parent, second]
+    );
+    let identity = PackageWorkflowExpectedIdentity {
+        repository_index: 0,
+        worker_job_index: 0,
+        package_hash: prepared.package.package_hash,
+        base_snapshot_id: f.base.clone(),
+        revision_snapshot_id: merge,
+    };
+    let (target, recovered) =
+        recover_source_history(&f.repo, &main_last, "origin", &identity).unwrap();
+    assert_eq!(target, "main");
+    assert_eq!(recovered, prepared.mappings);
+    side_ids.extend(main_ids);
+    assert_eq!(
+        recovered
+            .iter()
+            .map(|row| &row.local_task_id)
+            .collect::<Vec<_>>(),
+        side_ids.iter().collect::<Vec<_>>()
+    );
+    assert!(recovered.iter().all(|row| row.local_task_id != late
+        && row.local_task_id != unintroduced
+        && row.local_task_id != gamma));
+    let owner_before = tasks
+        .snapshot_ownership_rows(std::slice::from_ref(&first))
+        .unwrap();
+    let count = recovered.len();
+    let entries = recovered.iter().enumerate().map(|(i, row)| {
+        json!({"local_task_id":row.local_task_id,"remote_task_id":format!("RT-{:04}",i+1),"changes":[]})
+    }).collect::<Vec<_>>();
+    let response = json!({"outcome":"confirmed","expected_identity":identity,
+        "patchset_id":format!("RT-{count:04}/P-01"),"submission_id":format!("RT-{count:04}/L-01"),"entries":entries});
+    let completion = PackageCompletion::from_value(&response, &identity, &recovered).unwrap();
+    tasks
+        .record_package_publication(&completion, &recovered)
+        .unwrap();
+    let mut reopened = RepoRuntime::discover_from_path(f.temp.path()).unwrap();
+    reopened.config.insert("repository_index".into(), json!(0));
+    let (_, after) = recover_source_history(&reopened, &main_last, "origin", &identity).unwrap();
+    let mut expected = recovered;
+    for (i, row) in expected.iter_mut().enumerate() {
+        row.remote_task_id = Some(format!("RT-{:04}", i + 1));
+    }
+    assert_eq!(after, expected);
+    reopened
+        .task_store()
+        .unwrap()
+        .record_package_publication(&completion, &after)
+        .unwrap();
+    assert_eq!(
+        tasks
+            .snapshot_ownership_rows(std::slice::from_ref(&first))
+            .unwrap(),
+        owner_before
+    );
 }
 
 #[test]
@@ -326,11 +656,13 @@ fn projected_line_utf8_expansion_and_terminal_whole_batch_reject_before_replay()
             .unwrap();
     let mut entry = completed["state"].clone();
     entry["local_task_id"] = json!(task_id);
-    assert!(preflight_source_entries(&fixture.repo, &[entry.clone()])
-        .unwrap_err()
-        .contains("projected Line bounds"));
+    assert!(
+        preflight_source_entries(&fixture.repo, &[entry.clone()], false)
+            .unwrap_err()
+            .contains("projected Line bounds")
+    );
     entry["task"]["published_task_id"] = json!("RT-1001");
-    assert!(preflight_source_entries(&fixture.repo, &[entry])
+    assert!(preflight_source_entries(&fixture.repo, &[entry], false)
         .unwrap_err()
         .contains("already published whole batch"));
 }
@@ -511,10 +843,27 @@ fn package_alias_and_conflicting_origin_owners_stop_before_plan_sync_or_capture(
 }
 
 fn fixture_with_receipt_boundary(self_boundary: bool) -> Fixture {
+    fixture_with_authority(self_boundary, "fixture", None)
+}
+
+fn fixture_with_authority(
+    self_boundary: bool,
+    repo_name: &str,
+    namespace: Option<&str>,
+) -> Fixture {
+    fixture_with_target_and_authority(self_boundary, repo_name, namespace, "main")
+}
+
+fn fixture_with_target_and_authority(
+    self_boundary: bool,
+    repo_name: &str,
+    namespace: Option<&str>,
+    target_line: &str,
+) -> Fixture {
     let temp = tempfile::tempdir().unwrap();
     init_repo(&InitRequest {
         root: temp.path().into(),
-        name: Some("fixture".into()),
+        name: Some(repo_name.into()),
         default_line: "main".into(),
         policy_profile: "prototype".into(),
         default_author_mode: "ai_with_human_review".into(),
@@ -524,6 +873,15 @@ fn fixture_with_receipt_boundary(self_boundary: bool) -> Fixture {
     .unwrap();
     let mut repo = RepoRuntime::discover_from_path(temp.path()).unwrap();
     repo.config.insert("repository_index".into(), json!(0));
+    if let Some(namespace) = namespace {
+        repo.config
+            .insert("id_namespace_prefix".into(), json!(namespace));
+        update_root_config(&repo, |config| {
+            config.insert("repository_index".into(), json!(0));
+            config.insert("id_namespace_prefix".into(), json!(namespace));
+        })
+        .unwrap();
+    }
     let content = repo
         .local_content_maintenance_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>()
         .unwrap();
@@ -534,13 +892,13 @@ fn fixture_with_receipt_boundary(self_boundary: bool) -> Fixture {
         required_string_field(
             &content
                 .create_snapshot_content_with_workflow_binding(
-                    "fixture",
+                    repo_name,
                     line,
                     parents,
                     Some(message),
                     binding.is_some(),
                     SnapshotAuthoringOptions::default(),
-                    binding.map(|owner| (owner, "")),
+                    binding.map(|owner| (owner, namespace.unwrap_or(""))),
                 )
                 .unwrap(),
             "snapshot_id",
@@ -551,16 +909,21 @@ fn fixture_with_receipt_boundary(self_boundary: bool) -> Fixture {
     let base = capture("main", &[], "base", None);
     set_local_line_head(&repo, "main", Some(&base)).unwrap();
     let lines = repo.line_store().unwrap();
+    if target_line != "main" {
+        lines
+            .create_line(target_line, Some(&base), "2026-10-20T00:00:00Z")
+            .unwrap();
+    }
     lines
         .create_line("feature", Some(&base), "2026-10-20T00:00:00Z")
         .unwrap();
     let tasks = repo.task_store().unwrap();
     let task = TaskStore::create_task(
         &tasks,
-        "fixture",
+        repo_name,
         "Feature",
         "Preserve source receipt",
-        None,
+        namespace,
         None,
         None,
         None,
@@ -590,13 +953,13 @@ fn fixture_with_receipt_boundary(self_boundary: bool) -> Fixture {
         Some(&owner),
     );
     if self_boundary {
-        set_local_line_head(&repo, "main", Some(&original)).unwrap();
+        set_local_line_head(&repo, target_line, Some(&original)).unwrap();
     }
     tasks
         .finish_local_task(
             &id,
             &original,
-            "main",
+            target_line,
             Some(if self_boundary { &original } else { &base }),
             None,
             None,
@@ -606,11 +969,11 @@ fn fixture_with_receipt_boundary(self_boundary: bool) -> Fixture {
     #[cfg(unix)]
     fs::remove_file(temp.path().join("feature-link")).unwrap();
     fs::write(temp.path().join("remote.txt"), "remote").unwrap();
-    let target = capture("main", std::slice::from_ref(&base), "remote", None);
+    let target = capture(target_line, std::slice::from_ref(&base), "remote", None);
     let remote = RemoteRow {
         name: "origin".into(),
         url: "http://127.0.0.1:1".into(),
-        repo_name: Some("fixture".into()),
+        repo_name: Some(repo_name.into()),
     };
     let entry = workflow_completed_local_entry_if_present(&repo, &id, Some("origin"))
         .unwrap()
@@ -775,7 +1138,7 @@ fn foreign_boundary_rejects_automatic_rebase_without_rewriting_local_history() {
         &fixture.entry,
         "SNP-ABCDEF000002",
         None,
-        None,
+        Some("Reject stale source history"),
         Some(&ancestry),
     )
     .err()
@@ -954,7 +1317,7 @@ fn pinned(fixture: &Fixture) -> PackageWorkflowExpectedIdentity {
         &fixture.entry,
         &fixture.base,
         None,
-        None,
+        Some("Publish completed fixture history"),
     )
     .unwrap();
     PackageWorkflowExpectedIdentity {
@@ -1084,7 +1447,7 @@ fn completed_tasks_with_mixed_changes_keep_existing_snapshots_with_scoped_64_tas
             &fixture.entry,
             &fixture.base,
             None,
-            None,
+            Some("Publish completed fixture history"),
         );
         if task_count == 65 {
             assert!(prepared.err().unwrap().contains("1..64 source Tasks"));
@@ -1443,15 +1806,157 @@ fn selected_ready_attestation_keeps_author_mode_requirements_and_original_source
 }
 
 #[test]
-fn fresh_ready_uploads_original_compressed_bytes_once_and_pins_returned_zero_job() {
+fn non_main_package_retry_refuses_missing_or_conflicting_target_before_network_mutation() {
+    type Hook = fn(&mut JsonValue) -> Result<bool, String>;
+    let mut fixture = fixture_with_target_and_authority(false, "fixture", None, "A");
+    configure_remote(&mut fixture.repo, "http://127.0.0.1:1");
+    let identity = pinned(&fixture);
+    let tasks = fixture.repo.task_store().unwrap();
+    let before = TaskStore::get_task(&tasks, &fixture.id).unwrap();
+    let snapshots = fixture
+        .repo
+        .local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(
+            &fixture.repo.workspace_root(),
+        )
+        .unwrap();
+    let before_snapshots = snapshots.list_line_snapshots().unwrap();
+    let ready = workflow_package_ready::<Hook>(
+        &fixture.repo,
+        &fixture.id,
+        Some("origin"),
+        Some(&identity),
+        true,
+        PackageReadyOptions::default(),
+        None,
+    )
+    .unwrap_err();
+    assert!(ready.contains("TARGET_BINDING_UNAVAILABLE"), "{ready}");
+    let finish = workflow_package_finish(
+        &fixture.repo,
+        &fixture.id,
+        Some("origin"),
+        &identity,
+        true,
+        None,
+        None,
+    )
+    .unwrap_err();
+    assert!(finish.contains("TARGET_IDENTITY_REQUIRED"), "{finish}");
+    let wrong = WorkflowProcessPackageExpectedIdentity::bind(
+        identity,
+        WorkflowTargetIdentity {
+            target_line: "B".into(),
+            target_line_id: "LNE-00000001".into(),
+        },
+    )
+    .unwrap();
+    let ready = workflow_package_ready_with_target::<Hook>(
+        &fixture.repo,
+        &fixture.id,
+        Some("origin"),
+        Some(&wrong),
+        true,
+        PackageReadyOptions::default(),
+        None,
+    )
+    .unwrap_err();
+    assert!(ready.contains("EXPECTED_CANDIDATE_MISMATCH"), "{ready}");
+    let finish = workflow_package_finish_with_target(
+        &fixture.repo,
+        &fixture.id,
+        Some("origin"),
+        &wrong,
+        true,
+        None,
+        None,
+    )
+    .unwrap_err();
+    assert!(finish.contains("EXPECTED_CANDIDATE_MISMATCH"), "{finish}");
+    assert_eq!(TaskStore::get_task(&tasks, &fixture.id).unwrap(), before);
+    assert_eq!(snapshots.list_line_snapshots().unwrap(), before_snapshots);
+    assert_eq!(
+        local_line_head_snapshot_id(&fixture.repo, "main").unwrap(),
+        Some(fixture.base)
+    );
+}
+
+#[test]
+fn fresh_ready_requires_original_description_before_discovery_or_mutation() {
     let mut fixture = fixture();
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    configure_remote(
+        &mut fixture.repo,
+        &format!("http://{}", server.server_addr()),
+    );
+    let tasks = fixture.repo.task_store().unwrap();
+    let before_task = TaskStore::get_task(&tasks, &fixture.id).unwrap();
+    let snapshots = fixture
+        .repo
+        .local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(
+            &fixture.repo.workspace_root(),
+        )
+        .unwrap();
+    let before_snapshots = snapshots.list_line_snapshots().unwrap();
+    let before_head = local_line_head_snapshot_id(&fixture.repo, "main").unwrap();
+    for summary in [
+        None,
+        Some("{}"),
+        Some("ait-local-land-receipt/v1 {}"),
+        Some(" \n"),
+    ] {
+        let error = workflow_package_ready::<fn(&mut JsonValue) -> Result<bool, String>>(
+            &fixture.repo,
+            &fixture.id,
+            Some("origin"),
+            None,
+            true,
+            PackageReadyOptions {
+                summary,
+                ..Default::default()
+            },
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            error.contains(if summary.is_none() {
+                "AGGREGATE_DESCRIPTION_REQUIRED"
+            } else {
+                "description text"
+            }),
+            "{error}"
+        );
+    }
+    assert!(server
+        .recv_timeout(Duration::from_millis(100))
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        TaskStore::get_task(&tasks, &fixture.id).unwrap(),
+        before_task
+    );
+    assert_eq!(snapshots.list_line_snapshots().unwrap(), before_snapshots);
+    assert_eq!(
+        local_line_head_snapshot_id(&fixture.repo, "main").unwrap(),
+        before_head
+    );
+}
+
+#[test]
+fn fresh_ready_uploads_original_compressed_bytes_once_and_pins_returned_zero_job() {
+    for target in ["main", "A"] {
+        assert_fresh_ready_pins_original_remote_target(target);
+    }
+}
+
+fn assert_fresh_ready_pins_original_remote_target(target_line: &str) {
+    let mut fixture = fixture_with_target_and_authority(false, "fixture", None, target_line);
     let prepared = prepare_source_history_at_base(
         &fixture.repo,
         &fixture.remote,
         &fixture.entry,
         &fixture.base,
         None,
-        None,
+        Some("Publish completed fixture history"),
     )
     .unwrap();
     let identity = PackageWorkflowExpectedIdentity {
@@ -1468,6 +1973,7 @@ fn fresh_ready_uploads_original_compressed_bytes_once_and_pins_returned_zero_job
     );
     let expected = identity.clone();
     let target = fixture.base.clone();
+    let remote_line = target_line.to_string();
     let handle = std::thread::spawn(move || {
         let mut uploads = 0;
         loop {
@@ -1477,9 +1983,9 @@ fn fresh_ready_uploads_original_compressed_bytes_once_and_pins_returned_zero_job
                 .unwrap();
             let path = request.url().to_string();
             let method = request.method().as_str().to_string();
-            let response = if path.ends_with("/lines/main") {
+            let response = if path.ends_with(&format!("/lines/{remote_line}")) {
                 assert_eq!(method, "GET");
-                json!({"line_name":"main","head_snapshot_id":target})
+                json!({"repo_name":"fixture","line_name":remote_line,"line_id":"LNE-00000001","head_snapshot_id":target,"status":"active","archived_at":null})
             } else if path == "/v1/native/repository-authorities/0" {
                 json!({"repository_index":0,"repository_name":"fixture","namespace":"","policy_flags":0,"tombstoned":false})
             } else if path == "/v1/native/repository-authorities" {
@@ -1528,12 +2034,29 @@ fn fresh_ready_uploads_original_compressed_bytes_once_and_pins_returned_zero_job
         Some("origin"),
         None,
         true,
-        PackageReadyOptions::default(),
+        PackageReadyOptions {
+            summary: Some("Publish completed fixture history"),
+            ..Default::default()
+        },
         Some(|_: &mut JsonValue| Ok(false)),
     )
     .unwrap();
     handle.join().unwrap();
-    assert_eq!(result["expected_identity"], json!(identity));
+    assert_eq!(
+        result["expected_identity"],
+        json!(WorkflowProcessPackageExpectedIdentity::bind(
+            identity.clone(),
+            WorkflowTargetIdentity {
+                target_line: target_line.into(),
+                target_line_id: "LNE-00000001".into(),
+            }
+        )
+        .unwrap())
+    );
+    assert_eq!(
+        result["package_execution"]["expected_identity"],
+        json!(identity)
+    );
     assert_eq!(result["next_action"]["code"], "waiting_for_ci");
 }
 
@@ -1727,7 +2250,7 @@ fn assert_finish_response_failure_never_replays_or_writes_unproven_mappings(repl
             } else if path.contains("/patchsets/") {
                 formal_reads += 1;
                 let manifest = json!({"idempotency_key":format!("workflow-package:{}:{}",expected.package_hash,expected.worker_job_index),"target_line":"main","base_snapshot_id":expected.base_snapshot_id,"revision_snapshot_id":expected.revision_snapshot_id,"entries":[{"local_task_id":local,"task_id":"RT-0001","local_change_ref":null,"change_ref":null}],"aggregate":{"task_id":"RT-0001","patchset_id":"RT-0001/P-01","patchset_index":9}});
-                json!({"patchset_id":"RT-0001/P-01","task_id":"RT-0001","base_snapshot_id":expected.base_snapshot_id,"revision_snapshot_id":expected.revision_snapshot_id,"summary":format!("ait-history-promotion/v1 {manifest}")})
+                json!({"patchset_id":"RT-0001/P-01","patchset_index":9,"task_id":"RT-0001","base_snapshot_id":expected.base_snapshot_id,"revision_snapshot_id":expected.revision_snapshot_id,"summary":format!("ait-history-promotion/v1 {manifest}")})
             } else {
                 panic!("Unexpected request {method} {path}");
             };
@@ -1753,13 +2276,18 @@ fn assert_finish_response_failure_never_replays_or_writes_unproven_mappings(repl
         Some(message),
     )
     .unwrap();
+    assert_eq!(result.get("source_history"), Some(&JsonValue::Null));
+    assert!(result["source_history_error"]
+        .as_str()
+        .is_some_and(|error| !error.is_empty()));
     if !review_blocked && !direct_confirmed {
+        // Observation does not explicitly request guarded reconciliation.
         let repeated = workflow_package_finish(
             &fixture.repo,
             &fixture.id,
             Some("origin"),
             &identity,
-            true,
+            false,
             None,
             None,
         )
@@ -1787,7 +2315,10 @@ fn assert_finish_response_failure_never_replays_or_writes_unproven_mappings(repl
     );
     if direct_confirmed {
         assert_eq!(result["closeout_status"], "complete");
+        assert_eq!(result["package_identity_verified"], true);
     } else if !review_blocked {
+        assert_eq!(result["package_identity_verified"], false);
+        assert_eq!(result.get("expected_identity"), Some(&JsonValue::Null));
         assert_eq!(result["apply_status"], "partial");
         assert_eq!(result["closeout_status"], "partial");
         assert_eq!(result["patchset_id"], "RT-0001/P-01");
@@ -1887,8 +2418,30 @@ fn assert_finish_response_failure_never_replays_or_writes_unproven_mappings(repl
 
 #[test]
 fn explicit_package_abandonment_retries_same_attempt_and_never_abandons_source_tasks() {
+    assert_package_abandonment_preserves_original_identity(false);
+}
+
+#[test]
+fn target_bound_package_abandonment_retains_pair_without_current_line_or_source_reads() {
+    assert_package_abandonment_preserves_original_identity(true);
+}
+
+fn assert_package_abandonment_preserves_original_identity(with_target: bool) {
     let mut fixture = fixture();
     let identity = pinned(&fixture);
+    let bound = WorkflowProcessPackageExpectedIdentity::bind(
+        identity.clone(),
+        WorkflowTargetIdentity {
+            target_line: "A".into(),
+            target_line_id: "LNE-0000002A".into(),
+        },
+    )
+    .unwrap();
+    let request_identity = if with_target {
+        json!(bound)
+    } else {
+        json!(identity)
+    };
     let before = TaskStore::get_task(&fixture.repo.task_store().unwrap(), &fixture.id).unwrap();
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
     configure_remote(
@@ -1896,6 +2449,7 @@ fn explicit_package_abandonment_retries_same_attempt_and_never_abandons_source_t
         &format!("http://{}", server.server_addr()),
     );
     let expected = identity.clone();
+    let expected_request = request_identity.clone();
     let handle = std::thread::spawn(move || {
         let mut previous = None;
         let mut requests = 0;
@@ -1916,7 +2470,7 @@ fn explicit_package_abandonment_retries_same_attempt_and_never_abandons_source_t
                 let body: JsonValue = serde_json::from_str(&body).unwrap();
                 assert_eq!(body.as_object().unwrap().len(), 4);
                 assert_eq!(body["contract"], "workflow-package-abandon/v1");
-                assert_eq!(body["expected_identity"], json!(expected));
+                assert_eq!(body["expected_identity"], expected_request);
                 if let Some(previous) = &previous {
                     assert_eq!(&body, previous);
                 }
@@ -1941,10 +2495,19 @@ fn explicit_package_abandonment_retries_same_attempt_and_never_abandons_source_t
             }
         }
     });
-    let first = workflow_package_abandon(&fixture.repo, "origin", &identity).unwrap();
+    let abandon = || {
+        if with_target {
+            workflow_package_abandon_with_target(&fixture.repo, "origin", &bound)
+        } else {
+            workflow_package_abandon(&fixture.repo, "origin", &identity)
+        }
+    };
+    let first = abandon().unwrap();
+    assert_eq!(first["expected_identity"], request_identity);
     assert_eq!(first["state"], "abandoning");
     assert_eq!(first["complete"], false);
-    let second = workflow_package_abandon(&fixture.repo, "origin", &identity).unwrap();
+    let second = abandon().unwrap();
+    assert_eq!(second["expected_identity"], request_identity);
     assert_eq!(second["state"], "abandoned");
     assert_eq!(second["complete"], true);
     assert_eq!(

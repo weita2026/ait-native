@@ -1,49 +1,60 @@
 #[test]
 fn native_patchset_namespace_supports_list_show_and_select() {
-    let (base_url, log, _state, handle) = spawn_fake_remote();
+    let (base_url, log, state, handle) = spawn_fake_remote();
     let (_temp, worktree) = init_worktree_repo(&base_url);
+    state.lock().unwrap().selected_patchset_id = Some("RT-1/P-01".into());
 
-    let listed = json_output(&worktree, &["patchset", "list", "RT-1", "--json"]);
-    let listed_rows = listed.as_array().unwrap();
-    assert_eq!(listed_rows[0]["patchset_id"].as_str(), Some("RP-1"));
+    let listed = json_output(&worktree, &["patchset", "list", "RT-1"]);
+    let listed_rows = listed["items"].as_array().unwrap();
+    assert_eq!(listed_rows[0]["patchset_id"].as_str(), Some("RT-1/P-01"));
     assert_eq!(listed_rows[0]["patchset_number"].as_i64(), Some(1));
 
-    let shown = json_output(&worktree, &["patchset", "show", "RP-1", "--json"]);
-    assert_eq!(shown["patchset_id"].as_str(), Some("RP-1"));
-    assert_eq!(shown["change_id"].as_str(), Some("RC-1"));
+    let shown = json_output(&worktree, &["patchset", "show", "RT-1/P-01"]);
+    assert_eq!(shown["patchset_id"].as_str(), Some("RT-1/P-01"));
+    assert!(shown["change_id"].is_null());
     assert_eq!(shown["summary"].as_str(), Some("Native Rust patchset"));
 
-    let selected = json_output(&worktree, &["patchset", "select", "RP-1", "--json"]);
-    assert_eq!(selected["change_id"].as_str(), Some("RC-1"));
-    assert_eq!(selected["selected_patchset_id"].as_str(), Some("RP-1"));
+    let selected = json_output(&worktree, &["patchset", "select", "RT-1/P-01"]);
+    assert!(selected["change_id"].is_null());
+    assert_eq!(selected["current_patchset_id"].as_str(), Some("RT-1/P-01"));
+
+    assert_eq!(selected["selection_changed"], false);
+    assert_eq!(
+        state.lock().unwrap().selected_patchset_id.as_deref(),
+        Some("RT-1/P-01")
+    );
 
     for args in [
         &["patchset", "list", "RT-1"][..],
-        &["patchset", "show", "RP-1"][..],
-        &["patchset", "select", "RP-1"][..],
+        &["patchset", "show", "RT-1/P-01"][..],
+        &["patchset", "select", "RT-1/P-01"][..],
     ] {
         let output = command_output_with_env(&worktree, args, &[]);
         assert!(
             output.status.success(),
             "{} failed:\n{}",
             args.join(" "),
-            String::from_utf8_lossy(&output.stderr)
+            cli_result_contract::messages(&output)
         );
-        let human = String::from_utf8_lossy(&output.stdout);
-        assert!(human.contains("RP-1"), "stdout:\n{human}");
-        assert!(!human.contains("change_id"), "stdout:\n{human}");
-        assert!(!human.contains("RC-1"), "stdout:\n{human}");
+        let data = cli_result_contract::output_data(&output);
+        let row = if args[1] == "list" {
+            &data["items"][0]
+        } else {
+            &data
+        };
+        assert!(row["change_id"].is_null());
+        assert!(row["change_ref"].is_null());
     }
 
     handle.join().unwrap();
     let logged = log.lock().unwrap().clone();
     assert!(logged.iter().any(|row| row.method == "GET"
-        && row.url == "/v1/native/repository-authorities/7/changes/RC-1/patchsets"));
+        && row.url == "/v1/native/repository-authorities/7/changes/RT-1/patchsets"));
     assert!(logged.iter().any(|row| row.method == "GET"
-        && row.url == "/v1/native/repository-authorities/7/patchsets/RP-1"));
+        && row.url == "/v1/native/repository-authorities/7/patchsets/RT-1%2FP-01"));
     assert!(logged.iter().any(|row| row.method == "POST"
-        && row.url == "/v1/native/repository-authorities/7/changes/RC-1:selectPatchset"
-        && row.body.contains("\"patchset_id\":\"RP-1\"")));
+        && row.url == "/v1/native/repository-authorities/7/changes/RT-1:selectPatchset"
+        && row.body.contains("\"patchset_id\":\"RT-1/P-01\"")));
 }
 
 #[test]
@@ -63,24 +74,34 @@ fn native_change_namespace_supports_local_and_remote_scopes() {
             "Native local change",
             "--intent",
             "create local change for change namespace coverage",
-            "--json",
+            
         ],
     );
     assert_eq!(local_started["task_id"].as_str(), Some("LT-0001"));
-    assert_eq!(local_started["change"]["change_id"].as_str(), Some("C-01"));
-    assert_eq!(
-        local_started["change"]["publication_state"].as_str(),
-        Some("local_draft")
+    assert!(local_started["change"].is_null());
+    let worktree = PathBuf::from(local_started["worktree"]["path"].as_str().unwrap());
+    let revision = create_local_revision_fixture(
+        &worktree,
+        "LT-0001",
+        "Revise captured local namespace candidate",
     );
-    let local_show = json_output(root, &["change", "show", "C-01", "--local", "--json"]);
+    assert_eq!(revision["change_id"], "C-01");
+    assert_eq!(revision["publication_state"], "local_draft");
+    let local_show = json_output(root, &["change", "show", "C-01", "--local", ]);
     assert_eq!(local_show["change_id"].as_str(), Some("C-01"));
     assert_eq!(local_show["task_id"].as_str(), Some("LT-0001"));
     assert!(log.lock().unwrap().is_empty());
 
-    let remote_show = json_output(root, &["change", "show", "RC-1", "--remote", "origin", "--json"]);
+    let remote_show = json_output(
+        root,
+        &["change", "show", "RC-1", "--remote", "origin", ],
+    );
     assert_eq!(remote_show["change_id"].as_str(), Some("RC-1"));
 
-    let remote_closed = json_output(root, &["change", "close", "RC-1", "--remote", "origin", "--json"]);
+    let remote_closed = json_output(
+        root,
+        &["change", "close", "RC-1", "--remote", "origin", ],
+    );
     assert_eq!(remote_closed["change_id"].as_str(), Some("RC-1"));
     assert_eq!(remote_closed["status"].as_str(), Some("archived"));
 
@@ -99,6 +120,7 @@ fn native_change_namespace_supports_local_and_remote_scopes() {
 fn native_change_namespace_supports_revert_and_replay() {
     let (base_url, _log, state, handle) = spawn_fake_remote();
     let (_repo, worktree) = init_worktree_repo(&base_url);
+    use_published_revision_fixture(&worktree, &state);
     state.lock().unwrap().remote_head_snapshot_id = Some(FIXTURE_BASE_SNAPSHOT_ID.to_string());
 
     let snapshot = checkpoint_bound_worktree_fixture(&worktree, "change checkpoint");
@@ -109,16 +131,23 @@ fn native_change_namespace_supports_revert_and_replay() {
 
     let reverted = json_output(
         &worktree,
-        &["change", "revert", "RC-1", "--remote", "origin", "--json"],
+        &[
+            "change",
+            "revert",
+            "RT-1/C-01",
+            "--remote",
+            "origin",
+            
+        ],
     );
-    assert_eq!(reverted["change_id"].as_str(), Some("RC-1"));
+    assert_eq!(reverted["change_id"].as_str(), Some("C-01"));
     assert_eq!(
-        reverted["latest_change_snapshot_id"].as_str(),
-        Some(snapshot_id.as_str())
+        reverted["latest_change_commit_id"].as_str(),
+        Some(public_id(&(snapshot_id)).as_str())
     );
     assert_eq!(
-        reverted["fork_snapshot_id"].as_str(),
-        Some(FIXTURE_BASE_SNAPSHOT_ID)
+        reverted["fork_commit_id"].as_str(),
+        Some(public_id(FIXTURE_BASE_SNAPSHOT_ID).as_str())
     );
     assert_eq!(reverted["applied"].as_bool(), Some(true));
 
@@ -127,21 +156,21 @@ fn native_change_namespace_supports_revert_and_replay() {
         &[
             "change",
             "replay",
-            "RC-1",
+            "RT-1/C-01",
             "--onto",
             "feature/rt-1",
             "--remote",
             "origin",
             "--force",
-            "--json",
+            
         ],
     );
-    assert_eq!(replayed["change_id"].as_str(), Some("RC-1"));
+    assert_eq!(replayed["change_id"].as_str(), Some("C-01"));
     assert_eq!(
-        replayed["latest_change_snapshot_id"].as_str(),
-        Some(snapshot_id.as_str())
+        replayed["latest_change_commit_id"].as_str(),
+        Some(public_id(&(snapshot_id)).as_str())
     );
-    assert_eq!(replayed["onto_line"].as_str(), Some("feature/rt-1"));
+    assert_eq!(replayed["onto_branch"].as_str(), Some("feature/rt-1"));
     assert_eq!(replayed["applied"].as_bool(), Some(true));
 
     handle.join().unwrap();
@@ -154,95 +183,85 @@ fn native_task_complete_local_cli_surface_is_removed() {
 
     let output = cargo_bin()
         .current_dir(root)
-        .args(["task", "complete", "RT-LOCAL", "--local", "--json"])
+        .args(["task", "complete", "RT-LOCAL", "--local", ])
         .output()
         .unwrap();
 
     assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = cli_error_text(&output);
     assert!(stderr.contains("unrecognized subcommand 'complete'"));
 }
 
 #[test]
-fn compact_agent_action_json_drives_the_complete_local_task_loop() {
+fn public_cli_result_drives_the_complete_local_task_loop() {
     let temp = init_repo("https://example.test");
     let root = temp.path();
-
-    let started = compact_json_output(
+    let started = raw_cli_json_output(
         root,
         &[
             "task",
             "start",
             "--local",
             "--title",
-            "Compact agent action",
+            "Public result loop",
             "--intent",
-            "exercise compact JSON through local land",
-            "--json",
+            "exercise the v2 local workflow",
+            
         ],
     );
-    assert_eq!(started["contract"], "ait-agent-action/v1");
+    assert_eq!(started["contract"], "ait-cli-result/v2");
     assert_eq!(started["command"], "task.start");
-    assert_eq!(started["task_id"], "LT-0001");
-    assert!(started.get("change_ref").is_none());
-    assert_eq!(started["edit_root_source"], "managed");
-    let edit_root = PathBuf::from(
-        started["edit_root"]
-            .as_str()
-            .expect("compact Task start physical edit root"),
-    );
+    assert_eq!(started["outcome"], "ok");
+    assert_eq!(started["data"]["task_id"], "LT-0001");
+    let edit_root = PathBuf::from(started["data"]["worktree"]["path"].as_str().unwrap());
     assert!(edit_root.is_dir());
-    assert!(started["next_action"]["command"]
-        .as_str()
-        .is_some_and(|command| command.contains(edit_root.to_string_lossy().as_ref())));
-    assert!(encode_json_pretty(&started).len() < 1_500);
-
     write_file(
-        &edit_root.join("src/compact_agent_action.rs"),
-        "pub fn compact_agent_action() -> bool { true }\n",
+        &edit_root.join("src/public_result.rs"),
+        "pub fn public_result() -> bool { true }\n",
     );
-    let snapshot = compact_json_output(
+    let commit = raw_cli_json_output(
         &edit_root,
         &[
-            "snapshot",
-            "create",
+            "commit",
+            "LT-0001",
             "--message",
-            "compact action snapshot",
-            "--json",
+            "public result commit",
+            
         ],
     );
-    assert_eq!(snapshot["contract"], "ait-agent-action/v1");
-    assert_eq!(snapshot["command"], "snapshot.create");
-    assert!(snapshot["snapshot_id"].as_str().is_some());
-    assert!(snapshot.get("files").is_none());
-    assert!(encode_json_pretty(&snapshot).len() < 900);
-
-    let landed = compact_json_output(
+    assert_eq!(commit["contract"], "ait-cli-result/v2");
+    assert_eq!(commit["command"], "commit.create");
+    assert_eq!(commit["outcome"], "ok");
+    let commit_id = commit["data"]["commit_id"].as_str().unwrap();
+    assert!(commit_id.starts_with("CMT-"));
+    let finished = raw_cli_json_output(
         &edit_root,
-        &["task", "finish", "LT-0001", "--local", "--json"],
+        &["task", "finish", "LT-0001", "--local", ],
     );
-    assert_eq!(landed["contract"], "ait-agent-action/v1");
-    assert_eq!(landed["command"], "task.finish");
-    assert_eq!(landed["ok"], true);
-    assert_eq!(landed["task_id"], "LT-0001");
-    assert!(landed.get("change_ref").is_none());
-    assert_eq!(landed["closeout"]["status"], "complete_unbound");
-    assert!(landed["next_action"].is_null());
-    assert!(landed.get("task").is_none());
-    assert!(encode_json_pretty(&landed).len() < 1_500);
-
-    let status = compact_json_output(root, &["status", "--json"]);
-    assert_eq!(status["contract"], "ait-agent-action/v1");
+    assert_eq!(finished["contract"], "ait-cli-result/v2");
+    assert_eq!(finished["command"], "task.finish");
+    assert_eq!(finished["outcome"], "ok");
+    assert_eq!(finished["data"]["task_status"], "completed");
+    assert_eq!(finished["data"]["result_commit_id"], public_id(commit_id));
+    assert!(!edit_root.exists());
+    let status = raw_cli_json_output(root, &["status", ]);
+    let full = raw_cli_json_output(root, &["status",  ]);
+    assert_eq!(status["contract"], "ait-cli-result/v2");
     assert_eq!(status["command"], "status");
-    assert_eq!(status["line_name"], "main");
-    assert_eq!(status["workspace"]["dirty"], false);
-    assert!(status.get("snapshot_count").is_none());
-    assert!(encode_json_pretty(&status).len() < 1_200);
-
-    let full_status = json_output(root, &["status", "--json"]);
-    assert_eq!(full_status["current_line"], "main");
-    assert!(full_status["snapshot_count"].as_u64().is_some());
-    assert!(full_status.get("contract").is_none());
+    assert_eq!(status["data"]["current_branch"], "main");
+    assert_eq!(status["data"]["workspace_dirty"], false);
+    assert_eq!(
+        status["data"]["head_commit_id"],
+        full["data"]["head_commit_id"]
+    );
+    assert_eq!(
+        status["data"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        full["data"].as_object().unwrap().keys().collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -257,7 +276,7 @@ fn explicit_task_edit_root_is_exactly_used_and_removed_after_finish() {
         .join("caller selected task root");
     fs::create_dir(&explicit_root).unwrap();
 
-    let started = compact_json_output(
+    let started = json_output(
         root,
         &[
             "task",
@@ -269,13 +288,13 @@ fn explicit_task_edit_root_is_exactly_used_and_removed_after_finish() {
             "use the exact caller-selected path without changing the default allocator",
             "--edit-root",
             explicit_root.to_str().unwrap(),
-            "--json",
+            
         ],
     );
 
-    assert_eq!(started["edit_root_source"], "explicit");
+    assert_eq!(started["worktree"]["root_source"], "explicit");
     assert_eq!(
-        started["edit_root"].as_str(),
+        started["worktree"]["path"].as_str(),
         Some(explicit_root.to_string_lossy().as_ref())
     );
     assert!(explicit_root.is_dir());
@@ -284,7 +303,7 @@ fn explicit_task_edit_root_is_exactly_used_and_removed_after_finish() {
         "pub fn explicit_edit_root() -> bool { true }\n",
     );
 
-    let finished = compact_json_output(
+    let finished = json_output(
         &explicit_root,
         &[
             "task",
@@ -293,11 +312,11 @@ fn explicit_task_edit_root_is_exactly_used_and_removed_after_finish() {
             "--message",
             "Exercise explicit edit-root cleanup",
             "--local",
-            "--json",
+            
         ],
     );
 
-    assert_eq!(finished["ok"], true);
+    assert_eq!(finished["task_status"], "completed");
     assert!(!explicit_root.exists());
 }
 
@@ -329,15 +348,16 @@ fn explicit_task_edit_root_rejects_unsafe_inputs_before_task_creation() {
                 "prove unsafe paths do not create Tasks",
                 "--edit-root",
                 &path,
-                "--json",
+                
             ],
             &[],
         );
         assert!(!output.status.success());
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = cli_error_text(&output);
         assert!(stderr.contains(expected_error), "{stderr}");
         assert!(
-            json_output(root, &["task", "list", "--all", "--local", "--json"])
+            json_output(root, &["task", "list", "--all", "--local", ])["items"]
+                .clone()
                 .as_array()
                 .unwrap()
                 .is_empty()
@@ -361,15 +381,16 @@ fn explicit_task_edit_root_rejects_unsafe_inputs_before_task_creation() {
             "preserve unrelated caller content",
             "--edit-root",
             occupied_root.to_str().unwrap(),
-            "--json",
+            
         ],
         &[],
     );
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("absent or empty"));
+    assert!(cli_error_text(&output).contains("absent or empty"));
     assert_eq!(fs::read_to_string(sentinel).unwrap(), "user-owned\n");
     assert!(
-        json_output(root, &["task", "list", "--all", "--local", "--json"])
+        json_output(root, &["task", "list", "--all", "--local", ])["items"]
+            .clone()
             .as_array()
             .unwrap()
             .is_empty()
@@ -386,7 +407,7 @@ fn explicit_task_edit_root_registration_conflict_does_not_create_another_task() 
         .canonicalize()
         .unwrap()
         .join("registered-root");
-    let started = compact_json_output(
+    let started = json_output(
         root,
         &[
             "task",
@@ -398,10 +419,10 @@ fn explicit_task_edit_root_registration_conflict_does_not_create_another_task() 
             "claim the explicit root once",
             "--edit-root",
             explicit_root.to_str().unwrap(),
-            "--json",
+            
         ],
     );
-    assert_eq!(started["edit_root_source"], "explicit");
+    assert_eq!(started["worktree"]["root_source"], "explicit");
 
     let conflict = command_output_with_env(
         root,
@@ -415,14 +436,15 @@ fn explicit_task_edit_root_registration_conflict_does_not_create_another_task() 
             "prove the existing registration wins",
             "--edit-root",
             explicit_root.to_str().unwrap(),
-            "--json",
+            
         ],
         &[],
     );
     assert!(!conflict.status.success());
-    assert!(String::from_utf8_lossy(&conflict.stderr).contains("already registered"));
+    assert!(cli_error_text(&conflict).contains("already registered"));
     assert_eq!(
-        json_output(root, &["task", "list", "--all", "--local", "--json"])
+        json_output(root, &["task", "list", "--all", "--local", ])["items"]
+            .clone()
             .as_array()
             .unwrap()
             .len(),
@@ -434,7 +456,7 @@ fn explicit_task_edit_root_registration_conflict_does_not_create_another_task() 
         "pub fn registration_owner() -> bool { true }\n",
     );
 
-    let finished = compact_json_output(
+    let finished = json_output(
         &explicit_root,
         &[
             "task",
@@ -443,10 +465,10 @@ fn explicit_task_edit_root_registration_conflict_does_not_create_another_task() 
             "--message",
             "Finish the original explicit-root owner",
             "--local",
-            "--json",
+            
         ],
     );
-    assert_eq!(finished["ok"], true);
+    assert_eq!(finished["task_status"], "completed");
     assert!(!explicit_root.exists());
 }
 
@@ -477,16 +499,17 @@ fn explicit_task_edit_root_rejects_symlink_components_without_following_them() {
             "reject symbolic-link components",
             "--edit-root",
             requested.to_str().unwrap(),
-            "--json",
+            
         ],
         &[],
     );
 
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("symbolic-link"));
+    assert!(cli_error_text(&output).contains("symbolic-link"));
     assert!(!real_parent.join("task-root").exists());
     assert!(
-        json_output(root, &["task", "list", "--all", "--local", "--json"])
+        json_output(root, &["task", "list", "--all", "--local", ])["items"]
+            .clone()
             .as_array()
             .unwrap()
             .is_empty()
@@ -507,7 +530,7 @@ fn task_finish_creates_one_final_snapshot_for_dirty_local_work_and_reuses_it_on_
             "Integrated final Snapshot",
             "--intent",
             "prove Task finish creates exactly one final Snapshot",
-            "--json",
+            
         ],
     );
     let edit_root = PathBuf::from(started["worktree"]["path"].as_str().unwrap());
@@ -516,7 +539,8 @@ fn task_finish_creates_one_final_snapshot_for_dirty_local_work_and_reuses_it_on_
         "pub fn task_finish_snapshot() -> bool { true }\n",
     );
 
-    let before_count = json_output(&edit_root, &["snapshot", "list", "--json"])
+    let before_count = json_output(&edit_root, &["snapshot", "list", ])["items"]
+        .clone()
         .as_array()
         .unwrap()
         .len();
@@ -529,25 +553,26 @@ fn task_finish_creates_one_final_snapshot_for_dirty_local_work_and_reuses_it_on_
             "--message",
             "Create the final Snapshot in Task finish",
             "--local",
-            "--json",
-            "--full",
+            
+            
         ],
     );
-    let created_snapshot_id = finished["auto_snapshot"]["snapshot_id"]
+    let created_snapshot_id = finished["auto_commit"]["commit_id"]
         .as_str()
         .expect("dirty Task finish must expose its created Snapshot")
         .to_string();
     assert_eq!(
-        finished["auto_snapshot"]["message"].as_str(),
+        finished["auto_commit"]["message"].as_str(),
         Some("Create the final Snapshot in Task finish")
     );
     assert_eq!(
-        finished["landed_snapshot_id"].as_str(),
-        Some(created_snapshot_id.as_str())
+        finished["result_commit_id"].as_str(),
+        Some(public_id(&(created_snapshot_id)).as_str())
     );
     assert!(!edit_root.exists());
 
-    let after_count = json_output(root, &["snapshot", "list", "--json"])
+    let after_count = json_output(root, &["snapshot", "list", ])["items"]
+        .clone()
         .as_array()
         .unwrap()
         .len();
@@ -555,21 +580,15 @@ fn task_finish_creates_one_final_snapshot_for_dirty_local_work_and_reuses_it_on_
 
     let retried = json_output(
         root,
-        &[
-            "task",
-            "finish",
-            "LT-0001/C-01",
-            "--local",
-            "--json",
-            "--full",
-        ],
+        &["task", "finish", "LT-0001", "--local",  ],
     );
     assert_eq!(retried["execution_status"].as_str(), Some("already_landed"));
     assert_eq!(
-        retried["landed_snapshot_id"].as_str(),
-        Some(created_snapshot_id.as_str())
+        retried["result_commit_id"].as_str(),
+        Some(public_id(&(created_snapshot_id)).as_str())
     );
-    let retry_count = json_output(root, &["snapshot", "list", "--json"])
+    let retry_count = json_output(root, &["snapshot", "list", ])["items"]
+        .clone()
         .as_array()
         .unwrap()
         .len();
@@ -589,13 +608,13 @@ fn task_finish_rejects_snapshot_message_before_remote_contact() {
             "must stay local",
             "--remote",
             "origin",
-            "--json",
+            
         ])
         .output()
         .unwrap();
 
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains(
+    assert!(cli_error_text(&output).contains(
         "`--message` is available only for local `ait task finish`; remote finish consumes an already-ready selected Patchset."
     ));
 }
@@ -614,7 +633,7 @@ fn task_finish_retry_after_post_snapshot_failure_does_not_duplicate_snapshot() {
     write_file(&root.join("src/lib.rs"), &original);
     seed_binary_line(root, "main", &base_snapshot_id);
     assert_eq!(
-        json_output(root, &["status", "--json"])["workspace_status"].as_str(),
+        json_output(root, &["status", ])["workspace_status"].as_str(),
         Some("clean")
     );
 
@@ -628,7 +647,7 @@ fn task_finish_retry_after_post_snapshot_failure_does_not_duplicate_snapshot() {
             "Post-Snapshot retry",
             "--intent",
             "prove retry reuses the final Snapshot after a later failure",
-            "--json",
+            
         ],
     );
     let worktree = PathBuf::from(started["worktree"]["path"].as_str().unwrap());
@@ -636,7 +655,8 @@ fn task_finish_retry_after_post_snapshot_failure_does_not_duplicate_snapshot() {
         &worktree.join("src/task_finish_retry.rs"),
         "pub fn task_finish_retry() -> bool { true }\n",
     );
-    let before_count = json_output(&worktree, &["snapshot", "list", "--json"])
+    let before_count = json_output(&worktree, &["snapshot", "list", ])["items"]
+        .clone()
         .as_array()
         .unwrap()
         .len();
@@ -651,20 +671,27 @@ fn task_finish_retry_after_post_snapshot_failure_does_not_duplicate_snapshot() {
             "--message",
             "Snapshot before injected Line failure",
             "--local",
-            "--json",
-            "--full",
+            
+            
         ])
         .output()
         .unwrap();
     assert!(!first.status.success());
-    assert!(String::from_utf8_lossy(&first.stderr).contains("does not descend"));
+    assert!(
+        cli_error_text(&first)
+            .contains("Finish candidate does not preserve the expected target history"),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
 
-    let after_first_count = json_output(&worktree, &["snapshot", "list", "--json"])
+    let after_first_count = json_output(&worktree, &["snapshot", "list", ])["items"]
+        .clone()
         .as_array()
         .unwrap()
         .len();
     assert_eq!(after_first_count, before_count + 1);
-    let created = json_output(&worktree, &["snapshot", "list", "--json"])
+    let created = json_output(&worktree, &["snapshot", "list", ])["items"]
+        .clone()
         .as_array()
         .unwrap()
         .iter()
@@ -677,18 +704,20 @@ fn task_finish_retry_after_post_snapshot_failure_does_not_duplicate_snapshot() {
         .args([
             "task",
             "finish",
-            "LT-0001/C-01",
+            "LT-0001",
             "--message",
             "Snapshot before injected Line failure",
             "--local",
-            "--json",
-            "--full",
+            
+            
         ])
         .output()
         .unwrap();
     assert!(!second.status.success());
-    assert!(String::from_utf8_lossy(&second.stderr).contains("does not descend"));
-    let after_retry_count = json_output(&worktree, &["snapshot", "list", "--json"])
+    assert!(cli_error_text(&second)
+        .contains("Finish candidate does not preserve the expected target history"));
+    let after_retry_count = json_output(&worktree, &["snapshot", "list", ])["items"]
+        .clone()
         .as_array()
         .unwrap()
         .len();
@@ -725,8 +754,8 @@ fn native_first_task_start_captures_the_existing_workspace_as_its_base() {
   "user_name": "Fixture User"
 }"#,
     );
-    let before = json_output(root, &["line", "show", "main", "--json"]);
-    assert!(before["head_snapshot_id"].is_null());
+    let before = json_output(root, &["line", "show", "main", ]);
+    assert!(before["head_commit_id"].is_null());
 
     let payload = json_output(
         root,
@@ -738,7 +767,7 @@ fn native_first_task_start_captures_the_existing_workspace_as_its_base() {
             "First governed edit",
             "--intent",
             "preserve the existing project",
-            "--json",
+            
         ],
     );
     let worktree = PathBuf::from(payload["worktree"]["path"].as_str().unwrap());
@@ -746,17 +775,18 @@ fn native_first_task_start_captures_the_existing_workspace_as_its_base() {
         fs::read_to_string(worktree.join("src/tasks.mjs")).unwrap(),
         "export const tasks = ['existing'];\n"
     );
-    let main = json_output(root, &["line", "show", "main", "--json"]);
+    let main = json_output(root, &["line", "show", "main", ]);
     assert_eq!(
-        payload["worktree"]["head_snapshot_id"],
-        main["head_snapshot_id"]
+        payload["worktree"]["head_commit_id"],
+        main["head_commit_id"]
     );
+    assert!(payload["change"].is_null());
     assert_eq!(
-        payload["change"]["fork_snapshot_id"],
-        main["head_snapshot_id"]
+        payload["worktree"]["fork_commit_id"],
+        main["head_commit_id"]
     );
-    let baseline_id = main["head_snapshot_id"].as_str().unwrap();
-    let baseline = json_output(root, &["snapshot", "show", baseline_id, "--json"]);
+    let baseline_id = main["head_commit_id"].as_str().unwrap();
+    let baseline = json_output(root, &["snapshot", "show", baseline_id, ]);
     assert_eq!(baseline["message"], "Initialize Task base");
     assert!(baseline["file_count"].as_i64().unwrap() >= 1);
 }
@@ -789,17 +819,17 @@ fn native_task_start_local_scope_creates_authoritative_rows_and_worktree() {
             "--title",
             "Bootstrap local workflow",
             "--intent",
-            "create draft task and change together",
-            "--json",
+            "create the initial Task, then explicit revisions",
+            
         ],
     );
 
     assert_eq!(payload["task_id"].as_str(), Some("LT-0001"));
     assert_eq!(payload["publication_state"].as_str(), Some("local_draft"));
-    assert_eq!(payload["change"]["change_id"].as_str(), Some("C-01"));
+    assert!(payload["change"].is_null());
     assert_eq!(
-        payload["change"]["publication_state"].as_str(),
-        Some("local_draft")
+        json_output(root, &["change", "list", "--local", ])["items"].clone(),
+        json!([])
     );
     assert_eq!(payload["worktree"]["exists"].as_bool(), Some(true));
     assert!(root.join(".ait/worktrees/lt-0001.json").exists());
@@ -814,10 +844,13 @@ fn native_task_start_local_scope_creates_authoritative_rows_and_worktree() {
     assert!(!root.join(".ait/cargo-target").exists());
     assert!(!worktree_path.join(".cargo/config.toml").exists());
 
-    let task = json_output(root, &["task", "show", "LT-0001", "--local", "--json"]);
+    let task = json_output(root, &["task", "show", "LT-0001", "--local", ]);
     assert_eq!(task["task_id"].as_str(), Some("LT-0001"));
     assert_eq!(task["status"].as_str(), Some("active"));
-    let change = json_output(root, &["change", "show", "C-01", "--local", "--json"]);
+    let revision =
+        create_local_revision_fixture(&worktree_path, "LT-0001", "Revise first Task candidate");
+    assert_eq!(revision["change_ref"], "LT-0001/C-01");
+    let change = json_output(root, &["change", "show", "C-01", "--local", ]);
     assert_eq!(change["change_id"].as_str(), Some("C-01"));
     assert_eq!(change["status"].as_str(), Some("draft"));
 
@@ -831,40 +864,41 @@ fn native_task_start_local_scope_creates_authoritative_rows_and_worktree() {
             "Second local workflow",
             "--intent",
             "prove Change ordinals are Task-local",
-            "--json",
+            
         ],
     );
     assert_eq!(second["task_id"].as_str(), Some("LT-0002"));
-    assert_eq!(second["change"]["change_id"].as_str(), Some("C-01"));
-    assert_eq!(
-        second["change"]["change_ref"].as_str(),
-        Some("LT-0002/C-01")
-    );
+    assert!(second["change"].is_null());
+    let second_worktree = PathBuf::from(second["worktree"]["path"].as_str().unwrap());
+    let second_revision =
+        create_local_revision_fixture(&second_worktree, "LT-0002", "Revise second Task candidate");
+    assert_eq!(second_revision["change_id"], "C-01");
+    assert_eq!(second_revision["change_ref"], "LT-0002/C-01");
 
     let ambiguous = cargo_bin()
         .current_dir(root)
-        .args(["change", "show", "C-01", "--local", "--json"])
+        .args(["change", "show", "C-01", "--local", ])
         .output()
         .unwrap();
     assert!(!ambiguous.status.success());
-    assert!(String::from_utf8_lossy(&ambiguous.stderr)
+    assert!(cli_error_text(&ambiguous)
         .contains("Task context is required to resolve ambiguous Change ID C-01"));
 
     let contextual = json_output(
         root,
-        &["change", "show", "LT-0002/C-01", "--local", "--json"],
+        &["change", "show", "LT-0002/C-01", "--local", ],
     );
     assert_eq!(contextual["change_id"].as_str(), Some("C-01"));
     assert_eq!(contextual["change_ref"].as_str(), Some("LT-0002/C-01"));
 
-    let audit = json_output(root, &["task", "audit", "LT-0002", "--json"]);
+    let audit = json_output(root, &["task", "audit", "LT-0002", ]);
     assert_eq!(audit["task"]["task_id"].as_str(), Some("LT-0002"));
     assert_eq!(audit["audit_source"]["mode"].as_str(), Some("local"));
     assert_eq!(
         audit["audit_source"]["remote_task_missing"].as_bool(),
         Some(false)
     );
-    assert_eq!(audit["workflow"]["state"].as_str(), Some("in_progress"));
+    assert_eq!(audit["workflow"]["state"].as_str(), Some("task_working"));
     assert_eq!(
         audit["changes"][0]["change"]["change_ref"].as_str(),
         Some("LT-0002/C-01")
@@ -894,7 +928,7 @@ fn native_task_start_enforces_sprint_specific_public_forms() {
         .output()
         .unwrap();
     assert!(!source_while_off.status.success());
-    assert!(String::from_utf8_lossy(&source_while_off.stderr)
+    assert!(cli_error_text(&source_while_off)
         .contains("`ait task start --from` is unavailable while sprint mode is off"));
 
     write_file(
@@ -923,11 +957,11 @@ fn native_task_start_enforces_sprint_specific_public_forms() {
         .output()
         .unwrap();
     assert!(!manual_while_on.status.success());
-    let stderr = String::from_utf8_lossy(&manual_while_on.stderr);
+    let stderr = cli_error_text(&manual_while_on);
     assert!(stderr.contains("`ait task start --title` is unavailable while sprint mode is on"));
     assert!(stderr.contains("task start --from <markdown-path>#<item-ref>"));
 
-    let tasks = json_output(root, &["task", "list", "--local", "--json"]);
+    let tasks = json_output(root, &["task", "list", "--local", ])["items"].clone();
     assert_eq!(tasks.as_array().map(Vec::len), Some(0));
 }
 
@@ -968,7 +1002,6 @@ fn native_task_start_from_emits_one_json_document_and_compact_text_output() {
             "--intent",
             "Prove JSON output remains one valid document",
             "--local",
-            "--json",
         ],
     );
     assert_eq!(payload["title"], "Add JSON Plan-derived start");
@@ -994,15 +1027,15 @@ fn native_task_start_from_emits_one_json_document_and_compact_text_output() {
         output.status.success(),
         "stdout:\n{}\n\nstderr:\n{}",
         String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        cli_result_contract::messages(&output)
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("ait task start"));
-    assert!(stdout.contains("task: LT-"));
-    assert!(stdout.contains("next: cd "));
-    assert!(!stdout.contains("synchronizing Plan source:"));
-    assert!(!stdout.contains("worktree ready:"));
-    assert!(!stdout.contains("Your current shell has not been switched automatically."));
+    let human_source = cli_result_contract::output_data(&output);
+    assert_eq!(human_source["title"], "Add human Plan-derived start");
+    assert!(human_source["task_id"].as_str().unwrap().starts_with("LT-"));
+    assert!(human_source["next_action"]["command"]
+        .as_str()
+        .unwrap()
+        .starts_with("cd "));
 
     let compact_output = cargo_bin()
         .current_dir(root)
@@ -1018,18 +1051,17 @@ fn native_task_start_from_emits_one_json_document_and_compact_text_output() {
         .output()
         .unwrap();
     assert!(compact_output.status.success());
-    let compact_stdout = String::from_utf8_lossy(&compact_output.stdout);
-    assert!(compact_stdout.contains("ait task start"));
-    assert!(compact_stdout.contains("task: LT-"));
-    assert!(compact_stdout.contains("title: Add compact Agent Plan-derived start"));
-    assert!(!compact_stdout.contains("C-01"));
-    assert!(compact_stdout.contains("next: cd "));
-    assert!(!compact_stdout.contains("synchronizing Plan source:"));
-    assert!(!compact_stdout.contains("worktree ready:"));
-    assert!(!compact_stdout.contains("ait-cli"));
+    let compact = cli_result_contract::output_data(&compact_output);
+    assert_eq!(compact["title"], "Add compact Agent Plan-derived start");
+    assert!(compact["task_id"].as_str().unwrap().starts_with("LT-"));
+    assert!(compact["next_action"]["command"]
+        .as_str()
+        .unwrap()
+        .starts_with("cd "));
+    assert!(!compact.get("change_ref").is_some_and(JsonValue::is_string));
 
-    let tasks = json_output(root, &["task", "list", "--local", "--json"]);
-    let compact_task_id = tasks
+    let tasks = json_output(root, &["task", "list", "--local"]);
+    let compact_task_id = tasks["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -1042,13 +1074,10 @@ fn native_task_start_from_emits_one_json_document_and_compact_text_output() {
         .output()
         .unwrap();
     assert!(audit.status.success());
-    let audit_stdout = String::from_utf8_lossy(&audit.stdout);
-    assert!(audit_stdout.contains(compact_task_id));
-    assert!(!audit_stdout.contains("C-01"));
-    assert!(audit_stdout.contains("target: main"));
-    let audit_json = json_output(root, &["task", "audit", compact_task_id, "--local", "--json"]);
-    assert_eq!(audit_json["changes"][0]["change"]["change_id"], "C-01");
-    assert!(!audit_stdout.contains("{\"archived_at\""));
+    let audit_json = cli_result_contract::output_data(&audit);
+    assert_eq!(audit_json["task"]["task_id"], compact_task_id);
+    assert_eq!(audit_json["target"]["branch_name"], "main");
+    assert_eq!(audit_json["changes"], json!([]));
 
     let shown = cargo_bin()
         .current_dir(root)
@@ -1056,10 +1085,9 @@ fn native_task_start_from_emits_one_json_document_and_compact_text_output() {
         .output()
         .unwrap();
     assert!(shown.status.success());
-    let shown_stdout = String::from_utf8_lossy(&shown.stdout);
-    assert!(shown_stdout.starts_with("ait task show\n"));
-    assert!(!shown_stdout.contains("published_task_id:"));
-    assert!(!shown_stdout.contains("ait-cli"));
+    let shown = cli_result_contract::output_data(&shown);
+    assert_eq!(shown["task_id"], compact_task_id);
+    assert_eq!(shown["plan_item_ref"], "source-start/compact");
 }
 
 #[test]
@@ -1108,14 +1136,16 @@ fn native_remote_task_start_from_uses_one_atomic_mutation_and_no_legacy_posts() 
         root,
         &[
             "task",
-            "start", "--remote", "origin",
+            "start",
+            "--remote",
+            "origin",
             "--from",
             "docs/sprints/atomic-start.md#atomic-start/implement",
             "--intent",
-            "Publish the Plan head and create Task plus Change in one mutation",
+            "Publish the Plan head and create the initial Task in one mutation",
             "--edit-root",
             explicit_root.to_str().unwrap(),
-            "--json",
+            
         ],
     );
 
@@ -1125,10 +1155,10 @@ fn native_remote_task_start_from_uses_one_atomic_mutation_and_no_legacy_posts() 
         payload["worktree"]["path"].as_str(),
         Some(explicit_root.to_string_lossy().as_ref())
     );
-    assert_eq!(payload["change"]["change_id"], "C-01");
+    assert!(payload["change"].is_null());
     assert_eq!(
-        payload["change"]["fork_snapshot_id"].as_str(),
-        Some(remote_snapshot_id.as_str()),
+        payload["worktree"]["fork_commit_id"].as_str(),
+        Some(public_id(&(remote_snapshot_id)).as_str()),
     );
     assert_eq!(local_line_head(root, "main"), local_head_before);
     let worktree = PathBuf::from(payload["worktree"]["open_path"].as_str().unwrap());
@@ -1151,21 +1181,20 @@ fn native_remote_task_start_from_uses_one_atomic_mutation_and_no_legacy_posts() 
         root,
         &[
             "task",
-            "start", "--remote", "origin",
+            "start",
+            "--remote",
+            "origin",
             "--from",
             "docs/sprints/atomic-start.md#atomic-start/implement",
             "--intent",
-            "Publish the Plan head and create Task plus Change in one mutation",
+            "Publish the Plan head and create the initial Task in one mutation",
             "--edit-root",
             explicit_root.to_str().unwrap(),
-            "--json",
+            
         ],
     );
     assert_eq!(replay["task_id"], payload["task_id"]);
-    assert_eq!(
-        replay["change"]["change_id"],
-        payload["change"]["change_id"]
-    );
+    assert!(replay["change"].is_null());
     assert_eq!(
         replay["worktree"]["open_path"],
         payload["worktree"]["open_path"]
@@ -1182,20 +1211,21 @@ fn native_remote_task_start_from_uses_one_atomic_mutation_and_no_legacy_posts() 
         root,
         &[
             "task",
-            "start", "--remote", "origin",
+            "start",
+            "--remote",
+            "origin",
             "--from",
             "docs/sprints/atomic-start.md#atomic-start/implement",
             "--intent",
-            "Publish the Plan head and create Task plus Change in one mutation",
+            "Publish the Plan head and create the initial Task in one mutation",
             "--edit-root",
             different_root.to_str().unwrap(),
-            "--json",
+            
         ],
         &[],
     );
     assert!(!mismatched_path.status.success());
-    assert!(String::from_utf8_lossy(&mismatched_path.stderr)
-        .contains("already bound to explicit edit root"));
+    assert!(cli_error_text(&mismatched_path).contains("already bound to explicit edit root"));
     assert!(!different_root.exists());
 
     handle.join().unwrap();
@@ -1212,7 +1242,7 @@ fn native_remote_task_start_from_uses_one_atomic_mutation_and_no_legacy_posts() 
     assert_eq!(atomic_body["contract"], "task-start-atomic/v2");
     assert_eq!(atomic_body["plan"]["action"], "create");
     assert!(atomic_body["task"].get("plan_id").is_none());
-    assert!(atomic_body["change"].get("task_id").is_none());
+    assert!(atomic_body["change"].is_null());
     let replay_body: JsonValue = parse_json(&atomic[1].body);
     assert_eq!(replay_body["plan"]["action"], "existing");
     assert!(!logged.iter().any(|row| {
@@ -1264,32 +1294,38 @@ fn native_remote_task_start_from_seeds_local_main_before_atomic_task_change() {
         root,
         &[
             "task",
-            "start", "--remote", "origin",
+            "start",
+            "--remote",
+            "origin",
             "--from",
             "docs/sprints/atomic-empty-start.md#atomic-empty-start/implement",
             "--intent",
-            "Seed the null remote Line from local main before atomic Task and Change creation",
-            "--json",
+            "Seed the null remote Line from local main before atomic initial Task creation",
+            
         ],
     );
 
-    let seed_snapshot_id = payload["change"]["fork_snapshot_id"]
+    let seed_snapshot_id = payload["worktree"]["fork_commit_id"]
         .as_str()
-        .expect("atomic Change must fork from the local seed");
+        .expect("atomic Task worktree must fork from the local seed");
     assert_eq!(payload["task_id"], "RT-ATOMIC");
-    assert_eq!(Some(seed_snapshot_id), local_head_before.as_deref());
+    assert!(payload["change"].is_null());
     assert_eq!(
-        payload["worktree"]["fork_snapshot_id"].as_str(),
-        Some(seed_snapshot_id)
+        Some(native_id(seed_snapshot_id).as_str()),
+        local_head_before.as_deref()
     );
     assert_eq!(
-        payload["worktree"]["head_snapshot_id"].as_str(),
-        Some(seed_snapshot_id)
+        payload["worktree"]["fork_commit_id"].as_str(),
+        Some(public_id(seed_snapshot_id).as_str())
+    );
+    assert_eq!(
+        payload["worktree"]["head_commit_id"].as_str(),
+        Some(public_id(seed_snapshot_id).as_str())
     );
     assert_eq!(local_line_head(root, "main"), local_head_before);
     assert_eq!(
         state.lock().unwrap().remote_head_snapshot_id.as_deref(),
-        Some(seed_snapshot_id)
+        Some(native_id(seed_snapshot_id).as_str())
     );
     let worktree = PathBuf::from(payload["worktree"]["open_path"].as_str().unwrap());
     assert_eq!(
@@ -1316,12 +1352,12 @@ fn native_remote_task_start_from_seeds_local_main_before_atomic_task_change() {
     let commit = parse_json(&logged[commit_index].body);
     assert_eq!(
         commit["line_update"]["head_snapshot_id"].as_str(),
-        Some(seed_snapshot_id)
+        Some(native_id(seed_snapshot_id).as_str())
     );
     assert!(commit["line_update"]["expected_head_snapshot_id"].is_null());
     assert_eq!(
         commit["snapshots"][0]["snapshot_id"].as_str(),
-        Some(seed_snapshot_id)
+        Some(native_id(seed_snapshot_id).as_str())
     );
     assert!(commit["snapshots"][0]["file_count"].as_i64().unwrap() > 0);
     assert_eq!(commit["snapshots"][0]["parent_snapshot_ids"], json!([]));
@@ -1364,7 +1400,7 @@ fn native_remote_task_start_attaches_task_change_only_to_final_plan_revision() {
             "docs/sprints/atomic-revise.md",
             "--remote",
             "origin",
-            "--json",
+            
         ],
     );
     assert_eq!(initial_sync["status"], "ok");
@@ -1381,12 +1417,14 @@ fn native_remote_task_start_attaches_task_change_only_to_final_plan_revision() {
         root,
         &[
             "task",
-            "start", "--remote", "origin",
+            "start",
+            "--remote",
+            "origin",
             "--from",
             "docs/sprints/atomic-revise.md#atomic-revise/implement",
             "--intent",
             "Attach workflow lineage only after the final Plan pack is committed",
-            "--json",
+            
         ],
     );
     assert_eq!(payload["plan_source"]["plan_id"], "PR-42");
@@ -1449,17 +1487,19 @@ fn native_remote_task_start_atomic_failure_never_falls_back_to_legacy_posts() {
         .current_dir(root)
         .args([
             "task",
-            "start", "--remote", "origin",
+            "start",
+            "--remote",
+            "origin",
             "--from",
             "docs/sprints/atomic-failure.md#atomic-failure/implement",
             "--intent",
             "Prove transport failure does not use legacy mutation endpoints",
-            "--json",
+            
         ])
         .output()
         .unwrap();
     assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = cli_error_text(&output);
     assert!(stderr.contains("injected atomic task-start transaction failure"));
     assert!(stderr.contains("exact-replay safe"));
 
@@ -1496,12 +1536,14 @@ fn native_task_start_uses_remote_task_payload_contract() {
         root,
         &[
             "task",
-            "start", "--remote", "origin",
+            "start",
+            "--remote",
+            "origin",
             "--title",
             "Bootstrap remote workflow",
             "--intent",
             "create remote task without task tracking payload",
-            "--json",
+            
         ],
     );
 
@@ -1518,8 +1560,8 @@ fn native_task_start_uses_remote_task_payload_contract() {
         payload_keys,
         vec![
             "automatic_reconciliation",
-            "change",
             "intent",
+            "next_action",
             "phase_timings_ms",
             "plan_backed_markdown",
             "published_task_id",
@@ -1588,7 +1630,7 @@ fn native_task_start_local_scope_bootstraps_main_seed() {
             "Bootstrap main seed",
             "--intent",
             "exercise fresh main-seed bootstrap",
-            "--json",
+            
         ],
     );
 
@@ -1598,8 +1640,8 @@ fn native_task_start_local_scope_bootstraps_main_seed() {
         Some("refreshed")
     );
     assert_eq!(
-        payload["worktree"]["main_seed"]["seed_snapshot_id"].as_str(),
-        Some(FIXTURE_BASE_SNAPSHOT_ID)
+        payload["worktree"]["main_seed"]["seed_commit_id"].as_str(),
+        Some(public_id(FIXTURE_BASE_SNAPSHOT_ID).as_str())
     );
     assert!(ephemeral_root.exists());
 }
@@ -1656,7 +1698,7 @@ fn native_task_start_ignores_disjoint_server_seed_root() {
             "Ignore server land seed",
             "--intent",
             "prove the CLI refreshes only its own local seed",
-            "--json",
+            
         ],
         &[("AIT_NATIVE_SERVER_CI_RAM_ROOT", &server_runtime_root_text)],
     );
@@ -1680,8 +1722,8 @@ fn native_task_start_ignores_disjoint_server_seed_root() {
         Some(server_seed.to_string_lossy().as_ref())
     );
     assert_eq!(
-        payload["worktree"]["main_seed"]["seed_snapshot_id"].as_str(),
-        Some(server_seed_snapshot_id.as_str())
+        payload["worktree"]["main_seed"]["seed_commit_id"].as_str(),
+        Some(public_id(&(server_seed_snapshot_id)).as_str())
     );
     assert!(payload
         .pointer("/phase_timings_ms/worktree_bootstrap")
@@ -1710,7 +1752,7 @@ fn native_task_start_ignores_disjoint_server_seed_root() {
         .as_str()
         .unwrap()
         .contains("CARGO_TARGET_DIR"));
-    let status = json_output(&worktree, &["status", "--json"]);
+    let status = json_output(&worktree, &["status", ]);
     assert_eq!(status["workspace_status"].as_str(), Some("clean"));
     assert!(
         client_seed.is_dir(),
@@ -1738,19 +1780,21 @@ fn native_task_start_uses_remote_base_when_local_line_is_ahead() {
         root,
         &[
             "task",
-            "start", "--remote", "origin",
+            "start",
+            "--remote",
+            "origin",
             "--title",
             "Use authoritative remote base",
             "--intent",
             "start shared work without pushing the local-only head",
-            "--json",
+            
         ],
     );
 
     assert_eq!(payload["task_id"].as_str(), Some("RT-REMOTE"));
     assert_eq!(
-        payload["change"]["fork_snapshot_id"].as_str(),
-        Some(FIXTURE_BASE_SNAPSHOT_ID)
+        payload["worktree"]["fork_commit_id"].as_str(),
+        Some(public_id(FIXTURE_BASE_SNAPSHOT_ID).as_str())
     );
     assert_eq!(
         local_line_head(root, "main").as_deref(),
@@ -1773,16 +1817,10 @@ fn native_task_start_uses_remote_base_when_local_line_is_ahead() {
     assert!(logged
         .iter()
         .any(|row| row.method == "POST" && row.url == "/v1/native/repository-authorities/7/tasks"));
-    let change_create = logged
-        .iter()
-        .find(|row| {
-            row.method == "POST" && row.url == "/v1/native/repository-authorities/7/changes"
-        })
-        .unwrap();
-    assert_eq!(
-        parse_json(&change_create.body)["fork_snapshot_id"].as_str(),
-        Some(FIXTURE_BASE_SNAPSHOT_ID)
-    );
+    assert!(payload["change"].is_null());
+    assert!(!logged.iter().any(
+        |row| row.method == "POST" && row.url == "/v1/native/repository-authorities/7/changes"
+    ));
 }
 
 #[test]
@@ -1809,19 +1847,21 @@ fn native_task_start_uses_remote_base_when_remote_line_is_ahead() {
         root,
         &[
             "task",
-            "start", "--remote", "origin",
+            "start",
+            "--remote",
+            "origin",
             "--title",
             "Use imported remote base",
             "--intent",
             "start shared work from the imported Remote head",
-            "--json",
+            
         ],
     );
 
     assert_eq!(payload["task_id"].as_str(), Some("RT-REMOTE"));
     assert_eq!(
-        payload["change"]["fork_snapshot_id"].as_str(),
-        Some(remote_snapshot_id.as_str())
+        payload["worktree"]["fork_commit_id"].as_str(),
+        Some(public_id(&(remote_snapshot_id)).as_str())
     );
     assert_eq!(
         local_line_head(root, "main").as_deref(),
@@ -1845,16 +1885,10 @@ fn native_task_start_uses_remote_base_when_remote_line_is_ahead() {
     assert!(logged
         .iter()
         .any(|row| row.method == "POST" && row.url == "/v1/native/repository-authorities/7/tasks"));
-    let change_create = logged
-        .iter()
-        .find(|row| {
-            row.method == "POST" && row.url == "/v1/native/repository-authorities/7/changes"
-        })
-        .unwrap();
-    assert_eq!(
-        parse_json(&change_create.body)["fork_snapshot_id"].as_str(),
-        Some(remote_snapshot_id.as_str())
-    );
+    assert!(payload["change"].is_null());
+    assert!(!logged.iter().any(
+        |row| row.method == "POST" && row.url == "/v1/native/repository-authorities/7/changes"
+    ));
 }
 
 #[test]
@@ -1868,26 +1902,31 @@ fn native_task_start_seeds_a_null_remote_base_from_local_main() {
         root,
         &[
             "task",
-            "start", "--remote", "origin",
+            "start",
+            "--remote",
+            "origin",
             "--title",
             "Use existing local main",
             "--intent",
             "prevent a fresh Remote Line from creating independent ancestry",
-            "--json",
+            
         ],
     );
 
-    let seed_snapshot_id = payload["change"]["fork_snapshot_id"]
+    let seed_snapshot_id = payload["worktree"]["fork_commit_id"]
         .as_str()
-        .expect("remote Change must fork from the local seed");
-    assert_eq!(Some(seed_snapshot_id), local_head_before.as_deref());
+        .expect("remote Task worktree must fork from the local seed");
     assert_eq!(
-        payload["worktree"]["fork_snapshot_id"].as_str(),
-        Some(seed_snapshot_id)
+        Some(native_id(seed_snapshot_id).as_str()),
+        local_head_before.as_deref()
     );
     assert_eq!(
-        payload["worktree"]["head_snapshot_id"].as_str(),
-        Some(seed_snapshot_id)
+        payload["worktree"]["fork_commit_id"].as_str(),
+        Some(public_id(seed_snapshot_id).as_str())
+    );
+    assert_eq!(
+        payload["worktree"]["head_commit_id"].as_str(),
+        Some(public_id(seed_snapshot_id).as_str())
     );
     assert_eq!(
         local_line_head(root, "main"),
@@ -1916,14 +1955,7 @@ fn native_task_start_seeds_a_null_remote_base_from_local_main() {
             row.method == "POST" && row.url == "/v1/native/repository-authorities/7/tasks"
         })
         .expect("expected Task create");
-    let change_create_index = logged
-        .iter()
-        .position(|row| {
-            row.method == "POST" && row.url == "/v1/native/repository-authorities/7/changes"
-        })
-        .expect("expected Change create");
     assert!(zstd_commit_index < task_create_index);
-    assert!(zstd_commit_index < change_create_index);
     let zstd_commit = parse_json(&logged[zstd_commit_index].body);
     assert_eq!(
         zstd_commit["line_update"]["line_name"].as_str(),
@@ -1931,7 +1963,7 @@ fn native_task_start_seeds_a_null_remote_base_from_local_main() {
     );
     assert_eq!(
         zstd_commit["line_update"]["head_snapshot_id"].as_str(),
-        Some(seed_snapshot_id)
+        Some(native_id(seed_snapshot_id).as_str())
     );
     assert!(zstd_commit["line_update"]["expected_head_snapshot_id"].is_null());
     let committed_seed = zstd_commit["snapshots"]
@@ -1940,21 +1972,15 @@ fn native_task_start_seeds_a_null_remote_base_from_local_main() {
         .expect("local seed Snapshot commit row");
     assert_eq!(
         committed_seed["snapshot_id"].as_str(),
-        Some(seed_snapshot_id)
+        Some(native_id(seed_snapshot_id).as_str())
     );
     assert!(committed_seed["file_count"].as_i64().unwrap() > 0);
     assert!(committed_seed["total_bytes"].as_i64().unwrap() > 0);
     assert_eq!(committed_seed["parent_snapshot_ids"], json!([]));
-    let change_create = logged
-        .iter()
-        .find(|row| {
-            row.method == "POST" && row.url == "/v1/native/repository-authorities/7/changes"
-        })
-        .unwrap();
-    assert_eq!(
-        parse_json(&change_create.body)["fork_snapshot_id"].as_str(),
-        Some(seed_snapshot_id)
-    );
+    assert!(payload["change"].is_null());
+    assert!(!logged.iter().any(
+        |row| row.method == "POST" && row.url == "/v1/native/repository-authorities/7/changes"
+    ));
 }
 
 #[test]
@@ -1981,16 +2007,16 @@ fn native_task_start_from_existing_worktree_performs_zero_remote_mutations() {
             "Must not mutate",
             "--intent",
             "Reject before remote task create",
-            "--json",
+            
         ])
         .output()
         .unwrap();
     assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = cli_error_text(&output);
     assert!(stderr.contains("`ait task start` cannot run inside existing worktree"));
     assert!(stderr.contains(root.to_string_lossy().as_ref()));
 
-    let _ = json_output(root, &["task", "list", "--json"]);
+    let _ = json_output(root, &["task", "list", ])["items"].clone();
     handle.join().unwrap();
     let logged = log.lock().unwrap().clone();
     assert!(!logged.iter().any(|row| {
@@ -2004,29 +2030,71 @@ fn native_task_start_from_existing_worktree_performs_zero_remote_mutations() {
 #[test]
 fn native_change_create_recovers_existing_remote_task_with_contextual_id() {
     let (base_url, log, state, handle) = spawn_fake_remote();
-    let temp = init_repo(&base_url);
+    let (temp, worktree) = init_worktree_repo(&base_url);
     let root = temp.path();
+    {
+        let mut state = state.lock().unwrap();
+        state.selected_patchset_id = Some("RT-1/P-01".into());
+        state.selected_patchset_revision_snapshot_id = Some(FIXTURE_BASE_SNAPSHOT_ID.into());
+        state.change_rows_override = Some(Vec::new());
+    }
+    json_output(
+        &worktree,
+        &[
+            "worktree",
+            "restore",
+            "--snapshot",
+            FIXTURE_BASE_SNAPSHOT_ID,
+            "--force",
+            
+        ],
+    );
+    write_file(
+        &worktree.join("src/lib.rs"),
+        "pub fn reviewed_correction() {}\n",
+    );
+    let reviewed = seed_snapshot(&worktree, "reviewed remote correction");
+    state.lock().unwrap().selected_patchset_revision_snapshot_id = Some(reviewed.clone());
+    write_file(
+        &root.join("src/lib.rs"),
+        "pub fn unrelated_local_main() {}\n",
+    );
+    let local_head = seed_snapshot(root, "unrelated local main advance");
+    assert_ne!(local_head, FIXTURE_BASE_SNAPSHOT_ID);
+    let metadata_path = root.join(".ait/worktrees/rt-1.json");
+    let metadata_before = fs::read(&metadata_path).unwrap();
     state.lock().unwrap().remote_head_snapshot_id = Some(FIXTURE_BASE_SNAPSHOT_ID.to_string());
 
     let created = json_output(
-        root,
+        &worktree,
         &[
             "change",
             "create",
-            "RT-REMOTE",
+            "RT-1",
             "--remote",
             "origin",
             "--title",
-            "Recover remote task",
+            "Revise the exact remote candidate",
             "--base-line",
             "main",
-            "--json",
+            "--fork-snapshot",
+            &reviewed,
+            
         ],
     );
     assert_eq!(created["change_id"], json!("C-01"));
-    assert_eq!(created["change_ref"], json!("RT-REMOTE/C-01"));
-    assert_eq!(created["task_id"], json!("RT-REMOTE"));
-    assert_eq!(created["base_line"], json!("main"));
+    assert_eq!(created["change_ref"], json!("RT-1/C-01"));
+    assert_eq!(created["task_id"], json!("RT-1"));
+    assert_eq!(created["base_branch"], json!("main"));
+    assert_eq!(created["fork_commit_id"], json!(public_id(&(reviewed))));
+    assert_eq!(local_line_head(root, "main"), Some(local_head));
+    assert_eq!(local_line_head(root, "feature/rt-1"), Some(reviewed));
+    assert_eq!(fs::read(metadata_path).unwrap(), metadata_before);
+    assert_eq!(
+        state.lock().unwrap().remote_head_snapshot_id.as_deref(),
+        Some(FIXTURE_BASE_SNAPSHOT_ID)
+    );
+    assert!(state.lock().unwrap().committed_snapshots.is_empty());
 
     handle.join().unwrap();
     let logged = log.lock().unwrap().clone();
@@ -2039,6 +2107,179 @@ fn native_change_create_recovers_existing_remote_task_with_contextual_id() {
     assert!(!logged.iter().any(|row| {
         row.method == "POST" && row.url == "/v1/native/repository-authorities/7/tasks"
     }));
+}
+
+#[test]
+fn native_change_create_rejects_remote_target_and_identity_errors_before_mutation() {
+    let (base_url, log, state, handle) = spawn_fake_remote();
+    let (temp, worktree) = init_worktree_repo(&base_url);
+    let root = temp.path();
+    json_output(
+        &worktree,
+        &[
+            "worktree",
+            "restore",
+            "--snapshot",
+            FIXTURE_BASE_SNAPSHOT_ID,
+            "--force",
+            
+        ],
+    );
+    {
+        let mut remote = state.lock().unwrap();
+        remote.selected_patchset_id = Some("RT-1/P-01".into());
+        remote.selected_patchset_revision_snapshot_id = Some(FIXTURE_BASE_SNAPSHOT_ID.into());
+        remote.remote_head_snapshot_id = Some(FIXTURE_BASE_SNAPSHOT_ID.into());
+        remote.change_rows_override = Some(Vec::new());
+    }
+    let config_path = root.join(".ait/config.json");
+    let config = fs::read(&config_path).unwrap();
+    let metadata_path = root.join(".ait/worktrees/rt-1.json");
+    let metadata = fs::read(&metadata_path).unwrap();
+    let local_head = local_line_head(root, "main");
+    let worktree_head = local_line_head(root, "feature/rt-1");
+    for case in 0..12 {
+        let mut args = vec![
+            "change",
+            "create",
+            "RT-1",
+            "--remote",
+            "origin",
+            "--title",
+            "Must not create",
+            "--fork-snapshot",
+            FIXTURE_BASE_SNAPSHOT_ID,
+            
+        ];
+        {
+            let mut remote = state.lock().unwrap();
+            remote.remote_head_snapshot_id = Some(FIXTURE_BASE_SNAPSHOT_ID.into());
+            remote.remote_line_override = None;
+            remote.fail_line_read = false;
+            match case {
+                0 => remote.remote_head_snapshot_id = Some("SNP-REMOTE-ADVANCED".into()),
+                1 => remote.remote_head_snapshot_id = None,
+                2 => {
+                    remote.remote_line_override =
+                        Some(json!({"line_name":"main","head_snapshot_id":42}))
+                }
+                3 => {
+                    remote.remote_line_override = Some(
+                        json!({"repo_name":"foreign","line_name":"main","head_snapshot_id":FIXTURE_BASE_SNAPSHOT_ID}),
+                    )
+                }
+                4 => {
+                    remote.remote_line_override = Some(
+                        json!({"repo_name":"fixture-ait","line_name":"foreign","head_snapshot_id":FIXTURE_BASE_SNAPSHOT_ID}),
+                    )
+                }
+                5 => remote.fail_line_read = true,
+                6 => args[4] = "missing-remote",
+                7 => args[2] = "RT-OTHER",
+                8 => args[8] = "SNP-FOREIGN-FORK",
+                9 => {
+                    let mut changed = parse_json_file(&config_path);
+                    changed["remotes"]["origin"]["url"] = json!("http://127.0.0.1:1");
+                    write_file(&config_path, &encode_json_pretty(&changed));
+                }
+                10 => {
+                    let mut changed = parse_json_file(&config_path);
+                    changed["repository_index"] = json!(8);
+                    write_file(&config_path, &encode_json_pretty(&changed));
+                }
+                _ => {
+                    remote.remote_line_override = Some(
+                        json!({"line_name":"main","head_snapshot_id":format!(" {FIXTURE_BASE_SNAPSHOT_ID} ")}),
+                    )
+                }
+            }
+        }
+        let output = command_output_with_env(&worktree, &args, &[]);
+        assert!(
+            !output.status.success(),
+            "case {case}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let expected = match case {
+            0 => "still based",
+            1 | 2 => "head_snapshot_id",
+            3 | 4 => "Remote target Line authority",
+            5 => "503",
+            6 => "missing-remote",
+            7 => "bound to Task",
+            8 => "Explicit fork Snapshot differs",
+            9 | 10 => "pinned capture authority",
+            _ => "Malformed Remote target Line head",
+        };
+        let stderr = cli_error_text(&output);
+        assert!(stderr.contains(expected), "case {case}: {stderr}");
+        assert!(
+            !log.lock()
+                .unwrap()
+                .iter()
+                .any(|request| request.method == "POST" && request.url.ends_with("/changes")),
+            "case {case}"
+        );
+        assert_eq!(fs::read(&metadata_path).unwrap(), metadata, "case {case}");
+        fs::write(&config_path, &config).unwrap();
+        assert_eq!(local_line_head(root, "main"), local_head, "case {case}");
+        assert_eq!(
+            local_line_head(root, "feature/rt-1"),
+            worktree_head,
+            "case {case}"
+        );
+    }
+    handle.join().unwrap();
+}
+
+#[test]
+fn native_local_change_create_keeps_local_retarget_guard_without_remote_reads() {
+    let (base_url, log, _state, handle) = spawn_fake_remote();
+    let (temp, worktree, _started) = init_cli_local_draft_worktree_repo(&base_url);
+    let root = temp.path();
+    write_file(
+        &worktree.join("src/lib.rs"),
+        "pub fn reviewed_local_revision() {}\n",
+    );
+    let reviewed = json_output(
+        &worktree,
+        &[
+            "snapshot",
+            "create",
+            "LT-0001",
+            "--message",
+            "reviewed local revision",
+            
+        ],
+    );
+    write_file(
+        &root.join("src/lib.rs"),
+        "pub fn advanced_local_main() {}\n",
+    );
+    let local_head = seed_snapshot(root, "local target advance");
+    let output = command_output_with_env(
+        &worktree,
+        &[
+            "change",
+            "create",
+            "LT-0001",
+            "--local",
+            "--title",
+            "Stale local revision",
+            "--fork-snapshot",
+            reviewed["commit_id"].as_str().unwrap(),
+            
+        ],
+        &[],
+    );
+    assert!(!output.status.success());
+    let stderr = cli_error_text(&output);
+    assert!(stderr.contains("still based"), "{stderr}");
+    assert_eq!(local_line_head(root, "main"), Some(local_head));
+    let changes = json_output(root, &["change", "list", "--local", ])["items"].clone();
+    assert!(changes.as_array().unwrap().is_empty());
+    assert!(log.lock().unwrap().is_empty());
+    handle.join().unwrap();
 }
 
 #[test]
@@ -2056,14 +2297,14 @@ fn native_task_namespace_reads_local_and_remote_scopes() {
             "Local namespace task",
             "--intent",
             "verify local task reads",
-            "--json",
+            
         ],
     );
     assert_eq!(local_started["task_id"].as_str(), Some("LT-0001"));
-    let local_listed = json_output(root, &["task", "list", "--local", "--json"]);
+    let local_listed = json_output(root, &["task", "list", "--local", ])["items"].clone();
     assert_eq!(local_listed.as_array().unwrap().len(), 1);
     assert_eq!(local_listed[0]["task_id"].as_str(), Some("LT-0001"));
-    let local_shown = json_output(root, &["task", "show", "LT-0001", "--local", "--json"]);
+    let local_shown = json_output(root, &["task", "show", "LT-0001", "--local", ]);
     assert_eq!(local_shown["task_id"].as_str(), Some("LT-0001"));
     assert_eq!(
         local_shown["publication_state"].as_str(),
@@ -2071,11 +2312,12 @@ fn native_task_namespace_reads_local_and_remote_scopes() {
     );
     assert!(log.lock().unwrap().is_empty());
 
-    let abandoned = json_output(root, &["task", "abandon", "LT-0001", "--local", "--json"]);
+    let abandoned = json_output(root, &["task", "abandon", "LT-0001", "--local", ]);
     assert_eq!(abandoned["status"].as_str(), Some("abandoned"));
-    let bounded_local = json_output(root, &["task", "list", "--local", "--json"]);
+    let bounded_local = json_output(root, &["task", "list", "--local", ])["items"].clone();
     assert!(bounded_local.as_array().unwrap().is_empty());
-    let all_local = json_output(root, &["task", "list", "--local", "--all", "--json"]);
+    let all_local =
+        json_output(root, &["task", "list", "--local", "--all", ])["items"].clone();
     assert_eq!(all_local.as_array().unwrap().len(), 1);
     assert_eq!(all_local[0]["task_id"].as_str(), Some("LT-0001"));
     assert_eq!(all_local[0]["status"].as_str(), Some("abandoned"));
@@ -2095,7 +2337,8 @@ fn native_task_namespace_reads_local_and_remote_scopes() {
     assert!(String::from_utf8_lossy(&all_text.stdout).contains("LT-0001"));
     assert!(log.lock().unwrap().is_empty());
 
-    let remote_listed = json_output(root, &["task", "list", "--remote", "origin", "--json"]);
+    let remote_listed =
+        json_output(root, &["task", "list", "--remote", "origin", ])["items"].clone();
     assert!(remote_listed
         .as_array()
         .unwrap()
@@ -2115,7 +2358,7 @@ fn native_task_namespace_reads_local_and_remote_scopes() {
 
     let remote_shown = json_output(
         root,
-        &["task", "show", "RT-1", "--remote", "origin", "--json"],
+        &["task", "show", "RT-1", "--remote", "origin", ],
     );
     assert_eq!(remote_shown["task_id"].as_str(), Some("RT-1"));
     assert!(remote_shown.get("tracking").is_none());
@@ -2125,7 +2368,15 @@ fn native_task_namespace_reads_local_and_remote_scopes() {
         .keys()
         .cloned()
         .collect::<Vec<_>>();
-    assert_eq!(remote_show_keys, vec!["status", "task_id"]);
+    assert_eq!(
+        remote_show_keys,
+        vec![
+            "current_patchset_id",
+            "status",
+            "successful_land",
+            "task_id"
+        ]
+    );
 
     handle.join().unwrap();
     let logged = log.lock().unwrap().clone();

@@ -7,7 +7,6 @@ AIT receives security fixes on the newest maintained release line.
 | Release line | Security support |
 | --- | --- |
 | Latest `1.x` stable release | Supported once published |
-| Latest `1.0.0-rc.x` release candidate | Supported until `1.0.0` is published |
 | Older release candidates and superseded releases | Not supported |
 
 If a report affects an older version, reproduce it against the newest
@@ -43,7 +42,7 @@ the report private until a maintainer confirms that disclosure is safe.
 
 Security reports may cover:
 
-- the `ait`, `ait-agent`, `ait-agent-worker`, `ait-server`, and `ait-runner` native executables;
+- the `ait`, `ait-server`, and `ait-runner` native executables;
 - the direct PyO3 Python and Node-API Node.js bindings;
 - release packages, installers, OCI images, signatures, checksums, provenance,
   and protected publication workflows;

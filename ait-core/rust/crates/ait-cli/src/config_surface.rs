@@ -10,9 +10,11 @@ use crate::post_finish_hooks::{
 use crate::runtime::RepoRuntime;
 use crate::task_worktree_layout::config_task_worktree_summary;
 use ait_core::json_support::{json, JsonMap, JsonValue};
+use ait_core::repo_state_json::{read_root_config_bytes, RootConfigLease};
 use ait_core::server_operational::ServerRepositoryAuthorityConfig;
 use std::env;
 use std::fs;
+use std::io::{Read, Seek, Write};
 use std::path::Path;
 
 const DEFAULT_PLAN_TASK_BINDING_MODE: &str = "required";
@@ -251,6 +253,33 @@ pub fn config_set(repo: &RepoRuntime, request: &ConfigSetRequest) -> Result<Json
     complete_config_mutation(repo)
 }
 
+/// The native configure operation, including initial enabled-Team preparation.
+pub fn config_set_with_team_bootstrap(
+    repo: &RepoRuntime,
+    request: &ConfigSetRequest,
+) -> Result<JsonValue, String> {
+    let mut payload = config_set(repo, request)?;
+    if request.agent_teams.as_deref() == Some("enabled") {
+        let root_repo = RepoRuntime::discover_from_path(&repo.authoritative_repo_root())?;
+        payload["team_bootstrap"] = crate::agent_teams::bootstrap(&root_repo);
+    }
+    Ok(payload)
+}
+
+pub fn config_set_from_payload_with_team_bootstrap(
+    repo: &RepoRuntime,
+    payload: &JsonValue,
+) -> Result<JsonValue, String> {
+    config_set_with_team_bootstrap(repo, &parse_config_set_request(payload)?)
+}
+
+/// Report the existing post-save failure after the caller has rendered the payload.
+pub fn team_setup_error(payload: &JsonValue) -> Option<String> {
+    let deployment = payload.get("team_bootstrap")?;
+    (!matches!(deployment["status"].as_str(), Some("ready" | "activation_required" | "preserved")))
+        .then(|| "Configuration saved, but team sessions are not ready; see team_bootstrap for recovery details.".to_string())
+}
+
 pub fn config_unset(repo: &RepoRuntime, key: ConfigUnsetKey) -> Result<JsonValue, String> {
     update_root_config(repo, |config| apply_config_unset(config, key))?;
     complete_config_mutation(repo)
@@ -320,6 +349,33 @@ fn parse_config_set_request(payload: &JsonValue) -> Result<ConfigSetRequest, Str
             Some(value) => Some(encode_value(value, "post_finish_hooks")?),
         },
     })
+}
+
+pub fn configuration_updated_keys(payload: &JsonValue) -> Result<Vec<&'static str>, String> {
+    Ok(parse_config_set_request(payload)?.updated_keys())
+}
+
+pub fn config_unset_from_key(repo: &RepoRuntime, key: &str) -> Result<JsonValue, String> {
+    config_unset(repo, config_unset_key(key)?)
+}
+
+pub fn config_unset_key(key: &str) -> Result<ConfigUnsetKey, String> {
+    match key {
+        "plan-language" => Ok(ConfigUnsetKey::PlanLanguage),
+        "plan-style" => Ok(ConfigUnsetKey::PlanStyle),
+        "default-author-mode" => Ok(ConfigUnsetKey::DefaultAuthorMode),
+        "default-model" => Ok(ConfigUnsetKey::DefaultModel),
+        "task-review" => Ok(ConfigUnsetKey::TaskReview),
+        "task-worktree-alias-root" => Ok(ConfigUnsetKey::TaskWorktreeAliasRoot),
+        "task-worktree-main-seed-ram-max-bytes" => {
+            Ok(ConfigUnsetKey::TaskWorktreeMainSeedRamMaxBytes)
+        }
+        "id-namespace-prefix" => Ok(ConfigUnsetKey::IdNamespacePrefix),
+        "user-name" => Ok(ConfigUnsetKey::UserName),
+        "user-email" => Ok(ConfigUnsetKey::UserEmail),
+        "post-finish-hooks" => Ok(ConfigUnsetKey::PostFinishHooks),
+        _ => Err(format!("Unknown config unset key: {key}")),
+    }
 }
 
 fn validate_config_set_request(request: &ConfigSetRequest) -> Result<(), String> {
@@ -924,48 +980,123 @@ fn option_i64_field(object: &JsonMap<String, JsonValue>, key: &str) -> Result<Op
 }
 
 fn read_json_object(path: &Path) -> JsonMap<String, JsonValue> {
-    let Ok(content) = fs::read_to_string(path) else {
+    let Ok(content) = read_root_config_bytes(path).and_then(|bytes| {
+        String::from_utf8(bytes)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+    }) else {
         return JsonMap::new();
     };
     parse_object_or_empty(&content)
 }
 
-fn write_json_pretty(path: &Path, payload: &JsonValue) -> Result<(), String> {
+fn write_json_pretty(file: &mut fs::File, payload: &JsonValue) -> Result<(), String> {
     let encoded = encode_value_pretty_with_newline_error_string(payload)?;
-    fs::write(path, encoded).map_err(|err| err.to_string())
+    file.rewind().map_err(|err| err.to_string())?;
+    file.write_all(encoded.as_bytes())
+        .map_err(|err| err.to_string())?;
+    file.set_len(encoded.len() as u64)
+        .map_err(|err| err.to_string())?;
+    file.flush().map_err(|err| err.to_string())
 }
 
 /// Coordinate config writes with team provisioning without touching Agent storage.
-/// The writer preserves this inode. Team provisioning takes the exclusive
-/// lease; ordinary config writes share a guard and keep their solo behavior.
-pub(crate) fn lock_root_config(repo: &RepoRuntime, exclusive: bool) -> Result<fs::File, String> {
-    let file = fs::File::open(repo.authoritative_repo_root().join(".ait/config.json"))
-        .map_err(|e| e.to_string())?;
-    let result = if exclusive {
-        fs2::FileExt::try_lock_exclusive(&file)
-    } else {
-        fs2::FileExt::try_lock_shared(&file)
-    };
-    result.map_err(|_| {
-        "operation_busy: Repository configuration is in use; retry after preparation completes"
-            .to_string()
-    })?;
-    Ok(file)
+/// Provisioning uses an exclusive lease; read-only cleanup can hold a shared lease.
+/// Mutations also require exclusive access and preserve this inode.
+pub(crate) fn lock_root_config(
+    repo: &RepoRuntime,
+    exclusive: bool,
+) -> Result<RootConfigLease, String> {
+    RootConfigLease::try_acquire(
+        &repo.authoritative_repo_root().join(".ait/config.json"),
+        exclusive,
+        false,
+    )
+}
+
+/// An explicit exclusive writer capability for an operation that must keep
+/// provisioning excluded before publishing its final configuration update.
+/// Ordinary nested mutation still acquires its own lease and returns Busy.
+pub(crate) struct RootConfigMutation(RootConfigLease);
+
+pub(crate) fn begin_root_config_mutation(repo: &RepoRuntime) -> Result<RootConfigMutation, String> {
+    RootConfigLease::try_acquire(
+        &repo.authoritative_repo_root().join(".ait/config.json"),
+        true,
+        true,
+    )
+    .map(RootConfigMutation)
+}
+
+pub(crate) fn begin_local_finish_cleanup_mutation(
+    repo: &RepoRuntime,
+) -> Result<RootConfigMutation, String> {
+    RootConfigLease::acquire_mutation_waiting_for_readers(
+        &repo.authoritative_repo_root().join(".ait/config.json"),
+        std::time::Duration::from_secs(5),
+    )
+    .map(RootConfigMutation)
+}
+
+impl RootConfigMutation {
+    pub(crate) fn update(
+        &mut self,
+        updater: impl FnOnce(&mut JsonMap<String, JsonValue>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        update_root_config_on_lease(&self.0, true, updater)
+    }
 }
 
 fn update_root_config(
     repo: &RepoRuntime,
     updater: impl FnOnce(&mut JsonMap<String, JsonValue>) -> Result<(), String>,
 ) -> Result<(), String> {
-    let _config_lock = lock_root_config(repo, false)?;
-    let config_path = repo
-        .authoritative_repo_root()
-        .join(".ait")
-        .join("config.json");
-    let mut config = read_json_object(&config_path);
+    update_root_config_with_parser(repo, false, updater)
+}
+
+pub(crate) fn update_root_config_strict(
+    repo: &RepoRuntime,
+    updater: impl FnOnce(&mut JsonMap<String, JsonValue>) -> Result<(), String>,
+) -> Result<(), String> {
+    let lease = RootConfigLease::acquire_mutation(
+        &repo.authoritative_repo_root().join(".ait/config.json"),
+    )?;
+    update_root_config_on_lease(&lease, true, updater)
+}
+
+fn update_root_config_with_parser(
+    repo: &RepoRuntime,
+    strict: bool,
+    updater: impl FnOnce(&mut JsonMap<String, JsonValue>) -> Result<(), String>,
+) -> Result<(), String> {
+    let mutation = begin_root_config_mutation(repo)?;
+    update_root_config_on_lease(&mutation.0, strict, updater)
+}
+
+fn update_root_config_on_lease(
+    lease: &RootConfigLease,
+    strict: bool,
+    updater: impl FnOnce(&mut JsonMap<String, JsonValue>) -> Result<(), String>,
+) -> Result<(), String> {
+    // Windows byte-range locks apply to other handles in this process too.
+    // Keep both the read and rewrite on the exclusive lock's owning handle.
+    let content = lease.with_file(|file| {
+        file.rewind().map_err(|err| err.to_string())?;
+        let mut content = String::new();
+        file.read_to_string(&mut content)
+            .map_err(|err| err.to_string())?;
+        Ok::<_, String>(content)
+    })?;
+    let mut config = if strict {
+        parse_value(&content, "repository config")?
+            .as_object()
+            .cloned()
+            .ok_or("Repository config must be a JSON object")?
+    } else {
+        parse_object_or_empty(&content)
+    };
     updater(&mut config)?;
     PlanPreferences::from_config(&config)?;
-    write_json_pretty(&config_path, &JsonValue::Object(config))
+    lease.with_file(|file| write_json_pretty(file, &JsonValue::Object(config)))
 }
 
 #[cfg(test)]

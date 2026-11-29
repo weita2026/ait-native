@@ -14,23 +14,16 @@ fn run_attest(repo: RepoRuntime, command: AttestCommand) -> Result<(), String> {
                 args.remote.as_deref(),
                 None,
             )?;
-            emit_result(
-                "ait-cli attest put",
-                &payload,
-                args.json,
-                &["patchset_id", "author_mode", "verification_state", "revoked", "require_tests_pass", "require_lint_pass", "require_human_review", "ci_backed"],
-            )?;
+            {
+                print_json(&payload)?;
+            }
             Ok(())
         }
         AttestCommand::Show(args) => {
-            let payload =
-                attest_show_cmd(&repo, &args.patchset_id, args.remote.as_deref(), None)?;
-            emit_result(
-                "ait-cli attest show",
-                &payload,
-                args.json,
-                &["attestation_id", "patchset_id", "author_mode", "verification_state", "revoked", "require_tests_pass", "require_lint_pass", "require_human_review", "ci_backed"],
-            )?;
+            let payload = attest_show_cmd(&repo, &args.patchset_id, args.remote.as_deref(), None)?;
+            {
+                print_json(&payload)?;
+            }
             Ok(())
         }
     }
@@ -40,17 +33,14 @@ fn run_policy(repo: RepoRuntime, command: PolicyCommand) -> Result<(), String> {
     match command {
         PolicyCommand::Eval(args) => {
             let payload = policy_eval(&repo, &args.patchset_id, args.remote.as_deref(), None)?;
-            emit_result(
-                "ait-cli policy eval",
-                &payload,
-                args.json,
-                &["patchset_id", "lane", "decision", "evaluated_at"],
-            )?;
+            {
+                print_json(&payload)?;
+            }
             Ok(())
         }
         PolicyCommand::Show(args) => {
             let payload = policy_show(&repo, &args.patchset_id, args.remote.as_deref(), None)?;
-            emit_policy_show_result(&payload, args.json)
+            print_json(&payload)
         }
         PolicyCommand::Waive(args) => {
             let payload = policy_waive(
@@ -62,12 +52,9 @@ fn run_policy(repo: RepoRuntime, command: PolicyCommand) -> Result<(), String> {
                 args.remote.as_deref(),
                 None,
             )?;
-            emit_result(
-                "ait-cli policy waive",
-                &payload,
-                args.json,
-                &["waiver_id", "patchset_id", "rule_name", "expires_at"],
-            )?;
+            {
+                print_json(&payload)?;
+            }
             Ok(())
         }
     }

@@ -35,18 +35,64 @@ fn manifest() -> WorkflowPackageManifest {
         repository_index: 0, target_line: "main".into(),
         base_snapshot_id: "SNP-000000000001".into(), revision_snapshot_id: "SNP-000000000003".into(),
         author_mode: "ai_with_human_review".into(),
-        summary: None,
+        summary: Some("Publish completed fixture history".into()),
         history_entries: vec![json!({"local_task_id":"LCT-1","changes":[],
             "expected_remote_task_id":null,
             "task":{"title":"Work","intent":"Change content","plan_id":null,"origin_plan_revision_id":null,"plan_item_ref":null},
             "pre_land_target_snapshot_id":"SNP-000000000001","landed_snapshot_id":"SNP-000000000003","landed_at_s":42,
             "snapshots":[{"snapshot_id":"SNP-000000000002","created_at_s":40,"local_change_ref":null},{"snapshot_id":"SNP-000000000003","created_at_s":41,"local_change_ref":null}]})],
+        side_history: Vec::new(),
         content: ZstdBulkCommitRequest::from_json_rows(None,None,
             vec![json!({"pack_id":"PCK-000000000002"}),json!({"pack_id":"PCK-000000000001"})],
             vec![json!({"pack_id":"TPK-000000000001"})],vec![],vec![],
             vec![json!({"snapshot_id":"SNP-000000000003","parent_snapshot_ids":["SNP-000000000002"]}),
                 json!({"snapshot_id":"SNP-000000000002","parent_snapshot_ids":["SNP-000000000001"]}),
                 json!({"snapshot_id":"SNP-000000000001","parent_snapshot_ids":[]})],None).unwrap(),
+    }
+}
+
+#[test]
+fn intermediate_noop_inventory_requires_its_exact_chain_anchor() {
+    let mut package = manifest();
+    let mut first = package.history_entries[0].clone();
+    first["landed_snapshot_id"] = json!("SNP-000000000002");
+    first["snapshots"].as_array_mut().unwrap().pop();
+    let mut noop = first.clone();
+    noop["local_task_id"] = json!("LCT-2");
+    noop["pre_land_target_snapshot_id"] = noop["landed_snapshot_id"].clone();
+    noop["snapshots"] = json!([]);
+    let mut last = package.history_entries[0].clone();
+    last["local_task_id"] = json!("LCT-3");
+    last["pre_land_target_snapshot_id"] = json!("SNP-000000000002");
+    last["snapshots"].as_array_mut().unwrap().remove(0);
+    package.history_entries = vec![first, noop, last];
+    package.to_value().unwrap();
+    for defect in 0..6 {
+        let mut invalid = package.clone();
+        match defect {
+            0 => {
+                invalid.history_entries[1]["pre_land_target_snapshot_id"] =
+                    json!("SNP-000000000001")
+            }
+            1 => invalid.history_entries[2]["snapshots"] = json!([]),
+            2 => {
+                invalid.history_entries[1]["pre_land_target_snapshot_id"] =
+                    json!("SNP-000000000001");
+                invalid.history_entries[1]["landed_snapshot_id"] = json!("SNP-000000000001");
+            }
+            3 => {
+                let mut final_noop = invalid.history_entries[1].clone();
+                final_noop["local_task_id"] = json!("LCT-4");
+                final_noop["pre_land_target_snapshot_id"] = json!("SNP-000000000003");
+                final_noop["landed_snapshot_id"] = json!("SNP-000000000003");
+                invalid.history_entries.push(final_noop);
+            }
+            4 => {
+                invalid.history_entries[1]["changes"] = json!([{"local_change_id":"C-01","local_change_ref":"LCT-2/C-01","expected_remote_change_ref":null,"change":{"title":"Actual revision","base_line":"main","fork_snapshot_id":"SNP-000000000002"}}])
+            }
+            _ => invalid.history_entries[1]["local_task_id"] = json!("LCT-1"),
+        }
+        assert!(invalid.to_value().is_err(), "accepted defect {defect}");
     }
 }
 
@@ -58,6 +104,24 @@ fn packs() -> (BTreeMap<String, Vec<u8>>, BTreeMap<String, Vec<u8>>) {
         ]),
         BTreeMap::from([("TPK-000000000001".into(), b"tree pack".to_vec())]),
     )
+}
+
+#[test]
+fn archive_requires_the_original_aggregate_description() {
+    let mut package = manifest();
+    let (objects, trees) = packs();
+    package.summary = None;
+    assert!(package
+        .encode(&objects, &trees)
+        .unwrap_err()
+        .contains("AGGREGATE_DESCRIPTION_REQUIRED"));
+    package.summary = Some(" Original aggregate description.\n".into());
+    let encoded = package.encode(&objects, &trees).unwrap();
+    let value = inspect_workflow_package_manifest(&encoded.bytes).unwrap();
+    assert_eq!(value["summary"], " Original aggregate description.\n");
+    assert!(value["history_entries"][0]
+        .get("receipt_patchset_id")
+        .is_none());
 }
 
 #[test]

@@ -7,11 +7,13 @@ use ait_server_core::foundation::server_operational_worker_jobs::{
     ServerOperationalWorkerJobStore, WorkerJobDomainAuthority,
 };
 use ait_server_core::foundation::workflow_binary_v0_adapter::BinaryDbServerWorkflowV0Store;
-use ait_server_core::foundation::workflow_package::WorkflowPackageManifest;
 use ait_server_core::foundation::workflow_package_contract::PackageFinishRequest;
 
 #[path = "workflow_package_rebased_change.rs"]
 mod rebased_change;
+
+#[path = "workflow_package_accepted_zero.rs"]
+mod accepted_zero;
 
 #[path = "workflow_package_cleanup.rs"]
 mod cleanup;
@@ -21,6 +23,15 @@ mod restart;
 
 #[path = "workflow_package_mode_read.rs"]
 mod mode_read;
+
+#[path = "workflow_package_target.rs"]
+mod target;
+
+#[path = "workflow_package_native_suffix.rs"]
+mod native_suffix;
+
+#[path = "workflow_package_mixed.rs"]
+mod mixed;
 
 #[cfg(windows)]
 #[path = "workflow_package_windows_fixture.rs"]
@@ -352,7 +363,7 @@ async fn complete_batch_mixed_mapping_rebased_owners_and_governance_commit_once(
     );
     assert_eq!(counts(&f.delta.state)[0], 2);
     assert_eq!(counts(&f.delta.state)[6], 2);
-    assert_eq!(counts(&f.delta.state)[2], 4); // two source receipts, two aggregates
+    assert_eq!(counts(&f.delta.state)[2], 2); // one aggregate per publication
     assert_eq!(
         content
             .blob_bytes_with_read(&BinaryDbReadTxn::new(&db), &f.delta.delta)
@@ -385,8 +396,7 @@ async fn complete_batch_mixed_mapping_rebased_owners_and_governance_commit_once(
             }
         );
     }
-    // Query the original Job and immutable formal records with the retained
-    // manifest, just as recovery does; lookup must never apply content again.
+    // Native post-cleanup readback cannot recover the sealed source mappings.
     let (entry, _) = f.delta.state.operational_binary.repository_db(1).unwrap();
     let namespace = entry
         .record
@@ -405,12 +415,10 @@ async fn complete_batch_mixed_mapping_rebased_owners_and_governance_commit_once(
     let workflow = BinaryDbServerWorkflowV0Store::new_remote_frozen(db, &namespace)
         .unwrap()
         .with_repository_index(1);
-    let source =
-        WorkflowPackageManifest::parse(&serde_json::to_vec(&f.delta.manifest).unwrap()).unwrap();
     let request = PackageFinishRequest::parse(&finish_request(identity)).unwrap();
     let after = counts(&f.delta.state);
     let looked_up = workflow
-        .lookup_workflow_package_finish(bound, &request, Some(&source))
+        .lookup_workflow_package_finish(bound, &request)
         .unwrap()
         .unwrap();
     assert_eq!(looked_up["outcome"], "incomplete");
@@ -801,6 +809,8 @@ async fn package_preflight_rejects_independent_reference_classes_without_jobs_or
     let before_lines = read.record_count(ait_server_core::foundation::server_content_binary_db::ServerBinaryLineCodec::<1>::record_file()).unwrap();
     let before = counts(&f.delta.state);
     for (kind, expected) in [
+        ("missing-description", "AGGREGATE_DESCRIPTION_REQUIRED"),
+        ("machine-description", "human description text"),
         ("task-limit", "64 source Tasks"),
         ("no-anchor-task", "no Snapshot anchor"),
         ("no-anchor-change", "no owned Snapshot anchor"),
@@ -816,6 +826,12 @@ async fn package_preflight_rejects_independent_reference_classes_without_jobs_or
     ] {
         let mut manifest = f.delta.manifest.clone();
         match kind {
+            "missing-description" => {
+                manifest.as_object_mut().unwrap().remove("summary");
+            }
+            "machine-description" => {
+                manifest["summary"] = json!("ait-history-promotion/v1 {}");
+            }
             "task-limit" => {
                 let entry = manifest["history_entries"][1].clone();
                 manifest["history_entries"] = json!(vec![entry; 65]);
@@ -878,7 +894,7 @@ async fn package_preflight_rejects_independent_reference_classes_without_jobs_or
             assert!(
                 result
                     .to_string()
-                    .contains("Published original revision is missing"),
+                    .contains("immutable Remote Task/Plan mapping"),
                 "{result}"
             );
         } else {

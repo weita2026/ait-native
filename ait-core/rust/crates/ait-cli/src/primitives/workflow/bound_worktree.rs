@@ -145,6 +145,37 @@ pub(in crate::primitives) fn workflow_repo_root_restore_after_land(
     previous_head_snapshot_id: Option<&str>,
     target_snapshot_id: Option<&str>,
 ) -> Result<JsonValue, String> {
+    workflow_repo_root_restore_after_finish(
+        repo,
+        target_line,
+        previous_head_snapshot_id,
+        target_snapshot_id,
+        true,
+    )
+}
+
+pub(super) fn workflow_repo_root_restore_after_remote_sync(
+    repo: &RepoRuntime,
+    target_line: &str,
+    previous_head_snapshot_id: Option<&str>,
+    target_snapshot_id: Option<&str>,
+) -> Result<JsonValue, String> {
+    workflow_repo_root_restore_after_finish(
+        repo,
+        target_line,
+        previous_head_snapshot_id,
+        target_snapshot_id,
+        false,
+    )
+}
+
+fn workflow_repo_root_restore_after_finish(
+    repo: &RepoRuntime,
+    target_line: &str,
+    previous_head_snapshot_id: Option<&str>,
+    target_snapshot_id: Option<&str>,
+    force: bool,
+) -> Result<JsonValue, String> {
     let root_repo = workflow_root_repo(repo)?;
     let default_line = root_repo.default_line_name();
     let mut payload = json!({
@@ -158,6 +189,13 @@ pub(in crate::primitives) fn workflow_repo_root_restore_after_land(
     if target_line != default_line {
         payload["status"] = JsonValue::String("skipped".to_string());
         payload["reason"] = JsonValue::String("target_not_default_line".to_string());
+        return Ok(payload);
+    }
+    let current_line = root_repo.current_line_name()?;
+    if current_line != target_line {
+        payload["status"] = json!("skipped");
+        payload["reason"] = json!("target_not_current_line");
+        payload["current_line"] = json!(current_line);
         return Ok(payload);
     }
     let previous = normalized_text(previous_head_snapshot_id);
@@ -194,7 +232,7 @@ pub(in crate::primitives) fn workflow_repo_root_restore_after_land(
         target_snapshot_id,
         &landed_diff_paths,
         previous_head_snapshot_id,
-        true,
+        force,
         false,
     )?;
     if let Some(restored_obj) = restored.as_object() {
@@ -308,7 +346,7 @@ pub(in crate::primitives) fn workflow_bound_worktree_cleanup_after_local_land(
             return Err("Task cleanup worktree ownership changed after successful apply; preserve the new work".into());
         }
     }
-    let removed = remove_one_worktree(&root_repo, &worktree_name, true, false)?;
+    let removed = remove_one_worktree_after_local_task_finish(&root_repo, &worktree_name)?;
     Ok(json!({
         "status": "removed",
         "task_id": task_id,

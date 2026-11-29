@@ -1,4 +1,5 @@
 #![recursion_limit = "256"]
+pub mod commit_identity;
 
 #[cfg(test)]
 #[path = "../../../test_support.rs"]
@@ -53,14 +54,17 @@ pub mod object_diff;
 pub mod object_diff_ports;
 pub mod pack_substrate;
 pub mod patchset_json;
+pub mod patchset_summary;
 pub mod plan_filesystem;
 pub mod plan_foundation;
 pub mod plan_http_client;
 pub mod plan_http_contracts;
+pub mod plan_http_sdk;
 pub mod plan_pack_substrate;
 // Keep protocol normalizers behind the stable crate-level module path.
 pub mod plan_ports_protocols;
 pub mod plan_provenance;
+pub mod plan_storage_sdk;
 pub mod plan_store;
 pub mod plan_workflow_json;
 pub mod policy;
@@ -117,6 +121,7 @@ mod workflow_closeout_projection;
 pub mod workflow_closeout_read_model;
 pub mod workflow_closeout_remote;
 pub mod workflow_closeout_views;
+pub mod workflow_context_sdk;
 pub mod workflow_event_store;
 pub mod workflow_expected_identity;
 pub mod workflow_package;

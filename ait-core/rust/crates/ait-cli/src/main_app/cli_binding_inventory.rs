@@ -1,0 +1,242 @@
+//! Verify packaged frontend metadata against the actual parser, without execution.
+use ait_core::json_support::JsonCodec;
+
+mod request_inventory {
+    include!("cli_request_inventory.rs");
+}
+
+#[test]
+fn language_cli_command_and_option_inventory_matches_frozen_source() {
+    let native_requests = request_inventory::generate();
+    let actual = super::cli_metadata::command_inventory_with_requests(&native_requests);
+    let actual_commands = actual["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["canonical_command"].as_str())
+        .filter(|id| !["help", "version"].contains(id))
+        .collect::<std::collections::BTreeSet<_>>();
+    let registered_commands = crate::cli_registry::COMMANDS
+        .iter()
+        .map(|entry| entry.id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        actual_commands, registered_commands,
+        "Parser and native CLI registry must agree in both directions."
+    );
+    if std::env::var_os("AIT_UPDATE_CLI_METADATA").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        for (name, inventory) in [
+            ("native_cli_requests.json", &actual["native_requests"]),
+            ("language_cli_inventory.json", &actual),
+        ] {
+            let text =
+                crate::json_support::encode_value_pretty_with_newline(inventory, name).unwrap();
+            std::fs::write(fixtures.join(name), text).unwrap();
+        }
+        return;
+    }
+    assert_eq!(
+        actual["native_requests"],
+        *crate::cli_registry::request_catalog(),
+        "Packaged native requests must match the current typed binding declarations."
+    );
+    let expected = JsonCodec::parse_slice_with_error_prefix(
+        include_bytes!("../../tests/fixtures/language_cli_inventory.json"),
+        "frozen CLI inventory",
+    )
+    .unwrap();
+    assert_eq!(
+        actual, expected,
+        "Regenerate and review Core and frontend metadata together."
+    );
+}
+
+#[test]
+fn commit_and_branch_value_names_match_packaged_controls() {
+    use ait_core::json_support::json;
+    use clap::Parser;
+
+    let actual = super::cli_metadata::command_inventory();
+    let packaged = crate::cli_metadata_asset::packaged_inventory_ref().unwrap();
+    for inventory in [&actual, packaged] {
+        for (command, id, expected) in [
+            ("blame", "snapshot_id", "COMMIT_ID"),
+            ("blame", "via_parent_snapshot_id", "VIA_PARENT_COMMIT_ID"),
+            ("workflow.ready", "snapshot_message", "COMMIT_MESSAGE"),
+            ("commit.replay", "onto", "BRANCH"),
+            ("change.replay", "onto", "BRANCH"),
+            ("worktree.rebase", "onto_line", "BRANCH_NAME"),
+            ("pull", "line", "BRANCH"),
+            ("push", "line", "BRANCH"),
+            ("release.adapter.check", "line_name", "BRANCH_NAME"),
+            ("release.adapter.build", "line_name", "BRANCH_NAME"),
+            ("release.candidate.create", "line_name", "BRANCH_NAME"),
+            ("blame", "line", "LINE"),
+        ] {
+            let row = inventory["commands"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["canonical_command"] == command)
+                .unwrap();
+            let argument = row["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|argument| argument["id"] == id)
+                .unwrap();
+            assert_eq!(argument["value_names"], json!([expected]), "{command}.{id}");
+        }
+    }
+    for command in ["commit", "snapshot"] {
+        let error =
+            super::Cli::try_parse_from(["ait", command, "replay", "CMT-000000000001", "--onto"])
+                .err()
+                .expect("replay --onto requires a branch value")
+                .to_string();
+        assert!(error.contains("--onto <BRANCH>"), "{error}");
+    }
+}
+
+#[test]
+fn task_target_request_metadata_matches_native_decoders() {
+    use crate::cli_result::requests::{TaskQuickRequest, TaskStartRequest};
+    use ait_core::json_support::json;
+
+    let packaged = crate::cli_metadata_asset::packaged_inventory_ref().unwrap();
+    for language in ["napi", "python"] {
+        for name in ["cli_task_start", "cli_task_quick"] {
+            let schema = &packaged["native_requests"][language][name]["request_schema"]
+                ["properties"]["request"];
+            assert_eq!(
+                schema["properties"]["target_branch"],
+                json!({
+                    "anyOf": [{"type": "string", "default": null}, {"type": "null"}],
+                    "default": null
+                }),
+                "{language}.{name}"
+            );
+            assert_eq!(schema["required"], json!(["intent"]));
+            assert_eq!(schema["additionalProperties"], false);
+        }
+    }
+    for (value, target) in [
+        (json!({"intent": "Task target parity"}), None),
+        (
+            json!({"intent": "Task target parity", "target_branch": null}),
+            None,
+        ),
+        (
+            json!({"intent": "Task target parity", "target_branch": "A"}),
+            Some("A"),
+        ),
+    ] {
+        let start = TaskStartRequest::from_value(&value).unwrap();
+        let quick = TaskQuickRequest::from_value(&value).unwrap();
+        assert_eq!(start.target_branch.as_deref(), target);
+        assert_eq!(quick.target_branch.as_deref(), target);
+    }
+    for target in [json!(false), json!(1), json!([]), json!({})] {
+        let value = json!({"intent": "Task target parity", "target_branch": target});
+        assert!(TaskStartRequest::from_value(&value).is_err());
+        assert!(TaskQuickRequest::from_value(&value).is_err());
+    }
+}
+
+#[test]
+fn inline_team_session_numbers_match_parser_and_packaged_controls() {
+    use clap::Parser;
+
+    let actual = super::cli_metadata::command_inventory();
+    let packaged = crate::cli_metadata_asset::packaged_inventory_ref().unwrap();
+    let path = ["team", "session", "ensure"].map(str::to_string);
+    let help = super::cli_metadata::help(&path).to_value();
+    for inventory in [&actual, packaged] {
+        let ensure = inventory["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["canonical_command"] == "team.session.ensure")
+            .unwrap();
+        for args in [&ensure["args"], &help["result"]["data"]["arguments"]] {
+            for id in ["agent", "role"] {
+                let argument = args
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|arg| arg["id"] == id)
+                    .unwrap();
+                assert_eq!(argument["value_type"], "integer", "{id}");
+            }
+        }
+    }
+    for (agent, role) in [
+        ("0", None),
+        ("1", Some("0")),
+        ("4294967295", Some("4294967295")),
+    ] {
+        let mut argv = vec!["ait", "team", "session", "ensure", "--agent", agent];
+        if let Some(role) = role {
+            argv.extend(["--role", role]);
+        }
+        let parsed = super::Cli::try_parse_from(argv).unwrap();
+        match parsed.command {
+            super::Commands::Team {
+                command:
+                    super::TeamCommand::Session {
+                        command:
+                            super::TeamSessionCommand::Ensure {
+                                agent: actual_agent,
+                                role: actual_role,
+                                ..
+                            },
+                    },
+            } => {
+                assert_eq!(actual_agent, agent.parse::<u32>().unwrap());
+                assert_eq!(actual_role, role.map(|value| value.parse::<u32>().unwrap()));
+            }
+            _ => panic!("Expected the typed team session ensure parser"),
+        }
+    }
+    for id in ["agent", "role"] {
+        for value in ["not-an-integer", "1.5", "", "-1", "4294967296"] {
+            for equals in [false, true] {
+                let mut argv = vec!["ait", "team", "session", "ensure"]
+                    .into_iter()
+                    .map(str::to_string)
+                    .collect::<Vec<_>>();
+                if id == "role" {
+                    argv.extend(["--agent".into(), "1".into()]);
+                }
+                if equals {
+                    argv.push(format!("--{id}={value}"));
+                } else {
+                    argv.extend([format!("--{id}"), value.into()]);
+                }
+                let error = super::Cli::try_parse_from(&argv)
+                    .err()
+                    .expect("Invalid u32 must fail before operation entry");
+                let completion = super::cli_metadata::parse_failure(
+                    &argv.iter().map(Into::into).collect::<Vec<_>>(),
+                    &error,
+                )
+                .to_value();
+                assert_eq!(completion["exit_code"], 2);
+                assert_eq!(completion["result"]["outcome"], "error");
+                assert_eq!(completion["result"]["error"]["code"], "USAGE_ERROR");
+                assert_eq!(
+                    completion["result"]["error"]["details"]["target_path"],
+                    help["result"]["data"]["target_path"]
+                );
+                assert_eq!(completion["result"]["data"]["operation_started"], false);
+            }
+        }
+    }
+    let argv = ["ait", "team", "session", "ensure", "--help"];
+    let error = super::Cli::try_parse_from(argv).err().unwrap();
+    assert_eq!(
+        super::cli_metadata::parse_failure(&argv.map(Into::into), &error).to_value(),
+        help
+    );
+}

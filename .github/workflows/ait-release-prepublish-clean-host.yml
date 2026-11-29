@@ -60,6 +60,7 @@ jobs:
       candidate_artifact_id: ${{ steps.select.outputs.candidate_artifact_id }}
       candidate_artifact_digest: ${{ steps.select.outputs.candidate_artifact_digest }}
       candidate_status_sha256: ${{ steps.select.outputs.candidate_status_sha256 }}
+      source_commit: ${{ steps.request.outputs.source_commit }}
     steps:
       - name: Check out the reviewed release-control source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -160,7 +161,7 @@ jobs:
           } >>"${GITHUB_OUTPUT}"
 
       - name: Download the exact frozen family dossier
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         with:
           artifact-ids: ${{ steps.request.outputs.source_artifact_id }}
           merge-multiple: true
@@ -213,7 +214,7 @@ jobs:
           {
             printf 'rows=%s\n' "$(jq -c '{include: .rows}' "${matrix}")"
             printf 'platforms=%s\n' \
-              "$(jq -c '{include: .targets}' control/ci/native_bootstrap_matrix.json)"
+              "$(jq -c --slurpfile matrix "${matrix}" '{include: [.targets[] | select(.target as $target | any($matrix[0].rows[]; .target == $target))]}' control/ci/native_bootstrap_matrix.json)"
             echo "matrix_sha256=$(sha256sum "${matrix}" | awk '{print $1}')"
           } >>"${GITHUB_OUTPUT}"
           node control/ci/release_prepublish_verify.mjs stage \
@@ -336,11 +337,52 @@ jobs:
           path: control
           persist-credentials: false
 
+      - name: Check out the exact candidate source for installed Core cases
+        if: matrix.channel == 'github' && matrix.lifecycle == 'product'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.stage.outputs.source_commit }}
+          path: source
+          persist-credentials: false
+
       - name: Select the lifecycle Node runtime
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: "24.5.0"
           check-latest: false
+
+      - name: Select Go for the Mac language repositories
+        if: runner.os == 'macOS' && matrix.channel == 'github' && matrix.lifecycle == 'product'
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: "1.27.3"
+          check-latest: false
+          cache: false
+
+      - name: Check all Mac language repository toolchains
+        if: runner.os == 'macOS' && matrix.channel == 'github' && matrix.lifecycle == 'product'
+        shell: bash
+        env:
+          CARGO_NET_OFFLINE: "true"
+          GOPROXY: "off"
+          GOTOOLCHAIN: "local"
+        run: |
+          node --input-type=module <<'LANGUAGE_TOOLCHAINS'
+          import { spawnSync } from 'node:child_process';
+          import { languageRepository, languageRepositoryNames } from './control/ci/release_language_repositories.mjs';
+          const failures = [];
+          for (const name of languageRepositoryNames) {
+            for (const [command, ...args] of languageRepository(name).toolchains) {
+              const result = spawnSync(command, args, { encoding: 'utf8', timeout: 120000 });
+              const output = `${result.stdout ?? ''}\n${result.stderr ?? ''}`.trim();
+              console.log(`${name}: ${command} ${args.join(' ')}\n${output}`);
+              if (result.error || result.status !== 0 || !/[0-9]/.test(output)) {
+                failures.push(`${name}/${command}: ${result.error?.message ?? result.status}`);
+              }
+            }
+          }
+          if (failures.length) throw new Error(`Language toolchains unavailable: ${failures.join('; ')}`);
+          LANGUAGE_TOOLCHAINS
 
       - name: Select Python for the PyPI row
         id: python
@@ -380,7 +422,7 @@ jobs:
 
 
       - name: Download the immutable pre-tag candidate
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         with:
           artifact-ids: ${{ needs.stage.outputs.candidate_artifact_id }}
           merge-multiple: true
@@ -396,6 +438,7 @@ jobs:
         env:
           AIT_CLEAN_HOST_CANDIDATE_ARTIFACT_DIGEST: ${{ needs.stage.outputs.candidate_artifact_digest }}
           AIT_CLEAN_HOST_CANDIDATE_ROOT: ${{ github.workspace }}/candidate
+          AIT_CLEAN_HOST_SOURCE_ROOT: ${{ github.workspace }}/source
           AIT_CLEAN_HOST_PYTHON: ${{ steps.python.outputs.python-path }}
           AIT_CLEAN_HOST_RUNNER_LABEL: ${{ matrix.runner }}
         run: |
@@ -414,6 +457,447 @@ jobs:
             --prior-version '${{ inputs.prior_version }}' \
             --prior-python-version '${{ inputs.prior_python_version }}' \
             --output "${PWD}/evidence/install.json"
+
+      # Observe one pending closeout in its original VM, after both ordinary
+      # uninstrumented attempts. This optional result never qualifies a row.
+      - name: Prepare the original Mac seed observer source
+        id: seed_observer_source
+        if: ${{ !cancelled() && steps.phase.outcome == 'failure' && matrix.channel == 'github' && matrix.lifecycle == 'product' && matrix.target == 'aarch64-apple-darwin' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          diagnostic="${RUNNER_TEMP}/mac-seed-observation"
+          mkdir "${diagnostic}"
+          cat >"${diagnostic}/rename-observer.c" <<'C'
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <stdint.h>
+          #include <string.h>
+          #include <unistd.h>
+          #include <errno.h>
+          #include <fcntl.h>
+          #include <sys/stat.h>
+          #include <sys/mount.h>
+          #include <sys/acl.h>
+          #include <sys/syscall.h>
+          #include <mach-o/dyld.h>
+          #include <limits.h>
+
+          __attribute__((constructor)) static void loaded(void) {
+            int saved = errno;
+            const char *p = getenv("CORE_SEED_RENAME_LOG");
+            if (p) {
+              FILE *f = fopen(p, "a");
+              if (f) {
+                char exe[PATH_MAX]; uint32_t size = sizeof(exe);
+                if (_NSGetExecutablePath(exe, &size)) snprintf(exe, sizeof(exe), "unavailable");
+                fprintf(f, "LOADED pid=%d euid=%d egid=%d executable=%s\n",
+                  getpid(), geteuid(), getegid(), exe);
+                fclose(f);
+              }
+            }
+            errno = saved;
+          }
+          static void describe(FILE *f, const char *label, const char *p) {
+            struct stat s;
+            if (lstat(p, &s)) {
+              fprintf(f, "%s path=%s lstat_errno=%d\n", label, p, errno); return;
+            }
+            int writable = access(p, W_OK), access_errno = writable ? errno : 0;
+            fprintf(f, "%s path=%s uid=%u gid=%u mode=%o flags=%u write_access=%d access_errno=%d\n",
+              label, p, s.st_uid, s.st_gid, s.st_mode, s.st_flags, writable, access_errno);
+            struct statfs v;
+            if (!statfs(p, &v)) fprintf(f, "%s fs=%s mount=%s mount_flags=%llu\n",
+              label, v.f_fstypename, v.f_mntonname, (unsigned long long)v.f_flags);
+            else fprintf(f, "%s statfs_errno=%d\n", label, errno);
+            acl_t a = acl_get_file(p, ACL_TYPE_EXTENDED);
+            if (a) {
+              ssize_t len = 0; char *t = acl_to_text(a, &len);
+              if (t) { fprintf(f, "%s ACL=%.*s\n", label, (int)len, t); acl_free(t); }
+              else fprintf(f, "%s acl_text_errno=%d\n", label, errno);
+              acl_free(a);
+            } else fprintf(f, "%s acl_errno=%d\n", label, errno);
+          }
+          static void describe_at(FILE *f, const char *label, int fd, const char *p) {
+            char full[PATH_MAX], base[PATH_MAX];
+            if (p[0] == '/') {
+              if (snprintf(full, sizeof(full), "%s", p) >= (int)sizeof(full)) {
+                fprintf(f, "%s metadata_path_too_long\n", label); return;
+              }
+            }
+            else if (fd == AT_FDCWD ? getcwd(base, sizeof(base)) != NULL : fcntl(fd, F_GETPATH, base) != -1) {
+              if (snprintf(full, sizeof(full), "%s/%s", base, p) >= (int)sizeof(full)) {
+                fprintf(f, "%s metadata_path_too_long\n", label); return;
+              }
+            } else { fprintf(f, "%s metadata_path_errno=%d\n", label, errno); return; }
+            describe(f, label, full);
+            char *last = strrchr(full, '/');
+            if (last) {
+              if (last == full) last[1] = '\0'; else *last = '\0';
+              char parent_label[64]; snprintf(parent_label, sizeof(parent_label), "%s_parent", label);
+              describe(f, parent_label, full);
+            }
+          }
+          static FILE *before(int sfd, const char *src, int dfd, const char *dst) {
+            const char *log = getenv("CORE_SEED_RENAME_LOG");
+            if (!log || !src || !dst || (!strstr(src, "main-seed") && !strstr(dst, "main-seed"))) return NULL;
+            FILE *f = fopen(log, "a"); if (!f) return NULL;
+            fprintf(f, "RENAME pid=%d euid=%d egid=%d sfd=%d src=%s dfd=%d dst=%s\n",
+              getpid(), geteuid(), getegid(), sfd, src, dfd, dst);
+            describe_at(f, "source", sfd, src); describe_at(f, "destination", dfd, dst);
+            fflush(f); return f;
+          }
+          static int observed_rename(const char *src, const char *dst) {
+            int saved = errno; FILE *f = before(AT_FDCWD, src, AT_FDCWD, dst); errno = saved;
+            int r = (int)syscall(SYS_rename, src, dst), e = errno;
+            if (f) { fprintf(f, "RESULT pid=%d result=%d errno=%d\n", getpid(), r, e); fclose(f); }
+            errno = e; return r;
+          }
+          static int observed_renameat(int sfd, const char *src, int dfd, const char *dst) {
+            int saved = errno; FILE *f = before(sfd, src, dfd, dst); errno = saved;
+            int r = (int)syscall(SYS_renameat, sfd, src, dfd, dst), e = errno;
+            if (f) { fprintf(f, "RESULT pid=%d renameat result=%d errno=%d\n", getpid(), r, e); fclose(f); }
+            errno = e; return r;
+          }
+          #define INTERPOSE(replacement, replacee) \
+          __attribute__((used)) static struct { const void *replacement; const void *replacee; } interpose_##replacee \
+          __attribute__((section("__DATA,__interpose"))) = {(const void *)(uintptr_t)&replacement, (const void *)(uintptr_t)&replacee};
+          INTERPOSE(observed_rename, rename)
+          INTERPOSE(observed_renameat, renameat)
+          C
+
+      - name: Observe the original Mac seed closeout failure
+        if: ${{ !cancelled() && steps.phase.outcome == 'failure' && matrix.channel == 'github' && matrix.lifecycle == 'product' && matrix.target == 'aarch64-apple-darwin' && steps.seed_observer_source.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          AIT_CLEAN_HOST_CANDIDATE_ARTIFACT_DIGEST: ${{ needs.stage.outputs.candidate_artifact_digest }}
+          AIT_CLEAN_HOST_CANDIDATE_ROOT: ${{ github.workspace }}/candidate
+          AIT_CLEAN_HOST_SOURCE_ROOT: ${{ github.workspace }}/source
+          AIT_CLEAN_HOST_RUNNER_LABEL: ${{ matrix.runner }}
+          AIT_SEED_OBSERVATION_ROW: ${{ matrix.id }}
+          AIT_SEED_OBSERVATION_CONFIG_SHA: ${{ inputs.candidate_authority_sha256 }}
+          AIT_SEED_OBSERVATION_STATUS_SHA: ${{ needs.stage.outputs.candidate_status_sha256 }}
+        run: |
+          set -euo pipefail
+          diagnostic="${RUNNER_TEMP}/mac-seed-observation"
+          node control/ci/release_prepublish_verify.mjs stage \
+            --root "${PWD}/candidate" \
+            --config-sha256 "${AIT_SEED_OBSERVATION_CONFIG_SHA}" \
+            --status-sha256 "${AIT_SEED_OBSERVATION_STATUS_SHA}" \
+            >"${diagnostic}/candidate-verify.log" 2>&1
+          node --input-type=module >"${diagnostic}/observation.log" 2>&1 <<'NODE_SEED_OBSERVATION'
+          import assert from 'node:assert/strict';
+          import { createHash } from 'node:crypto';
+          import { readFileSync, writeFileSync, realpathSync, lstatSync, statSync, existsSync } from 'node:fs';
+          import { spawnSync } from 'node:child_process';
+          import path from 'node:path';
+          import { embeddedCliContract, parseNativeCliResult } from './control/ci/release_native_workflow.mjs';
+          import { validateMacSeedCloseout } from './control/ci/release_clean_host_phase.mjs';
+          import { nativeCommitId } from './control/ci/release_runner_dependency.mjs';
+          const digest = bytes => createHash('sha256').update(bytes).digest('hex');
+          const equal = assert.equal, same = assert.deepEqual;
+          const commandText = (command, args) => [command, ...args].map(value =>
+            /^[A-Za-z0-9_./:@%+=,-]+$/.test(value) ? value : JSON.stringify(value)).join(' ');
+          function decodeOutput(stdout, stderr, contract, operation, status) {
+            if (contract) {
+              const result = parseNativeCliResult(stdout, operation, stderr, contract);
+              equal(result.outcome, status === 2 ? 'partial' : 'ok');
+              if (status === 0) equal(result.error, undefined);
+              return result.data;
+            }
+            const value = JSON.parse(stdout);
+            assert(!value?.contract?.startsWith('ait-cli-result/'), 'original executable has no typed result contract');
+            return value;
+          }
+          function response(command, contract, operation) {
+            equal(command.stdout_sha256, digest(command.stdout_tail), 'complete original stdout required');
+            if (contract) equal(command.stderr_sha256, digest(command.stderr_tail), 'complete original stderr required');
+            else equal(command.stderr_tail, '');
+            return decodeOutput(command.stdout_tail, command.stderr_tail, contract, operation, command.exit_status);
+          }
+          function outputArgs(args, contract, full = false) {
+            return contract ? args : [...args, '--json', ...(full ? ['--full'] : [])];
+          }
+          function selectOriginal(phase, row, contract) {
+            equal(phase.contract, 'ait.release.clean-host.phase/v1');
+            equal(phase.phase, 'install');
+            equal(phase.status, 'fail');
+            equal(phase.error?.category, 'lifecycle_failure');
+            same(phase.row, row);
+            equal(row.channel, 'github');
+            equal(row.lifecycle, 'product');
+            equal(row.target, 'aarch64-apple-darwin');
+            equal(row.os, 'macos');
+            equal(row.architecture, 'arm64');
+            const one = label => {
+              const matches = phase.commands.filter(command => command.label === label);
+              equal(matches.length, 1, `one original ${label} required`);
+              return matches[0];
+            };
+            const init = one('candidate ait init'), start = one('candidate task start');
+            const first = one('candidate task finish'), resume = one('candidate task finish closeout resume');
+            equal(first.exit_status, 2);
+            equal(resume.exit_status, 2);
+            equal(phase.commands.at(-1), resume);
+            for (const command of phase.commands) {
+              if (command === first || command === resume) continue;
+              if (command.label === 'server inactive process check') equal(command.exit_status, 1);
+              else if (command.label !== 'explicit foreground server lifecycle') equal(command.exit_status, 0);
+            }
+            const current = contract === 'ait-cli-result/v2';
+            const initialized = response(init, contract, 'init');
+            const started = response(start, contract, 'task.start');
+            const landed = response(first, contract, 'task.finish'), resumed = response(resume, contract, 'task.finish');
+            const repository = init.cwd;
+            assert(path.isAbsolute(repository));
+            equal(path.basename(repository), 'candidate-repository');
+            const cli = path.join(path.dirname(repository), 'github-bin', 'ait');
+            const task = started.task_id;
+            const snapshot = current ? nativeCommitId(landed.result_commit_id) : landed.landed_snapshot_id;
+            const target = current ? landed.target_branch : landed.target_line;
+            const worktree = current ? started.worktree?.path : started.edit_root;
+            const baseline = current ? nativeCommitId(started.worktree?.head_commit_id) : started.head_snapshot_id;
+            assert.match(task, /^LT-[0-9]{4,}$/);
+            assert.match(snapshot, /^SNP-[0-9A-F]{12}$/);
+            assert.match(baseline, /^SNP-[0-9A-F]{12}$/);
+            equal(target, 'main');
+            if (current) {
+              equal(initialized.repo_root, repository);
+              equal(started.worktree?.creation_kind, 'task_auto_created');
+              equal(started.worktree?.root_source, 'macos_ram_volume');
+              equal(started.worktree?.repo_root, repository);
+            } else equal(started.edit_root_source, 'managed');
+            assert.match(worktree, /^\/Volumes\/AIT_RAM\/\.ait-repos\/[a-f0-9]+\/candidate-repository\/lt-[0-9]+$/);
+            equal(first.cwd, worktree);
+            equal(start.cwd, repository);
+            equal(resume.cwd, repository);
+            equal(init.command, commandText(cli, outputArgs(['init'], contract)));
+            equal(start.command, commandText(cli, outputArgs(['task', 'start', '--from',
+              'docs/sprints/clean_host.md#clean-host/first-land', '--intent', 'Prove exact clean-host first land'], contract)));
+            equal(first.command, commandText(cli, outputArgs(['task', 'finish', task, '--message',
+              'Clean-host first Snapshot', '--local'], contract, true)));
+            equal(resume.command, commandText(cli, outputArgs(['task', 'finish', task, '--local'], contract, true)));
+            const accepted = { task, snapshot, target, repository, cli, contract, receipt: landed.local_finish,
+              seed: path.join(path.dirname(worktree), '.ait-internal', 'main-seed') };
+            validateMacSeedCloseout(landed, accepted, false);
+            validateMacSeedCloseout(resumed, accepted, true);
+            equal(landed.bound_worktree_cleanup.worktree.path, worktree);
+            const show = one('candidate integrated Snapshot show');
+            if (current) {
+              equal(show.cwd, repository);
+              equal(show.command, commandText(cli, ['commit', 'show', snapshot]));
+            }
+            const shown = response(show, contract, 'commit.show');
+            equal(current ? nativeCommitId(shown.commit_id) : shown.snapshot_id, snapshot);
+            equal(current ? nativeCommitId(shown.parent_commit_id) : shown.parent_snapshot_id, baseline);
+            same(shown.files, (current ? landed.auto_commit : landed.auto_snapshot).files);
+            equal(resumed.repo_root_restore.plan.unchanged_count, shown.files.filter(file => file.path === 'first-land.txt').length);
+            return { ...accepted, shown, original: resumed };
+          }
+          function validateObservation(text, pid, cli, seed) {
+            assert(text.split('\n').some(line => line.startsWith(`LOADED pid=${pid} `) && line.endsWith(` executable=${cli}`)),
+              'matching installed CLI loader PID required');
+            const lines = text.split('\n');
+            const begin = lines.findIndex(line => line.startsWith(`RENAME pid=${pid} `) &&
+              line.includes(` src=${path.dirname(seed)}/.main-seed.tmp-`) && line.endsWith(` dst=${seed}`));
+            assert(begin >= 0, 'matching staged-main-seed rename required');
+            const end = lines.findIndex((line, index) => index > begin && line.startsWith(`RESULT pid=${pid} `));
+            assert(end > begin, 'matching rename result required');
+            const metadata = lines.slice(begin + 1, end);
+            assert(!metadata.some(line => line.startsWith('RENAME ')), 'interleaved rename metadata unavailable');
+            for (const label of ['source', 'destination', 'source_parent', 'destination_parent']) {
+              assert(metadata.some(line => line.startsWith(`${label} path=`)), `pre-call ${label} metadata required`);
+            }
+          }
+          // Runtime observation: no new repository or Task is created here.
+          const diagnostic = path.join(process.env.RUNNER_TEMP, 'mac-seed-observation');
+          const log = (name, text) => writeFileSync(path.join(diagnostic, name + '.log'), text, { flag: 'a' });
+          function probe(name, command, args, cwd, allowed = [0], env = process.env) {
+            const result = spawnSync(command, args, { cwd, env, encoding: 'utf8', timeout: 120000, maxBuffer: 16 * 1024 * 1024 });
+            log(name, `\n${commandText(command, args)}\npid=${result.pid} exit=${result.status} signal=${result.signal}\n${result.stdout ?? ''}\n${result.stderr ?? ''}\n${result.error?.message ?? ''}\n`);
+            assert(!result.error && allowed.includes(result.status), `${name} unavailable; see probe exit/stderr`);
+            return result;
+          }
+          function discovery(name, env, cwd) {
+            const options = { cwd, env, encoding: 'utf8', timeout: 120000, maxBuffer: 16 * 1024 * 1024 };
+            const resolved = spawnSync('/usr/bin/which', ['hdiutil'], options);
+            const info = spawnSync('hdiutil', ['info', '-plist'], options);
+            const parsed = spawnSync('/usr/bin/plutil', ['-extract', 'images', 'json', '-expect', 'array', '-o', '-', '-'],
+              { ...options, input: info.stdout ?? '' });
+            let fields = [];
+            try {
+              if (parsed.status === 0) fields = JSON.parse(parsed.stdout).map(i => ({
+                'image-path': i?.['image-path'] ?? null, writeable: i?.writeable ?? null,
+                'mount-points': Array.isArray(i?.['system-entities']) ? i['system-entities'].map(e => e?.['mount-point'] ?? null) : [] }));
+            } catch (error) { parsed.error = error; }
+            const result = value => ({ pid: value.pid, exit: value.status, signal: value.signal,
+              stdout: value.stdout ?? '', stderr: value.stderr ?? '', error: value.error?.message ?? null });
+            log(name, JSON.stringify({ scope: 'parent probe only; original fault-time and actual CLI-child environment unrecorded',
+              launcher_env: Object.fromEntries(['PATH', 'HOME', 'TMPDIR', 'DYLD_INSERT_LIBRARIES', 'CORE_SEED_RENAME_LOG'].map(k => [k, env[k] ?? null])),
+              resolved: result(resolved), info_plist: result(info), parse: { command: '/usr/bin/plutil', ...result(parsed) }, fields }) + '\n');
+            return resolved.status === 0 && !resolved.error && info.status === 0 && !info.error && parsed.status === 0 && !parsed.error &&
+              fields.some(i => typeof i['image-path'] === 'string' && i['image-path'].startsWith('ram://') &&
+                i.writeable === true && i['mount-points'].includes('/Volumes/AIT_RAM'));
+          }
+          try {
+            equal(process.platform, 'darwin'); equal(process.arch, 'arm64');
+            assert(!process.env.DYLD_INSERT_LIBRARIES && !process.env.CORE_SEED_RENAME_LOG, 'ordinary environment must be uninstrumented');
+            const environment = { ...process.env };
+            const read = file => JSON.parse(readFileSync(file, 'utf8'));
+            const phaseBytes = readFileSync('evidence/install.json');
+            const phase = JSON.parse(phaseBytes);
+            const matrix = read('candidate/ait-release.clean-host-matrix.json');
+            const authorityFile = 'candidate/ait-release.endpoints.authority.json';
+            const statusFile = 'candidate/ait-release.prepublish-candidate.json';
+            const authority = read(authorityFile), status = read(statusFile);
+            const rows = matrix.rows.filter(row => row.id === process.env.AIT_SEED_OBSERVATION_ROW);
+            equal(rows.length, 1);
+            const row = rows[0];
+            for (const field of ['id', 'version', 'python_version', 'channel', 'tag', 'source_commit']) {
+              equal(phase.release[field], authority.release[field]);
+            }
+            equal(phase.release.verification_stage, 'pre_tag');
+            equal(phase.release.endpoint_config_sha256, digest(readFileSync(authorityFile)));
+            equal(phase.release.operator_status_sha256, digest(readFileSync(statusFile)));
+            equal(phase.release.candidate_stage_receipt_sha256, status.candidate.stage_receipt_sha256);
+            equal(phase.release.candidate_artifact_digest, environment.AIT_CLEAN_HOST_CANDIDATE_ARTIFACT_DIGEST);
+            for (const [field, expected] of Object.entries({ run_id: environment.GITHUB_RUN_ID,
+              run_attempt: environment.GITHUB_RUN_ATTEMPT, job: environment.GITHUB_JOB,
+              image_version: environment.ImageVersion, image_os: environment.ImageOS,
+              runner_name: environment.RUNNER_NAME, label: row.runner })) equal(phase.runner[field], expected);
+            const assetName = `ait-${authority.release.version}-${row.target}`;
+            const frozenCli = readFileSync(path.join('candidate/assets', assetName));
+            const contract = embeddedCliContract(frozenCli);
+            const current = contract === 'ait-cli-result/v2';
+            const accepted = selectOriginal(phase, row, contract);
+            const { repository, cli, seed, task, snapshot, shown } = accepted;
+            const parent = realpathSync(environment.RUNNER_TEMP);
+            equal(path.dirname(path.dirname(repository)), parent);
+            assert.match(path.basename(path.dirname(repository)), /^ait-clean-host-install-[a-zA-Z0-9]+$/);
+            equal(realpathSync(repository), repository);
+            equal(realpathSync(cli), cli);
+            const assets = phase.observations.github_assets.filter(asset => asset.name === assetName);
+            equal(assets.length, 1);
+            equal(assets[0].source, 'frozen_candidate_stage');
+            equal(assets[0].digest, 'sha256:' + digest(readFileSync(cli)));
+            equal(digest(frozenCli), digest(readFileSync(cli)));
+            for (const [command, args] of [['/usr/bin/id', []], ['/usr/bin/uname', ['-a']],
+              ['/usr/bin/sw_vers', []], ['/usr/bin/hdiutil', ['info']]]) probe('host-before', command, args);
+            const mounts = probe('host-before', '/sbin/mount', []).stdout;
+            assert(mounts.includes(' on /Volumes/AIT_RAM ('), 'original RAM mount is unavailable');
+            assert.notEqual(statSync('/Volumes/AIT_RAM').dev, statSync('/Volumes').dev);
+            equal(realpathSync(path.dirname(seed)), path.dirname(seed));
+            probe('host-before', '/bin/ls', ['-ldeO@', repository, path.join(repository, '.ait/config.json'), path.dirname(seed)]);
+            const writers = probe('host-before', '/usr/sbin/lsof', ['-F', 'pfa', '+D', repository, '+D', path.dirname(seed)], undefined, [0, 1]);
+            equal(writers.stderr.trim(), '', 'writer probe is unavailable');
+            assert(!/^a[wu]$/m.test(writers.stdout), 'another process has a writable case descriptor');
+            const configPath = path.join(repository, '.ait/config.json');
+            const planPath = path.join(repository, 'docs/sprints/clean_host.md');
+            const frozenConfig = readFileSync(configPath), frozenPlan = readFileSync(planPath);
+            equal(frozenPlan.toString(), '# Clean Host First Land [plan-ref: clean-host/root]\n\n## Work\n\n- [x] Materialize the exact clean-host file. [ref: clean-host/first-land]\n');
+            function cliJson(operation, args, full = false) {
+              const result = probe('commands', cli, outputArgs(args, contract, full), repository, [0], environment);
+              return decodeOutput(result.stdout, result.stderr, contract, operation, result.status);
+            }
+            function unchangedCase() {
+              same(readFileSync(configPath), frozenConfig);
+              same(readFileSync(planPath), frozenPlan);
+              same(readFileSync('evidence/install.json'), phaseBytes);
+              equal(digest(readFileSync(cli)), assets[0].digest.slice(7));
+              for (const file of shown.files) {
+                assert(!file.path.split('/').includes('..') && !path.isAbsolute(file.path));
+                const selected = path.join(repository, file.path);
+                const metadata = lstatSync(selected);
+                assert(metadata.isFile());
+                equal(metadata.mode & 0o777, Number.parseInt(file.mode.slice(2), 8));
+                equal(digest(readFileSync(selected)), file.sha256);
+              }
+              const state = cliJson('status', ['status'], true);
+              equal(current ? state.current_branch : state.current_line, 'main');
+              equal(current ? nativeCommitId(state.head_commit_id) : state.head_snapshot_id, snapshot);
+              equal(state.workspace_dirty, false); equal(state.is_worktree, false);
+              const line = cliJson('branch.show', [current ? 'branch' : 'line', 'show', 'main']);
+              if (current) equal(line.branch_name, 'main');
+              equal(current ? nativeCommitId(line.head_commit_id) : line.head_snapshot_id, snapshot);
+              const taskState = cliJson('task.show', ['task', 'show', task, '--local']);
+              if (current) equal(taskState.task_id, task);
+              equal(taskState.status, 'completed'); same(taskState.local_finish, accepted.receipt);
+              const reconciliation = cliJson('workflow.reconcile', ['workflow', 'reconcile', '--task', task, '--dry-run']);
+              equal(reconciliation.status, 'completed'); equal(reconciliation.mutated, false);
+              if (current) {
+                equal(reconciliation.mode, 'dry_run');
+                equal(reconciliation.task_filter, task);
+                equal(reconciliation.receipts_created, 0);
+                if (Object.hasOwn(reconciliation, 'actions')) same(reconciliation.actions, []);
+              } else same(reconciliation.actions ?? [], []);
+              same(reconciliation.findings, []); equal(reconciliation.summary.remaining_count, 0);
+              equal(reconciliation.summary.total_finding_count, 0);
+              equal(reconciliation.sources.workspace_lock.active, false);
+              equal(reconciliation.inventory.interrupted_operation_count, 0);
+              equal(reconciliation.inventory.worktree_count, 0);
+              equal(reconciliation.inventory.selected_change_count, 0);
+              const count = current ? state.commit_count : state.snapshot_count;
+              assert(Number.isSafeInteger(count) && count > 0, 'history count is unavailable');
+              return count;
+            }
+            const count = unchangedCase();
+            probe('compile', '/usr/bin/clang', ['-dynamiclib', '-Wall', '-Wextra', '-o',
+              path.join(diagnostic, 'rename-observer.dylib'), path.join(diagnostic, 'rename-observer.c')]);
+            try {
+              const metadata = lstatSync(seed);
+              log('host-before', `seed path=${seed} mode=${metadata.mode} uid=${metadata.uid} gid=${metadata.gid}\n`);
+              assert(metadata.isDirectory() && !metadata.isSymbolicLink());
+              try {
+                const marker = JSON.parse(readFileSync(path.join(seed, '.ait-worktree.json'), 'utf8'));
+                assert(!marker.seed_snapshot_id && !marker.materialized_snapshot_id, 'live seed baseline changed');
+              } catch (error) {
+                log('host-before', `seed marker: ${error.code ?? ''} ${error.message}\n`);
+                if (error.code !== 'ENOENT') throw error;
+              }
+            } catch (error) {
+              log('host-before', `seed layout: ${error.code ?? ''} ${error.message}\n`);
+              if (error.code !== 'ENOENT') throw error;
+            }
+            const finalMounts = probe('host-before', '/sbin/mount', []).stdout;
+            equal(finalMounts, mounts, 'mount layout changed before diagnostic attempt');
+            const finalWriters = probe('host-before', '/usr/sbin/lsof',
+              ['-F', 'pfa', '+D', repository, '+D', path.dirname(seed)], undefined, [0, 1]);
+            equal(finalWriters.stderr.trim(), '');
+            assert(!/^a[wu]$/m.test(finalWriters.stdout), 'concurrent writer appeared');
+            const observerEnvironment = { ...environment, DYLD_INSERT_LIBRARIES: path.join(diagnostic, 'rename-observer.dylib'),
+              CORE_SEED_RENAME_LOG: path.join(diagnostic, 'rename.log') };
+            const ordinaryDiscovery = discovery('discovery-ordinary-parent', environment, repository);
+            const observerDiscovery = discovery('discovery-observer-parent', observerEnvironment, repository);
+            assert(ordinaryDiscovery && observerDiscovery, 'parent RAM discovery differs or is unavailable; see discovery logs');
+            const result = probe('commands', cli, outputArgs(['task', 'finish', task, '--local'], contract, true),
+              repository, [0, 2], observerEnvironment);
+            const closeout = decodeOutput(result.stdout, result.stderr, contract, 'task.finish', result.status);
+            assert(closeout.main_seed_sync?.reason !== 'managed_ephemeral_root_unavailable',
+              'both parent discovery probes passed; actual CLI-child root selection/create error remains unobserved');
+            validateMacSeedCloseout(closeout, accepted, true, result.status === 2);
+            equal(unchangedCase(), count, 'diagnostic recovery created a Snapshot');
+            assert(existsSync(path.join(diagnostic, 'rename.log')), 'observer injection unavailable');
+            validateObservation(readFileSync(path.join(diagnostic, 'rename.log'), 'utf8'), result.pid, cli, seed);
+            console.log('Captured only this diagnostic same-receipt full/no-baseline attempt; ordinary qualification remains failed and the original denial cause remains unresolved.');
+          } catch (error) {
+            console.error('Observation unavailable: ' + error.message);
+            process.exitCode = 1;
+          } finally {
+            probe('host-after', '/sbin/mount', []);
+          }
+          NODE_SEED_OBSERVATION
+
+      # Keep the existing diagnostic retention default and separate artifact.
+      - name: Retain isolated Mac observation logs
+        if: ${{ always() && matrix.channel == 'github' && matrix.lifecycle == 'product' && matrix.target == 'aarch64-apple-darwin' && steps.phase.outcome == 'failure' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ait-macos-seed-observation-${{ inputs.release_id }}
+          path: ${{ runner.temp }}/mac-seed-observation/*.log
+          if-no-files-found: warn
+          compression-level: 0
 
       - name: Upload install-phase evidence
         id: upload
@@ -494,7 +978,7 @@ jobs:
 
 
       - name: Download the immutable pre-tag candidate
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         with:
           artifact-ids: ${{ needs.stage.outputs.candidate_artifact_id }}
           merge-multiple: true
@@ -506,7 +990,7 @@ jobs:
       - name: Download matching install evidence
         id: download_install
         continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         with:
           name: ait-pre-tag-install-${{ inputs.release_id }}-${{ matrix.id }}
           path: evidence/install
@@ -597,14 +1081,14 @@ jobs:
           check-latest: false
 
       - name: Download every available immutable row
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         with:
           pattern: ait-pre-tag-row-${{ inputs.release_id }}-*
           path: rows
           merge-multiple: true
 
       - name: Download the immutable candidate authority
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         with:
           artifact-ids: ${{ needs.stage.outputs.candidate_artifact_id }}
           merge-multiple: true
@@ -685,3 +1169,4 @@ jobs:
         run: |
           test '${{ steps.aggregate.outcome }}' = success
           test '${{ steps.upload.outcome }}' = success
+

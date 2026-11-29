@@ -1,5 +1,5 @@
-//! Read-only formal acceptance joins. The immutable aggregate key must bind the
-//! caller's hash and original Job; this is not a rehash of cleaned-up bytes.
+//! Read-only native acceptance joins. A fixed Job/Patchset/Land join proves
+//! actual acceptance, not the hash or complete membership of cleaned-up bytes.
 use super::*;
 use crate::workflow_expected_identity::PackageWorkflowExpectedIdentity;
 use serde::{Deserialize, Serialize};
@@ -57,7 +57,8 @@ pub struct PackageCompletion {
 }
 
 impl PackageCompletion {
-    /// Formal acceptance is independent of complete Local mapping recovery.
+    /// Native acceptance is independent of complete Local mapping recovery.
+    /// Incomplete GET proof does not verify the echoed request's package hash.
     /// Use this only on a validated completion response or formal read join.
     pub fn is_accepted(&self) -> bool {
         matches!(
@@ -69,6 +70,12 @@ impl PackageCompletion {
 
     /// Only confirmed completion authorizes complete mapping writeback.
     pub fn has_complete_mappings(&self) -> bool {
+        self.outcome == PackageCompletionOutcome::Confirmed
+    }
+
+    /// Only a validated full completion response verifies the package identity.
+    /// A source-less native receipt join does not verify its echoed hash.
+    pub fn has_verified_package_identity(&self) -> bool {
         self.outcome == PackageCompletionOutcome::Confirmed
     }
 
@@ -271,6 +278,12 @@ pub fn lookup_package_completion<E: std::fmt::Display>(
         let job_patchset = job["patchset_index"]
             .as_u64()
             .ok_or("Job has no formal Patchset association")?;
+        if data
+            .get("package_execution")
+            .is_some_and(|value| !value.is_null())
+        {
+            PackageExecution::from_job_response(&job_value, expected)?;
+        }
         let snapshot = read(PackageReadResource::Snapshot(
             expected.revision_snapshot_id.clone(),
         ))
@@ -342,22 +355,8 @@ pub fn lookup_package_completion<E: std::fmt::Display>(
         {
             return Err("Original Job is bound to a different formal Patchset".into());
         }
-        let summary = text(patchset, "summary")?;
-        let raw = summary
-            .strip_prefix("ait-history-promotion/v1 ")
-            .ok_or("Formal aggregate mapping is missing")?;
-        let manifest: Value = serde_json::from_str(raw).map_err(|error| error.to_string())?;
-        if text(&manifest, "idempotency_key")? != format!("workflow-package:{}:{}", expected.package_hash, expected.worker_job_index)
-            || text(&manifest, "target_line")? != target_line
-            || text(&manifest, "base_snapshot_id")? != expected.base_snapshot_id
-            || text(&manifest, "revision_snapshot_id")? != expected.revision_snapshot_id
-            || text(&manifest["aggregate"], "task_id")? != task_id
-            || text(&manifest["aggregate"], "patchset_id")? != patchset_id
-            // The existing detail projection omits its physical key. The
-            // immutable aggregate retains that key for the original Job join.
-            || manifest["aggregate"]["patchset_index"].as_u64() != Some(job_patchset)
-        {
-            return Err("Aggregate manifest identity differs from successful finish".into());
+        if patchset["patchset_index"].as_u64() != Some(job_patchset) {
+            return Err("Original Job does not match the fixed accepted Patchset index".into());
         }
         // Formal acceptance is already proven. These GET projections expose no
         // immutable complete source inventory. Missing or conflicting Local labels,

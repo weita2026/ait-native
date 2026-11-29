@@ -2,14 +2,19 @@
 use crate::runtime::RepoRuntime;
 use crate::team_remote::bootstrap::{fence, operation_lock};
 use crate::team_remote::session_host::{CodexSessionHost, SessionHost};
-use ait_core::agent_binary_db::{single_team, Agent};
+use ait_core::agent_binary_db::{single_team, Agent, SessionProvider};
 use ait_core::json_support::{json, JsonValue};
 use std::{fs, path::Path};
 mod activation;
+mod claude_desktop;
+mod codex_delivery;
+mod native_authority;
+pub(crate) use native_authority::with_native_member_authority;
+mod opencode;
 mod roles;
 mod sessions;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub fn enabled(repo: &RepoRuntime) -> bool {
     repo.config.get("agent_teams").and_then(JsonValue::as_bool) == Some(true)
@@ -17,8 +22,29 @@ pub fn enabled(repo: &RepoRuntime) -> bool {
 pub fn registered(repo: &RepoRuntime) -> Result<bool, String> {
     crate::team_remote::lookup::has_registration(repo)
 }
+pub(crate) fn opencode_reviewer_name(
+    repo: &RepoRuntime,
+    requested: Option<&str>,
+) -> Result<Option<String>, String> {
+    if !opencode::claimed(|key| std::env::var(key).ok()) {
+        return Ok(None);
+    }
+    let caller = opencode::system_caller(&repo.authoritative_repo_root())?
+        .ok_or("Native OpenCode Reviewer caller is unknown")?;
+    opencode::reviewer_name(repo, &caller, requested).map(Some)
+}
 pub(crate) fn caller_session_identity() -> Result<Option<String>, String> {
+    if opencode::claimed(|key| std::env::var(key).ok()) {
+        return Err("OpenCode acting Reviewer identity is unsupported; inherited Codex markers cannot identify its Reviewer".into());
+    }
     activation::caller_session()
+}
+pub(crate) fn opencode_host_for_caller(
+) -> Result<crate::team_remote::opencode_host::OpenCodeHost, String> {
+    let root = RepoRuntime::discover()?.authoritative_repo_root();
+    opencode::system_caller(&root)?
+        .map(|caller| caller.host)
+        .ok_or("No verified native OpenCode caller".into())
 }
 fn synchronize_assets(repo: &RepoRuntime) -> Result<JsonValue, String> {
     let before = single_team::read(&repo.binary_db_stores::<1>().local_db())
@@ -27,8 +53,9 @@ fn synchronize_assets(repo: &RepoRuntime) -> Result<JsonValue, String> {
     single_team::ensure_pool(&repo.binary_db_stores::<1>().local_db())
         .map_err(|e| e.to_string())?;
     let roles = roles::initialize(repo)?;
+    let count = single_team::ROSTER.len();
     Ok(
-        json!({"status":roles["status"],"contacts":{"status":"ready","entry_count":50,"added_count":50-before},"roles":roles}),
+        json!({"status":roles["status"],"contacts":{"status":"ready","entry_count":count,"added_count":count-before},"roles":roles}),
     )
 }
 pub fn bootstrap(repo: &RepoRuntime) -> JsonValue {
@@ -47,16 +74,158 @@ pub fn bootstrap(repo: &RepoRuntime) -> JsonValue {
                 json!({"status":"disabled","synchronization":synchronization,"session_readiness":"disabled","work_started":false}),
             );
         }
-        let result = activation::caller_session().and_then(|caller| {
-            let mut host = CodexSessionHost::connect()?;
-            activation::prepare(&repo, &mut host, caller.as_deref())
-        });
+        if let Some(caller) = opencode::system_caller(&repo.authoritative_repo_root())? {
+            let mut result = match preserve_session_state(&repo, &Owner::OpenCode)? {
+                Some(result) => result,
+                None => opencode::bootstrap(&repo, &caller)?,
+            };
+            result["synchronization"] = synchronization;
+            return Ok(result);
+        }
+        let caller = claude_desktop::system_caller(&repo.authoritative_repo_root());
+        let owner = match &caller {
+            Ok(Some(caller)) => Owner::Claude(caller),
+            Ok(None) => Owner::Codex,
+            Err(_) => Owner::Any,
+        };
+        if let Some(mut preserved) = preserve_session_state(&repo, &owner)? {
+            preserved["synchronization"] = synchronization;
+            return Ok(preserved);
+        }
+        let result = match caller {
+            Ok(Some(caller)) => claude_desktop::bootstrap(&repo, &caller),
+            Ok(None) => codex_pm_seat(&repo).and_then(|()| {
+                activation::caller_session().and_then(|caller| {
+                    let mut host = CodexSessionHost::connect()?;
+                    activation::prepare(&repo, &mut host, caller.as_deref())
+                })
+            }),
+            Err(error) => Err(error),
+        };
         let mut result = result.unwrap_or_else(|error| activation_failure(&repo, error));
         result["session_readiness"] = result["status"].clone();
         result["synchronization"] = synchronization;
         Ok(result)
     })();
     result.unwrap_or_else(|e: String| activation_failure(repo, e))
+}
+
+/// Whose Agents init/enable counts. Each provider registers its own PM only
+/// while it has no bound Agent; inconsistent Claude evidence counts everyone.
+enum Owner<'a> {
+    Any,
+    Codex,
+    OpenCode,
+    Claude(&'a claude_desktop::DesktopCaller),
+}
+impl Owner<'_> {
+    fn counts(&self, agent: &Agent) -> bool {
+        !agent.session.is_empty()
+            && match self {
+                Owner::Any => true,
+                Owner::Codex => agent.provider == SessionProvider::Codex,
+                Owner::OpenCode => agent.provider == SessionProvider::OpenCode,
+                Owner::Claude(_) => agent.provider == SessionProvider::Claude,
+            }
+    }
+}
+
+/// Codex registers its PM only as Agent 0, so a Claude-bound Agent 0 blocks it.
+fn codex_pm_seat(repo: &RepoRuntime) -> Result<(), String> {
+    let agents = single_team::read(&repo.binary_db_stores::<1>().local_db())
+        .map_err(|error| error.to_string())?;
+    match agents.first() {
+        Some(agent) if !agent.session.is_empty() && agent.provider != SessionProvider::Codex => {
+            Err(format!(
+                "Agent 0 ({}) belongs to {}, and Codex registers its PM only as Agent 0; no Codex PM was registered and foreign bindings are unchanged",
+                agent.name, if agent.provider == SessionProvider::Claude { "Claude" } else { "OpenCode" }
+            ))
+        }
+        _ if opencode::held(repo, 0)? => Err("An OpenCode activation holds Agent 0; continue it in its original session".into()),
+        _ => Ok(()),
+    }
+}
+
+/// Init/config synchronize assets, but the owner's existing bindings and
+/// unfinished initial preparation belong to explicit session operations,
+/// regardless of host health.
+fn preserve_session_state(repo: &RepoRuntime, owner: &Owner) -> Result<Option<JsonValue>, String> {
+    let agents = single_team::read(&repo.binary_db_stores::<1>().local_db())
+        .map_err(|error| error.to_string())?;
+    let bound = agents.iter().any(|agent| owner.counts(agent));
+    let mut offer = None;
+    let mut pending = false;
+    let mut hold = None;
+    if let Owner::Claude(caller) = owner {
+        if let Some(foreign) = claude_desktop::foreign_pm_offer(repo, &agents, caller)? {
+            pending = true;
+            hold = Some((
+                foreign["session_id"].clone(),
+                "Another Claude Desktop session's PM activation is pending; continue it there.",
+            ));
+        }
+    } else if matches!(owner, Owner::OpenCode) {
+        for index in 0..agents.len() as u32 {
+            pending |= opencode::held(repo, index)?;
+        }
+    } else {
+        offer = activation::pending(repo)?;
+        pending = offer.is_some();
+        let operational = repo
+            .authoritative_repo_root()
+            .join(".ait/team-session-bootstrap");
+        for name in ["agent-0.pending", "agent-0.assignment", "agent-0.retired"] {
+            match fs::symlink_metadata(operational.join(name)) {
+                Ok(_) => pending = true,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!(
+                        "Cannot inspect existing session preparation: {error}"
+                    ))
+                }
+            }
+        }
+        if matches!(owner, Owner::Codex) && !pending && claude_desktop::held(repo, &agents, 0)? {
+            pending = true;
+            hold = Some((
+                JsonValue::Null,
+                "A Claude Desktop activation for Agent 0 is pending; Codex PM registration waits until it completes or lapses.",
+            ));
+        }
+    }
+    if !bound && !pending {
+        return Ok(None);
+    }
+    let session = match owner {
+        Owner::Claude(_) => agents
+            .iter()
+            .find(|agent| owner.counts(agent) && agent.role == Some(0))
+            .or_else(|| agents.iter().find(|agent| owner.counts(agent)))
+            .map(|agent| json!(agent.session))
+            .or_else(|| hold.as_ref().map(|(session, _)| session.clone())),
+        _ => agents
+            .first()
+            .filter(|agent| owner.counts(agent))
+            .map(|agent| json!(agent.session))
+            .or_else(|| offer.as_ref().map(|offer| offer["session_id"].clone())),
+    };
+    Ok(Some(json!({
+        "status":"preserved",
+        "action":if bound {"bindings_preserved"} else {"preparation_preserved"},
+        "session_id":session,
+        "session_readiness":if pending {"pending"} else {"unchanged"},
+        "host_activation":"not_performed",
+        "condition":if offer.is_some() {
+            "Existing activation is preserved. Continue its original acknowledgment, or use explicit team session ensure in the original conversation for recovery."
+        } else if let Some((_, condition)) = hold {
+            condition
+        } else if pending {
+            "Existing native session preparation is preserved. Use explicit team session ensure for recovery."
+        } else {
+            "Existing session bindings are preserved. Use explicit team session ensure for recovery or role delivery."
+        },
+        "work_started":false
+    })))
 }
 fn activation_failure(repo: &RepoRuntime, detail: String) -> JsonValue {
     let owner = sessions::current(repo, 0)
@@ -81,6 +250,21 @@ pub fn acknowledge(repo: &RepoRuntime, token: &str) -> JsonValue {
             return Err("Agent Teams is disabled".into());
         }
         let (_op, _lock) = operation_lock(&repo.authoritative_repo_root())?;
+        if let Some(caller) = opencode::system_caller(&repo.authoritative_repo_root())? {
+            return opencode::acknowledge(&repo, &caller, token);
+        }
+        if let Some(caller) = claude_desktop::system_caller(&repo.authoritative_repo_root())? {
+            let synchronization = synchronize_assets(&repo)?;
+            let result = if synchronization["status"] != "ready" {
+                Err("Customized role defaults require reconciliation before acknowledgment".into())
+            } else {
+                claude_desktop::acknowledge(&repo, &caller, token)
+            };
+            let mut result = result.unwrap_or_else(|error| activation_failure(&repo, error));
+            result["synchronization"] = synchronization;
+            result["session_readiness"] = result["status"].clone();
+            return Ok(result);
+        }
         let caller = activation::caller_session()?
             .ok_or("Native caller identity is required for acknowledgment")?;
         let synchronization = synchronize_assets(&repo)?;
@@ -116,6 +300,29 @@ pub fn ensure(repo: &RepoRuntime, index: u32, role: Option<u32>) -> JsonValue {
             return Err("Agent Teams is disabled".into());
         }
         let (_op, _lock) = operation_lock(&repo.authoritative_repo_root())?;
+        if let Some(caller) = opencode::system_caller(&repo.authoritative_repo_root())? {
+            return opencode::ensure(&repo, &caller, index, role);
+        }
+        if let Some(caller) = claude_desktop::system_caller(&repo.authoritative_repo_root())? {
+            return claude_desktop::ensure(&repo, &caller, index, role);
+        }
+        if sessions::current(&repo, index)?.provider == SessionProvider::OpenCode {
+            let caller = activation::caller_session()?
+                .ok_or("Native caller identity is required for OpenCode role dispatch")?;
+            CodexSessionHost::connect()?
+                .activation_metadata(&caller, &repo.authoritative_repo_root())?;
+            return opencode::ensure_bound(&repo, index, role);
+        }
+        if index == 0 && role.is_none_or(|role| role == 0) {
+            if let Some(offer) = activation::pending(&repo)? {
+                let caller = activation::caller_session()?;
+                if caller.as_deref() == offer["session_id"].as_str() {
+                    let mut host = CodexSessionHost::connect()?;
+                    return activation::prepare(&repo, &mut host, caller.as_deref());
+                }
+                return Err("Caller activation is pending; continue in its original conversation before session ensure".into());
+            }
+        }
         let mut host = CodexSessionHost::connect()?;
         sessions::ensure_with_host(&repo, &mut host, index, role)
     })();
@@ -152,7 +359,10 @@ pub fn directory(repo: &RepoRuntime) -> Result<JsonValue, String> {
         let loaded = definition
             .as_ref()
             .is_some_and(|r| sessions::receipt_matches(&receipt, agent, i as u32, r));
+        // Same provider evidence rule as `sessions::receipt_matches`.
+        let provider_evidence = sessions::provider_evidence(&receipt, agent.provider);
         let loaded_revision = (receipt["phase"] == "complete"
+            && provider_evidence
             && receipt["session_id"] == agent.session
             && receipt["role_index"] == json!(role))
         .then(|| receipt["revision"].as_u64())
@@ -162,6 +372,7 @@ pub fn directory(repo: &RepoRuntime) -> Result<JsonValue, String> {
             "role_revision_index":definition.as_ref().map(|r|r.revision),"session_id":agent.session,
             "loaded_role_revision_index":loaded_revision,
             "role_reload_status":if agent.session.is_empty(){"unbound"}else if loaded{"complete"}else{"pending"},
+            "provider":claude_desktop::provider_name(agent),
             "role_state":if role==Some(2)&&!registered{"pending_server_registration"}else{"active"},
             "availability":if agent.session.is_empty(){"unbound"}else{"unknown"},"host_status":"unknown"}));
     }
@@ -174,8 +385,34 @@ pub fn directory(repo: &RepoRuntime) -> Result<JsonValue, String> {
     Ok(
         json!({"status":"ok","team_enabled":true,"authority":format!("local:{}",repo.authoritative_repo_root().display()),
         "owner_agent_index":0,"planned_seat_count":4,"actual_member_count":actual,"bound_session_count":bound,
-        "registered":registered,"members":members,"mutated":false}),
+        "registered":registered,"members":members,
+        "next_unused_agent_index":claude_desktop::next_unused(repo, &agents)?,"mutated":false}),
     )
+}
+/// The calling session for contacts `delivery`, read from its environment only.
+/// Each provider's projection excludes the caller's own row by this ID.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum ContactsCaller {
+    /// A Codex caller and its own `CODEX_THREAD_ID`.
+    Codex(String),
+    /// A Claude Desktop caller and its own `local_` ID.
+    Claude(String),
+    /// Verified by its original native server, tool context and repository scope.
+    OpenCode(String),
+    Other,
+}
+
+fn contacts_caller(env: impl Fn(&str) -> Option<String>) -> ContactsCaller {
+    // A claim blocks inherited parent identities; only the native probe below
+    // can promote it to OpenCode authority.
+    if opencode::claimed(&env) {
+        return ContactsCaller::Other;
+    }
+    match (env("CODEX_THREAD_ID"), env("CLAUDE_CODE_HOST_SESSION_ID")) {
+        (Some(thread), _) if !thread.is_empty() => ContactsCaller::Codex(thread),
+        (_, Some(id)) if id.starts_with("local_") => ContactsCaller::Claude(id),
+        _ => ContactsCaller::Other,
+    }
 }
 pub fn contacts(repo: &RepoRuntime) -> JsonValue {
     let result = (|| {
@@ -184,9 +421,29 @@ pub fn contacts(repo: &RepoRuntime) -> JsonValue {
         if !enabled(&repo) {
             return Ok(result);
         }
-        let mut host = CodexSessionHost::connect_for_contacts().ok();
+        let bindings = single_team::read(&repo.binary_db_stores::<1>().local_db())
+            .map_err(|e| e.to_string())?;
+        let mut host = bindings
+            .iter()
+            .any(|agent| agent.provider == SessionProvider::Codex && !agent.session.is_empty())
+            .then(|| CodexSessionHost::connect_for_contacts().ok())
+            .flatten();
         if let Some(members) = result["members"].as_array_mut() {
-            for member in members {
+            for member in members.iter_mut() {
+                let index = member["agent_index"]
+                    .as_u64()
+                    .ok_or("Invalid Agent index")?;
+                if bindings
+                    .get(index as usize)
+                    .ok_or("Agent binding changed")?
+                    .provider
+                    != ait_core::agent_binary_db::SessionProvider::Codex
+                {
+                    // `project_contacts` adds the Claude CLI inventory observation.
+                    member["availability"] = json!("unknown");
+                    member["host_status"] = json!("unknown");
+                    continue;
+                }
                 if let Some(id) = member["session_id"]
                     .as_str()
                     .filter(|s| !s.is_empty())
@@ -213,8 +470,30 @@ pub fn contacts(repo: &RepoRuntime) -> JsonValue {
                     member["host_status"] = status["host_status"].clone();
                 }
             }
+            let caller = if opencode::claimed(|key| std::env::var(key).ok()) {
+                opencode::system_caller(&repo.authoritative_repo_root())
+                    .ok()
+                    .flatten()
+                    .map(|caller| ContactsCaller::OpenCode(caller.session))
+                    .unwrap_or(ContactsCaller::Other)
+            } else {
+                contacts_caller(|key| std::env::var(key).ok())
+            };
+            claude_desktop::project_contacts(
+                &repo,
+                members,
+                &caller,
+                claude_desktop::contacts_inventory,
+            );
+            codex_delivery::project_contacts(members, &caller);
+            opencode::project_contacts(&repo, members, &caller);
         }
         let fresh = directory(&repo)?;
+        if single_team::read(&repo.binary_db_stores::<1>().local_db()).map_err(|e| e.to_string())?
+            != bindings
+        {
+            return Err("Directory changed during host inspection; retry contacts".into());
+        }
         if fresh["members"] != result["members"] {
             // Host fields are observational. Verify binding identities independently.
             let ids = |v: &JsonValue| {
@@ -291,7 +570,12 @@ impl crate::team_remote::CoordinatorSource for CoordinatorSource {
             .map_err(|_| E::SourceUnavailable)?;
         let a = agents
             .first()
-            .filter(|a| !a.archived && a.role == Some(0) && !a.session.is_empty())
+            .filter(|a| {
+                !a.archived
+                    && a.provider == ait_core::agent_binary_db::SessionProvider::Codex
+                    && a.role == Some(0)
+                    && !a.session.is_empty()
+            })
             .ok_or(E::MissingBinding)?;
         Ok(crate::team_remote::CoordinatorContact {
             authority: format!("local:{}", q.repository_root.display()),

@@ -206,7 +206,7 @@ fn legacy_migration_preserves_raw_history_native_heads_and_offline_evidence() {
     let retained = InteropStore::new(&repo).root.join("repositories");
     fs::rename(&retained, temp.path().join("retained-odb.offline")).unwrap();
     let output = temp.path().join("roundtrip.git");
-    exports::current(&repo, output.to_str().unwrap(), true, false).unwrap();
+    exports::current(&repo, output.to_str().unwrap(), false).unwrap();
     assert_eq!(git(&output, &["rev-parse", "HEAD"]), oid);
     assert_eq!(
         git(&output, &["show", "HEAD:README.md"]),

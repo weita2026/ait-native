@@ -33,11 +33,7 @@ fn finish_notifications_share_fresh_local_coordinator_resolution() {
 #[test]
 fn disabled_teams_do_not_add_finish_handoff() {
     let t = fixture();
-    run(
-        &t,
-        &["config", "set", "--agent-teams", "disabled", "--json"],
-        true,
-    );
+    run(&t, &["config", "set", "--agent-teams", "disabled"], true);
     let repo = RepoRuntime::discover_from_path(t.path()).unwrap();
     let mut v = json!({"task_id":"T-1","apply_status":"done","closeout_status":"complete_unbound"});
     attach_finish_handoff(

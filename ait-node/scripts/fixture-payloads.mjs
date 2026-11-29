@@ -12,6 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnNpmSync } from "./npm-command.mjs";
 import { detectRuntimeLibc } from "../src/runtime.js";
+import { CORE_BINDING_SNAPSHOT, sameSourceCommit } from "../src/contract.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const LOCAL_ADDON = path.join(ROOT, "native", "ait_napi.node");
@@ -55,6 +56,9 @@ export async function stageFixturePayloads(
 ) {
   await regularAddon(addonPath);
   const [payload] = await currentPayloads();
+  if (!sameSourceCommit(payload.binding_snapshot, CORE_BINDING_SNAPSHOT)) {
+    throw new Error("fixture addon source differs from the package contract");
+  }
   await mkdir(nodeModulesRoot, { recursive: true });
   const packageRoot = path.join(nodeModulesRoot, payload.package);
   const installedAddon = path.join(
@@ -80,7 +84,7 @@ export async function stageFixturePayloads(
       libc: payload.libc,
       addon: payload.addon,
       binding_repository: payload.binding_repository,
-      binding_snapshot: payload.binding_snapshot,
+      binding_snapshot: CORE_BINDING_SNAPSHOT,
     },
   };
   await writeFile(

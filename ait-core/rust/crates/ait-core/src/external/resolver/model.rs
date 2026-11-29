@@ -154,10 +154,13 @@ where
     R: ExternalSnapshotResolver + ?Sized,
 {
     let mut resolved = declaration.clone();
+    resolved.snapshot = crate::commit_identity::native_commit_id(&resolved.snapshot)
+        .map_err(|error| ExternalError::with_code("external_commit_id", error))?;
     match &options.selection {
         ExternalSnapshotSelection::ManifestPins => {}
         ExternalSnapshotSelection::Exact { name, snapshot } if name == &declaration.name => {
-            resolved.snapshot = snapshot.clone();
+            resolved.snapshot = crate::commit_identity::native_commit_id(snapshot)
+                .map_err(|error| ExternalError::with_code("external_commit_id", error))?;
         }
         ExternalSnapshotSelection::Latest { name } if name == &declaration.name => {
             resolved.snapshot = resolver

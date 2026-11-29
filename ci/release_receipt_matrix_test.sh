@@ -78,7 +78,8 @@ for required_workflow_text in \
   'pre_tag_admission_sha256:' \
   'pre_tag_admission_b64:' \
   'actions: read' \
-  'ref: ${{ inputs.source_commit }}' \
+  'ref: ${{ steps.source.outputs.source_git_commit }}' \
+  'ref: ${{ needs.contract.outputs.source_git_commit }}' \
   'AIT_CONTROL_GIT_COMMIT: ${{ github.sha }}' \
   'workflow_control_commit: $control_commit' \
   'AIT_RELEASE_FAMILY_MANIFEST: ${{ github.workspace }}/source/ait-release-family.json' \
@@ -91,7 +92,7 @@ for required_workflow_text in \
   'public_git_commit' \
   'ait.release.operator.pre-tag-admission/v1' \
   'ci/release_pre_rc_delta.mjs' \
-  'ait pre-RC qualification' \
+  '.name == ("AIT pre-RC qualification / " + $commit)' \
   'qualified repair commit gained a release tag after qualification' \
   'ait-release.pre-tag-admission.json' \
   'persist-credentials: false' \
@@ -110,11 +111,11 @@ for required_workflow_text in \
   'test ! -e "${admission_parent}"' \
   'mkdir -p "${admission_root}"' \
   'cd "${admission_root}"' \
-  '"${AIT_FAMILY_ADMISSION_BIN}" init --json' \
+  '"${AIT_FAMILY_ADMISSION_BIN}" init \' \
   'release show "${release_id}"' \
   'release package "${release_id}"' \
   'release promote "${release_id}"' \
-  'cp "${promotion}" "${dossier}/ait-release.promotion.json"' \
+  "jq '.data' \"\${promotion}\" >\"\${dossier}/ait-release.promotion.json\"" \
   'cp -R "dist/${release_id}/packages" "${dossier}/packages"' \
   '.authorization.granted == false' \
   '.mutation.registry_write == false' \
@@ -126,6 +127,128 @@ for required_workflow_text in \
     exit 65
   fi
 done
+
+# Execute the exact jq filters embedded in the hosted admission step. A text
+# search alone cannot prove that GitHub's run and artifact records bind.
+extract_workflow_filter() {
+  local start=$1
+  local end=$2
+  local output=$3
+  awk -v start="${start}" -v end="${end}" '
+    index($0, start) { found = 1; capture = 1; next }
+    capture && index($0, end) { closed = 1; exit }
+    capture { print }
+    END { if (!found || !closed) exit 1 }
+  ' "${workflow}" >"${output}"
+  test -s "${output}"
+}
+
+run_filter=${temporary_root}/qualification-run-filter.jq
+artifact_filter=${temporary_root}/qualification-artifact-filter.jq
+extract_workflow_filter '--arg control "${qualification_control_commit}"' \
+  '"${run_record}" >/dev/null' "${run_filter}"
+extract_workflow_filter '--arg digest "${qualification_artifact_digest}"' \
+  '"${artifact_record}" >/dev/null' "${artifact_filter}"
+
+qualified_commit=aad49fe7d848ca0ccc82afb4132b78a2757bcf98
+other_commit=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+qualification_run_id=40741983291
+qualification_artifact_id=12840776329
+qualification_artifact_digest=sha256:dbe02e011e364a3105fd6874a6731be262a64f02878b38cd5572d055153e5a43
+qualification_run=${temporary_root}/qualification-run.json
+qualification_artifact=${temporary_root}/qualification-artifact.json
+jq -S -n --arg commit "${qualified_commit}" \
+  --arg name "AIT pre-RC qualification / ${qualified_commit}" \
+  --argjson id "${qualification_run_id}" '
+    {
+      id: $id, run_attempt: 1, name: $name, display_title: $name,
+      path: ".github/workflows/ait-release-pre-rc-qualification.yml",
+      event: "workflow_dispatch", status: "completed", conclusion: "success",
+      head_sha: $commit
+    }
+  ' >"${qualification_run}"
+jq -S -n --arg name "ait-pre-rc-qualification-${qualified_commit}" \
+  --arg digest "${qualification_artifact_digest}" \
+  --argjson id "${qualification_artifact_id}" \
+  --argjson run_id "${qualification_run_id}" '
+    {
+      id: $id, name: $name, digest: $digest, expired: false,
+      workflow_run: {id: $run_id}
+    }
+  ' >"${qualification_artifact}"
+
+matches_qualification_run() {
+  local record=$1
+  local control=${2:-${qualified_commit}}
+  jq -e --argjson id "${qualification_run_id}" --argjson attempt 1 \
+    --arg commit "${qualified_commit}" --arg control "${control}" \
+    -f "${run_filter}" "${record}" >/dev/null
+}
+
+matches_qualification_artifact() {
+  local record=$1
+  jq -e --argjson id "${qualification_artifact_id}" \
+    --argjson run_id "${qualification_run_id}" \
+    --arg name "ait-pre-rc-qualification-${qualified_commit}" \
+    --arg digest "${qualification_artifact_digest}" \
+    -f "${artifact_filter}" "${record}" >/dev/null
+}
+
+matches_qualification_run "${qualification_run}"
+matches_qualification_artifact "${qualification_artifact}"
+
+expect_run_rejection() {
+  local label=$1
+  local filter=$2
+  local record=${temporary_root}/${label}-run.json
+  jq --arg commit "${qualified_commit}" --arg other "${other_commit}" \
+    "${filter}" "${qualification_run}" >"${record}"
+  if matches_qualification_run "${record}" \
+    2>"${temporary_root}/${label}.stderr"; then
+    printf 'hosted qualification run accepted %s\n' "${label}" >&2
+    return 1
+  fi
+  test ! -s "${temporary_root}/${label}.stderr"
+}
+
+expect_run_rejection old-static-name '.name = "ait pre-RC qualification"'
+expect_run_rejection retained-source-qa \
+  '.name = ("Native retained-source QA / " + $commit)'
+expect_run_rejection wrong-name-commit \
+  '.name = ("AIT pre-RC qualification / " + $other)'
+expect_run_rejection wrong-workflow-path '.path = ".github/workflows/other.yml"'
+expect_run_rejection wrong-run-id '.id = 1'
+expect_run_rejection wrong-run-attempt '.run_attempt = 2'
+expect_run_rejection wrong-run-event '.event = "push"'
+expect_run_rejection incomplete-run '.status = "in_progress"'
+expect_run_rejection failed-run '.conclusion = "failure"'
+expect_run_rejection wrong-source-commit '.head_sha = $other'
+if matches_qualification_run "${qualification_run}" "${other_commit}" \
+  2>"${temporary_root}/wrong-control-commit.stderr"; then
+  printf 'hosted qualification run accepted a wrong control commit\n' >&2
+  exit 1
+fi
+test ! -s "${temporary_root}/wrong-control-commit.stderr"
+
+expect_artifact_rejection() {
+  local label=$1
+  local filter=$2
+  local record=${temporary_root}/${label}-artifact.json
+  jq "${filter}" "${qualification_artifact}" >"${record}"
+  if matches_qualification_artifact "${record}" \
+    2>"${temporary_root}/${label}.stderr"; then
+    printf 'hosted qualification artifact accepted %s\n' "${label}" >&2
+    return 1
+  fi
+  test ! -s "${temporary_root}/${label}.stderr"
+}
+
+expect_artifact_rejection wrong-artifact-id '.id = 1'
+expect_artifact_rejection wrong-artifact-run '.workflow_run.id = 1'
+expect_artifact_rejection wrong-artifact-name '.name = "other"'
+expect_artifact_rejection wrong-artifact-digest '.digest = "sha256:bad"'
+expect_artifact_rejection expired-artifact '.expired = true'
+
 public_source_root_count=$(grep -F -c -- \
   '--public-source-root "${AIT_PUBLIC_SOURCE_ROOT}"' "${workflow}")
 if test "${public_source_root_count}" -ne 6; then
@@ -165,7 +288,7 @@ jq -e '
   .public_publish == false and
   .expected_source_count == 5 and
   .expected_receipt_count == 31 and
-  .expected_component_artifact_count == 43 and
+  .expected_component_artifact_count == 31 and
   .source_line == "main" and
   .bootstrap_line == "release-bootstrap" and
   (.bootstrap.include | length) == 6 and
@@ -173,14 +296,145 @@ jq -e '
   (.builds.include | length) == 31 and
   ([.builds.include[].receipt_artifact] | unique | length) == 31 and
   ([.builds.include[] | select(.repo_name == "ait-core") |
-    .expected_component_artifact_count] | all(. == 3)) and
+    .expected_component_artifact_count] | all(. == 1)) and
   ([.builds.include[] | select(.repo_name == "ait-core") |
     .expected_components] |
-    all(. == ["ait", "ait-agent", "ait-agent-worker"])) and
+    all(. == ["ait"])) and
   ([.builds.include[] | select(.target == "portable")] | length) == 1 and
   ([.builds.include[] | select(.repo_name == "ait-node")] | length) == 7 and
-  ([.builds.include[].expected_component_artifact_count] | add) == 43
+  ([.builds.include[].expected_component_artifact_count] | add) == 31
 ' "${projection}" >/dev/null
+
+projection_filter=${temporary_root}/hosted-projection-filter.jq
+check_filter=${temporary_root}/hosted-check-filter.jq
+build_filter=${temporary_root}/hosted-build-filter.jq
+extract_workflow_filter '--arg version "${AIT_FAMILY_VERSION}"' \
+  '"${projection}" >/dev/null' "${projection_filter}"
+extract_workflow_filter '--argjson receipt_count "${AIT_RECEIPT_COUNT}"' \
+  '"${check}" >/dev/null' "${check_filter}"
+extract_workflow_filter "--arg release_id \"\${release_id}\" '" \
+  '"${build}" >/dev/null' "${build_filter}"
+
+family_version=$(jq -r '.family.version' "${projection}")
+source_commit=a3c908dc3f671382fc1800b37c62e53a2791fa93
+other_commit=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+release_id=REL-FAM-RECEIPT-TEST
+jq -e --arg snapshot SNP-849658E7DE4B \
+  --arg version "${family_version}" -f "${projection_filter}" \
+  "${projection}" >/dev/null
+
+expect_projection_rejection() {
+  local label=$1
+  local filter=$2
+  local record=${temporary_root}/${label}-projection.json
+  jq "${filter}" "${projection}" >"${record}"
+  if jq -e --arg snapshot SNP-849658E7DE4B \
+    --arg version "${family_version}" -f "${projection_filter}" \
+    "${record}" >/dev/null 2>"${temporary_root}/${label}.stderr"; then
+    printf 'hosted projection accepted %s\n' "${label}" >&2
+    return 1
+  fi
+  test ! -s "${temporary_root}/${label}.stderr"
+}
+
+expect_projection_rejection stale-component-count \
+  '.expected_component_artifact_count = 43'
+expect_projection_rejection missing-component-count \
+  '.expected_component_artifact_count = 30'
+expect_projection_rejection extra-component-count \
+  '.expected_component_artifact_count = 32'
+expect_projection_rejection wrong-family-version '.family.version = "0.0.0"'
+expect_projection_rejection wrong-source-count '.expected_source_count = 4'
+expect_projection_rejection wrong-receipt-count '.expected_receipt_count = 30'
+
+check_record=${temporary_root}/hosted-family-check.json
+build_record=${temporary_root}/hosted-family-build.json
+jq -S -n --arg release_id "${release_id}" --arg commit "${source_commit}" '
+  {contract: "ait-cli-result/v2", command: "release.check", outcome: "ok", data: {
+    release_id: $release_id, status: "checked",
+    check_summary: {decision: "pass"},
+    component_receipts: [range(31) | {git_commit: $commit}],
+    artifacts: [range(31) | {role: "component-artifact"}]
+  }}
+' >"${check_record}"
+jq -S -n --arg release_id "${release_id}" '
+  {contract: "ait-cli-result/v2", command: "release.build", outcome: "ok", data: {
+    release_id: $release_id, status: "built",
+    check_summary: {decision: "pass"},
+    artifacts: (
+      [range(31) | {role: "component-artifact"}] +
+      [range(10) | {role: "license-material"}] +
+      [range(2) | {role: "family-metadata"}]
+    ),
+    promotion: {authorized: false, performed: false, registry_write: false}
+  }}
+' >"${build_record}"
+jq -e '.data | (.artifacts | length) == 43 and
+  ([.artifacts[] | select(.role == "component-artifact")] | length) == 31' \
+  "${build_record}" >/dev/null
+
+matches_hosted_check() {
+  jq -se --arg contract ait-cli-result/v2 --arg release_id "${release_id}" --arg commit "${source_commit}" \
+    --argjson receipt_count 31 -f "${check_filter}" "$1" >/dev/null
+}
+matches_hosted_build() {
+  jq -se --arg contract ait-cli-result/v2 --arg release_id "${release_id}" -f "${build_filter}" "$1" >/dev/null
+}
+matches_hosted_check "${check_record}"
+matches_hosted_build "${build_record}"
+
+expect_check_rejection() {
+  local label=$1
+  local filter=$2
+  local record=${temporary_root}/${label}-check.json
+  jq --arg other "${other_commit}" ".data |= (${filter})" "${check_record}" >"${record}"
+  if matches_hosted_check "${record}" 2>"${temporary_root}/${label}.stderr"; then
+    printf 'hosted family check accepted %s\n' "${label}" >&2
+    return 1
+  fi
+  test ! -s "${temporary_root}/${label}.stderr"
+}
+
+expect_check_rejection stale-check-artifacts \
+  '.artifacts += [range(12) | {role: "component-artifact"}]'
+expect_check_rejection missing-check-artifact '.artifacts |= .[0:30]'
+expect_check_rejection extra-check-artifact \
+  '.artifacts += [{role: "component-artifact"}]'
+expect_check_rejection missing-check-receipt '.component_receipts |= .[0:30]'
+expect_check_rejection extra-check-receipt \
+  '.component_receipts += [{git_commit: "extra"}]'
+expect_check_rejection wrong-check-commit \
+  '.component_receipts[0].git_commit = $other'
+expect_check_rejection wrong-check-release '.release_id = "other"'
+expect_check_rejection wrong-check-status '.status = "pending"'
+expect_check_rejection failed-check-decision '.check_summary.decision = "fail"'
+
+expect_build_rejection() {
+  local label=$1
+  local filter=$2
+  local record=${temporary_root}/${label}-build.json
+  jq ".data |= (${filter})" "${build_record}" >"${record}"
+  if matches_hosted_build "${record}" 2>"${temporary_root}/${label}.stderr"; then
+    printf 'hosted family build accepted %s\n' "${label}" >&2
+    return 1
+  fi
+  test ! -s "${temporary_root}/${label}.stderr"
+}
+
+expect_build_rejection stale-build-components \
+  '.artifacts |= map(.role = "component-artifact")'
+expect_build_rejection missing-build-component \
+  '.artifacts[0].role = "family-metadata"'
+expect_build_rejection extra-build-component \
+  '.artifacts[31].role = "component-artifact"'
+expect_build_rejection wrong-build-release '.release_id = "other"'
+expect_build_rejection wrong-build-status '.status = "checked"'
+expect_build_rejection failed-build-decision '.check_summary.decision = "fail"'
+expect_build_rejection authorized-build '.promotion.authorized = true'
+expect_build_rejection performed-build '.promotion.performed = true'
+expect_build_rejection published-build '.promotion.registry_write = true'
+
+grep -F 'echo "- component artifacts: \`31\`"' "${workflow}" >/dev/null
 
 for required_verifier_text in \
   'control_root=' \
@@ -261,8 +515,8 @@ jq '.public_publish = true' "${authorities}" \
 expect_failure public-publish project \
   "${family}" "${platforms}" "${temporary_root}/public-publish.json"
 
-jq '(.components[] | select(.id == "ait-agent-worker") | .source_snapshot) =
-  "SNP-000000000000"' "${family}" >"${temporary_root}/snapshot-drift.json"
+jq '(.components[] | select(.id == "ait") | .source_snapshot) =
+  "unbound"' "${family}" >"${temporary_root}/snapshot-drift.json"
 expect_failure snapshot-drift project \
   "${temporary_root}/snapshot-drift.json" "${platforms}" "${authorities}"
 

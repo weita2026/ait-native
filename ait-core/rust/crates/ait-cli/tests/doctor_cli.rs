@@ -1,6 +1,8 @@
+#[path = "support/cli_result.rs"]
+mod cli_result_contract;
 #[path = "support/native_home.rs"]
 mod native_home;
-use ait_core::json_support::{JsonCodec, JsonValue};
+use ait_core::json_support::JsonValue;
 use assert_cmd::prelude::*;
 use predicates::prelude::*;
 use std::fs;
@@ -29,9 +31,9 @@ fn output_json(command: &mut Command) -> JsonValue {
         output.status.success(),
         "command failed\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
+        cli_result_contract::messages(&output)
     );
-    JsonCodec::parse_slice_with_error_prefix(&output.stdout, "Invalid CLI JSON").unwrap()
+    cli_result_contract::output_data(&output)
 }
 
 #[test]
@@ -44,7 +46,7 @@ fn doctor_plan_authority_runs_without_repo() {
             .current_dir(temp.path())
             .env(retired_backend_selector, "python")
             .env(retired_extension_selector, "untrusted_extension")
-            .args(["doctor", "plan-authority", "--json"]),
+            .args(["doctor", "plan-authority"]),
     );
     assert_eq!(payload["selected_backend"], "rust");
     assert_eq!(payload["compatibility"], "compatible");
@@ -81,11 +83,11 @@ fn doctor_plan_authority_reports_repairable_repository_damage_without_mutating_i
     }
     fs::write(authority.join("plan_payload.bin"), []).unwrap();
 
-    let payload = output_json(cargo_bin().current_dir(temp.path()).args([
-        "doctor",
-        "plan-authority",
-        "--json",
-    ]));
+    let payload = output_json(
+        cargo_bin()
+            .current_dir(temp.path())
+            .args(["doctor", "plan-authority"]),
+    );
     assert_eq!(payload["compatibility"], "compatible");
     assert_eq!(payload["repository_inspected"], true);
     assert_eq!(payload["repository_ready"], false);
@@ -136,16 +138,15 @@ fn doctor_memory_root_rejects_malformed_repository_configuration() {
         .current_dir(temp.path())
         .arg("doctor")
         .arg("memory-root")
-        .arg("--json")
         .output()
         .unwrap();
 
     assert!(!output.status.success());
     assert!(
-        String::from_utf8_lossy(&output.stderr)
+        cli_result_contract::messages(&output)
             .contains("task_worktree.memory_root.root must be an absolute path"),
         "stderr:\n{}",
-        String::from_utf8_lossy(&output.stderr)
+        cli_result_contract::messages(&output)
     );
 }
 
@@ -165,7 +166,7 @@ fn doctor_runtime_root_reports_inside_repo_as_snapshot_protected_warning() {
         cargo_bin()
             .current_dir(root)
             .env("AIT_RUNTIME_DATA", &runtime_root)
-            .args(["doctor", "runtime-root", "--json"]),
+            .args(["doctor", "runtime-root"]),
     );
     assert_eq!(payload["state"], "warn");
     assert_eq!(payload["inside_repo"], true);
@@ -193,7 +194,7 @@ fn doctor_help_exposes_only_configuration_driven_diagnostics() {
             .args(["doctor", subcommand, "--help"])
             .assert()
             .success()
-            .stdout(predicate::str::contains("--json"))
+            .stdout(cli_result_contract::help_argument("json", false))
             .stdout(predicate::str::contains(effective_source));
     }
 
@@ -201,7 +202,7 @@ fn doctor_help_exposes_only_configuration_driven_diagnostics() {
         .args(["doctor", "plan-authority", "--help"])
         .assert()
         .success()
-        .stdout(predicate::str::contains("--json"))
+        .stdout(cli_result_contract::help_argument("json", false))
         .stdout(predicate::str::contains(
             "fixed Rust-native Plan storage contract",
         ));
@@ -220,8 +221,12 @@ fn doctor_rejects_every_retired_option_and_command_before_discovery() {
             .args(args)
             .assert()
             .failure()
-            .stderr(predicate::str::contains("unexpected argument"))
-            .stderr(predicate::str::contains("Not an ait repository").not());
+            .stdout(cli_result_contract::error_message(
+                predicate::str::contains("unexpected argument"),
+            ))
+            .stdout(cli_result_contract::error_message(
+                predicate::str::contains("Not an ait repository").not(),
+            ));
     }
 
     cargo_bin()
@@ -229,7 +234,11 @@ fn doctor_rejects_every_retired_option_and_command_before_discovery() {
         .args(["doctor", "plan-authority-wheel"])
         .assert()
         .failure()
-        .stderr(predicate::str::contains("unrecognized subcommand"))
-        .stderr(predicate::str::contains("Not an ait repository").not());
+        .stdout(cli_result_contract::error_message(
+            predicate::str::contains("unrecognized subcommand"),
+        ))
+        .stdout(cli_result_contract::error_message(
+            predicate::str::contains("Not an ait repository").not(),
+        ));
     assert!(fs::symlink_metadata(temp.path().join(".ait")).is_err());
 }

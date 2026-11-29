@@ -267,6 +267,94 @@ pub fn workflow_ready_apply_guarded_with_ci_wait_hook<F, C>(
     model: Option<&str>,
     remote_name: Option<&str>,
     expected: Option<&WorkflowExpectedIdentity>,
+    progress: Option<F>,
+    ci_wait_hook: Option<C>,
+) -> Result<JsonValue, String>
+where
+    F: FnMut(&JsonValue) -> Result<(), String>,
+    C: FnMut(&mut JsonValue) -> Result<bool, String>,
+{
+    workflow_ready_apply_impl(
+        repo,
+        change_id,
+        snapshot_message,
+        summary,
+        tests,
+        lint,
+        security,
+        license,
+        author_mode,
+        model,
+        remote_name,
+        expected,
+        None,
+        progress,
+        ci_wait_hook,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "target-bound ready preserves the existing explicit ready inputs"
+)]
+pub fn workflow_ready_apply_guarded_with_target_and_ci_wait_hook<F, C>(
+    repo: &RepoRuntime,
+    change_id: &str,
+    snapshot_message: Option<&str>,
+    summary: Option<&str>,
+    tests: Option<&str>,
+    lint: Option<&str>,
+    security: Option<&str>,
+    license: Option<&str>,
+    author_mode: Option<&str>,
+    model: Option<&str>,
+    remote_name: Option<&str>,
+    expected: &WorkflowProcessPatchsetExpectedIdentity,
+    progress: Option<F>,
+    ci_wait_hook: Option<C>,
+) -> Result<JsonValue, String>
+where
+    F: FnMut(&JsonValue) -> Result<(), String>,
+    C: FnMut(&mut JsonValue) -> Result<bool, String>,
+{
+    let native = expected.main_only_native_identity()?;
+    workflow_ready_apply_impl(
+        repo,
+        change_id,
+        snapshot_message,
+        summary,
+        tests,
+        lint,
+        security,
+        license,
+        author_mode,
+        model,
+        remote_name,
+        Some(&native),
+        Some(expected),
+        progress,
+        ci_wait_hook,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "ready validates the process target separately from the unchanged native identity"
+)]
+fn workflow_ready_apply_impl<F, C>(
+    repo: &RepoRuntime,
+    change_id: &str,
+    snapshot_message: Option<&str>,
+    summary: Option<&str>,
+    tests: Option<&str>,
+    lint: Option<&str>,
+    security: Option<&str>,
+    license: Option<&str>,
+    author_mode: Option<&str>,
+    model: Option<&str>,
+    remote_name: Option<&str>,
+    expected: Option<&WorkflowExpectedIdentity>,
+    process_expected: Option<&WorkflowProcessPatchsetExpectedIdentity>,
     mut progress: Option<F>,
     mut ci_wait_hook: Option<C>,
 ) -> Result<JsonValue, String>
@@ -274,6 +362,9 @@ where
     F: FnMut(&JsonValue) -> Result<(), String>,
     C: FnMut(&mut JsonValue) -> Result<bool, String>,
 {
+    if let Some(summary) = summary {
+        ait_core::patchset_summary::validate_patchset_summary(summary)?;
+    }
     ait_core::attest_json::RemoteAttestationStatement::validate_manual_inputs(
         tests, lint, security, license, model,
     )?;
@@ -326,6 +417,9 @@ where
                 true,
                 command_change_ref.as_deref(),
             )?;
+            if let Some(process) = process_expected {
+                validate_workflow_process_expected_identity(repo, &state, process)?;
+            }
             validate_workflow_expected_identity(repo, &state, expected)?;
             let prepared =
                 local_completion::workflow_history_remote_is_prepared(repo, &candidate, &state)?;
@@ -398,6 +492,9 @@ where
                 command_change_ref.as_deref(),
             )?
         };
+        if let Some(process) = process_expected {
+            validate_workflow_process_expected_identity(repo, &state, process)?;
+        }
         validate_workflow_expected_identity(repo, &state, expected)?;
         if let Some(identity) = &history_identity {
             identity.validate_patchset(identity.repository_index, &state["patchset"])?;
@@ -463,6 +560,9 @@ where
                         }
                     },
                 )?;
+                if let Some(process) = process_expected {
+                    validate_workflow_process_expected_identity(repo, &state, process)?;
+                }
                 validate_workflow_expected_identity(repo, &state, expected)?;
                 if expected_identity::refresh_guarded_ready_ci_state(
                     repo,

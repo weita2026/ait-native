@@ -70,6 +70,7 @@ impl<B: BinaryDb, const W: u32> BinaryDbWorkflowStore<B, W> {
             "task_id":task_id, "change_ref":change_ref,
             "land_ordinal":receipt.land_ordinal,
             "target_line":line_name_at(access,receipt.target_line_index_plus1-1)?,
+            "target_line_id":crate::line_binary_db::line_identity_from_index(receipt.target_line_index_plus1-1),
             "pre_land_target_snapshot_id":receipt.pre_land_target_snapshot_index_plus1.checked_sub(1).map(|i|snapshot_id_at(access,i)).transpose()?,
             "landed_snapshot_id":snapshot_id_at(access,receipt.landed_snapshot_index_plus1-1)?,
             "submitted_at":timestamp_json(receipt.submitted_at_s)?,

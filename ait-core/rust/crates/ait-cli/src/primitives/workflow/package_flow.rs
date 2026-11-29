@@ -7,32 +7,40 @@ use super::*;
 use crate::primitives::remote_sync::{
     build_zstd_bulk_local_plan, ordered_object_pack_metadata, ordered_tree_pack_metadata,
 };
-#[cfg(test)]
 use ait_core::local_snapshot::LocalSnapshotTreeReadStore;
 use ait_core::plan_http_client::PlanHttpClientManager;
 use ait_core::repository_pack_json::ZstdBulkCommitRequest;
-#[cfg(test)]
 use ait_core::snapshot_rebase::SnapshotFileMap;
 use ait_core::workflow_binary_db::SnapshotWorkflowBinding;
-use ait_core::workflow_expected_identity::PackageWorkflowExpectedIdentity;
+use ait_core::workflow_expected_identity::{
+    PackageWorkflowExpectedIdentity, WorkflowProcessPackageExpectedIdentity, WorkflowTargetIdentity,
+};
 use ait_core::workflow_package::{
     EncodedWorkflowPackage, PackageChangeMappingExpectation, PackageMappingExpectation,
-    PackageSnapshotOwnerExpectation, WorkflowPackageManifest,
+    PackageSnapshotOwnerExpectation, WorkflowPackageManifest, WorkflowPackageSideHistory,
 };
 
 mod source;
-use source::recover_source_history;
+use source::{recover_source_history, source_history_unavailable};
 mod ancestry;
 use ancestry::PackageAncestry;
 mod authority;
+mod dependencies;
 use authority::verify_published_source_authority;
 mod apply;
+mod replay;
 mod retry;
+mod target;
 pub use apply::{
     workflow_package_abandon, workflow_package_finish, workflow_package_ready,
     workflow_package_task_review, PackageReadyOptions,
 };
 pub(crate) use retry::workflow_package_accepted_retry;
+pub use retry::workflow_package_accepted_retry_with_target;
+pub use target::{
+    workflow_package_abandon_with_target, workflow_package_finish_with_target,
+    workflow_package_ready_with_target, workflow_package_task_review_with_target,
+};
 
 pub fn workflow_package_source_requested(
     repo: &RepoRuntime,
@@ -55,6 +63,7 @@ struct PreparedSource {
     manifest: WorkflowPackageManifest,
     package: EncodedWorkflowPackage,
     mappings: Vec<PackageMappingExpectation>,
+    remote_target: Option<WorkflowTargetIdentity>,
 }
 
 fn package_client(
@@ -80,11 +89,16 @@ fn require_package_origin(remote: &RemoteRow) -> Result<(), String> {
     Ok(())
 }
 
-fn preflight_source_entries(repo: &RepoRuntime, entries: &[JsonValue]) -> Result<(), String> {
+fn preflight_source_entries(
+    repo: &RepoRuntime,
+    entries: &[JsonValue],
+    allow_mapped_branch: bool,
+) -> Result<(), String> {
     ait_core::workflow_package::validate_package_source_count(entries.len())?;
-    if entries
-        .iter()
-        .all(|entry| string_field(&entry["task"], "published_task_id").is_some())
+    if !allow_mapped_branch
+        && entries
+            .iter()
+            .all(|entry| string_field(&entry["task"], "published_task_id").is_some())
     {
         return Err("An already published whole batch requires exact original result readback, not a new publication Job".into());
     }
@@ -93,9 +107,16 @@ fn preflight_source_entries(repo: &RepoRuntime, entries: &[JsonValue]) -> Result
         Some(&repo.id_namespace_prefix()),
     )?;
     let projection_prefix_len = format!("import/{remote_prefix}T-{}/base/", u32::MAX).len();
+    let mut local_ids = BTreeSet::new();
+    let mut remote_ids = BTreeSet::new();
     for entry in entries {
         let task = &entry["task"];
         let task_id = required_string_field(entry, "local_task_id")?;
+        if !local_ids.insert(task_id.clone())
+            || string_field(task, "published_task_id").is_some_and(|id| !remote_ids.insert(id))
+        {
+            return Err("Source Tasks repeat or alias one Remote Task identity".into());
+        }
         let title = required_string_field(task, "title")?;
         let intent = required_string_field(task, "intent")?;
         if title.len().saturating_add(intent.len()).saturating_add(2) > usize::from(u16::MAX) {
@@ -124,7 +145,23 @@ fn preflight_source_entries(repo: &RepoRuntime, entries: &[JsonValue]) -> Result
     Ok(())
 }
 
-#[cfg(test)]
+fn pure_noop_entry(entry: &JsonValue) -> bool {
+    let receipt = &entry["local_finish"];
+    let Some(anchor) = receipt["landed_snapshot_id"].as_str() else {
+        return false;
+    };
+    receipt["status"].as_str() == Some("succeeded")
+        && receipt["pre_land_target_snapshot_id"].as_str() == Some(anchor)
+        && entry["pre_land_target_snapshot_id"].as_str() == Some(anchor)
+        && entry["landed_snapshot_id"].as_str() == Some(anchor)
+        && entry["change"].is_null()
+        && entry["snapshots"].as_array().is_some_and(Vec::is_empty)
+}
+
+fn intermediate_noop(entry: &JsonValue, next: Option<&JsonValue>) -> bool {
+    pure_noop_entry(entry) && next.is_some()
+}
+
 fn source_files(repo: &RepoRuntime, id: &str) -> Result<SnapshotFileMap, String> {
     let store = repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(
         &repo.workspace_root(),
@@ -150,6 +187,7 @@ fn prepare_source_history(
     author_mode: Option<&str>,
     summary: Option<&str>,
 ) -> Result<PreparedSource, String> {
+    ait_core::patchset_summary::require_aggregate_summary(summary)?;
     require_package_origin(remote)?;
     let entry = workflow_completed_local_entry_if_present(repo, reference, Some(&remote.name))?
         .ok_or(
@@ -158,11 +196,11 @@ fn prepare_source_history(
     let receipt = &entry["state"]["local_finish"];
     let target_line = required_string_field(receipt, "target_line")?;
     let original_revision = required_string_field(receipt, "landed_snapshot_id")?;
-    if local_line_head_snapshot_id(repo, &target_line)?.as_deref()
-        != Some(original_revision.as_str())
-    {
+    let local_head = local_line_head_snapshot_id(repo, &target_line)?
+        .ok_or("Fresh package target has no Local head")?;
+    if snapshot_distance_if_ancestor(repo, Some(&original_revision), Some(&local_head))?.is_none() {
         return Err(
-            "Fresh package ready requires the completed Task owning the current Local target head"
+            "Fresh package ready requires the completed Task in the current Local target history"
                 .into(),
         );
     }
@@ -171,6 +209,7 @@ fn prepare_source_history(
     let line = task_remote
         .get_line(&repo_name, &target_line)
         .map_err(|error| error.to_string())?;
+    let remote_target = target::remote_target(&line, &repo_name, &target_line)?;
     let base = if let Some(base) = workflow_remote_line_head(&line, &target_line)? {
         base
     } else {
@@ -188,6 +227,9 @@ fn prepare_source_history(
             .map_err(|error| error.to_string())?;
         if workflow_remote_line_head(&confirmed, &target_line)?.as_deref() != Some(base.as_str()) {
             return Err("Remote default Line changed after null-head initialization".into());
+        }
+        if target::remote_target(&confirmed, &repo_name, &target_line)? != remote_target {
+            return Err("Remote target identity changed during null-head initialization".into());
         }
         base
     };
@@ -207,7 +249,7 @@ fn prepare_source_history(
         &original_revision,
         &base,
     )?;
-    prepare_source_history_at_base_with_ancestry(
+    let mut prepared = prepare_source_history_at_base_with_ancestry(
         repo,
         remote,
         &entry,
@@ -215,7 +257,9 @@ fn prepare_source_history(
         author_mode,
         summary,
         Some(&ancestry),
-    )
+    )?;
+    prepared.remote_target = Some(remote_target);
+    Ok(prepared)
 }
 
 #[cfg(test)]
@@ -247,6 +291,7 @@ fn prepare_source_history_at_base_with_ancestry(
     summary: Option<&str>,
     ancestry: Option<&PackageAncestry>,
 ) -> Result<PreparedSource, String> {
+    ait_core::patchset_summary::require_aggregate_summary(summary)?;
     let reference = required_string_field(&entry["state"]["task"], "task_id")?;
     let receipt = &entry["state"]["local_finish"];
     let target_line = required_string_field(receipt, "target_line")?;
@@ -256,28 +301,62 @@ fn prepare_source_history_at_base_with_ancestry(
         None => latest_common_snapshot(repo, &original_revision, Some(base))?
             .ok_or("Local history has no common Snapshot with its target Line")?,
     };
-    if common != base {
-        return Err(format!(
-            "BASE_STALE: Remote target `{target_line}` at {base} is not an ancestor of selected Local history {original_revision}. Reconcile Local history explicitly before a fresh ready; workflow ready does not rebase or replace a sealed candidate."
-        ));
-    }
-    let (entries, _) = local_completion::workflow_local_history_entries(
+    let (main_entries, _) = local_completion::workflow_local_history_entries(
         repo,
         &reference,
         &target_line,
         &common,
         &original_revision,
     )?;
-    preflight_source_entries(repo, &entries)?;
-    let candidate = json!({"history_entries":entries});
+    let (mut side_history, mixed_interval) = source::side_sources(
+        repo,
+        &target_line,
+        &common,
+        &original_revision,
+        &main_entries,
+    )?;
+    if !side_history.is_empty() && common != base {
+        return Err("The origin main advanced beyond the mixed candidate's base. Integrate that exact head locally and seal a new main receipt before preparing a mixed package.".into());
+    }
+    let mut entries = side_history
+        .iter()
+        .flat_map(|group| group.history_entries.iter().cloned())
+        .collect::<Vec<_>>();
+    let side_count = entries.len();
+    entries.extend(main_entries);
+    let allow_mapped_branch = if target_line != "main"
+        && common == base
+        && ancestry.is_some()
+        && entries
+            .iter()
+            .all(|entry| string_field(&entry["task"], "published_task_id").is_some())
+    {
+        let task = &entry["state"]["task"];
+        let id = required_string_field(task, "published_task_id")?;
+        let name = remote.repo_name.clone().unwrap_or_else(|| repo.repo_name());
+        let mut client = package_client(repo, remote, &name)?;
+        let response = client
+            .get_task(&id, Some(&name))
+            .map_err(|error| error.to_string())?;
+        task["published_remote_name"].as_str() == Some(remote.name.as_str())
+            && authority::unlanded_mapping(
+                &response,
+                &id,
+                repo.require_repository_index()?.get(),
+                &name,
+            )?
+    } else {
+        false
+    };
+    preflight_source_entries(repo, &entries, allow_mapped_branch)?;
     let tasks = repo.task_store()?;
     let snapshot_store = repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(
         &repo.workspace_root(),
     )?;
     let mut source_tasks = BTreeSet::new();
-    let mut previous = common.clone();
     for entry in &entries {
         let task_id = required_string_field(entry, "local_task_id")?;
+        let mut previous = required_string_field(entry, "pre_land_target_snapshot_id")?;
         for snapshot in entry["snapshots"]
             .as_array()
             .ok_or("Completed history Snapshot inventory missing")?
@@ -302,21 +381,23 @@ fn prepare_source_history_at_base_with_ancestry(
             }
             let source = snapshot_by_id_with_snapshot_store(&snapshot_store, &id)?
                 .ok_or("Source Snapshot disappeared during package selection")?;
-            if source.parent_snapshot_ids.len() != 1 {
-                return Err("Package selection does not support an owned merge Snapshot; preserve its original DAG and prepare a supported combined candidate explicitly".into());
+            if source.parent_snapshot_ids.is_empty() {
+                return Err("Package source Snapshot has no receipt primary parent".into());
             }
             source_tasks.insert(task_id.clone());
             previous = id;
         }
     }
     let mut original_sources = BTreeMap::new();
-    // Select existing owners only; preparation must not append replay Snapshots.
-    for entry in &entries {
+    // Freeze the original successful-receipt cutoff before deriving any replay.
+    for (position, entry) in entries.iter().enumerate() {
         let task_id = required_string_field(entry, "local_task_id")?;
         let original = tasks
             .completed_task_source_snapshots(&task_id)
             .map_err(|error| error.to_string())?;
-        if !source_tasks.contains(&task_id) {
+        if !(source_tasks.contains(&task_id)
+            || original.is_empty() && intermediate_noop(entry, entries.get(position + 1)))
+        {
             return Err(format!(
                 "Source Task {task_id} has no exactly owned Snapshot boundary"
             ));
@@ -334,13 +415,41 @@ fn prepare_source_history_at_base_with_ancestry(
         }
         original_sources.insert(task_id, original);
     }
+    let mut dependency_remote = http_task_remote(repo, remote)?;
+    let dependency_rows = dependencies::verify(
+        repo,
+        remote,
+        &mut dependency_remote,
+        &entries,
+        &original_sources,
+        &common,
+        &original_revision,
+    )?;
     verify_published_source_authority(repo, remote, &entries, &original_sources)?;
+    let (entries, final_revision) = if common != base {
+        replay::prepare_fresh_suffix(
+            repo,
+            remote,
+            &target_line,
+            base,
+            &common,
+            entries,
+            &mut original_sources,
+            ancestry,
+        )?
+    } else {
+        (entries, original_revision)
+    };
+    let candidate = json!({"history_entries":entries});
     workflow_sync_history_plan_artifacts(repo, &remote.name, &candidate)?;
     let legacy = workflow_history_prepare_entries(repo, &candidate)?;
-    let final_revision = original_revision;
     let mut wire = Vec::new();
     let mut mappings = Vec::new();
     let mut content_ids = BTreeSet::from([base.to_string(), common.clone()]);
+    if side_count != 0 {
+        content_ids.extend(mixed_interval);
+        content_ids.extend(dependency_rows.keys().cloned());
+    }
     if ancestry.is_none() {
         content_ids.extend(local_snapshot_chain_segment(
             repo,
@@ -349,7 +458,7 @@ fn prepare_source_history_at_base_with_ancestry(
             "workflow package target ancestry",
         )?);
     }
-    for (entry, old) in entries.iter().zip(legacy) {
+    for (position, (entry, old)) in entries.iter().zip(legacy).enumerate() {
         let task_id = required_string_field(entry, "local_task_id")?;
         let changes = tasks
             .changes_for_task(&task_id)
@@ -378,11 +487,12 @@ fn prepare_source_history_at_base_with_ancestry(
                 local_change_ref,
             });
         }
-        if snapshots.is_empty() {
+        if snapshots.is_empty() && !intermediate_noop(entry, entries.get(position + 1)) {
             return Err(format!(
                 "Source Task {task_id} has no exactly owned Snapshot boundary"
             ));
         }
+        anchors.sort_by(|left, right| left.snapshot_id.cmp(&right.snapshot_id));
         for change in changes {
             let id = required_string_field(&change, "change_id")?;
             let reference = format!("{task_id}/{id}");
@@ -469,6 +579,11 @@ fn prepare_source_history_at_base_with_ancestry(
             }
         }
     }
+    for snapshot in &mut body.snapshots {
+        if let Some(actual) = dependency_rows.get(&snapshot.snapshot_id) {
+            *snapshot = actual.clone();
+        }
+    }
     let objects = plan
         .object_packs
         .iter()
@@ -489,6 +604,14 @@ fn prepare_source_history_at_base_with_ancestry(
             ))
         })
         .collect::<Result<BTreeMap<_, _>, String>>()?;
+    let history_entries = wire.split_off(side_count);
+    let mut side_entries = wire.into_iter();
+    for group in &mut side_history {
+        group.history_entries = side_entries
+            .by_ref()
+            .take(group.history_entries.len())
+            .collect();
+    }
     let manifest = WorkflowPackageManifest {
         repository_index: repo.require_repository_index()?.get(),
         target_line,
@@ -496,7 +619,8 @@ fn prepare_source_history_at_base_with_ancestry(
         revision_snapshot_id: final_revision,
         author_mode: repo.effective_author_mode(author_mode),
         summary: summary.map(str::to_string),
-        history_entries: wire,
+        history_entries,
+        side_history,
         content: body,
     };
     let package = manifest.encode(&objects, &trees)?;
@@ -504,5 +628,6 @@ fn prepare_source_history_at_base_with_ancestry(
         manifest,
         package,
         mappings,
+        remote_target: None,
     })
 }

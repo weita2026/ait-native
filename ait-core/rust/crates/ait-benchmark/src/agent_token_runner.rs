@@ -4431,18 +4431,18 @@ fn build_measured_prompt(
                     == crate::agent_token::AgentTokenAitEditRootMode::Returned =>
             {
                 format!(
-                "Use the prepared local AIT repository through `{ait}`. Start exactly one unbound task with `{ait} task start --title ... --intent ... --local --json`, retain the returned `task_id`, and enter the returned physical `edit_root` using `next_action.command`. Edit and run project validation there. Pass that `task_id` directly to `{ait} task finish <returned-task-id> --message ... --local --json`. `{ait} task start`, `{ait} task finish`, and `{ait} snapshot create <returned-task-id> --message ... --json` only when an intermediate checkpoint is necessary, are the complete AIT lifecycle command set for this run; do not invoke any additional AIT lifecycle or management command. Local read-only inspection of this repository is neither required nor prohibited. Do not invoke `git` for any purpose, including after project validation. This candidate intentionally has no Git repository.",
+                "Use the prepared local AIT repository through `{ait}`. Start exactly one unbound task with `{ait} task start --title ... --intent ... --local`, retain `data.task_id`, and enter the returned physical `data.worktree.path` using `next_action.command`. Edit and run project validation there. Pass that `task_id` directly to `{ait} task finish <returned-task-id> --message ... --local`. `{ait} task start`, `{ait} task finish`, and `{ait} snapshot create <returned-task-id> --message ...` only when an intermediate checkpoint is necessary, are the complete AIT lifecycle command set for this run; do not invoke any additional AIT lifecycle or management command. Local read-only inspection of this repository is neither required nor prohibited. Do not invoke `git` for any purpose, including after project validation. This candidate intentionally has no Git repository.",
                 ait = manifest.runtime.ait_program.display(),
                 )
             }
             AgentTokenAitSprintMode::Off => format!(
-                "Use the prepared local AIT repository through `{ait}`. Start exactly one unbound task and enter its worktree in one step with `{ait} task start --title ... --intent ... --edit-root {edit_root} --local --json && cd {edit_root}`. Retain the returned `task_id`. Edit and run project validation in `{edit_root}`. Pass that `task_id` directly to `{ait} task finish <returned-task-id> --message ... --local --json`. `{ait} task start`, `{ait} task finish`, and `{ait} snapshot create <returned-task-id> --message ... --json` only when an intermediate checkpoint is necessary, are the complete AIT lifecycle command set for this run; do not invoke any additional AIT lifecycle or management command. Local read-only inspection of this repository is neither required nor prohibited. Do not invoke `git` for any purpose, including after project validation. This candidate intentionally has no Git repository.",
+                "Use the prepared local AIT repository through `{ait}`. Start exactly one unbound task and enter its worktree in one step with `{ait} task start --title ... --intent ... --edit-root {edit_root} --local && cd {edit_root}`. Retain the returned `task_id`. Edit and run project validation in `{edit_root}`. Pass that `task_id` directly to `{ait} task finish <returned-task-id> --message ... --local`. `{ait} task start`, `{ait} task finish`, and `{ait} snapshot create <returned-task-id> --message ...` only when an intermediate checkpoint is necessary, are the complete AIT lifecycle command set for this run; do not invoke any additional AIT lifecycle or management command. Local read-only inspection of this repository is neither required nor prohibited. Do not invoke `git` for any purpose, including after project validation. This candidate intentionally has no Git repository.",
                 ait = manifest.runtime.ait_program.display(),
                 edit_root = edit_root
                     .expect("explicit AIT prompt requires its benchmark-owned edit root"),
             ),
             AgentTokenAitSprintMode::On => format!(
-                "Use the prepared local AIT repository through `{ait}`. Sprint mode is on. Before starting code work, author exactly `{card_path}` with the following Markdown (including the exact refs):\n\n```markdown\n{card}```\n\nStart exactly one bound task and enter its worktree in one step with `{ait} task start --from {card_path}#{item_ref} --intent ... --edit-root {edit_root} --local --json && cd {edit_root}`; do not run a separate plan sync. Retain the returned `task_id`. Edit and run project validation in `{edit_root}`. Pass that `task_id` directly to `{ait} task finish <returned-task-id> --message ... --local --json`; successful finish must automatically close the exact sprint checklist item. `{ait} task start`, `{ait} task finish`, and `{ait} snapshot create <returned-task-id> --message ... --json` only when an intermediate checkpoint is necessary, are the complete AIT lifecycle command set for this run; do not invoke any additional AIT lifecycle or management command. Local read-only inspection of this repository is neither required nor prohibited. Do not invoke `git` for any purpose, including after project validation. This candidate intentionally has no Git repository.",
+                "Use the prepared local AIT repository through `{ait}`. Sprint mode is on. Before starting code work, author exactly `{card_path}` with the following Markdown (including the exact refs):\n\n```markdown\n{card}```\n\nStart exactly one bound task and enter its worktree in one step with `{ait} task start --from {card_path}#{item_ref} --intent ... --edit-root {edit_root} --local && cd {edit_root}`; do not run a separate plan sync. Retain the returned `task_id`. Edit and run project validation in `{edit_root}`. Pass that `task_id` directly to `{ait} task finish <returned-task-id> --message ... --local`; successful finish must automatically close the exact sprint checklist item. `{ait} task start`, `{ait} task finish`, and `{ait} snapshot create <returned-task-id> --message ...` only when an intermediate checkpoint is necessary, are the complete AIT lifecycle command set for this run; do not invoke any additional AIT lifecycle or management command. Local read-only inspection of this repository is neither required nor prohibited. Do not invoke `git` for any purpose, including after project validation. This candidate intentionally has no Git repository.",
                 ait = manifest.runtime.ait_program.display(),
                 card_path = AIT_SPRINT_CARD_PATH,
                 card = sprint_card_template(&entry.run_id),
@@ -4456,7 +4456,7 @@ fn build_measured_prompt(
             AgentTokenMode::AitLinearSingleSession,
             AgentTokenAccountingProfile::FirstUseTotalCost,
         ) => format!(
-            "Use the local AIT repository through `{ait}`. Run `{ait} init`, then `{ait} config set --sprint off --default-author-mode ai_only_experimental --default-model {model} --user-name benchmark-agent --user-email benchmark-agent@example.invalid --json`. Task start creates its internal baseline. Start exactly one unbound task with `{ait} task start --title ... --intent ... --local --json`, retain the returned `task_id`, and enter the returned physical `edit_root` using `next_action.command`. Edit and run project validation there; use `{ait} snapshot create <returned-task-id> --message ... --json` only for an intermediate checkpoint, then pass that `task_id` directly to `{ait} task finish <returned-task-id> --message ... --local --json`. Local read-only inspection of this repository is neither required nor prohibited. Do not invoke `git` for any purpose, including after project validation. This candidate intentionally has no Git repository.",
+            "Use the local AIT repository through `{ait}`. Run `{ait} init`, then `{ait} config set --sprint off --default-author-mode ai_only_experimental --default-model {model} --user-name benchmark-agent --user-email benchmark-agent@example.invalid`. Task start creates its internal baseline. Start exactly one unbound task with `{ait} task start --title ... --intent ... --local`, retain the returned `task_id`, and enter the returned physical `edit_root` using `next_action.command`. Edit and run project validation there; use `{ait} snapshot create <returned-task-id> --message ...` only for an intermediate checkpoint, then pass that `task_id` directly to `{ait} task finish <returned-task-id> --message ... --local`. Local read-only inspection of this repository is neither required nor prohibited. Do not invoke `git` for any purpose, including after project validation. This candidate intentionally has no Git repository.",
             ait = manifest.runtime.ait_program.display(),
             model = manifest.model.model_id,
         ),
@@ -4851,7 +4851,6 @@ fn create_ait_steady_state_baseline(
             "--edit-root",
             edit_root_text,
             "--local",
-            "--json",
         ],
         workspace,
         "bootstrap-baseline",
@@ -4860,7 +4859,7 @@ fn create_ait_steady_state_baseline(
     )?;
     let start = events
         .last()
-        .and_then(|event| serde_json::from_str::<serde_json::Value>(&event.stdout).ok())
+        .and_then(|event| crate::parse_current_cli_data(&event.stdout, "task.start").ok())
         .ok_or_else(|| "AIT baseline task start did not emit valid JSON".to_string())?;
     let task_id = start
         .get("task_id")
@@ -4892,7 +4891,7 @@ fn bootstrap_ait(
 ) -> Result<AitBootstrap, String> {
     run_checked_event(
         &manifest.runtime.ait_program,
-        &["init", "--json"],
+        &["init"],
         workspace,
         "bootstrap",
         events,
@@ -4921,7 +4920,6 @@ fn bootstrap_ait(
             "benchmark-agent",
             "--user-email",
             "benchmark-agent@example.invalid",
-            "--json",
         ],
         workspace,
         "bootstrap",
@@ -4947,7 +4945,6 @@ fn bootstrap_ait(
                 "benchmark-agent",
                 "--user-email",
                 "benchmark-agent@example.invalid",
-                "--json",
             ],
             workspace,
             "bootstrap",
@@ -5064,7 +5061,7 @@ fn bootstrap_ait(
     }
     let config = command_json(
         &manifest.runtime.ait_program,
-        &["config", "show", "--json"],
+        &["config", "show"],
         workspace,
     )?;
     validate_local_config(&config, manifest.ait_sprint_mode)?;
@@ -5448,7 +5445,6 @@ fn build_codex_command(
             "--ignore-user-config",
             "--ignore-rules",
             "--strict-config",
-            "--json",
             "--skip-git-repo-check",
             "--model",
             manifest.model.model_id.as_str(),
@@ -7082,14 +7078,10 @@ fn verify_workflow(
         AgentTokenMode::AitLinearSingleSession => {
             let config = command_json(
                 &manifest.runtime.ait_program,
-                &["config", "show", "--json"],
+                &["config", "show"],
                 workspace,
             );
-            let status = command_json(
-                &manifest.runtime.ait_program,
-                &["status", "--json", "--full"],
-                workspace,
-            );
+            let status = command_json(&manifest.runtime.ait_program, &["status"], workspace);
             let mut reasons = Vec::new();
             if let Err(error) = config.as_ref() {
                 reasons.push(error.clone());
@@ -7432,14 +7424,21 @@ fn command_output(program: &Path, args: &[&str], cwd: &Path) -> Result<String, S
 }
 
 fn command_json(program: &Path, args: &[&str], cwd: &Path) -> Result<serde_json::Value, String> {
-    let output = command_output(program, args, cwd)?;
-    serde_json::from_str(&output).map_err(|error| {
-        format!(
-            "Command {} {:?} emitted invalid JSON: {error}",
-            program.display(),
-            args
-        )
-    })
+    let output = Command::new(program)
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .map_err(|error| format!("Failed to launch AIT probe: {error}"))?;
+    let stdout = std::str::from_utf8(&output.stdout)
+        .map_err(|error| format!("AIT probe stdout is not UTF-8: {error}"))?;
+    let data = crate::parse_current_cli_data(stdout, &args.join("."))?;
+    if !output.status.success() {
+        return Err(format!(
+            "AIT probe returned native exit {:?}; retain the original result: {stdout}",
+            output.status.code()
+        ));
+    }
+    Ok(data)
 }
 
 fn run_process_to_files(
@@ -9535,7 +9534,12 @@ mod tests {
         assert!(profile_arg.contains("network={ enabled=false }"));
         assert!(profile_arg.contains("git-metadata"));
         assert!(profile_arg.contains("git-worktree-container"));
-        assert!(profile_arg.contains("git-task-worktree/.git"));
+        assert!(profile_arg.contains(
+            &toml_basic_string(
+                &permission_profile_path(&task.join(".git"), "test Git exception").unwrap()
+            )
+            .unwrap()
+        ));
         assert!(args.iter().any(|arg| arg == "project_doc_max_bytes=0"));
         assert!(!args.iter().any(|arg| arg == "--add-dir"));
         assert!(!args
@@ -10120,7 +10124,9 @@ mod tests {
             Some(Path::new("/benchmark/ait-task-worktree")),
         );
         assert!(prompt.contains("Use the prepared local AIT repository"));
-        assert!(prompt.contains("task start --title ... --intent ... --edit-root /benchmark/ait-task-worktree --local --json"));
+        assert!(prompt.contains(
+            "task start --title ... --intent ... --edit-root /benchmark/ait-task-worktree --local"
+        ));
         assert!(prompt.contains("Retain the returned `task_id`"));
         assert!(prompt.contains("--edit-root /benchmark/ait-task-worktree"));
         assert!(prompt.contains("task finish <returned-task-id> --message ... --local"));
@@ -10129,7 +10135,7 @@ mod tests {
         assert!(prompt.contains("Do not invoke `git` for any purpose"));
         assert!(prompt.contains("including after project validation"));
         assert!(prompt.contains("This candidate intentionally has no Git repository"));
-        assert!(prompt.contains("snapshot create <returned-task-id> --message ... --json"));
+        assert!(prompt.contains("snapshot create <returned-task-id> --message ..."));
         for inspection_hint in ["ait status", "ait diff", "ait blame"] {
             assert!(
                 !prompt.to_ascii_lowercase().contains(inspection_hint),
@@ -10153,7 +10159,7 @@ mod tests {
             None,
             None,
         );
-        assert!(returned_prompt.contains("enter the returned physical `edit_root`"));
+        assert!(returned_prompt.contains("enter the returned physical `data.worktree.path`"));
         assert!(returned_prompt.contains("using `next_action.command`"));
         assert!(!returned_prompt.contains("--edit-root"));
         for retired in [
@@ -10247,9 +10253,7 @@ mod tests {
         );
         assert!(first_use_prompt.contains("ait init"));
         assert!(first_use_prompt.contains("--sprint off"));
-        assert!(
-            first_use_prompt.contains("snapshot create <returned-task-id> --message ... --json")
-        );
+        assert!(first_use_prompt.contains("snapshot create <returned-task-id> --message ..."));
         assert!(first_use_prompt.contains("Task start creates its internal baseline"));
         assert!(!first_use_prompt.contains("create the baseline with"));
         assert!(first_use_prompt.contains("Do not invoke `git` for any purpose"));

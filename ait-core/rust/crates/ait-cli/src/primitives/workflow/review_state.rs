@@ -354,6 +354,8 @@ pub(in crate::primitives) fn workflow_patchset_refresh_context(
         "remote_base_snapshot_id": remote_base_snapshot_id,
         "head_relation": head_relation.as_str(),
     });
+    // A legacy classification can warn against ordinary publication. It cannot
+    // prove the original receipt set required by correction preparation.
     if patchset["source_kind"].as_str() == Some("history_promotion_aggregate")
         && workspace_matches_patchset == Some(false)
     {
@@ -376,12 +378,12 @@ pub(in crate::primitives) fn workflow_patchset_refresh_context(
             );
             payload["detail"] = json!("Ordinary rebase/publication cannot preserve this aggregate's source history closeout. Keep the selected candidate and resolve its exact authority first.");
         } else {
-            payload["reason_code"] = json!("aggregate_correction");
-            payload["republish_allowed"] = json!(true);
+            payload["reason_code"] = json!("aggregate_correction_source_unavailable");
+            payload["republish_allowed"] = json!(false);
             payload["rebase_required"] = json!(false);
             payload["summary"] =
-                json!("Prepare the descendant correction while preserving aggregate receipts.");
-            payload["detail"] = json!("Native correction prepare retains the original receipt chain and Snapshot ancestry, binds the corrected revision and requires new candidate CI and review.");
+                json!("Preserve the candidate until its exact correction sources are proved.");
+            payload["detail"] = json!("The source-less correction request does not bind the original receipt batch. Native ancestry alone cannot prove that set; ordinary publication cannot replace it.");
         }
         return Some(payload);
     }

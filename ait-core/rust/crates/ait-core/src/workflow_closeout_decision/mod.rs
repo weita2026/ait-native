@@ -239,7 +239,7 @@ pub(crate) fn workflow_ready_next_action(
                 apply_owned_continuation,
                 Some(apply_command.clone()),
                 Some(format!(
-                    "ait snapshot create {task_id} --message \"reviewable snapshot\""
+                    "ait commit {task_id} --message \"reviewable snapshot\""
                 )),
             ),
         });

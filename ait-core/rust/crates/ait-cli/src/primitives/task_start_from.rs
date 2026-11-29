@@ -68,6 +68,31 @@ pub(crate) fn task_start_from_with_edit_root_and_progress(
     remote_name: Option<&str>,
     explicit_edit_root: Option<&Path>,
     debug_probe_override: Option<&JsonValue>,
+    progress: Option<&mut TaskStartProgressEmitter<'_>>,
+) -> Result<JsonValue, String> {
+    task_start_from_with_target_and_edit_root_and_progress(
+        repo,
+        source,
+        intent,
+        local,
+        remote_name,
+        None,
+        explicit_edit_root,
+        debug_probe_override,
+        progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn task_start_from_with_target_and_edit_root_and_progress(
+    repo: &RepoRuntime,
+    source: &str,
+    intent: &str,
+    local: bool,
+    remote_name: Option<&str>,
+    target_line: Option<&str>,
+    explicit_edit_root: Option<&Path>,
+    debug_probe_override: Option<&JsonValue>,
     mut progress: Option<&mut TaskStartProgressEmitter<'_>>,
 ) -> Result<JsonValue, String> {
     let total_started = Instant::now();
@@ -81,6 +106,7 @@ pub(crate) fn task_start_from_with_edit_root_and_progress(
     task_start_root_preflight(repo)?;
     let source = resolve_task_start_plan_source(repo, source)?;
     let use_local = repo.task_uses_local_scope(local, remote_name)?;
+    let resolved_base_line = resolve_task_admission_target_line(repo, target_line, use_local)?;
     let remote = if use_local {
         None
     } else {
@@ -91,7 +117,14 @@ pub(crate) fn task_start_from_with_edit_root_and_progress(
             let title = derive_plan_item_task_title(&source.item_text)?;
             let intent = normalized_text(Some(intent))
                 .ok_or_else(|| "Task intent must not be empty.".to_string())?;
-            task_start_atomic_idempotency_key(repo, &source, &title, &intent, &title, "main")
+            task_start_atomic_idempotency_key(
+                repo,
+                &source,
+                &title,
+                &intent,
+                &title,
+                &resolved_base_line,
+            )
         })
         .transpose()?;
     if let Some(explicit_edit_root) = explicit_edit_root {
@@ -199,12 +232,13 @@ pub(crate) fn task_start_from_with_edit_root_and_progress(
         let plan_item_validation_elapsed = elapsed_ms(plan_item_validation_started);
 
         let nested_task_start_started = Instant::now();
-        let mut payload = task_start_with_progress(
+        let mut payload = task_start_with_target_and_progress(
             repo,
             &title,
             intent,
             local,
             remote_name,
+            Some(&resolved_base_line),
             Some(&binding.plan_id),
             Some(&binding.plan_revision_id),
             Some(&source.plan_item_ref),
@@ -314,7 +348,7 @@ fn task_start_from_remote_atomic_with_progress(
         &remote_repo_name,
         &resolved_base_line,
     )?;
-    ensure_remote_base_line_snapshot_with_task_remote(
+    let initialized_base = ensure_remote_base_line_snapshot_with_task_remote(
         repo,
         remote,
         &mut task_remote,
@@ -442,6 +476,11 @@ fn task_start_from_remote_atomic_with_progress(
         &resolved_base_line,
         false,
         Some(remote),
+        Some(
+            initialized_base["head_snapshot_id"]
+                .as_str()
+                .ok_or("Verified Remote base is missing its Snapshot")?,
+        ),
         explicit_edit_root,
         debug_probe_override,
         progress,
@@ -1167,8 +1206,9 @@ mod tests {
             "# Root [plan-ref: root]\n\n- [x] Closed. [ref: root/closed]\n- [ ] First. [ref: root/duplicate]\n- [ ] Second. [ref: root/duplicate]\n",
         );
 
+        let absolute = format!("{}#root/closed", temp.path().join("card.md").display());
         for (source, expected) in [
-            ("/tmp/card.md#root/closed", "repository-relative"),
+            (absolute.as_str(), "repository-relative"),
             ("../card.md#root/closed", "parent-directory traversal"),
             ("docs/sprints/card.txt#root/closed", "Markdown"),
             ("docs/sprints/card.md", "must use"),
@@ -1489,6 +1529,7 @@ mod tests {
             "main",
             true,
             None,
+            None,
             Some(&explicit_edit_root),
             Some(&debug_probe),
             None,
@@ -1512,6 +1553,7 @@ mod tests {
             Some(payload["change"].clone()),
             "main",
             true,
+            None,
             None,
             Some(&other_edit_root),
             Some(&debug_probe),

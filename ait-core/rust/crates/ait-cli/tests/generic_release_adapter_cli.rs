@@ -1,3 +1,5 @@
+#[path = "support/cli_result.rs"]
+mod cli_result_contract;
 use assert_cmd::Command;
 use serde_json::{json, Value};
 use std::fs;
@@ -18,7 +20,7 @@ fn run_json(root: &Path, args: &[&str]) -> Value {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    serde_json::from_slice(&output.stdout).expect("ait-cli JSON output")
+    cli_result_contract::output_data(&output)
 }
 
 // Seed imported source content; these tests validate adapter consumption, not
@@ -39,9 +41,17 @@ fn seed_adapter_snapshot(root: &Path, message: &str) -> Value {
 
 #[test]
 fn generic_release_adapter_check_and_build_are_snapshot_derived_without_release_store() {
+    for working_directory in [".", "nested component"] {
+        assert_real_binary_adapter(working_directory);
+    }
+}
+
+fn assert_real_binary_adapter(working_directory: &str) {
     let temp = TempDir::new().unwrap();
     let root = temp.path();
-    run_json(root, &["init", "--json"]);
+    run_json(root, &["init"]);
+    let component_root = root.join(working_directory);
+    fs::create_dir_all(&component_root).unwrap();
 
     let output_name = if cfg!(windows) {
         "component-bin.exe"
@@ -67,7 +77,7 @@ fn generic_release_adapter_check_and_build_are_snapshot_derived_without_release_
         "components": [{
             "id": "component",
             "ecosystem": "rust-fixture",
-            "working_directory": ".",
+            "working_directory": working_directory,
             "dependency_files": ["component.rs"],
             "commands": {
                 "test": [[rustc, "--version"]],
@@ -86,7 +96,7 @@ fn generic_release_adapter_check_and_build_are_snapshot_derived_without_release_
     )
     .unwrap();
     fs::write(
-        root.join("component.rs"),
+        component_root.join("component.rs"),
         "fn main() { println!(\"adapter smoke ok\"); }\n",
     )
     .unwrap();
@@ -104,7 +114,6 @@ fn generic_release_adapter_check_and_build_are_snapshot_derived_without_release_
             "1.2.3",
             "--line",
             "main",
-            "--json",
         ],
     );
     assert_eq!(checked["contract"], "ait.release.adapter.receipt/v1");
@@ -127,7 +136,6 @@ fn generic_release_adapter_check_and_build_are_snapshot_derived_without_release_
             "1.2.3",
             "--line",
             "main",
-            "--json",
         ],
     );
     assert_eq!(built["release_id"], checked["release_id"]);
@@ -155,6 +163,20 @@ fn generic_release_adapter_check_and_build_are_snapshot_derived_without_release_
         2
     );
     assert_eq!(built["metadata"]["build"]["license_material_count"], 2);
+    let commands = built["metadata"]["build"]["components"][0]["commands"]
+        .as_array()
+        .unwrap();
+    let smoke = commands
+        .iter()
+        .find(|command| command["phase"] == "smoke")
+        .unwrap();
+    assert_eq!(smoke["declared_argv"], json!([smoke_path]));
+    assert_eq!(smoke["argv"], json!([smoke_path]));
+    assert_eq!(smoke["status"], "pass");
+    assert!(smoke["output"]
+        .as_str()
+        .unwrap()
+        .contains("adapter smoke ok"));
     for artifact in artifacts {
         assert_eq!(artifact["sha256"].as_str().unwrap().len(), 64);
         assert!(artifact["size_bytes"].as_u64().unwrap() > 0);
@@ -166,7 +188,7 @@ fn generic_release_adapter_check_and_build_are_snapshot_derived_without_release_
 fn generic_release_adapter_emits_independent_target_receipts_for_matrix_ci() {
     let temp = TempDir::new().unwrap();
     let root = temp.path();
-    run_json(root, &["init", "--json"]);
+    run_json(root, &["init"]);
 
     let first_output = "x86_64-unknown-linux-gnu";
     let second_output = "aarch64-apple-darwin";
@@ -221,7 +243,6 @@ fn generic_release_adapter_emits_independent_target_receipts_for_matrix_ci() {
             "1.2.3",
             "--target",
             "x86_64-unknown-linux-gnu",
-            "--json",
         ],
     );
     let second = run_json(
@@ -234,7 +255,6 @@ fn generic_release_adapter_emits_independent_target_receipts_for_matrix_ci() {
             "1.2.3",
             "--target",
             "aarch64-apple-darwin",
-            "--json",
         ],
     );
     let portable = run_json(
@@ -247,7 +267,6 @@ fn generic_release_adapter_emits_independent_target_receipts_for_matrix_ci() {
             "1.2.3",
             "--target",
             "portable",
-            "--json",
         ],
     );
     assert_ne!(first["release_id"], second["release_id"]);

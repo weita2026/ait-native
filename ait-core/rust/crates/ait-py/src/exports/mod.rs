@@ -54,7 +54,7 @@ use ait_core::diagnostics::{
     normalize_plan_diagnostics_readiness_payload_json,
     normalize_plan_diagnostics_request_payload_json,
 };
-use ait_core::json_support::{json, JsonMap as Map, JsonNumber as Number, JsonValue};
+use ait_core::json_support::{json, JsonNumber as Number, JsonValue};
 use ait_core::object_diff::{
     artifact_blob_id, diff_snapshot_manifests, snapshot_diff_from_manifests,
     DEFAULT_SNAPSHOT_DIFF_MAX_BYTES,
@@ -215,12 +215,7 @@ use ait_core::workflow_closeout_facts::{
     workflow_landed_facts as build_rust_workflow_landed_facts,
     workflow_ready_facts as build_rust_workflow_ready_facts,
 };
-use ait_core::workflow_closeout_read_model::{
-    project_workflow_land_full_read_model as project_rust_workflow_land_full_read_model,
-    project_workflow_land_phase_read_model as project_rust_workflow_land_phase_read_model,
-    project_workflow_landed_read_model as project_rust_workflow_landed_read_model,
-    project_workflow_ready_read_model as project_rust_workflow_ready_read_model,
-};
+use ait_core::workflow_closeout_read_model::project_workflow_land_phase_read_model as project_rust_workflow_land_phase_read_model;
 use ait_core::workflow_closeout_remote::{
     workflow_remote_action_mutation_receipts as rust_workflow_remote_action_mutation_receipts,
     workflow_remote_mutation_receipt as rust_workflow_remote_mutation_receipt,
@@ -246,34 +241,87 @@ use pyo3::exceptions::{PyFileNotFoundError, PyKeyError, PyRuntimeError, PyValueE
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyBool, PyBytes, PyDict, PyList, PyTuple};
 use pyo3::wrap_pyfunction;
-use sha2::{Digest, Sha256};
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 mod task_workflow_shell_support;
 
-use self::task_workflow_shell_support::{
-    effective_task_review as rust_effective_task_review,
-    task_review_enabled as rust_task_review_enabled,
-    workflow_closeout_wait_hint as rust_workflow_closeout_wait_hint,
-    workflow_land_command_hints as rust_workflow_land_command_hints,
-    workflow_ready_command_hints as rust_workflow_ready_command_hints,
-};
-
 include!("remote_clients.rs");
 include!("agent_runtime.rs");
 include!("plan_http.rs");
 include!("task_workflow.rs");
+include!("binding_operations.rs");
+include!("binding_plans.rs");
+include!("binding_workflows.rs");
+include!("binding_snapshots.rs");
+include!("binding_lines.rs");
+include!("binding_repositories.rs");
+include!("binding_changes.rs");
+include!("binding_stash.rs");
+include!("binding_tags.rs");
+include!("binding_review.rs");
+include!("binding_governance.rs");
+include!("binding_inspection.rs");
+include!("binding_sync.rs");
+include!("binding_worktrees.rs");
+include!("binding_git.rs");
+include!("binding_maintenance.rs");
+include!("binding_source_cache.rs");
+include!("binding_release.rs");
+include!("binding_external.rs");
+include!("binding_binary_db.rs");
+include!("binding_recovery.rs");
+include!("binding_team.rs");
+include!("binding_output.rs");
 include!("plan_store.rs");
 include!("workflow_policy.rs");
 include!("plan_filesystem_storage.rs");
 include!("render_parse.rs");
 include!("registration.rs");
+include!("cli_result.rs");
+include!("binding_cli_completions.rs");
 
 #[cfg(test)]
 mod callback_boundary_tests {
     const EXPORT_SOURCES: &[(&str, &str)] = &[
+        ("binding_recovery.rs", include_str!("binding_recovery.rs")),
+        ("binding_binary_db.rs", include_str!("binding_binary_db.rs")),
+        ("binding_external.rs", include_str!("binding_external.rs")),
+        ("binding_team.rs", include_str!("binding_team.rs")),
+        ("binding_release.rs", include_str!("binding_release.rs")),
+        ("binding_output.rs", include_str!("binding_output.rs")),
+        (
+            "binding_operations.rs",
+            include_str!("binding_operations.rs"),
+        ),
+        ("binding_plans.rs", include_str!("binding_plans.rs")),
+        ("binding_workflows.rs", include_str!("binding_workflows.rs")),
+        ("binding_snapshots.rs", include_str!("binding_snapshots.rs")),
+        ("binding_lines.rs", include_str!("binding_lines.rs")),
+        ("binding_changes.rs", include_str!("binding_changes.rs")),
+        ("binding_stash.rs", include_str!("binding_stash.rs")),
+        ("binding_tags.rs", include_str!("binding_tags.rs")),
+        ("binding_review.rs", include_str!("binding_review.rs")),
+        (
+            "binding_governance.rs",
+            include_str!("binding_governance.rs"),
+        ),
+        (
+            "binding_inspection.rs",
+            include_str!("binding_inspection.rs"),
+        ),
+        ("binding_sync.rs", include_str!("binding_sync.rs")),
+        ("binding_worktrees.rs", include_str!("binding_worktrees.rs")),
+        ("binding_git.rs", include_str!("binding_git.rs")),
+        (
+            "binding_maintenance.rs",
+            include_str!("binding_maintenance.rs"),
+        ),
+        (
+            "binding_repositories.rs",
+            include_str!("binding_repositories.rs"),
+        ),
         ("agent_runtime.rs", include_str!("agent_runtime.rs")),
         (
             "plan_filesystem_storage.rs",

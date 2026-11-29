@@ -69,7 +69,7 @@ async fn retained_reprepare_rejects_foreign_uid_root_even_when_server_can_write(
     no_publication(&state);
 }
 
-fn reopen(root: &FsPath) -> (ServerState, Router) {
+pub(super) fn reopen(root: &FsPath) -> (ServerState, Router) {
     let runtime = Arc::new(
         OperationalBinaryRuntime::open_generation(
             root.join("generation"),
@@ -250,7 +250,12 @@ async fn package_restart_reprepares_same_sealed_mode_with_new_ci_and_agent_revie
     assert!(!finish(&app, &old_identity).await.0.is_success());
     let (status, accepted_reprepare) = upload(&app, &[], &hash, Some(old_job as u32)).await;
     assert_eq!(status, StatusCode::CONFLICT, "{accepted_reprepare}");
-    assert!(accepted_reprepare.to_string().contains("exact readback"));
+    assert!(
+        accepted_reprepare
+            .to_string()
+            .contains("Original package source is unavailable"),
+        "{accepted_reprepare}"
+    );
     assert_eq!(counts(&state), accepted);
     assert_eq!(records(&state).len(), 2);
 }

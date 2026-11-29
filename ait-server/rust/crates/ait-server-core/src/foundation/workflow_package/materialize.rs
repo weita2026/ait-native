@@ -16,6 +16,28 @@ pub trait WorkflowPackageBaseContent {
     fn blob(&self, id: &str) -> Result<Vec<u8>, String>;
 }
 
+struct SealedTestedContent;
+
+impl WorkflowPackageBaseContent for SealedTestedContent {
+    fn snapshot(&self, id: &str) -> Result<Value, String> {
+        Err(format!("Mixed package is missing its tested Snapshot {id}"))
+    }
+
+    fn root_tree(&self, pack: &str, _ordinal: u32) -> Result<String, String> {
+        Err(format!("Mixed package is missing tested root pack {pack}"))
+    }
+
+    fn tree(&self, id: &str) -> Result<Value, String> {
+        Err(format!("Mixed package is missing tested Tree {id}"))
+    }
+
+    fn blob(&self, id: &str) -> Result<Vec<u8>, String> {
+        Err(format!(
+            "Mixed package is missing tested Blob or delta base {id}"
+        ))
+    }
+}
+
 struct FileEntry {
     path: String,
     mode: String,
@@ -39,6 +61,19 @@ impl WorkflowPackage {
         base: &impl WorkflowPackageBaseContent,
     ) -> Result<(), String> {
         self.manifest.validate()?;
+        match self.manifest.format()? {
+            PackageFormat::V1 => self.materialize_final_tree_with_base(destination, base),
+            PackageFormat::V2 => {
+                self.materialize_final_tree_with_base(destination, &SealedTestedContent)
+            }
+        }
+    }
+
+    fn materialize_final_tree_with_base(
+        &self,
+        destination: &Path,
+        base: &impl WorkflowPackageBaseContent,
+    ) -> Result<(), String> {
         let mut cache = self.prepare_read_cache()?;
         let revision = &self.manifest.revision_snapshot_id;
         let snapshot = match self
@@ -125,7 +160,7 @@ impl WorkflowPackage {
             self.manifest.base_snapshot_id.clone(),
             self.manifest.revision_snapshot_id.clone(),
         ]);
-        for entry in &self.manifest.history_entries {
+        for entry in self.manifest.publication_entries() {
             required.insert(entry.pre_land_target_snapshot_id.clone());
             required.insert(entry.landed_snapshot_id.clone());
             required.extend(

@@ -242,7 +242,9 @@ where
             .line_by_name(&read, &line_name)
             .map_err(binary_native_repository_store_error)?;
         let current_value = match current.as_ref() {
-            Some((_, record)) => Some(self.canonical_line_value(&read, &line_name, record)?),
+            Some((index, record)) => {
+                Some(self.canonical_line_value(&read, *index, &line_name, record)?)
+            }
             None => None,
         };
         let current_head = current_value.as_ref().and_then(binary_line_head);
@@ -261,6 +263,17 @@ where
             return Err(NativeRepositoryError::bad_request(format!(
                 "Line {line_name} is archived and cannot move"
             )));
+        }
+
+        require_remote_sync_line_update_authority(
+            &self.default_line,
+            &line_name,
+            current_head.as_deref(),
+            head_snapshot_id.as_deref(),
+        )?;
+        if current.is_some() && current_head == head_snapshot_id {
+            drop(read);
+            return self.get_line(repo_name, &line_name);
         }
 
         drop(read);
@@ -923,6 +936,9 @@ where
             let actor_index_plus1 = workflow
                 .request_actor_in_write(&tx, request_object)
                 .map_err(NativeRepositoryError::bad_request)?;
+            if let Some((line_name, request)) = &line_update {
+                self.require_public_line_update_in_write(&tx, line_name, request)?;
+            }
             let capture_was_existing = match capture_binding {
                 Some(binding) => self
                     .content_snapshots()

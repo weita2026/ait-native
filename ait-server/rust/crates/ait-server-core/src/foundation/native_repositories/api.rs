@@ -534,8 +534,10 @@ pub struct LineUpdateRequest {
     pub expected_head_snapshot_id: Option<String>,
 }
 
+/// Public sync may initialize or replay a ref; only Task finish advances it.
+/// Retain the default-Line argument for existing callers, without a name exemption.
 pub fn require_remote_sync_line_update_authority(
-    default_line: &str,
+    _default_line: &str,
     line_name: &str,
     current_head_snapshot_id: Option<&str>,
     requested_head_snapshot_id: Option<&str>,
@@ -546,14 +548,12 @@ pub fn require_remote_sync_line_update_authority(
     let requested_head_snapshot_id = requested_head_snapshot_id
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    if line_name != default_line
-        || current_head_snapshot_id.is_none()
-        || current_head_snapshot_id == requested_head_snapshot_id
+    if current_head_snapshot_id.is_none() || current_head_snapshot_id == requested_head_snapshot_id
     {
         return Ok(());
     }
     Err(NativeRepositoryError::conflict(format!(
-        "GOVERNED_TARGET_LINE_REQUIRES_LAND: public remote sync cannot move initialized default \
+        "GOVERNED_TARGET_LINE_REQUIRES_LAND: public remote sync cannot move initialized \
          Line `{line_name}` from `{current}` to `{requested}`. Upload immutable repository \
          content without a Line update, prepare the history promotion, and use authoritative \
          remote Task Land.",

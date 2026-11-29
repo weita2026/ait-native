@@ -34,14 +34,30 @@ fn assert_local_package_contract(count: usize, empty_remote: bool) -> Result<(),
     let ready = json_output(
         root,
         &[
-            "workflow", "ready", task, "--apply", "--remote", "origin", "--json", "--full",
+            "workflow",
+            "ready",
+            task,
+            "--apply",
+            "--remote",
+            "origin",
+            "--summary",
+            "Verify the final snapshot publication package",
         ],
     )?;
     if ready["next_action"]["code"] != "done" {
         return Err(format!("package ready did not pass: {ready}"));
     }
-    let identity = ready["expected_identity"].clone();
-    ait_core::workflow_expected_identity::PackageWorkflowExpectedIdentity::from_value(&identity)?;
+    let identity = match crate::cli_result::read_process_identity(
+        ready["expected_identity"].to_string().as_bytes(),
+    )? {
+        ait_core::workflow_expected_identity::WorkflowProcessExpectedIdentityInput::Package(identity) => {
+            identity.to_value()
+        }
+        ait_core::workflow_expected_identity::WorkflowProcessExpectedIdentityInput::PackageBound(identity) => {
+            identity.native_identity().to_value()
+        }
+        _ => return Err("Package preparation returned a non-package process pin".into()),
+    };
     {
         let state = remote.state.lock().unwrap();
         let manifest = state
@@ -89,8 +105,6 @@ fn assert_local_package_contract(count: usize, empty_remote: bool) -> Result<(),
             "Fixture Bot",
             "--review-message",
             message,
-            "--json",
-            "--full",
         ],
     )?;
     if finished["next_action"]["code"] != "done"
@@ -186,8 +200,7 @@ fn create_local_lands(root: &Path, local_land_count: usize) -> Result<LocalLandH
         let started = json_output(
             root,
             &[
-                "task", "start", "--title", &title, "--intent", &intent, "--local", "--json",
-                "--full",
+                "task", "start", "--title", &title, "--intent", &intent, "--local",
             ],
         )?;
         let task_id = string_field(&started, "task_id")
@@ -213,18 +226,16 @@ fn create_local_lands(root: &Path, local_land_count: usize) -> Result<LocalLandH
                 &task_id,
                 "--message",
                 &format!("local history snapshot {ordinal}"),
-                "--json",
             ],
         )?;
-        let snapshot_id = string_field(&snapshot, "snapshot_id")
-            .ok_or_else(|| format!("local snapshot {ordinal} did not return snapshot_id"))?;
-        let local_land = json_output(
-            &worktree_path,
-            &["task", "finish", &task_id, "--local", "--json", "--full"],
+        let snapshot_id = crate::commit_identity::native_commit_id(
+            &string_field(&snapshot, "commit_id")
+                .ok_or_else(|| format!("local commit {ordinal} did not return commit_id"))?,
         )?;
+        let local_land = json_output(&worktree_path, &["task", "finish", &task_id, "--local"])?;
         if string_field(&local_land, "apply_status").as_deref() != Some("done") {
             return Err(format!(
-                "local Task Land {ordinal} did not complete: {}",
+                "local Task finish {ordinal} did not complete: {}",
                 encode_value_or(&local_land, "{}")
             ));
         }

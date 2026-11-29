@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   copyFile,
+  cp,
   lstat,
   mkdir,
   mkdtemp,
@@ -85,9 +86,9 @@ async function hostPayload() {
   return payloads[0];
 }
 
-function packagerArgs(action, payload, addon, outputRoot) {
+function packagerArgs(action, payload, addon, outputRoot, packager = PACKAGER) {
   return [
-    PACKAGER,
+    packager,
     action,
     "--target",
     payload.target,
@@ -100,15 +101,26 @@ function packagerArgs(action, payload, addon, outputRoot) {
   ];
 }
 
-test("ait-node builds and packages one exact direct addon for its native target", async (context) => {
+test("the packager accepts a CMT source pin and writes the stored SNP identity", async (context) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "ait-node-addon-pack-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const payload = await hostPayload();
   const outputRoot = path.join(root, "output");
+  const source = path.join(root, "source");
+  await mkdir(source);
+  for (const entry of ["release", "scripts", "src", "lib", "package.json", "LICENSE", "NOTICE"]) {
+    await cp(path.join(ROOT, entry), path.join(source, entry), { recursive: true });
+  }
+  const contractPath = path.join(source, "lib", "npm-payload-contract.json");
+  const contract = JSON.parse(await readFile(contractPath, "utf8"));
+  const sourceRow = contract.payloads.find((row) => row.target === payload.target);
+  sourceRow.binding_snapshot = `CMT-${payload.binding_snapshot.slice(4)}`;
+  await writeFile(contractPath, JSON.stringify(contract));
+  const packager = path.join(source, "release", "npm-payload-package.mjs");
 
   const checked = run(
     process.execPath,
-    packagerArgs("check", payload, LOCAL_ADDON, outputRoot),
+    packagerArgs("check", payload, LOCAL_ADDON, outputRoot, packager),
   );
   assert.equal(checked.status, 0, checked.stderr);
   const checkResult = JSON.parse(checked.stdout);
@@ -118,7 +130,7 @@ test("ait-node builds and packages one exact direct addon for its native target"
 
   const built = run(
     process.execPath,
-    packagerArgs("build", payload, LOCAL_ADDON, outputRoot),
+    packagerArgs("build", payload, LOCAL_ADDON, outputRoot, packager),
   );
   assert.equal(built.status, 0, built.stderr);
   const buildResult = JSON.parse(built.stdout);
@@ -204,13 +216,25 @@ test("ait-node builds and packages one exact direct addon for its native target"
 
   const smoke = run(process.execPath, [
     "-e",
-    "const addon = require(process.argv[1]); process.stdout.write(addon.bindingInfoJson());",
+    [
+      "const assert = require('node:assert/strict');",
+      "const addon = require(process.argv[1]);",
+      "for (const [name, args] of [",
+      "  ['agentWorkerCapabilitiesJson', []],",
+      "  ['agentManagementJson', ['not JSON']],",
+      "  ['agentWorkerTransactionJson', ['not JSON']],",
+      "]) {",
+      "  assert.throws(() => addon[name](...args), (error) => error instanceof Error && error.message.includes('Chat integrations are retired in AIT 1.2.0'));",
+      "}",
+      "process.stdout.write(addon.bindingInfoJson());",
+    ].join("\n"),
     packageRoot,
   ]);
   assert.equal(smoke.status, 0, smoke.stderr);
   const info = JSON.parse(smoke.stdout);
   assert.equal(info.node_binding, "napi");
   assert.equal(info.process_transport_allowed, false);
+  assert.deepEqual(info.supported_surfaces, ["ait-core"]);
 });
 
 test("npm admits a glibc optional package and omits it for musl", async (context) => {
@@ -357,7 +381,7 @@ test("packager rejects missing addon, drift, wrong target, and a non-addon", asy
     packagerArgs("check", payload, textPath, outputRoot),
   );
   assert.notEqual(nonAddon.status, 0);
-  assert.match(nonAddon.stderr, /cannot be loaded/);
+  assert.match(nonAddon.stderr, /must declare a loadable native image/);
 });
 
 test("packager rejects a symlinked built addon", { skip: process.platform === "win32" }, async (context) => {
@@ -373,4 +397,15 @@ test("packager rejects a symlinked built addon", { skip: process.platform === "w
   );
   assert.notEqual(linked.status, 0);
   assert.match(linked.stderr, /regular non-symlink file/);
+});
+
+test("packager rejects a standalone native image before addon loading", async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ait-node-executable-input-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const disguised = path.join(root, "ait_napi.node");
+  await copyFile(process.platform === "darwin" ? "/usr/bin/true" : process.execPath, disguised);
+  const result = run(process.execPath, packagerArgs("check", await hostPayload(), disguised, root));
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /standalone .* executable is forbidden|process entrypoint is forbidden/);
+  assert.doesNotMatch(result.stderr, /dlopen|Module did not self-register/);
 });

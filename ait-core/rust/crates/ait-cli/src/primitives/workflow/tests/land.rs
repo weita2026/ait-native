@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn ai_only_code_review_uses_existing_policy_semantics() {
+    let mut patchset = json!({
+        "author_mode":"ai_only_experimental",
+        "diff_stats":{"paths":{"modified":["src/lib.rs"]}}
+    });
+    assert!(workflow_requires_code_review_summary(
+        Some(&patchset),
+        None,
+        None
+    ));
+    assert!(!workflow_requires_code_review_summary(
+        Some(&patchset),
+        None,
+        Some(&json!({"effective_requirements":{"require_code_review_summary":false}})),
+    ));
+    patchset["author_mode"] = json!("human_only");
+    assert!(!workflow_requires_code_review_summary(
+        Some(&patchset),
+        None,
+        None
+    ));
+}
+
+#[test]
 fn review_lane_counts_keep_bot_and_user_actors_distinct_without_requiring_humans() {
     let summary = json!({"reviews":[
         {"patchset_id":"P-1","reviewer":"Einstein","reviewer_kind":"user","action":"task_approve"},
@@ -553,7 +577,7 @@ fn workflow_land_remote_state_accepts_read_capability_traits() {
         )]),
         lines: BTreeMap::from([(
             "main".into(),
-            json!({"line_name":"main","head_snapshot_id":"SNP-BASE"}),
+            json!({"repo_name":"fixture-ait","line_name":"main","line_id":"LNE-0000002A","head_snapshot_id":"SNP-BASE","status":"active","archived_at":null}),
         )]),
         ..Default::default()
     };
@@ -584,6 +608,25 @@ fn workflow_land_remote_state_accepts_read_capability_traits() {
         )
         .unwrap();
         assert_eq!(state["landed"], false);
+        assert_eq!(state["target_line_id"], "LNE-0000002A");
+        let projected = project_workflow_land_full_read_model(
+            &workflow_land_full_facts(&state).unwrap(),
+            &json!({}),
+            &json!({"value":false}),
+            false,
+        )
+        .unwrap();
+        assert_eq!(projected["target_line"], "main");
+        assert_eq!(projected["target_line_id"], "LNE-0000002A");
+        let ready = project_workflow_ready_read_model(
+            &workflow_ready_facts(&projected).unwrap(),
+            &json!({}),
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        assert_eq!(ready["target_line_id"], "LNE-0000002A");
         assert_eq!(state["resolved_change_id"], "C-01");
         assert_eq!(state["resolved_change_ref"], change);
         assert_eq!(state["patchset_source"], "task_latest");
@@ -599,6 +642,27 @@ fn workflow_land_remote_state_accepts_read_capability_traits() {
     assert!(tasks.change_detail_requests.is_empty());
     assert!(remote.ci_status_requests.is_empty());
     assert_eq!(remote.review_requests.len(), 2);
+    tasks
+        .lines
+        .get_mut("main")
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("line_id");
+    let missing_target = workflow_land_remote_state_with_remotes(
+        &mut tasks,
+        &mut remote,
+        "fixture-ait",
+        Some(change),
+        None,
+        false,
+    )
+    .unwrap();
+    assert!(missing_target["target_line_id"].is_null());
+    assert!(missing_target["target_binding_error"]
+        .as_str()
+        .unwrap()
+        .contains("TARGET_BINDING_UNAVAILABLE"));
     remote.patchsets.get_mut(id).unwrap()["ci"] =
         json!({"run_seq":2,"completed_at_s":0,"tests_status":"pending","suite_result_count":0});
     remote.ci_statuses.insert(id.into(),json!({"contract":"ait.server.patchset_ci.readiness.v2","projection":"readiness","repo_name":"fixture-ait","patchset_id":id,"task_id":task,"change_id":"C-01","change_ref":change,"available":true,"tests_status":"pending","ci_run_seq":2,"ci_completed_at_s":0,"selected_suite_ids":["rust_core"],"suite_result_count":0,"blocking_failure_count":0,"has_runnable_evidence":true,"recent_limit_applied":10,"latest_job":{"job_type":"patchset.ci","state":"running"},"recent_jobs":[]}));
@@ -676,6 +740,11 @@ fn workflow_land_remote_state_landed_change_short_circuits_closeout_reads() {
     )
     .unwrap();
     assert_eq!(state["landed"], true);
+    assert_eq!(state["target_line_id"], "LNE-00000001");
+    let projected =
+        project_workflow_landed_read_model(&workflow_landed_facts(&state).unwrap(), &json!({}))
+            .unwrap();
+    assert_eq!(projected["target_line_id"], "LNE-00000001");
     assert_eq!(state["patchset_source"], "accepted_task_receipt");
     assert_eq!(state["patchset"]["patchset_id"], id);
     assert_eq!(
@@ -861,7 +930,7 @@ fn workflow_land_record_code_review_summary_accepts_patchset_and_review_traits()
 }
 
 #[test]
-fn aggregate_correction_refresh_preserves_ancestry_instead_of_ordinary_rebase() {
+fn aggregate_correction_refresh_holds_unproved_sources_and_preserves_ancestry() {
     let patchset =
         json!({"patchset_id":"RCT-1/C-01/P-02","source_kind":"history_promotion_aggregate"});
     let retarget =
@@ -879,8 +948,11 @@ fn aggregate_correction_refresh_preserves_ancestry_instead_of_ordinary_rebase() 
         WorkflowPatchsetHeadRelation::CurrentDescendsFromPatchset,
     )
     .unwrap();
-    assert_eq!(result["reason_code"], "aggregate_correction");
-    assert_eq!(result["republish_allowed"], true);
+    assert_eq!(
+        result["reason_code"],
+        "aggregate_correction_source_unavailable"
+    );
+    assert_eq!(result["republish_allowed"], false);
     assert_eq!(result["rebase_required"], false);
     let stale = workflow_patchset_refresh_context(
         Some(&patchset),
@@ -976,100 +1048,4 @@ fn aggregate_correction_command_hints_use_guarded_ready_in_retargeted_worktree()
         Some(&retarget),
     );
     assert_eq!(normal["publish_command"], "ait worktree rebase --onto main");
-}
-
-#[test]
-fn aggregate_correction_rejects_inferred_change_ownership_and_foreign_evidence() {
-    use super::super::local_completion::workflow_aggregate_correction_owner_matches;
-    use crate::primitives::workspace::bound_worktree_snapshot_ownership_rows_with_snapshot_store;
-    use crate::primitives::worktree::create_local_line_with_line_store;
-    let temp = tempdir().unwrap();
-    init_repo(&InitRequest {
-        root: temp.path().to_path_buf(),
-        name: Some("fixture-ait".to_string()),
-        default_line: "main".to_string(),
-        policy_profile: "prototype".to_string(),
-        default_author_mode: "ai_with_human_review".to_string(),
-        default_model: None,
-        repair_existing: false,
-    })
-    .unwrap();
-    fs::write(temp.path().join("source.txt"), "original").unwrap();
-    let base = create_local_snapshot(
-        temp.path().to_str().unwrap(),
-        "fixture-ait",
-        "main",
-        Some("base"),
-        false,
-    )
-    .unwrap();
-    let base_id = required_string_field(&base, "snapshot_id").unwrap();
-    let repo = RepoRuntime::discover_from_path(temp.path()).unwrap();
-    let line = "feature/rct-1";
-    create_local_line_with_line_store(
-        &repo.line_store().unwrap(),
-        line,
-        Some(&base_id),
-        "2026-10-15T00:00:00Z",
-    )
-    .unwrap();
-    fs::write(temp.path().join("source.txt"), "correction").unwrap();
-    let snapshot = create_local_snapshot(
-        temp.path().to_str().unwrap(),
-        "fixture-ait",
-        line,
-        Some("correction"),
-        false,
-    )
-    .unwrap();
-    let id = required_string_field(&snapshot, "snapshot_id").unwrap();
-    let metadata = CurrentWorktreeMetadata {
-        name: "rct-1".to_string(),
-        bound_task_id: Some("RCT-1".to_string()),
-        bound_change_id: Some("C-01".to_string()),
-        bound_change_ref: Some("RCT-1/C-01".to_string()),
-        fork_snapshot_id: Some(base_id),
-        ..Default::default()
-    };
-    let rows = bound_worktree_snapshot_ownership_rows_with_snapshot_store(
-        &repo
-            .local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(
-                &repo.workspace_root(),
-            )
-            .unwrap(),
-        &[id],
-        &metadata,
-        line,
-    )
-    .unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["change_id"], JsonValue::Null);
-    let matches = |owner: &JsonValue| {
-        workflow_aggregate_correction_owner_matches(
-            owner,
-            "RCT-1",
-            Some("RCT-1/C-01"),
-            "rct-1",
-            line,
-        )
-    };
-    assert!(!matches(&rows[0]));
-    for (field, value) in [
-        ("task_id", "RCT-2"),
-        ("change_id", "C-02"),
-        ("change_id", "RCT-2/C-01"),
-        ("worktree_name", "rct-2"),
-        ("line_name", "feature/rct-2"),
-        ("ownership_source", "durable_snapshot_binding"),
-    ] {
-        let mut foreign = rows[0].clone();
-        foreign[field] = json!(value);
-        assert!(!matches(&foreign), "accepted foreign {field}={value}");
-    }
-    for change in ["C-01", "RCT-1/C-01"] {
-        let mut durable = rows[0].clone();
-        durable["change_id"] = json!(change);
-        durable["ownership_source"] = json!("durable_snapshot_binding");
-        assert!(matches(&durable));
-    }
 }

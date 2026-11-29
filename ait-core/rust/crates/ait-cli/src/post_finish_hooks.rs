@@ -432,7 +432,7 @@ pub fn run_post_finish_hooks(
             "on_failure".to_string(),
             JsonValue::String(hook.on_failure.as_str().to_string()),
         );
-        let failed = match command.output() {
+        let failed = match crate::child_output::output(&mut command, "post_finish_hook") {
             Ok(output) => {
                 let exit_code = output.status.code();
                 let succeeded = output.status.success();

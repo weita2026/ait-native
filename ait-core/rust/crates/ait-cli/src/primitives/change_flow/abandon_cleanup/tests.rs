@@ -145,6 +145,53 @@ impl Fixture {
 }
 
 #[test]
+fn config_ownership_blocks_cleanup_then_retry_publishes_binding_on_the_same_inode() {
+    use std::os::unix::fs::MetadataExt;
+    for exclusive in [false, true] {
+        let f = Fixture::new(true);
+        let path = f.root.root.join(".ait/config.json");
+        update_root_config(&f.root, |config| {
+            config.insert("worktree_name".into(), json!(f.name));
+            config.insert("publication_extension".into(), json!({"keep":true}));
+        })
+        .unwrap();
+        let original = fs::read(&path).unwrap();
+        let metadata = fs::metadata(&path).unwrap();
+        let inode = (metadata.dev(), metadata.ino());
+        let lease = crate::config_surface::lock_root_config(&f.root, exclusive).unwrap();
+        let partial = task_abandon_with_closeout(&f.root, &f.task, true, None).unwrap();
+        assert_eq!(partial["task_id"], f.task);
+        assert_eq!(partial["status"], "abandoned");
+        assert_eq!(partial["already_abandoned"], false);
+        assert_eq!(partial["bound_worktree_cleanup"]["status"], "failed");
+        assert_eq!(
+            partial["next_action"]["code"],
+            "resume_task_abandon_cleanup"
+        );
+        let error = partial["bound_worktree_cleanup"]["error"].as_str().unwrap();
+        assert!(error.contains("operation_busy"), "{error}");
+        assert!(f.worktree.root.join("uncaptured.txt").exists());
+        let closed = f.task_record();
+        assert_eq!(closed["status"], "abandoned");
+        assert_eq!(
+            ait_core::repo_state_json::read_root_config_bytes(&path).unwrap(),
+            original
+        );
+        drop(lease);
+        let retried = task_abandon(&f.root, &f.task, true, None).unwrap();
+        assert_eq!(retried["already_abandoned"], true);
+        assert_eq!(retried["bound_worktree_cleanup"]["status"], "removed");
+        f.assert_removed();
+        assert_eq!(f.task_record(), closed);
+        let config = read_json_value(&path);
+        assert!(config.get("worktree_name").is_none());
+        assert_eq!(config["publication_extension"], json!({"keep":true}));
+        let metadata = fs::metadata(&path).unwrap();
+        assert_eq!((metadata.dev(), metadata.ino()), inode);
+    }
+}
+
+#[test]
 fn clean_and_dirty_owned_roots_are_removed_from_canonical_or_target_context() {
     for dirty in [false, true] {
         for from_target in [false, true] {
@@ -239,15 +286,19 @@ fn explicit_manual_and_merge_rebase_guards_remain_visible_after_close() {
             "rebase" => f.overlay("rebase_state", json!("conflicted")),
             _ => unreachable!(),
         }
-        let error = task_abandon(&f.root, &f.task, true, None).unwrap_err();
-        assert!(
-            error.contains("is abandoned") && error.contains("cleanup is incomplete"),
-            "{error}"
-        );
+        let partial = task_abandon_with_closeout(&f.root, &f.task, true, None).unwrap();
+        assert_eq!(partial["task_id"], f.task);
+        assert_eq!(partial["status"], "abandoned");
+        assert_eq!(partial["bound_worktree_cleanup"]["status"], "failed");
+        let error = partial["bound_worktree_cleanup"]["error"].as_str().unwrap();
+        assert!(!error.is_empty());
         assert_eq!(f.task_record()["status"], "abandoned");
         assert!(f.worktree.root.join("uncaptured.txt").is_file());
         let closed = f.task_record();
-        assert!(task_abandon(&f.root, &f.task, true, None).is_err());
+        let repeated = task_abandon_with_closeout(&f.root, &f.task, true, None).unwrap();
+        assert_eq!(repeated["status"], "abandoned");
+        assert_eq!(repeated["already_abandoned"], true);
+        assert_eq!(repeated["bound_worktree_cleanup"]["status"], "failed");
         assert_eq!(f.task_record(), closed);
     }
 }
@@ -282,16 +333,19 @@ fn cargo_process_blocks_cleanup_after_close_and_retry_only_finishes_cleanup() {
         .open(cache.join(".ait-ci-build-lease"))
         .unwrap();
     lease.lock_exclusive().unwrap();
-    let error = task_abandon(&f.root, &f.task, true, None).unwrap_err();
-    assert!(
-        error.contains("cleanup is incomplete") && error.contains("active"),
-        "{error}"
-    );
+    let partial = task_abandon_with_closeout(&f.root, &f.task, true, None).unwrap();
+    assert_eq!(partial["task_id"], f.task);
+    assert_eq!(partial["status"], "abandoned");
+    assert_eq!(partial["bound_worktree_cleanup"]["status"], "failed");
+    let error = partial["bound_worktree_cleanup"]["error"].as_str().unwrap();
+    assert!(error.contains("active"), "{error}");
     assert_eq!(f.task_record()["status"], "abandoned");
     assert!(f.worktree.root.join("uncaptured.txt").exists());
     let closed = f.task_record();
     FileExt::unlock(&lease).unwrap();
-    task_abandon(&f.root, &f.task, true, None).unwrap();
+    let retried = task_abandon(&f.root, &f.task, true, None).unwrap();
+    assert_eq!(retried["already_abandoned"], true);
+    assert_eq!(retried["bound_worktree_cleanup"]["status"], "removed");
     f.assert_removed();
     assert_eq!(f.task_record(), closed);
 }
@@ -337,6 +391,20 @@ fn changed_owner_after_close_and_other_terminal_outcomes_never_delete_roots() {
     assert!(prepared.finish(&f.root).is_err());
     assert!(f.worktree.root.join("uncaptured.txt").exists());
     drop(prepared);
+    let closed = f.task_record();
+    let partial = task_abandon_with_closeout(&f.root, &f.task, true, None).unwrap();
+    assert_eq!(partial["task_id"], f.task);
+    assert_eq!(partial["status"], "abandoned");
+    assert_eq!(partial["already_abandoned"], true);
+    assert_eq!(partial["bound_worktree_cleanup"]["status"], "failed");
+    assert_eq!(f.task_record(), closed);
+    assert!(f.worktree.root.join("uncaptured.txt").exists());
+    f.overlay("bound_task_id", json!(f.task));
+    let retried = task_abandon(&f.root, &f.task, true, None).unwrap();
+    assert_eq!(retried["already_abandoned"], true);
+    assert_eq!(retried["bound_worktree_cleanup"]["status"], "removed");
+    f.assert_removed();
+    assert_eq!(f.task_record(), closed);
     for status in ["completed", "canceled"] {
         let f = Fixture::new(true);
         TaskStore::close_task(&f.root.task_store().unwrap(), &f.task, status).unwrap();

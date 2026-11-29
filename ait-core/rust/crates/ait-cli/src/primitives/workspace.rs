@@ -187,7 +187,7 @@ pub(super) fn current_worktree_snapshot_binding(
         }
     }
     if writable.len() != 1 {
-        return Err(format!("Task {task_id} has no unambiguous writable work record for this Snapshot. Inspect `ait task audit {task_id} --json` before creating a checkpoint."));
+        return Err(format!("Task {task_id} has no unambiguous writable work record for this Snapshot. Inspect `ait task audit {task_id}` before creating a checkpoint."));
     }
     validated_snapshot_binding(repo, task_id, &writable[0])
 }
@@ -414,8 +414,13 @@ fn snapshot_create_with_binding(
     message: Option<&str>,
     binding: Option<(ait_core::workflow_binary_db::SnapshotWorkflowBinding, bool)>,
 ) -> Result<JsonValue, String> {
+    let mut target_binding = binding
+        .as_ref()
+        .filter(|(_, local)| *local)
+        .map(|(binding, _)| local_task_target_binding(repo, &binding.task_id))
+        .transpose()?;
     guard_no_active_line_merge(repo, None, "creating a Snapshot")?;
-    guard_no_planning_only_artifact_drift(repo, "ait snapshot create")?;
+    guard_no_planning_only_artifact_drift(repo, "ait commit")?;
     let workspace_root = repo.workspace_root();
     let line_name = repo.current_line_name()?;
     let expected_head = local_line_head_snapshot_id(repo, &line_name)?;
@@ -453,6 +458,10 @@ fn snapshot_create_with_binding(
                 json!(normalized_text(Some(&binding.change_id))),
             );
         }
+    }
+    if let Some(target) = target_binding.as_mut() {
+        target["source_snapshot_id"] = snapshot["snapshot_id"].clone();
+        snapshot["binding"] = target.clone();
     }
     repo.set_worktree_materialized_snapshot(string_field(&snapshot, "snapshot_id").as_deref())
         .map_err(|error| if remote.is_some() { format!("SNAPSHOT_CAPTURE_PARTIAL: remote {} committed; materialized cursor update failed: {error}", snapshot["snapshot_id"]) } else { error })?;
@@ -633,7 +642,7 @@ pub fn snapshot_create_explicit(
         );
     }
     guard_no_active_line_merge(repo, None, "creating a Snapshot")?;
-    guard_no_planning_only_artifact_drift(repo, "ait snapshot create")?;
+    guard_no_planning_only_artifact_drift(repo, "ait commit")?;
     let workspace_root = repo.workspace_root();
     let line_name =
         normalized_text(Some(line_name)).ok_or_else(|| "line_name is required".to_string())?;
@@ -964,7 +973,7 @@ pub(super) fn local_snapshot_chain_segment(
     )?;
     if !revision_lineage.contains(base_snapshot_id) {
         return Err(format!(
-            "Current line head `{revision_snapshot_id}` does not descend from selected base `{base_snapshot_id}`. Rebase, restore, or retarget the bound worktree before running `ait {command_name}`."
+            "Current branch head `{revision_snapshot_id}` does not descend from selected base `{base_snapshot_id}`. Rebase, restore, or retarget the bound worktree before running `ait {command_name}`."
         ));
     }
     let base_lineage = snapshot_ancestor_closure(
@@ -2059,6 +2068,7 @@ pub(super) fn guard_current_worktree_task_bound_authoring(
             Some(&repo.id_namespace_prefix()),
         )?;
         if task_id.starts_with(&format!("{namespace}T-")) {
+            local_task_target_binding(repo, task_id)?;
             repo.task_store()?
                 .guard_no_pending_local_finish(
                     task_id,
@@ -2404,56 +2414,6 @@ pub(crate) fn snapshot_ownership_rows(
     Ok(durable)
 }
 
-#[cfg(test)]
-pub(super) fn bound_worktree_snapshot_ownership_rows_with_snapshot_store<S>(
-    snapshot_store: &S,
-    snapshot_ids: &[String],
-    metadata: &CurrentWorktreeMetadata,
-    line_name: &str,
-) -> Result<Vec<JsonValue>, String>
-where
-    S: SnapshotStore + ?Sized,
-{
-    let Some(task_id) = metadata.bound_task_id.as_deref() else {
-        return Ok(Vec::new());
-    };
-    if metadata.fork_snapshot_id.is_none() {
-        return Ok(Vec::new());
-    }
-    let task_lines = task_feature_line_candidates(task_id)?;
-    if !task_lines.iter().any(|candidate| candidate == line_name) {
-        return Ok(Vec::new());
-    }
-
-    let mut rows = Vec::with_capacity(snapshot_ids.len());
-    for snapshot_id in snapshot_ids {
-        let Some(snapshot) = snapshot_store.snapshot_by_id(snapshot_id)? else {
-            continue;
-        };
-        if snapshot.snapshot_id != *snapshot_id {
-            return Err(format!(
-                "Snapshot lookup for {snapshot_id} returned mismatched id {}.",
-                snapshot.snapshot_id
-            ));
-        }
-        if snapshot.snapshot_kind != "line" || snapshot.line_name != line_name {
-            continue;
-        }
-        rows.push(json!({
-            "snapshot_id": snapshot.snapshot_id,
-            "task_id": task_id,
-            "change_id": JsonValue::Null,
-            "worktree_name": metadata.name.clone(),
-            "line_name": snapshot.line_name,
-            "author_mode": JsonValue::Null,
-            "model_name": JsonValue::Null,
-            "created_at": snapshot.created_at,
-            "ownership_source": "bound_worktree_binary_snapshot_line",
-        }));
-    }
-    Ok(rows)
-}
-
 pub(super) fn filtered_snapshot_tree_delta(
     repo: &RepoRuntime,
     old_snapshot_id: Option<&str>,
@@ -2548,12 +2508,12 @@ pub(super) fn require_current_line_head_snapshot(
     let (current_line_name, current_head_snapshot_id) = current_line_head_snapshot_id(repo)?;
     let Some(current_head_snapshot_id) = current_head_snapshot_id else {
         return Err(format!(
-            "Current line {current_line_name} has no head snapshot to revert from."
+            "Current branch {current_line_name} has no head snapshot to revert from."
         ));
     };
     if current_head_snapshot_id != expected_snapshot_id {
         return Err(format!(
-            "`{command_name}` currently supports reverting only the current line head snapshot. Current line {current_line_name} points at {current_head_snapshot_id}, not {expected_snapshot_id}."
+            "`{command_name}` currently supports reverting only the current branch head snapshot. Current branch {current_line_name} points at {current_head_snapshot_id}, not {expected_snapshot_id}."
         ));
     }
     Ok((current_line_name, current_head_snapshot_id))
@@ -2567,7 +2527,7 @@ pub(super) fn require_current_line_target(
     let (current_line_name, current_head_snapshot_id) = current_line_head_snapshot_id(repo)?;
     if current_line_name != onto_line {
         return Err(format!(
-            "`{command_name}` currently replays only onto the current line workspace. Current line is {current_line_name}, not {onto_line}."
+            "`{command_name}` currently replays only onto the current branch workspace. Current branch is {current_line_name}, not {onto_line}."
         ));
     }
     Ok((current_line_name, current_head_snapshot_id))
@@ -2804,7 +2764,9 @@ pub(super) fn apply_workspace_replay_range(
         },
     });
     if !dirty_selected_paths.is_empty() && !force && !dry_run {
-        let baseline_label = baseline_snapshot_id.unwrap_or("empty workspace");
+        let baseline_label = crate::commit_identity::public_commit_id(
+            baseline_snapshot_id.unwrap_or("empty workspace"),
+        );
         return Err(format!(
             "Selected paths have unsaved changes relative to {baseline_label}: {}",
             summarize_path_sample(&dirty_selected_paths)
@@ -2930,7 +2892,9 @@ pub(super) fn restore_workspace_paths_selected(
         },
     });
     if !dirty_selected_paths.is_empty() && !force && !dry_run {
-        let baseline_label = baseline_snapshot_id.unwrap_or("empty workspace");
+        let baseline_label = crate::commit_identity::public_commit_id(
+            baseline_snapshot_id.unwrap_or("empty workspace"),
+        );
         return Err(format!(
             "Selected paths have unsaved changes relative to {baseline_label}: {}",
             summarize_path_sample(&dirty_selected_paths)
@@ -2989,6 +2953,11 @@ pub(super) fn restore_workspace_all(
     force: bool,
     dry_run: bool,
 ) -> Result<JsonValue, String> {
+    let workspace_root = repo.workspace_root();
+    // Keep this operation's admitted generation pinned through the final write.
+    // Each Blob read still performs the selected store's object integrity checks.
+    let snapshot_store =
+        repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&workspace_root)?;
     let snapshot_rules_text = snapshot_rules_state_from_snapshot_id(repo, target_snapshot_id)?.text;
     let target_rows =
         filtered_snapshot_rows_json(repo, target_snapshot_id, snapshot_rules_text.as_deref())?;
@@ -3037,7 +3006,9 @@ pub(super) fn restore_workspace_all(
             .and_then(|payload| payload.get("changed_paths")),
     );
     if !dirty_changed_paths.is_empty() && !force && !dry_run {
-        let baseline_label = baseline_snapshot_id.unwrap_or("empty workspace");
+        let baseline_label = crate::commit_identity::public_commit_id(
+            baseline_snapshot_id.unwrap_or("empty workspace"),
+        );
         return Err(format!(
             "Workspace has unsaved changes relative to {baseline_label}: {}",
             summarize_path_sample(&dirty_changed_paths)
@@ -3047,7 +3018,6 @@ pub(super) fn restore_workspace_all(
         return Ok(result);
     }
 
-    let workspace_root = repo.workspace_root();
     for rel in &remove_paths {
         let abs_path = workspace_root.join(rel);
         if path_exists_or_directory_link(&abs_path) {
@@ -3063,7 +3033,7 @@ pub(super) fn restore_workspace_all(
         if let Some(parent) = abs_path.parent() {
             fs::create_dir_all(parent).map_err(|err| err.to_string())?;
         }
-        let data = read_selected_snapshot_blob_bytes(repo, &blob_id)?;
+        let data = snapshot_store.read_blob_bytes(&blob_id)?;
         let mode = parse_mode_bits(file_map_row_mode(&target).as_deref())?;
         write_snapshot_file(&abs_path, &data, mode)?;
     }
@@ -3221,7 +3191,7 @@ pub fn workflow_workspace_status(
     };
     let mut baseline_line_name = None::<String>;
     let baseline_snapshot_id = if let Some(snapshot_id) = normalized_text(snapshot_id) {
-        Some(snapshot_id)
+        Some(crate::commit_identity::native_commit_id(&snapshot_id)?)
     } else {
         let resolved_line_name =
             normalized_text(line_name).unwrap_or_else(|| current_line_name.clone());
@@ -3796,6 +3766,189 @@ mod selected_binary_line_tests {
             "nested target\n"
         );
         assert!(!root.join("extra.txt").exists());
+    }
+
+    #[test]
+    fn snapshot_restore_admission_is_bounded_for_multiple_blobs_and_reopens_each_operation() {
+        use crate::runtime::admission_test_support::measure;
+        let mut admission_counts = Vec::new();
+        for files in [16, 64] {
+            let (_temp, repo) = binary_snapshot_repo();
+            let root = repo.workspace_root();
+            for index in 0..files {
+                let path = root.join(format!("data/{index:03}.txt"));
+                write_file(&path, &format!("selected bytes {index}\n"));
+                #[cfg(unix)]
+                set_portable_mode(&path, if index % 2 == 0 { 0o600 } else { 0o755 }).unwrap();
+            }
+            let snapshot = repo
+                .local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&root)
+                .unwrap()
+                .create_snapshot("fixture-ait", "main", Some("multi-blob restore"), false)
+                .unwrap();
+            let id = required_string_field(&snapshot, "snapshot_id").unwrap();
+            fs::remove_dir_all(root.join("data")).unwrap();
+            let (restored, counts) =
+                measure(|| restore_workspace_all(&repo, Some(&id), None, false, false));
+            let restored = restored.unwrap();
+            assert_eq!(restored["plan"]["write_count"], files);
+            assert_eq!(
+                counts.rejected, 0,
+                "the test must use actual admitted authority"
+            );
+            assert!(counts.attempts > 0 && counts.attempts < 16, "{counts:?}");
+            admission_counts.push(counts);
+            for index in 0..files {
+                let path = root.join(format!("data/{index:03}.txt"));
+                assert_eq!(
+                    fs::read(&path).unwrap(),
+                    format!("selected bytes {index}\n").as_bytes()
+                );
+                #[cfg(unix)]
+                assert_eq!(
+                    portable_mode(&fs::metadata(path).unwrap(), 0),
+                    if index % 2 == 0 { 0o600 } else { 0o755 }
+                );
+            }
+            // A second operation must acquire its own admission, even when no
+            // file needs rewriting. No process-wide trusted reader survives.
+            let (again, reopened) =
+                measure(|| restore_workspace_all(&repo, Some(&id), Some(&id), false, false));
+            assert_eq!(again.unwrap()["plan"]["write_count"], 0);
+            assert_eq!(reopened.rejected, 0);
+            assert!(reopened.attempts > 0);
+        }
+        assert_eq!(
+            admission_counts[0], admission_counts[1],
+            "blob count must not multiply full admission"
+        );
+    }
+
+    #[test]
+    fn admitted_restore_reader_preserves_blob_integrity_and_generation_exclusion() {
+        use ait_core::binary_db::{BinaryDbCommandLockSet, BinaryDbCommandScope};
+        use ait_core::binary_db_generation::binary_db_activation_lock_root;
+        let (_temp, repo) = binary_snapshot_repo();
+        let root = repo.workspace_root();
+        write_file(&root.join("target.txt"), "verified selected bytes");
+        let snapshot = repo
+            .local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&root)
+            .unwrap()
+            .create_snapshot("fixture-ait", "main", Some("integrity"), false)
+            .unwrap();
+        let id = required_string_field(&snapshot, "snapshot_id").unwrap();
+        let store = repo
+            .local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&root)
+            .unwrap();
+        let rows = store.snapshot_tree_file_rows(Some(&id)).unwrap();
+        let lock_root = binary_db_activation_lock_root(&root);
+        assert!(
+            BinaryDbCommandLockSet::try_acquire(&lock_root, BinaryDbCommandScope::General)
+                .unwrap()
+                .is_none()
+        );
+        // Admission does not replace per-object verification of an archived
+        // body. Damage the private fixture only, after the reader is admitted.
+        let packs = root.join(".ait/objects/packs");
+        for entry in fs::read_dir(packs).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_file() {
+                fs::write(entry.path(), b"damaged pack").unwrap();
+            }
+        }
+        assert!(store.read_blob_bytes(&rows[0].blob_id).is_err());
+        drop(store);
+        assert!(
+            BinaryDbCommandLockSet::try_acquire(&lock_root, BinaryDbCommandScope::General)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn restore_rejects_foreign_snapshot_and_revalidates_corruption_between_operations() {
+        use crate::runtime::admission_test_support::measure;
+        let (_temp, repo) = binary_snapshot_repo();
+        let root = repo.workspace_root();
+        write_file(&root.join("target.txt"), "selected");
+        let snapshot = repo
+            .local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&root)
+            .unwrap()
+            .create_snapshot("fixture-ait", "main", Some("original"), false)
+            .unwrap();
+        let id = required_string_field(&snapshot, "snapshot_id").unwrap();
+        restore_workspace_all(&repo, Some(&id), Some(&id), false, false).unwrap();
+
+        let (_foreign_temp, foreign) = binary_snapshot_repo();
+        write_file(&foreign.workspace_root().join("keep.txt"), "foreign bytes");
+        assert!(restore_workspace_all(&foreign, Some(&id), None, true, false).is_err());
+        assert_eq!(
+            fs::read(foreign.workspace_root().join("keep.txt")).unwrap(),
+            b"foreign bytes"
+        );
+        assert!(!foreign.workspace_root().join("target.txt").exists());
+
+        let path = root.join(".ait/binary-db/snapshot.bin");
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        fs::write(path, bytes).unwrap();
+        let (result, counts) =
+            measure(|| restore_workspace_all(&repo, Some(&id), Some(&id), false, false));
+        assert!(result.is_err());
+        assert!(counts.attempts > 0 && counts.rejected > 0);
+        assert_eq!(fs::read(root.join("target.txt")).unwrap(), b"selected");
+    }
+
+    #[test]
+    #[ignore = "read-only phase comparison on one explicitly selected existing native Snapshot"]
+    fn selected_native_restore_blob_phase_comparison() {
+        use crate::runtime::admission_test_support::measure;
+        use sha2::{Digest, Sha256};
+        type BlobReader<'a> = Box<dyn FnMut(&str) -> Result<Vec<u8>, String> + 'a>;
+        let id = std::env::var("AIT_TEST_RESTORE_SNAPSHOT_ID")
+            .expect("select the same existing Snapshot for both phases");
+        let repo = RepoRuntime::discover_from_path(&std::env::current_dir().unwrap()).unwrap();
+        let root = repo.workspace_root();
+        let rows = repo
+            .local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&root)
+            .unwrap()
+            .snapshot_tree_file_rows(Some(&id))
+            .unwrap();
+        let read = |mut blob: BlobReader<'_>| {
+            let mut bytes_read = 0u64;
+            for (index, row) in rows.iter().enumerate() {
+                let bytes = blob(&row.blob_id).unwrap();
+                assert_eq!(bytes.len() as i64, row.size_bytes);
+                assert_eq!(format!("{:x}", Sha256::digest(&bytes)), row.sha256);
+                bytes_read += bytes.len() as u64;
+                if (index + 1) % 256 == 0 {
+                    eprintln!("restore Blob phase: {} / {} files", index + 1, rows.len());
+                }
+            }
+            bytes_read
+        };
+        eprintln!("restore Blob phase comparison: snapshot={id}, files={}, existing shared packs, warm caches; read-only, no source/DB copies", rows.len());
+        let started = Instant::now();
+        let (baseline_bytes, baseline) = measure(|| {
+            read(Box::new(|blob| {
+                read_selected_snapshot_blob_bytes(&repo, blob)
+            }))
+        });
+        let baseline_time = started.elapsed();
+        assert_eq!(baseline.rejected, 0);
+        assert_eq!(baseline.attempts, rows.len());
+        let started = Instant::now();
+        let (reused_bytes, reused) = measure(|| {
+            let store = repo
+                .local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&root)
+                .unwrap();
+            read(Box::new(move |blob| store.read_blob_bytes(blob)))
+        });
+        let reused_time = started.elapsed();
+        assert_eq!(reused.rejected, 0);
+        assert_eq!(reused.attempts, 1);
+        assert_eq!(baseline_bytes, reused_bytes);
+        eprintln!("restore Blob phase: files={} bytes={reused_bytes}, per-Blob admission={:.6}s/{} admissions, operation store={:.6}s/{} admissions; excludes workspace scan/writes", rows.len(), baseline_time.as_secs_f64(), baseline.attempts, reused_time.as_secs_f64(), reused.attempts);
     }
 
     #[test]

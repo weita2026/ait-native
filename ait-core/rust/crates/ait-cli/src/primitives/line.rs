@@ -5,6 +5,16 @@ use ait_core::line_store::{line_by_name_with_line_store, LineStore};
 use ait_core::remote_store::{list_remotes_with_remote_store, RemoteStore};
 use ait_core::repo_status_store::{storage_counts_with_repo_status_store, RepoStatusStore};
 
+fn public_branch_row(repo: &RepoRuntime, name: &str) -> Result<JsonValue, String> {
+    local_line_row(repo, name).map_err(|error| {
+        if error == format!("Unknown line: {name}") {
+            format!("Unknown branch: {name}")
+        } else {
+            error
+        }
+    })
+}
+
 pub fn line_list(
     repo: &RepoRuntime,
     include_all: bool,
@@ -41,7 +51,7 @@ pub fn line_show(repo: &RepoRuntime, name: Option<&str>) -> Result<JsonValue, St
         Some(name) => name,
         None => repo.current_line_name()?,
     };
-    local_line_row(repo, &resolved_name)
+    public_branch_row(repo, &resolved_name)
 }
 
 /// Read one Line row from the named remote without touching local state.
@@ -77,7 +87,7 @@ where
 {
     line_by_name_with_line_store(store, line_name)?
         .map(|line| line_record_json(&line))
-        .ok_or_else(|| format!("Unknown line: {line_name}"))
+        .ok_or_else(|| format!("Unknown branch: {line_name}"))
 }
 
 fn line_create_unlocked(
@@ -87,12 +97,15 @@ fn line_create_unlocked(
     switch: bool,
 ) -> Result<JsonValue, String> {
     if switch {
-        guard_no_active_line_merge(repo, None, "switching lines")?;
+        guard_no_active_line_merge(repo, None, "switching branches")?;
     }
     let current_before = repo.current_line_name()?;
     let resolved_snapshot_id = match normalized_text(from_snapshot) {
-        Some(snapshot_id) => Some(snapshot_id),
-        None => string_field(&local_line_row(repo, &current_before)?, "head_snapshot_id"),
+        Some(snapshot_id) => Some(crate::commit_identity::native_commit_id(&snapshot_id)?),
+        None => string_field(
+            &public_branch_row(repo, &current_before)?,
+            "head_snapshot_id",
+        ),
     };
     let created = create_local_line(repo, name, resolved_snapshot_id.as_deref())?;
     if !switch {
@@ -102,7 +115,7 @@ fn line_create_unlocked(
     let mut payload = created
         .as_object()
         .cloned()
-        .ok_or_else(|| "line create payload must decode to an object".to_string())?;
+        .ok_or_else(|| "branch create payload must decode to an object".to_string())?;
     payload.insert(
         "current_line_before".to_string(),
         JsonValue::String(current_before),
@@ -135,11 +148,11 @@ fn line_switch_unlocked(
     if force && !restore {
         return Err("--force only applies together with --restore".to_string());
     }
-    guard_no_active_line_merge(repo, None, "switching lines")?;
+    guard_no_active_line_merge(repo, None, "switching branches")?;
     if restore {
         return worktree_restore(repo, None, None, Some(name), &[], force, false);
     }
-    let row = local_line_row(repo, name)?;
+    let row = public_branch_row(repo, name)?;
     set_runtime_current_line(repo, name)?;
     Ok(row)
 }
@@ -167,12 +180,12 @@ fn line_archive_unlocked(
     }
     let default_line = repo.default_line_name();
     if name == default_line {
-        return Err(format!("Default line {name} cannot be archived"));
+        return Err(format!("Default branch {name} cannot be archived"));
     }
     let current_line = repo.current_line_name()?;
     if name == current_line {
         return Err(format!(
-            "Current line {name} cannot be archived; switch to another line first"
+            "Current branch {name} cannot be archived; switch to another branch first"
         ));
     }
     let archived = archive_local_line(repo, name)?;
@@ -298,7 +311,7 @@ fn preflight_line_rename_references(repo: &RepoRuntime, old_line_name: &str) -> 
     let changes = line_change_usage_index_with_change_store(&change_store)?;
     if let Some(change_ids) = changes.get(old_line_name).filter(|rows| !rows.is_empty()) {
         return Err(format!(
-            "Line {old_line_name} is referenced by active Change(s): {}. Close, finish, or retarget them before rename.",
+            "Branch {old_line_name} is referenced by active Change(s): {}. Close, finish, or retarget them before rename.",
             change_ids.join(", ")
         ));
     }
@@ -308,7 +321,7 @@ fn preflight_line_rename_references(repo: &RepoRuntime, old_line_name: &str) -> 
         .filter(|rows| !rows.is_empty())
     {
         return Err(format!(
-            "Line {old_line_name} is referenced by active Change(s) on the configured remote: {}. Close, finish, or retarget them before rename.",
+            "Branch {old_line_name} is referenced by active Change(s) on the configured remote: {}. Close, finish, or retarget them before rename.",
             change_ids.join(", ")
         ));
     }
@@ -340,7 +353,7 @@ fn preflight_line_rename_references(repo: &RepoRuntime, old_line_name: &str) -> 
             .unwrap_or("idle");
         if merge_state != "idle" || rebase_state != "idle" {
             return Err(format!(
-                "Line {old_line_name} has an active operation in {} (merge={merge_state}, rebase={rebase_state}); continue or abort it before rename.",
+                "Branch {old_line_name} has an active operation in {} (merge={merge_state}, rebase={rebase_state}); continue or abort it before rename.",
                 path.display()
             ));
         }
@@ -426,7 +439,7 @@ fn recover_line_lifecycle_transaction(repo: &RepoRuntime) -> Result<(), String> 
         || string_field(&journal, "operation").as_deref() != Some("rename")
     {
         return Err(format!(
-            "Unknown line lifecycle recovery journal: {}",
+            "Unknown branch lifecycle recovery journal: {}",
             journal_path.display()
         ));
     }
@@ -442,7 +455,7 @@ fn recover_line_lifecycle_transaction(repo: &RepoRuntime) -> Result<(), String> 
         apply_line_reference_rename(repo, &new_line_name, &old_line_name, &line_id)?;
     } else {
         return Err(format!(
-            "Cannot recover line rename transaction for stable identity {line_id}; neither {old_line_name} nor {new_line_name} owns it."
+            "Cannot recover branch rename transaction for stable identity {line_id}; neither {old_line_name} nor {new_line_name} owns it."
         ));
     }
     fs::remove_file(&journal_path).map_err(|err| err.to_string())
@@ -455,14 +468,14 @@ fn line_rename_local_unlocked(
 ) -> Result<JsonValue, String> {
     recover_line_lifecycle_transaction(repo)?;
     if old_line_name.trim() == new_line_name.trim() {
-        return Err("Old and new line names must differ.".to_string());
+        return Err("Old and new branch names must differ.".to_string());
     }
     let store = repo.line_store()?;
     let source = store
         .line_by_name(old_line_name)?
-        .ok_or_else(|| format!("Unknown line: {old_line_name}"))?;
+        .ok_or_else(|| format!("Unknown branch: {old_line_name}"))?;
     if store.line_by_name(new_line_name)?.is_some() {
-        return Err(format!("Line already exists: {new_line_name}"));
+        return Err(format!("Branch already exists: {new_line_name}"));
     }
     preflight_line_rename_references(repo, old_line_name)?;
     let updated_at = system_event_timestamp();
@@ -495,7 +508,7 @@ fn line_rename_local_unlocked(
             let _ = fs::remove_file(&journal_path);
         }
         return Err(format!(
-            "Line rename pointer reconciliation failed: {error}. Recovery journal: {}",
+            "Branch rename pointer reconciliation failed: {error}. Recovery journal: {}",
             journal_path.display()
         ));
     }
@@ -573,40 +586,40 @@ pub(in crate::primitives) fn line_delete_local_unlocked(
     confirm: bool,
 ) -> Result<JsonValue, String> {
     if !confirm {
-        return Err("Pass --yes to delete a line ref.".to_string());
+        return Err("Pass --yes to delete a branch ref.".to_string());
     }
     recover_line_lifecycle_transaction(repo)?;
     if line_name == repo.default_line_name() {
-        return Err(format!("Default line {line_name} cannot be deleted."));
+        return Err(format!("Default branch {line_name} cannot be deleted."));
     }
     if line_name == repo.current_line_name()? {
         return Err(format!(
-            "Current line {line_name} cannot be deleted; switch to another line first."
+            "Current branch {line_name} cannot be deleted; switch to another branch first."
         ));
     }
     if line_name.starts_with("review/") || line_name.starts_with("review-base/") {
         return Err(format!(
-            "Protected review line {line_name} cannot be deleted through the general line lifecycle."
+            "Protected review branch {line_name} cannot be deleted through the general branch lifecycle."
         ));
     }
     let store = repo.line_store()?;
     let line = store
         .line_by_name(line_name)?
-        .ok_or_else(|| format!("Unknown line: {line_name}"))?;
+        .ok_or_else(|| format!("Unknown branch: {line_name}"))?;
     let indexes = collect_line_usage_indexes(repo)?;
     let usage = line_usage_summary(line_name, &indexes);
     let worktree_names = json_string_list(usage.get("worktree_names"));
     let change_ids = json_string_list(usage.get("active_change_ids"));
     if !worktree_names.is_empty() || !change_ids.is_empty() {
         return Err(format!(
-            "Line {line_name} is still bound (worktrees: {}; active changes: {}). Remove or retarget every binding before delete.",
+            "Branch {line_name} is still bound (worktrees: {}; active changes: {}). Remove or retarget every binding before delete.",
             if worktree_names.is_empty() { "none".to_string() } else { worktree_names.join(", ") },
             if change_ids.is_empty() { "none".to_string() } else { change_ids.join(", ") },
         ));
     }
     let preserved_by = line_history_preservation(repo, line_name, line.head_snapshot_id.as_deref())?
         .ok_or_else(|| format!(
-            "Line {line_name} has unique history that is not verified on another local line or configured remote. Preserve or push head {} before delete.",
+            "Branch {line_name} has unique history that is not verified on another local branch or configured remote. Preserve or push head {} before delete.",
             line.head_snapshot_id.as_deref().unwrap_or("none")
         ))?;
     let deleted_at = system_event_timestamp();
@@ -641,7 +654,7 @@ fn require_remote_line_identity(row: &JsonValue, line_name: &str) -> Result<Stri
         .and_then(|value| normalized_text(Some(&value)))
         .ok_or_else(|| {
             format!(
-                "Remote line {line_name} does not expose stable line_id; upgrade the server before remote rename/delete."
+                "Remote branch {line_name} does not expose native stable line_id; upgrade the server before remote rename/delete."
             )
         })
 }
@@ -655,15 +668,15 @@ fn enrich_remote_line_lifecycle_receipt(
 ) -> Result<JsonValue, String> {
     let object = receipt
         .as_object_mut()
-        .ok_or_else(|| "Remote line lifecycle receipt must be an object.".to_string())?;
+        .ok_or_else(|| "Remote branch lifecycle receipt must be an object.".to_string())?;
     if let Some(actual_line_id) = object.get("line_id").and_then(JsonValue::as_str) {
         if actual_line_id != expected_line_id {
             return Err(format!(
-                "Remote line lifecycle receipt identity mismatch: expected {expected_line_id}, got {actual_line_id}."
+                "Remote branch lifecycle receipt identity mismatch: expected {expected_line_id}, got {actual_line_id}."
             ));
         }
     } else {
-        return Err("Remote line lifecycle receipt is missing line_id.".to_string());
+        return Err("Remote branch lifecycle receipt is missing line_id.".to_string());
     }
     object
         .entry("contract".to_string())
@@ -690,7 +703,7 @@ fn line_rename_remote(
     remote_name: Option<&str>,
 ) -> Result<JsonValue, String> {
     if old_line_name.trim() == new_line_name.trim() {
-        return Err("Old and new line names must differ.".to_string());
+        return Err("Old and new branch names must differ.".to_string());
     }
     let resolved_remote_name = normalized_text(remote_name)
         .or_else(|| repo.default_remote_name())
@@ -736,11 +749,11 @@ fn line_delete_remote(
     confirm: bool,
 ) -> Result<JsonValue, String> {
     if !confirm {
-        return Err("Pass --yes to delete a remote line ref.".to_string());
+        return Err("Pass --yes to delete a remote branch ref.".to_string());
     }
     if line_name.starts_with("review/") || line_name.starts_with("review-base/") {
         return Err(format!(
-            "Protected review line {line_name} cannot be deleted through the general line lifecycle."
+            "Protected review branch {line_name} cannot be deleted through the general branch lifecycle."
         ));
     }
     let resolved_remote_name = normalized_text(remote_name)
@@ -894,8 +907,12 @@ pub fn repo_status(repo: &RepoRuntime) -> Result<JsonValue, String> {
         None
     };
 
+    let worktree_binding = {
+        let _range = perfetto_range!("ait.cli.status.current_worktree_binding");
+        current_worktree_status_binding(repo, &current_line, head_snapshot_id.as_deref())
+    };
     let _range = perfetto_range!("ait.cli.status.assemble");
-    Ok(json!({
+    let mut status = json!({
         "repo_name": repo_name,
         "workspace_root": repo.workspace_root().to_string_lossy().to_string(),
         "current_line": current_line,
@@ -926,10 +943,24 @@ pub fn repo_status(repo: &RepoRuntime) -> Result<JsonValue, String> {
             "candidate_count": JsonValue::Null,
             "protected_count": JsonValue::Null,
             "inspected_count": line_count,
-            "detail_command": "ait line cleanup --include-protected",
+            "detail_command": "ait branch cleanup --include-protected",
         },
         "reconciliation": reconciliation,
-    }))
+    });
+    match worktree_binding {
+        Ok(Some(JsonValue::Object(binding))) => {
+            status
+                .as_object_mut()
+                .expect("status object")
+                .extend(binding);
+        }
+        Ok(_) => {}
+        Err(error) => {
+            status["worktree_binding"] = JsonValue::Null;
+            status["worktree_binding_error"] = json!(error);
+        }
+    }
+    Ok(status)
 }
 
 fn repo_status_snapshot_count(repo: &RepoRuntime) -> Result<i64, String> {
@@ -990,7 +1021,7 @@ fn line_cleanup_inventory(
         let mut enriched = row
             .as_object()
             .cloned()
-            .ok_or_else(|| "line cleanup row must decode to an object".to_string())?;
+            .ok_or_else(|| "branch cleanup row must decode to an object".to_string())?;
         for (key, value) in decision {
             enriched.insert(key, value);
         }
@@ -1087,7 +1118,7 @@ fn line_cleanup_unlocked(
     let mut result = payload
         .as_object()
         .cloned()
-        .ok_or_else(|| "line cleanup inventory must decode to an object".to_string())?;
+        .ok_or_else(|| "branch cleanup inventory must decode to an object".to_string())?;
     result.insert(
         "mode".to_string(),
         JsonValue::String(if apply { "applied" } else { "preview" }.to_string()),

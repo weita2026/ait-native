@@ -108,7 +108,7 @@ pub(crate) fn workflow_land_full_steps(
             "pending",
             "Workspace changes are still dirty, so publishable finish state needs a fresh snapshot first.",
             Some(format!(
-                "ait snapshot create {task_id} --message \"reviewable snapshot\""
+                "ait commit {task_id} --message \"reviewable snapshot\""
             )),
         ));
     } else {

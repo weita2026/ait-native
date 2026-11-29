@@ -55,7 +55,7 @@ use ait_server_core::foundation::workflow_binary_v0::{
 use ait_server_core::foundation::workflow_binary_v0_adapter::{
     validate_frozen_server_workflow_v0, BinaryDbServerWorkflowV0Store, UserActorIdentity,
 };
-use ait_server_core::foundation::workflow_package::WorkflowPackage;
+use ait_server_core::foundation::workflow_package_contract::PackageFormat;
 use fs2::FileExt;
 use serde::Deserialize;
 use serde_json::{json, Value as JsonValue};
@@ -1609,6 +1609,7 @@ impl OperationalBinaryRuntime {
         hash: [u8; 32],
         attempt_count: u16,
         token: RuntimeLeaseToken,
+        format: PackageFormat,
     ) -> Result<
         Option<Vec<u8>>,
         ait_server_core::foundation::server_operational_runtime_leases::RuntimePackageDownloadError,
@@ -1622,7 +1623,7 @@ impl OperationalBinaryRuntime {
             worker_job_index,
             attempt_count,
             token,
-            hash,
+            (hash, format),
             now_s_store,
         )
     }
@@ -1660,6 +1661,17 @@ impl OperationalBinaryRuntime {
         let repository = self.repository(repository_index)?;
         let entry = repository.jobs.get(worker_job_index)?;
         require_external_runner_kind(entry.record.job_kind)?;
+        if is_preformal_package(entry)
+            && !repository
+                .jobs
+                .prepared_ci_runtime()
+                .selected_format(entry.key)?
+                .supported_by_runner(&request.accepted_runtime_contracts)
+        {
+            return Err(invalid(
+                "Runner has no accepted runtime contract for this package format",
+            ));
+        }
         let runtime_request = self.runtime_request(&repository, entry)?;
         let grant = self.leases.claim(
             &repository.jobs,
@@ -1688,11 +1700,23 @@ impl OperationalBinaryRuntime {
                             filter.contains(&repository.entry.repository_index)
                         })
                 })
-                .map(|repository| repository.jobs.ready_candidates(now, MAX_CLAIM_CANDIDATES))
+                .map(|repository| {
+                    let packages = repository.jobs.prepared_ci_runtime();
+                    repository
+                        .jobs
+                        .ready_candidates_matching(now, MAX_CLAIM_CANDIDATES, |entry| {
+                            accepted_kinds.contains(&entry.record.job_kind)
+                                && (!is_preformal_package(entry)
+                                    || packages.selected_format(entry.key).is_ok_and(|format| {
+                                        format.supported_by_runner(
+                                            &request.accepted_runtime_contracts,
+                                        )
+                                    }))
+                        })
+                })
                 .collect::<StoreResult<Vec<_>>>()?
                 .into_iter()
-                .flatten()
-                .filter(|entry| accepted_kinds.contains(&entry.record.job_kind)),
+                .flatten(),
             MAX_CLAIM_CANDIDATES,
         );
         for entry in candidates {
@@ -2053,15 +2077,13 @@ impl OperationalBinaryRuntime {
         repository: &OperationalRepositoryRuntime,
         entry: WorkerJobEntry,
     ) -> StoreResult<JsonValue> {
-        if entry.record.job_kind == WORKER_JOB_KIND_PATCHSET_CI
-            && entry.record.patchset_index_plus1 == 0
-        {
+        if is_preformal_package(entry) {
             let source = repository.jobs.prepared_ci_runtime().source(entry.key)?;
             let identity = source.expected_identity(entry.key).map_err(invalid)?;
             return Ok(json!({
                 "contract":NATIVE_JOB_V3_CONTRACT,
                 "label":format!("{}/{}",entry.key.repository_index,entry.key.worker_job_index),
-                "source":{"kind":"workflow_package","repository_index":identity.repository_index,
+                "source":{"kind":source.format().source_kind(),"repository_index":identity.repository_index,
                     "package_hash":identity.package_hash,"base_snapshot_id":identity.base_snapshot_id,
                     "revision_snapshot_id":identity.revision_snapshot_id},
                 "command":{"argv":[NATIVE_JOB_REPOSITORY_CI_ARGV0,"patchset"]},
@@ -2177,7 +2199,6 @@ impl OperationalBinaryRuntime {
             return JsonValue::Null;
         };
         let author_mode = (|| {
-            source.verify().ok()?;
             let worktree = self
                 .package_worktrees
                 .join(entry.key.repository_index.to_string())
@@ -2186,21 +2207,9 @@ impl OperationalBinaryRuntime {
             if source.worktree() != worktree {
                 return None;
             }
-            let raw = fs::read(source.package()).ok()?;
-            let manifest = WorkflowPackage::read_sealed_manifest(
-                &raw,
-                source.sha256(),
-                entry.key.repository_index,
-                usize::MAX,
-            )
-            .ok()?;
-            if manifest.base_snapshot_id != identity.base_snapshot_id
-                || manifest.revision_snapshot_id != identity.revision_snapshot_id
-                || manifest.target_line != source.target().target_line
-            {
-                return None;
-            }
-            Some(manifest.author_mode)
+            Self::read_managed_package_manifest(&source)
+                .ok()
+                .map(|manifest| manifest.author_mode)
         })();
         let available = author_mode.is_some();
         let evidence = runtime.evidence(entry.key).ok().flatten();
@@ -2833,6 +2842,10 @@ fn require_native_v3(contracts: &[String]) -> StoreResult<()> {
             "Worker Job claim requires accepted runtime contract {NATIVE_JOB_V3_CONTRACT}"
         )))
     }
+}
+
+fn is_preformal_package(entry: WorkerJobEntry) -> bool {
+    entry.record.job_kind == WORKER_JOB_KIND_PATCHSET_CI && entry.record.patchset_index_plus1 == 0
 }
 
 fn validate_state_filter(state_kind: Option<u8>) -> StoreResult<()> {

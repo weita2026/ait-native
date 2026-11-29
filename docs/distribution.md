@@ -3,14 +3,205 @@
 Authority: this centralized product distribution contract. Internal planning
 lineage remains governed by AIT Plan revisions and is not duplicated here.
 
-Status: current stable-family contract plus immutable historical release and
-RC records. The current stable section below overrides version-relative
-wording in dated historical sections; those records remain evidence for their
-own bytes only.
+References to `release_sop.md` identify internal maintainer authority. The
+public source export includes this distribution contract, not that internal
+SOP; the current public manual links below remain planned until deployment.
 
-## Current Stable 1.1.4 Release Identity (2026-10-07)
+Status: 1.2.1 development/target contract; published stable remains 1.2.0.
+The current stable section records available channels. Dated release and RC
+records retain their original sources, artifacts and exceptions.
 
-The current published stable release is [v1.1.4](https://github.com/weita2026/ait-native/releases/tag/v1.1.4), published on 2026-10-07 with 91 immutable assets. Its tag remains bound to `4990eea85831ddfae8975e227d36dd280e3bfa7c` and release family `REL-FAM-79B1908F60843FE4`. Documentation updates on public `main` do not change the tag, component Snapshots or release bytes.
+## 1.2.1 development contract and publication boundary
+
+The planned public vocabulary uses `ait commit TASK_ID -m MESSAGE` and
+`ait branch`, including `branch create NAME --from-commit ID`. The migrated CLI
+displays `CMT-` with the original 12 hexadecimal digits. Both prefixes resolve
+to the same commit, and shared lockfiles and wire records retain `SNP-`.
+Text remains the default. Opt-in `--json`
+uses `ait-cli-result/v2` for affected projections. Historical pre-envelope and v1
+captures keep their original contracts. This wording is staged for the matching
+release and does not change the published 1.2.0 availability below. Consumer
+cutover requires independently accepted same-source Core, Node and Python.
+
+1.2.1 preparation covers source security and platform repairs, reviewed Core
+and consumer bindings, and the shared autonomous-rebase guidance. Native,
+Server, Runner, Python and Node source versions, immutable Snapshots and final
+artifact receipts must agree before the family can qualify. Personal and
+Community retain their own actual versions; a 1.2.1 family does not relabel
+those Web programs.
+
+The complete release gates (`release_sop.md#gate-by-gate-execution-contract`)
+apply, including six-target artifact/runtime qualification, language package
+boundaries, applicable Community browser and security checks, exactly 3,000
+deterministic groups, and final installed-byte/channel readback. Personal UI remains deferred. Before the 1.2.1 tag, record independent
+acceptance of the seven repositories’ documentation, including the staged site,
+manuals and PDFs, in the [release card](sprints/release-121-release-20261102.md).
+After publication, deploy the accepted site and verify the public downloads. The
+dated 1.2.0 deferrals and Mac exception below remain specific to that release.
+
+The planned current manuals are [English](https://ait-native.dev/technical/1.2.1/),
+[Traditional Chinese](https://ait-native.dev/zh-tw/technical/1.2.1/) and
+[Simplified Chinese](https://ait-native.dev/zh-cn/technical/1.2.1/), with usage,
+command and Agent Teams PDF editions. These are coordinated preparation links;
+their deployment/readback follows product publication. Package availability
+still requires actual release and channel readback. Use the published 1.2.0
+selectors below for installation.
+
+<a id="120-release-contract"></a>
+
+## Published 1.2.0 release contract
+
+1.2.0 is published. The current stable section below records its exact
+release, available channels and verified default aliases. WinGet community
+review, discovery and public installation remain pending. The dated 1.1.4
+section preserves that release's original installation and evidence scope.
+
+The owner-approved 1.2.0 pre-publication acceptance (`release_sop.md#120-pre-publication-acceptance`)
+adds native Git-independent workflows, concurrent agents, sealed-candidate
+recovery, six-platform execution and representative language-neutral fixtures
+to the existing release gates. It defines the accepted 1.2.0 contract;
+publication evidence and remaining channel obligations are recorded below.
+Existing artifact, channel, Web/security and post-publication obligations remain. Earlier version
+exceptions and results retain only their explicit historical scope; see the
+disposition table (`release_sop.md#disposition-of-earlier-release-standards`).
+
+For the selected stable `1.2.0` / `v1.2.0` run only, the
+Mac runtime exception (`release_sop.md#owner-exception-repeated-mac-runtime-tests--2026-10-31`)
+requires 24 non-Mac runtime rows and four probe targets, while retaining all
+six build, package and publication targets. It overrides this run's six-target
+runtime/32-row requirements. Historical failures and local evidence keep their
+original scope; this exception does not establish Mac hosted/final-artifact
+success. Both Mac artifact targets remain published.
+
+For this 1.2.0 run, the owner explicitly deferred Personal-only protocol,
+current/legacy compatibility and UI acceptance; see the
+current scope (`release_sop.md#owner-deferred-personal-scope--2026-10-24`).
+The owner also paused Community acceptance; the native/platform/binding/install
+gates remain. The successful
+1.1.4 Web qualification included Personal; public package membership and test
+coverage are separate. Early root and LNAT-0021 family templates were preparation
+inputs, not frozen release authority. The published 1.2.0 family and source
+identity are recorded below. No public Personal-support claim is added by
+this deferral.
+
+## 1.2.0 chat-integration retirement
+
+The owner decided on 2026-10-24 to retain `ait-agent` and `ait-agent-worker`
+source while excluding these chat-integration components from public 1.2.0
+distribution. Apply the scope and verification in
+the release SOP (`release_sop.md#120-pre-publication-acceptance`); retain earlier
+tags, source archives and assets unchanged. Historical component tables below
+do not require these binaries in the 1.2.0 family. Agent Teams and core
+Python/Node bindings remain supported. This decision does not cancel the
+1.2.0 product release or claim that packaging changes have completed.
+
+The current family selectors and source build wrapper produce `ait`,
+`ait-server`, `ait-runner`, the Python binding and the Node-API binding.
+Source crate checks, version stamping, shared binding helpers and licenses
+remain. Historical seven-component tables and dated source-build records
+below describe their original release only.
+
+For upgrades, inspect the actual prior package's recorded file inventory and
+use that channel's native upgrade/uninstall ownership. The inspected 1.1.4
+Homebrew, APT and WinGet packages own the CLI/server/runner trio; PyPI owns
+its CLI/server/binding and npm its command/binding. Do not infer chat files
+from historical source component lists. Preserve user configuration/data.
+Raw GitHub/archive/manual installations have no package receipt authorizing
+removal. Preserve their files and distinguish their command origins from the
+selected new candidate. The GitHub `prior-github`/`candidate-github` check is
+side-by-side manual-origin coverage; native package upgrades need their own
+execution. Never sweep PATH or delete a file by basename.
+
+## 1.2.0 language CLIs and package boundary
+
+The single source product authority is
+`ait-core/docs/product.md#language-cli-binding-contract`; the selected
+[1.2.0 manual](https://ait-native.dev/development/1.2.0/) is its public
+documentation consumer. This section records the release boundary; current
+channel availability is recorded in the stable-release section below.
+
+Both npm `@wa120/ait-native` and pip `ait-native` retain terminal `ait`.
+JavaScript or Python parses existing syntax and calls concrete N-API or PyO3
+functions backed by Rust domain APIs. Neither frontend may relay argv or
+command strings to Rust's CLI parser/dispatcher, or launch another CLI.
+The existing commands, options, output and error behavior remain required.
+
+Keep JavaScript `bin`, Python console entrypoints, package-manager launchers
+and `.node`/`.so`/`.pyd` bindings. Windows installer-generated language
+launchers are allowed. Remove standalone native CLI/Server/Runner payloads
+from these language packages; do not classify an allowed binding or launcher
+by basename alone. Native standalone channels retain their products.
+
+Native's current PyPI selector consumes `ait-python` only. Core's reviewed
+`assemble_pypi` producer must preserve that component's Python entrypoint and
+binding without injecting native CLI/Server commands. Native coordinates the
+final assembly and clean-host consumers; Python owns its component/final-wheel
+boundary validator. Final npm tarballs, all six platform addon packages and
+the actual assembled PyPI wheels must be inspected. Component metadata or
+the absence of `entry_points.txt` cannot prove this boundary.
+
+The six PyPI matrix rows retain installation, upgrade, real `ait` workflow,
+binding and removal checks; they no longer declare a bundled Server service.
+Standalone Server/Runner lifecycle and protocol gates remain in their native
+channels. Full command/API coverage, actual extensions, no-relay negative
+cases and same-candidate review remain release gates. Earlier frozen wheels,
+package composition and evidence keep their original scope.
+
+## 1.2.0 quickstart and workflow
+
+With a published 1.2.0 executable, `ait init` creates or refreshes the
+generated repository workflow. Fresh initialization enables Agent Teams;
+existing repositories retain their settings and repeated initialization
+preserves identities. Usable sessions still require a supported agent host.
+Teams, sprint binding and Local/Remote scope are independent. Follow the
+generated route and the Core-owned team/configuration reference rather than
+historical workflow-mode presets.
+
+`ait team contacts --json` reports bindings and native availability. Session
+ensure prepares an existing member; assignment and desktop runtime status
+remain separate. Preparing a Reviewer session requires server registration.
+Disabling Teams preserves sessions and history.
+
+Automatic session preparation and host checks currently use the native Codex
+host. `CLAUDE.md` is generated repository guidance; live Claude host
+orchestration, mixed-provider delivery and mobile workflows remain deferred
+and unqualified. The incomplete Claude/Fable benchmark does not qualify that
+integration. Follow the actual installed harness, including the intentional
+Claude explicit-safe-`--edit-root` requirement and AGENTS returned-root route.
+
+Remote ready without `--apply` checks readiness. Explicit ready apply prepares
+the candidate; real CI and the required independent review precede guarded
+finish. Preserve the actual returned identity. A preformal Server restart
+may require reprepare of the same sealed content/mode with a new Job, CI and
+review. Accepted formal retries retain the original acceptance and one apply.
+Use the current stable installation selectors below and the generated Core
+workflow guidance. The dated 1.1.4 quickstart retains its historical scope.
+Preserve the package ownership and user-data boundaries in the retirement
+guidance above.
+
+## Current Stable 1.2.0 Release Identity (2026-11-02)
+
+The current published stable release is [v1.2.0](https://github.com/weita2026/ait-native/releases/tag/v1.2.0), published on 2026-11-02. Its immutable annotated tag resolves to `c93e59411d044e7a44bd73d92cdb38ac38327c3b` and release family `REL-FAM-20F89016931A7897`. Later documentation commits on public `main` do not change that tag or the frozen payloads.
+
+| Channel | Verified 1.2.0 status |
+| --- | --- |
+| GitHub Release | Regular public release; exact assets read back; `latest` resolves to `v1.2.0`. |
+| PyPI | `ait-native==1.2.0`; all six frozen platform wheels published and read back. |
+| npm | `@wa120/ait-native@1.2.0` and six platform packages published and read back; all seven `latest` aliases verified at `1.2.0`. |
+| Homebrew | Stable `weita2026/ait-native` formula and exact frozen archives published and read back. |
+| APT | Signed `stable` suite published and read back for `amd64` and `arm64`. |
+| GHCR | `ghcr.io/weita2026/ait-server:1.2.0` and `ghcr.io/weita2026/ait-runner:1.2.0` published for Linux amd64/arm64; anonymous filesystem/provenance readback passed and each `latest` alias matches its immutable version digest. |
+| WinGet | [PR 468379](https://github.com/microsoft/winget-pkgs/pull/468379) submitted and awaiting upstream review. Fresh x64 and ARM64 user-scope pre-review installations passed. Merge, community-source discovery and post-merge public installation remain pending. |
+
+Publication evidence: [endpoint publication and independent readback run 41371540533](https://github.com/weita2026/ait-native/actions/runs/41371540533), [latest-alias readback run 41372725757](https://github.com/weita2026/ait-native/actions/runs/41372725757), and [WinGet pre-review run 41372022111](https://github.com/weita2026/ait-native/actions/runs/41372022111). The normal operator result is `published_readback_complete`. This is publication of the available channels, not completed WinGet or overall G/H closeout. Website and public-document updates are being completed separately.
+
+Use `python3 -m pip install 'ait-native==1.2.0'` or `npm install --global @wa120/ait-native@1.2.0` for the language CLI. Native standalone archives and native package-manager channels contain `ait`, `ait-server` and `ait-runner`; installation starts neither background process. The 1.2.0 Python and npm packages retain their language CLI and in-process binding, without standalone native CLI/Server/Runner payloads.
+
+Windows 1.2.0 installation currently uses the published [x64 ZIP](https://github.com/weita2026/ait-native/releases/download/v1.2.0/ait-native-1.2.0-x86_64-pc-windows-msvc.zip) or [ARM64 ZIP](https://github.com/weita2026/ait-native/releases/download/v1.2.0/ait-native-1.2.0-aarch64-pc-windows-msvc.zip), verified against [SHA256SUMS](https://github.com/weita2026/ait-native/releases/download/v1.2.0/SHA256SUMS). WinGet 1.2.0 availability awaits the separate merge and fresh public-source checks above. All six native artifact targets remain published; the owner-approved Mac runtime exception is not an executed hosted-Mac qualification pass.
+
+## Historical Stable 1.1.4 Release Identity (2026-10-07)
+
+At this historical checkpoint, the published stable release was [v1.1.4](https://github.com/weita2026/ait-native/releases/tag/v1.1.4), published on 2026-10-07 with 91 immutable assets. Its tag remains bound to `4990eea85831ddfae8975e227d36dd280e3bfa7c` and release family `REL-FAM-79B1908F60843FE4`. Documentation updates on public `main` do not change the tag, component Snapshots or release bytes.
 
 | Channel | Verified 1.1.4 status |
 | --- | --- |
@@ -260,13 +451,14 @@ The current public brand and stable release family are:
 
 ```text
 product: ait-native
-version: 1.1.4
+version: 1.2.0
 ```
 
 One frozen release manifest must bind every component, platform artifact,
 package identity, source revision, license, checksum, signature, and clean-host
 receipt. No component may drift to an independent semantic version while
-claiming membership in the current 1.1.4 compatibility family.
+claiming membership in the selected compatibility family. The development
+target is 1.2.1; it is not published stable until its release gates complete.
 
 ### Internal authority and public source layout
 
@@ -321,7 +513,7 @@ and 1280-by-640 social preview remain byte-stable across repeated exports.
 Security reports continue to use private vulnerability reporting rather than
 public issues or Discussions.
 
-`ait-monorepo-source.json` maps each subtree to its exact internal AIT
+`ait-monorepo-source.json` maps each direct component subtree to its exact internal AIT
 Snapshot, Snapshot manifest hash and creation time, license, components,
 source-cache evidence digest, pre-transform content digest, and exported
 content digest. It also records the coordinator Snapshot, manifest hash, and
@@ -334,13 +526,24 @@ the coordinator. These files are not overlaid into `ait-core/`; historical
 coordination files inside an admitted component subtree remain immutable source
 history and have no current release-control authority.
 
-The export contains no Git submodule, `.git`, `.ait`, `.ait-external`,
-`.ait-runtime`, or task worktree. It permits only two declared source rewrites:
-`ait-runner/Cargo.toml`
-uses `../ait-core/rust/crates/ait-core`, and `ait-python/pyproject.toml` uses
-`../ait-core/rust/crates/ait-py/Cargo.toml`. The exporter fails if either
-literal is absent, repeated, already transformed, or if any other transform is
-declared.
+The export contains no Git submodule, Git/AIT operational state, or task
+worktree. Its sole `.ait-external` source exception is Runner's declared
+immutable Core dependency at `ait-runner/.ait-external/ait-core`. This plain
+accepted Snapshot source retains its declared path, bytes and provenance
+through Runner's manifest/lock and the existing source-cache evidence. No
+private host path or repository state is copied. The five direct family
+bindings remain unchanged.
+
+Only the two existing declared source rewrites are permitted.
+`runner-core-path/v1` rewrites `ait-runner/Cargo.toml` to
+`../ait-core/rust/crates/ait-core` only when the declared dependency and main
+Core have actual source-byte and executable-mode equivalence. Different
+source retains Runner's original `.ait-external/ait-core/rust/crates/ait-core`
+path. The Python rewrite makes `ait-python/pyproject.toml` use
+`../ait-core/rust/crates/ait-py/Cargo.toml`. A selected rewrite fails if its
+original literal is absent, repeated or already transformed; any other
+declared transform is rejected. Family version preparation and the
+prior-to-final version-only delta must preserve the immutable Runner dependency.
 
 The root `.gitattributes` is exactly `* -text`. It disables Git's checkout-time
 line-ending conversion for the complete public tree, so the bytes validated by
@@ -353,13 +556,13 @@ A clean tagged checkout validates and builds the current host without an AIT
 server:
 
 ```text
-git clone --branch v1.1.4 https://github.com/weita2026/ait-native.git
+git clone --branch v1.2.0 https://github.com/weita2026/ait-native.git
 cd ait-native
 ./build-release.sh
 ```
 
 Windows uses `build-release.ps1`. The shared Node implementation builds the
-native `ait`, `ait-agent`, `ait-agent-worker`, `ait-server`, and `ait-runner`
+native `ait`, `ait-server`, and `ait-runner`
 executables, the Python wheel, the portable npm JS/TS envelope, and the current
 host's direct Node-API addon. Its locally synthesized receipts and all resulting files are
 marked `publishable: false`; they prove clean source usability but cannot
@@ -373,6 +576,9 @@ security or legal requirement because it would break existing links, tags,
 forks, and source traceability.
 
 ## Public 0.x To 1.0 Transition
+
+Historical 1.0 transition contract, preserved for its original scope. These
+clauses do not describe the current 1.2.1 release's admission status.
 
 The public 0.x package page is historical. Its requirement to run `ait install`
 as a second installation step and its previous orchestration, parallel-agent,
@@ -422,8 +628,9 @@ Then tell the coding agent what to change. There is no separate Python, Node,
 AIT workflow block in `AGENTS.md`; an AIT-aware agent uses that block as the
 repository-local execution contract. In particular, the agent:
 
-1. reads the effective workflow mode, mutation scope, sprint mode, and current
-   repository Plan/configuration before changing files;
+1. follows the generated effective route for Local/Remote scope, Agent Teams
+   and sprint, reading additional Plan/configuration only when required by
+   the assignment or an actual admission action;
 2. records authored Markdown through the configured Plan sync path;
 3. for a normal governed change, creates a sprint item and Task, works only in
    the Task-bound worktree, and preserves unrelated user edits;
@@ -457,12 +664,23 @@ reinterpret the native runtime.
 
 ## Public Components
 
+Published 1.2.0 and the current 1.2.1 target use the five source components
+`ait-core`, `ait-server`, `ait-runner`, `ait-python` and `ait-node`. The native
+public commands are `ait`, `ait-server` and `ait-runner`; Python and Node
+provide their own in-process `ait` frontends. Standalone chat commands remain
+retired under the [current boundary](#120-chat-integration-retirement).
+
 Current `ait-core` source additionally builds the native `aitk` read-only
 history-browser companion. It shares the `ait-core` source/version identity and
 is not a new family component. The frozen stable 1.1.0 manifest below did not
 admit it and remains unchanged; no existing package may claim `aitk` until a later family freezes
 its six-target executable bytes and the affected installer receipts. Local
 source builds and `./ait.sh core install` do install the current executable.
+
+### Historical seven-component inventory
+
+The following inventory records the earlier family, including retained chat
+source. It does not add those retired executables to current public packages.
 
 | Component | Public surface | Source authority | License | Stable-family role |
 | --- | --- | --- | --- | --- |
@@ -474,7 +692,7 @@ source builds and `./ait.sh core install` do install the current executable.
 | `ait-python` | PyO3 binding payload embedded in PyPI `ait-native` | `ait-python` + pinned `ait-core` | Apache-2.0 | direct in-process integration without a separate PyPI project |
 | `ait-node` | portable JS/TS facade and six Node-API addon packages | `ait-node` + pinned `ait-core` | Apache-2.0 | direct in-process Node.js integration and `ait` command without a separate `ait-node` registry product |
 
-`ait-web` is excluded from 1.1.0.
+`ait-web` was excluded from that historical 1.1.0 family.
 
 ## License And Source Publication Gate
 
@@ -575,7 +793,7 @@ Channel metadata must preserve the aggregate boundary:
 | Homebrew | `ait-native` installs `ait` and `ait-server` | Same admitted pair | `ait-native` installs `ait`, `ait-server`, and `ait-runner` together |
 | apt | `ait-native` installs `ait` and `ait-server`; `ait-runner` is separately installable | Same admitted layout | `ait-native` owns all three executables; `ait-runner` is a dependency-only transition alias |
 | WinGet | `ait-native` installs `ait` and `ait-server` | Same admitted pair | The product package installs all three native executables |
-| PyPI/pip | `ait-native` contains `ait`, `ait-server`, and the direct Python binding | Same role | Same role; PyPI does not acquire the runner payload |
+| PyPI/pip | `ait-native` contains `ait`, `ait-server`, and the direct Python binding | Same role | Earlier frozen wheels retain that composition. For 1.2.0, terminal `ait` is the Python entrypoint plus PyO3 binding from `ait-python` only; no standalone native CLI/Server/Runner payload or bundled Server service. |
 | npm | `@wa120/ait-native` exposes the JS/TS API and in-process `ait` command without `ait-server` | Same role | Same role |
 | OCI | Immutable, separate `ait-server` and `ait-runner` images | Same role | Same role |
 
@@ -614,11 +832,15 @@ ait-runner
 For those later families, the apt `ait-runner` package remains discoverable
 only as a dependency-only transition alias to the exact `ait-native` version
 and owns no executable, so there is no `/usr/bin/ait-runner` collision. The
-PyPI unit retains the published two-command `ait`/`ait-server` contract and
-additionally contains the admitted Python binding. npm is not a server bundle:
-it contains the portable JS/TS facade plus the platform-selected Node-API addon
-and exposes only `ait` as a command. Neither registry creates a second product
-or independently selectable version.
+earlier frozen PyPI units retain their published two-command
+`ait`/`ait-server` composition and Python binding. The 1.2.0 PyPI unit selects
+only `ait-python` and exposes its Python `ait` entrypoint plus adjacent PyO3
+binding, without standalone native CLI/Server/Runner payloads or a bundled
+Server service. npm contains the portable JavaScript CLI/JS/TS facade plus the
+platform-selected Node-API addon and exposes only `ait` as a command. Both
+language CLIs call concrete Rust domain APIs through their bindings; neither
+may relay argv/command strings to Rust's CLI parser or launch another CLI.
+Neither registry creates a second product or independently selectable version.
 
 The three native executables retain independent source-component receipts and
 license notices. Package construction must prove that each installed byte is
@@ -698,7 +920,7 @@ remaining inactive after install or upgrade:
 | Homebrew | `brew services start ait-native`; stop with `brew services stop ait-native` | The exact 1.1.0 formula executes only `ait-server`, contains no runner, and starts no process during installation. Later runner-bundle formulas retain the same server-only service. |
 | apt | `sudo systemctl daemon-reload && sudo systemctl enable --now ait-server`; stop with `sudo systemctl disable --now ait-server` | The shipped, initially disabled `ait-server.service` uses `DynamicUser`, `StateDirectory=ait-native`, and `/var/lib/ait-native/server-data`. The separately packaged 1.1.0 runner has no unit; later product bundles also register no runner unit. The Debian packages have zero maintainer scripts. |
 | WinGet | Resolve `$ctl` from the installed `ait-server.exe` link with the PowerShell snippet below, then run `powershell.exe -NoProfile -ExecutionPolicy Bypass -File $ctl start`; replace `start` with `status` or `stop` as needed | The exact 1.1.0 product exposes `ait.exe` and `ait-server.exe`. The adjacent `ait-server-control.ps1` manages only the server in the user session, stores PID/log state below `%LOCALAPPDATA%\AIT\runtime`, uses `%LOCALAPPDATA%\AIT\server-data`, verifies PID ownership, and does not register a Windows SCM service or runner daemon. |
-| PyPI/pip | Execute `ait-server`, or pass the installed executable to the user's own service manager | The wheel installs the same native command and adds no install hook or second lifecycle implementation. |
+| PyPI/pip | No bundled Server activation in 1.2.0. Earlier frozen wheels retain their original explicit `ait-server` invocation. | The 1.2.0 Python-entrypoint/PyO3 package owns no standalone Server/Runner payload or service. Earlier wheel evidence retains its original native-command scope. |
 
 WinGet accepts executable portable command aliases, not the packaged
 PowerShell controller itself. Resolve that supporting file beside the actual
@@ -730,8 +952,8 @@ frozen native binaries, without compiling a component or downloading a
 component during the image build:
 
 ```text
-ghcr.io/weita2026/ait-server:1.1.4
-ghcr.io/weita2026/ait-runner:1.1.4
+ghcr.io/weita2026/ait-server:1.2.0
+ghcr.io/weita2026/ait-runner:1.2.0
 ```
 
 The immutable version tags are the evidence and deployment boundary. The
@@ -752,7 +974,7 @@ docker run --detach \
   --publish 127.0.0.1:8088:8088 \
   --restart unless-stopped \
   --volume ait-native-data:/var/lib/ait \
-  ghcr.io/weita2026/ait-server:1.1.4 \
+  ghcr.io/weita2026/ait-server:1.2.0 \
   --listen 0.0.0.0:8088 \
   --init-if-missing \
   --defer-ci-admission
@@ -779,7 +1001,7 @@ docker run --detach \
   --network ait-native \
   --restart unless-stopped \
   --volume ait-native-runner:/var/lib/ait-runner \
-  ghcr.io/weita2026/ait-runner:1.1.4 \
+  ghcr.io/weita2026/ait-runner:1.2.0 \
   serve \
   --server http://ait-server:8088 \
   --worker-id container-ci-host-01 \
@@ -846,7 +1068,10 @@ portable manifests do not declare the unsupported `Scope` field. Together
 these checks keep the portable Windows acquisition paths independent of a
 separately preinstalled Visual C++ Redistributable.
 
-The four executables must have native artifacts for all six targets.
+The current 1.2.0 family requires native artifacts for all six targets for its
+three standalone executables: `ait`, `ait-server` and `ait-runner`. Retired
+chat-integration source creates no additional executable requirement; earlier
+frozen matrices retain their original scope.
 `ait-python` must produce binding payloads for the matching six PyPI
 `ait-native` platform wheels. `ait-node` must produce one portable npm JS/TS
 envelope and six target-specific Node-API addon packages, without a separate
@@ -894,10 +1119,12 @@ The frozen 1.0.x and exact published 1.1.0 native product packages pair `ait`
 and `ait-server` on their admitted targets; 1.1.0 apt packages the runner
 separately. Every later family must pair `ait`, `ait-server`, and `ait-runner`
 in Homebrew on the four admitted macOS/Linux targets, apt on the two admitted
-Linux targets, and WinGet on the two admitted Windows targets. PyPI retains
-its `ait`/`ait-server` plus binding contract. npm instead requires the matching
-Node-API addon for each of the same six targets. A channel must not publish a
-target when any component declared by that channel is absent.
+Linux targets, and WinGet on the two admitted Windows targets. For 1.2.0,
+PyPI requires the Python `ait` entrypoint and matching PyO3 binding, without
+standalone native CLI/Server/Runner payloads. Earlier frozen wheels retain
+their original `ait`/`ait-server` plus binding composition. npm requires the
+matching Node-API addon for each of the same six targets. A channel must not
+publish a target when any component declared by that channel is absent.
 
 This six-target matrix is the exact current cross-platform claim. It is not a
 claim of support for every operating system or C library. Linux/musl, other
@@ -910,7 +1137,7 @@ governed solely by [the centralized requirements above](#repository-language-neu
 ## Compatibility Rules
 
 - Every public component reports or exposes its frozen family version; the
-  current stable family reports `1.1.4`.
+  published stable family reports `1.2.0`; the development target is `1.2.1`.
 - Every bundled native command reports the same family version while retaining
   independent component digests and license notices. Every family after the
   exact immutable 1.1.0 exception requires the Homebrew, apt, and WinGet
@@ -921,8 +1148,10 @@ governed solely by [the centralized requirements above](#repository-language-neu
   invoke the CLI, inspect ambient `PATH`, or download a runtime after
   installation.
 - The npm facade selects only the adjacent package-owned `.node` addon by
-  declared OS/architecture/libc, exposes the typed import API, and sends `ait`
-  argv to `runCli` in-process without `child_process`.
+  declared OS/architecture/libc and exposes the typed domain API. Its JavaScript
+  `ait` CLI parses existing syntax and calls concrete Node-API functions;
+  argv/command-string relay to Rust's CLI parser/dispatcher and subprocess
+  transport are prohibited. The Python CLI follows the same rule through PyO3.
 - PyPI uses `ait-native` and npm uses `@wa120/ait-native` as their sole
   supported registry install identities; the npm scope is a registry namespace,
   not a second product, and component repository names are not alternate
@@ -975,7 +1204,12 @@ Each generic receipt also carries the source repository's exact declared
 of the component artifact matrix. Family admission requires those two files for
 every source repository, rejects target-receipt disagreement, and freezes one
 deduplicated repository/Snapshot copy for downstream package assemblers. These
-legal files do not increase or weaken the 37 product-artifact requirements.
+legal files do not increase or weaken the product-artifact requirements. The
+current five-component 1.2.0 family requires 31 product artifacts: six each
+for Core, Server, Runner and Python, plus seven Node artifacts. The complete
+43-entry family inventory also includes ten repository `LICENSE`/`NOTICE`
+files and two family metadata entries. Product, legal and metadata counts
+retain their separate roles; earlier frozen inventories remain unchanged.
 
 The v3 family manifest is the sole release-identity input. An RC uses version
 `X.Y.Z-rc.N`, Python version `X.Y.ZrcN`, tag `vX.Y.Z-rc.N`, and channel `rc`;
@@ -1173,9 +1407,15 @@ aggregate artifacts while the public source remains clean and untagged:
   --output "${AIT_RELEASE_RECORDS}/03-candidate.json"
 ```
 
-Only `03-candidate.json` with all 32 rows admitted grants tag authority. Create
-and push the annotated tag exactly once, then bind that local readback and
-optionally dispatch protected authorization:
+`03-candidate.json` with all 32 rows admitted is required package evidence.
+For 1.2.0, also require the retained Web admission and the Product/A120 verdict
+under the [current SOP](release_sop.md#120-pre-publication-acceptance), including
+its accepted existing A120-10 collaboration. The legacy 32-row record alone
+does not establish that verdict. Preserve the conductor's existing pre-tag
+HOLD; after all required gates pass, use the separately authorized manual
+F–H route without editing the held state. Within the existing public tag and
+publication authority, create and push the annotated tag exactly once, then
+bind that local readback and optionally dispatch protected authorization:
 
 ```bash
 cd "${AIT_PUBLIC_SOURCE}"
@@ -1272,8 +1512,13 @@ fails, preserve the already-published immutable bytes and repair `main` before
 freezing a new release; never overwrite the failed release's evidence.
 
 For a release that the repository owner explicitly chooses as the default,
-promote only mutable aliases after `06-status.json` succeeds and, for a stable
-release, after retaining the merged WinGet PR and independent search proof.
+promote only mutable aliases after `06-status.json` succeeds and the current
+recipe's WinGet pre-review and submission steps complete. The recipe runs
+`latest_alias` before its closeout waits for WinGet merge and public discovery.
+Overall stable channel closeout still requires the merged manifest readback,
+independent public-source discovery and installation. Gate H separately
+requires the frozen executable comparison and actual site/docs readback;
+alias success does not complete those obligations.
 The approval value is the exact `REL-FAM-*` ID from `05-endpoints.json`, not a
 version wildcard. Production promotion runs only through the protected `pypi`
 GitHub environment so the maintainer machine never needs the npm or GHCR
@@ -1328,9 +1573,10 @@ relabel or overwrite earlier evidence.
 
 ### Implemented package-assembly boundary
 
-After all 37 component requirements pass `ait release check` and are frozen by
-`ait release build`, the same complete `REL-FAM-*` dossier is the only accepted
-input to every bundled-channel assembler:
+After all 31 current 1.2.0 component-artifact requirements pass
+`ait release check` and are frozen by `ait release build`, the same complete
+`REL-FAM-*` dossier is the only accepted input to every bundled-channel
+assembler:
 
 ```text
 ait release package <REL-FAM-ID> --channel homebrew --json
@@ -1367,12 +1613,13 @@ they do not create an apt repository index, mutate a Homebrew tap, submit a
 WinGet manifest, upload to PyPI/npm, create a tag, or authorize later endpoint
 mutation.
 
-The PyPI assembler preserves every admitted `ait-python` binding member,
-renames only the distribution metadata to `ait-native`, adds package-owned
-`ait` and `ait-server` files through the wheel scripts data scheme, installs
-all three repositories' legal material, and regenerates an exact final
-`RECORD`. The filename, `WHEEL` tag, family target, and `cp311-abi3` contract
-must agree.
+For 1.2.0, the PyPI assembler preserves the admitted `ait-python` Python CLI
+entrypoint and adjacent PyO3 binding, uses the sole distribution identity
+`ait-native`, retains applicable exact legal material and binding provenance,
+and regenerates an exact final `RECORD`. It must not inject standalone native
+CLI/Server/Runner files. Earlier frozen wheels retain their original scripts
+data scheme, native command payloads and legal inventories. The filename,
+`WHEEL` tag, family target and `cp311-abi3` contract must agree.
 
 The original RC.3 npm assembler preserves its seven frozen unscoped tarballs
 byte for byte. The owner-approved namespace supplement does not alter those
@@ -1460,8 +1707,9 @@ The workflow performs these bounded operations:
    GitHub Actions API, replay the admitted direct-parent version-only delta,
    verify the admission digest, and require both the target tag and every
    release tag on the admitted commit to remain absent;
-3. project 31 target/portable receipt jobs and 37 component artifacts from the
-   mapped family manifest;
+3. project the current five-component profile's 31 target/portable receipt
+   jobs and 31 product artifacts from the mapped family manifest, keeping
+   license and metadata inventory roles separate;
 4. run each repository-owned generic adapter directly in its fixed public
    subtree on the matching native runner;
 5. emit a `public_git_commit` receipt that binds the artifact bytes to one Git
@@ -1486,7 +1734,9 @@ All artifacts are run-scoped and `public_publish` remains false. The workflow
 does not create a tag, call `release promote`, sign an artifact, activate AIT
 remote Release authority, create a GitHub Release, or write to any registry.
 The additional monorepo source artifact does not change the five internal
-Snapshot authorities, 31 receipt, or 37 component-artifact counts. Hosted
+Snapshot authorities, 31 receipts or 31 product-artifact requirements. The
+43-entry complete family inventory retains its legal and metadata entries;
+it is not the component-artifact count. Hosted
 release source-cache count and live AIT server connection count are both zero.
 The GitHub-hosted runner labels are pinned in the root release-control
 [`native_bootstrap_matrix.json`](https://github.com/weita2026/ait-native/blob/main/ci/native_bootstrap_matrix.json); confirm

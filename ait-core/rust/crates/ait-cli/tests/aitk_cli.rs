@@ -64,7 +64,7 @@ fn json_only_discovers_a_parent_repository_and_changes_no_repository_bytes() {
     let temp = TempDir::new().unwrap();
     ait_command()
         .current_dir(temp.path())
-        .args(["init", "--json"])
+        .args(["init"])
         .assert()
         .success();
     let nested = temp.path().join("src/nested");
@@ -120,7 +120,7 @@ fn embedded_ui_diff_transport_loads_one_snapshot_without_mutation() {
     let temp = TempDir::new().unwrap();
     ait_command()
         .current_dir(temp.path())
-        .args(["init", "--json"])
+        .args(["init"])
         .assert()
         .success();
     fs::write(temp.path().join("hello.txt"), "hello aitk\n").unwrap();

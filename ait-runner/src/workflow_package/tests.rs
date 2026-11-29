@@ -1,8 +1,8 @@
 use super::*;
 use crate::executor::{ExecutorConfig, NativeExecutor};
-use crate::protocol::{
-    CommandSpec, NATIVE_JOB_CONTRACT, NativeJobRequest, SourceSpec, TerminalStatus,
-};
+#[cfg(unix)]
+use crate::protocol::TerminalStatus;
+use crate::protocol::{CommandSpec, NATIVE_JOB_CONTRACT, NativeJobRequest, SourceSpec};
 use ait_core::pack_substrate::{
     PACK_FORMAT_ZSTD_CHUNKED_V1, TREE_PACK_FORMAT_ZSTD_CHUNKED_V1, build_tree_pack_members,
     read_tree_pack_index_with_format, tree_pack_checksums_by_tree_id,
@@ -93,6 +93,7 @@ fn package(bytes: Vec<u8>) -> Package {
     Package {
         reference: WorkflowPackageReference {
             key: WorkerJobKey::new(RepositoryIndex::new(4), WorkerJobIndex::new(0)),
+            format: WorkflowPackageFormat::V1,
             package_hash: format!("{:x}", Sha256::digest(&bytes)),
             base_snapshot_id: BASE.into(),
             revision_snapshot_id: FINAL.into(),
@@ -199,12 +200,17 @@ fn execute(provider: &Package) -> (Result<crate::NativeResult, RunnerError>, Tem
         label: None,
         suite_id: None,
         timeout_ms: 10_000,
-        source: SourceSpec::WorkflowPackage {
-            repository_index: provider.reference.key.repository_index,
-            package_hash: provider.reference.package_hash.clone(),
-            base_snapshot_id: BASE.into(),
-            revision_snapshot_id: FINAL.into(),
-        },
+        source: serde_json::from_value::<SourceSpec>(json!({
+            "kind": match provider.reference.format {
+                WorkflowPackageFormat::V1 => "workflow_package",
+                WorkflowPackageFormat::V2 => "workflow_package_v2",
+            },
+            "repository_index": provider.reference.key.repository_index,
+            "package_hash": provider.reference.package_hash,
+            "base_snapshot_id": BASE,
+            "revision_snapshot_id": FINAL,
+        }))
+        .unwrap(),
         command: CommandSpec {
             argv: vec!["./ci/run".into()],
             working_directory: ".".into(),
@@ -244,6 +250,63 @@ fn package_materializes_only_final_tree_with_deletions_modes_symlinks_and_cleans
     assert!(result.cleanup.attempt_root_removed);
     assert_eq!(fs::read_dir(attempts.path()).unwrap().count(), 0);
     assert_eq!(provider.downloads.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn mixed_package_requires_matching_v2_manifest_and_uses_only_sealed_final_packs() {
+    let (mut manifest, objects, trees) = fixture();
+    let members = [
+        ("objects/PCK-000000000001", objects.as_slice()),
+        ("trees/TPK-000000000002", trees.as_slice()),
+    ];
+    let v1 = manifest.clone();
+    manifest["history_entries"] = json!([{"local_task_id":"LCT-2"}]);
+    manifest["side_history"] = json!([{"local_line_index":0,"local_line_name":"alpha",
+        "history_entries":[{"local_task_id":"LCT-1"}]}]);
+    manifest["contract"] = json!("workflow-package/v2");
+    let mut provider = package(encode(&manifest, &members));
+    let (result, _) = execute(&provider);
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("identity or grammar")
+    );
+    provider.reference.format = WorkflowPackageFormat::V2;
+    let (result, attempts) = execute(&provider);
+    let result = result.unwrap();
+    assert_eq!(result.status, TerminalStatus::Succeeded);
+    assert_eq!(
+        result.suite_results[0]
+            .execution
+            .materialization
+            .source_kind,
+        "workflow_package_v2"
+    );
+    assert!(result.cleanup.attempt_root_removed);
+    assert_eq!(fs::read_dir(attempts.path()).unwrap().count(), 0);
+    for (value, files, error) in [
+        (&v1, members.as_slice(), "identity or grammar"),
+        (&manifest, &members[1..], "missing declared packs"),
+    ] {
+        let mut provider = package(encode(value, files));
+        provider.reference.format = WorkflowPackageFormat::V2;
+        let (result, attempts) = execute(&provider);
+        assert!(result.unwrap_err().to_string().contains(error));
+        assert_eq!(fs::read_dir(attempts.path()).unwrap().count(), 0);
+    }
+    manifest["side_history"] = json!([]);
+    let mut provider = package(encode(&manifest, &members));
+    provider.reference.format = WorkflowPackageFormat::V2;
+    let (result, attempts) = execute(&provider);
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("nonempty main and side")
+    );
+    assert_eq!(fs::read_dir(attempts.path()).unwrap().count(), 0);
 }
 
 #[test]

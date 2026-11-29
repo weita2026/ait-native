@@ -1,6 +1,12 @@
 mod facade;
 mod facts;
+mod invocation;
 mod normalization;
+
+pub use invocation::{
+    current_sink, emit, is_scoped, replace_current_sink, with_sink, NativeDiagnostic,
+    NativeDiagnosticSink,
+};
 
 pub use facade::{
     normalize_plan_backend_identity_with_diagnostics_probe,

@@ -85,6 +85,7 @@ where
         now: u64,
         actor_index_plus1: u32,
     ) -> Result<u32, String> {
+        crate::foundation::patchset_summary::validate_patchset_summary(summary)?;
         self.require_active_owner(tx, owner)?;
         let ordinal = self.next_task_patchset_ordinal(tx, owner.task_index)?;
         let mut inventory = self.task_inventory(tx, "task_patchset_index.bin", owner.task_index)?;
@@ -689,29 +690,20 @@ where
         self.request_actor(payload)?;
         let base_id = Self::required_text(payload, "base_snapshot_id")?;
         let revision_id = Self::required_text(payload, "revision_snapshot_id")?;
-        let summary = Self::required_text(payload, "summary")?;
+        let summary = payload
+            .get("summary")
+            .and_then(JsonValue::as_str)
+            .ok_or("summary must be a non-empty description string")?;
+        crate::foundation::patchset_summary::validate_patchset_summary(summary)?;
         let author_mode = Self::required_text(payload, "author_mode")?;
-        if [
-            history_promotion::HISTORY_PROMOTION_SUMMARY_PREFIX,
-            history_promotion::HISTORY_PROMOTION_STAGE_SUMMARY_PREFIX,
-            history_promotion::LOCAL_LAND_RECEIPT_SUMMARY_PREFIX,
-        ]
-        .iter()
-        .any(|prefix| summary.starts_with(prefix))
-        {
-            return Err("AGGREGATE_REFRESH_REQUIRED: reserved history authority requires native history prepare".to_string());
-        }
         let mut tx =
             BinaryDbWriteTxn::begin_serving(&self.db, BinaryDbCommandScope::ServerWorkflow)
                 .map_err(|e| e.to_string())?;
         let owner = self.workflow_owner(&tx, task_or_change_ref)?;
         let actor_index_plus1 = self.request_actor_in_write(&tx, payload)?;
         self.require_active_owner(&tx, owner)?;
-        if self
-            .latest_history_manifest_for_task(&tx, owner.task_index)?
-            .is_some()
-        {
-            return Err("AGGREGATE_REFRESH_REQUIRED: preserve typed history through native correction prepare".to_string());
+        if self.task_has_legacy_summary(&tx, owner.task_index)? {
+            return Err("LEGACY_PATCHSET_QUALIFICATION_UNAVAILABLE: ordinary refresh cannot establish the original source set; explicitly prepare a sourced package".into());
         }
         let snapshots =
             ServerBinaryDbSnapshotStore::<D, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(self.db.clone());
@@ -732,9 +724,6 @@ where
             .map_err(|e| e.to_string())?;
         self.require_patchset_capture_range(&tx, owner, base, revision)?;
         if let Some((index, current)) = self.current_task_patchset(&tx, owner.task_index)? {
-            if self.history_manifest_for_patchset(&tx, index)?.is_some() {
-                return Err("AGGREGATE_REFRESH_REQUIRED: preserve aggregate history through native correction prepare".to_string());
-            }
             if current.change_ordinal_plus1 == owner.change_ordinal_plus1()
                 && current.base_snapshot_index == base
                 && current.revision_snapshot_index == revision
@@ -776,7 +765,7 @@ where
             owner,
             base,
             revision,
-            &summary,
+            summary,
             &author_mode,
             Self::now_s()?,
             actor_index_plus1,
@@ -961,5 +950,55 @@ where
                 "review_count": rows.len(),
             },
         }))
+    }
+}
+
+#[cfg(test)]
+mod summary_writer_tests {
+    use super::*;
+    use crate::foundation::workflow_binary_v0_adapter::tests::initialized_db;
+
+    #[test]
+    fn common_summary_writer_rejects_machine_content_before_any_append() {
+        let db = initialized_db("summary-common-writer");
+        let store = BinaryDbServerWorkflowV0Store::new(db.clone());
+        store.create_task("repo", &json!({"actor_key_index":0,"title":"Descriptions","intent":"Reject internal machine summaries"})).unwrap();
+        let files = || {
+            std::fs::read_dir(ServerRemoteBinaryDb::authority_root(&db).as_path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| {
+                    path.extension()
+                        .is_some_and(|ext| ext == "bin" || ext == "idx")
+                })
+                .map(|path| (path.clone(), std::fs::read(path).unwrap()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let mut tx =
+            BinaryDbWriteTxn::begin_serving(&db, BinaryDbCommandScope::ServerWorkflow).unwrap();
+        let owner = store.workflow_owner(&tx, "T-0001").unwrap();
+        let before = files();
+        for summary in [
+            "{}",
+            "\"description\"",
+            "ait-local-land-receipt/v1 {}",
+            "ait-history-promotion/v1 {}",
+            "ait-history-promotion-stage/v1 {}",
+        ] {
+            let error = store
+                .append_candidate_in_write(
+                    &mut tx,
+                    owner,
+                    0,
+                    0,
+                    summary,
+                    "ai_with_human_review",
+                    1,
+                    1,
+                )
+                .unwrap_err();
+            assert!(error.contains("Patchset summary"), "{error}");
+            assert_eq!(files(), before);
+        }
     }
 }

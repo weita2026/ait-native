@@ -1,5 +1,6 @@
 #[path = "support/native_home.rs"]
 mod native_home;
+#[cfg(unix)]
 #[path = "support/agent_teams_cli.rs"]
 mod team_fixture;
 use assert_cmd::prelude::*;
@@ -116,7 +117,7 @@ fn compact_config_show_exposes_automatic_task_review_policy_and_reviewer() {
     let temp = TempDir::new().unwrap();
     cargo_bin()
         .current_dir(temp.path())
-        .args(["init", "--json"])
+        .args(["init"])
         .assert()
         .success();
     cargo_bin()
@@ -142,7 +143,7 @@ fn compact_config_show_exposes_missing_automatic_task_reviewer() {
     let temp = TempDir::new().unwrap();
     cargo_bin()
         .current_dir(temp.path())
-        .args(["init", "--json"])
+        .args(["init"])
         .assert()
         .success();
 
@@ -160,7 +161,7 @@ fn config_show_json_keeps_required_mode_explicit_without_automatic_reviewer() {
     let temp = TempDir::new().unwrap();
     cargo_bin()
         .current_dir(temp.path())
-        .args(["init", "--json"])
+        .args(["init"])
         .assert()
         .success();
     cargo_bin()
@@ -178,7 +179,7 @@ fn config_show_json_keeps_required_mode_explicit_without_automatic_reviewer() {
 
     cargo_bin()
         .current_dir(temp.path())
-        .args(["config", "show", "--json"])
+        .args(["config", "show"])
         .assert()
         .success()
         .stdout(predicate::str::contains("\"value\": \"required\""))
@@ -189,15 +190,53 @@ fn config_show_json_keeps_required_mode_explicit_without_automatic_reviewer() {
 fn init_and_config_regenerate_stale_identity_reminders_without_configuring_identity() {
     use std::fs;
     for policy in ["automatic", "required"] {
+        #[cfg(unix)]
         let temp = team_fixture::fixture();
-        team_fixture::run(
-            &temp,
-            &["config", "set", "--task-review", policy, "--json"],
-            true,
-        );
+        #[cfg(not(unix))]
+        let temp = {
+            let temp = TempDir::new().unwrap();
+            fs::create_dir(temp.path().join("native-home")).unwrap();
+            temp
+        };
+        let run_fixture = |args: &[&str]| {
+            #[cfg(unix)]
+            {
+                team_fixture::run(&temp, args, true)
+            }
+            #[cfg(not(unix))]
+            {
+                let output = cargo_bin()
+                    .current_dir(temp.path())
+                    .args(args)
+                    .env_remove("CODEX_THREAD_ID")
+                    .env_remove("CODEX_SESSION_ID")
+                    .env_remove("CLAUDE_CODE_HOST_SESSION_ID")
+                    .env("CODEX_HOME", temp.path().join("native-home"))
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{} {}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                ait_core::json_support::JsonCodec::parse_slice_with_error_prefix(
+                    &output.stdout,
+                    "CLI JSON",
+                )
+                .unwrap()
+            }
+        };
+        #[cfg(not(unix))]
+        {
+            // Preserve config regeneration coverage without the POSIX RPC mock.
+            run_fixture(&["init"]);
+            run_fixture(&["config", "set", "--agent-teams", "disabled"]);
+        }
+        run_fixture(&["config", "set", "--task-review", policy]);
         for command in [
-            &["init", "--json"][..],
-            &["config", "set", "--plan-style", "concise", "--json"][..],
+            &["init"][..],
+            &["config", "set", "--plan-style", "concise"][..],
         ] {
             for name in ["AGENTS.md", "CLAUDE.md"] {
                 // Seed old generated output in this isolated fixture. Only the
@@ -211,7 +250,7 @@ fn init_and_config_regenerate_stale_identity_reminders_without_configuring_ident
                 )
                 .unwrap();
             }
-            team_fixture::run(&temp, command, true);
+            run_fixture(command);
             for name in ["AGENTS.md", "CLAUDE.md"] {
                 let updated = fs::read_to_string(temp.path().join(name)).unwrap();
                 assert!(
@@ -232,7 +271,7 @@ fn init_and_config_regenerate_stale_identity_reminders_without_configuring_ident
                 );
                 assert!(updated.contains("Repository-specific guidance is preserved."));
             }
-            let shown = team_fixture::run(&temp, &["config", "show", "--json"], true);
+            let shown = run_fixture(&["config", "show"]);
             assert_eq!(shown["task_review"]["value"], policy);
             assert!(shown["user_name"].is_null());
             assert!(shown["user_email"].is_null());

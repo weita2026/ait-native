@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+operation_owner=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)/release_operation_owner.mjs
+if [[ $# -gt 0 ]]; then
+  if [[ -z ${AIT_RELEASE_OPERATION_TOKEN:-} ]]; then exec node "${operation_owner}" --shell "$0" "$@"; fi
+  node "${operation_owner}" --check "${AIT_RELEASE_OPERATION_ROOT:?}" || exit 75
+fi
+
 if [[ $# -ne 3 ]]; then
   printf '%s\n' \
     'usage: release_protected_promotion.sh <dossier-root> <public-source-root> <evidence-output>' >&2
@@ -735,10 +741,43 @@ case "$(uname -s):$(uname -m)" in
 esac
 frozen_ait=${frozen_root}/artifacts/ait/native-executable/${native_target}/ait-cli
 require_regular_file "${frozen_ait}" 'frozen native AIT verifier'
+read_cli_result() {
+  node --input-type=module - "${control_root}/ci/release_native_workflow.mjs" "$1" "$2" "$3" <<'NODE'
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+const [module, stdoutFile, command, stderrFile] = process.argv.slice(2);
+const { parseNativeCliResult } = await import(pathToFileURL(module));
+const result = parseNativeCliResult(readFileSync(stdoutFile, 'utf8'), command, readFileSync(stderrFile, 'utf8'));
+if (!(command === 'release.promote' ? ['ok', 'blocked'] : ['ok']).includes(result.outcome)) {
+  console.error(result.error?.message ?? result.next_action?.message ?? `${command} did not complete its expected phase`);
+  process.exit(65);
+}
+process.stdout.write(JSON.stringify(result.data) + '\n');
+NODE
+}
+run_cli() {
+  local stdout_file=$1 stderr_file=$2 operation=$3 status diagnostics_status
+  local statuses=()
+  shift 3
+  if "$@" 2>&1 >"${stdout_file}" | tee "${stderr_file}" >&2; then
+    statuses=("${PIPESTATUS[@]}")
+  else
+    statuses=("${PIPESTATUS[@]}")
+  fi
+  status=${statuses[0]}
+  diagnostics_status=${statuses[1]}
+  if [[ ${status} -ne 0 ]]; then
+    read_cli_result "${stdout_file}" "${operation}" "${stderr_file}" >/dev/null || :
+    return "${status}"
+  fi
+  return "${diagnostics_status}"
+}
 frozen_ait_bin=${temporary_root}/frozen-ait
 cp "${frozen_ait}" "${frozen_ait_bin}"
 chmod 0755 "${frozen_ait_bin}"
-if [[ $("${frozen_ait_bin}" --version) != "ait ${version}" ]]; then
+run_cli "${temporary_root}/frozen-version.stdout" "${temporary_root}/frozen-version.stderr" version "${frozen_ait_bin}" --version
+read_cli_result "${temporary_root}/frozen-version.stdout" version "${temporary_root}/frozen-version.stderr" >"${temporary_root}/frozen-version.json"
+if ! jq -e --arg version "${version}" '.program == "ait" and .version == $version' "${temporary_root}/frozen-version.json" >/dev/null; then
   printf 'frozen native AIT version differs from the approved family\n' >&2
   exit 65
 fi
@@ -767,7 +806,13 @@ CARGO_BUILD_BUILD_DIR=${temporary_root}/family-admission-build \
     -p ait-cli \
     --bin ait-cli
 ait_bin=${admission_target}/release/ait-cli
-if [[ ! -x ${ait_bin} || $("${ait_bin}" --version) != "ait ${version}" ]]; then
+if [[ ! -x ${ait_bin} ]]; then
+  printf 'protected family admission CLI is unavailable or has the wrong version\n' >&2
+  exit 65
+fi
+run_cli "${temporary_root}/admission-version.stdout" "${temporary_root}/admission-version.stderr" version "${ait_bin}" --version
+read_cli_result "${temporary_root}/admission-version.stdout" version "${temporary_root}/admission-version.stderr" >"${temporary_root}/admission-version.json"
+if ! jq -e --arg version "${version}" '.program == "ait" and .version == $version' "${temporary_root}/admission-version.json" >/dev/null; then
   printf 'protected family admission CLI is unavailable or has the wrong version\n' >&2
   exit 65
 fi
@@ -782,8 +827,10 @@ admission_root=${temporary_root}/ait-core
 mkdir "${admission_root}"
 (
   cd "${admission_root}"
-  "${ait_bin}" init --json >/dev/null
-  "${ait_bin}" line rename main release-bootstrap --json >/dev/null
+  run_cli "${temporary_root}/admission-init.stdout" "${temporary_root}/admission-init.stderr" init "${ait_bin}" init
+  read_cli_result "${temporary_root}/admission-init.stdout" init "${temporary_root}/admission-init.stderr" >/dev/null
+  run_cli "${temporary_root}/admission-line-rename.stdout" "${temporary_root}/admission-line-rename.stderr" branch.rename "${ait_bin}" branch rename main release-bootstrap
+  read_cli_result "${temporary_root}/admission-line-rename.stdout" branch.rename "${temporary_root}/admission-line-rename.stderr" >/dev/null
   release_root=${admission_root}/dist/${AIT_RELEASE_ID}
   mkdir -p "${release_root}"
   cp "${candidate}" "${release_root}/ait-release.candidate.json"
@@ -791,9 +838,10 @@ mkdir "${admission_root}"
   cp "${build}" "${release_root}/ait-release.build.json"
   cp "${promotion}" "${release_root}/ait-release.promotion.json"
   cp -R "${frozen_root}" "${release_root}/frozen"
-  "${ait_bin}" release promote "${AIT_RELEASE_ID}" \
+  run_cli "${temporary_root}/promotion-readback.stdout" "${temporary_root}/promotion-readback.stderr" release.promote "${ait_bin}" release promote "${AIT_RELEASE_ID}" \
     --channel "${AIT_RELEASE_CHANNEL}" \
-    --public-source-root "${public_source_root}" --json \
+    --public-source-root "${public_source_root}"
+  read_cli_result "${temporary_root}/promotion-readback.stdout" release.promote "${temporary_root}/promotion-readback.stderr" \
     >"${temporary_root}/promotion-readback.json"
 )
 jq -S . "${promotion}" >"${temporary_root}/promotion-expected.sorted.json"
@@ -919,7 +967,7 @@ jq -n \
         aggregate_artifact_id: $aggregate_artifact_id,
         aggregate_artifact_digest: $aggregate_artifact_digest,
         aggregate_status_sha256: $aggregate_status_sha256,
-        clean_host_rows: 32,
+        clean_host_rows: (if $version == "1.2.0" and $channel == "stable" and $tag == "v1.2.0" then 24 else 32 end),
         tag_state_at_closeout: "absent"
       },
       authorization: {

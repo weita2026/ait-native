@@ -84,3 +84,67 @@ fn package_evidence_rejects_forged_time_results_and_group_requests() {
     invalid["payload"] = json!({"detail":{"patchset_ci":{}}});
     assert!(PackageEvidenceRequest::parse(&invalid).is_err());
 }
+
+#[test]
+fn guarded_package_inputs_accept_paired_native_targets_without_changing_response_identity() {
+    let expected = PackageExpectedIdentity::parse(&identity()).unwrap();
+    let mut request = json!({"contract":PACKAGE_FINISH_CONTRACT,"idempotency_key":expected.idempotency_key(),
+        "actor_key_index":0,"target_line":"main","mode":"direct","expected_identity":identity()});
+    request["expected_identity"]["target_line"] = json!("main");
+    request["expected_identity"]["target_line_id"] = json!("LNE-00000001");
+    let parsed = PackageFinishRequest::parse(&request).unwrap();
+    assert_eq!(
+        serde_json::to_value(parsed.expected_identity).unwrap(),
+        identity()
+    );
+    assert_eq!(
+        LineTargetPin::from_request(&request)
+            .unwrap()
+            .unwrap()
+            .line_index,
+        0
+    );
+    for (field, value) in [
+        ("target_line_id", json!("LNE-00000000")),
+        ("target_line_id", json!(0)),
+        ("target_line_id", Value::Null),
+        ("target_line", Value::Null),
+        ("target_line", json!("elsewhere")),
+        ("patchset_id", json!("RT-0001/P-01")),
+        ("extra", json!(true)),
+    ] {
+        let mut invalid = request.clone();
+        invalid["expected_identity"][field] = value;
+        assert!(PackageFinishRequest::parse(&invalid).is_err(), "{invalid}");
+    }
+    for field in ["target_line", "target_line_id"] {
+        let mut invalid = request.clone();
+        invalid["expected_identity"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert!(PackageFinishRequest::parse(&invalid).is_err());
+    }
+    assert!(
+        crate::foundation::server_content_binary_db::server_line_id_from_index(u32::MAX).is_err()
+    );
+}
+
+#[test]
+fn abandonment_target_pin_stays_request_only_when_preserving_exact_cancellation_retries() {
+    let expected = PackageExpectedIdentity::parse(&identity()).unwrap();
+    let mut request = json!({"contract":PACKAGE_ABANDON_CONTRACT,"actor_key_index":0,
+        "expected_identity":identity(),
+        "idempotency_key":format!("workflow-package-abandon:{}:{}",expected.package_hash,expected.worker_job_index)});
+    let legacy = PackageAbandonRequest::parse(&request).unwrap();
+    request["expected_identity"]["target_line"] = json!("main");
+    request["expected_identity"]["target_line_id"] = json!("LNE-00000001");
+    let guarded = PackageAbandonRequest::parse(&request).unwrap();
+    assert!(guarded.target_pin.is_some());
+    assert_eq!(
+        serde_json::to_value(&guarded).unwrap(),
+        serde_json::to_value(&legacy).unwrap()
+    );
+    request["target_pin"] = json!({"target_line":"main","line_index":0});
+    assert!(PackageAbandonRequest::parse(&request).is_err());
+}

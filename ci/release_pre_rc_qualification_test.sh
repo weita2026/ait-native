@@ -149,6 +149,8 @@ const lifecycleCalls = path.join(lifecycle, "cargo.calls"), stub = path.join(lif
 fs.mkdirSync(lifecycleBin, { recursive: true }); fs.mkdirSync(path.join(lifecycle, "source/ci"), { recursive: true });
 fs.copyFileSync(path.join(path.dirname(process.argv[2]), "../../ci/release_windows_retained_source.mjs"),
   path.join(lifecycle, "source/ci/release_windows_retained_source.mjs"));
+fs.copyFileSync(path.join(path.dirname(process.argv[2]), "../../ci/release_core_installed_cases.mjs"),
+  path.join(lifecycle, "source/ci/release_core_installed_cases.mjs"));
 fs.writeFileSync(path.join(lifecycleBin, "cargo"), '#!/bin/sh\nexec "$QA_REAL_NODE" "$QA_CARGO_STUB" "$@"\n', { mode: 0o755 });
 fs.writeFileSync(stub, `
 const fs = require("node:fs"), args = process.argv.slice(2), name = args[args.indexOf("--") - 1];
@@ -366,6 +368,37 @@ jq -e \
       "component/version.txt"
     ]
   ' "${temporary_root}/delta.json" >/dev/null
+
+git -C "${fixture}" checkout -q --detach "${qualified_commit}"
+printf '# AIT\nCurrent stable: 1.1.4; 1.2.0 is unreleased.\nRelease source: v1.2.3-rc.4\nInstall ait-native==1.1.4\n' \
+  >"${fixture}/README.md"
+git -C "${fixture}" add README.md
+git -C "${fixture}" commit -qm 'qualified prepublication README'
+readme_qualified_commit=$(git -C "${fixture}" rev-parse HEAD)
+write_family 1.2.3-rc.5 1.2.3rc5 SNP-AAAAAAAAAAAA
+printf '# AIT\nCurrent stable: 1.1.4; 1.2.0 is unreleased.\nRelease source: v1.2.3-rc.5\nInstall ait-native==1.1.4\n' \
+  >"${fixture}/README.md"
+git -C "${fixture}" add -A
+git -C "${fixture}" commit -qm 'release source version with stable README availability'
+readme_release_commit=$(git -C "${fixture}" rev-parse HEAD)
+node "${delta}" --repository "${fixture}" \
+  --qualified-commit "${readme_qualified_commit}" \
+  --release-commit "${readme_release_commit}" >"${temporary_root}/readme-delta.json"
+jq -e '.decision == "pass" and (.normalized_version_paths | index("README.md") != null)' \
+  "${temporary_root}/readme-delta.json" >/dev/null
+
+git -C "${fixture}" checkout -q --detach "${readme_qualified_commit}"
+write_family 1.2.3-rc.5 1.2.3rc5 SNP-AAAAAAAAAAAA
+printf '# AIT\nCurrent stable: 1.1.4; 1.2.0 is unreleased.\nRelease source: v1.2.3-rc.5\nInstall ait-native==1.2.0\n' \
+  >"${fixture}/README.md"
+git -C "${fixture}" add -A
+git -C "${fixture}" commit -qm 'premature install availability'
+readme_premature_commit=$(git -C "${fixture}" rev-parse HEAD)
+expect_failure premature-readme-delta node "${delta}" --repository "${fixture}" \
+  --qualified-commit "${readme_qualified_commit}" \
+  --release-commit "${readme_premature_commit}"
+grep -F 'release delta contains non-version changes: README.md' \
+  "${temporary_root}/premature-readme-delta.stderr" >/dev/null
 
 git -C "${fixture}" checkout -q --detach "${qualified_commit}"
 write_component_authority_family \
@@ -678,5 +711,112 @@ expect_failure mixed-nested node "${delta}" \
   --release-commit "${mixed_release_commit}"
 grep -F 'completely bound or completely unbound' \
   "${temporary_root}/mixed-nested.stderr" >/dev/null
+
+git -C "${fixture}" checkout -q --detach "${unbound_qualified_commit}"
+immutable_core=${fixture}/ait-runner/.ait-external/ait-core
+mkdir -p "${immutable_core}"
+printf 'version = "1.2.3"\n' >"${immutable_core}/Cargo.toml"
+printf '[package]\nversion = "1.2.3"\n[dependencies]\nait-core = { path = ".ait-external/ait-core/rust/crates/ait-core" }\n' \
+  >"${fixture}/ait-runner/Cargo.toml"
+git -C "${fixture}" add -A
+git -C "${fixture}" commit -qm 'qualified immutable Runner dependency'
+immutable_qualified=$(git -C "${fixture}" rev-parse HEAD)
+write_component_authority_family 1.2.4 1.2.4 SNP-CCCCCCCCCCCC SNP-CCCCCCCCCCCC
+jq -S '.components[].source_snapshot = "unbound"' "${fixture}/ait-core/ait-release-family.json" >"${fixture}/ait-core/family.tmp"
+mv "${fixture}/ait-core/family.tmp" "${fixture}/ait-core/ait-release-family.json"
+printf '[package]\nversion = "1.2.4"\n[dependencies]\nait-core = { path = ".ait-external/ait-core/rust/crates/ait-core" }\n' \
+  >"${fixture}/ait-runner/Cargo.toml"
+git -C "${fixture}" add -A
+git -C "${fixture}" commit -qm 'version-only pair retains the declared Runner dependency'
+retained_release=$(git -C "${fixture}" rev-parse HEAD)
+node "${delta}" --repository "${fixture}" --qualified-commit "${immutable_qualified}" \
+  --release-commit "${retained_release}" >"${temporary_root}/retained-runner-delta.json"
+jq -e '.decision == "pass"' "${temporary_root}/retained-runner-delta.json" >/dev/null
+git -C "${fixture}" checkout -q --detach "${immutable_qualified}"
+git -C "${fixture}" checkout "${retained_release}" -- .
+printf '[package]\nversion = "1.2.4"\n[dependencies]\nait-core = { path = "../ait-core/rust/crates/ait-core" }\n' \
+  >"${fixture}/ait-runner/Cargo.toml"
+git -C "${fixture}" add -A
+git -C "${fixture}" commit -qm 'forbidden non-version Runner dependency path change'
+changed_runner_path=$(git -C "${fixture}" rev-parse HEAD)
+expect_failure runner-dependency-path node "${delta}" --repository "${fixture}" \
+  --qualified-commit "${immutable_qualified}" --release-commit "${changed_runner_path}"
+grep -F 'release delta contains non-version changes: ait-runner/Cargo.toml' \
+  "${temporary_root}/runner-dependency-path.stderr" >/dev/null
+git -C "${fixture}" checkout -q --detach "${immutable_qualified}"
+git -C "${fixture}" checkout "${retained_release}" -- .
+printf 'version = "1.2.4"\n' >"${immutable_core}/Cargo.toml"
+git -C "${fixture}" add -A
+git -C "${fixture}" commit -qm 'forbidden version rewrite of immutable dependency'
+immutable_release=$(git -C "${fixture}" rev-parse HEAD)
+expect_failure immutable-runner-core node "${delta}" --repository "${fixture}" \
+  --qualified-commit "${immutable_qualified}" --release-commit "${immutable_release}"
+grep -F 'changes immutable Runner Core source' "${temporary_root}/immutable-runner-core.stderr" >/dev/null
+
+git -C "${fixture}" checkout -q --detach "${stable_base_commit}"
+write_family 1.2.0 1.2.0 SNP-AAAAAAAAAAAA
+inventory_path=ait-core/rust/crates/ait-cli/tests/fixtures/language_cli_inventory.json
+inventory=${fixture}/${inventory_path}
+node_inventory=${fixture}/ait-node/lib/cli-control-metadata.json
+python_inventory=${fixture}/ait-python/src/ait_python/_cli_metadata.json.gz
+mkdir -p "$(dirname -- "${inventory}")" "$(dirname -- "${node_inventory}")" "$(dirname -- "${python_inventory}")"
+write_inventory_mirrors() {
+  cp "${inventory}" "${node_inventory}"
+  gzip -n -6 -c "${inventory}" >"${python_inventory}"
+}
+jq -S -n '{
+  schema: "ait.language-cli-inventory/v1",
+  source_path: "rust/crates/ait-cli/src/main_app/cli_args.rs",
+  source_sha256: ("ab" * 32), result_contract: "ait-cli-result/v2",
+  commands: [{example: {version: "1.2.0"}}],
+  controls: {version: {exit_code: 0, result: {
+    command: "version", contract: "ait-cli-result/v2", outcome: "ok", data: {program: "ait", version: "1.2.0"}
+  }}}
+}' >"${inventory}"
+write_inventory_mirrors
+git -C "${fixture}" add -A
+git -C "${fixture}" commit -qm 'qualified Core CLI inventory'
+inventory_qualified=$(git -C "${fixture}" rev-parse HEAD)
+write_family 1.2.1 1.2.1 SNP-AAAAAAAAAAAA
+jq -S '.controls.version.result.data.version = "1.2.1"' "${inventory}" >"${inventory}.tmp"
+mv "${inventory}.tmp" "${inventory}"
+write_inventory_mirrors
+git -C "${fixture}" add -A
+git -C "${fixture}" commit -qm 'advance the Core CLI inventory version field'
+inventory_release=$(git -C "${fixture}" rev-parse HEAD)
+node "${delta}" --repository "${fixture}" --qualified-commit "${inventory_qualified}" \
+  --release-commit "${inventory_release}" >"${temporary_root}/core-cli-delta.json"
+jq -e --arg inventory "${inventory_path}" '
+  .decision == "pass" and (.normalized_version_paths | index($inventory) != null) and
+  (.normalized_version_paths | index("ait-node/lib/cli-control-metadata.json") != null) and
+  (.normalized_version_paths | index("ait-python/src/ait_python/_cli_metadata.json.gz") != null)
+' \
+  "${temporary_root}/core-cli-delta.json" >/dev/null
+
+for drift in missing-advance neighboring-example parser-fingerprint; do
+  git -C "${fixture}" checkout -q --detach "${inventory_qualified}"
+  git -C "${fixture}" checkout "${inventory_release}" -- .
+  case "${drift}" in
+    missing-advance) expression='.controls.version.result.data.version = "1.2.0"' ;;
+    neighboring-example) expression='.commands[0].example.version = "1.2.1"' ;;
+    parser-fingerprint) expression='.source_sha256 = ("cd" * 32)' ;;
+  esac
+  jq -S "${expression}" "${inventory}" >"${inventory}.tmp"
+  mv "${inventory}.tmp" "${inventory}"
+  git -C "${fixture}" add -A
+  git -C "${fixture}" commit -qm "forbidden CLI inventory drift ${drift}"
+  expect_failure "${drift}" node "${delta}" --repository "${fixture}" \
+    --qualified-commit "${inventory_qualified}" --release-commit "$(git -C "${fixture}" rev-parse HEAD)"
+  grep -F 'advance only the Core CLI inventory version field' "${temporary_root}/${drift}.stderr" >/dev/null
+done
+
+git -C "${fixture}" checkout -q --detach "${inventory_qualified}"
+git -C "${fixture}" checkout "${inventory_release}" -- .
+printf '' | gzip -n -6 -c >>"${python_inventory}"
+git -C "${fixture}" add -A
+git -C "${fixture}" commit -qm 'forbidden extra gzip inventory member'
+expect_failure extra-inventory-member node "${delta}" --repository "${fixture}" \
+  --qualified-commit "${inventory_qualified}" --release-commit "$(git -C "${fixture}" rev-parse HEAD)"
+grep -F 'extra gzip data' "${temporary_root}/extra-inventory-member.stderr" >/dev/null
 
 printf 'pre-RC qualification contract: pass\n'

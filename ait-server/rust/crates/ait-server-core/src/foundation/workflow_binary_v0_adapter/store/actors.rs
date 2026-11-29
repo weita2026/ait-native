@@ -104,15 +104,6 @@ fn request_actor_key(payload: &JsonMap<String, JsonValue>) -> Result<u32, String
     Ok(key)
 }
 
-pub(super) fn domain_request(payload: &JsonValue) -> Result<JsonValue, String> {
-    let mut domain = payload
-        .as_object()
-        .ok_or("request payload must be an object")?
-        .clone();
-    domain.remove("actor_key_index");
-    Ok(JsonValue::Object(domain))
-}
-
 fn validate_actor_bytes(bytes: Vec<u8>, key: u32) -> Result<u32, String> {
     let record = WorkflowBinaryV0Codec::decode_actor(&bytes).map_err(|error| error.to_string())?;
     if record.actor_meta & 0x80 != 0 {

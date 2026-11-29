@@ -118,7 +118,7 @@ const NPM_ADDON_PLATFORMS = new Map([
 ]);
 const PUBLIC_SOURCE_IDENTITY = "weita2026/ait-native";
 const PRODUCT_DESCRIPTION =
-  "Agent-first, language-neutral workflow for verified repository changes";
+  "AIT is a local-first version control system for teams of coding agents.";
 const OFFICIAL_WEBSITE = "https://ait-native.dev/";
 const WINDOWS_MSVC_TARGETS = new Set([
   "aarch64-pc-windows-msvc",
@@ -688,6 +688,7 @@ async function validateReleaseControl(family) {
         "ait.release.clean-host.aggregate/v1",
         "distribution-target-32-2026-08-17.2",
         "distribution-target-runner-bundle-32-2026-08-26.1",
+        "distribution-target-120-32-2026-10-24.1",
         "row_count: rows.length",
       ],
     ],
@@ -732,13 +733,15 @@ async function validateProtectedWorkflows() {
   for (const required of [
     "name: ait release component receipts",
     "workflow_dispatch:",
-    "permissions:\n  actions: read\n  contents: read",
+    "permissions:\n  contents: read\n\ndefaults:",
+    "    permissions:\n      actions: read\n      contents: read",
     exactWorkingDirectory,
     exactArtifactPath,
     "source_commit:",
     "pre_tag_admission_sha256:",
     "pre_tag_admission_b64:",
-    "ref: ${{ inputs.source_commit }}",
+    "ref: ${{ steps.source.outputs.source_git_commit }}",
+    "ref: ${{ needs.contract.outputs.source_git_commit }}",
     "path: control",
     "path: source",
     "working-directory: control",
@@ -746,7 +749,7 @@ async function validateProtectedWorkflows() {
     "workflow_control_commit: $control_commit",
     "ait.release.operator.pre-tag-admission/v1",
     "ci/release_pre_rc_delta.mjs",
-    "ait pre-RC qualification",
+    '.name == ("AIT pre-RC qualification / " + $commit)',
     "qualified repair commit gained a release tag after qualification",
     "ait-release.pre-tag-admission.json",
   ]) {
@@ -756,6 +759,7 @@ async function validateProtectedWorkflows() {
   }
   if (
     workflow.includes("contents: write") ||
+    workflow.includes("ref: ${{ inputs.source_commit }}") ||
     workflow.includes("          path: ait-core/release-receipt-matrix.json") ||
     workflow.includes("./ci/release_monorepo_export_test.sh") ||
     workflow.includes("./ci/release_receipt_bundle_test.sh")
@@ -831,7 +835,11 @@ async function validateProtectedWorkflows() {
     "target: x86_64-pc-windows-msvc",
     "init_cli_creates_then_reinitializes_the_agent_contract",
     "init_is_idempotent_and_creates_only_an_empty_runtime_root",
-    "installed_run_initializes_then_serves_from_an_explicit_root",
+    "direct_start_initializes_then_serves_from_an_explicit_root",
+    "main_app::tests::root_command_inventory_is_frozen",
+    "root_ait_agent_namespace_is_absent",
+    'import { runSingleCargoCase } from "./ci/release_windows_retained_source.mjs";',
+    'import { runSingleCargoCase } from "./source/ci/release_windows_retained_source.mjs";',
     "ait.release.pre-rc-qualification/v1",
     "immutable_release_tag_created: false",
     "release_receipts_created: false",
@@ -881,8 +889,8 @@ async function validateProtectedWorkflows() {
     "ait-pre-tag-clean-host-${{ inputs.release_id }}",
     "name: Activate preinstalled Linux Homebrew",
     "test -x /home/linuxbrew/.linuxbrew/bin/brew",
-    "name: Register inbox Windows Package Manager",
-    "Add-AppxPackage -RegisterByFamilyName -MainPackage Microsoft.DesktopAppInstaller_8wekyb3d8bbwe",
+    "name: Bootstrap Windows Package Manager",
+    "./control/ci/release_winget_bootstrap.ps1",
     "C:\\Program Files\\Git\\bin\\bash.exe",
     "Split-Path -Parent $gitBash | Out-File -FilePath $env:GITHUB_PATH",
     "AIT_CLEAN_HOST_PYTHON: ${{ steps.python.outputs.python-path }}",
@@ -1067,34 +1075,37 @@ async function validateProtectedWorkflows() {
   }
 }
 
-async function validatePublicReadme() {
+async function validatePublicReadme(family) {
   const readmePath = path.join(ROOT, "README.md");
   await regularFile(readmePath, "public agent-first README");
   const readme = await readFile(readmePath, "utf8");
   for (const required of [
     "## Why I Built AIT",
     "I wanted a Jira-like workflow where opening a sprint card starts a real,",
-    "Turn parallel coding-agent sessions into verified, traceable Tasks.",
-    "individual developers and maintainers",
+    PRODUCT_DESCRIPTION,
+    "maintainers can still trace a change on main to the request that prompted it and the commit that passed review.",
     "img.shields.io/github/v/release/weita2026/ait-native",
     "https://github.com/weita2026/ait-native/discussions",
     "https://github.com/weita2026/ait-native/issues/new/choose",
     "python -m pip install ait-native==",
+    "## Install the Python or JavaScript package",
+    "npm install --global @wa120/ait-native@",
     "ait init",
     "ait --version",
     "## Try your first Task",
     "## Follow an AIT Task",
-    "https://ait-native.dev/public/tour/ait-task-tour.gif",
+    "https://ait-native.dev/public/tour/1.2.1/en/ait-task-tour.gif",
     "https://ait-native.dev/local-quickstart/#first-task",
     "https://ait-native.dev/downloads/ait-first-task.zip",
     "FIRST_TASK_ACCEPTED",
     "## Why AIT beyond worktrees?",
     OFFICIAL_WEBSITE,
-    "## Upgrading from 0.x",
-    "There is no `ait install` command in 1.x.",
-    "AIT has two workflow presets",
-    "`solo_local`",
-    "`solo_remote`",
+    "Current stable: 1.2.0.",
+    "Development target: 1.2.1.",
+    "Agent Teams, sprint binding and Local/Remote scope are independent.",
+    "`ait team contacts`",
+    "## Migrating to 1.2.0",
+    "Package contents in the published AIT 1.2.0:",
     "## What each install route gives you",
     "AGENTS.md",
     "ait task start",
@@ -1106,24 +1117,27 @@ async function validatePublicReadme() {
     "36.28%",
     "benchmark-sprint-on-20260829",
     "not pooled observations or a causal sprint-on/off A/B test",
-    "### Claude Fable benchmark — still running",
-    "**Progress: 22 / 200 sessions**",
+    "### Claude Fable benchmark — incomplete checkpoint",
+    "**Recorded progress: 22 / 200 sessions**",
     "claim_eligible=false",
     "The workload-median token saving is **20.32%**, with an aggregate bootstrap",
     "numbers are published for transparency, not as a product claim",
     "It never tries to\ndetect a project type",
-    "local work never needs a running `ait-server`",
+    "local repository initialization does not need a running `ait-server`",
     "package-owned `native/ait_napi.node`",
     "does not locate or launch a child executable",
     "non-publishable",
     "## License map",
     "`ait-core/**`, `ait-runner/**`, `ait-python/**`, and\n`ait-node/**` are Apache-2.0",
     "`ait-server/**`, which is AGPL-3.0-only",
-    "No commercial or proprietary license applies to a public 1.0 source path",
+    "bundling does not relicense either component",
   ]) {
     if (!readme.includes(required)) {
       fail(`public README is missing the agent-first contract: ${JSON.stringify(required)}`);
     }
+  }
+  if (!readme.startsWith("# AIT\n")) {
+    fail("public README title must be # AIT");
   }
   for (const forbidden of [
     "mkdir -p docs/sprints",
@@ -1131,6 +1145,7 @@ async function validatePublicReadme() {
     "ait workflow tier --json",
     "--profile quick",
     "ait workflow local-land",
+    "AIT has two workflow presets",
     "parallel AI execution",
     "90 seconds",
   ]) {
@@ -1160,9 +1175,97 @@ async function validatePublicReadme() {
     for (const required of [
       "FIRST_TASK_ACCEPTED", "claim_eligible=false", "34.95%", "36.28%", "20.32%",
       "@wa120/ait-native", "Apache-2.0", "AGPL-3.0-only", "ait-task-tour.gif",
-      "python -m pip install ait-native==", "./build-release.sh",
+      "python -m pip install ait-native==", "npm install --global @wa120/ait-native@", "./build-release.sh",
     ]) {
       if (!text.includes(required)) fail(`${name} is missing ${JSON.stringify(required)}`);
+    }
+    const guidance = {
+      "README.md": [
+        PRODUCT_DESCRIPTION,
+        "**1.2.1 acceptance test for Task `LT-0003`**",
+        "**Codex review.** The reviewer gave feedback on the change.",
+        "**OpenCode revision.** The developer revised it in the same Task.",
+        "The reviewer approved `CMT-64E7D06BD661`. Local finish applied that same commit.",
+        "https://ait-native.dev/public/tour/1.2.1/en/ait-task-tour.gif",
+        "This 1.2.1 replay is staged;",
+        "Current stable: 1.2.0.", "**1. Install AIT 1.2.0.**", "The version must be 1.2.0.",
+        "Development target: 1.2.1.", "**1.2.1 development workflow:**", "## Migrating to 1.2.0",
+        "an isolated Codex/OpenCode pair completed a bounded two-way message",
+        "exchange and a Local Task. This evidence covers that pair and operation.",
+        "An isolated Claude/OpenCode pair completed one native round trip with the",
+        "same Core candidate (`CMT-75997D091452`) on both sides.",
+        "session also passed separate reuse and acknowledgment checks with that candidate.",
+        "The acknowledgment returned `instructions: null`. Fresh activation remains unverified.",
+        "The external-PM return path is not implemented.", "do not establish Claude host qualification.",
+        "WinGet's public catalog lists 1.2.0.",
+        `Source target: **${family.family.tag}**.`,
+      ],
+      "README_CN.md": [
+        "AIT 是为多个 coding agent 协作设计的本地优先版本控制系统。",
+        "对话结束后，维护者仍能从 main 上的一项变更，查到最初的需求，以及通过审查的 commit。",
+        "**1.2.1 验收实例 Task `LT-0003`**",
+        "**Codex 审查。** 审查者对修改提出意见。",
+        "**OpenCode 修正。** 开发者在同一个 Task 里修改。",
+        "通过审查的是 `CMT-64E7D06BD661`，本地完成任务时应用的也是它。",
+        "https://ait-native.dev/public/tour/1.2.1/zh-cn/ait-task-tour.gif",
+        "下方已发布的 1.2.0 第一个 Task 教程保留其原有版本和范围。",
+        "当前稳定版：1.2.0。", "**1. 安装 AIT 1.2.0。**", "版本应为 1.2.0。",
+        "开发目标：1.2.1。", "**AIT 1.2.1 开发工作流：**", "## 迁移至 1.2.0", "在 WinGet 公共目录列出 1.2.0 前",
+        "一组隔离的 Codex/OpenCode 对话已完成指定范围的双向消息交换与 Local Task。",
+        "此证据仅涵盖该组对话与操作。",
+        "一组隔离的 Claude/OpenCode 对话使用同一个 Core 候选版本（`CMT-75997D091452`）完成一次原生双向消息交换。",
+        "分别通过已有绑定沿用与角色确认检查。角色确认返回 `instructions: null`。",
+        "首次启用仍待验证。",
+        "external-PM 回程尚未实现。",
+        `源代码目标：**${family.family.tag}**。`,
+      ],
+      "README_ZH.md": [
+        "AIT 是為多個 coding agent 協作設計的本機優先版本控制系統。",
+        "對話結束後，維護者仍能從 main 上的一項變更，查回當初的需求，以及通過審查的 commit。",
+        "**1.2.1 驗收實例 Task `LT-0003`**",
+        "**Codex 審查。** 審查者對修改提出意見。",
+        "**OpenCode 修正。** 開發者在同一個 Task 裡修改。",
+        "審查通過 `CMT-64E7D06BD661`，本機結案套用的也是它。",
+        "https://ait-native.dev/public/tour/1.2.1/zh-tw/ait-task-tour.gif",
+        "下方已發布的 1.2.0 第一個 Task 教學保留其原有版本與範圍。",
+        "目前穩定版：1.2.0。", "**1. 安裝 AIT 1.2.0。**", "版本應為 1.2.0。",
+        "開發目標：1.2.1。", "**AIT 1.2.1 開發工作流：**", "## 遷移至 1.2.0", "在 WinGet 公開目錄列出 1.2.0 前",
+        "一組隔離的 Codex/OpenCode 對話已完成指定範圍的雙向訊息交換與 Local Task。",
+        "此證據僅涵蓋該組對話與操作。",
+        "一組隔離的 Claude/OpenCode 對話使用同一個 Core 候選版本（`CMT-75997D091452`）完成一次原生雙向訊息交換。",
+        "分別通過既有綁定沿用與角色確認檢查。角色確認回傳 `instructions: null`。",
+        "首次啟用仍待驗證。",
+        "external-PM 回程尚未實作。",
+        `原始碼目標：**${family.family.tag}**。`,
+      ],
+    }[name];
+    for (const required of [
+      ...guidance, "releases/tag/v1.2.0", "ait-native==1.2.0", "@wa120/ait-native@1.2.0", "PyO3", "Node-API",
+    ]) {
+      if (!text.includes(required)) fail(`${name} is missing published 1.2.0 availability guidance`);
+    }
+    const localePrefix = { "README.md": "", "README_CN.md": "zh-cn/", "README_ZH.md": "zh-tw/" }[name];
+    const manualRoot = `${OFFICIAL_WEBSITE}${localePrefix}technical/1.2.1/`;
+    for (const suffix of ["", "cli/reference/", "cli/reference/ait/", "integrations/python/", "integrations/node/", "agent-teams/", "#user-manual-pdf", "#command-manual-pdf", "#agent-teams-pdf"]) {
+      if (!text.includes(manualRoot + suffix)) fail(`${name} is missing a planned 1.2.1 manual link: ${suffix}`);
+    }
+    if (text.includes("/technical/v1.2.1/")) fail(`${name} uses a reserved historical manual route`);
+    // Dated historical release links remain valid. Current install selectors
+    // and availability claims must describe the actually published version.
+    for (const stale of [
+      "ait-native==1.1.4", "@wa120/ait-native@1.1.4", "Current stable: 1.1.4.",
+      "当前稳定版：1.1.4。", "目前穩定版：1.1.4。",
+      "AIT 1.2.0 is in development and has not been released.",
+      "AIT 1.2.0 仍在开发中，尚未发布。", "AIT 1.2.0 仍在開發中，尚未發布。",
+      "Development preview (unreleased 1.2.0)", "Planned migration to 1.2.0 (unreleased)",
+      "开发预览（尚未发布的 1.2.0）", "開發預覽（尚未發布的 1.2.0）",
+      "The published Python wheel installs the native `ait` workflow.",
+      "已发布的 Python wheel 安装原生 `ait` 工作流。", "已發布的 Python wheel 安裝原生 `ait` 工作流。",
+    ]) {
+      if (text.includes(stale)) fail(`${name} contains stale prepublication availability guidance`);
+    }
+    if (/^## (?:Upgrading from 0\.x|從 0\.x 升級|从 0\.x 升级)\s*$|\]\(#(?:upgrading-from-0x|從-0x-升級|从-0x-升级)\)/imu.test(text)) {
+      fail(`${name} contains obsolete 0.x upgrade guidance`);
     }
     if (/@AIT_[A-Z0-9_]+@/u.test(text)) fail(`${name} contains an unresolved release token`);
   }
@@ -1205,7 +1308,7 @@ async function validatePublicPolicies() {
   }
 
   for (const required of [
-    "Latest `1.0.0-rc.x` release candidate",
+    "Latest `1.x` stable release",
     "https://github.com/weita2026/ait-native/security/advisories/new",
     "Do not open a public issue",
     "Published tags and registry",
@@ -1424,6 +1527,9 @@ async function validateOperationalIgnorePolicy() {
       "**/.ait-external/",
       "**/.ait-runtime/",
       "**/.ait-worktree-links/",
+      "!/ait-runner/.ait-external/",
+      "!/ait-runner/.ait-external/ait-core/",
+      "!/ait-runner/.ait-external/ait-core/**",
     ],
     "public operational ignore entries",
   );
@@ -1473,7 +1579,8 @@ async function validateTrackedSourceTree() {
       fail(`public source Git index contains a Gitlink: ${trackedPath}`);
     }
     if (
-      segments.some((segment) => AIT_OPERATIONAL_DIRECTORIES.has(segment)) ||
+      segments.some((segment, index) => AIT_OPERATIONAL_DIRECTORIES.has(segment) &&
+        !(segment === ".ait-external" && index === 1 && segments[0] === "ait-runner" && segments[2] === "ait-core")) ||
       ((segments[0] === ".build" || segments[0] === "dist") && segments.length > 1) ||
       segments.at(-1) === ".gitmodules"
     ) {
@@ -1497,7 +1604,7 @@ async function validateTree(current = ROOT, relative = "") {
         }
         fail(`public source tree contains nested Git metadata: ${childRelative}`);
       }
-      if (AIT_OPERATIONAL_DIRECTORIES.has(row.name)) {
+      if (AIT_OPERATIONAL_DIRECTORIES.has(row.name) && childRelative !== "ait-runner/.ait-external") {
         continue;
       }
       if (relative === "" && (row.name === ".build" || row.name === "dist")) {
@@ -1530,7 +1637,7 @@ async function sourceContentDigest() {
       ) {
         continue;
       }
-      if (row.isDirectory() && AIT_OPERATIONAL_DIRECTORIES.has(row.name)) {
+      if (row.isDirectory() && AIT_OPERATIONAL_DIRECTORIES.has(row.name) && childRelative !== "ait-runner/.ait-external") {
         continue;
       }
       const child = path.join(current, row.name);
@@ -1565,6 +1672,12 @@ function validatePublicSourceContract(family) {
     family?.public_source?.identity !== "weita2026/ait-native"
   ) {
     fail("family manifest does not declare the admitted public monorepo contract");
+  }
+  const [major, minor] = String(family.family?.version ?? "").split(".").map(Number);
+  if ((major > 1 || (major === 1 && minor >= 2)) &&
+      (family.components?.some(row => ["ait-agent", "ait-agent-worker"].includes(row.id)) ||
+       family.distributions?.some(row => row.components?.some(id => ["ait-agent", "ait-agent-worker"].includes(id))))) {
+    fail("current public family cannot include retired chat executables or assets");
   }
   const subtrees = family.public_source.subtrees;
   if (!Array.isArray(subtrees) || subtrees.length !== 5) {
@@ -1727,6 +1840,7 @@ async function validateBuildInputs(expectedGitCommit) {
     ".github/workflows/ait-release-prepublish-clean-host.yml",
     ".github/workflows/ait-release-latest-alias.yml",
     ".github/workflows/ait-release-winget-discovery.yml",
+    ".github/workflows/ait-release-winget-pre-review.yml",
     ".github/workflows/ait-release-protected-promotion.yml",
     ".github/workflows/pypi-publish.yml",
     ".gitattributes",
@@ -1753,16 +1867,31 @@ async function validateBuildInputs(expectedGitCommit) {
     "ci/native_bootstrap_matrix.json",
     "ci/release_clean_host.mjs",
     "ci/release_clean_host_phase.mjs",
+    "ci/release_core_installed_cases.mjs",
+    "ci/release_language_repositories.mjs",
     "ci/release_clean_host_probe.mjs",
     "ci/release_clean_host_test.sh",
+    "ci/release_winget_bootstrap.ps1",
+    "ci/release_winget_pre_review.ps1",
+    "ci/release_winget_pre_review_verify.mjs",
+    "ci/release_winget_pre_review_test.mjs",
+    "ci/release_winget_submit.mjs",
+    "ci/release_winget_submit_test.sh",
+    "ci/release_closeout.mjs",
+    "ci/release_closeout_test.mjs",
     "ci/release_candidate_promote.sh",
     "ci/release_endpoint_publication.sh",
     "ci/release_endpoint_remote.sh",
     "ci/release_latest_alias.sh",
     "ci/release_operator.sh",
+    "ci/release_operation_owner.mjs",
+    "ci/release_product_acceptance.mjs",
+    "ci/release_operation_owner_test.mjs",
     "ci/release_operator_test.sh",
     "ci/release_pre_rc_delta.mjs",
     "ci/release_pre_rc_qualification_test.sh",
+    "ci/release_windows_retained_source.mjs",
+    "ci/release_windows_retained_source_test.mjs",
     "ci/release_prepublish_oci.sh",
     "ci/release_prepublish_stage.sh",
     "ci/release_prepublish_test.sh",
@@ -1788,21 +1917,16 @@ async function validateBuildInputs(expectedGitCommit) {
     await regularFile(path.join(ROOT, required), `required build input ${required}`);
   }
   await validateLicenseTopology(family);
-  await validatePublicReadme();
+  await validatePublicReadme(family);
   await validatePublicPolicies();
   await validateGitBytePolicy();
   await validateOperationalIgnorePolicy();
   await validateTrackedSourceTree();
   await validateReleaseControl(family);
   await validateProtectedWorkflows();
-  const runnerManifest = await readFile(path.join(ROOT, "ait-runner", "Cargo.toml"), "utf8");
   const pythonManifest = await readFile(path.join(ROOT, "ait-python", "pyproject.toml"), "utf8");
-  if (
-    !runnerManifest.includes('path = "../ait-core/rust/crates/ait-core"') ||
-    runnerManifest.includes(".ait-external/")
-  ) {
-    fail("ait-runner does not use the exported sibling ait-core path");
-  }
+  const { validateRunnerDependencySource } = await import(new URL("./ci/release_runner_dependency.mjs", import.meta.url));
+  validateRunnerDependencySource(path.join(ROOT, "ait-runner"), path.join(ROOT, "ait-core"));
   if (
     !pythonManifest.includes('manifest-path = "../ait-core/rust/crates/ait-py/Cargo.toml"') ||
     pythonManifest.includes(".ait-external/")
@@ -1853,8 +1977,6 @@ async function validateBuildInputs(expectedGitCommit) {
     "ait init",
     "## What initialization provides",
     OFFICIAL_WEBSITE,
-    "## Upgrading from 0.x",
-    "There is no `ait install` command in 1.0.",
     "ait workflow ready <task-id> --apply",
     "ait workflow finish <task-id> --apply",
   ]) {
@@ -1862,7 +1984,11 @@ async function validateBuildInputs(expectedGitCommit) {
       fail(`npm storefront README is missing ${JSON.stringify(required)}`);
     }
   }
-  for (const forbidden of ["90 seconds"]) {
+  for (const forbidden of [
+    "90 seconds",
+    "## Upgrading from 0.x",
+    "There is no `ait install` command in 1.0.",
+  ]) {
     if (nodeReadme.includes(forbidden)) {
       fail(`npm storefront copy contains stale wording ${JSON.stringify(forbidden)}`);
     }
@@ -2168,7 +2294,9 @@ async function publicGitComponentReceipt(
     fail(`${repository} version or Snapshot differs from the family manifest`);
   }
   const { definition, manifestSha256, repositoryRoot } = await publicAdapter(repository, version);
-  const components = selectedPublicComponents(definition, target);
+  const retired = new Set(["ait-agent", "ait-agent-worker"]);
+  const components = selectedPublicComponents(definition, target).filter(component =>
+    !retired.has(component.id) || familyComponents.some(row => row.id === component.id));
   exactSet(
     components.map((component) => component.id),
     familyComponents
@@ -2569,8 +2697,7 @@ async function build({ family, mapping }, skipTests) {
     "build", "--locked", "--release",
     "--manifest-path", path.join(ROOT, "ait-core", "rust", "Cargo.toml"),
     "--target-dir", coreTarget,
-    "-p", "ait-cli", "--bin", "ait-cli", "--bin", "ait-agent",
-    "-p", "ait-agent-worker", "--bin", "ait-agent-worker",
+    "-p", "ait-cli", "--bin", "ait-cli",
   ]);
   run("cargo", [
     "build", "--locked", "--release",
@@ -2588,17 +2715,10 @@ async function build({ family, mapping }, skipTests) {
   const binOutput = path.join(OUTPUT_ROOT, target, "bin");
   const built = {
     ait: path.join(binOutput, executableName("ait")),
-    "ait-agent": path.join(binOutput, executableName("ait-agent")),
-    "ait-agent-worker": path.join(binOutput, executableName("ait-agent-worker")),
     "ait-server": path.join(binOutput, executableName("ait-server")),
     "ait-runner": path.join(binOutput, executableName("ait-runner")),
   };
   await copyExecutable(path.join(coreTarget, "release", `ait-cli${suffix}`), built.ait);
-  await copyExecutable(path.join(coreTarget, "release", `ait-agent${suffix}`), built["ait-agent"]);
-  await copyExecutable(
-    path.join(coreTarget, "release", `ait-agent-worker${suffix}`),
-    built["ait-agent-worker"],
-  );
   await copyExecutable(path.join(serverTarget, "release", `ait-server${suffix}`), built["ait-server"]);
   await copyExecutable(path.join(runnerTarget, "release", `ait-runner${suffix}`), built["ait-runner"]);
 

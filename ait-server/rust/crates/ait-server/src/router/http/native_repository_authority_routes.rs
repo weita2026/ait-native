@@ -69,30 +69,9 @@ pub(super) async fn native_put_repository_line(
     let line_name = parse_line_name(&line_tail)?;
     let request = parse_json_body::<LineUpdateRequest>(&body, "Line update payload")?;
     let service = state.repository_service.clone();
-    let payload = run_repository_call(move || {
-        let repository = service.get_repository(&repository_index)?;
-        let default_line = repository
-            .get("default_line")
-            .and_then(JsonValue::as_str)
-            .ok_or_else(|| {
-                NativeRepositoryError::internal(format!(
-                    "Repository {repository_index} is missing default_line authority."
-                ))
-            })?;
-        if line_name == default_line {
-            let current_line = service.get_line(&repository_index, &line_name)?;
-            require_remote_sync_line_update_authority(
-                default_line,
-                &line_name,
-                current_line
-                    .get("head_snapshot_id")
-                    .and_then(JsonValue::as_str),
-                request.head_snapshot_id.as_deref(),
-            )?;
-        }
-        service.update_line(&repository_index, &line_name, request)
-    })
-    .await?;
+    let payload =
+        run_repository_call(move || service.update_line(&repository_index, &line_name, request))
+            .await?;
     Ok(ok_json(payload))
 }
 
@@ -134,13 +113,26 @@ pub(super) async fn native_repository_authority_zstd_bulk_commit(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    use ait_server_core::foundation::workflow_package_contract::PACKAGE_CONTENT_TYPE;
-    if headers
+    use ait_server_core::foundation::workflow_package_contract::PackageFormat;
+    if let Some(format) = headers
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(';').next())
-        == Some(PACKAGE_CONTENT_TYPE)
+        .and_then(PackageFormat::from_media_type)
     {
+        if format == PackageFormat::V2
+            && (body.is_empty()
+                || [
+                    "content-type",
+                    "x-ait-package-sha256",
+                    "x-ait-actor-key-index",
+                ]
+                .into_iter()
+                .any(|name| headers.get_all(name).iter().count() != 1)
+                || headers.get_all("x-ait-worker-job-index").iter().count() > 1)
+        {
+            return Err(ApiError::bad_request("Mixed package upload requires a body and unambiguous media, Actor, hash and optional Job headers"));
+        }
         if body.is_empty() {
             for name in [
                 "content-type",
@@ -178,7 +170,8 @@ pub(super) async fn native_repository_authority_zstd_bulk_commit(
             })
             .transpose()?;
         let runtime = state.operational_binary.clone();
-        let (payload, active) = task::spawn_blocking(move || runtime.prepare_workflow_package(repository_index, actor, &hash, job, &body, NATIVE_ZSTD_BULK_BODY_LIMIT_BYTES))
+        let request_format = (!body.is_empty()).then_some(format);
+        let (payload, active) = task::spawn_blocking(move || runtime.prepare_workflow_package(repository_index, actor, &hash, job, (&body, request_format), NATIVE_ZSTD_BULK_BODY_LIMIT_BYTES))
             .await.map_err(|error| ApiError::internal(format!("Package preparation worker failed: {error}")))?
             .map_err(|error| if error.kind() == ait_server_core::foundation::remote_binary_db::BinaryDbErrorKind::InvalidDomainData
                 && (job.is_some() || error.contains("differs") || error.contains("execution") || error.contains("unavailable")) {

@@ -307,7 +307,10 @@ impl ServerOperationalRuntimeLeases {
         worker_job_index: u32,
         attempt_count: u16,
         token: RuntimeLeaseToken,
-        hash: [u8; 32],
+        package: (
+            [u8; 32],
+            crate::foundation::workflow_package_contract::PackageFormat,
+        ),
         now: impl Fn() -> StoreResult<u64>,
     ) -> Result<Option<Vec<u8>>, RuntimePackageDownloadError> {
         use RuntimePackageDownloadError::{Ownership, Source};
@@ -325,7 +328,7 @@ impl ServerOperationalRuntimeLeases {
                     token,
                     now_s,
                 )?;
-                Ok(store.pin_prepared_ci_package(current, hash))
+                Ok(store.pin_prepared_ci_package(current, package.0, package.1))
             })
             .map_err(Ownership)?
             .map_err(Source)?;
@@ -1423,7 +1426,7 @@ mod tests {
                 job.key.worker_job_index,
                 grant.attempt_count,
                 grant.lease_token,
-                source.sha256(),
+                (source.sha256(), source.format()),
                 now,
             )
         };
@@ -1446,6 +1449,7 @@ mod tests {
                 fixture.store.pin_prepared_ci_package(
                     queue.entry(job.key.worker_job_index)?,
                     source.sha256(),
+                    source.format(),
                 )
             })
             .unwrap();
