@@ -1,7 +1,5 @@
 [workspace]
 members = [
-  "crates/ait-agent-core",
-  "crates/ait-agent-worker",
   "crates/ait-benchmark",
   "crates/ait-core",
   "crates/ait-cli",

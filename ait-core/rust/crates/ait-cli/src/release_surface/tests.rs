@@ -691,7 +691,7 @@ fn native_agent_artifact_pair_is_copied_and_projected_as_rust_commands() {
     let dist = temp.path().join("dist");
     fs::create_dir_all(&source).unwrap();
     fs::create_dir_all(&dist).unwrap();
-    for command in REQUIRED_NATIVE_AGENT_COMMANDS {
+    for command in HISTORICAL_NATIVE_AGENT_COMMANDS {
         let path = source.join(format!("{command}{}", std::env::consts::EXE_SUFFIX));
         fs::write(&path, format!("native-{command}")).unwrap();
         set_filesystem_mode(&path, 0o755).unwrap();
@@ -739,6 +739,28 @@ fn native_agent_artifact_pair_rejects_missing_duplicate_and_python_fallback() {
     assert!(assert_native_agent_artifact_pair(&fallback)
         .unwrap_err()
         .contains("Python fallback disabled"));
+}
+
+#[test]
+fn current_releases_do_not_require_historical_agent_artifacts() {
+    let current = json!({"metadata": {"build": {"native_commands": []}}});
+    assert_historical_native_agent_artifacts(&current, &[]).unwrap();
+    let historical = json!({"metadata": {"build": {
+        "native_commands": ["ait-agent", "ait-agent-worker"]
+    }}});
+    assert!(assert_historical_native_agent_artifacts(&historical, &[]).is_err());
+    assert!(
+        assert_historical_native_agent_artifacts(&current, &[native_command_row("ait-agent")])
+            .is_err()
+    );
+    assert_historical_native_agent_artifacts(
+        &historical,
+        &[
+            native_command_row("ait-agent"),
+            native_command_row("ait-agent-worker"),
+        ],
+    )
+    .unwrap();
 }
 
 #[test]

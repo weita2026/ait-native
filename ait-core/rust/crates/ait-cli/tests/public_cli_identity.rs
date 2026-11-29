@@ -69,19 +69,6 @@ fn public_cli_identity_version_is_package_version() {
 }
 
 #[test]
-fn public_agent_identity_version_is_package_version() {
-    let output = Command::new(env!("CARGO_BIN_EXE_ait-agent"))
-        .arg("--version")
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    assert_eq!(
-        String::from_utf8(output.stdout).unwrap(),
-        format!("ait-agent {}\n", env!("CARGO_PKG_VERSION"))
-    );
-}
-
-#[test]
 fn public_cli_identity_errors_use_ait_usage() {
     let (output, result) = invoke(&["not-a-command"]);
     assert_eq!(output.status.code(), Some(2));
@@ -131,6 +118,10 @@ fn public_namespaces_return_only_retained_children() {
 #[test]
 fn removed_commands_remain_unavailable() {
     for args in [
+        vec!["agent"],
+        vec!["agent-worker"],
+        vec!["ait-agent"],
+        vec!["ait-agent-worker"],
         vec!["install"],
         vec!["test"],
         vec!["gc", "pack"],

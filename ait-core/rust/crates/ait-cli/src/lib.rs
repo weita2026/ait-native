@@ -21,7 +21,6 @@ macro_rules! perfetto_range {
 #[cfg(test)]
 mod actionable_messages;
 pub mod agent_harness;
-pub mod agent_surface;
 pub mod agent_teams;
 pub mod aitk_surface;
 pub mod auth_surface;
@@ -53,6 +52,7 @@ pub(crate) mod filesystem_permissions;
 mod import_workspace_bootstrap;
 pub mod init_surface;
 pub(crate) mod json_support;
+pub mod language_binding_info;
 pub mod patchset_ci_smoke;
 pub(crate) mod plan_preferences;
 pub mod post_finish_hooks;

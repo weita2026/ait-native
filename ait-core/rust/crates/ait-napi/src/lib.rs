@@ -1,5 +1,6 @@
-use ait_agent_core::language_binding_info_json;
-use ait_agent_core::language_bindings::CHAT_INTEGRATIONS_RETIRED_MESSAGE;
+use ait_cli::language_binding_info::{
+    language_binding_info_json, CHAT_INTEGRATIONS_RETIRED_MESSAGE,
+};
 use ait_core::json_support::{JsonCodec, JsonEncodeOptions, JsonValue};
 use napi::{Error, Result};
 use napi_derive::napi;

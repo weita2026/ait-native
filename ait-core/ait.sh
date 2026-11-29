@@ -958,12 +958,11 @@ refresh_build_artifact_mtimes() {
   for artifact in \
     "${target_dir}/${profile_dir}/ait-cli" \
     "${target_dir}/${profile_dir}/ait-cli.exe" \
-    "${target_dir}/${profile_dir}/ait-agent" \
-    "${target_dir}/${profile_dir}/ait-agent.exe" \
-    "${target_dir}/${profile_dir}/ait-agent-worker" \
-    "${target_dir}/${profile_dir}/ait-agent-worker.exe" \
     "${target_dir}/${profile_dir}/aitk" \
     "${target_dir}/${profile_dir}/aitk.exe" \
+    "${target_dir}/${profile_dir}/libait_napi.dylib" \
+    "${target_dir}/${profile_dir}/libait_napi.so" \
+    "${target_dir}/${profile_dir}/ait_napi.dll" \
     "${target_dir}/${profile_dir}/libait_py.dylib" \
     "${target_dir}/${profile_dir}/libait_py.so" \
     "${target_dir}/${profile_dir}/ait_py.dll"; do
@@ -1067,6 +1066,26 @@ exit(defined($selected) && $selected eq $sidecar ? 0 : 1);
 PERL
 }
 
+remove_owned_retired_core_commands() {
+  local artifact_dir="$1" bin_dir="$2" name suffix artifact installed
+  for name in ait-agent ait-agent-worker; do
+    for suffix in '' .exe; do
+      artifact="${artifact_dir}/${name}${suffix}"
+      installed="${bin_dir}/${name}${suffix}"
+      # Earlier core installers copied these exact build artifacts. Names and
+      # version output alone do not establish ownership; preserve other files.
+      if [[ -f "$artifact" && ! -L "$artifact" && -f "$installed" && ! -L "$installed" ]] &&
+        cmp -s -- "$artifact" "$installed"; then
+        if ! rm -- "$installed"; then
+          printf 'Cannot remove retired installer command: %s\n' "$installed" >&2
+          return 2
+        fi
+        printf 'Removed retired installer command %s\n' "$installed"
+      fi
+    done
+  done
+}
+
 install_native_core_commands() {
   local bin_dir="${AIT_NATIVE_BIN_DIR:-}"
   local skip_build=0
@@ -1091,8 +1110,6 @@ Usage:
 Build and install the ait-core-owned native commands:
 
   ait-cli            -> ait
-  ait-agent          -> ait-agent
-  ait-agent-worker   -> ait-agent-worker
   aitk               -> aitk
 
 The default destination is AIT_NATIVE_BIN_DIR when set, otherwise
@@ -1139,12 +1156,8 @@ EOF
   metadata_artifact="$(cargo_build_dir)/${profile_dir}/ait-cli-metadata.json"
 
   local cli_artifact
-  local agent_artifact
-  local worker_artifact
   local aitk_artifact
   cli_artifact="$(resolve_native_artifact "${artifact_dir}" ait-cli)"
-  agent_artifact="$(resolve_native_artifact "${artifact_dir}" ait-agent)"
-  worker_artifact="$(resolve_native_artifact "${artifact_dir}" ait-agent-worker)"
   aitk_artifact="$(resolve_native_artifact "${artifact_dir}" aitk)"
   if ! native_cli_metadata_matches "${cli_artifact}" "${metadata_artifact}"; then
     printf 'CLI metadata is missing or differs from the selected executable: %s\n' "${metadata_artifact}" >&2
@@ -1152,24 +1165,14 @@ EOF
   fi
 
   local command_suffix=""
-  local agent_suffix=""
-  local worker_suffix=""
   local aitk_suffix=""
   if [[ "${cli_artifact}" == *.exe ]]; then
     command_suffix=".exe"
   fi
-  if [[ "${agent_artifact}" == *.exe ]]; then
-    agent_suffix=".exe"
-  fi
-  if [[ "${worker_artifact}" == *.exe ]]; then
-    worker_suffix=".exe"
-  fi
   if [[ "${aitk_artifact}" == *.exe ]]; then
     aitk_suffix=".exe"
   fi
-  if [[ "${agent_suffix}" != "${command_suffix}" ||
-    "${worker_suffix}" != "${command_suffix}" ||
-    "${aitk_suffix}" != "${command_suffix}" ]]; then
+  if [[ "${aitk_suffix}" != "${command_suffix}" ]]; then
     printf 'Native release artifacts use inconsistent executable suffixes.\n' >&2
     return 2
   fi
@@ -1184,8 +1187,6 @@ EOF
   staging_dir="$(mktemp -d "${bin_dir}/.ait-native-install.XXXXXX")"
 
   if ! install -m 0755 "${cli_artifact}" "${staging_dir}/ait${command_suffix}" ||
-    ! install -m 0755 "${agent_artifact}" "${staging_dir}/ait-agent${command_suffix}" ||
-    ! install -m 0755 "${worker_artifact}" "${staging_dir}/ait-agent-worker${command_suffix}" ||
     ! install -m 0755 "${aitk_artifact}" "${staging_dir}/aitk${command_suffix}" ||
     ! install -m 0644 "${metadata_artifact}" "${staging_dir}/ait-cli-metadata.json" ||
     ! native_cli_metadata_matches "${staging_dir}/ait${command_suffix}" "${staging_dir}/ait-cli-metadata.json"; then
@@ -1194,7 +1195,7 @@ EOF
   fi
 
   local command_name
-  for command_name in ait ait-agent ait-agent-worker aitk; do
+  for command_name in ait aitk; do
     command_name="${command_name}${command_suffix}"
     if ! mv -f -- "${staging_dir}/${command_name}" "${bin_dir}/${command_name}"; then
       rm -rf -- "${staging_dir}"
@@ -1207,6 +1208,7 @@ EOF
     return 2
   fi
   rmdir "${staging_dir}"
+  remove_owned_retired_core_commands "${artifact_dir}" "${bin_dir}"
 }
 
 cargo_target_size() {

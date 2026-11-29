@@ -1,5 +1,3 @@
-use ait_agent_core::language_binding_info_json;
-use ait_agent_core::language_bindings::CHAT_INTEGRATIONS_RETIRED_MESSAGE;
 use ait_cli::auth_surface::{
     auth_bindings as rust_task_workflow_auth_bindings, auth_grant as rust_task_workflow_auth_grant,
     auth_whoami as rust_task_workflow_auth_whoami, AuthGrantRequest, AuthRemoteRequest,
@@ -14,6 +12,9 @@ use ait_cli::doctor_surface::{
     doctor_runtime_root as rust_task_workflow_doctor_runtime_root,
 };
 use ait_cli::init_surface::{init_repo as rust_task_workflow_init, InitRequest};
+use ait_cli::language_binding_info::{
+    language_binding_info_json, CHAT_INTEGRATIONS_RETIRED_MESSAGE,
+};
 use ait_cli::primitives as task_workflow_primitives;
 use ait_cli::release_surface as task_workflow_release_surface;
 use ait_cli::remote_surface::{

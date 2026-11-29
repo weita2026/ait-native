@@ -10,8 +10,6 @@ crate-type = ["cdylib"]
 path = "src/lib.rs"
 
 [dependencies]
-ait-agent-core = { path = "../ait-agent-core" }
-ait-agent-worker = { path = "../ait-agent-worker" }
 ait-cli = { path = "../ait-cli", default-features = false }
 ait-core = { path = "../ait-core", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

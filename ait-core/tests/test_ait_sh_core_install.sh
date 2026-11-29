@@ -22,13 +22,13 @@ artifact_path() {
 "${ROOT_DIR}/ait.sh" core install --bin-dir "${TEMP_ROOT}/bin" --skip-build
 
 cmp "$(artifact_path ait-cli)" "${TEMP_ROOT}/bin/ait"
-cmp "$(artifact_path ait-agent)" "${TEMP_ROOT}/bin/ait-agent"
-cmp "$(artifact_path ait-agent-worker)" "${TEMP_ROOT}/bin/ait-agent-worker"
 cmp "$(artifact_path aitk)" "${TEMP_ROOT}/bin/aitk"
 cmp "${BUILD_DIR}/${PROFILE}/ait-cli-metadata.json" "${TEMP_ROOT}/bin/ait-cli-metadata.json"
 test -x "${TEMP_ROOT}/bin/ait"
-test -x "${TEMP_ROOT}/bin/ait-agent"
-test -x "${TEMP_ROOT}/bin/ait-agent-worker"
+for name in ait-agent ait-agent-worker; do
+  test ! -e "${TEMP_ROOT}/bin/${name}"
+  test ! -e "${TEMP_ROOT}/bin/${name}.exe"
+done
 test -x "${TEMP_ROOT}/bin/aitk"
 SEMVER_PATTERN='[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'
 version_output="$("${TEMP_ROOT}/bin/ait" --version)"
@@ -37,8 +37,6 @@ printf '%s\n' "${version_output}" | grep -F '"contract":"ait-cli-result/v2"' >/d
 printf '%s\n' "${version_output}" | grep -F '"command":"version"' >/dev/null
 printf '%s\n' "${version_output}" | grep -Eq "\"program\":\"ait\",\"version\":\"${SEMVER_PATTERN}\""
 printf '%s\n' "${version_output}" | grep -F '"outcome":"ok"' >/dev/null
-"${TEMP_ROOT}/bin/ait-agent" --version | grep -Eq "^ait-agent ${SEMVER_PATTERN}$"
-"${TEMP_ROOT}/bin/ait-agent-worker" --version | grep -Eq "^ait-agent-worker ${SEMVER_PATTERN}$"
 "${TEMP_ROOT}/bin/aitk" --version | grep -Eq "^aitk ${SEMVER_PATTERN}$"
 
 WRONG_BUILD_DIR="${TEMP_ROOT}/wrong-build"
@@ -73,13 +71,77 @@ framed_metadata() {
 
 FRAME_TARGET="${TEMP_ROOT}/frame-target"
 mkdir -p "${FRAME_TARGET}/${PROFILE}"
-for name in ait-agent ait-agent-worker aitk; do
+for name in aitk; do
   artifact="$(artifact_path "${name}")"
   cp -- "${artifact}" "${FRAME_TARGET}/${PROFILE}/${artifact##*/}"
 done
 cli_artifact="$(artifact_path ait-cli)"
 frame_binary="${FRAME_TARGET}/${PROFILE}/${cli_artifact##*/}"
 cp -- "${cli_artifact}" "${frame_binary}"
+
+# The selected historical artifacts provide byte evidence for earlier core
+# installer copies. A matching name or self-reported version is insufficient.
+for name in ait-agent ait-agent-worker; do
+  for suffix in '' .exe; do
+    printf 'owned retired command fixture %s%s\n' "$name" "$suffix" > "${FRAME_TARGET}/${PROFILE}/${name}${suffix}"
+  done
+done
+mkdir "${TEMP_ROOT}/owned-bin"
+cp "${FRAME_TARGET}/${PROFILE}/ait-agent" "${TEMP_ROOT}/owned-bin/ait-agent"
+if CARGO_TARGET_DIR="${FRAME_TARGET}" CARGO_BUILD_BUILD_DIR="${WRONG_BUILD_DIR}" \
+  "${ROOT_DIR}/ait.sh" core install --skip-build --bin-dir "${TEMP_ROOT}/owned-bin" \
+  >"${TEMP_ROOT}/owned-rejected.stdout" 2>"${TEMP_ROOT}/owned-rejected.stderr"; then
+  printf 'Mismatched metadata must preserve owned retired commands.\n' >&2
+  exit 1
+fi
+cmp "${FRAME_TARGET}/${PROFILE}/ait-agent" "${TEMP_ROOT}/owned-bin/ait-agent"
+for name in ait-agent ait-agent-worker; do
+  for suffix in '' .exe; do
+    cp "${FRAME_TARGET}/${PROFILE}/${name}${suffix}" "${TEMP_ROOT}/owned-bin/${name}${suffix}"
+  done
+done
+CARGO_TARGET_DIR="${FRAME_TARGET}" CARGO_BUILD_BUILD_DIR="${BUILD_DIR}" \
+  "${ROOT_DIR}/ait.sh" core install --skip-build --bin-dir "${TEMP_ROOT}/owned-bin"
+for name in ait-agent ait-agent-worker; do
+  for suffix in '' .exe; do
+    test ! -e "${TEMP_ROOT}/owned-bin/${name}${suffix}"
+  done
+done
+
+mkdir "${TEMP_ROOT}/unowned-bin"
+for name in ait-agent ait-agent-worker; do
+  for suffix in '' .exe; do
+    printf 'unowned command sentinel\n' > "${TEMP_ROOT}/unowned-bin/${name}${suffix}"
+  done
+done
+CARGO_TARGET_DIR="${FRAME_TARGET}" CARGO_BUILD_BUILD_DIR="${BUILD_DIR}" \
+  "${ROOT_DIR}/ait.sh" core install --skip-build --bin-dir "${TEMP_ROOT}/unowned-bin"
+for name in ait-agent ait-agent-worker; do
+  for suffix in '' .exe; do
+    cmp <(printf 'unowned command sentinel\n') "${TEMP_ROOT}/unowned-bin/${name}${suffix}"
+  done
+done
+
+mkdir "${TEMP_ROOT}/symlink-bin"
+ln -s "${FRAME_TARGET}/${PROFILE}/ait-agent" "${TEMP_ROOT}/symlink-bin/ait-agent"
+CARGO_TARGET_DIR="${FRAME_TARGET}" CARGO_BUILD_BUILD_DIR="${BUILD_DIR}" \
+  "${ROOT_DIR}/ait.sh" core install --skip-build --bin-dir "${TEMP_ROOT}/symlink-bin"
+test -L "${TEMP_ROOT}/symlink-bin/ait-agent"
+
+# Exercise .exe suffix selection without needing retired artifacts at all.
+EXE_TARGET="${TEMP_ROOT}/exe-target"
+mkdir -p "${EXE_TARGET}/${PROFILE}"
+cp "${cli_artifact}" "${EXE_TARGET}/${PROFILE}/ait-cli.exe"
+cp "$(artifact_path aitk)" "${EXE_TARGET}/${PROFILE}/aitk.exe"
+mkdir "${TEMP_ROOT}/no-proof-bin"
+cp "${FRAME_TARGET}/${PROFILE}/ait-agent" "${TEMP_ROOT}/no-proof-bin/ait-agent"
+CARGO_TARGET_DIR="${EXE_TARGET}" CARGO_BUILD_BUILD_DIR="${BUILD_DIR}" \
+  "${ROOT_DIR}/ait.sh" core install --skip-build --bin-dir "${TEMP_ROOT}/no-proof-bin"
+cmp "${cli_artifact}" "${TEMP_ROOT}/no-proof-bin/ait.exe"
+cmp "$(artifact_path aitk)" "${TEMP_ROOT}/no-proof-bin/aitk.exe"
+cmp "${FRAME_TARGET}/${PROFILE}/ait-agent" "${TEMP_ROOT}/no-proof-bin/ait-agent"
+test ! -e "${TEMP_ROOT}/no-proof-bin/ait-agent.exe"
+test ! -e "${TEMP_ROOT}/no-proof-bin/ait-agent-worker.exe"
 
 conflicting_metadata="${TEMP_ROOT}/conflicting-metadata.json"
 cat > "${conflicting_metadata}" <<'JSON'
