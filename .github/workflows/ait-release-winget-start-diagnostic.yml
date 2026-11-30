@@ -49,11 +49,6 @@ jobs:
           node-version: "24.5.0"
           check-latest: false
 
-      - name: Select the local package transport runtime
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: "3.11"
-
       - name: Bootstrap Windows Package Manager
         shell: powershell
         run: ./ci/release_winget_bootstrap.ps1
@@ -169,40 +164,23 @@ jobs:
             New-Item -ItemType Directory -Path $assets, $manifests -Force | Out-Null
             Copy-Item -LiteralPath $zipPath -Destination (Join-Path $assets $zipName)
             Copy-Item -Path (Join-Path $env:AIT_DOSSIER_ROOT 'packages\winget\manifests\*') -Destination $manifests
-
-            $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-            $listener.Start()
-            $port = ([Net.IPEndPoint]$listener.LocalEndpoint).Port
-            $listener.Stop()
-            $http = Start-Process -FilePath 'python.exe' `
-              -ArgumentList @('-m', 'http.server', [string]$port, '--bind', '127.0.0.1', '--directory', $assets) `
-              -WindowStyle Hidden -PassThru
-            "http_pid=$($http.Id)" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Append -Encoding utf8
             "transport=$transport" | Out-File -LiteralPath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
             $installer = Join-Path $manifests 'Weita.AitNative.installer.yaml'
-            $content = Get-Content -LiteralPath $installer -Raw
             $sourceUrl = "https://github.com/weita2026/ait-native/releases/download/v1.2.1/$zipName"
-            $localUrl = "http://127.0.0.1:$port/$zipName"
-            if (-not $content.Contains($sourceUrl)) { throw 'Selected frozen installer URL is unavailable for the transport overlay.' }
-            [IO.File]::WriteAllText($installer, $content.Replace($sourceUrl, $localUrl), [Text.UTF8Encoding]::new($false))
-            $transportReady = $false
-            $transportDeadline = [DateTime]::UtcNow.AddSeconds(15)
-            do {
-              if ($http.HasExited) { throw "Local package transport exited with $($http.ExitCode)." }
-              try {
-                $probe = Invoke-WebRequest -Method Head -Uri $localUrl -TimeoutSec 2
-                $transportReady = $probe.StatusCode -eq 200
-              } catch {
-                Start-Sleep -Milliseconds 250
-              }
-            } while (-not $transportReady -and [DateTime]::UtcNow -lt $transportDeadline)
-            if (-not $transportReady) { throw 'Local package transport did not become ready.' }
+            "$expectedZipHash  $zipName`n" |
+              Set-Content -LiteralPath (Join-Path $assets 'SHA256SUMS') -NoNewline -Encoding utf8
 
             winget settings --enable LocalManifestFiles
             if ($LASTEXITCODE -ne 0) { throw "WinGet LocalManifestFiles enablement failed with $LASTEXITCODE." }
-            winget install --manifest $manifests --scope machine --disable-interactivity
-            if ($LASTEXITCODE -ne 0) { throw "Exact frozen WinGet install failed with $LASTEXITCODE." }
+            $env:AIT_DIAGNOSTIC_ASSETS = $assets
+            $env:AIT_DIAGNOSTIC_ZIP_NAME = $zipName
+            $env:AIT_DIAGNOSTIC_ZIP_SHA256 = $expectedZipHash
+            $env:AIT_DIAGNOSTIC_INSTALLER_MANIFEST = $installer
+            $env:AIT_DIAGNOSTIC_MANIFESTS = $manifests
+            $env:AIT_DIAGNOSTIC_SOURCE_URL = $sourceUrl
+            node ci/release_winget_start_diagnostic.mjs transport-install
+            if ($LASTEXITCODE -ne 0) { throw "Bounded Node package transport or install failed with $LASTEXITCODE." }
             if (Get-Process -Name 'ait-server' -ErrorAction SilentlyContinue) {
               throw 'Disposable host unexpectedly has an active ait-server before the baseline.'
             }
@@ -250,7 +228,6 @@ jobs:
         shell: pwsh
         env:
           AIT_DIAGNOSTIC_EVIDENCE: ${{ steps.prepare.outputs.evidence_root }}
-          HTTP_PID: ${{ steps.prepare.outputs.http_pid }}
           TRANSPORT: ${{ steps.prepare.outputs.transport }}
         run: |
           $ErrorActionPreference = 'Continue'
@@ -258,9 +235,6 @@ jobs:
             winget uninstall --manifest (Join-Path $env:TRANSPORT 'manifests') `
               --disable-interactivity --accept-source-agreements *> `
               (Join-Path $env:AIT_DIAGNOSTIC_EVIDENCE 'uninstall.log')
-          }
-          if ($env:HTTP_PID) {
-            Stop-Process -Id ([int]$env:HTTP_PID) -Force -ErrorAction SilentlyContinue
           }
 
       - name: Retain the bounded baseline evidence

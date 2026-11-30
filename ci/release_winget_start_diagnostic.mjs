@@ -3,6 +3,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import net from "node:net";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -22,6 +23,17 @@ export function samePath(left, right) {
 
 function sha256(file) {
   return createHash("sha256").update(readFileSync(file)).digest("hex");
+}
+
+async function reservePort() {
+  const server = net.createServer();
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      server.close(error => error ? reject(error) : resolve(port));
+    });
+  });
 }
 
 export function boundedProcess(command, args, { timeout = 15_000, spawnImpl = spawn } = {}) {
@@ -184,6 +196,165 @@ export async function boundedHealthRead(
     };
   } finally {
     clearTimeout(timer);
+  }
+}
+
+export async function runAssetTransport({
+  assets,
+  assetName,
+  expectedSha256,
+  install,
+  readinessTimeout = HEALTH_TIMEOUT_MS,
+  fetchImpl = fetch,
+}) {
+  const port = await reservePort();
+  const code =
+    "const http=require('http'),fs=require('fs'),path=require('path');" +
+    "const root=path.resolve(process.argv[1]),port=Number(process.argv[2]);" +
+    "http.createServer((req,res)=>{" +
+    "let name;try{name=decodeURIComponent(new URL(req.url,'http://localhost').pathname.slice(1));}catch{res.writeHead(400).end();return;}" +
+    "if(!name||path.basename(name)!==name){res.writeHead(404).end();return;}" +
+    "const file=path.join(root,name);let stat;try{stat=fs.lstatSync(file);}catch{res.writeHead(404).end();return;}" +
+    "if(!stat.isFile()||stat.isSymbolicLink()){res.writeHead(404).end();return;}" +
+    "res.writeHead(200,{'Content-Length':stat.size});fs.createReadStream(file).pipe(res);" +
+    `}).listen(${port},'127.0.0.1');`;
+  const child = spawn(process.execPath, ["-e", code, assets, String(port)], {
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  let stdout = "";
+  let stderr = "";
+  let closeResolve;
+  const closePromise = new Promise(resolve => {
+    closeResolve = resolve;
+  });
+  child.stdout.on("data", chunk => {
+    stdout += chunk.toString();
+  });
+  child.stderr.on("data", chunk => {
+    stderr += chunk.toString();
+  });
+  child.on("close", (exitCode, signal) => closeResolve({ exitCode, signal }));
+  const baseUrl = `http://127.0.0.1:${port}`;
+  let installResult = null;
+  let failure = null;
+  let evidence = null;
+  let teardown = "unobserved";
+  let readiness = null;
+  let asset = null;
+  try {
+    const readinessDeadline = Date.now() + readinessTimeout;
+    do {
+      readiness = await boundedHealthRead(`${baseUrl}/SHA256SUMS`, readinessDeadline, { fetchImpl });
+      if (readiness.ok) break;
+      if (Date.now() < readinessDeadline) await new Promise(resolve => setTimeout(resolve, 250));
+    } while (Date.now() < readinessDeadline);
+    if (!readiness?.ok) throw new Error(`Node package transport readiness failed: ${readiness?.detail ?? "unobserved"}`);
+
+    asset = await boundedHealthRead(
+      `${baseUrl}/${encodeURIComponent(assetName)}`,
+      Date.now() + readinessTimeout,
+      { fetchImpl, requestLimit: readinessTimeout },
+    );
+    if (!asset.ok || asset.body_sha256 !== expectedSha256) {
+      throw new Error(`Node package transport returned the wrong selected ZIP: ${asset.detail ?? asset.body_sha256}`);
+    }
+    installResult = await install(baseUrl);
+    evidence = {
+      base_url: baseUrl,
+      selected_asset: assetName,
+      selected_asset_sha256: asset.body_sha256,
+      readiness,
+      install: installResult,
+      transport_stdout: stdout,
+      transport_stderr: stderr,
+    };
+  } catch (error) {
+    failure = error;
+    installResult = error.installer_result ?? installResult;
+  } finally {
+    child.kill("SIGTERM");
+    teardown = await boundedWait(closePromise, 10_000);
+    if (teardown === "timeout") {
+      child.kill("SIGKILL");
+      child.stdout.destroy();
+      child.stderr.destroy();
+      child.unref();
+    }
+  }
+  if (teardown === "timeout" && !failure) failure = new Error("Node package transport teardown timed out");
+  if (failure) {
+    failure.transport = {
+      base_url: baseUrl,
+      selected_asset: assetName,
+      selected_asset_sha256: asset?.body_sha256 ?? null,
+      readiness,
+      failure_kind: failure.failure_kind ?? "transport",
+      install: installResult,
+      transport_stdout: stdout,
+      transport_stderr: stderr,
+      teardown,
+    };
+    throw failure;
+  }
+  return { ...evidence, teardown };
+}
+
+async function transportInstall() {
+  const evidenceRoot = required("AIT_DIAGNOSTIC_EVIDENCE");
+  const assets = required("AIT_DIAGNOSTIC_ASSETS");
+  const assetName = required("AIT_DIAGNOSTIC_ZIP_NAME");
+  const expectedSha256 = required("AIT_DIAGNOSTIC_ZIP_SHA256").toLowerCase();
+  const installer = required("AIT_DIAGNOSTIC_INSTALLER_MANIFEST");
+  const manifests = required("AIT_DIAGNOSTIC_MANIFESTS");
+  const sourceUrl = required("AIT_DIAGNOSTIC_SOURCE_URL");
+  const wingetCommand = process.env.AIT_DIAGNOSTIC_WINGET_COMMAND || "winget.exe";
+  const wingetPrefix = process.env.AIT_DIAGNOSTIC_WINGET_PREFIX_JSON
+    ? JSON.parse(process.env.AIT_DIAGNOSTIC_WINGET_PREFIX_JSON)
+    : [];
+  if (!Array.isArray(wingetPrefix) || wingetPrefix.some(value => typeof value !== "string")) {
+    throw new Error("AIT_DIAGNOSTIC_WINGET_PREFIX_JSON must contain a string array");
+  }
+  mkdirSync(evidenceRoot, { recursive: true });
+  let evidence = null;
+  try {
+    evidence = await runAssetTransport({
+      assets,
+      assetName,
+      expectedSha256,
+      install: async baseUrl => {
+        const original = readFileSync(installer, "utf8");
+        if (!original.includes(sourceUrl)) throw new Error("selected frozen installer URL is unavailable");
+        writeFileSync(installer, original.replace(sourceUrl, `${baseUrl}/${encodeURIComponent(assetName)}`));
+        const result = await boundedProcess(
+          wingetCommand,
+          [...wingetPrefix, "install", "--manifest", manifests, "--scope", "machine", "--disable-interactivity"],
+          { timeout: TIMEOUT_MS },
+        );
+        if (result.timed_out || result.close?.code !== 0) {
+          const error = new Error(
+            `exact frozen WinGet install failed: timeout=${result.timed_out} exit=${result.close?.code}`,
+          );
+          error.failure_kind = "installer";
+          error.installer_result = result;
+          throw error;
+        }
+        return result;
+      },
+    });
+    writeFileSync(path.join(evidenceRoot, "transport.json"), `${JSON.stringify({
+      contract: "ait.release.winget-start-transport/v1",
+      status: "pass",
+      ...evidence,
+    }, null, 2)}\n`);
+  } catch (error) {
+    writeFileSync(path.join(evidenceRoot, "transport.json"), `${JSON.stringify({
+      contract: "ait.release.winget-start-transport/v1",
+      status: "fail",
+      error: { kind: error.failure_kind ?? "transport", message: error.message },
+      transport: error.transport ?? null,
+    }, null, 2)}\n`);
+    throw error;
   }
 }
 
@@ -493,7 +664,8 @@ async function main() {
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  main().catch(error => {
+  const operation = process.argv[2] === "transport-install" ? transportInstall : main;
+  operation().catch(error => {
     process.stderr.write(`${error.stack ?? error.message}\n`);
     process.exitCode = 1;
   });

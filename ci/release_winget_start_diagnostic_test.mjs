@@ -1,20 +1,23 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { once } from "node:events";
 import { spawn, spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
-import {
+import { pathToFileURL } from "node:url";
+
+const root = process.argv[2] ? path.resolve(process.argv[2]) : path.resolve(import.meta.dirname, "..");
+const {
   boundedHealthRead,
   drainOrRelease,
   ownedInstanceMatches,
   queryProcess,
   readOwnedState,
+  runAssetTransport,
   selectCleanupPid,
-} from "./release_winget_start_diagnostic.mjs";
-
-const root = process.argv[2] ? path.resolve(process.argv[2]) : path.resolve(import.meta.dirname, "..");
+} = await import(pathToFileURL(path.join(root, "ci/release_winget_start_diagnostic.mjs")).href);
 const workflowPath = path.join(root, ".github/workflows/ait-release-winget-start-diagnostic.yml");
 const workflow = readFileSync(workflowPath, "utf8");
 const observer = readFileSync(path.join(root, "ci/release_winget_start_diagnostic.mjs"), "utf8");
@@ -31,6 +34,9 @@ assert.match(workflow, /installed_controller_sha256 -ne \$preparation\.extracted
 assert.match(workflow, /node-version: "24\.5\.0"\n          check-latest: false/);
 assert.match(workflow, /shell: powershell\n        run: \.\/ci\/release_winget_bootstrap\.ps1/);
 assert.match(workflow, /\$node\.version -ne 'v24\.5\.0'/);
+assert.doesNotMatch(workflow, /setup-python|python\.exe|http\.server/);
+assert.match(workflow, /node ci\/release_winget_start_diagnostic\.mjs transport-install/);
+assert.match(workflow, /node ci\/release_winget_start_diagnostic\.mjs\n/);
 assert.doesNotMatch(workflow, /detachment|Start-Process.+ait-server-control/);
 
 assert.match(observer, /const TIMEOUT_MS = 10 \* 60 \* 1000;/);
@@ -67,6 +73,102 @@ assert(Date.now() - healthStarted < 1_000, "stalled health body must remain boun
 for (const socket of stalledSockets) socket.destroy();
 stalled.close();
 await once(stalled, "close");
+
+const transportRoot = mkdtempSync(path.join(os.tmpdir(), "winget-node-transport-"));
+try {
+  const assets = path.join(transportRoot, "assets");
+  mkdirSync(assets);
+  const assetName = "selected.zip";
+  const asset = Buffer.from("exact frozen ZIP fixture");
+  const expectedSha256 = createHash("sha256").update(asset).digest("hex");
+  writeFileSync(path.join(assets, assetName), asset);
+  writeFileSync(path.join(assets, "SHA256SUMS"), `${expectedSha256}  ${assetName}\n`);
+  let installedFrom = null;
+  const successfulTransport = await runAssetTransport({
+    assets,
+    assetName,
+    expectedSha256,
+    readinessTimeout: 5_000,
+    install: async baseUrl => {
+      installedFrom = baseUrl;
+      return { status: 0 };
+    },
+  });
+  assert.equal(successfulTransport.selected_asset_sha256, expectedSha256);
+  assert.equal(successfulTransport.base_url, installedFrom);
+  assert.notEqual(successfulTransport.teardown, "timeout");
+  await assert.rejects(
+    runAssetTransport({
+      assets,
+      assetName,
+      expectedSha256,
+      readinessTimeout: 5_000,
+      install: async () => {
+        throw new Error("controlled install failure");
+      },
+    }),
+    error => error.message === "controlled install failure" &&
+      error.transport?.teardown !== "timeout",
+  );
+
+  const manifests = path.join(transportRoot, "manifests");
+  const evidence = path.join(transportRoot, "evidence");
+  mkdirSync(manifests);
+  mkdirSync(evidence);
+  const sourceUrl = "https://invalid.example/selected.zip";
+  const installerManifest = path.join(manifests, "Weita.AitNative.installer.yaml");
+  writeFileSync(installerManifest, `InstallerUrl: "${sourceUrl}"\n`);
+  const installerFixture = path.join(transportRoot, "failing-installer.mjs");
+  writeFileSync(installerFixture, `
+    import { readFileSync } from "node:fs";
+    import path from "node:path";
+    const args = process.argv.slice(2);
+    const manifest = args[args.indexOf("--manifest") + 1];
+    const text = readFileSync(path.join(manifest, "Weita.AitNative.installer.yaml"), "utf8");
+    const url = /InstallerUrl:\\s*"([^"]+)"/.exec(text)?.[1];
+    if (!url) throw new Error("transport URL missing");
+    const response = await fetch(url);
+    const body = Buffer.from(await response.arrayBuffer());
+    process.stdout.write("fixture fetched " + body.length + " bytes\\n");
+    process.stderr.write("controlled installer diagnostic\\n");
+    process.exit(42);
+  `);
+  const entry = spawnSync(
+    process.execPath,
+    [path.join(root, "ci/release_winget_start_diagnostic.mjs"), "transport-install"],
+    {
+      encoding: "utf8",
+      timeout: 15_000,
+      env: {
+        ...process.env,
+        AIT_DIAGNOSTIC_EVIDENCE: evidence,
+        AIT_DIAGNOSTIC_ASSETS: assets,
+        AIT_DIAGNOSTIC_ZIP_NAME: assetName,
+        AIT_DIAGNOSTIC_ZIP_SHA256: expectedSha256,
+        AIT_DIAGNOSTIC_INSTALLER_MANIFEST: installerManifest,
+        AIT_DIAGNOSTIC_MANIFESTS: manifests,
+        AIT_DIAGNOSTIC_SOURCE_URL: sourceUrl,
+        AIT_DIAGNOSTIC_WINGET_COMMAND: process.execPath,
+        AIT_DIAGNOSTIC_WINGET_PREFIX_JSON: JSON.stringify([installerFixture]),
+      },
+    },
+  );
+  assert.notEqual(entry.status, 0);
+  assert.equal(entry.error, undefined);
+  const failedEntry = JSON.parse(readFileSync(path.join(evidence, "transport.json"), "utf8"));
+  assert.equal(failedEntry.status, "fail");
+  assert.equal(failedEntry.error.kind, "installer");
+  assert.equal(failedEntry.transport.failure_kind, "installer");
+  assert.equal(failedEntry.transport.readiness.ok, true);
+  assert.equal(failedEntry.transport.selected_asset_sha256, expectedSha256);
+  assert.equal(failedEntry.transport.install.timed_out, false);
+  assert.equal(failedEntry.transport.install.close.code, 42);
+  assert.match(failedEntry.transport.install.stdout, /^fixture fetched \d+ bytes\r?\n$/);
+  assert.match(failedEntry.transport.install.stderr, /^controlled installer diagnostic\r?\n$/);
+  assert.notEqual(failedEntry.transport.teardown, "timeout");
+} finally {
+  rmSync(transportRoot, { recursive: true });
+}
 
 const failedQuery = await queryProcess(42, "C:\\expected.exe", async () => ({ timed_out: true }));
 assert.deepEqual(failedQuery, { query: "unknown", reason: "query_timeout" });
