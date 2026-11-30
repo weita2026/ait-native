@@ -513,7 +513,7 @@ assert.deepEqual(aptArgs("1.1.0"), ["ait-runner=1.1.0"]);
 assert.deepEqual(aptArgs("1.1.3", "/frozen"), ["/frozen/ait-native_1.1.3_arm64.deb", "/frozen/ait-runner_1.1.3_arm64.deb"]);
 assert.deepEqual(aptArgs("1.1.1", null, "product"), ["ait-native=1.1.1"]);
 
-const nativeCliStart = source.indexOf("function exactVersion(");
+const nativeCliStart = source.indexOf("function validateExactVersionOutput(");
 const nativeCliReaders = source.slice(nativeCliStart, source.indexOf("function generatedWorkflowCurrent(", nativeCliStart));
 const nativeCalls = [];
 const cliReaders = vm.createContext({
@@ -521,21 +521,22 @@ const cliReaders = vm.createContext({
   fail(message) { throw new Error(message); },
   runSpec(_recorder, spec, args) {
     nativeCalls.push(Array.from(args));
-    if (args[0] === "--version" && !spec.compactFixture) return { stdout: "ait 1.2.1\n", stderr: "" };
+    if (args[0] === "--version" && !spec.compactFixture) return { stdout: `ait ${spec.version}\n`, stderr: "" };
     const version = args[0] === "--version";
     const stdout = JSON.stringify({ contract: spec.compactFixture ? "ait-cli-result/v2" : "ait-cli-result/v1",
       command: version ? "version" : "task.show", outcome: "ok",
-      data: version ? { program: "ait", version: "1.2.1" } : { task_id: "LT-0001" } });
+      data: version ? { program: "ait", version: spec.version } : { task_id: "LT-0001" } });
     return { stdout: stdout + "\n", stderr: "" };
   },
 });
-vm.runInContext(nativeCliReaders + "\nthis.version = exactVersion; this.read = jsonSpec;", cliReaders);
-for (const compactFixture of [false, true]) {
-  const spec = { compactFixture };
-  cliReaders.version({}, spec, "ait", "1.2.1");
-  assert.equal(spec.outputContract, compactFixture ? "ait-cli-result/v2" : undefined);
+vm.runInContext(nativeCliReaders +
+  "\nthis.validateVersionOutput = validateExactVersionOutput; this.version = exactVersion; this.read = jsonSpec;", cliReaders);
+for (const fixture of [{ version: "1.1.4", compactFixture: false }, { version: "1.2.1", compactFixture: true }]) {
+  const spec = { ...fixture };
+  cliReaders.version({}, spec, "ait", fixture.version);
+  assert.equal(spec.outputContract, fixture.compactFixture ? "ait-cli-result/v2" : undefined);
   assert.equal(cliReaders.read({}, spec, ["task", "show", "LT-0001", "--json"], { operation: "task.show" }).data.task_id, "LT-0001");
-  assert.deepEqual(nativeCalls.at(-1), compactFixture ? ["task", "show", "LT-0001"] : ["task", "show", "LT-0001", "--json"]);
+  assert.deepEqual(nativeCalls.at(-1), fixture.compactFixture ? ["task", "show", "LT-0001"] : ["task", "show", "LT-0001", "--json"]);
 }
 
 // Exercise current and historical installed-package consumers. These fixtures
@@ -800,7 +801,8 @@ console.log("Actual firstLand current/legacy authority and partial-closeout vect
 const nativeDiagnostic = JSON.stringify({ main_seed_sync: { status: "failed", error: "original seed error" },
   existing_native_details: "x".repeat(20_000) });
 const recorderStart = source.indexOf("class Recorder {");
-const recorderSource = source.slice(recorderStart, source.indexOf("\nfunction commandExists", recorderStart));
+const recorderSource = source.slice(recorderStart, source.indexOf("\nfunction commandExists", recorderStart))
+  .replace(/^export /gm, "");
 const commandTextSource = source.slice(source.indexOf("function tail("), recorderStart);
 const capture = vm.createContext({ MAX_CAPTURE: 64 * 1024 * 1024, COMMAND_TIMEOUT_MS: 30_000,
   os, process: { env: {} }, sha256Bytes: value => createHash("sha256").update(value).digest("hex"),
@@ -829,7 +831,8 @@ assert.throws(() => child.run(path.join(process.argv[3], "missing-executable"), 
 assert.equal(child.commands.at(-1).spawn_error.code, "ENOENT");
 assert.match(child.commands.at(-1).stderr_tail, /ENOENT/);
 assert.throws(() => child.run(process.execPath, ["-e", "setInterval(() => {}, 1000)"],
-  { allowed: [124], timeout: 100 }), /ETIMEDOUT/);
+  { allowed: [124], timeout: 100 }),
+  error => error.code === "ETIMEDOUT" && error.exitCode === 124);
 assert.equal(child.commands.at(-1).spawn_error.code, "ETIMEDOUT");
 assert(child.commands.at(-1).stderr_tail);
 const pythonSource = source.slice(source.indexOf("function pythonContext("), source.indexOf("\nfunction npmPackageRoot("));
@@ -892,18 +895,21 @@ const nodeVm = vm.createContext({ path, process: { platform: "linux" }, existsSy
   npmInstall() {},
   npmPackageRoot: (prefix, name) => prefix === npmRoot ? name === "@wa120/ait-native" ? npmPackage : npmPlatform : path.join(prefix, "lib/node_modules", name),
   npmTargetSuffix: () => "linux-x64-gnu",
+  validateExactVersionOutput: cliReaders.validateVersionOutput,
   requireRegularFile(file) { if (!existsSync(file) || !statSync(file).isFile()) throw new Error("missing installed file"); },
   requireCommand: name => name, commandSpec: (command, argsPrefix = []) => ({ command, argsPrefix }),
   fail(message) { throw new Error(message); },
 });
 vm.runInContext(bindingMetadataSource + nodeSource + "\nthis.nodeContext = nodeContext;", nodeVm);
-function nodePackage(version, prefix = npmRoot) {
+function nodePackage(version, prefix = npmRoot, versionOutput = null) {
   const calls = [];
   const installed = nodeVm.nodeContext({ run(command, args, options) {
     calls.push({ args: Array.from(args), label: options.label });
     return { stdout: options.label === "npm direct Node-API addon" ? JSON.stringify({
       contract: "ait.language.binding.v1", supported_surfaces: ["ait-core"], runtime_authority: "rust",
-      node_binding: "napi", process_transport_allowed: false, version }) : `ait ${version}\n` };
+      node_binding: "napi", process_transport_allowed: false, version }) :
+      versionOutput ?? (version === "1.2.0" ? JSON.stringify({ command: "version", contract: "ait-cli-result/v2",
+        data: { program: "ait", version }, outcome: "ok" }) + "\n" : `ait ${version}\n`) };
   } }, prefix, version, {});
   installed.binding(); return calls;
 }
@@ -911,6 +917,9 @@ const nodeCurrent = nodePackage("1.2.0");
 assert.deepEqual(nodeCurrent.at(-1).args, [npmEntry, "--version"]);
 assert.equal(nodeCurrent.some(call => call.args.some(arg => arg.includes(".runCli("))), false);
 assert(nodePackage("1.1.4").some(call => call.args.some(arg => arg.includes(".runCli("))), "historical probe remains unchanged");
+assert.throws(() => nodePackage("1.2.0", npmRoot, JSON.stringify({ command: "version", contract: "ait-cli-result/v2",
+  data: { program: "ait", version: "9.9.9" }, outcome: "ok" }) + "\n"), /wrong version|version differs/);
+assert.throws(() => nodePackage("1.2.0", npmRoot, "{\"contract\":\"ait-cli-result/v2\"}\ntrailing\n"), /one compact JSON result/);
 for (const installedRoot of [npmPackage, npmPlatform]) {
   const nested = path.join(installedRoot, "native", "bin"); mkdirSync(nested, { recursive: true });
   for (const command of ["ait", "ait-cli.exe", "ait-server", "ait-runner.exe"]) {

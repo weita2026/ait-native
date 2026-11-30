@@ -301,8 +301,8 @@ class Recorder {
     });
     const signal = result.signal;
     const error = result.error;
-    const status = result.status ?? (error?.code === "ETIMEDOUT" ? 124 :
-      signal ? 128 + (os.constants.signals[signal] ?? 0) : 127);
+    const status = error?.code === "ETIMEDOUT" ? 124 : result.status ??
+      (signal ? 128 + (os.constants.signals[signal] ?? 0) : 127);
     const stdout = result.stdout ?? "";
     const stderr = result.stderr || error?.message || "";
     this.commands.push({
@@ -328,10 +328,322 @@ class Recorder {
           ? text
           : `${text.slice(0, 600)}\n[...]\n${tail(text, 600)}`;
       const detail = error?.code ?? signal;
-      fail(`${options.label ?? command} failed with ${status}${detail ? ` (${detail})` : ""}: ${excerpt}`);
+      const failure = new Error(
+        `${options.label ?? command} failed with ${status}${detail ? ` (${detail})` : ""}: ${excerpt}`,
+      );
+      failure.exitCode = status;
+      failure.code = detail ?? null;
+      throw failure;
     }
     return { status, signal, error, stdout, stderr };
   }
+}
+
+export function observeCommandProcess(recorder, command, args = [], options = {}) {
+  const child = spawn(command, args, {
+    cwd: options.cwd,
+    env: options.env ?? process.env,
+    stdio: ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  child.stdin.end();
+  const startedAt = Date.now();
+  const maxCapture = options.maxCapture ?? MAX_CAPTURE;
+  const tailLimit = Math.min(options.captureLimit ?? 4096, maxCapture);
+  const stdoutHash = createHash("sha256");
+  const stderrHash = createHash("sha256");
+  let stdoutTail = Buffer.alloc(0);
+  let stderrTail = Buffer.alloc(0);
+  let stdoutBytes = 0;
+  let stderrBytes = 0;
+  let processResult = null;
+  let timedOut = false;
+  let captureOverflow = false;
+  let observerError = null;
+  let actualExited = false;
+  let processResolve;
+  let exitResolve;
+  let closeResolve;
+  const processPromise = new Promise(resolve => {
+    processResolve = resolve;
+  });
+  const exitPromise = new Promise(resolve => {
+    exitResolve = resolve;
+  });
+  const closePromise = new Promise(resolve => {
+    closeResolve = resolve;
+  });
+  const record = {
+    label: options.label ?? "command",
+    command: shellCommandText(command, args),
+    cwd: options.cwd ?? null,
+    exit_status: null,
+    stdout_sha256: sha256Bytes(""),
+    stderr_sha256: sha256Bytes(""),
+    stdout_tail: "",
+    stderr_tail: "",
+    stdout_bytes: 0,
+    stderr_bytes: 0,
+    capture_limit_bytes: maxCapture,
+    capture_overflow: false,
+    process_observation: {
+      started_at_epoch_ms: startedAt,
+      process_exit: null,
+      readiness: null,
+      stdout_eof_at_epoch_ms: null,
+      stderr_eof_at_epoch_ms: null,
+      pipes_close_at_epoch_ms: null,
+      timeout_at_epoch_ms: null,
+      termination_requested_at_epoch_ms: null,
+      drain: null,
+    },
+  };
+  recorder.commands.push(record);
+
+  const appendTail = (current, chunk) => {
+    if (chunk.length >= tailLimit) return Buffer.from(chunk.subarray(chunk.length - tailLimit));
+    const combined = Buffer.concat([current, chunk]);
+    return combined.length <= tailLimit ? combined : combined.subarray(combined.length - tailLimit);
+  };
+  const refresh = () => {
+    record.stdout_sha256 = stdoutHash.copy().digest("hex");
+    record.stderr_sha256 = stderrHash.copy().digest("hex");
+    record.stdout_tail = stdoutTail.toString("utf8");
+    record.stderr_tail = stderrTail.toString("utf8");
+    record.stdout_bytes = stdoutBytes;
+    record.stderr_bytes = stderrBytes;
+  };
+  const resolveProcess = result => {
+    if (processResult) return;
+    processResult = result;
+    processResolve(result);
+  };
+  const capture = (stream, value) => {
+    const chunk = Buffer.isBuffer(value) ? value : Buffer.from(value);
+    if (stream === "stdout") {
+      stdoutBytes += chunk.length;
+      stdoutHash.update(chunk);
+      stdoutTail = appendTail(stdoutTail, chunk);
+    } else {
+      stderrBytes += chunk.length;
+      stderrHash.update(chunk);
+      stderrTail = appendTail(stderrTail, chunk);
+    }
+    refresh();
+    if (!captureOverflow && stdoutBytes + stderrBytes > maxCapture) {
+      captureOverflow = true;
+      const error = new Error(`${options.label ?? command} exceeded the bounded output capture`);
+      error.code = "ENOBUFS";
+      error.exitCode = 70;
+      observerError = error;
+      record.observer_error = { code: error.code, message: error.message };
+      if (!timedOut && (processResult === null || processResult.status === 0)) {
+        record.exit_status = error.exitCode;
+        record.spawn_error ??= { code: error.code, message: error.message };
+      }
+      record.capture_overflow = true;
+      resolveProcess({ error, status: error.exitCode, signal: null });
+      child.kill();
+    }
+  };
+  child.stdout.on("data", chunk => capture("stdout", chunk));
+  child.stderr.on("data", chunk => capture("stderr", chunk));
+  child.stdout.on("end", () => {
+    record.process_observation.stdout_eof_at_epoch_ms = Date.now();
+  });
+  child.stderr.on("end", () => {
+    record.process_observation.stderr_eof_at_epoch_ms = Date.now();
+  });
+  child.on("error", error => {
+    actualExited = true;
+    capture("stderr", Buffer.from(error.message));
+    record.exit_status = 127;
+    record.spawn_error = { code: error.code ?? null, message: error.message };
+    resolveProcess({ error, status: 127, signal: null });
+    exitResolve({ error, status: 127, signal: null });
+  });
+  child.on("exit", (code, signal) => {
+    actualExited = true;
+    const status = code ?? (signal ? 128 + (os.constants.signals[signal] ?? 0) : 127);
+    record.process_observation.process_exit = {
+      at_epoch_ms: Date.now(),
+      code,
+      signal,
+      status,
+    };
+    if (!timedOut && !captureOverflow) record.exit_status = status;
+    if (signal) record.signal = signal;
+    refresh();
+    resolveProcess({ error: null, status, signal });
+    exitResolve({ error: null, status, signal });
+  });
+  child.on("close", (code, signal) => {
+    record.process_observation.pipes_close_at_epoch_ms = Date.now();
+    refresh();
+    closeResolve({ code, signal });
+  });
+
+  async function bounded(promise, timeout) {
+    let timer;
+    return Promise.race([
+      promise,
+      new Promise(resolve => {
+        timer = setTimeout(() => resolve(null), timeout);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  }
+
+  return {
+    record,
+    stdout: () => stdoutTail.toString("utf8"),
+    stderr: () => stderrTail.toString("utf8"),
+    observerError: () => observerError,
+    hasExited: () => actualExited,
+    async waitForExit(timeout = 60_000) {
+      const result = await bounded(processPromise, timeout);
+      if (!result) {
+        timedOut = true;
+        const error = new Error(`${options.label ?? command} timed out before process exit`);
+        error.code = "ETIMEDOUT";
+        error.exitCode = 124;
+        record.exit_status = 124;
+        record.spawn_error = { code: error.code, message: error.message };
+        record.process_observation.timeout_at_epoch_ms = Date.now();
+        refresh();
+        throw error;
+      }
+      const allowed = options.allowed ?? [0];
+      if (result.error || !allowed.includes(result.status)) {
+        const text = record.stderr_tail || record.stdout_tail;
+        const detail = result.error?.code ?? result.signal;
+        const error = new Error(
+          `${options.label ?? command} failed with ${result.status}${detail ? ` (${detail})` : ""}: ${tail(text, 1200)}`,
+        );
+        error.exitCode = result.status;
+        error.code = detail ?? null;
+        throw error;
+      }
+      return result;
+    },
+    terminate() {
+      if (processResult) return false;
+      record.process_observation.termination_requested_at_epoch_ms = Date.now();
+      return child.kill();
+    },
+    async waitForTermination(timeout = 5_000) {
+      return await bounded(exitPromise, timeout) !== null;
+    },
+    async drain(timeout = 15_000) {
+      const closed = await bounded(closePromise, timeout);
+      if (closed) {
+        record.process_observation.drain = {
+          status: "complete",
+          at_epoch_ms: Date.now(),
+        };
+        refresh();
+        return true;
+      }
+      const missing = [];
+      if (record.process_observation.stdout_eof_at_epoch_ms === null) missing.push("stdout_eof");
+      if (record.process_observation.stderr_eof_at_epoch_ms === null) missing.push("stderr_eof");
+      if (record.process_observation.pipes_close_at_epoch_ms === null) missing.push("pipes_close");
+      record.process_observation.drain = {
+        status: "timeout",
+        at_epoch_ms: Date.now(),
+        missing,
+      };
+      child.stdout.destroy();
+      child.stderr.destroy();
+      child.stdin.destroy();
+      child.unref();
+      refresh();
+      return false;
+    },
+  };
+}
+
+export async function runObservedServiceLifecycle({
+  start,
+  readiness,
+  stop,
+  readinessUrl,
+  startupTimeout = 60_000,
+  terminationTimeout = 5_000,
+  drainTimeout = 15_000,
+}) {
+  let lifecycleError = null;
+  let cleanupError = null;
+  try {
+    await start.waitForExit(startupTimeout);
+    try {
+      await readiness();
+      start.record.process_observation.readiness = {
+        status: "ready",
+        at_epoch_ms: Date.now(),
+        url: readinessUrl,
+      };
+    } catch (error) {
+      start.record.process_observation.readiness = {
+        status: "failed",
+        at_epoch_ms: Date.now(),
+        url: readinessUrl,
+        error: error.message,
+      };
+      throw error;
+    }
+  } catch (error) {
+    lifecycleError = error;
+  } finally {
+    if (!start.hasExited()) {
+      start.terminate();
+      if (!await start.waitForTermination(terminationTimeout)) {
+        cleanupError = new Error("service controller did not exit after bounded termination");
+        cleanupError.exitCode = 124;
+      }
+    }
+    try {
+      await stop();
+    } catch (error) {
+      cleanupError = cleanupError
+        ? Object.assign(
+            new Error(`${cleanupError.message}; ${error.message}`),
+            { exitCode: cleanupError.exitCode ?? error.exitCode },
+          )
+        : error;
+    }
+    if (!await start.drain(drainTimeout)) {
+      const error = new Error("service start pipes did not reach EOF after bounded stop");
+      error.exitCode = 124;
+      cleanupError = cleanupError
+        ? Object.assign(
+            new Error(`${cleanupError.message}; ${error.message}`),
+            { exitCode: cleanupError.exitCode ?? error.exitCode },
+          )
+        : error;
+    }
+    const observerError = start.observerError();
+    if (observerError &&
+        !(lifecycleError?.code === observerError.code &&
+          lifecycleError?.exitCode === observerError.exitCode)) {
+      if (lifecycleError) {
+        lifecycleError.message = `${lifecycleError.message}; observer failed: ${observerError.message}`;
+        lifecycleError.observerError = observerError.message;
+      } else if (cleanupError) {
+        cleanupError.message = `${cleanupError.message}; observer failed: ${observerError.message}`;
+        cleanupError.observerError = observerError.message;
+      } else {
+        lifecycleError = observerError;
+      }
+    }
+  }
+  if (lifecycleError) {
+    if (cleanupError) {
+      lifecycleError.message = `${lifecycleError.message}; cleanup failed: ${cleanupError.message}`;
+      lifecycleError.cleanupError = cleanupError.message;
+    }
+    throw lifecycleError;
+  }
+  if (cleanupError) throw cleanupError;
 }
 
 function commandExists(command) {
@@ -604,20 +916,24 @@ function runSpec(recorder, spec, args, options = {}) {
   });
 }
 
+function validateExactVersionOutput(result, component, version) {
+  const expected = `${component} ${version}`;
+  if (result.stdout.trim() === expected) return null;
+  if (component === "ait") {
+    const observed = parseNativeCliResult(result.stdout, "version", result.stderr);
+    if (observed.outcome === "ok" && observed.data.program === component && observed.data.version === version) {
+      return observed.contract;
+    }
+  }
+  fail(`installed ${component} version differs: expected ${expected}, got ${result.stdout.trim()}`);
+}
+
 function exactVersion(recorder, spec, component, version) {
   const result = runSpec(recorder, spec, ["--version"], {
     label: `${component} exact version`,
   });
-  const expected = `${component} ${version}`;
-  if (result.stdout.trim() === expected) return;
-  if (component === "ait") {
-    const observed = parseNativeCliResult(result.stdout, "version", result.stderr);
-    if (observed.outcome === "ok" && observed.data.program === component && observed.data.version === version) {
-      spec.outputContract = observed.contract;
-      return;
-    }
-  }
-  fail(`installed ${component} version differs: expected ${expected}, got ${result.stdout.trim()}`);
+  const contract = validateExactVersionOutput(result, component, version);
+  if (contract) spec.outputContract = contract;
 }
 
 function jsonSpec(recorder, spec, args, options = {}) {
@@ -1238,23 +1554,34 @@ async function reservePort() {
   });
 }
 
-async function pollHealth(url, child = null) {
-  const deadline = Date.now() + 45_000;
+export async function pollHealth(
+  url,
+  child = null,
+  { timeout = 45_000, fetchImpl = fetch } = {},
+) {
+  const deadline = Date.now() + timeout;
   let lastError = "not attempted";
   while (Date.now() < deadline) {
     if (child && child.exitCode !== null) {
       fail(`ait-server exited before health check with ${child.exitCode}`);
     }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), remaining);
     try {
-      const response = await fetch(url);
+      const response = await fetchImpl(url, { signal: controller.signal });
       if (response.ok) {
         return;
       }
       lastError = `HTTP ${response.status}`;
     } catch (error) {
-      lastError = error.message;
+      lastError = error.name === "AbortError" ? "request timed out" : error.message;
+    } finally {
+      clearTimeout(timer);
     }
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    const delay = Math.min(500, Math.max(0, deadline - Date.now()));
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
   }
   fail(`ait-server health check timed out: ${lastError}`);
 }
@@ -1689,9 +2016,7 @@ function nodeContext(recorder, prefix, version, row, candidateStage = null) {
         ],
         { label: "npm in-process ait command" },
       );
-      if (inProcess.stdout.trim() !== `ait ${version}`) {
-        fail("npm in-process command returned the wrong version");
-      }
+      validateExactVersionOutput(inProcess, "ait", version);
     },
     uninstall() {
       runSpec(
@@ -2382,24 +2707,34 @@ async function wingetContext(
         "elseif(-not [IO.Path]::IsPathRooted($serverPath)){$serverPath=Join-Path $link.DirectoryName $serverPath};" +
         "$ctl=Join-Path (Split-Path -Parent $serverPath) 'ait-server-control.ps1';" +
         "& $ctl start; if($LASTEXITCODE){exit $LASTEXITCODE}";
-      recorder.run("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script], {
-        label: "WinGet explicit user-session start",
+      const start = observeCommandProcess(
+        recorder,
+        "powershell.exe",
+        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+        {
+          label: "WinGet explicit user-session start",
+        },
+      );
+      await runObservedServiceLifecycle({
+        start,
+        readinessUrl: "http://127.0.0.1:8088/healthz",
+        readiness: () => pollHealth("http://127.0.0.1:8088/healthz"),
+        stop: () =>
+          recorder.run(
+            "powershell.exe",
+            [
+              "-NoProfile",
+              "-ExecutionPolicy",
+              "Bypass",
+              "-Command",
+              script.replace("& $ctl start", "& $ctl stop"),
+            ],
+            {
+              label: "WinGet explicit user-session stop",
+              timeout: 30_000,
+            },
+          ),
       });
-      try {
-        await pollHealth("http://127.0.0.1:8088/healthz");
-      } finally {
-        recorder.run(
-          "powershell.exe",
-          [
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            script.replace("& $ctl start", "& $ctl stop"),
-          ],
-          { label: "WinGet explicit user-session stop", allowed: [0, 1] },
-        );
-      }
     },
     uninstall() {
       // Source-correlated identity lookup cannot see the local-manifest
