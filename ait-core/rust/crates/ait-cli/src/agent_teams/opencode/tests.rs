@@ -2,6 +2,114 @@ use super::*;
 use crate::team_remote::opencode_host::tests::Fixture;
 
 #[test]
+fn opencode_pm_selects_each_configured_model_before_the_first_role_input() {
+    use crate::team_remote::opencode_host::tests::configure_role_model;
+    let mut fixture = Fixture::new();
+    register_fixture(&mut fixture);
+    let developer = configure_role_model(&fixture, 1, "gpt-5.6-sol");
+    let reviewer = configure_role_model(&fixture, 2, "gpt-6.2-astra");
+    let pm = caller(&fixture, "ses_original");
+    process_role(&fixture, &pm, 0, 0);
+    for (index, role, expected) in [(2, 1, developer), (1, 2, reviewer)] {
+        let pending = ensure(&fixture.repo, &pm, index, Some(role)).unwrap();
+        assert_eq!(pending["action"], "member_created", "{pending}");
+        let id = pending["session_id"].as_str().unwrap();
+        {
+            let state = fixture.state.lock().unwrap();
+            assert_eq!(state.sessions[id]["model"], expected);
+            let created = state
+                .requests
+                .iter()
+                .position(|(method, path, body)| {
+                    method == "POST" && path == "/api/session" && body["id"] == id
+                })
+                .unwrap();
+            let prompted = state
+                .requests
+                .iter()
+                .position(|(method, path, _)| {
+                    method == "POST" && path == &format!("/api/session/{id}/prompt")
+                })
+                .unwrap();
+            assert!(created < prompted);
+            assert_eq!(state.requests[created].2["model"], expected);
+            assert!(state.requests[created].2.get("agent").is_none());
+        }
+        assert!(super::sessions::current(&fixture.repo, index)
+            .unwrap()
+            .session
+            .is_empty());
+        let member = caller(&fixture, id);
+        process_role(&fixture, &member, index, role);
+        assert_eq!(
+            super::sessions::current(&fixture.repo, index)
+                .unwrap()
+                .session,
+            id
+        );
+        assert_eq!(
+            fixture.state.lock().unwrap().sessions[id]["model"],
+            expected
+        );
+    }
+}
+
+#[test]
+fn opencode_pm_selects_the_model_on_the_original_loaded_member_without_another_prompt() {
+    use crate::team_remote::opencode_host::tests::configure_role_model;
+    let mut fixture = Fixture::new();
+    register_fixture(&mut fixture);
+    let pm = caller(&fixture, "ses_original");
+    process_role(&fixture, &pm, 0, 0);
+    let pending = ensure(&fixture.repo, &pm, 2, Some(1)).unwrap();
+    let id = pending["session_id"].as_str().unwrap();
+    process_role(&fixture, &caller(&fixture, id), 2, 1);
+    let expected = configure_role_model(&fixture, 1, "gpt-5.6-sol");
+    fixture.state.lock().unwrap().requests.clear();
+
+    let reused = ensure(&fixture.repo, &pm, 2, Some(1)).unwrap();
+    assert_eq!(reused["action"], "reused");
+    assert_eq!(sessions::current(&fixture.repo, 2).unwrap().session, id);
+    let state = fixture.state.lock().unwrap();
+    assert_eq!(state.sessions[id]["model"], expected);
+    let posts: Vec<_> = state
+        .requests
+        .iter()
+        .filter(|(method, _, _)| method == "POST")
+        .collect();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].1, format!("/api/session/{id}/model"));
+}
+
+#[test]
+fn opencode_pm_keeps_the_original_pending_role_when_its_configured_model_changes() {
+    use crate::team_remote::opencode_host::tests::configure_role_model;
+    let mut fixture = Fixture::new();
+    register_fixture(&mut fixture);
+    let pm = caller(&fixture, "ses_original");
+    process_role(&fixture, &pm, 0, 0);
+    let expected = configure_role_model(&fixture, 1, "gpt-5.6-sol");
+    let pending = ensure(&fixture.repo, &pm, 2, Some(1)).unwrap();
+    let id = pending["session_id"].as_str().unwrap();
+    let root = fixture.repo.authoritative_repo_root();
+    let saved = read(&root, 2).unwrap();
+    let posts = fixture.posts();
+    configure_role_model(&fixture, 1, "gpt-6.2-astra");
+
+    assert!(ensure(&fixture.repo, &pm, 2, Some(1)).is_err());
+    assert_eq!(fixture.posts(), posts);
+    assert_eq!(read(&root, 2).unwrap(), saved);
+    assert_eq!(
+        fixture.state.lock().unwrap().sessions[id]["model"],
+        expected
+    );
+    assert!(sessions::current(&fixture.repo, 2)
+        .unwrap()
+        .session
+        .is_empty());
+}
+
+#[test]
 fn opencode_inherits_codex_markers_without_borrowing_the_parent_identity() {
     let env = |key: &str| match key {
         "OPENCODE_SESSION_ID" => Some("ses_original".into()),

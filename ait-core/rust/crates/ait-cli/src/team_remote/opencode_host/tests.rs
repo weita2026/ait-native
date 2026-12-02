@@ -24,6 +24,12 @@ pub(crate) struct State {
     pub instruction_put_error: Option<u16>,
     pub lose_instruction_ack: bool,
     pub ignore_instruction_put: bool,
+    pub role_models: std::collections::BTreeMap<String, JsonValue>,
+    pub models: Vec<JsonValue>,
+    pub model_location: Option<JsonValue>,
+    pub lose_model_ack: bool,
+    pub model_set_error: Option<u16>,
+    pub ignore_model_set: bool,
 }
 pub(crate) struct Fixture {
     _temp: tempfile::TempDir,
@@ -64,6 +70,12 @@ impl Fixture {
             instruction_put_error: None,
             lose_instruction_ack: false,
             ignore_instruction_put: false,
+            role_models: Default::default(),
+            models: vec![],
+            model_location: None,
+            lose_model_ack: false,
+            model_set_error: None,
+            ignore_model_set: false,
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let shared = state.clone();
@@ -105,6 +117,26 @@ impl Fixture {
                 }
                 let (status, value) = match (method.as_str(), path.as_str()) {
                     ("GET", "/api/info") => (200, json!({"pid":4242,"version":"2.4.2"})),
+                    ("GET", path) if path.starts_with("/api/agent/ait-role-") => {
+                        let id = path
+                            .strip_prefix("/api/agent/")
+                            .unwrap()
+                            .split('?')
+                            .next()
+                            .unwrap();
+                        match state.role_models.get(id) {
+                            Some(model) => (
+                                200,
+                                json!({"location":state.model_location.as_ref().unwrap_or(&state.info["location"]),
+                                "data":{"id":id,"model":model}}),
+                            ),
+                            None => (404, json!({"_tag":"AgentNotFoundError"})),
+                        }
+                    }
+                    ("GET", path) if path.starts_with("/api/model?") => (
+                        200,
+                        json!({"location":state.model_location.as_ref().unwrap_or(&state.info["location"]),"data":state.models}),
+                    ),
                     (method, path) if path.starts_with("/api/experimental/session/") => {
                         let target = path.strip_prefix("/api/experimental/session/").unwrap();
                         let (id, operation) = target.split_once('/').unwrap_or((target, ""));
@@ -152,7 +184,10 @@ impl Fixture {
                     }
                     ("POST", "/api/session") => {
                         let id = body["id"].as_str().unwrap();
-                        let info = json!({"id":id,"title":body["title"],"projectID":state.info["projectID"],"location":body["location"],"time":{}});
+                        let mut info = json!({"id":id,"title":body["title"],"projectID":state.info["projectID"],"location":body["location"],"time":{}});
+                        if let Some(model) = body.get("model") {
+                            info["model"] = model.clone();
+                        }
                         let info = state.sessions.entry(id.into()).or_insert(info).clone();
                         if state.lose_create_ack {
                             drop(request);
@@ -202,6 +237,36 @@ impl Fixture {
                                 continue;
                             }
                             (200, json!({"data":row}))
+                        }
+                    }
+                    ("POST", path)
+                        if path.starts_with("/api/session/") && path.ends_with("/model") =>
+                    {
+                        let id = path
+                            .strip_prefix("/api/session/")
+                            .unwrap()
+                            .strip_suffix("/model")
+                            .unwrap();
+                        if let Some(status) = state.model_set_error {
+                            (status, json!({"_tag":"ModelUnavailableError"}))
+                        } else if (id == "ses_original" && state.missing)
+                            || (id != "ses_original" && !state.sessions.contains_key(id))
+                        {
+                            (404, json!({"_tag":"SessionNotFoundError"}))
+                        } else {
+                            if !state.ignore_model_set {
+                                if id == "ses_original" {
+                                    state.info["model"] = body["model"].clone();
+                                } else {
+                                    state.sessions.get_mut(id).unwrap()["model"] =
+                                        body["model"].clone();
+                                }
+                            }
+                            if state.lose_model_ack {
+                                drop(request);
+                                continue;
+                            }
+                            (204, JsonValue::Null)
                         }
                     }
                     (method, path) if path.starts_with("/api/session/") => {
@@ -283,6 +348,25 @@ impl Fixture {
             .count()
     }
 }
+pub(crate) fn configure_role_model(fixture: &Fixture, role: u32, id: &str) -> JsonValue {
+    let model = json!({"providerID":"openai","id":id,"variant":"medium"});
+    let mut state = fixture.state.lock().unwrap();
+    state
+        .role_models
+        .insert(format!("ait-role-{role}"), model.clone());
+    if !state
+        .models
+        .iter()
+        .any(|row| row["providerID"] == "openai" && row["id"] == id)
+    {
+        state.models.push(
+            json!({"providerID":"openai","id":id,"modelID":id,"enabled":true,
+            "variants":[{"id":"medium","settings":{"reasoningEffort":"medium"}}]}),
+        );
+    }
+    model
+}
+
 pub(crate) fn record_event(state: &mut State, kind: &str, id: &str) {
     let seq = state.lifecycle.len() + 1;
     state.lifecycle.push(json!({"id":format!("evt_{seq}"),"created":1,"type":kind,"durable":{"aggregateID":"ses_original","seq":seq,"version":1},"data":{"sessionID":"ses_original","inboxID":id}}));
@@ -300,7 +384,7 @@ fn opencode_role_instructions_replace_only_the_original_sessions_owned_entry() {
     let host = fixture.host();
     let target = fixture.session(&host);
     let root = fixture.repo.authoritative_repo_root();
-    host.create_session("ses_other", "Other role", &root)
+    host.create_session("ses_other", "Other role", &root, None)
         .unwrap();
     let other = SessionIdentity {
         session_id: "ses_other".into(),
@@ -511,7 +595,12 @@ fn opencode_contact_action_uses_native_argv_and_one_literal_json_text_value() {
     let host = fixture.host();
     let target = fixture.session(&host);
     let action = host
-        .delivery(&target, "msg_contact", Path::new("/official/opencode"))
+        .delivery(
+            &target,
+            "msg_contact",
+            Path::new("/official/opencode"),
+            None,
+        )
         .unwrap();
     let argv = action["argv"].as_array().unwrap();
     assert_eq!(argv[0], "/official/opencode");
@@ -652,12 +741,12 @@ fn opencode_official_adapter_existing_session_queue_and_archive_precheck() {
     let mut host = OpenCodeHost::for_caller(&file, a_id, &repo.authoritative_repo_root()).unwrap();
     let member_id = message_id().replacen("msg_", "ses_", 1);
     let root = repo.authoritative_repo_root();
-    host.create_session(&member_id, "AIT native member", &root)
+    host.create_session(&member_id, "AIT native member", &root, None)
         .unwrap();
-    host.create_session(&member_id, "AIT native member", &root)
+    host.create_session(&member_id, "AIT native member", &root, None)
         .unwrap();
     assert!(host
-        .create_session(&member_id, "another title", &root)
+        .create_session(&member_id, "another title", &root, None)
         .is_err());
     assert_eq!(
         host.session(&member_id, &root).unwrap().unwrap()["title"],

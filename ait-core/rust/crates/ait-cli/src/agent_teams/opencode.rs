@@ -446,6 +446,20 @@ fn install_role_instructions(
         session_id: session.into(),
         cwd: root.clone(),
     };
+    let model = host
+        .configured_role_model(&root, role.index)
+        .map_err(native_error)?;
+    if model.is_some() {
+        let prior = read(&root, index)?;
+        let assignment = sessions::read_json(&root.join(format!(
+            ".ait/team-session-bootstrap/agent-{index}.assignment"
+        )))?;
+        let may_change = prior.is_null()
+            || prior["phase"] == "complete"
+            || (assignment["session_id"] == session && assignment["phase"] == "created");
+        host.ensure_role_model(session, &root, model.as_ref(), may_change)
+            .map_err(native_error)?;
+    }
     let body = sessions::context(repo, index, role)?;
     if let Err(error) = host.ensure_role_instructions(&target, &body) {
         let detail = native_error(error);
@@ -836,11 +850,15 @@ pub(super) fn project_contacts(
                 {
                     return Err("OpenCode role Markdown differs from its current Plan head".into());
                 }
+                let model = host
+                    .configured_role_model(&repo.authoritative_repo_root(), role.index)
+                    .map_err(native_error)?;
                 member["delivery"] = host
                     .delivery(
                         &session,
                         &crate::team_remote::opencode_host::message_id(),
                         &native_executable,
+                        model.as_ref(),
                     )
                     .map_err(native_error)?;
             }

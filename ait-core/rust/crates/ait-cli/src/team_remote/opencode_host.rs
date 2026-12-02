@@ -11,7 +11,9 @@ use std::{
     time::Duration,
 };
 mod instructions;
+mod models;
 mod reconciliation;
+pub(crate) use models::RoleModel;
 pub(crate) use reconciliation::InputState;
 
 fn unknown(detail: impl Into<String>) -> SessionError {
@@ -212,6 +214,7 @@ impl OpenCodeHost {
         id: &str,
         title: &str,
         root: &Path,
+        model: Option<&RoleModel>,
     ) -> Result<(), SessionError> {
         session_path(id)?;
         if title.trim().is_empty() {
@@ -219,11 +222,11 @@ impl OpenCodeHost {
         }
         // No parentID: these are independent role conversations, not native
         // background children that automatically wake their parent on completion.
-        let result = self.service.request(
-            "POST",
-            "/api/session",
-            Some(&json!({"id":id,"title":title,"location":{"directory":root}})),
-        )?;
+        let mut body = json!({"id":id,"title":title,"location":{"directory":root}});
+        if let Some(model) = model {
+            body["model"] = json!(model);
+        }
+        let result = self.service.request("POST", "/api/session", Some(&body))?;
         verify_placement(&result["data"], id, root)?;
         if result["data"]["projectID"] != self.project.as_str()
             || result["data"]["title"] != title
@@ -231,6 +234,7 @@ impl OpenCodeHost {
         {
             return Err(SessionError::IdentityMismatch);
         }
+        self.verify_role_model(id, root, model)?;
         Ok(())
     }
     pub(crate) fn set_title(&self, id: &str, title: &str, root: &Path) -> Result<(), SessionError> {
@@ -418,14 +422,22 @@ impl OpenCodeHost {
         target: &SessionIdentity,
         id: &str,
         executable: &Path,
+        model: Option<&RoleModel>,
     ) -> Result<JsonValue, SessionError> {
-        Ok(
-            json!({"route":"opencode_native_prompt","argv":[executable,"api","--server",self.service.url.as_str(),"POST",format!("{}/prompt",session_path(&target.session_id)?),"--data",json!({"id":id,"text":"<message>","delivery":"queue"}).to_string()],
+        self.verify_role_model(&target.session_id, &target.cwd, model)?;
+        let mut action = json!({"route":"opencode_native_prompt","argv":[executable,"api","--server",self.service.url.as_str(),"POST",format!("{}/prompt",session_path(&target.session_id)?),"--data",json!({"id":id,"text":"<message>","delivery":"queue"}).to_string()],
             "placeholder":"<message>","native_message_id":id,
             "credential_source":self.service.file,
             "preflight":{"argv":[executable,"api","--server",self.service.url.as_str(),"GET",session_path(&target.session_id)?],"session_id":target.session_id,"project_id":self.project,"repository":target.cwd},
-            "instructions":"Use the original native registration password as OPENCODE_PASSWORD without displaying it. Run preflight immediately before sending; refuse missing, archived, changed project or unknown repository/worktree placement. Replace only the native JSON text value with the literal message. This precheck is an observation, not atomic. ACK proves queued only. Retain the native message ID; never blindly repeat an uncertain send."}),
-        )
+            "instructions":"Use the original native registration password as OPENCODE_PASSWORD without displaying it. Run preflight immediately before sending; refuse missing, archived, changed project or unknown repository/worktree placement. Replace only the native JSON text value with the literal message. This precheck is an observation, not atomic. ACK proves queued only. Retain the native message ID; never blindly repeat an uncertain send."});
+        if let Some(model) = model {
+            action["preflight"]["model"] = json!(model);
+            action["instructions"] = json!(format!(
+                "{} Also require preflight data.model to equal the supplied preflight model before sending.",
+                action["instructions"].as_str().unwrap()
+            ));
+        }
+        Ok(action)
     }
 }
 
