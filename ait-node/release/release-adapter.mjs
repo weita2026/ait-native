@@ -23,7 +23,7 @@ import { CORE_BINDING_SNAPSHOT, sameSourceCommit } from "../src/contract.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PACKAGE_NAME = "@wa120/ait-native";
-const PACKAGE_VERSION = "1.2.0";
+const PACKAGE_VERSION = "1.2.1";
 const PORTABLE_TARGET = "portable";
 const PRODUCT_DESCRIPTION =
   "AIT is a local-first version control system for teams of coding agents.";
@@ -532,7 +532,7 @@ async function main() {
   const [action, target, version] = process.argv.slice(2);
   if (process.argv.length !== 5) {
     throw new Error(
-      "usage: node release/release-adapter.mjs {check|build|smoke} <target|portable> 1.2.0",
+      "usage: node release/release-adapter.mjs {check|build|smoke} <target|portable> 1.2.1",
     );
   }
   const handlers = { build, check, smoke };
