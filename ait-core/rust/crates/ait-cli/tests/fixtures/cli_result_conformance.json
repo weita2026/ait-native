@@ -998,7 +998,7 @@
           "contract": "ait-cli-result/v2",
           "data": {
             "program": "ait",
-            "version": "1.2.0"
+            "version": "1.2.1"
           },
           "outcome": "ok"
         }
