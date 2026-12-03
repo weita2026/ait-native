@@ -127,13 +127,15 @@ collect() {
     stage_status=1
     return
   fi
-  # Two readers preserve both live streams. The command runs in this shell's
-  # foreground, so its exit/signal status never becomes a tee pipeline status.
+  # Two readers preserve both live streams. A foreground subshell owns the
+  # command's redirections, keeping dash's terminated-child diagnostic off the
+  # FIFOs if group cancellation kills their readers before driver traps run.
+  # The status remains the command's exit/signal status, not a tee pipeline's.
   tee "$stage_stdout" < "$stage_stdout.pipe" &
   stdout_reader=$!
   tee "$stage_stderr" < "$stage_stderr.pipe" >&2 &
   stderr_reader=$!
-  if "$@" > "$stage_stdout.pipe" 2> "$stage_stderr.pipe"; then
+  if ("$@" > "$stage_stdout.pipe" 2> "$stage_stderr.pipe"); then
     stage_status=0
   else
     stage_status=$?

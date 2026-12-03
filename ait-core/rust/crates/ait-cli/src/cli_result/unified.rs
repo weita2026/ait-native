@@ -744,6 +744,10 @@ fn complete_native_with_intent(
         result["next_action"] = next;
     }
     if let Some(message) = error {
+        let message = super::diagnostics::public_error_message(
+            command.and_then(CliCommandId::from_canonical),
+            message,
+        );
         let native_error = result["data"]
             .get("error")
             .filter(|error| error.is_object());

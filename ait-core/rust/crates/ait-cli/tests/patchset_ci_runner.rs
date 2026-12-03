@@ -959,7 +959,7 @@ fi
             let fixture = Fixture::new();
             let root = fixture.temp.path().join("runner-owned");
             let output = fixture.terminated(supplied.then_some(root.as_path()));
-            assert_eq!(output.status.code(), Some(143));
+            assert_eq!(output.status.code(), Some(143), "{output:?}");
             assert_eq!(fs::read_to_string(&fixture.cargo_log).unwrap(), "fmt\n");
             assert!(!String::from_utf8_lossy(&output.stdout).contains("CI PASS"));
             assert!(String::from_utf8_lossy(&output.stderr)

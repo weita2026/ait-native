@@ -407,7 +407,7 @@ fn remote_sync_multi_parent_capability_guard_fails_before_remote_mutation() {
     let repo = RepoRuntime::discover_from_path(repo_root).expect("repo runtime");
     let source = FakeRemoteSyncLocalSnapshotSource {
         rows: vec![remote_sync::RemoteSyncLocalSnapshotParent {
-            snapshot_id: "SNP-MERGE".to_string(),
+            snapshot_id: "SNP-26314E300736".to_string(),
             parent_snapshot_ids: vec!["SNP-LEFT".to_string(), "SNP-RIGHT".to_string()],
             primary_parent_snapshot_id: Some("SNP-LEFT".to_string()),
             parent_snapshot_id: Some("SNP-LEFT".to_string()),
@@ -416,17 +416,34 @@ fn remote_sync_multi_parent_capability_guard_fails_before_remote_mutation() {
     let error = remote_sync::require_snapshot_dag_upload_capability_with_source(
         &source,
         &repo,
-        &["SNP-MERGE".to_string()],
+        &["SNP-26314E300736".to_string()],
         &RemoteSyncCapabilities::with_zstd_pack_bulk(),
     )
     .expect_err("remote without DAG capability must fail before any uploader is called");
     assert!(error.contains(REMOTE_SYNC_CAPABILITY_SNAPSHOT_DAG_V2));
     assert!(error.contains("before mutation"));
+    assert!(error.contains("SNP-26314E300736"));
+    let completion = crate::cli_result::complete_operation("push", || Err(error.clone()));
+    assert_eq!(completion.exit_code, 1);
+    assert_eq!(completion.result["contract"], "ait-cli-result/v2");
+    assert_eq!(completion.result["command"], "push");
+    assert_eq!(completion.result["outcome"], "error");
+    assert_eq!(completion.result["data"], json!({}));
+    assert_eq!(
+        completion.result["error"]["code"],
+        "NATIVE_OPERATION_FAILED"
+    );
+    let public = error.replacen("SNP-26314E300736", "CMT-26314E300736", 1);
+    assert_eq!(completion.result["error"]["message"], public);
+    assert_eq!(
+        crate::cli_result::cli_format_result(&completion.result).unwrap(),
+        format!("Error: {public}")
+    );
 
     remote_sync::require_snapshot_dag_upload_capability_with_source(
         &source,
         &repo,
-        &["SNP-MERGE".to_string()],
+        &["SNP-26314E300736".to_string()],
         &RemoteSyncCapabilities::with_zstd_pack_bulk().with_snapshot_dag_v2(),
     )
     .expect("DAG-capable remote accepts multi-parent snapshot metadata");

@@ -4,6 +4,7 @@ use crate::runtime::RepoRuntime;
 use ait_core::json_support::{json, JsonValue};
 
 mod changes;
+mod diagnostics;
 mod lifecycle;
 mod operations;
 mod process_pin;
