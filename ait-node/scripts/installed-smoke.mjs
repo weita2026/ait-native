@@ -6,6 +6,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { ADDON_FILES, assertPackageFiles, ENVELOPE_FILES } from "./package-inventory.mjs";
+import { resolveNativeManifest } from "./native-build.mjs";
 
 import { verifyPublicVocabulary } from "./vocabulary-fixture.mjs";
 
@@ -33,7 +34,7 @@ assert.equal(info.contract, "ait.language.binding.v1");
 assert.equal(info.runtime_authority, "rust");
 assert.equal(info.node_binding, "napi");
 assert.equal(info.process_transport_allowed, false);
-assert.equal(info.version, "1.2.1");
+assert.equal(info.version, "1.2.0");
 assert.match(runtime.resolveAddonPath(), /ait_napi\.node$/);
 await assertPackageFiles(path.dirname(path.dirname(runtime.resolveAddonPath())), ADDON_FILES);
 const expectedInventory = runtime.decodeJson(await readFile(new URL("../lib/cli-control-metadata.json", import.meta.url), "utf8"));
@@ -79,8 +80,10 @@ try {
   }
   const initialized = cli("init", "--repair-existing");
   assert.equal(initialized.status, 0, initialized.stdout);
+  const { manifestPath } = await resolveNativeManifest();
+  const coreRoot = path.resolve(path.dirname(manifestPath), "..", "..", "..");
   for (const relative of ["industries/manufacturing.md", "roles/56_Production Planner.md", "company_roles/README.md"]) {
-    const template = new URL(`../.ait-external/ait-core/rust/crates/ait-cli/resources/team_templates/${relative}.in`, import.meta.url);
+    const template = path.join(coreRoot, "rust", "crates", "ait-cli", "resources", "team_templates", `${relative}.in`);
     assert.deepEqual(await readFile(path.join(root, "docs", relative)), await readFile(template));
   }
   const help = cli("task", "start", "--help");

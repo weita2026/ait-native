@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "ait-cli"
-version = "1.2.1"
+version = "1.2.0"
 dependencies = [
  "ait-core",
  "assert_cmd",
@@ -104,7 +104,7 @@ dependencies = [
 
 [[package]]
 name = "ait-napi"
-version = "1.2.1"
+version = "1.2.0"
 dependencies = [
  "ait-cli",
  "ait-core",
@@ -116,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "ait-py"
-version = "1.2.1"
+version = "1.2.0"
 dependencies = [
  "ait-cli",
  "ait-core",

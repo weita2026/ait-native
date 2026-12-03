@@ -1,4 +1,5 @@
 import { verifyPublicVocabulary } from "../scripts/vocabulary-fixture.mjs";
+import { resolveNativeManifest } from "../scripts/native-build.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { once } from "node:events";
@@ -2863,8 +2864,10 @@ test("real Team synchronization reports 100 seats and keeps native index refusal
   const bootstrap = initialized.agent_team_bootstrap;
   assert.equal(bootstrap.status, "disabled");
   assert.equal(bootstrap.synchronization.contacts.entry_count, 100);
+  const { manifestPath } = await resolveNativeManifest();
+  const coreRoot = path.resolve(path.dirname(manifestPath), "..", "..", "..");
   for (const relative of ["industries/manufacturing.md", "roles/56_Production Planner.md", "company_roles/README.md"]) {
-    const template = new URL(`../.ait-external/ait-core/rust/crates/ait-cli/resources/team_templates/${relative}.in`, import.meta.url);
+    const template = path.join(coreRoot, "rust", "crates", "ait-cli", "resources", "team_templates", `${relative}.in`);
     assert.deepEqual(await readFile(path.join(root, "docs", relative)), await readFile(template));
   }
 
