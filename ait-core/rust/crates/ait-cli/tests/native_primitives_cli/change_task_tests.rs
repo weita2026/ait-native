@@ -1565,14 +1565,23 @@ fn native_task_start_uses_remote_task_payload_contract() {
             "worktree",
         ]
     );
+    let reconciliation = &payload["automatic_reconciliation"];
+    assert_eq!(reconciliation["status"], json!("completed"));
+    assert_eq!(reconciliation["automatic"], json!(true));
+    assert!(reconciliation.get("automatic_trigger").is_none());
+    let missing_registration = reconciliation["findings"]
+        .as_array()
+        .expect("retained reconciliation findings")
+        .iter()
+        .find(|finding| finding["code"] == "worktree.registration_missing")
+        .expect("the existing remote Task still needs manual worktree recovery");
+    assert_eq!(missing_registration["identities"]["task_id"], json!("RT-1"));
+    assert_eq!(missing_registration["disposition"], json!("manual_resolution"));
     assert_eq!(
-        payload["automatic_reconciliation"]["automatic_trigger"]["contract"],
-        json!("workflow-automatic-reconciliation/v1")
+        missing_registration["recommended_action"]["automatic"],
+        json!(false)
     );
-    assert_eq!(
-        payload["automatic_reconciliation"]["automatic_trigger"]["trigger"],
-        json!("pre_task_start")
-    );
+    assert_eq!(reconciliation["actions"], json!([]));
     assert_eq!(
         payload["automatic_reconciliation"]["safe_only"],
         json!(true)

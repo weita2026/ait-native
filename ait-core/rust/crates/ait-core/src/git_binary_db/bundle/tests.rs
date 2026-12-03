@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use crate::binary_db::{BinaryDbReadTxn, BinaryFileId};
 use crate::git_binary_db::GitHistoryStore;

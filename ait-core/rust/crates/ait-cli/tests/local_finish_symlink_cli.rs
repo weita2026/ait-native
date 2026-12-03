@@ -76,7 +76,7 @@ fn assert_files(root: &Path) {
 }
 
 fn snapshot_link_mode(edit: &Path, snapshot: &str) -> String {
-    let shown = cli(edit, &["snapshot", "show", snapshot]);
+    let shown = cli(edit, &["snapshot", "show", snapshot, "--files"]);
     let row = shown["files"]
         .as_array()
         .unwrap()

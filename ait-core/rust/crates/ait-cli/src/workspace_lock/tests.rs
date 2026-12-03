@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::{
     can_borrow_legacy_process_lock, workspace_command_lock_path, workspace_root,
     WorkspaceCommandLock, LOCK_TOKEN_ENV,

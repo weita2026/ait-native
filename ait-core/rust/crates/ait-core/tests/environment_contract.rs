@@ -395,6 +395,45 @@ fn production_controls_require_module_evidence_for_test_files() {
 }
 
 #[test]
+fn file_level_test_gates_preserve_production_scanning_with_unresolved_includes() {
+    let roots = BTreeSet::from([PathBuf::from("src/lib.rs")]);
+    for file_gated in [false, true] {
+        let sources = BTreeMap::from([
+            (
+                PathBuf::from("src/lib.rs"),
+                "mod runtime; #[cfg(test)] mod tests;".into(),
+            ),
+            (
+                PathBuf::from("src/runtime.rs"),
+                "include!(generated_path!()); fn runtime() { std::env::var(\"AIT_TEST_REAL_PRODUCTION\"); }".into(),
+            ),
+            (
+                PathBuf::from("src/tests.rs"),
+                format!(
+                    "{}fn fixture() {{ std::env::var(\"AIT_PRIVATE_TEST_ONLY\"); }}",
+                    if file_gated { "#![cfg(test)]\n" } else { "" }
+                ),
+            ),
+        ]);
+        // Unknown production includes still invalidate parent-only evidence.
+        assert!(test_only_files(&sources, &roots).unwrap().is_empty());
+        let scanned = scanned_source_set(&sources, &roots);
+        let fixture = &scanned[Path::new("src/tests.rs")];
+        assert_eq!(
+            unregistered_names(fixture, &BTreeSet::new()).is_empty(),
+            file_gated
+        );
+        assert_eq!(direct_access_lines(fixture).is_empty(), file_gated);
+        let runtime = &scanned[Path::new("src/runtime.rs")];
+        assert_eq!(
+            unregistered_names(runtime, &BTreeSet::new()),
+            BTreeSet::from(["AIT_TEST_REAL_PRODUCTION".to_string()])
+        );
+        assert_eq!(direct_access_lines(runtime).len(), 1);
+    }
+}
+
+#[test]
 fn production_module_references_override_test_aliases_and_paths() {
     for production_use in [
         "#[path = \"tests.rs\"] mod runtime;",

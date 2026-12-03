@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use ait_core::change_store::ChangeStore;
 use ait_core::plan_http_client::{
