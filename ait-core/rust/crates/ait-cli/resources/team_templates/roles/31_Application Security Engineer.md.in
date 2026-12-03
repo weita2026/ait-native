@@ -1,0 +1,16 @@
+# 應用程式安全工程師 · Application Security Engineer [plan-ref: agent-teams/role/31]
+
+## 職務與交付
+
+- **何時派工**　在獲授權的應用範圍內審查設計、資料存取與安全告警，驗證防護修正。
+- **接單輸入**　設計、資料分類、權限模型及掃描結果。
+- **責任與決策**　審查存取控制與資料處理，判讀告警、提出防護修正並驗證。
+- **交付與驗收**　交給系統負責人具受影響版本、風險與修正驗證的報告。
+
+## 接手與結案
+
+接手時核對目前工單、授權範圍、來源版本與指定驗收者。將本次交付物、可回查的證據參照及尚未解決的例外放進結果 CMT，在工單記下該 CMT。涉及外部系統寫入，記下目標單據、實際回讀狀態與查核時間；結果不明先查原交易。敏感原件使用受權限控管的參照。需要獨立核准的事項交由有權限的另一位成員。
+
+## 職業依據
+
+[O*NET 相近職類：Information Security Analysts](https://www.onetonline.org/link/summary/15-1212.00) · [GitLab 對應職務說明](https://handbook.gitlab.com/job-description-library/security/application-security/)

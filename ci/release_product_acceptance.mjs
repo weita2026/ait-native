@@ -17,16 +17,32 @@ export const REQUIRED_PRODUCT_CHECKS = {
   "A120-10": "web_admission: actual registered agents, independent Reviewer and real Runner",
 };
 
-export function requireProductAcceptance(version) {
+export const OWNER_DEFERRED_WEB = "owner-deferred";
+
+export function ownerDeferredWeb(release, disposition) {
+  if (disposition === undefined) return false;
+  if (disposition !== OWNER_DEFERRED_WEB || release?.version !== "1.2.1" ||
+      release.channel !== "stable" || (release.tag !== undefined && release.tag !== "v1.2.1")) {
+    throw new Error("WT owner deferral is valid only for stable 1.2.1");
+  }
+  return true;
+}
+
+export function requireProductAcceptance(version, webAdmission) {
   const match = /^(\d+)\.(\d+)\./.exec(version ?? "");
   if (!match) throw new Error("product acceptance requires an exact release version");
+  const deferred = ownerDeferredWeb({ version, channel: "stable" }, webAdmission);
   if (Number(match[1]) < 1 || (Number(match[1]) === 1 && Number(match[2]) < 2)) return;
   // The SOP assigns the operator verdict to the normal version card. No
   // executable A120 aggregate verifier exists, so even that verdict cannot
   // release this automatic hold or make legacy 32-row qualification suffice.
+  const checks = deferred ? { ...REQUIRED_PRODUCT_CHECKS,
+    "A120-05": "independent selected-candidate or verified equivalent evidence of sealed author mode across restart, real Runner CI and actual host roles",
+    "A120-10": "independent selected-candidate or verified equivalent evidence of registered agents, independent Reviewer and real Runner",
+  } : REQUIRED_PRODUCT_CHECKS;
   throw new Error("Pre-tag operator HOLD: executable current-candidate A120-01..10 verification is unavailable. " +
     "Record Niels's verdict in the normal version coordination card; it does not clear this automatic hold. " +
-    Object.entries(REQUIRED_PRODUCT_CHECKS).map(([id, check]) => `${id}: ${check}`).join("; ") + ". Gate H remains operator-owned.");
+    Object.entries(checks).map(([id, check]) => `${id}: ${check}`).join("; ") + ". Gate H remains operator-owned.");
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

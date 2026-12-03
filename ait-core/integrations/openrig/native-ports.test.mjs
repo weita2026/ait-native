@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createNativePorts } from './native-ports.mjs';
-import { classifyCI } from './workflow-adapter.mjs';
+import { classifyCI, deliverSealedCandidate, HANDOFF_CONTRACT } from './workflow-adapter.mjs';
 import { DirectedContextCache } from './context-cache.mjs';
 function publicIdentity(data) {
   const { base_snapshot_id, revision_snapshot_id, ...identity } = data;
@@ -66,6 +66,58 @@ test('native partial finish preserves proven apply and recovery without another 
     assert.equal(result.next_action.code, 'resume_closeout');
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+for (const closeoutStatus of ['partial', 'complete', 'complete_unbound', 'execution_complete_plan_separate']) {
+  test(`compact native ${closeoutStatus} closeout reaches the workflow adapter without internal policy fields`, async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'ait-openrig-compact-closeout-'));
+    try {
+      const identity = { repository_index: 7, patchset_id: 'RT-1/P-01', revision_snapshot_id: 'SNP-0123456789AB', base_snapshot_id: 'SNP-FEDCBA987654' };
+      const request = { contract: HANDOFF_CONTRACT, remote: 'review', local_task_id: 'LT-1', remote_task_id: 'RT-1', owner: 'reviewer', authors: ['a', 'b', 'c'], identity, review: { accepted: true, owner: 'reviewer', identity, summary: 'Existing independent review', evidence: 'review.json' } };
+      const partial = closeoutStatus === 'partial';
+      const recovery = { code: 'resume_task_land_closeout', command: 'ait task finish LT-1 --remote review', detail: 'Apply succeeded; resume only the failed cleanup' };
+      const finish = { identity, apply_status: 'done', closeout_status: closeoutStatus, task_status: 'completed', change_status: 'landed', land_id: 'L-01', next_action: { code: 'done' }, ...(partial ? { closeout_recovery: recovery, bound_worktree_cleanup: { status: 'failed', error: 'Fixture cleanup failure' } } : {}) };
+      const ci = { ...identity, available: true, patchset_index: 3, ci_run_seq: 1, ci_completed_at_s: 10, overall_status: 'pass', tests_status: 'pass', has_runnable_evidence: true, blocking_failure_count: 0, latest_job: { repository_index: 7, patchset_index: 3, state: 'succeeded', worker_job_index: 8, patchset_ci: { ci_run_seq: 1, ci_worker_job_index: 8 } } };
+      const calls = [];
+      let verifiedFinish;
+      let verificationCalls = 0;
+      const ports = createNativePorts({ request, cwd: dir, evidenceDir: dir, execute: async (binary, args) => {
+        calls.push({ binary, args });
+        if (binary === 'rig') return { exit_code: 0, stderr: '', stdout: JSON.stringify({ identity: { logicalId: request.owner } }) };
+        if (args[0] === 'patchset') return { exit_code: 0, stderr: '', stdout: wire('patchset.ci-status', ci) };
+        if (args[1] === 'finish') return { exit_code: partial ? 2 : 0, stderr: '', stdout: wire('workflow.finish', finish, partial ? 'partial' : 'ok') };
+        return { exit_code: 0, stderr: '', stdout: wire('workflow.ready', { identity, apply_status: 'done', patchset_ci_status: { ci_run_seq: 1 }, next_action: { code: 'done' } }) };
+      }, verifyDelivery: async (actualRequest, nativeFinish) => {
+        assert.equal(actualRequest, request);
+        verifiedFinish = nativeFinish;
+        verificationCalls++;
+        return { identity, remote_main: identity.revision_snapshot_id, ci: 'pass', policy: 'pass', review: 'pass', tasks_completed: true };
+      } });
+      const result = await deliverSealedCandidate(request, ports);
+      assert.equal(result.completed, !partial);
+      assert.equal(result.phase, partial ? 'finish' : 'finished');
+      assert.equal(verificationCalls, partial ? 0 : 1);
+      const nativeFinish = partial ? result.native : verifiedFinish;
+      assert.equal(nativeFinish.apply_status, 'done');
+      assert.equal(nativeFinish.land_id, 'L-01');
+      assert.deepEqual(nativeFinish.identity, identity);
+      assert.deepEqual(nativeFinish.closeout, { status: closeoutStatus, task_status: 'completed', change_status: 'landed' });
+      assert.equal(Object.hasOwn(nativeFinish, 'task_land_contract'), false);
+      if (partial) {
+        assert.deepEqual(nativeFinish.next_action, recovery);
+        assert.deepEqual(nativeFinish.closeout_recovery, recovery);
+        assert.deepEqual(nativeFinish.bound_worktree_cleanup, finish.bound_worktree_cleanup);
+      } else {
+        assert.deepEqual(result.closeout, nativeFinish.closeout);
+      }
+      assert.equal(calls.filter(({ binary, args }) => binary === 'ait' && args[1] === 'finish').length, 1);
+      assert.equal(calls.filter(({ binary, args }) => binary === 'ait' && args.includes('--apply')).length, 2);
+      const receiptName = (await readdir(dir)).find(name => name.endsWith('-finish-process.json'));
+      const processReceipt = JSON.parse(await readFile(join(dir, receiptName), 'utf8'));
+      assert.equal(processReceipt.exit_code, partial ? 2 : 0);
+      assert.equal(processReceipt.stdout, wire('workflow.finish', finish, partial ? 'partial' : 'ok'));
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+}
 
 test('native bridge rejects an unversioned JSON result and preserves handled output errors', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'ait-openrig-contract-'));

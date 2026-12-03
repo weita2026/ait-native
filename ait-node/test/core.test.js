@@ -750,6 +750,51 @@ test("an explicit Worktree commit preserves a null baseline branch in the native
   }
 });
 
+test("registered Task worktree recreation preserves its exact commit and Remote recovery refuses Local authority", async (context) => {
+  const { root, runtime } = await repository(context);
+  const editRoot = path.join(path.dirname(root), "lost task checkout");
+  const started = runtime.cliTaskStart(root, { title: "Recreate exact Task checkout",
+    intent: "Keep registered Task and immutable commit authority", edit_root: editRoot, local: true });
+  assert.equal(started.exitCode, 0, runtime.encodeJson(started.result));
+  const taskId = started.result.data.task_id;
+  const name = started.result.data.worktree.name;
+  try {
+    await writeFile(path.join(editRoot, "authority.txt"), "Exact registered Task commit\n");
+    const captured = runtime.cliCommitCreate(editRoot, { task_ref: taskId, message: "Retain recreate authority" });
+    assert.equal(captured.exitCode, 0, runtime.encodeJson(captured.result));
+    const commitId = captured.result.data.commit_id;
+    await rm(editRoot, { recursive: true });
+    const preview = cli(root, "worktree", "recreate", name, "--dry-run");
+    assert.equal(preview.status, 0, preview.stdout);
+    assert.deepEqual(preview.document, runtime.cliWorktreeRecreate(root, { name, dry_run: true }).result);
+    assert.equal(preview.document.data.name, name);
+    await assert.rejects(readFile(path.join(editRoot, "authority.txt")), { code: "ENOENT" });
+    const recreated = cli(root, "worktree", "recreate", name);
+    assert.equal(recreated.status, 0, recreated.stdout);
+    assert.equal(recreated.document.data.name, name);
+    assert.equal(recreated.document.data.bound_task_id, taskId);
+    assert.equal(recreated.document.data.head_commit_id, commitId);
+    assert.equal(await readFile(path.join(editRoot, "authority.txt"), "utf8"), "Exact registered Task commit\n");
+    assert.equal(runtime.cliTaskShow(root, { task_id: taskId, local: true }).result.data.task_id, taskId);
+    const history = runtime.taskWorkflowSnapshotList(root);
+    let refusal;
+    for (const dryRun of [true, false]) {
+      const recovered = cli(root, "worktree", "recover-task", taskId, ...(dryRun ? ["--dry-run"] : []));
+      const native = runtime.cliWorktreeRecoverTask(root, { task_id: taskId, dry_run: dryRun });
+      assert.equal(recovered.status, native.exitCode);
+      assert.notEqual(recovered.status, 0);
+      assert.deepEqual(recovered.document, native.result);
+      assert.equal(recovered.document.outcome, "error");
+      if (refusal) assert.deepEqual(recovered.document.error, refusal);
+      refusal = recovered.document.error;
+    }
+    assert.deepEqual(runtime.taskWorkflowSnapshotList(root), history);
+    assert.equal(runtime.cliWorktreeShow(root, { name }).result.data.head_commit_id, commitId);
+  } finally {
+    runtime.cliTaskAbandon(root, { task_id: taskId, local: true });
+  }
+});
+
 test("real Worktree CLI services retain inventory, confirmations and recovery guards", async (context) => {
   const { root, runtime } = await repository(context);
   const listed = cli(root, "worktree", "list");
@@ -2818,16 +2863,23 @@ test("real Team synchronization reports 100 seats and keeps native index refusal
   const bootstrap = initialized.agent_team_bootstrap;
   assert.equal(bootstrap.status, "disabled");
   assert.equal(bootstrap.synchronization.contacts.entry_count, 100);
+  for (const relative of ["industries/manufacturing.md", "roles/56_Production Planner.md", "company_roles/README.md"]) {
+    const template = new URL(`../.ait-external/ait-core/rust/crates/ait-cli/resources/team_templates/${relative}.in`, import.meta.url);
+    assert.deepEqual(await readFile(path.join(root, "docs", relative)), await readFile(template));
+  }
 
   runtime.taskWorkflowConfigSet(root, { agent_teams: "enabled" });
   const agentsPath = path.join(root, ".ait", "binary-db", "agents.bin");
+  const payloadPath = path.join(root, ".ait", "binary-db", "agents_payload.bin");
   const before = await readFile(agentsPath);
+  const payloadBefore = await readFile(payloadPath);
   const contacts = runtime.teamContacts(root);
   const shown = cli(root, "team", "contacts");
   assert.equal(shown.status, contacts.exitCode);
   assert.deepEqual(shown.document.data, contacts.payload);
   assert.equal(shown.document.data.bound_session_count, 0);
   assert.deepEqual(await readFile(agentsPath), before);
+  assert.deepEqual(await readFile(payloadPath), payloadBefore);
   // Physical Agent keys are 0..99. Core owns the boundary and refuses keys
   // outside that pool before attempting to connect to a session host.
   for (const index of [100, 101]) {
@@ -2840,6 +2892,7 @@ test("real Team synchronization reports 100 seats and keeps native index refusal
     assert.equal(refused.document.data.detail, "Unknown Agent");
     assert.equal(refused.document.data.work_started, false);
     assert.deepEqual(await readFile(agentsPath), before);
+    assert.deepEqual(await readFile(payloadPath), payloadBefore);
   }
 });
 
@@ -2913,9 +2966,9 @@ test("real remote head preview walks ancestry without opening damaged local auth
         tree_pack_checksum: "checksum", created_at: "2026-10-26T00:00:00Z" }], line_update: null };
   }
   const server = await planHttpFixture(context, {
-    [`GET ${prefix}/lines/main`]: { body: runtime.encodeJson({ repo_name: "fixture", line_name: "main", head_snapshot_id: "SNP-HEAD" }) },
-    [`GET ${prefix}/remote-sync/zstd-bulk/import-manifests/SNP-HEAD`]: { body: runtime.encodeJson(manifest("SNP-HEAD", ["SNP-ROOT"])) },
-    [`GET ${prefix}/remote-sync/zstd-bulk/import-manifests/SNP-ROOT`]: { body: runtime.encodeJson(manifest("SNP-ROOT", [])) },
+    [`GET ${prefix}/lines/main`]: { body: runtime.encodeJson({ repo_name: "fixture", line_name: "main", head_snapshot_id: "SNP-0123456789AB" }) },
+    [`GET ${prefix}/remote-sync/zstd-bulk/import-manifests/SNP-0123456789AB`]: { body: runtime.encodeJson(manifest("SNP-0123456789AB", ["SNP-0123456789AC"])) },
+    [`GET ${prefix}/remote-sync/zstd-bulk/import-manifests/SNP-0123456789AC`]: { body: runtime.encodeJson(manifest("SNP-0123456789AC", [])) },
   });
   const temporary = await realpath(await mkdtemp(path.join(os.tmpdir(), "ait-node-head-recovery-")));
   context.after(() => rm(temporary, { recursive: true, force: true }));
@@ -2928,16 +2981,18 @@ test("real remote head preview walks ancestry without opening damaged local auth
   await writeFile(authority, damaged);
   const preview = runtime.remoteRecoverHead(root);
   assert.equal(preview.apply, false);
-  assert.equal(preview.snapshot_id, "SNP-HEAD");
+  assert.equal(preview.snapshot_id, "SNP-0123456789AB");
   assert.equal(preview.history_mode, "complete_ancestry");
   assert.equal(preview.reachable_snapshot_count, 2);
   assert.equal(preview.object_pack_count, 0);
   assert.equal(preview.tree_pack_count, 1);
-  assert.deepEqual(preview.source_parent_snapshot_ids, ["SNP-ROOT"]);
+  assert.deepEqual(preview.source_parent_snapshot_ids, ["SNP-0123456789AC"]);
   assert.match(runtime.formatRemoteRecoverHead(preview), /^ait remote recover-head\n/);
   const result = cli(root, "remote", "recover-head", "--jobs", "64");
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.document.data.reachable_snapshot_count, 2);
+  assert.equal(result.document.data.reachable_commit_count, 2);
+  assert.equal(result.document.data.commit_id, "CMT-0123456789AB");
+  assert.equal(Object.hasOwn(result.document.data, "reachable_snapshot_count"), false);
   assert.equal(await readFile(authority, "utf8"), damaged);
   for (const jobs of [0, 65, -1, 18446744073709551615n]) assert.throws(() => runtime.remoteRecoverHead(root, { jobs }), nativeFailure);
   assert.throws(() => runtime.remoteRecoverHead(root, { remoteName: "absent" }), nativeFailure);
@@ -3021,7 +3076,11 @@ test("real reconcile preserves checked native-size inputs and full CLI domain er
     assert.equal(payload.mutated, false);
     const result = cli(root, "workflow", "reconcile", ...(value === undefined ? [] : [`--limit=${value}`]));
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(stable(result.document.data), stable(payload));
+    const native = runtime.cliWorkflowReconcile(root, value === undefined ? {} : { limit: value });
+    assert.deepEqual(stable(result.document.data), stable(native.result.data));
+    assert.equal(result.document.data.inventory.local_branch_count, payload.inventory.local_line_count);
+    assert.equal(result.document.data.sources.local.branch_count, payload.sources.local.line_count);
+    assert.equal(Object.hasOwn(result.document.data.inventory, "local_line_count"), false);
   }
   for (const value of [0, 0n, 10001, 10001n, 4294967297, 4294967297n,
     Number.MAX_SAFE_INTEGER, 9007199254740993n, 18446744073709551615n]) {

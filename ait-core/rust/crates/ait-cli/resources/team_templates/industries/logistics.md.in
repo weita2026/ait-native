@@ -1,0 +1,14 @@
+# 運輸及倉儲業 [plan-ref: industries/logistics]
+
+常用說法包括物流、倉儲、運輸。
+
+Newton（角色 0）負責組隊。首次部署準備 [6 Operations Manager](../roles/6_Operations%20Manager.md) 與 [57 Receiving Clerk](../roles/57_Receiving%20Clerk.md)，用於協調到貨及核對實收。
+
+| 有這項工作時 | 加入的職責 |
+|---|---|
+| 可用庫存與盤差 | [71 Inventory Control Specialist](../roles/71_Inventory%20Control%20Specialist.md) |
+| 揀貨、出庫及簽收結案 | [72 Order Fulfillment Specialist](../roles/72_Order%20Fulfillment%20Specialist.md) |
+| 派車、配送時窗與簽收異常 | [70 Transportation Dispatcher](../roles/70_Transportation%20Dispatcher.md) |
+| 調查單據與流程落差 | [10 Business Analyst](../roles/10_Business%20Analyst.md) |
+| 客戶異常追蹤 | [45 Customer Success Manager](../roles/45_Customer%20Success%20Manager.md) |
+| 改善作業流程 | [55 Process Engineer](../roles/55_Process%20Engineer.md) |

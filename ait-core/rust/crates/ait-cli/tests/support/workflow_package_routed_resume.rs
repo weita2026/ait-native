@@ -149,6 +149,183 @@ pub fn run_reset_pair() {
     run(true);
 }
 
+pub fn run_retained_public_operations() {
+    let lifecycle_only = std::env::var("AIT_TEST_RECOVERY_LIFECYCLE_ONLY").as_deref() == Ok("1");
+    let allow_old_preview =
+        std::env::var("AIT_TEST_ALLOW_RECOVERY_AUTHORITY_GAP").as_deref() == Ok("1");
+    let binary =
+        std::env::var_os("TEST_REVIEWED_SERVER_BIN").expect("set the exact reviewed Server binary");
+    let data = tempfile::tempdir().unwrap();
+    let ram = tempfile::tempdir_in(std::env::var_os("TEST_SERVER_CI_RAM_ROOT").unwrap()).unwrap();
+    assert!(Command::new(&binary)
+        .args(["init", "--data"])
+        .arg(data.path())
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let mut server = ChildProcess(Some(
+        Command::new(&binary)
+            .args(["--data"])
+            .arg(data.path())
+            .args(["--listen", &address.to_string(), "--defer-ci-admission"])
+            .env("AIT_NATIVE_SERVER_CI_RAM_ROOT", ram.path())
+            .env("AIT_NATIVE_SERVER_CI_RAM_MIN_AVAILABLE_BYTES", "0")
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap(),
+    ));
+    let url = format!("http://{address}");
+    let mut client = PlanHttpClientManager::new(PlanHttpClientConfig {
+        base_url: url.clone(),
+        repository_index: Some(RepositoryIndex::new(0)),
+        default_timeout_ms: 1000,
+        ..Default::default()
+    })
+    .unwrap();
+    wait_ready(&mut server, &mut client);
+    let fixture = Fixture::with_server_at_named_root(&url);
+    let authority = client
+        .get_repository_by_index(RepositoryIndex::new(0))
+        .unwrap();
+    let path = fixture.root.join(".ait/config.json");
+    let mut config: JsonValue = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    config["id_namespace_prefix"] = authority["repository"]["namespace"].clone();
+    fs::write(path, config.to_string()).unwrap();
+
+    cli(&fixture.root, &["push", "--remote", "origin"]);
+    let preview = cli(
+        &fixture.root,
+        &["remote", "recover-head", "--remote", "origin"],
+    );
+    assert_eq!(preview["apply"], false);
+    let selected = if lifecycle_only {
+        preview
+            .get("commit_id")
+            .or_else(|| preview.get("snapshot_id"))
+            .unwrap()
+    } else {
+        &preview["commit_id"]
+    };
+    assert_eq!(
+        result_reader::public_id(selected.as_str().unwrap()),
+        result_reader::public_id(&fixture.base)
+    );
+    let applied = cli(
+        &fixture.root,
+        &["remote", "recover-head", "--remote", "origin", "--apply"],
+    );
+    assert_eq!(applied["staging_removed"], true);
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("base.txt")).unwrap(),
+        "base\n"
+    );
+
+    let edit = fixture.scratch.join("remote-edit");
+    let started = cli(
+        &fixture.root,
+        &[
+            "task",
+            "start",
+            "--title",
+            "Public Remote recovery fixture",
+            "--remote",
+            "origin",
+            "--intent",
+            "Verify retained Remote worktree recovery",
+            "--edit-root",
+            edit.to_str().unwrap(),
+        ],
+    );
+    let task = started["task_id"].as_str().unwrap();
+    let name = started["worktree"]["name"].as_str().unwrap();
+    if !lifecycle_only {
+        let existing = cli(
+            &fixture.root,
+            &["worktree", "recover-task", task, "--remote", "origin"],
+        );
+        assert_eq!(existing["status"], "already_registered");
+    }
+    // A lost checkout retains its original registration and exact immutable base.
+    let original_fork = started["worktree"]["fork_commit_id"].clone();
+    let backup = fixture.scratch.join("lost-checkout-backup");
+    fs::rename(&edit, &backup).unwrap();
+    cli(&fixture.root, &["worktree", "recreate", name, "--dry-run"]);
+    assert!(!edit.exists());
+    cli(&fixture.root, &["worktree", "recreate", name]);
+    assert_eq!(fs::read_to_string(edit.join("base.txt")).unwrap(), "base\n");
+    let shown = cli(&fixture.root, &["worktree", "show", name]);
+    assert_eq!(shown["bound_task_id"], task);
+    assert_eq!(shown["fork_commit_id"], original_fork);
+    if !lifecycle_only {
+        let retry = cli(
+            &fixture.root,
+            &["worktree", "recover-task", task, "--remote", "origin"],
+        );
+        assert_eq!(retry["status"], "already_registered");
+    }
+    cli(
+        &fixture.root,
+        &["worktree", "remove", name, "--yes", "--delete-path"],
+    );
+    assert!(!edit.exists());
+    let preview = super::run(
+        &fixture.root,
+        &[
+            "worktree",
+            "recover-task",
+            task,
+            "--remote",
+            "origin",
+            "--dry-run",
+        ],
+    );
+    let recovered = super::run(
+        &fixture.root,
+        &["worktree", "recover-task", task, "--remote", "origin"],
+    );
+    // Explicit removal also deletes the registration. No exact base authority
+    // remains, so preview/apply must reject without guessing a current head.
+    assert_eq!(recovered.status.code(), Some(1));
+    let refusal = super::result_reader::result(&recovered);
+    assert_eq!(refusal["outcome"], "error");
+    if allow_old_preview {
+        assert!(preview.status.success());
+        assert_eq!(output_json(&preview)["status"], "recovery_planned");
+        assert!(refusal["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Remote Task bootstrap requires its verified base Snapshot"));
+    } else {
+        assert_eq!(preview.status.code(), recovered.status.code());
+        let preview = super::result_reader::result(&preview);
+        assert_eq!(preview["error"], refusal["error"]);
+        assert!(refusal["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("verified original base Snapshot"));
+    }
+    assert!(!edit.exists());
+    assert!(!fixture
+        .root
+        .join(".ait/worktrees")
+        .join(format!("{name}.json"))
+        .exists());
+
+    let retired = cli(&fixture.root, &["repo", "retire", "--remote", "origin"]);
+    assert_eq!(retired["state"], "purged");
+    let restored = cli(&fixture.root, &["repo", "restore", "--remote", "origin"]);
+    assert_eq!(restored["state"], "complete");
+    assert_ne!(restored["repository_index"], 0);
+    let retry = cli(&fixture.root, &["repo", "restore", "--remote", "origin"]);
+    assert_eq!(retry["repository_index"], restored["repository_index"]);
+    assert_eq!(retry["already_restored"], true);
+}
+
 fn wait_ready(server: &mut ChildProcess, client: &mut PlanHttpClientManager) {
     for _ in 0..200 {
         assert!(
@@ -422,7 +599,9 @@ fn run(reset: bool) {
     let done = client.get_worker_job(key).unwrap();
     assert_eq!(done["package_execution"]["ci_state"], "passed", "{done}");
     assert_eq!(done["package_execution"]["author_mode"], MODE);
-    let fresh = output_json(&fresh_process.output());
+    let fresh_output = fresh_process.output();
+    cli_binary::capture(&command(&fixture.root, &fresh_args), &fresh_output);
+    let fresh = output_json(&fresh_output);
     assert_eq!(fresh["next_action"]["code"], "done", "{fresh}");
     let mut identity = fresh["expected_identity"].clone();
     assert_eq!(super::result_reader::native_pin(&identity), queued_identity);

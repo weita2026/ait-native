@@ -1,5 +1,6 @@
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
+mod template_pack;
 
 fn main() {
     const ASSET: &str = "tests/fixtures/language_cli_inventory.json";
@@ -24,6 +25,23 @@ fn main() {
         );
     }
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output directory"));
+    let templates = template_pack::build(&root).expect("build current template resource");
+    println!("cargo:rerun-if-changed=template_pack.rs");
+    for input in &templates.inputs {
+        println!("cargo:rerun-if-changed={}", input.display());
+    }
+    let template_path = out.join("team_templates.zst");
+    if std::fs::read(&template_path).ok().as_deref() != Some(&templates.compressed) {
+        std::fs::write(&template_path, &templates.compressed).expect("stage compressed templates");
+    }
+    let template_metadata = format!(
+        "const RAW_LEN: usize = {};\nconst RAW_SHA256: [u8; 32] = {:?};\nconst PACK_SHA256: [u8; 32] = {:?};\n#[cfg(test)] const DOCUMENT_BYTES: usize = {};\n#[cfg(test)] const SEED_BYTES: usize = {};\n#[cfg(test)] const COMPRESSION_LEVEL: i32 = {};\n",
+        templates.raw_len, templates.raw_sha256, <[u8; 32]>::from(Sha256::digest(&templates.compressed)), templates.document_bytes, templates.seed_bytes, template_pack::LEVEL
+    );
+    let metadata_path = out.join("team_templates_metadata.rs");
+    if std::fs::read_to_string(&metadata_path).ok().as_deref() != Some(&template_metadata) {
+        std::fs::write(metadata_path, template_metadata).expect("stage template metadata");
+    }
     let profile = out
         .ancestors()
         .nth(3)

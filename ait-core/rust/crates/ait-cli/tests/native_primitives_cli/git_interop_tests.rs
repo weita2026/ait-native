@@ -605,7 +605,7 @@ fn native_git_import_export_roundtrip_reuses_objects_and_preserves_git_semantics
     );
     assert_eq!(dry_run["status"], json!("dry_run"));
     assert_eq!(dry_run["commit_count"], json!(source_commit_count));
-    assert_eq!(dry_run["line_count"], json!(2));
+    assert_eq!(dry_run["branch_count"], json!(2));
     assert_eq!(dry_run["tag_count"], json!(3));
     assert_eq!(dry_run["mutated"], json!(false));
     assert!(!ait.path().join(".ait/git-interop/v1").exists());
@@ -628,7 +628,7 @@ fn native_git_import_export_roundtrip_reuses_objects_and_preserves_git_semantics
         imported["imported_commit_count"],
         json!(source_commit_count)
     );
-    assert_eq!(imported["line_count"], json!(2));
+    assert_eq!(imported["branch_count"], json!(2));
     assert_eq!(imported["tag_count"], json!(3));
     assert_eq!(imported["head_symbolic_ref"], json!("refs/heads/main"));
     assert_eq!(imported["symbolic_head_mapped"], json!(true));
@@ -1379,7 +1379,7 @@ fn native_git_roundtrip_golden_history_matrix_preserves_supported_semantics() {
     );
     assert_eq!(imported["status"], json!("completed"));
     assert_eq!(imported["commit_count"], json!(source_commit_ids.len()));
-    assert_eq!(imported["line_count"], json!(7));
+    assert_eq!(imported["branch_count"], json!(7));
     assert_eq!(imported["tag_count"], json!(3));
 
     let commit_mappings = git_interop_mappings(ait.path());

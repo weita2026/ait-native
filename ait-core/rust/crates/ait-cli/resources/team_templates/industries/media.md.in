@@ -1,0 +1,12 @@
+# 媒體及出版業 [plan-ref: industries/media]
+
+常用說法包括媒體、出版、內容製作。
+
+Newton（角色 0）負責組隊。本配置涵蓋內容推廣與社群發行。首次部署準備 [36 Content Marketing Manager](../roles/36_Content%20Marketing%20Manager.md) 與 [38 Community Manager](../roles/38_Community%20Manager.md)，分別負責發行內容與社群觸達。新聞採編、出版選題及定稿需要專案指定編輯主責。
+
+| 有這項工作時 | 加入的職責 |
+|---|---|
+| 選題、稿件審定與定稿交付 | [81 Managing Editor](../roles/81_Managing%20Editor.md) |
+| 多語在地化 | [20 Localization Editor](../roles/20_Localization%20Editor.md) |
+| 品牌一致性 | [35 Brand Manager](../roles/35_Brand%20Manager.md) |
+| 數位產品介面文字與錯誤提示 | [18 Content Designer](../roles/18_Content%20Designer.md) |

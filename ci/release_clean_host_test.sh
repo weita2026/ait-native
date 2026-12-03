@@ -487,7 +487,7 @@ import { pathToFileURL } from "node:url";
 
 const source = readFileSync(process.argv[2], "utf8");
 const phaseUrl = pathToFileURL(process.argv[2]);
-const { cliCollectionRows, cliResultData, parseNativeCliResult, readVocabularyResult, taskShowData } =
+const { cliCollectionRows, cliResultData, localFinishReceipt, localFinishResultReceipt, parseNativeCliResult, readVocabularyResult, taskShowData } =
   await import(new URL("./release_native_workflow.mjs", phaseUrl));
 const { nativeCommitId } = await import(new URL("./release_runner_dependency.mjs", phaseUrl));
 
@@ -592,8 +592,8 @@ for (const [status, result, expected] of [
   assert.equal(calls, 1);
 }
 let finishVectorIndex = 0;
-function exerciseFirstLand({ platform = "linux", initial = finishResult(), resumed = finishResult(),
-  version = "1.2.0", mutate = () => {}, inventory = rows => rows,
+function exerciseFirstLand({ platform = "linux", initial = finishResult(), resumed = finishResult(), projectedReceipt = false,
+  version = "1.2.0", mutate = () => {}, mutateFinish = () => {}, inventory = rows => rows, boundedBaseline = false,
   retainRegistration = false, retainWorktree = false, archiveOnRecovery = true, publicVocabulary = false } = {}) {
   const parent = path.join(process.argv[3], `first-land-vector-${finishVectorIndex++}`);
   mkdirSync(parent);
@@ -603,15 +603,23 @@ function exerciseFirstLand({ platform = "linux", initial = finishResult(), resum
   let archived = false, registered = true;
   const hash = value => createHash("sha256").update(value).digest("hex");
   const publicId = value => value === null ? null : value.replace(/^SNP-/, "CMT-");
+  const projectReceipt = receipt => {
+    if (!projectedReceipt) return receipt;
+    const { target_line, landed_snapshot_id, pre_land_target_snapshot_id, ...fields } = receipt;
+    return { ...fields, target_branch: target_line, target_branch_id: "LNE-00000001",
+      result_commit_id: publicId(landed_snapshot_id), pre_finish_target_commit_id: publicId(pre_land_target_snapshot_id) };
+  };
   const envelope = (command, data, outcome = "ok") => ({ contract: "ait-cli-result/v2", command, outcome, data });
   const sandbox = vm.createContext({ path, process: { platform }, existsSync, mkdirSync, readFileSync,
-    cliCollectionRows, cliResultData, readVocabularyResult, taskShowData, nativeCommitId,
+    cliCollectionRows, cliResultData, parseNativeCliResult, readVocabularyResult, taskShowData, nativeCommitId, localFinishReceipt, localFinishResultReceipt,
     writeFileSync, rmSync(...args) { manualRemovals++; return rmSync(...args); }, sha256Bytes: hash,
     sha256File: file => hash(readFileSync(file)),
     requireRegularFile(file) { assert(statSync(file).isFile()); },
     generatedWorkflowCurrent() {}, fail(message) { throw new Error(message); },
     runSpec(_recorder, _ait, args, options) {
-      assert(args.includes("--full")); assert.equal(options.captureLimit, 128 * 1024);
+      assert.equal(args.includes("--full"), !publicVocabulary);
+      assert.equal(args.includes("--json"), !publicVocabulary);
+      assert.equal(options.captureLimit, 128 * 1024);
       const result = sandbox.jsonSpec(_recorder, _ait, args, options);
       const full = { ...result, task_land_contract: { version: "task-land-plan-closeout/v1", scope: "local" },
         closeout_status: result.closeout.status, task_status: result.closeout.task_status,
@@ -626,9 +634,23 @@ function exerciseFirstLand({ platform = "linux", initial = finishResult(), resum
       const status = result.closeout.status === "complete" ? 0 : 2;
       if (!publicVocabulary) return { status, stdout: JSON.stringify(full), stderr: "" };
       const { command, contract, landed_snapshot_id, target_line, bound_line_closeout, ...data } = full;
-      return { status, stdout: JSON.stringify(envelope("task.finish", { ...data,
+      const payload = { ...data,
+        local_finish: projectReceipt(data.local_finish),
         result_commit_id: publicId(landed_snapshot_id), target_branch: target_line,
-        bound_branch_closeout: bound_line_closeout }, status === 0 ? "ok" : "partial")), stderr: "" };
+        bound_branch_closeout: bound_line_closeout };
+      if (projectedReceipt) {
+        delete payload.task_land_contract;
+        delete payload.change_status;
+        payload.mode = "local";
+        payload.apply_status = "done";
+        payload.task = { task_id: payload.task_id, status: payload.task_status };
+        payload.previous_target_head_commit_id = payload.local_finish.pre_finish_target_commit_id;
+        payload.binding = { binding_source: "local_receipt", base_commit_id: payload.previous_target_head_commit_id,
+          target_branch: payload.target_branch, target_branch_id: payload.local_finish.target_branch_id,
+          result_commit_id: payload.result_commit_id };
+      }
+      mutateFinish(payload);
+      return { status, stdout: JSON.stringify(envelope("task.finish", payload, status === 0 ? "ok" : "partial")) + "\n", stderr: "" };
     },
     jsonSpec(_recorder, _ait, args, options) {
       calls.push({ args: Array.from(args), label: options.label, cwd: options.cwd });
@@ -647,13 +669,21 @@ function exerciseFirstLand({ platform = "linux", initial = finishResult(), resum
           worktree: { path: worktree, name: "lt-0001", head_commit_id: publicId(baselineId) } }) :
           { task_id: "LT-0001", edit_root: worktree, worktree_name: "lt-0001", head_snapshot_id: baselineId };
       }
-      if (args[0] === "snapshot") {
+      if (args[0] === "snapshot" || args[0] === "commit") {
         const result = args[2] === baselineId ? {
           snapshot_id: baselineId, parent_snapshot_id: null, message: "Initialize Task base",
           files: [{ path: "existing-project.mjs", sha256: hash("export const existingProject = true;\n") }],
         } : { snapshot_id: landedId, parent_snapshot_id: baselineId, line_name: "feature/lt-0001" };
         if (!publicVocabulary) return result;
         const { snapshot_id, parent_snapshot_id, line_name, ...data } = result;
+        if (projectedReceipt) {
+          const complete = args.includes("--files") && !(boundedBaseline && args[2] === baselineId);
+          const files = data.files ?? [{ path: "first-land.txt", sha256: hash(expectedText) }];
+          if (complete) data.files = files;
+          else delete data.files;
+          data.tree_inventory = { completeness: complete ? "complete" : "bounded", shown: complete ? files.length : 0,
+            total: files.length };
+        }
         return envelope("commit.show", { ...data, commit_id: publicId(snapshot_id),
           parent_commit_id: publicId(parent_snapshot_id), branch_name: line_name });
       }
@@ -683,7 +713,8 @@ function exerciseFirstLand({ platform = "linux", initial = finishResult(), resum
       }
       if (args[0] === "task" && args[1] === "show") {
         const result = { task_id: "LT-0001", status: "completed", local_finish: structuredClone(initial.local_finish) };
-        mutate(result, args); return publicVocabulary ? envelope("task.show", result) : result;
+        mutate(result, args);
+        return publicVocabulary ? envelope("task.show", { ...result, local_finish: projectReceipt(result.local_finish) }) : result;
       }
       if (args[0] === "change") return { task_id: "LT-0001", status: "landed", landed_snapshot_id: landedId };
       if (args[0] === "worktree") {
@@ -701,7 +732,7 @@ function exerciseFirstLand({ platform = "linux", initial = finishResult(), resum
           items: rows.map(({ line_name, ...fields }) => ({ ...fields, branch_name: line_name })),
         }) : rows;
       }
-      if (args[0] === "line") {
+      if (args[0] === "line" || args[0] === "branch") {
         if (args[1] === "archive") archived = true;
         const result = { line_name: args[2], status: args[2] === "main" ? "active" : archived ? "archived" : "active",
           head_snapshot_id: landedId };
@@ -716,12 +747,35 @@ function exerciseFirstLand({ platform = "linux", initial = finishResult(), resum
   vm.runInContext(bindingMetadataSource + finishHelperSource + "\n" + firstLandSource +
     "\nthis.firstLand = firstLand;", sandbox);
   let error;
-  try { sandbox.firstLand(recorder, {}, root, expectedText, null, null, version); } catch (failure) { error = failure; }
+  const spec = publicVocabulary ? { outputContract: "ait-cli-result/v2" } : {};
+  try { sandbox.firstLand(recorder, spec, root, expectedText, null, null, version); } catch (failure) { error = failure; }
   return { error, calls, applyCount, resumedCount, inventoryCount, manualRemovals, recorder, worktree };
 }
 const linuxFinish = exerciseFirstLand();
 assert.equal(linuxFinish.error, undefined); assert.equal(linuxFinish.applyCount, 1);
 const publicWindowsFinish = exerciseFirstLand({ platform: "win32", initial: cwdPartial(), publicVocabulary: true });
+const projectedWindowsFinish = exerciseFirstLand({ platform: "win32", initial: cwdPartial(), publicVocabulary: true, projectedReceipt: true });
+assert.equal(projectedWindowsFinish.error, undefined);
+assert.equal(projectedWindowsFinish.applyCount, 1); assert.equal(projectedWindowsFinish.resumedCount, 1);
+const compactFixture = { publicVocabulary: true, projectedReceipt: true };
+const compactLand = exerciseFirstLand(compactFixture);
+assert.equal(compactLand.error, undefined);
+assert.deepEqual(compactLand.calls.find(call => call.label === "candidate initial project baseline show").args,
+  ["commit", "show", baselineId, "--files"]);
+const boundedLand = exerciseFirstLand({ ...compactFixture, boundedBaseline: true });
+assert.match(boundedLand.error.message, /did not return a complete file inventory/);
+assert.equal(boundedLand.applyCount, 0);
+for (const mutateFinish of [
+  value => { value.apply_status = "partial"; },
+  value => { value.change_id = "C-01"; },
+  value => { value.local_finish.result_commit_id = "CMT-333333333333"; },
+  value => { value.previous_target_head_commit_id = "CMT-333333333333"; },
+  value => { value.binding.target_branch_id = "LNE-00000002"; },
+]) {
+  const invalid = exerciseFirstLand({ ...compactFixture, mutateFinish });
+  assert.match(invalid.error.message, /did not prove the exact Local apply and closeout/);
+  assert.equal(invalid.resumedCount, 0);
+}
 assert.equal(publicWindowsFinish.error, undefined);
 assert.equal(publicWindowsFinish.applyCount, 1);
 assert.equal(publicWindowsFinish.resumedCount, 1);
@@ -1103,7 +1157,7 @@ import vm from 'node:vm';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 const ciModule = name => pathToFileURL(path.join(process.argv[3], name + '.mjs'));
-const { embeddedCliContract, parseNativeCliResult } = await import(ciModule('release_native_workflow'));
+const { embeddedCliContract, localFinishReceipt, localFinishResultReceipt, parseNativeCliResult } = await import(ciModule('release_native_workflow'));
 const { nativeCommitId } = await import(ciModule('release_runner_dependency'));
 const source = readFileSync(process.argv[2], 'utf8');
 const install = source.slice(source.indexOf('  install:'), source.indexOf('  upgrade:'));
@@ -1198,7 +1252,7 @@ function installResultReader(context) {
   const parse = vm.runInContext('JSON.parse', context);
   context.parseNativeCliResult = (...args) => parse(JSON.stringify(parseNativeCliResult(...args)));
 }
-const sandbox = vm.createContext({ assert, createHash, path, nativeCommitId });
+const sandbox = vm.createContext({ assert, createHash, path, nativeCommitId, localFinishReceipt, localFinishResultReceipt });
 installResultReader(sandbox);
 vm.runInContext(closeoutSource + pure +
   '\nthis.api = { selectOriginal, validateMacSeedCloseout, validateObservation, commandText };', sandbox);
@@ -1253,6 +1307,21 @@ function compactCloseout(recovery) {
     main_seed_sync: { ...sync, branch_name: seedBranch, seed_commit_id: publicId(seed_snapshot_id),
       baseline_seed_commit_id: baseline_seed_snapshot_id } };
 }
+function projectedCloseout(recovery) {
+  const value = compactCloseout(recovery);
+  const { target_line, landed_snapshot_id, pre_land_target_snapshot_id, ...fields } = value.local_finish;
+  value.local_finish = { ...fields, target_branch: target_line, target_branch_id: "LNE-00000001",
+    result_commit_id: publicId(landed_snapshot_id), pre_finish_target_commit_id: publicId(pre_land_target_snapshot_id) };
+  for (const field of ["change", "change_id", "change_ref", "change_status"]) delete value[field];
+  delete value.task.local_finish;
+  delete value.bound_branch_closeout.local.line;
+  value.bound_branch_closeout.local.branch = { head_commit_id: publicId(snapshot), status: "archived" };
+  if (value.auto_commit) {
+    value.auto_commit.tree_inventory = { completeness: "bounded", shown: 0, total: value.auto_commit.files.length };
+    delete value.auto_commit.files;
+  }
+  return value;
+}
 const wire = (operation, data, status = 0) =>
   JSON.stringify({ contract: compactContract, command: operation, outcome: status === 2 ? 'partial' : 'ok', data }) + '\n';
 const hash = text => createHash('sha256').update(text).digest('hex');
@@ -1262,7 +1331,7 @@ function command(label, args, stdout = {}, status = 0, cwd = repository, operati
     stdout_sha256: hash(text), stderr_tail: '', stderr_sha256: hash('') };
 }
 const row = { channel: 'github', lifecycle: 'product', target: 'aarch64-apple-darwin', os: 'macos', architecture: 'arm64' };
-function phase(compact = false) {
+function phase(compact = false, projected = false) {
   const args = (argv, full = false) => compact ? argv : [...argv, '--json', ...(full ? ['--full'] : [])];
   const operation = name => compact ? name : null;
   const start = compact ? { task_id: task, worktree: { path: worktree, repo_root: repository,
@@ -1270,10 +1339,11 @@ function phase(compact = false) {
     main_seed: { status: 'refreshed', phase_timings_ms: { materialization: Object.fromEntries(
       Array.from({ length: 120 }, (_, index) => [`fixture_materialization_step_${index}`, index / 100])) } } } }
     : { task_id: task, edit_root_source: 'managed', edit_root: worktree, head_snapshot_id: receipt.pre_land_target_snapshot_id };
-  const finish = compact ? compactCloseout : closeout;
+  const finish = projected ? projectedCloseout : compact ? compactCloseout : closeout;
   const shown = compact ? { commit_id: publicId(snapshot), parent_commit_id: publicId(receipt.pre_land_target_snapshot_id),
-    files: finish(false).auto_commit.files } : { snapshot_id: snapshot, parent_snapshot_id: receipt.pre_land_target_snapshot_id,
+    files: compactCloseout(false).auto_commit.files } : { snapshot_id: snapshot, parent_snapshot_id: receipt.pre_land_target_snapshot_id,
     files: finish(false).auto_snapshot.files };
+  if (projected) shown.tree_inventory = { completeness: "complete", shown: shown.files.length, total: shown.files.length };
   return { contract: 'ait.release.clean-host.phase/v1', phase: 'install', status: 'fail', row,
     error: { category: 'lifecycle_failure' }, commands: [
       command('candidate ait init', args(['init']), { repo_root: repository }, 0, repository, operation('init')),
@@ -1281,7 +1351,7 @@ function phase(compact = false) {
         '--intent', 'Prove exact clean-host first land']), start, 0, repository, operation('task.start')),
       command('candidate task finish', args(['task', 'finish', task, '--message', 'Clean-host first Snapshot', '--local'], true),
         finish(false), 2, worktree, operation('task.finish')),
-      command('candidate integrated Snapshot show', args([compact ? 'commit' : 'snapshot', 'show', snapshot]),
+      command('candidate integrated Snapshot show', args([compact ? 'commit' : 'snapshot', 'show', snapshot, ...(projected ? ['--files'] : [])]),
         shown, 0, repository, operation('commit.show')),
       command('candidate task finish closeout resume', args(['task', 'finish', task, '--local'], true),
         finish(true), 2, repository, operation('task.finish'))] };
@@ -1292,6 +1362,16 @@ const selected = selectOriginal(inside(phase()), inside(row));
 assert.equal(selected.task, task);
 assert(phase(true).commands[1].stdout_tail.length > 4096);
 assert.equal(selectOriginal(inside(phase(true)), inside(row), compactContract).task, task);
+assert.equal(selectOriginal(inside(phase(true, true)), inside(row), compactContract).task, task);
+const changedTreeLaunch = phase(true, true);
+changedTreeLaunch.commands[3].command = commandText(cli, ['commit', 'show', snapshot]);
+assert.throws(() => selectOriginal(inside(changedTreeLaunch), inside(row), compactContract));
+const changedTree = phase(true, true);
+const originalTree = JSON.parse(changedTree.commands[3].stdout_tail).data;
+originalTree.tree_inventory.total++;
+changedTree.commands[3].stdout_tail = wire('commit.show', originalTree);
+changedTree.commands[3].stdout_sha256 = hash(changedTree.commands[3].stdout_tail);
+assert.throws(() => selectOriginal(inside(changedTree), inside(row), compactContract));
 for (const mutate of [
   p => { p.commands[2].command += ' --json'; },
   p => { p.commands[1].stdout_tail = p.commands[1].stdout_tail.slice(-4096); },
@@ -1325,6 +1405,12 @@ for (const mutate of [v => { v.task_id = 'LT-0002'; }, v => { v.target_line = 'o
 }
 const success = closeout(true); success.closeout_status = 'complete'; success.main_seed_sync.status = 'refreshed';
 validateMacSeedCloseout(inside(success), selected, true, false);
+const projectedMac = projectedCloseout(true);
+const projectedAccepted = { ...selected, contract: compactContract, receipt: projectedMac.local_finish };
+validateMacSeedCloseout(inside(projectedMac), projectedAccepted, true);
+const conflictingMac = copy(projectedMac);
+conflictingMac.task.local_finish = { ...projectedMac.local_finish, pre_finish_target_commit_id: null };
+assert.throws(() => validateMacSeedCloseout(inside(conflictingMac), projectedAccepted, true), /conflicting root and Task receipts/);
 const pid = 4567;
 const rename = [`LOADED pid=${pid} euid=501 egid=20 executable=${cli}`,
   `RENAME pid=${pid} euid=501 egid=20 sfd=-2 src=${path.dirname(seed)}/.main-seed.tmp-4567-20261030T001313Z dfd=-2 dst=${seed}`,
@@ -1395,6 +1481,7 @@ function runtime(options = {}) {
   const calls = [], diagnostic = '/runner/temp/mac-seed-observation', proc = { platform: 'darwin', arch: 'arm64', env };
   const missing = file => Object.assign(new Error('not found: ' + file), { code: 'ENOENT' });
   const context = vm.createContext({ assert, createHash, path, Buffer, process: proc, embeddedCliContract, nativeCommitId,
+    localFinishReceipt, localFinishResultReceipt,
     console: { log() {}, error() {} },
     readFileSync(file, encoding) { if (!data.has(file)) throw missing(file); return encoding ? data.get(file).toString() : data.get(file); },
     writeFileSync(file, text, settings) { data.set(file, Buffer.from((settings?.flag === 'a' ? data.get(file)?.toString() ?? '' : '') + text)); },

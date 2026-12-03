@@ -43,7 +43,7 @@ macro_rules! commands {
         pub enum CliCommandId { $($variant,)* $($additional),* }
         impl CliCommandId {
             pub const ALL: &'static [Self] = &[$(Self::$variant,)* $(Self::$additional),*];
-            pub(super) const VOCABULARY: &'static [Self] = &[$(Self::$variant),*];
+            pub(crate) const NATIVE_CONTRACT_COMMANDS: &'static [Self] = &[$(Self::$variant,)*];
             pub fn as_str(self) -> &'static str { match self { $(Self::$variant => $name,)* $(Self::$additional => $other),* } }
             pub fn from_canonical(value: &str) -> Option<Self> { match value { $($name => Some(Self::$variant),)* $($other => Some(Self::$additional),)* _ => None } }
             pub fn query_error_exit(self) -> u8 {

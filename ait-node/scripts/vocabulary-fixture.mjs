@@ -41,6 +41,9 @@ export async function verifyPublicVocabulary({ root, runtime, cli, readCliCaptur
     assert.equal(preview.result.data.planned_count, 0);
     assert.ok((await stat(editRoot)).isDirectory());
 
+    for (let index = 0; index < 30; index += 1) {
+      await writeFile(path.join(editRoot, `inventory-${index}.txt`), `Immutable inventory ${index}\n`);
+    }
     for (const [index, prefix] of [["commit"], ["snapshot", "create"]].entries()) {
       const before = runtime.taskWorkflowSnapshotList(editRoot).length;
       await writeFile(path.join(editRoot, filename), index === 0 ? "first line\n" : "second snapshot\n");
@@ -75,6 +78,15 @@ export async function verifyPublicVocabulary({ root, runtime, cli, readCliCaptur
     assert.equal(child.status, 0);
     assert.equal(child.result.data.commit_id, commits[1]);
     assert.ok(child.result.data.parent_commit_ids.includes(commits[0]));
+    assert.deepEqual(child.result, runtime.cliCommitShow(editRoot, { commit_id: commits[1], files: false }).result);
+    assert.equal(Object.hasOwn(child.result.data, "files"), false);
+    assert.equal(child.result.data.tree_inventory.completeness, "bounded");
+    const complete = publicCli(editRoot, "commit.show", "commit", "show", commits[1], "--files");
+    assert.equal(complete.status, 0);
+    assert.deepEqual(complete.result, runtime.cliCommitShow(editRoot, { commit_id: commits[1], files: true }).result);
+    assert.ok(complete.result.data.files.length >= 31);
+    assert.equal(complete.result.data.tree_inventory.completeness, "complete");
+    assert.deepEqual(publicCli(editRoot, "commit.show", "snapshot", "show", storedSnapshots[1], "--files"), complete);
     assert.deepEqual(publicCli(editRoot, "commit.show", "snapshot", "show", storedSnapshots[1]), child);
     const tag = runtime.tagCreate(editRoot, "literal-snapshot-line-tag", "Keep Tag selector semantics");
     assert.equal(tag.snapshot_id, storedSnapshots[1]);
@@ -142,6 +154,12 @@ export async function verifyPublicVocabulary({ root, runtime, cli, readCliCaptur
     finishAccepted = typeof landed === "string" && landed !== branchHead;
     assert.ok(finishAccepted, runtime.encodeJson(finished.result));
     assert.ok(["ok", "partial"].includes(finished.result.outcome));
+    const historyAfterFinish = runtime.taskWorkflowSnapshotList(root);
+    assert.ok(finished.result.data.local_finish && typeof finished.result.data.local_finish === "object");
+    const retried = publicCli(root, "task.finish", "task", "finish", taskId, "--local");
+    assert.equal(retried.status, 0, runtime.encodeJson(retried.result));
+    assert.deepEqual(retried.result.data.local_finish, finished.result.data.local_finish);
+    assert.deepEqual(runtime.taskWorkflowSnapshotList(root), historyAfterFinish);
     const completed = publicCli(root, "task.show", "task", "show", taskId, "--local");
     assert.equal(completed.status, 0);
     assert.equal(completed.result.data.task_id, taskId);

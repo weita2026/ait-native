@@ -613,6 +613,40 @@ fn markdown_link_checker_detects_missing_local_links() {
     assert_eq!(issues[0].line_number, 1);
 }
 
+#[test]
+fn markdown_link_checker_decodes_local_paths_once_and_keeps_missing_targets() {
+    let temp = TempDir::new().unwrap();
+    let docs = temp.path().join("docs");
+    fs::create_dir_all(&docs).unwrap();
+    let docs = docs.canonicalize().unwrap();
+    for name in ["Role Name.md", "角色#1.md", "literal%20name.md"] {
+        fs::write(docs.join(name), "# Existing\n").unwrap();
+    }
+    fs::write(
+        docs.join("source.md"),
+        "[role](Role%20Name.md#section)\n\
+         [unicode]: %E8%A7%92%E8%89%B2%231.md\n\
+         [literal](literal%2520name.md)\n\
+         [missing](missing%20role.md)\n\
+         [malformed](missing%2.md)\n\
+         [invalid utf8](missing%FF.md)\n",
+    )
+    .unwrap();
+
+    let issues = find_broken_links(temp.path()).unwrap();
+    assert_eq!(issues.len(), 3);
+    for (issue, (line, target, path)) in issues.iter().zip([
+        (4, "missing%20role.md", "missing role.md"),
+        (5, "missing%2.md", "missing%2.md"),
+        (6, "missing%FF.md", "missing%FF.md"),
+    ]) {
+        assert_eq!(issue.path, PathBuf::from("docs/source.md"));
+        assert_eq!(issue.line_number, line);
+        assert_eq!(issue.target, target);
+        assert_eq!(issue.resolved_path, docs.join(path));
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn markdown_link_checker_does_not_follow_directory_symlinks() {

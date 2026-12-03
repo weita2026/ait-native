@@ -9,6 +9,7 @@ $ErrorActionPreference = "Stop"
 
 $script:ciFailed = $false
 $script:stageExitCode = 0
+$script:routineExclusions = @()
 
 function Write-Blocked {
     param([string]$Stage)
@@ -25,6 +26,15 @@ function Invoke-Collect {
 
     # Native nonzero exits are collected even when the caller enables this setting.
     $PSNativeCommandUseErrorActionPreference = $false
+    if ($Program -eq "cargo" -and $Arguments.Count -gt 0 -and
+        $Arguments[0] -eq "test" -and $Arguments -notcontains "--no-run") {
+        if ($Arguments -notcontains "--") {
+            $Arguments += "--"
+        }
+        foreach ($case in $script:routineExclusions) {
+            $Arguments += @("--skip", $case)
+        }
+    }
     Write-Output "CI RUN $Stage"
     try {
         & $Program @Arguments
@@ -45,6 +55,10 @@ $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..")).Path
 $cleanupOwnedRoot = $false
 $ownedRoot = $null
 try {
+    $scopeFile = Join-Path $repoRoot "ci/routine_test_exclusions.txt"
+    $script:routineExclusions = @(Get-Content -LiteralPath $scopeFile |
+        Where-Object { $_ -ne "" -and -not $_.StartsWith("#") })
+    Write-Output "CI SCOPE Codex/shared/product; provider diagnostics are excluded, not passed"
     if ([string]::IsNullOrWhiteSpace($env:AIT_RUNNER_ATTEMPT_ROOT)) {
         $ownedRoot = Join-Path ([IO.Path]::GetTempPath()) ("ait-core-ci-" + [guid]::NewGuid().ToString("N"))
         New-Item -ItemType Directory -Path $ownedRoot | Out-Null

@@ -98,6 +98,16 @@ test("packaged Core control metadata supplies help/version without loading a nat
   }
   assert.equal(cliCommandDescriptor(["current-source-cache", "run-cli"]).facade.availability.node, false);
   assert.equal(cliCommandDescriptor(["not-a-command"]), undefined);
+  const commitShow = cliHelpCompletion(["commit", "show"]);
+  assert.equal(commitShow.result.data.description,
+    "Inspect one commit resolved from an exact commit ID or local AIT Tag. Return its identity, tree counts and primary-parent changes. Use --files to select the complete immutable tree inventory.");
+  assert.equal(commitShow.result.data.arguments.find((argument) => argument.long === "files").help,
+    "Select the complete immutable commit tree inventory in addition to primary-parent changes.");
+  for (const long of [false, true]) {
+    const text = terminalHelp("commit show", long);
+    assert.match(text, /Select the complete immutable commit tree inventory in addition to primary-parent changes\./);
+    assert.doesNotMatch(text, /JSON is always complete/);
+  }
   const ensure = cliHelpCompletion(["team", "session", "ensure"]);
   for (const id of ["agent", "role"]) {
     assert.equal(ensure.result.data.arguments.find((argument) => argument.id === id).value_type, "integer");
@@ -701,23 +711,27 @@ test("Team admission preserves zero u32 values and rejects negative or overflowi
   }
 });
 
-test("Team contacts preserve all 100 native rows and provider labels without reinterpretation", () => {
+test("Team contacts preserve all 100 Codex and unbound native rows without reinterpretation", () => {
   const native = completion("team.contacts", {
     team_enabled: true, planned_seat_count: 4, actual_member_count: 100,
-    bound_session_count: 100, mutated: false,
+    bound_session_count: 4, mutated: false,
     members: Array.from({ length: 100 }, (_unused, agent_index) => ({
       agent_index, name: `recorded member ${agent_index}`,
-      provider: ["codex", "claude", "opencode"][agent_index % 3],
-      session_id: `recorded-session-${agent_index}`,
+      provider: agent_index < 4 ? "codex" : null,
+      session_id: agent_index < 4 ? `recorded-session-${agent_index}` : "",
     })),
   });
+  const before = structuredClone(native);
   let output;
   assert.equal(runTerminal(["team", "contacts"], {
     runtime: { cliTeamContacts: () => native }, write: (text) => { output = JSON.parse(text); },
   }), 0);
   assert.deepEqual(output, native.result);
+  assert.deepEqual(native, before);
+  assert.equal(output.data.mutated, false);
   assert.equal(output.data.members.length, 100);
-  assert.equal(output.data.members[98].provider, "opencode");
+  assert.ok(output.data.members.slice(0, 4).every((member) => member.provider === "codex" && member.session_id));
+  assert.ok(output.data.members.slice(4).every((member) => member.provider === null && member.session_id === ""));
   assert.equal(output.data.members[99].agent_index, 99);
 });
 

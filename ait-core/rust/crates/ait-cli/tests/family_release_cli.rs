@@ -1,7 +1,8 @@
+#[path = "support/cli_binary.rs"]
+mod cli_binary;
 #[path = "support/cli_result.rs"]
 mod cli_result_contract;
 use ait_cli::init_surface::{init_repo, InitRequest};
-use assert_cmd::Command;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use flate2::read::GzDecoder;
@@ -12,6 +13,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
+use std::process::Command;
 use tar::{Archive, Builder as TarBuilder, Header as TarHeader};
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions as FileOptions;
@@ -88,12 +90,11 @@ fn github_distribution(components: &[&str], targets: &[&str]) -> Value {
 }
 
 fn run(root: &Path, args: &[&str]) -> std::process::Output {
-    Command::cargo_bin("ait-cli")
-        .expect("ait-cli binary")
-        .current_dir(root)
-        .args(args)
-        .output()
-        .expect("ait-cli command executes")
+    let mut command = Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")));
+    command.current_dir(root).args(args);
+    let output = command.output().expect("ait-cli command executes");
+    cli_binary::capture(&command, &output);
+    output
 }
 
 fn run_json(root: &Path, args: &[&str]) -> Value {
@@ -2621,7 +2622,10 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
             public_root.to_str().unwrap(),
         ],
     );
-    assert_eq!(candidate["snapshot_id"], coordinator_snapshot);
+    assert_eq!(
+        candidate["commit_id"],
+        cli_result_contract::public_id(coordinator_snapshot)
+    );
     assert_eq!(candidate["manifest_hash"], coordinator_manifest_hash);
     assert_eq!(candidate["created_at"], "1700000000");
     assert_eq!(candidate["authority"]["source"], "selected_snapshot");

@@ -262,6 +262,21 @@ pub(super) fn init_fixture_repo(base_url: &str) -> Result<TempDir, String> {
     Ok(temp)
 }
 
+// These fixtures test Plan lineage and the root-worktree guard. The separate
+// init contract below still exercises the public CLI and full Teams bootstrap.
+pub(super) fn init_plan_sync_fixture(root: &Path) -> Result<(), String> {
+    crate::init_surface::init_repo(&crate::init_surface::InitRequest {
+        root: root.to_path_buf(),
+        name: None,
+        default_line: "main".into(),
+        policy_profile: "prototype".into(),
+        default_author_mode: "ai_with_human_review".into(),
+        default_model: None,
+        repair_existing: false,
+    })?;
+    Ok(())
+}
+
 fn init_fixture_repo_unactivated(base_url: &str) -> Result<TempDir, String> {
     let temp = TempDir::new().map_err(|err| err.to_string())?;
     let root = temp.path();

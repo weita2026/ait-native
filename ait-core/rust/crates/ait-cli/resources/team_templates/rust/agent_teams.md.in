@@ -1,0 +1,150 @@
+# Agent Teams Compact Reference
+
+Status: **1.2.1 development target**; published stable is **1.2.0**.
+Setup: run `ait init`, then use the Teams configuration commands below.
+
+See the [default team](../industries/default.md) for the existing software workflow. The [company role catalog](../company_roles/README.md) lists additional numbered repository roles.
+
+## Enable and retain
+
+Fresh `ait init` enables Teams and attempts Newton preparation as the project entrance.
+Four planned seats cover PM, Product Planner, Developer and independent
+Reviewer; prepared seats do not prove that four sessions are usable.
+Existing-repository init preserves the Teams setting, including disabled or
+absent settings. To change it explicitly:
+
+```bash
+ait config set --agent-teams enabled
+ait config set --agent-teams disabled
+```
+
+Initial setup without session bindings or unfinished preparation prepares
+repository roles and Newton through the native session host. If activation is
+offered, follow its app actions and acknowledgment in that same conversation.
+Existing init/enable, including re-enable after disabled, synchronizes assets
+and preserves every established binding without opening the session host.
+Archived, missing and unknown sessions remain bindings. Unfinished activation
+and creation state is also preserved; unbound baseline slots alone do not
+prevent initial setup.
+
+Inspect the returned bootstrap status. `preserved` means repository/config
+work succeeded and no host activation or readiness check was performed.
+`session_readiness` stays `unchanged`, or `pending` for unfinished preparation.
+It does not claim that a session is ready. Other members are prepared when
+work needs them; Reviewer preparation requires server registration.
+
+Disabling preserves sessions, bindings, role history and unfinished Tasks.
+Existing work keeps its ownership and gates until explicit handoff. Sprint
+binding and operation scope remain independent.
+
+## Read contacts
+
+```bash
+ait team contacts
+```
+
+This reads local bindings and native session availability without creating,
+replacing or reloading sessions. Disabled Teams returns `team_enabled: false`
+and empty `members` without opening Agent authority; this does not mean the
+retained roster was deleted.
+
+For enabled Teams, `planned_seat_count` counts baseline seats,
+`actual_member_count` counts listed members and `bound_session_count` counts
+nonempty session bindings; none counts running work. Members expose `agent_index`,
+`session_id`, role path/revision, `loaded_role_revision_index`,
+`role_reload_status`, `role_state`, `availability` and `host_status`.
+Unbound, archived, missing, mismatch and unknown observations are not usable
+session proof. Native `available` can include `notLoaded`.
+
+Contacts resolves the selected repository's local roster. It has no
+cross-repository query or external-contact registration. Use its generated
+`delivery` action for the actual sending provider; changing cwd does not move an
+OpenCode session out of its original native project/repository.
+
+For desktop running/idle status, use the desktop `list_threads` tool and match
+the assigned session and host IDs. Contacts does not authoritatively describe
+execution in another desktop host. Filter unrelated metadata. A limited list
+can omit sessions; omission, `notLoaded`, unknown and failed observations stay
+unknown. Idle does not prove completion: use native Task/workflow finish.
+
+## Prepare a session
+
+```text
+ait team session ensure --agent <AGENT> [--role <ROLE>]
+ait team session acknowledge --activation <ACTIVATION>
+```
+
+`ensure` prepares an existing member identity: create, reuse or recover its
+session and deliver its numbered `docs/roles/` Plan. An additional member
+needs an explicit role. Valid bindings are reused; replacement requires proven
+absence from the original native store. Uncertain host evidence retains the
+binding and reports the blocker; an active session is not evidence of absence.
+
+Codex and OpenCode reserve role0 for Agent0. An empty additional seat does not
+permit a second PM through these ensure paths. Additional Reviewer seats do
+not change that restriction.
+
+Use `acknowledge` only for the activation token offered to the current calling
+conversation, after its required app actions. It verifies title, project,
+binding and role receipt; it is not a work order.
+
+Init and config enable do not reload roles, recover sessions or acknowledge an
+unfinished offer. Use explicit `ensure` for recovery or role delivery. For an
+unfinished initial-owner offer, run `ensure --agent 0` in its original calling
+conversation to refresh stale role/title/project metadata, then explicitly
+acknowledge the returned offer. Other conversations cannot take over that offer.
+
+Preparation returns `work_started: false`. PM separately assigns intent,
+scope, card and Reviewer. Role delivery assigns no Task. Plan sync records a
+role edit but does not reload sessions; use the guarded preparation flow when
+delivery is needed. Loaded-role metadata proves delivery, not retained context.
+A new Task alone needs no reload; after compaction recover the full applicable
+guidance and current work order.
+
+## Implementation
+
+Native provider routing separates local source acceptance from live-workflow
+and publication evidence.
+Provider selection uses the exact native executable name; original
+host/session/role verification remains required. Codex retains its native
+preparation/App route. Claude has verified native caller/role activation and
+the observed Desktop/CLI bridge routes; mobile delivery is not established.
+OpenCode's existing-session integration and the additional member creation,
+persistent role instructions and native Reviewer integration are on canonical
+main. LCT-1200 applied CMT-071886311C31 locally.
+
+## Gemini delivery
+
+Open the repository folder in Google Antigravity Desktop, or run `agy` in
+that folder. Sign in with the Google account that holds your subscription.
+Run `ait init` for a new repository, or `ait config set --agent-teams enabled`
+for an existing repository with Teams disabled, inside that Antigravity
+conversation. Follow any activation instructions in the same conversation.
+Run `ait team contacts` and verify the intended member has provider `gemini`
+and the expected session ID. Existing teams retain their bindings.
+A bound Gemini PM can prepare additional member conversations in the same
+project. Formal Gemini Reviewer identity is still deferred.
+
+Each sender reads its own `ait team contacts`, selects the recipient, and
+follows the returned `delivery.instructions` when present. Within
+Antigravity, messages to Gemini use native `agentapi`. To reach a Desktop
+conversation from Codex, Claude or OpenCode, the sender uses the returned
+sidecar action. Desktop enables the bridge during repository initialization
+or explicit Teams enablement. If setup reports `configured_pending_load`,
+wait for Desktop to load the bridge, then check contacts again.
+An `unavailable` route cannot deliver. For a round trip, the recipient looks
+up the original sender in its own contacts and replies there.
+
+Routine CI and stable 1.2.1 qualification cover Codex, shared Agent Teams and
+product workflows. OpenCode-, Claude- and Gemini-specific simulations and live
+probes remain explicit diagnostics outside that qualification. Mixed tests keep
+their shared scenarios. Exclusion does not establish a pass. The original
+12 ordered delivery directions and their recorded outcomes remain unchanged;
+four-provider acceptance still requires verified round trips on the same build.
+
+The `agent_teams` module owns contacts,
+activation and role delivery;
+the `session_host` module
+owns native availability checks. Historical workflow-mode/team-size presets
+are not current commands. Follow generated [AGENTS.md](../../AGENTS.md) for
+Task start, review and finish.

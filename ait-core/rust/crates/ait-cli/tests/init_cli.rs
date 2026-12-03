@@ -1,3 +1,5 @@
+#[path = "support/cli_binary.rs"]
+mod cli_binary;
 #[path = "support/native_home.rs"]
 mod native_home;
 #[path = "support/cli_result.rs"]
@@ -9,16 +11,26 @@ use std::process::Command;
 use tempfile::TempDir;
 
 fn cargo_bin() -> Command {
-    let mut c = Command::cargo_bin("ait-cli").unwrap();
+    let mut c = Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")));
     c.env("CODEX_HOME", native_home::path())
         .env_remove("CODEX_THREAD_ID")
         .env_remove("CODEX_SESSION_ID")
-        .env_remove("CLAUDE_CODE_HOST_SESSION_ID");
+        .env_remove("CLAUDE_CODE_HOST_SESSION_ID")
+        .env_remove("OPENCODE_SESSION_ID")
+        .env_remove("OPENCODE")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_AGENT")
+        .env_remove("ANTIGRAVITY_LS_ADDRESS")
+        .env_remove("ANTIGRAVITY_CSRF_TOKEN")
+        .env_remove("ANTIGRAVITY_PROJECT_ID")
+        .env_remove("ANTIGRAVITY_APP_DATA_DIR")
+        .env_remove("ANTIGRAVITY_EXECUTABLE_DATA_DIR");
     c
 }
 
 fn output_json(command: &mut Command) -> JsonValue {
     let output = command.output().unwrap();
+    cli_binary::capture(command, &output);
     assert!(
         output.status.success(),
         "command failed\nstdout:\n{}\nstderr:\n{}",
@@ -85,7 +97,7 @@ fn init_cli_creates_then_reinitializes_the_agent_contract() {
 
     assert_eq!(initialized["action"], "initialized");
     assert_eq!(initialized["repo_name"], expected_repo_name);
-    assert_eq!(initialized["default_line"], "main");
+    assert_eq!(initialized["default_branch"], "main");
     assert_eq!(initialized["policy_profile"], "prototype");
     assert_eq!(initialized["default_author_mode"], "ai_with_human_review");
     assert!(initialized["default_model"].is_null());
@@ -122,7 +134,7 @@ fn init_cli_creates_then_reinitializes_the_agent_contract() {
 
     assert_eq!(reinitialized["action"], "reinitialized");
     assert_eq!(reinitialized["repo_name"], expected_repo_name);
-    assert_eq!(reinitialized["default_line"], "main");
+    assert_eq!(reinitialized["default_branch"], "main");
     assert_eq!(reinitialized["policy_profile"], "prototype");
     assert_eq!(
         fs::read_to_string(temp.path().join(".aitignore")).unwrap(),

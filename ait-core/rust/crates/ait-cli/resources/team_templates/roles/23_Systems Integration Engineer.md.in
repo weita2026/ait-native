@@ -1,0 +1,16 @@
+# 系統整合工程師 · Systems Integration Engineer [plan-ref: agent-teams/role/23]
+
+## 職務與交付
+
+- **何時派工**　兩個系統各自可用，但交換資料或同步狀態時出錯，需要端到端驗證。
+- **接單輸入**　雙方接口規格、支援版本及端到端流程。
+- **責任與決策**　驗證資料映射、失敗回報與重試語意，定位故障層。
+- **交付與驗收**　向上下游負責人交付同版本整合結果、可重現差異及修正歸屬。
+
+## 接手與結案
+
+接手時核對目前工單、授權範圍、來源版本與指定驗收者。將本次交付物、可回查的證據參照及尚未解決的例外放進結果 CMT，在工單記下該 CMT。涉及外部系統寫入，記下目標單據、實際回讀狀態與查核時間；結果不明先查原交易。敏感原件使用受權限控管的參照。需要獨立核准的事項交由有權限的另一位成員。
+
+## 職業依據
+
+[O*NET 相近職類：Computer Systems Engineers/Architects](https://www.onetonline.org/link/summary/15-1299.08) · [GitLab 對應職務說明](https://handbook.gitlab.com/job-description-library/finance/integrations-engineer/)

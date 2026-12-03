@@ -3236,6 +3236,8 @@ fn worktree_recover_task_dry_run_validates_remote_identity_without_local_mutatio
     })
     .expect("init repo");
     let repo = RepoRuntime::discover_from_path(repo_tmp.path()).expect("repo runtime");
+    ensure_task_start_local_base_snapshot(&repo, "main").expect("original revision base");
+    let base = local_line_head_snapshot_id(&repo, "main").unwrap().unwrap();
     let runtime_tmp = tempdir().expect("runtime tempdir");
     let mut remote = FakeWorkspaceTaskRemote::default();
     remote.tasks.insert(
@@ -3253,7 +3255,8 @@ fn worktree_recover_task_dry_run_validates_remote_identity_without_local_mutatio
         "task_id": "RCT-RECOVER",
         "repo_name": "fixture-ait",
         "status": "draft",
-        "base_line": "main"
+        "base_line": "main",
+        "fork_snapshot_id": base
     }));
     let debug_probe = json!({
         "platform": "linux",

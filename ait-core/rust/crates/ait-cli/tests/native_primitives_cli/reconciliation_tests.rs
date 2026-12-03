@@ -381,10 +381,7 @@ fn native_task_abandon_cleans_owned_root_before_terminal_reconciliation() {
 
     let abandoned = json_output(root, &["task", "abandon", task_id, "--local", ]);
     assert_eq!(abandoned["status"], json!("abandoned"));
-    assert_eq!(
-        abandoned["automatic_reconciliation"]["automatic_trigger"]["trigger"],
-        json!("task_terminal")
-    );
+    assert!(abandoned["automatic_reconciliation"].get("automatic_trigger").is_none());
     assert_eq!(
         abandoned["automatic_reconciliation"]["safe_only"],
         json!(true)

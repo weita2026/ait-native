@@ -1,5 +1,5 @@
 export const LANGUAGE_BINDING_CONTRACT = "ait.language.binding.v1";
-export const CORE_BINDING_SNAPSHOT = "SNP-26314E300736";
+export const CORE_BINDING_SNAPSHOT = "SNP-F42244D200D4";
 
 // Metadata can be read before the addon loads. Compare only typed source pins.
 const SOURCE_COMMIT_ID = /^(?:SNP|CMT)-([0-9a-fA-F]{12})$/;

@@ -10,6 +10,8 @@ mod native_home;
 mod result_reader;
 #[path = "support/workflow_process.rs"]
 mod workflow_process;
+#[path = "support/workflow_repository.rs"]
+mod workflow_repository;
 use ait_core::json_support::{JsonCodec, JsonValue};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,12 +19,14 @@ use std::process::{Command, Output};
 use tempfile::TempDir;
 
 fn run(root: &Path, args: &[&str]) -> Output {
-    Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")))
+    let mut command = Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")));
+    command
         .env("CODEX_HOME", native_home::path())
         .current_dir(root)
-        .args(args)
-        .output()
-        .unwrap()
+        .args(args);
+    let output = command.output().unwrap();
+    cli_binary::capture(&command, &output);
+    output
 }
 
 fn text(output: &Output) -> String {
@@ -50,7 +54,11 @@ fn initialized() -> (TempDir, PathBuf) {
     let temp = TempDir::new().unwrap();
     let root = temp.path().canonicalize().unwrap().join("repo");
     fs::create_dir(&root).unwrap();
-    json(&root, &["init"]);
+    if workflow_repository::has_cli_override() {
+        json(&root, &["init"]);
+    } else {
+        workflow_repository::initialize(&root).unwrap();
+    }
     json(
         &root,
         &["config", "set", "--user-name", "friction-regression"],
@@ -1196,10 +1204,7 @@ fn full_flag_keeps_the_current_result_contract_and_complete_facts() {
     assert!(finished.status.success(), "{}", text(&finished));
     let finished = finished_payload(&finished);
     assert_eq!(finished["result_commit_id"], id);
-    assert_eq!(
-        finished["local_finish"]["landed_snapshot_id"],
-        result_reader::native_id(id)
-    );
+    assert_eq!(finished["local_finish"]["result_commit_id"], id);
 }
 
 #[test]

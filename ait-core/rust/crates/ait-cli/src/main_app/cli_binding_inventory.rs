@@ -6,6 +6,46 @@ mod request_inventory {
 }
 
 #[test]
+fn executable_commit_resume_uses_public_identity_in_all_metadata() {
+    let inventory = super::cli_metadata::command_inventory();
+    for path in [["commit"].as_slice(), ["snapshot", "create"].as_slice()] {
+        let expected = std::iter::once("ait")
+            .chain(path.iter().copied())
+            .collect::<Vec<_>>();
+        let command = inventory["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["path"] == ait_core::json_support::json!(expected))
+            .unwrap();
+        let resume = command["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["long"] == "resume")
+            .unwrap();
+        assert_eq!(resume["id"], "resume_commit_id");
+        let help = &inventory["controls"]["help"][path.join(".")]["result"]["data"];
+        let encoded = crate::json_support::encode_value(help, "commit help").unwrap();
+        assert!(!encoded.contains("resume_snapshot_id"), "{encoded}");
+        assert!(help["usage"]["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == "resume_commit_id"));
+        assert!(help["constraints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|group| group["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|id| id == "resume_commit_id")));
+    }
+}
+
+#[test]
 fn language_cli_command_and_option_inventory_matches_frozen_source() {
     let native_requests = request_inventory::generate();
     let actual = super::cli_metadata::command_inventory_with_requests(&native_requests);

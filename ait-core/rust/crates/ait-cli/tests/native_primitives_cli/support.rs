@@ -1,4 +1,3 @@
-#[cfg(unix)]
 #[path = "../support/cli_binary.rs"]
 mod cli_binary;
 #[path = "../support/native_home.rs"]
@@ -938,19 +937,46 @@ fn snapshot_blob_size(workspace_root: &Path, snapshot_id: &str, path: &str) -> i
 }
 
 fn cargo_bin() -> Command {
-    if let Some(path) = option_env!("CARGO_BIN_EXE_ait-cli") {
+    let mut command = if let Some(path) = option_env!("CARGO_BIN_EXE_ait-cli") {
         let candidate = PathBuf::from(path);
         if candidate.exists() {
-            return Command::new(candidate);
+            Command::new(candidate)
+        } else {
+            let current_exe = std::env::current_exe().unwrap();
+            let target_dir = current_exe
+                .parent()
+                .and_then(Path::parent)
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."));
+            Command::new(target_dir.join("ait-cli"))
         }
+    } else {
+        let current_exe = std::env::current_exe().unwrap();
+        let target_dir = current_exe
+            .parent()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        Command::new(target_dir.join("ait-cli"))
+    };
+    if let Some(candidate) = std::env::var_os("AIT_TEST_CLI_BIN") {
+        let selected = cli_binary::select(Path::new(command.get_program()), Some(&candidate)).unwrap();
+        command = Command::new(selected);
     }
-    let current_exe = std::env::current_exe().unwrap();
-    let target_dir = current_exe
-        .parent()
-        .and_then(Path::parent)
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
-    Command::new(target_dir.join("ait-cli"))
+    command
+        .env_remove("CODEX_THREAD_ID")
+        .env_remove("CODEX_SESSION_ID")
+        .env_remove("CLAUDE_CODE_HOST_SESSION_ID")
+        .env_remove("OPENCODE_SESSION_ID")
+        .env_remove("OPENCODE")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_AGENT")
+        .env_remove("ANTIGRAVITY_LS_ADDRESS")
+        .env_remove("ANTIGRAVITY_CSRF_TOKEN")
+        .env_remove("ANTIGRAVITY_PROJECT_ID")
+        .env_remove("ANTIGRAVITY_APP_DATA_DIR")
+        .env_remove("ANTIGRAVITY_EXECUTABLE_DATA_DIR");
+    command
 }
 
 fn command_output_with_env(root: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
@@ -962,7 +988,9 @@ fn command_output_with_env(root: &Path, args: &[&str], envs: &[(&str, &str)]) ->
     for (key, value) in envs {
         command.env(key, value);
     }
-    command.output().unwrap()
+    let output = command.output().unwrap();
+    cli_binary::capture(&command, &output);
+    output
 }
 
 fn json_output_with_env(root: &Path, args: &[&str], envs: &[(&str, &str)]) -> JsonValue {

@@ -100,7 +100,7 @@ fn run_commit_json(repo: &RepoRuntime, command: SnapshotCommand) -> Result<ExitC
             CommitCreateRequest {
                 task_ref: args.change_id,
                 message: args.message,
-                resume_commit_id: args.resume_snapshot_id,
+                resume_commit_id: args.resume_commit_id,
             },
         ),
         SnapshotCommand::List(args) => {

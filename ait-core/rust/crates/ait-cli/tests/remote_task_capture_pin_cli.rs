@@ -30,7 +30,16 @@ fn isolated(command: &mut Command, home: &Path) {
         .env("CODEX_HOME", home.join("codex"))
         .env_remove("CODEX_THREAD_ID")
         .env_remove("CODEX_SESSION_ID")
-        .env_remove("CLAUDE_CODE_HOST_SESSION_ID");
+        .env_remove("CLAUDE_CODE_HOST_SESSION_ID")
+        .env_remove("OPENCODE_SESSION_ID")
+        .env_remove("OPENCODE")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_AGENT")
+        .env_remove("ANTIGRAVITY_LS_ADDRESS")
+        .env_remove("ANTIGRAVITY_CSRF_TOKEN")
+        .env_remove("ANTIGRAVITY_PROJECT_ID")
+        .env_remove("ANTIGRAVITY_APP_DATA_DIR")
+        .env_remove("ANTIGRAVITY_EXECUTABLE_DATA_DIR");
 }
 
 fn server(binary: &Path, root: &Path, home: &Path) -> Server {

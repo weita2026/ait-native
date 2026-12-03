@@ -1451,6 +1451,28 @@ fn native_review_namespace_supports_distinct_code_task_team_and_template_lanes()
     assert_eq!(comment["package_review"], false);
     assert_eq!(comment["payload"]["action"].as_str(), Some("task_comment"));
 
+    for (lane, decision, action) in [
+        ("team", "request-changes", "request_changes"),
+        ("team", "comment", "comment"),
+        ("team", "defer", "defer"),
+        ("task", "request-changes", "task_request_changes"),
+        ("task", "defer", "task_defer"),
+    ] {
+        let result = json_output(
+            root,
+            &[
+                "review", lane, decision, "RT-1", "--patchset", "RT-1/P-01",
+                "--message", "Isolated public output decision fixture",
+            ],
+        );
+        let recorded_action = if lane == "task" {
+            &result["payload"]["action"]
+        } else {
+            &result["action"]
+        };
+        assert_eq!(recorded_action.as_str(), Some(action));
+    }
+
     let code_review = json_output(
         root,
         &[

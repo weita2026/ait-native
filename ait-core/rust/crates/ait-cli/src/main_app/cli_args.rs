@@ -1820,7 +1820,7 @@ struct CommitArgs {
         conflicts_with = "message",
         help = "Resume one exact remote capture already acknowledged by the server."
     )]
-    resume_snapshot_id: Option<String>,
+    resume_commit_id: Option<String>,
     #[arg(skip = true)]
     json: bool,
     #[arg(skip = true)]
@@ -1836,7 +1836,7 @@ enum CommitHistoryCommand {
     List(SnapshotListArgs),
     #[command(
         about = "Inspect one immutable local commit.",
-        long_about = "Inspect one commit resolved from an exact commit ID or local AIT Tag. The result includes the complete tree inventory and primary-parent change evidence. --files remains accepted and returns the same inventory."
+        long_about = "Inspect one commit resolved from an exact commit ID or local AIT Tag. Return its identity, tree counts and primary-parent changes. Use --files to select the complete immutable tree inventory."
     )]
     Show(SnapshotShowArgs),
     #[command(
@@ -1893,7 +1893,7 @@ enum SnapshotCommand {
     List(SnapshotListArgs),
     #[command(
         about = "Inspect one immutable local commit.",
-        long_about = "Inspect one commit resolved from an exact commit ID or local AIT Tag. The result includes the complete tree inventory and primary-parent change evidence. --files remains accepted and returns the same inventory."
+        long_about = "Inspect one commit resolved from an exact commit ID or local AIT Tag. Return its identity, tree counts and primary-parent changes. Use --files to select the complete immutable tree inventory."
     )]
     Show(SnapshotShowArgs),
     #[command(
@@ -2726,7 +2726,7 @@ struct SnapshotCreateArgs {
         conflicts_with = "message",
         help = "Resume one exact remote capture already acknowledged by the server; never backfill ownership."
     )]
-    resume_snapshot_id: Option<String>,
+    resume_commit_id: Option<String>,
     #[arg(
         value_name = "TASK_ID",
         value_parser = crate::primitives::parse_snapshot_authoring_reference,
@@ -2766,7 +2766,7 @@ struct SnapshotShowArgs {
     snapshot_id: String,
     #[arg(
         long,
-        help = "Show the complete commit tree inventory in text output; JSON is always complete."
+        help = "Select the complete immutable commit tree inventory in addition to primary-parent changes."
     )]
     files: bool,
     #[arg(skip = true)]

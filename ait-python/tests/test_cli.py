@@ -511,10 +511,9 @@ def test_help_remains_a_literal_positional_argument_for_leaf_commands() -> None:
 def test_contacts_preserves_hundred_members_and_native_provider_facts(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
 ) -> None:
-    providers = [None, "codex", "claude", "opencode"]
     members = [
-        {"agent_index": index, "provider": providers[index % len(providers)],
-         "session_id": "" if index % len(providers) == 0 else f"native-session-{index}"}
+        {"agent_index": index, "provider": "codex" if index % 4 else None,
+         "session_id": f"native-session-{index}" if index % 4 else ""}
         for index in range(100)
     ]
     result = {"contract": "ait-cli-result/v2", "command": "team.contacts", "outcome": "ok",
@@ -534,6 +533,7 @@ def test_contacts_preserves_hundred_members_and_native_provider_facts(
     capture = capsys.readouterr()
     assert json.loads(capture.out) == result
     assert capture.out.count("\n") == 1 and capture.err == ""
+    assert not any(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("arguments, corrected", [

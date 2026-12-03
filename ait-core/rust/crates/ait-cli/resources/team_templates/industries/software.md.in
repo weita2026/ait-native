@@ -1,0 +1,15 @@
+# 軟體及資訊服務業 [plan-ref: industries/software]
+
+常用說法包括軟體、SaaS、資訊服務。
+
+Newton（角色 0）負責組隊。首次部署準備 [3 Product Manager](../roles/3_Product%20Manager.md) 與 [1 Developer](../roles/1_Developer.md)，用於定義產品需求並交付軟體變更。
+
+| 有這項工作時 | 加入的職責 |
+|---|---|
+| 跨專案技術取捨與容量承諾 | [69 Engineering Director](../roles/69_Engineering%20Director.md) |
+| 到離職帳號與設備 | [68 IT Systems Administrator](../roles/68_IT%20Systems%20Administrator.md) |
+| 獨立審查候選變更 | [2 Reviewer](../roles/2_Reviewer.md) |
+| 服務可靠性事件 | [28 Site Reliability Engineer](../roles/28_Site%20Reliability%20Engineer.md) |
+| 版本發布 | [32 Release Manager](../roles/32_Release%20Manager.md) |
+
+候選審查依預設軟體流程交由獨立 Reviewer。

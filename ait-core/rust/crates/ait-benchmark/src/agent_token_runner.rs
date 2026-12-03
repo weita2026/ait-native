@@ -9494,6 +9494,12 @@ mod tests {
         assert!(!mirror_agents_guidance_for_claude(&manifest));
         manifest.runtime.project_doc_max_bytes = 8_192;
         assert!(retain_generated_project_document(&manifest));
+    }
+
+    #[test]
+    fn claude_project_document_loading_uses_mirrored_guidance() {
+        let mut manifest = test_manifest();
+        manifest.runtime.project_doc_max_bytes = 8_192;
         manifest.runtime.executor = crate::agent_token::AgentTokenExecutor::Claude;
         assert!(!retain_generated_project_document(&manifest));
         assert!(mirror_agents_guidance_for_claude(&manifest));
@@ -10678,7 +10684,11 @@ mod tests {
         assert!(state
             .internal_provider_request_count_authority
             .contains("turn count is not a provider-request count"));
+    }
 
+    #[test]
+    fn claude_model_request_state_retains_session_and_fallback() {
+        let temp = tempfile::tempdir().unwrap();
         let claude_stream = temp.path().join("claude.jsonl");
         fs::write(
             &claude_stream,
@@ -11041,6 +11051,11 @@ mod tests {
         manifest.runtime.executor = crate::agent_token::AgentTokenExecutor::Codex;
         assert!(executor_enabled_feature_overrides(&manifest).is_empty());
         assert!(executor_disabled_feature_overrides(&manifest).is_empty());
+    }
+
+    #[test]
+    fn claude_executor_feature_overrides_retain_the_exact_tool_surface() {
+        let mut manifest = test_manifest();
         manifest.runtime.executor = crate::agent_token::AgentTokenExecutor::Claude;
         assert_eq!(
             executor_enabled_feature_overrides(&manifest),

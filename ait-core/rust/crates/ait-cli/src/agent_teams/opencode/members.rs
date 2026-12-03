@@ -145,6 +145,7 @@ pub(super) fn ensure_with_writer(
         single_team::read(&repo.binary_db_stores::<1>().local_db()).map_err(|e| e.to_string())?;
     let retired = retired_id(&root, index)?;
     if claude_desktop::held(repo, &agents, index)?
+        || gemini::held(repo, &agents, index)?
         || retired
             .as_ref()
             .is_some_and(|id| before.session.is_empty() || id != &before.session)

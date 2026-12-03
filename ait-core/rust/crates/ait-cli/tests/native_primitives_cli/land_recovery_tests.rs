@@ -149,9 +149,10 @@ fn native_first_local_task_finish_descends_from_task_start_baseline() {
         json!(["first-land.txt"])
     );
     assert_eq!(
-        landed["repo_root_restore"]["plan"]["write_paths"],
-        json!(["first-land.txt"])
+        landed["repo_root_restore"]["plan"]["write_count"],
+        json!(1)
     );
+    assert!(landed["repo_root_restore"]["plan"].get("write_paths").is_none());
     assert_eq!(
         landed["plan_checklist_closeout"]["status"].as_str(),
         Some("synced")
@@ -842,21 +843,8 @@ fn native_task_land_current_worktree_skips_unrelated_backlog_refresh() {
         "{}",
         encode_json_pretty(&payload["automatic_reconciliation"])
     );
-    assert_eq!(
-        payload["automatic_reconciliation"]["lease"]["path"].as_str(),
-        Some(
-            root.canonicalize()
-                .unwrap()
-                .join(".ait/reconciliation/v1/reconcile.lock")
-                .to_string_lossy()
-                .as_ref()
-        )
-    );
-    assert_eq!(
-        payload["automatic_reconciliation"]["sources"]["workspace_lock"]["metadata"]["repo_root"]
-            .as_str(),
-        Some(root.canonicalize().unwrap().to_string_lossy().as_ref())
-    );
+    assert!(payload["automatic_reconciliation"].get("lease").is_none());
+    assert!(payload["automatic_reconciliation"].get("sources").is_none());
 
     let after: JsonValue = parse_json_file(&extra_metadata_path);
     assert!(after.get("workspace_status_cache").is_none());

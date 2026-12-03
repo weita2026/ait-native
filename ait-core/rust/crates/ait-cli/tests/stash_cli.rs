@@ -1,3 +1,5 @@
+#[path = "support/cli_binary.rs"]
+mod cli_binary;
 #[path = "support/cli_result.rs"]
 mod result_reader;
 use ait_core::json_support::{JsonCodec, JsonValue};
@@ -9,28 +11,21 @@ use std::process::Command;
 use tempfile::TempDir;
 
 fn ait_cli() -> Command {
-    Command::cargo_bin("ait-cli").unwrap()
+    Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")))
 }
 
 fn run_json(root: &Path, args: &[&str]) -> JsonValue {
-    let mut effective_args = args.to_vec();
-    let command = args.first().copied();
-    let subcommand = args.get(1).copied();
-    let complete_action_receipt = command == Some("status")
-        || (command == Some("task") && (subcommand == Some("start") || subcommand == Some("land")))
-        || (command == Some("snapshot") && subcommand == Some("create"));
-    if complete_action_receipt && args.contains(&"--json") && !args.contains(&"--full") {
-        effective_args.push("--full");
-    }
-    let output = ait_cli()
-        .current_dir(root)
-        .args(&effective_args)
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-    JsonCodec::parse_slice_with_error_prefix(&output, "Invalid stash CLI JSON")
+    let mut command = ait_cli();
+    command.current_dir(root).args(args);
+    let output = command.output().unwrap();
+    cli_binary::capture(&command, &output);
+    assert!(
+        output.status.success(),
+        "{}",
+        result_reader::messages(&output)
+    );
+    result_reader::result(&output);
+    JsonCodec::parse_slice_with_error_prefix(&output.stdout, "Invalid stash CLI JSON")
         .map(result_reader::data)
         .unwrap()
 }

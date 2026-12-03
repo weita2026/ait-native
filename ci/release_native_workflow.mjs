@@ -6,6 +6,7 @@ import { gzipSync, gunzipSync, inflateRawSync } from "node:zlib";
 import { nativeCommitId } from "./release_runner_dependency.mjs";
 
 const SNAPSHOT = /^SNP-[0-9A-F]{12}$/;
+const COMMIT = /^CMT-[0-9A-F]{12}$/;
 const TASK = /^[A-Z]+T-[0-9]+$/;
 const IDENTITY_KEYS = ["repository_index", "package_hash", "worker_job_index", "base_snapshot_id", "revision_snapshot_id"];
 const TARGET_KEYS = ["target_line", "target_line_id"];
@@ -247,9 +248,37 @@ export function embeddedCliContract(binary) {
   return binary.includes(CLI_METADATA_BEGIN) ? JSON.parse(embeddedCliMetadata(binary)).result_contract : null;
 }
 
+export function localFinishReceipt(receipt) {
+  if (receipt == null) return null;
+  if (typeof receipt !== "object" || Array.isArray(receipt)) throw new Error("Invalid Local finish receipt");
+  const publicFields = ["target_branch", "target_branch_id", "result_commit_id", "pre_finish_target_commit_id"];
+  if (!publicFields.some(key => Object.hasOwn(receipt, key))) return receipt;
+  const { target_branch, target_branch_id, result_commit_id, pre_finish_target_commit_id, ...native } = receipt;
+  if (!publicFields.every(key => Object.hasOwn(receipt, key)) ||
+      ["target_line", "target_line_id", "landed_snapshot_id", "pre_land_target_snapshot_id"].some(key => Object.hasOwn(native, key)) ||
+      typeof target_branch !== "string" || !target_branch.trim() ||
+      !(/^LNE-[0-9A-F]{8}$/.test(target_branch_id ?? "") || Number.isSafeInteger(target_branch_id) && target_branch_id >= 0) ||
+      typeof result_commit_id !== "string" || !COMMIT.test(result_commit_id) ||
+      pre_finish_target_commit_id !== null &&
+        (typeof pre_finish_target_commit_id !== "string" || !COMMIT.test(pre_finish_target_commit_id))) {
+    throw new Error("Invalid public Local finish receipt identity");
+  }
+  return { ...native, target_line: target_branch, target_line_id: target_branch_id,
+    landed_snapshot_id: nativeCommitId(result_commit_id), pre_land_target_snapshot_id: nativeCommitId(pre_finish_target_commit_id) };
+}
+
+export function localFinishResultReceipt(data) {
+  const receipt = localFinishReceipt(data.local_finish);
+  if (data.task && Object.hasOwn(data.task, "local_finish") &&
+      !isDeepStrictEqual(localFinishReceipt(data.task.local_finish), receipt)) {
+    throw new Error("Local finish has conflicting root and Task receipts");
+  }
+  return receipt;
+}
+
 export function originalLocalSnapshot(task, taskId, expected = null) {
   task = taskShowData(task);
-  const receipt = task?.local_finish;
+  const receipt = localFinishReceipt(task?.local_finish);
   if (task?.task_id !== taskId || task.status !== "completed" ||
       receipt?.task_id !== taskId || receipt.status !== "succeeded" ||
       typeof receipt.target_line !== "string" || !receipt.target_line ||
@@ -316,8 +345,11 @@ function nativePackageComparison(pin, envelope, options) {
   if (!pin || JSON.stringify(Object.keys(pin).sort()) !== JSON.stringify([...keys].sort())) {
     throw new Error("Public package pin must contain the exact Repository/hash/Job/base commit/revision commit tuple");
   }
-  // Use the existing Native comparison tuple in memory. The producer's pin
-  // and all nested receipt/Job evidence remain intact.
+  if (typeof pin.base_commit_id !== "string" || !COMMIT.test(pin.base_commit_id) ||
+      typeof pin.revision_commit_id !== "string" || !COMMIT.test(pin.revision_commit_id)) {
+    throw new Error("Public package pin requires canonical base and revision commit IDs");
+  }
+  // Use the existing Native comparison tuple in memory.
   return packageIdentity({
     repository_index: pin.repository_index,
     package_hash: pin.package_hash,
@@ -326,6 +358,14 @@ function nativePackageComparison(pin, envelope, options) {
     revision_snapshot_id: nativeCommitId(pin.revision_commit_id),
     ...(options.targetBound ? { target_line: pin.target_branch, target_line_id: pin.target_branch_id } : {}),
   }, options);
+}
+
+function nestedPackageComparison(pin, envelope) {
+  // Earlier v2 producers projected the outer pin only. Both nested shapes
+  // must prove the entire execution tuple, without mixing their fields.
+  const publicPin = envelope?.contract === "ait-cli-result/v2" && pin &&
+    ["base_commit_id", "revision_commit_id"].some(key => Object.hasOwn(pin, key));
+  return nativePackageComparison(pin, publicPin ? envelope : null, { targetBound: false });
 }
 
 export function workflowResult(value, command, expected = null, { readonly = false, invocation = null, targetBound = false } = {}) {
@@ -341,14 +381,14 @@ export function workflowResult(value, command, expected = null, { readonly = fal
     throw new Error(`Invalid native workflow.${command} result`);
   }
   if (targetBound && value.package_identity_verified === false) {
-    validateReceiptWithoutPacket(value, expected, invocation);
+    validateReceiptWithoutPacket(value, envelope, expected, invocation);
     // Null holds packet qualification. The proved native receipt remains in
     // value; this is never permission to prepare, rerun CI or apply again.
     return null;
   }
   const options = { targetBound }, identity = nativePackageComparison(value.expected_identity, envelope, options);
   if (targetBound && !packageBinding(value, identity, envelope)) throw new Error("Native workflow target binding differs from its guarded package");
-  if (targetBound) validateSourceHistory(value);
+  if (targetBound) validateSourceHistory(value, envelope);
   if (invocation) {
     // The v2 successful guarded finish carries its requested Task and exact
     // selector path. This native payload omits the separately supplied remote.
@@ -371,7 +411,8 @@ export function workflowResult(value, command, expected = null, { readonly = fal
     }
   }
   if (expected && !samePackage(identity, expected, options)) throw new Error("Native workflow changed the selected package identity");
-  if (value.package_execution && !samePackage(value.package_execution.expected_identity, nativePackageIdentity(identity, options))) {
+  if (value.package_execution &&
+      !samePackage(nestedPackageComparison(value.package_execution.expected_identity, envelope), nativePackageIdentity(identity, options))) {
     throw new Error("Native execution belongs to another package/Job");
   }
   return identity;
@@ -444,7 +485,12 @@ function packageBinding(value, identity, envelope) {
     ["worktree", "local_receipt", "package_manifest", "remote_receipt"].includes(binding.binding_source);
 }
 
-function validateSourceHistory(value) {
+export function packageSourceHistory(result) {
+  const envelope = workflowEnvelope(result);
+  return validateSourceHistory(envelope?.data ?? result, envelope);
+}
+
+function validateSourceHistory(value, envelope) {
   const history = value.source_history;
   const reason = value.source_history_error;
   if (Object.hasOwn(value, "source_history_error") && (typeof reason !== "string" || !reason.trim())) {
@@ -455,15 +501,23 @@ function validateSourceHistory(value) {
     return null;
   }
   if (!Array.isArray(history)) throw new Error("Native package source membership must be an array or explicit null with its native reason");
+  const projected = envelope?.contract === "ait-cli-result/v2" &&
+    history.some(entry => entry && Object.hasOwn(entry, "commits"));
+  const members = projected ? "commits" : "snapshots";
+  const otherMembers = projected ? "snapshots" : "commits";
+  const memberId = projected ? "commit_id" : "snapshot_id";
+  const otherId = projected ? "snapshot_id" : "commit_id";
+  const pattern = projected ? COMMIT : SNAPSHOT;
   const tasks = new Set();
   for (const entry of history) {
-    if (!entry || !TASK.test(entry.local_task_id ?? "") || tasks.has(entry.local_task_id) || !Array.isArray(entry.snapshots)) {
+    if (!entry || !TASK.test(entry.local_task_id ?? "") || tasks.has(entry.local_task_id) ||
+        !Array.isArray(entry[members]) || Object.hasOwn(entry, otherMembers)) {
       throw new Error("Native sealed source membership has invalid Task entries");
     }
     tasks.add(entry.local_task_id);
-    for (const member of entry.snapshots) {
+    for (const member of entry[members]) {
       const change = member?.local_change_ref;
-      if (!member || !SNAPSHOT.test(member.snapshot_id ?? "") ||
+      if (!member || typeof member[memberId] !== "string" || !pattern.test(member[memberId]) || Object.hasOwn(member, otherId) ||
           Object.hasOwn(member, "local_change_ref") && change !== null &&
           !(typeof change === "string" && change.startsWith(entry.local_task_id + "/") &&
             /^\/C-(0[1-9]|[1-5][0-9]|6[0-4])$/.test(change.slice(entry.local_task_id.length)))) {
@@ -473,10 +527,13 @@ function validateSourceHistory(value) {
   }
   // Keep the producer's order, omitted no-Change fields and relevant nulls.
   // Completion mappings and later repository state supply no missing members.
-  return history;
+  if (!projected) return history;
+  return history.map(({ commits, ...entry }) => ({ ...entry,
+    snapshots: commits.map(({ commit_id, ...member }) => ({ ...member, snapshot_id: nativeCommitId(commit_id) })),
+  }));
 }
 
-function validateReceiptWithoutPacket(value, expected = null, invocation = null) {
+function validateReceiptWithoutPacket(value, envelope, expected = null, invocation = null) {
   const receipt = value.native_receipt, native = value.native_expected_identity;
   const formalKeys = ["repository_index", "patchset_id", "base_snapshot_id", "revision_snapshot_id"];
   const index = n => Number.isSafeInteger(n) && n >= 0 && n <= 0xffffffff;
@@ -485,7 +542,7 @@ function validateReceiptWithoutPacket(value, expected = null, invocation = null)
       value.apply_status !== "partial" || value.closeout_status !== "partial" || !TASK.test(value.task_id ?? "")) {
     throw new Error("Native receipt-only result cannot supply a verified package identity");
   }
-  validateSourceHistory(value);
+  validateSourceHistory(value, envelope);
   if (value.source_history !== null) throw new Error("Unavailable packet identity cannot certify sealed membership");
   if (invocation && (value.task_id !== invocation.task || Object.hasOwn(value, "remote_name") && value.remote_name !== invocation.remote ||
       Object.hasOwn(value, "expected_identity_path") && value.expected_identity_path !== invocation.pinPath)) {
@@ -497,12 +554,13 @@ function validateReceiptWithoutPacket(value, expected = null, invocation = null)
   const context = expected ?? invocation?.expectedIdentity;
   if (!Object.hasOwn(value, "native_receipt") && !Object.hasOwn(value, "native_expected_identity")) {
     const completion = value.completion;
-    const pin = packageIdentity(completion?.expected_identity);
+    const pin = nestedPackageComparison(completion?.expected_identity, envelope);
     const patchset = /^([A-Z]+T-[0-9]+)\/P-(0[1-9]|[1-5][0-9]|6[0-4])$/.exec(completion?.patchset_id ?? "");
     const land = /^([A-Z]+T-[0-9]+)\/L-(0[1-9]|[1-5][0-9]|6[0-4])$/.exec(completion?.submission_id ?? "");
     if (completion.outcome !== "incomplete" || !Array.isArray(completion.entries) || completion.entries.length ||
         !patchset || !land || patchset[1] !== land[1] || patchset[1] === value.task_id ||
-        value.remote_task_id !== patchset[1] || value.patchset_id !== completion.patchset_id ||
+        ((envelope?.contract !== "ait-cli-result/v2" || Object.hasOwn(value, "remote_task_id")) &&
+          value.remote_task_id !== patchset[1]) || value.patchset_id !== completion.patchset_id ||
         value.submission_id !== completion.submission_id || value.requested_reference !== value.task_id ||
         value.native_contract !== "ait-agent-action/v1" || value.mode !== "workflow_package" ||
         typeof value.expected_identity_path !== "string" || !value.expected_identity_path ||
@@ -560,7 +618,7 @@ export function packageAcceptance(value, identity, sourceTask, options) {
     value = envelope.data;
   }
   if (options?.targetBound && value.package_identity_verified === false) {
-    validateReceiptWithoutPacket(value, identity);
+    validateReceiptWithoutPacket(value, envelope, identity);
     if (value.task_id !== sourceTask) throw new Error("Native receipt-only readback belongs to another Local Task");
     return !Object.hasOwn(value, "native_receipt") && value.completion
       ? { completion: value.completion, complete: false } : null;
@@ -568,8 +626,8 @@ export function packageAcceptance(value, identity, sourceTask, options) {
   const completion = value.completion;
   if (!completion) return null;
   if (options?.targetBound && !packageBinding(value, packageIdentity(identity, options), envelope)) throw new Error("Native completion target differs from its guarded package");
-  if (options?.targetBound) validateSourceHistory(value);
-  if (!samePackage(completion.expected_identity, nativePackageIdentity(identity, options)) ||
+  if (options?.targetBound) validateSourceHistory(value, envelope);
+  if (!samePackage(nestedPackageComparison(completion.expected_identity, envelope), nativePackageIdentity(identity, options)) ||
       !["confirmed", "incomplete", "unknown"].includes(completion.outcome) || !Array.isArray(completion.entries)) {
     throw new Error("Native completion does not match the selected package");
   }

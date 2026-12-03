@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,7 +21,7 @@ for (const id of ['', 'REL-FAM1234', 'REL-0123456789ABCDEF', 'REL-FAM-0123456789
 const root=mkdtempSync(path.join(os.tmpdir(),'ait-closeout-test-'));
 const write=(name,obj)=>{const f=path.join(root,name);mkdirSync(path.dirname(f),{recursive:true});writeFileSync(f,JSON.stringify(obj)+'\n');};
 const sha=name=>createHash('sha256').update(readFileSync(path.join(root,name))).digest('hex');
-const run=()=>spawnSync(process.execPath,[path.join(path.dirname(fileURLToPath(import.meta.url)),'release_closeout.mjs'),'--records-root',root,'--version','1.1.4','--output',path.join(root,'release-closeout.json')],{encoding:'utf8'});
+const run=(version='1.1.4')=>spawnSync(process.execPath,[path.join(path.dirname(fileURLToPath(import.meta.url)),'release_closeout.mjs'),'--records-root',root,'--version',version,'--output',path.join(root,'release-closeout.json')],{encoding:'utf8'});
 try{
  const release={id:'REL-FAM-0123456789ABCDEF',version:'1.1.4'};
  write('candidate.json',{release,status:'ready_for_immutable_tag'});
@@ -43,6 +43,106 @@ try{
    write('winget-discovery-cache/payload/winget-installation.json',{...installation,[key]:value});assert.notEqual(run().status,0,key);
  }
  write('winget-discovery-cache/payload/winget-installation.json',installation);assert.equal(run().status,0);
- assert.equal(JSON.parse(readFileSync(path.join(root,'release-closeout.json'))).status,'published');
- assert.equal(run().status,73);console.log('closeout pending/merge/discovery tests passed');
+ const output=path.join(root,'release-closeout.json');
+ const historical=JSON.parse(readFileSync(output));
+ assert.equal(historical.status,'published');
+ assert.equal(historical.web_admission,'admitted');
+ assert.equal(run().status,73);
+ rmSync(output);
+
+ const head='a'.repeat(40), repository='owner/repository', runId=1234;
+ const selected={...release,version:'1.2.1',channel:'stable',tag:'v1.2.1',prior_version:'1.2.0',repository,source_commit:head};
+ const candidate={contract:'ait.release.operator.pre-tag-candidate-binding/v1',status:'ready_for_immutable_tag',release:selected,
+   qualification:{workflow_run_id:runId,workflow_run_attempt:1,workflow_control_commit:head,clean_host_rows:32,tag_state_at_closeout:'absent'}};
+ const candidatePath=path.join(root,'candidate.json');
+ write('candidate.json',candidate);
+ write('endpoints.json',{release:selected});write('operator-status.json',{release:selected,status:'published_readback_complete'});
+ write('winget-submission.json',{contract:'ait.release.winget-submission/v1',version:selected.version,status:'submitted',pull_request:{number:42}});
+ merge.version=selected.version;merge.submission_sha256=sha('winget-submission.json');
+ write('winget-status.json',merge);
+ Object.assign(discovery,{version:selected.version,submission_sha256:merge.submission_sha256});
+ write('winget-discovery-cache/payload/winget-discovery.json',discovery);
+ write('winget-discovery-cache/payload/winget-installation.json',{...installation,version:selected.version,
+   submission_sha256:merge.submission_sha256,commands:installation.commands.map(row=>({...row,reported_version:`${row.name} ${selected.version}`}))});
+ rmSync(path.join(root,'web-admission'),{recursive:true});
+ assert.match(run(selected.version).stderr,/Web admission is missing/);
+ const {id,version,channel,tag,prior_version}=selected;
+ const acceptedRelease={version,channel,prior_version};
+ const accepted={contract:'ait.release.accepted-input/v1',release:acceptedRelease,records_root:root,
+   web_admission:'owner-deferred',github_repository:repository};
+ const acceptedFile='accepted-input.json', specFile='release-spec.json', preparationFile='preparation-state.json';
+ const recipeFile='stable-conductor.recipe.json', planFile='conductor-plan.json';
+ const acceptedPath=path.join(root,acceptedFile), recipePath=path.join(root,recipeFile);
+ const preparation={contract:'ait.release.preparation-state/v1',status:'prepared',version,accepted_input:acceptedPath,steps:{}};
+ const spec={contract:'ait.release.conductor-spec/v1',release:acceptedRelease,records_root:root,web_admission:'owner-deferred',
+   values:{github_repository:repository,accepted_input_path:acceptedPath}};
+ const qualification='qualify-frozen-candidate';
+ const headPath=path.join(root,'public-final/head.txt');
+ mkdirSync(path.dirname(headPath));
+ writeFileSync(headPath,head+'\n');
+ const planned={id:qualification,type:'github_workflow',repository,workflow:'ait-release-pre-tag-qualification.yml',
+   head_sha_path:headPath,bind:{outputs:[candidatePath]}};
+ const phaseIds=['source_preflight','component_release','candidate_freeze','public_qualification','candidate_admission',
+   'component_receipts','clean_host_qualification','web_admission','tag','protected_promotion','endpoint_publication',
+   'winget_submission','latest_alias','closeout'];
+ write(recipeFile,{contract:'ait.release.conductor-recipe/v1',phases:phaseIds.map(id=>({id,actions:id==='clean_host_qualification'?[{
+   ...planned,repository:'{{values.github_repository}}',head_sha_path:'{{records_root}}/public-final/head.txt',
+   bind:{outputs:['{{records_root}}/candidate.json']}}]:[{id:id+'-recipe'}]}))});
+ const plan={contract:'ait.release.conductor-plan/v1',records_root:root,release:{...acceptedRelease,tag},web_admission:'owner-deferred',
+   source:{recipe_path:recipePath,recipe_sha256:sha(recipeFile)},
+   phases:phaseIds.map(id=>({id,actions:id==='clean_host_qualification'?[planned]:id==='web_admission'?[]:[{id:id+'-recipe'}]}))};
+ const checkpointFile=`conductor-checkpoints/${qualification}.json`, receiptFile=`conductor-receipts/${qualification}.json`;
+ chmodSync(candidatePath,0o600);
+ const checkpointDigest=createHash('sha256').update(`f\0.\0${0o600}\0`).update(readFileSync(candidatePath)).digest('hex');
+ const action={id:qualification,status:'complete',run_id:runId,head_sha:head,outputs:{[candidatePath]:checkpointDigest}};
+ function writePrepared(input) {
+   write(acceptedFile,input);
+   const acceptedSha=sha(acceptedFile);
+   spec.values.accepted_input_sha256=acceptedSha;
+   preparation.steps.compile_accepted_input={status:'pass',path:acceptedPath,sha256:acceptedSha};
+   write(specFile,spec);write(preparationFile,preparation);
+   Object.assign(plan.source,{spec_sha256:sha(specFile),preparation_sha256:sha(preparationFile)});
+ }
+ function writeExecution(completed=action,webStatus='owner-deferred') {
+   write(planFile,plan);
+   const planSha=sha(planFile);
+   write('conductor-state.json',{contract:'ait.release.conductor-state/v1',release:plan.release,plan_sha256:planSha,
+     phases:plan.phases.map(({id,actions})=>({id,status:id==='web_admission'?webStatus:'complete',
+       actions:actions.map(row=>row.id===qualification?completed:{id:row.id,status:'complete'})}))});
+   write(checkpointFile,{plan_sha256:planSha,action:completed});
+   write(receiptFile,{contract:'ait.release.action-receipt/v1',plan_sha256:planSha,release:plan.release,
+     bindings:{'{run_id}':completed.run_id,'{head_sha}':completed.head_sha},outputs:[{path:candidatePath,sha256:checkpointDigest}]});
+ }
+ writePrepared(accepted);writeExecution(action,'complete');
+ assert.match(run(selected.version).stderr,/exact conductor plan and qualified candidate/);
+ for(const fields of [{run_id:undefined},{run_id:runId+1},{head_sha:undefined},{head_sha:'f'.repeat(40)}]) {
+   writeExecution({...action,...fields});
+   assert.match(run(selected.version).stderr,/exact clean-host workflow run and head/);
+ }
+ writeExecution();
+ rmSync(path.join(root,specFile));
+ assert.match(run(selected.version).stderr,/compiled release spec is missing/);
+ writePrepared(accepted);
+ write(specFile,{...spec,web_admission:undefined});
+ assert.match(run(selected.version).stderr,/exact prepared disposition/);
+ writePrepared({...accepted,web_admission:undefined});writeExecution();
+ assert.match(run(selected.version).stderr,/exact prepared disposition/);
+ writePrepared(accepted);
+ const recipeSha=plan.source.recipe_sha256;
+ delete plan.source.recipe_sha256;writeExecution();
+ assert.match(run(selected.version).stderr,/exact prepared disposition/);
+ plan.source.recipe_sha256=recipeSha;
+ writeExecution();
+ write('candidate.json',{...candidate,release:{...selected,id:'REL-FAM-FFFFFFFFFFFFFFFF'}});
+ assert.match(run(selected.version).stderr,/exact conductor plan and qualified candidate/);
+ write('candidate.json',candidate);
+ const deferred=run(selected.version);
+ assert.equal(deferred.status,0,deferred.stderr);
+ const closeout=JSON.parse(readFileSync(output));
+ assert.deepEqual(closeout.release,{id,version:selected.version,tag:selected.tag});
+ assert.equal(closeout.web_admission,'owner-deferred');
+ assert.deepEqual(closeout.evidence.slice(0,8).map(row=>row.path),
+   ['candidate.json',planFile,checkpointFile,specFile,acceptedFile,preparationFile,receiptFile,'public-final/head.txt']);
+ assert(!closeout.evidence.some(row=>row.path.startsWith('web-admission/')));
+ console.log('closeout pending, discovery and owner-deferred WT checks passed');
 }finally{rmSync(root,{recursive:true,force:true});}

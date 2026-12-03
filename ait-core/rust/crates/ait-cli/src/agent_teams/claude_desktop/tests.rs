@@ -761,6 +761,13 @@ fn contacts_read_no_inventory_without_a_bound_claude_member() {
     }
 }
 
+#[cfg(not(unix))]
+#[test]
+#[ignore = "diagnostic requires Unix process scripts"]
+fn contacts_inventory_is_bounded_and_fails_closed() {
+    panic!("Unix process diagnostic is unavailable on this platform");
+}
+
 #[cfg(unix)]
 #[test]
 fn contacts_inventory_is_bounded_and_fails_closed() {

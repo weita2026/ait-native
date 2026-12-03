@@ -685,14 +685,31 @@ jobs:
             validateMacSeedCloseout(resumed, accepted, true);
             equal(landed.bound_worktree_cleanup.worktree.path, worktree);
             const show = one('candidate integrated Snapshot show');
+            const shown = response(show, contract, 'commit.show');
             if (current) {
               equal(show.cwd, repository);
-              equal(show.command, commandText(cli, ['commit', 'show', snapshot]));
+              const argv = ['commit', 'show', snapshot];
+              const fullCommand = commandText(cli, [...argv, '--files']);
+              if (Object.hasOwn(shown, 'tree_inventory')) {
+                equal(show.command, fullCommand);
+                equal(shown.tree_inventory?.completeness, 'complete');
+                equal(shown.tree_inventory.shown, shown.tree_inventory.total);
+                equal(shown.tree_inventory.total, shown.files?.length);
+              } else {
+                assert([commandText(cli, argv), fullCommand].includes(show.command));
+              }
             }
-            const shown = response(show, contract, 'commit.show');
             equal(current ? nativeCommitId(shown.commit_id) : shown.snapshot_id, snapshot);
             equal(current ? nativeCommitId(shown.parent_commit_id) : shown.parent_snapshot_id, baseline);
-            same(shown.files, (current ? landed.auto_commit : landed.auto_snapshot).files);
+            const captured = current ? landed.auto_commit : landed.auto_snapshot;
+            if (current && !Object.hasOwn(captured, 'files')) {
+              assert(Array.isArray(shown.files));
+              equal(captured.tree_inventory?.completeness, 'bounded');
+              equal(captured.tree_inventory.shown, 0);
+              equal(captured.tree_inventory.total, shown.files.length);
+            } else {
+              same(shown.files, captured.files);
+            }
             equal(resumed.repo_root_restore.plan.unchanged_count, shown.files.filter(file => file.path === 'first-land.txt').length);
             return { ...accepted, shown, original: resumed };
           }

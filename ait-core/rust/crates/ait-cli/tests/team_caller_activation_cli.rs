@@ -28,12 +28,13 @@ fn named_fixture(name: Option<&str>) -> TempDir {
     temp
 }
 fn caller(temp: &TempDir, id: &str, args: &[&str], success: bool) -> JsonValue {
-    let output = fixture::command(temp)
+    let mut command = fixture::command(temp);
+    command
         .env("CODEX_THREAD_ID", id)
         .env("CODEX_SESSION_ID", id)
-        .args(args)
-        .output()
-        .unwrap();
+        .args(args);
+    let output = command.output().unwrap();
+    fixture::capture(&command, &output);
     assert_eq!(
         output.status.success(),
         success,

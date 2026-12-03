@@ -625,14 +625,15 @@ fn opencode_original_session_can_load_a_dynamic_role_without_replacement() {
     let original = caller(&fixture, "ses_original");
     process_role(&fixture, &original, 2, 1);
     let root = fixture.repo.authoritative_repo_root();
+    // The shipped catalog occupies 0–81; use a new index for this custom role.
     fs::write(
-        root.join("docs/roles/4_Integrator.md"),
+        root.join("docs/roles/82_Integrator.md"),
         "# Integrator [plan-ref: fixture/integrator]\n\nIntegrate reviewed candidates.\n",
     )
     .unwrap();
     roles::initialize(&fixture.repo).unwrap();
-    let offer = ensure(&fixture.repo, &original, 2, Some(4)).unwrap();
-    assert_eq!(offer["role_index"], 4);
+    let offer = ensure(&fixture.repo, &original, 2, Some(82)).unwrap();
+    assert_eq!(offer["role_index"], 82);
     assert_eq!(sessions::current(&fixture.repo, 2).unwrap().role, Some(1));
     assert_eq!(
         sessions::loaded_receipt(&root, 2).unwrap()["phase"],
@@ -647,12 +648,12 @@ fn opencode_original_session_can_load_a_dynamic_role_without_replacement() {
     .unwrap();
     let agent = sessions::current(&fixture.repo, 2).unwrap();
     assert_eq!(agent.session, original.session);
-    assert_eq!(agent.role, Some(4));
+    assert_eq!(agent.role, Some(82));
     assert!(sessions::receipt_matches(
         &sessions::loaded_receipt(&root, 2).unwrap(),
         &agent,
         2,
-        &roles::load(&fixture.repo, 4).unwrap()
+        &roles::load(&fixture.repo, 82).unwrap()
     ));
     assert!(fixture.state.lock().unwrap().info["title"]
         .as_str()

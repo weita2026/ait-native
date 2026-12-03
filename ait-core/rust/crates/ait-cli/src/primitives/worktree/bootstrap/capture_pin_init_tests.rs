@@ -303,3 +303,164 @@ fn remote_initial_bootstrap_requires_verified_base_and_local_scope_rejects_remot
         assert_eq!(snapshots(&repo), before);
     }
 }
+
+struct RecoveryRemote {
+    task: JsonValue,
+    change: JsonValue,
+}
+
+impl RecoveryRemote {
+    fn new(base: &str) -> Self {
+        Self {
+            task: json!({"task_id":"RT-1","repo_name":"capture-pin","status":"active"}),
+            change: json!({"change_id":"RT-1/C-01","task_id":"RT-1","repo_name":"capture-pin","status":"draft","base_line":"main","fork_snapshot_id":base}),
+        }
+    }
+}
+
+impl TaskWorkflowRemoteTaskReader for RecoveryRemote {
+    fn get_task(
+        &mut self,
+        _task: &str,
+        _repo: Option<&str>,
+    ) -> ait_core::task_workflow_http_adapter::TaskWorkflowHttpClientResult<JsonValue> {
+        Ok(self.task.clone())
+    }
+}
+
+impl TaskWorkflowRemoteChangeReader for RecoveryRemote {
+    fn get_change(
+        &mut self,
+        _change: &str,
+        _repo: Option<&str>,
+    ) -> ait_core::task_workflow_http_adapter::TaskWorkflowHttpClientResult<JsonValue> {
+        Ok(self.change.clone())
+    }
+}
+
+fn recover(
+    repo: &RepoRuntime,
+    remote: &mut RecoveryRemote,
+    change: &str,
+    dry_run: bool,
+    runtime: &Path,
+) -> Result<JsonValue, String> {
+    let debug = json!({"platform":"linux","linux_detected_memory_roots":[runtime]});
+    worktree_recover_task_with_task_remote(
+        repo,
+        remote,
+        "b",
+        "capture-pin",
+        "RT-1",
+        change,
+        dry_run,
+        Some(&debug),
+    )
+}
+
+fn advance_main(repo: &RepoRuntime) -> String {
+    fs::write(repo.workspace_root().join("code.rs"), "fn advanced() {}\n").unwrap();
+    let value = repo
+        .local_snapshot_operation_store::<1>(&repo.workspace_root())
+        .unwrap()
+        .create_snapshot("capture-pin", "main", Some("Advance unrelated main"), false)
+        .unwrap();
+    required_string_field(&value, "snapshot_id").unwrap()
+}
+
+#[test]
+fn recovery_without_retained_base_rejects_preview_and_apply_after_owned_removal() {
+    let (temp, repo, pin, edit) = fixture();
+    let base = local_line_head_snapshot_id(&repo, "main").unwrap().unwrap();
+    let started = start(&repo, Some(&pin), &edit, None).unwrap();
+    let name = started["worktree"]["name"].as_str().unwrap();
+    let mut remote = RecoveryRemote::new(&base);
+    for preview in [true, false] {
+        assert_eq!(
+            recover(&repo, &mut remote, "", preview, temp.path()).unwrap()["status"],
+            "already_registered"
+        );
+    }
+    worktree_remove(&repo, &[name.into()], false, true, false, false).unwrap();
+    assert!(!edit.exists());
+    assert!(!worktree_registry_path(&repo, name).exists());
+    let advanced = advance_main(&repo);
+    assert_ne!(advanced, base);
+    let feature = task_feature_line_name("RT-1").unwrap();
+    set_local_line_head(&repo, &feature, Some(&advanced)).unwrap();
+    let lines = list_local_lines(&repo).unwrap();
+    let preview = recover(&repo, &mut remote, "", true, temp.path()).unwrap_err();
+    let apply = recover(&repo, &mut remote, "", false, temp.path()).unwrap_err();
+    assert_eq!(preview, apply);
+    assert!(preview.contains("verified original base Snapshot"));
+    assert_eq!(list_local_lines(&repo).unwrap(), lines);
+    assert!(!edit.exists());
+    assert!(!worktree_registry_path(&repo, name).exists());
+}
+
+#[test]
+fn recovery_revision_keeps_exact_fork_after_main_advances_and_reuses_registration() {
+    let (temp, repo, pin, edit) = fixture();
+    let base = local_line_head_snapshot_id(&repo, "main").unwrap().unwrap();
+    let started = start(&repo, Some(&pin), &edit, None).unwrap();
+    let name = started["worktree"]["name"].as_str().unwrap();
+    worktree_remove(&repo, &[name.into()], false, true, false, false).unwrap();
+    assert_ne!(advance_main(&repo), base);
+    let mut remote = RecoveryRemote::new(&base);
+    let planned = recover(&repo, &mut remote, "RT-1/C-01", true, temp.path()).unwrap();
+    assert_eq!(planned["fork_snapshot_id"], base);
+    let planned_path = PathBuf::from(planned["path"].as_str().unwrap());
+    assert!(!planned_path.exists());
+    let recovered = recover(&repo, &mut remote, "RT-1/C-01", false, temp.path()).unwrap();
+    assert_eq!(recovered["status"], "recovered");
+    assert_eq!(
+        fs::read_to_string(planned_path.join("code.rs")).unwrap(),
+        "fn baseline() {}\n"
+    );
+    let metadata = load_worktree_metadata(&repo, name).unwrap();
+    assert_eq!(metadata["fork_snapshot_id"], base);
+    assert_eq!(metadata["bound_task_id"], "RT-1");
+    assert_eq!(
+        local_line_head_snapshot_id(&repo, &task_feature_line_name("RT-1").unwrap())
+            .unwrap()
+            .as_deref(),
+        Some(base.as_str())
+    );
+    pin_remote_capture_authority(&repo, name, &pin).unwrap();
+    assert_eq!(
+        recover(&repo, &mut remote, "RT-1/C-01", false, temp.path()).unwrap()["status"],
+        "already_registered"
+    );
+}
+
+#[test]
+fn recovery_rejects_missing_revision_base_and_unrelated_authority_without_materialization() {
+    let (temp, repo, _pin, edit) = fixture();
+    let base = local_line_head_snapshot_id(&repo, "main").unwrap().unwrap();
+    let original = RecoveryRemote::new(&base);
+    let mut cases = Vec::new();
+    let mut missing = original.change.clone();
+    missing.as_object_mut().unwrap().remove("fork_snapshot_id");
+    cases.push((original.task.clone(), missing));
+    let mut unavailable = original.change.clone();
+    unavailable["fork_snapshot_id"] = json!("SNP-FFFFFFFFFFFF");
+    cases.push((original.task.clone(), unavailable));
+    for field in ["task_id", "repo_name"] {
+        let mut task = original.task.clone();
+        task[field] = json!("unrelated");
+        cases.push((task, original.change.clone()));
+        let mut change = original.change.clone();
+        change[field] = json!("unrelated");
+        cases.push((original.task.clone(), change));
+    }
+    let lines = list_local_lines(&repo).unwrap();
+    for (task, change) in cases {
+        let mut remote = RecoveryRemote { task, change };
+        let preview = recover(&repo, &mut remote, "RT-1/C-01", true, temp.path()).unwrap_err();
+        let apply = recover(&repo, &mut remote, "RT-1/C-01", false, temp.path()).unwrap_err();
+        assert_eq!(preview, apply);
+        assert_eq!(list_local_lines(&repo).unwrap(), lines);
+        assert!(!edit.exists());
+        assert!(!worktree_registry_path(&repo, "rt-1").exists());
+    }
+}

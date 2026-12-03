@@ -23,9 +23,11 @@ artifact_path() {
 
 cmp "$(artifact_path ait-cli)" "${TEMP_ROOT}/bin/ait"
 cmp "$(artifact_path aitk)" "${TEMP_ROOT}/bin/aitk"
+cmp "$(artifact_path ait-antigravity-sidecar)" "${TEMP_ROOT}/bin/ait-antigravity-sidecar"
 cmp "${BUILD_DIR}/${PROFILE}/ait-cli-metadata.json" "${TEMP_ROOT}/bin/ait-cli-metadata.json"
 test -x "${TEMP_ROOT}/bin/ait"
 test -x "${TEMP_ROOT}/bin/aitk"
+test -x "${TEMP_ROOT}/bin/ait-antigravity-sidecar"
 SEMVER_PATTERN='[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'
 version_output="$("${TEMP_ROOT}/bin/ait" --version)"
 test "$(printf '%s\n' "${version_output}" | wc -l | tr -d ' ')" = 1
@@ -34,6 +36,7 @@ printf '%s\n' "${version_output}" | grep -F '"command":"version"' >/dev/null
 printf '%s\n' "${version_output}" | grep -Eq "\"program\":\"ait\",\"version\":\"${SEMVER_PATTERN}\""
 printf '%s\n' "${version_output}" | grep -F '"outcome":"ok"' >/dev/null
 "${TEMP_ROOT}/bin/aitk" --version | grep -Eq "^aitk ${SEMVER_PATTERN}$"
+"${TEMP_ROOT}/bin/ait-antigravity-sidecar" --version | grep -Eq "^ait-antigravity-sidecar ${SEMVER_PATTERN}$"
 
 WRONG_BUILD_DIR="${TEMP_ROOT}/wrong-build"
 mkdir -p "${WRONG_BUILD_DIR}/${PROFILE}"
@@ -66,7 +69,7 @@ framed_metadata() {
 
 FRAME_TARGET="${TEMP_ROOT}/frame-target"
 mkdir -p "${FRAME_TARGET}/${PROFILE}"
-for name in aitk; do
+for name in aitk ait-antigravity-sidecar; do
   artifact="$(artifact_path "${name}")"
   cp -- "${artifact}" "${FRAME_TARGET}/${PROFILE}/${artifact##*/}"
 done
@@ -79,10 +82,12 @@ EXE_TARGET="${TEMP_ROOT}/exe-target"
 mkdir -p "${EXE_TARGET}/${PROFILE}"
 cp "${cli_artifact}" "${EXE_TARGET}/${PROFILE}/ait-cli.exe"
 cp "$(artifact_path aitk)" "${EXE_TARGET}/${PROFILE}/aitk.exe"
+cp "$(artifact_path ait-antigravity-sidecar)" "${EXE_TARGET}/${PROFILE}/ait-antigravity-sidecar.exe"
 CARGO_TARGET_DIR="${EXE_TARGET}" CARGO_BUILD_BUILD_DIR="${BUILD_DIR}" \
   "${ROOT_DIR}/ait.sh" core install --skip-build --bin-dir "${TEMP_ROOT}/exe-bin"
 cmp "${cli_artifact}" "${TEMP_ROOT}/exe-bin/ait.exe"
 cmp "$(artifact_path aitk)" "${TEMP_ROOT}/exe-bin/aitk.exe"
+cmp "$(artifact_path ait-antigravity-sidecar)" "${TEMP_ROOT}/exe-bin/ait-antigravity-sidecar.exe"
 cmp "${source_metadata}" "${TEMP_ROOT}/exe-bin/ait-cli-metadata.json"
 
 conflicting_metadata="${TEMP_ROOT}/conflicting-metadata.json"

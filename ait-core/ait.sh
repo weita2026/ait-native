@@ -960,6 +960,8 @@ refresh_build_artifact_mtimes() {
     "${target_dir}/${profile_dir}/ait-cli.exe" \
     "${target_dir}/${profile_dir}/aitk" \
     "${target_dir}/${profile_dir}/aitk.exe" \
+    "${target_dir}/${profile_dir}/ait-antigravity-sidecar" \
+    "${target_dir}/${profile_dir}/ait-antigravity-sidecar.exe" \
     "${target_dir}/${profile_dir}/libait_napi.dylib" \
     "${target_dir}/${profile_dir}/libait_napi.so" \
     "${target_dir}/${profile_dir}/ait_napi.dll" \
@@ -1089,8 +1091,9 @@ Usage:
 
 Build and install the ait-core-owned native commands:
 
-  ait-cli            -> ait
-  aitk               -> aitk
+  ait-cli                   -> ait
+  aitk                      -> aitk
+  ait-antigravity-sidecar   -> ait-antigravity-sidecar
 
 The default destination is AIT_NATIVE_BIN_DIR when set, otherwise
 ${XDG_BIN_HOME}/ when set, otherwise ${HOME}/.local/bin. The destination must
@@ -1137,8 +1140,10 @@ EOF
 
   local cli_artifact
   local aitk_artifact
+  local sidecar_artifact
   cli_artifact="$(resolve_native_artifact "${artifact_dir}" ait-cli)"
   aitk_artifact="$(resolve_native_artifact "${artifact_dir}" aitk)"
+  sidecar_artifact="$(resolve_native_artifact "${artifact_dir}" ait-antigravity-sidecar)"
   if ! native_cli_metadata_matches "${cli_artifact}" "${metadata_artifact}"; then
     printf 'CLI metadata is missing or differs from the selected executable: %s\n' "${metadata_artifact}" >&2
     return 2
@@ -1146,13 +1151,17 @@ EOF
 
   local command_suffix=""
   local aitk_suffix=""
+  local sidecar_suffix=""
   if [[ "${cli_artifact}" == *.exe ]]; then
     command_suffix=".exe"
   fi
   if [[ "${aitk_artifact}" == *.exe ]]; then
     aitk_suffix=".exe"
   fi
-  if [[ "${aitk_suffix}" != "${command_suffix}" ]]; then
+  if [[ "${sidecar_artifact}" == *.exe ]]; then
+    sidecar_suffix=".exe"
+  fi
+  if [[ "${aitk_suffix}" != "${command_suffix}" || "${sidecar_suffix}" != "${command_suffix}" ]]; then
     printf 'Native release artifacts use inconsistent executable suffixes.\n' >&2
     return 2
   fi
@@ -1168,6 +1177,7 @@ EOF
 
   if ! install -m 0755 "${cli_artifact}" "${staging_dir}/ait${command_suffix}" ||
     ! install -m 0755 "${aitk_artifact}" "${staging_dir}/aitk${command_suffix}" ||
+    ! install -m 0755 "${sidecar_artifact}" "${staging_dir}/ait-antigravity-sidecar${command_suffix}" ||
     ! install -m 0644 "${metadata_artifact}" "${staging_dir}/ait-cli-metadata.json" ||
     ! native_cli_metadata_matches "${staging_dir}/ait${command_suffix}" "${staging_dir}/ait-cli-metadata.json"; then
     rm -rf -- "${staging_dir}"
@@ -1175,7 +1185,7 @@ EOF
   fi
 
   local command_name
-  for command_name in ait aitk; do
+  for command_name in ait aitk ait-antigravity-sidecar; do
     command_name="${command_name}${command_suffix}"
     if ! mv -f -- "${staging_dir}/${command_name}" "${bin_dir}/${command_name}"; then
       rm -rf -- "${staging_dir}"

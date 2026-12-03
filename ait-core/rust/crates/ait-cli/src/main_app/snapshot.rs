@@ -12,7 +12,7 @@ fn run_snapshot(repo: RepoRuntime, command: SnapshotCommand) -> Result<ExitCode,
                     &crate::binding_services::SnapshotCaptureRequest {
                         reference: args.change_id.clone(),
                         message: args.message.clone(),
-                        resume_snapshot_id: args.resume_snapshot_id.clone(),
+                        resume_snapshot_id: args.resume_commit_id.clone(),
                     },
                 )?
             };

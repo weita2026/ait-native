@@ -1,3 +1,6 @@
+#[cfg(not(unix))]
+#[path = "support/cli_binary.rs"]
+mod cli_binary;
 #[path = "support/native_home.rs"]
 mod native_home;
 #[cfg(not(unix))]
@@ -9,12 +12,24 @@ mod team_fixture;
 use assert_cmd::prelude::*;
 use std::process::Command;
 #[cfg(unix)]
-use team_fixture::cli_result as result_reader;
+use team_fixture::{cli_binary, cli_result as result_reader};
 use tempfile::TempDir;
 
 fn cargo_bin() -> Command {
-    let mut c = Command::cargo_bin("ait-cli").unwrap();
-    c.env("CODEX_HOME", native_home::path());
+    let mut c = Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")));
+    c.env("CODEX_HOME", native_home::path())
+        .env_remove("CODEX_THREAD_ID")
+        .env_remove("CODEX_SESSION_ID")
+        .env_remove("CLAUDE_CODE_HOST_SESSION_ID")
+        .env_remove("OPENCODE_SESSION_ID")
+        .env_remove("OPENCODE")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_AGENT")
+        .env_remove("ANTIGRAVITY_LS_ADDRESS")
+        .env_remove("ANTIGRAVITY_CSRF_TOKEN")
+        .env_remove("ANTIGRAVITY_PROJECT_ID")
+        .env_remove("ANTIGRAVITY_APP_DATA_DIR")
+        .env_remove("ANTIGRAVITY_EXECUTABLE_DATA_DIR");
     c
 }
 

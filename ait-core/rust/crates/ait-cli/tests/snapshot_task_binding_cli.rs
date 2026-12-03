@@ -6,6 +6,8 @@ mod native_home;
 mod result_reader;
 #[path = "support/workflow_process.rs"]
 mod workflow_process;
+#[path = "support/workflow_repository.rs"]
+mod workflow_repository;
 use ait_cli::runtime::RepoRuntime;
 use ait_core::task_store::TaskStore;
 use ait_core::task_workflow_store_traits::TaskWorkflowChangeCreator;
@@ -16,12 +18,14 @@ use std::process::{Command, Output};
 use tempfile::TempDir;
 
 fn run(root: &Path, args: &[&str]) -> Output {
-    Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")))
+    let mut command = Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")));
+    command
         .env("CODEX_HOME", native_home::path())
         .current_dir(root)
-        .args(args)
-        .output()
-        .unwrap()
+        .args(args);
+    let output = command.output().unwrap();
+    cli_binary::capture(&command, &output);
+    output
 }
 
 fn json(root: &Path, args: &[&str]) -> Value {
@@ -40,7 +44,11 @@ fn initialized() -> (TempDir, PathBuf) {
     let temp = TempDir::new().unwrap();
     let root = temp.path().canonicalize().unwrap().join("repo");
     fs::create_dir(&root).unwrap();
-    json(&root, &["init"]);
+    if workflow_repository::has_cli_override() {
+        json(&root, &["init"]);
+    } else {
+        workflow_repository::initialize(&root).unwrap();
+    }
     json(
         &root,
         &["config", "set", "--user-name", "snapshot-regression"],
@@ -712,8 +720,8 @@ fn ordinary_task_text_workflow_needs_no_change_and_creates_none() {
     assert!(!edit.exists());
     let task_record = json(&root, &["task", "show", &task, "--local"]);
     assert_eq!(
-        task_record["local_finish"]["landed_snapshot_id"],
-        result_reader::native_id(frozen["commit_id"].as_str().unwrap())
+        task_record["local_finish"]["result_commit_id"],
+        frozen["commit_id"]
     );
     assert!(task_record["local_finish"]["change_ref"].is_null());
     let audit = json(&root, &["task", "audit", &task, "--local"]);
@@ -1259,7 +1267,7 @@ fn automatic_admission_compacts_exact_cohort_preserves_acceptance_and_cursors_on
     let published_task = json(&root, &["task", "show", "LCT-0003", "--local"]);
     assert_eq!(published_task["published_task_id"], "RCT-0982");
     let task = json(&root, &["task", "show", "LCT-0001", "--local"]);
-    let accepted = task["local_finish"]["landed_snapshot_id"].as_str().unwrap();
+    let accepted = task["local_finish"]["result_commit_id"].as_str().unwrap();
     let blame = json(&root, &["blame", "source.rs", "--snapshot", accepted]);
     assert_eq!(
         result_reader::blame_hunk_at(&blame, 1)["task_id"],
@@ -1958,8 +1966,8 @@ fn clean_noop_finish_and_cancellation_keep_distinct_terminal_outcomes() {
     assert_eq!(finish["task_status"], "completed");
     assert!(!edit.exists());
     assert_eq!(
-        finish["local_finish"]["pre_land_target_snapshot_id"],
-        finish["local_finish"]["landed_snapshot_id"]
+        finish["local_finish"]["pre_finish_target_commit_id"],
+        finish["local_finish"]["result_commit_id"]
     );
     let canceled_edit = parent.join("canceled");
     let canceled = quick_initial(&root, &canceled_edit, "Canceled initial work");

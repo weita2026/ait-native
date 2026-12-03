@@ -320,3 +320,39 @@ fn new_init_four_seats_and_repeated_enable_preserve_newton() {
             .success());
     }
 }
+
+#[test]
+fn disabling_agent_teams_preserves_machine_shared_gemini_sidecar_config() {
+    let temp = fixture();
+    let fake_home = tempfile::tempdir().unwrap();
+    let config_dir = fake_home.path().join(".gemini/config");
+    let sidecar_dir = config_dir.join("sidecars/ait-contacts-bridge");
+    std::fs::create_dir_all(&sidecar_dir).unwrap();
+    let config_path = config_dir.join("config.json");
+    let sidecar_path = sidecar_dir.join("sidecar.json");
+    let original_config =
+        "{\"sidecars\":{\"ait-contacts-bridge\":{\"enabled\":true}},\"theme\":\"dark\"}\n";
+    let original_sidecar = "{\"command\":\"/usr/local/bin/ait-antigravity-sidecar\"}\n";
+    std::fs::write(&config_path, original_config).unwrap();
+    std::fs::write(&sidecar_path, original_sidecar).unwrap();
+
+    let output = command(&temp)
+        .env("HOME", fake_home.path())
+        .args(["config", "set", "--agent-teams", "disabled"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&config_path).unwrap(),
+        original_config
+    );
+    assert_eq!(
+        std::fs::read_to_string(&sidecar_path).unwrap(),
+        original_sidecar
+    );
+}

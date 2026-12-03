@@ -322,6 +322,33 @@ def test_installed_release_smoke_accepts_matching_core_and_metadata() -> None:
     exec(adapter["installed_smoke_code"]("1.2.1"), {})
 
 
+def test_installed_industry_defaults_match_core_and_preserve_local_overrides(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    initialized = payload(root, "init")
+    synchronization = initialized["agent_team_bootstrap"]["synchronization"]
+    assert synchronization["contacts"]["entry_count"] == 100
+    templates = (Path(__file__).resolve().parents[1] / ".ait-external/ait-core/rust/crates/ait-cli"
+                 / "resources/team_templates")
+    role_inputs = list((templates / "roles").glob("*.md.in"))
+    assert len(role_inputs) == 82 and {int(path.name.split("_", 1)[0]) for path in role_inputs} == set(range(82))
+    profiles = list((templates / "industries").glob("*.md.in"))
+    assert len([path for path in profiles if path.name != "README.md.in"]) == 9
+    for group in ("roles", "industries", "company_roles"):
+        for source in (templates / group).glob("*.md.in"):
+            installed = root / "docs" / group / source.name.removesuffix(".in")
+            assert installed.read_bytes() == source.read_bytes(), source.name
+    role = next((root / "docs/roles").glob("60_*.md"))
+    industry = root / "docs/industries/media.md"
+    custom_role = role.read_text(encoding="utf-8") + "\nSDK local role priority.\n"
+    custom_industry = industry.read_text(encoding="utf-8") + "\nSDK local industry selection.\n"
+    role.write_text(custom_role, encoding="utf-8")
+    industry.write_text(custom_industry, encoding="utf-8")
+    payload(root, "init")
+    assert role.read_text(encoding="utf-8") == custom_role
+    assert industry.read_text(encoding="utf-8") == custom_industry
+
+
 @pytest.mark.parametrize("mismatch", ["version", "metadata"])
 def test_installed_release_smoke_rejects_mismatched_core_or_metadata(
     monkeypatch: pytest.MonkeyPatch, mismatch: str,
@@ -426,7 +453,9 @@ def test_installed_bound_task_capture_finish_and_native_presentations(tmp_path: 
     (edit / "result.txt").write_text("native service applied\n")
     captured = v2_payload(edit, "commit.create", "snapshot", "create", task, "--message", "Capture Python fixture")
     commit = captured["commit_id"]
-    shown = v2_payload(edit, "commit.show", "commit", "show", commit)
+    summary = v2_payload(edit, "commit.show", "commit", "show", commit)
+    assert "files" not in summary and summary["commit_id"] == commit
+    shown = v2_payload(edit, "commit.show", "commit", "show", commit, "--files")
     assert shown["commit_id"] == commit
     assert shown["files"]
     for selector in ("--commit", "--snapshot"):
@@ -587,9 +616,11 @@ def test_installed_tasks_preserve_the_admitted_branch_through_finish_and_retry(t
                         "--message", "Alpha source")
     assert closed["target_branch"] == "alpha"
     assert closed["binding"]["target_branch_id"] == alpha["branch_id"]
-    assert closed["local_finish"]["target_line"] == "alpha"
-    assert closed["local_finish"]["target_line_id"] == alpha["branch_id"]
-    assert closed["local_finish"]["landed_snapshot_id"] == "SNP-" + closed["result_commit_id"][4:]
+    assert closed["local_finish"]["target_branch"] == "alpha"
+    assert closed["local_finish"]["target_branch_id"] == alpha["branch_id"]
+    assert "target_line" not in closed["local_finish"] and "target_line_id" not in closed["local_finish"]
+    assert closed["local_finish"]["result_commit_id"] == closed["result_commit_id"]
+    assert "landed_snapshot_id" not in closed["local_finish"]
     assert v2_payload(root, "branch.show", "branch", "show", "main")["head_commit_id"] == base
     assert v2_payload(root, "branch.show", "branch", "show", "alpha")["head_commit_id"] == closed["result_commit_id"]
 
@@ -737,7 +768,8 @@ def test_installed_partial_finish_keeps_receipt_and_recovers_without_another_com
     assert finished["execution_status"] == "applied"
     assert finished["post_finish_hooks"]["status"] == "failed"
     commit_id = finished["result_commit_id"]
-    assert finished["post_finish_hooks"]["current_head_snapshot_id"] == "SNP-" + commit_id[4:]
+    assert finished["post_finish_hooks"]["current_head_commit_id"] == commit_id
+    assert "current_head_snapshot_id" not in finished["post_finish_hooks"]
     history = v2_payload(root, "commit.list", "commit", "list", "--all")["items"]
     repeated = v2_payload(root, "task.finish", "task", "finish", task, "--local")
     assert repeated["result_commit_id"] == commit_id and repeated["execution_status"] == "already_landed"
@@ -763,9 +795,20 @@ def remote_fixture():
                 body = data
             observed.append((self.command, self.path, body))
             status = 200
-            if self.command == "GET" and self.path == prefix:
+            if self.command == "GET" and self.path == "/v1/handshake":
+                response = {"ready": True, "authority_backend": "binary_v0",
+                            "contract_version": "ait.agent_server_protocol.v2",
+                            "ci_capabilities": {"repository_pack_storage": {
+                                "contract": "ait.repository.pack_storage.v1", "supported": True},
+                                "remote_sync_capabilities": {"zstd_pack_bulk": True,
+                                    "zstd_pack_bulk_download": True, "snapshot_dag_v2": True}}}
+            elif self.command == "GET" and self.path == prefix:
                 response = {"repository": {"repository_index": 7, "repository_name": "binding-fixture",
                             "namespace": "", "policy_flags": 0, "tombstoned": False}}
+                if "task" in state:
+                    response["repository"]["snapshot_capture_binding_contract"] = "ait.snapshot_capture_binding.v2"
+            elif self.command == "GET" and self.path == prefix + "/tasks/RPT-1" and "task" in state:
+                response = state["task"]
             elif self.command == "POST" and self.path == "/v1/native/repository-authorities":
                 assert body["user_name"] == "Python binding fixture"
                 response = {"repository": {"repository_index": 7}, "actor_key_index": 0}
@@ -812,6 +855,68 @@ def remote_fixture():
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def test_installed_remote_recovery_preserves_missing_base_authority_error(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    initialize(root)
+    with remote_fixture() as (url, observed, state):
+        state["task"] = {"task_id": "RPT-1", "repo_name": "binding-fixture", "status": "active",
+                         "current_patchset_id": None, "successful_land": None}
+        configuration = root / ".ait/config.json"
+        config = json.loads(configuration.read_text())
+        config.update(repo_name="binding-fixture", repository_index=7, id_namespace_prefix="", default_remote="origin",
+                      remotes={"origin": {"remote_id": 1, "url": url, "repo_name": "binding-fixture",
+                                          "created_at": "2026-12-03T00:00:00Z"}})
+        configuration.write_text(json.dumps(config))
+        registrations = sorted((root / ".ait/worktrees").glob("*.json"))
+        aliases = sorted((root / ".ait-worktree-links").glob("*"))
+        results = []
+        for dry_run in (True, False):
+            request = {"task_id": "RPT-1", "remote_name": "origin", "dry_run": dry_run}
+            native = NativeRuntime().call("cli_worktree_recover_task", str(root), request)
+            arguments = ["worktree", "recover-task", "RPT-1", "--remote", "origin"]
+            if dry_run:
+                arguments.append("--dry-run")
+            result = json.loads(run(root, *arguments, status=1).stdout)
+            assert native["exit_code"] == 1 and result == native["result"]
+            assert result["command"] == "worktree.recover-task" and result["outcome"] == "error"
+            assert "verified original base Snapshot" in result["error"]["message"]
+            results.append(result)
+        assert results[0] == results[1]
+        assert sorted((root / ".ait/worktrees").glob("*.json")) == registrations
+        assert sorted((root / ".ait-worktree-links").glob("*")) == aliases
+        assert sum(path.endswith("/tasks/RPT-1") for _, path, _ in observed) == 4
+        assert all(method == "GET" for method, _, _ in observed)
+
+
+def test_installed_recreate_retains_registered_task_and_owned_commit(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    initialize(root)
+    card = root / "docs/sprints/recreate.md"
+    card.parent.mkdir(parents=True, exist_ok=True)
+    card.write_text("# Recreate [plan-ref: binding/recreate]\n\n"
+                    "- [ ] Restore checkout. [ref: binding/restore]\n", encoding="utf-8")
+    edit = tmp_path / "edit"
+    started = v2_payload(root, "task.start", "task", "start", "--local", "--edit-root", str(edit),
+                         "--intent", "Restore the registered owned commit",
+                         "--from", "docs/sprints/recreate.md#binding/restore")
+    task, name = started["task_id"], started["worktree"]["name"]
+    (edit / "owned.txt").write_text("exact owned source\n", encoding="utf-8")
+    commit = v2_payload(edit, "commit.create", "commit", task, "-m", "Capture owned source")["commit_id"]
+    edit.rename(tmp_path / "lost-checkout")
+    preview = json.loads(run(root, "worktree", "recreate", name, "--dry-run").stdout)
+    native = NativeRuntime().call("cli_worktree_recreate", str(root), {"name": name, "dry_run": True})
+    assert native["exit_code"] == 0 and preview == native["result"]
+    assert not edit.exists()
+    assert preview["data"]["recreate"]["candidate"]["commit_id"] == commit
+    restored = v2_payload(root, "worktree.recreate", "worktree", "recreate", name)
+    assert restored["bound_task_id"] == task and restored["head_commit_id"] == commit
+    assert restored["workspace_status_after"] == "clean"
+    assert (edit / "owned.txt").read_text(encoding="utf-8") == "exact owned source\n"
+    shown = payload(root, "worktree", "show", name)
+    assert shown["bound_task_id"] == task
+    assert shown["fork_commit_id"] == started["worktree"]["fork_commit_id"]
 
 
 def test_installed_remote_plan_publication_error_and_recovery(tmp_path: Path) -> None:

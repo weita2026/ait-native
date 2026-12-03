@@ -1,6 +1,54 @@
 use super::*;
 use crate::init_surface::{init_repo, InitRequest};
 use tempfile::TempDir;
+
+#[test]
+fn damaged_pack_fails_before_pool_templates_or_provenance_are_written() {
+    use ait_core::binary_db::BinaryDb;
+    let temp = TempDir::new().unwrap();
+    init_repo(&InitRequest {
+        root: temp.path().to_path_buf(),
+        name: Some("damaged-pack".into()),
+        default_line: "main".into(),
+        policy_profile: "prototype".into(),
+        default_author_mode: "ai_with_human_review".into(),
+        default_model: None,
+        repair_existing: false,
+    })
+    .unwrap();
+    let repo = RepoRuntime::discover_from_path(temp.path()).unwrap();
+    let root = repo.authoritative_repo_root();
+    let authority = repo
+        .binary_db_stores::<1>()
+        .local_db()
+        .authority_root()
+        .as_path()
+        .to_path_buf();
+    let damaged = crate::team_template_resources::damaged_for_test();
+    let packed = include_bytes!(concat!(env!("OUT_DIR"), "/team_templates.zst"));
+    let decoded = zstd::bulk::decompress(packed, 4 * 1024 * 1024).unwrap();
+    let mut value: serde_json::Value = serde_json::from_slice(&decoded).unwrap();
+    value["seeds"]["agents.bin"][8] = 255.into();
+    let raw = serde_json::to_vec(&value).unwrap();
+    let bytes = zstd::bulk::compress(&raw, 3).unwrap();
+    let mismatched = crate::team_template_resources::test_resource(&bytes, &raw);
+    for resource in [&damaged, &mismatched, &mismatched] {
+        let error = synchronize_assets_with_resource(&repo, resource).unwrap_err();
+        assert!(
+            error.contains("resource checksum") || error.contains("Invalid packaged pool seed")
+        );
+        for leaf in ["agents.bin", "agents_payload.bin"] {
+            assert!(!authority.join(leaf).exists());
+        }
+        let paths: Vec<String> =
+            serde_json::from_str(include_str!("../../resources/team_templates/manifest.json"))
+                .unwrap();
+        for path in paths {
+            assert!(!root.join("docs").join(path).is_file());
+        }
+        assert!(!root.join(".ait/team-session-bootstrap").exists());
+    }
+}
 #[derive(Default)]
 struct Host {
     creates: usize,
@@ -94,7 +142,7 @@ impl SessionHost for Host {
 #[test]
 fn deferred_provider_bindings_cannot_reuse_codex_role_evidence_or_preparation() {
     for executable in ["claude", "opencode"] {
-        let (_temp, repo) = fixture();
+        let (_temp, repo) = workflow_fixture();
         let before = sessions::current(&repo, 2).unwrap();
         let role = roles::load(&repo, 1).unwrap();
         single_team::assign_for_executable(
@@ -162,11 +210,75 @@ fn deferred_provider_bindings_cannot_reuse_codex_role_evidence_or_preparation() 
     }
 }
 
+#[test]
+fn codex_pm_seat_preserves_foreign_binding_metadata_without_taking_its_owner() {
+    let (_temp, repo) = workflow_fixture();
+    let db = repo.binary_db_stores::<1>().local_db();
+    let before = single_team::read(&db).unwrap();
+    single_team::assign_for_executable(
+        &db,
+        9,
+        &before[9],
+        0,
+        "local_11111111-1111-4111-8111-111111111111",
+        Path::new("claude"),
+    )
+    .unwrap();
+    assert!(preserve_session_state(&repo, &Owner::Codex)
+        .unwrap()
+        .is_none());
+    codex_pm_seat(&repo).unwrap();
+    assert!(preserve_session_state(&repo, &Owner::Any)
+        .unwrap()
+        .is_some());
+    let current = single_team::read(&db).unwrap();
+    single_team::assign_for_executable(
+        &db,
+        0,
+        &current[0],
+        0,
+        "local_22222222-2222-4222-8222-222222222222",
+        Path::new("claude"),
+    )
+    .unwrap();
+    let saved = single_team::read(&db).unwrap();
+    assert!(codex_pm_seat(&repo)
+        .unwrap_err()
+        .contains("Agent 0 (Newton) belongs to Claude"));
+    assert_eq!(single_team::read(&db).unwrap(), saved);
+}
+
 pub(crate) fn role_context(repo: &RepoRuntime, index: u32, role: u32) -> String {
     sessions::context(repo, index, &roles::load(repo, role).unwrap()).unwrap()
 }
 
 pub(crate) fn fixture() -> (TempDir, RepoRuntime) {
+    let (temp, repo) = fixture_repository();
+    roles::initialize(&repo).unwrap();
+    single_team::ensure_pool(&repo.binary_db_stores::<1>().local_db()).unwrap();
+    (temp, repo)
+}
+
+/// Session/provider protocol tests need live workflow Plans and the normal roster, but
+/// do not exercise installation of the industry catalog. Keep bootstrap,
+/// upgrade, preservation and recovery tests on the complete fixture above.
+pub(crate) fn workflow_fixture() -> (TempDir, RepoRuntime) {
+    use ait_core::plan_sync_execution::execute_plan_sync_command_request_json;
+    let (temp, repo) = fixture_repository();
+    let root = repo.authoritative_repo_root();
+    fs::create_dir_all(root.join("docs/roles")).unwrap();
+    for (name, body) in crate::role_templates::current().unwrap() {
+        fence(&root.join("docs/roles").join(name), body).unwrap();
+    }
+    let request = json!({"root_path":root,"repo_name":repo.repo_name(),"target":"docs/roles","local":true,
+        "created_by":repo.actor_identity(),"plan_storage":repo.plan_binary_db_storage_request::<1>().unwrap()});
+    let result = execute_plan_sync_command_request_json(&request.to_string()).unwrap();
+    assert_eq!(result["status"], "ok");
+    single_team::ensure_pool(&repo.binary_db_stores::<1>().local_db()).unwrap();
+    (temp, repo)
+}
+
+fn fixture_repository() -> (TempDir, RepoRuntime) {
     let temp = TempDir::new().unwrap();
     init_repo(&InitRequest {
         root: temp.path().to_path_buf(),
@@ -179,9 +291,25 @@ pub(crate) fn fixture() -> (TempDir, RepoRuntime) {
     })
     .unwrap();
     let repo = RepoRuntime::discover_from_path(temp.path()).unwrap();
-    roles::initialize(&repo).unwrap();
-    single_team::ensure_pool(&repo.binary_db_stores::<1>().local_db()).unwrap();
     (temp, repo)
+}
+
+#[test]
+fn provider_fixture_keeps_live_current_plans_and_the_complete_unbound_roster() {
+    let (_temp, repo) = workflow_fixture();
+    let root = repo.authoritative_repo_root();
+    assert_eq!(roles::paths(&root).unwrap().len(), 4);
+    for (index, (name, body)) in crate::role_templates::current().unwrap().iter().enumerate() {
+        let role = roles::load(&repo, index as u32).unwrap();
+        assert_eq!(role.path, format!("docs/roles/{name}"));
+        assert_eq!(role.body, *body);
+    }
+    let agents = single_team::read(&repo.binary_db_stores::<1>().local_db()).unwrap();
+    assert_eq!(agents.len(), single_team::ROSTER.len());
+    for (agent, name) in agents.iter().zip(single_team::ROSTER) {
+        assert_eq!(agent.name, name);
+        assert!(!agent.archived && agent.role.is_none() && agent.session.is_empty());
+    }
 }
 
 #[test]
@@ -327,7 +455,7 @@ impl SessionHost for CallerHost {
 }
 
 fn former_owner_fixture(state: &'static str) -> (TempDir, RepoRuntime, CallerHost) {
-    let (temp, repo) = fixture();
+    let (temp, repo) = workflow_fixture();
     let before = sessions::current(&repo, 0).unwrap();
     single_team::assign(
         &repo.binary_db_stores::<1>().local_db(),
@@ -590,7 +718,7 @@ fn caller_activation_requires_role_ack_and_metadata_then_reuses_without_full_rol
 
 #[test]
 fn interrupted_caller_ack_recovers_committed_binding_without_repeating_role() {
-    let (_temp, repo) = fixture();
+    let (_temp, repo) = workflow_fixture();
     let mut host = CallerHost::new(&repo);
     let offer = activation::prepare(&repo, &mut host, Some("caller")).unwrap();
     host.apply_actions(&offer);
@@ -616,7 +744,7 @@ fn interrupted_caller_ack_recovers_committed_binding_without_repeating_role() {
 #[test]
 fn folder_title_offers_from_the_previous_version_are_rejected_and_reconciled() {
     for phase in ["offered", "acknowledged"] {
-        let (_temp, repo) = fixture();
+        let (_temp, repo) = workflow_fixture();
         let mut host = CallerHost::new(&repo);
         let offer = activation::prepare(&repo, &mut host, Some("caller")).unwrap();
         let root = repo.authoritative_repo_root();
@@ -672,7 +800,7 @@ fn folder_title_offers_from_the_previous_version_are_rejected_and_reconciled() {
 
 #[test]
 fn pending_caller_prevents_duplicate_fallback_and_foreign_or_owned_adoption() {
-    let (_temp, repo) = fixture();
+    let (_temp, repo) = workflow_fixture();
     let mut host = CallerHost::new(&repo);
     activation::prepare(&repo, &mut host, Some("caller")).unwrap();
     assert_eq!(
@@ -683,7 +811,7 @@ fn pending_caller_prevents_duplicate_fallback_and_foreign_or_owned_adoption() {
     assert!(sessions::ensure_with_host(&repo, &mut host, 0, None)
         .unwrap_err()
         .contains("activation"));
-    let (_temp, repo) = fixture();
+    let (_temp, repo) = workflow_fixture();
     let db = repo.binary_db_stores::<1>().local_db();
     let agents = single_team::read(&db).unwrap();
     single_team::assign(&db, 2, &agents[2], 1, "caller").unwrap();
@@ -702,13 +830,13 @@ fn invalid_caller_is_never_replaced_and_different_owner_is_exposed() {
         ("status", json!({"type":"unknown"})),
         ("id", json!("missing")),
     ] {
-        let (_temp, repo) = fixture();
+        let (_temp, repo) = workflow_fixture();
         let mut host = CallerHost::new(&repo);
         host.metadata[field] = value;
         assert!(activation::prepare(&repo, &mut host, Some("caller")).is_err());
         assert!(sessions::current(&repo, 0).unwrap().session.is_empty());
     }
-    let (_temp, repo) = fixture();
+    let (_temp, repo) = workflow_fixture();
     let mut host = CallerHost::new(&repo);
     let offer = activation::prepare(&repo, &mut host, Some("caller")).unwrap();
     host.apply_actions(&offer);
@@ -726,7 +854,7 @@ fn invalid_caller_is_never_replaced_and_different_owner_is_exposed() {
 }
 #[test]
 fn four_seats_newton_only_dynamic_assignment_and_same_id_reuse() {
-    let (_temp, repo) = fixture();
+    let (_temp, repo) = workflow_fixture();
     let mut host = Host::default();
     assert_eq!(directory(&repo).unwrap()["actual_member_count"], 4);
     let lead = sessions::ensure_with_host(&repo, &mut host, 0, None).unwrap();
@@ -763,7 +891,7 @@ fn four_seats_newton_only_dynamic_assignment_and_same_id_reuse() {
 }
 #[test]
 fn uncertain_prepare_and_session_uniqueness_preserve_bindings() {
-    let (_temp, repo) = fixture();
+    let (_temp, repo) = workflow_fixture();
     let mut host = Host {
         fail_prepare: true,
         ..Default::default()
@@ -783,7 +911,7 @@ fn uncertain_prepare_and_session_uniqueness_preserve_bindings() {
 }
 #[test]
 fn automatic_missing_recovery_reuses_valid_binding_and_does_not_increase_members() {
-    let (_temp, repo) = fixture();
+    let (_temp, repo) = workflow_fixture();
     let mut host = Host::default();
     let first = sessions::ensure_with_host(&repo, &mut host, 3, Some(1)).unwrap();
     let id = first["session_id"].as_str().unwrap();
@@ -798,7 +926,7 @@ fn automatic_missing_recovery_reuses_valid_binding_and_does_not_increase_members
 }
 #[test]
 fn disabled_directory_reads_no_agent_data_and_legacy_modes_have_local_defaults() {
-    let (_temp, mut repo) = fixture();
+    let (_temp, mut repo) = workflow_fixture();
     repo.config.insert("agent_teams".into(), json!(false));
     assert_eq!(directory(&repo).unwrap()["members"], json!([]));
     for mode in ["solo_local", "solo_remote", "team_remote"] {
@@ -812,7 +940,7 @@ fn disabled_directory_reads_no_agent_data_and_legacy_modes_have_local_defaults()
 
 #[test]
 fn collaboration_is_delivered_only_in_the_selected_complete_role() {
-    let (_temp, repo) = fixture();
+    let (_temp, repo) = workflow_fixture();
     let shared = fs::read_to_string(repo.authoritative_repo_root().join("AGENTS.md")).unwrap();
     assert!(!shared.contains("Newton"));
     assert!(!shared.contains("<scope-args>"));
@@ -898,7 +1026,7 @@ fn two_same_role_sessions_reload_and_confirmed_retry_does_not_reinject() {
 
 #[test]
 fn operation_lock_excludes_parallel_provisioning() {
-    let (_temp, repo) = fixture();
+    let (_temp, repo) = workflow_fixture();
     let (_path, _lock) = operation_lock(&repo.authoritative_repo_root()).unwrap();
     let result = ensure(&repo, 3, Some(1));
     assert_eq!(result["status"], "pending");
@@ -911,7 +1039,7 @@ fn operation_lock_excludes_parallel_provisioning() {
 
 #[test]
 fn registration_enables_einstein_without_automatic_creation() {
-    let (_temp, repo) = fixture();
+    let (_temp, repo) = workflow_fixture();
     let path = repo.ait_dir.join("config.json");
     let mut config = repo.config.clone();
     config.insert("repository_index".into(), json!(7));
@@ -934,7 +1062,7 @@ fn registration_enables_einstein_without_automatic_creation() {
 
 #[test]
 fn corrupt_operation_evidence_blocks_without_repeated_creation_or_injection() {
-    let (_temp, repo) = fixture();
+    let (_temp, repo) = workflow_fixture();
     let mut host = Host::default();
     sessions::ensure_with_host(&repo, &mut host, 3, Some(1)).unwrap();
     let before = single_team::read(&repo.binary_db_stores::<1>().local_db()).unwrap();
@@ -953,7 +1081,7 @@ fn corrupt_operation_evidence_blocks_without_repeated_creation_or_injection() {
 
 #[test]
 fn finish_handoff_reads_current_local_coordinator_binding_for_both_scopes() {
-    let (_temp, repo) = fixture();
+    let (_temp, repo) = workflow_fixture();
     let mut host = Host::default();
     sessions::ensure_with_host(&repo, &mut host, 0, None).unwrap();
     let db = repo.binary_db_stores::<1>().local_db();
@@ -982,7 +1110,7 @@ fn finish_handoff_reads_current_local_coordinator_binding_for_both_scopes() {
 
 #[test]
 fn known_creation_reply_retries_same_candidate_without_new_creation() {
-    let (_temp, repo) = fixture();
+    let (_temp, repo) = workflow_fixture();
     let mut host = Host {
         fail_create_after_receipt: true,
         ..Default::default()
@@ -1011,7 +1139,7 @@ fn unknown_creation_reply_stays_blocked_without_duplicate() {
 
 #[test]
 fn missing_pending_candidate_can_recover_after_unknown_injection() {
-    let (_temp, repo) = fixture();
+    let (_temp, repo) = workflow_fixture();
     let mut host = Host {
         fail_prepare: true,
         ..Default::default()
@@ -1031,7 +1159,7 @@ fn missing_pending_candidate_can_recover_after_unknown_injection() {
 
 #[test]
 fn failed_bound_recovery_keeps_original_until_missing_replacement_is_recovered() {
-    let (_temp, repo) = fixture();
+    let (_temp, repo) = workflow_fixture();
     let mut host = Host::default();
     sessions::ensure_with_host(&repo, &mut host, 3, Some(1)).unwrap();
     host.ids.clear();
@@ -1053,7 +1181,7 @@ fn failed_bound_recovery_keeps_original_until_missing_replacement_is_recovered()
 
 #[test]
 fn reappearing_original_blocks_commit_and_loaded_replacement_retries_once() {
-    let (_temp, repo) = fixture();
+    let (_temp, repo) = workflow_fixture();
     let mut host = Host::default();
     sessions::ensure_with_host(&repo, &mut host, 3, Some(1)).unwrap();
     host.ids.clear();
@@ -1079,7 +1207,7 @@ fn reappearing_original_blocks_commit_and_loaded_replacement_retries_once() {
 
 #[test]
 fn changed_binding_during_preparation_is_never_overwritten() {
-    let (_temp, repo) = fixture();
+    let (_temp, repo) = workflow_fixture();
     let mut host = Host::default();
     sessions::ensure_with_host(&repo, &mut host, 3, Some(1)).unwrap();
     host.ids.clear();
@@ -1104,7 +1232,7 @@ fn changed_binding_during_preparation_is_never_overwritten() {
 
 #[test]
 fn pending_candidate_owned_by_another_agent_is_not_injected_or_bound() {
-    let (_temp, repo) = fixture();
+    let (_temp, repo) = workflow_fixture();
     let mut host = Host::default();
     sessions::ensure_with_host(&repo, &mut host, 2, None).unwrap();
     let op = repo.root.join(".ait/team-session-bootstrap");
@@ -1123,7 +1251,7 @@ fn pending_candidate_owned_by_another_agent_is_not_injected_or_bound() {
 
 #[test]
 fn bound_recovery_in_another_native_store_preserves_all_evidence() {
-    let (_temp, repo) = fixture();
+    let (_temp, repo) = workflow_fixture();
     let mut host = Host::default();
     sessions::ensure_with_host(&repo, &mut host, 3, Some(1)).unwrap();
     host.ids.clear();
@@ -1142,7 +1270,7 @@ fn bound_recovery_in_another_native_store_preserves_all_evidence() {
 
 #[test]
 fn loaded_assignment_without_pending_fence_is_committed_without_reinjection() {
-    let (_temp, repo) = fixture();
+    let (_temp, repo) = workflow_fixture();
     let op = repo.root.join(".ait/team-session-bootstrap");
     fs::create_dir_all(&op).unwrap();
     fs::write(op.join("agent-3.host"), "fake-home").unwrap();
@@ -1161,7 +1289,7 @@ fn loaded_assignment_without_pending_fence_is_committed_without_reinjection() {
 
 #[test]
 fn reappearing_retired_pending_candidate_blocks_initial_commit_and_retries() {
-    let (_temp, repo) = fixture();
+    let (_temp, repo) = workflow_fixture();
     let mut host = Host {
         fail_prepare: true,
         ..Default::default()
@@ -1220,7 +1348,7 @@ fn role_head_change_during_preparation_blocks_commit_and_does_not_duplicate() {
 
 #[test]
 fn changed_binding_during_reuse_is_reported_without_stale_success() {
-    let (_temp, repo) = fixture();
+    let (_temp, repo) = workflow_fixture();
     let mut host = Host::default();
     sessions::ensure_with_host(&repo, &mut host, 3, Some(1)).unwrap();
     let root = repo.root.clone();
@@ -1242,7 +1370,7 @@ fn changed_binding_during_reuse_is_reported_without_stale_success() {
 
 #[test]
 fn interrupted_retirement_cannot_switch_native_stores() {
-    let (_temp, repo) = fixture();
+    let (_temp, repo) = workflow_fixture();
     let op = repo.root.join(".ait/team-session-bootstrap");
     fs::create_dir_all(&op).unwrap();
     fs::write(op.join("agent-3.host"), "different-store").unwrap();
@@ -1275,7 +1403,7 @@ fn disabling_teams_preserves_solo_guidance_roles_bindings_and_unfinished_tasks()
         sessions::ensure_with_host(&repo, &mut host, 3, Some(1)).unwrap();
         let agents = single_team::read(&repo.binary_db_stores::<1>().local_db()).unwrap();
         let loaded = sessions::loaded_receipt(&repo.root, 3).unwrap();
-        let roles = crate::role_templates::CURRENT.map(|(name, _)| {
+        let roles = crate::role_templates::current().unwrap().map(|(name, _)| {
             let path = repo.root.join("docs/roles").join(name);
             let body = fs::read_to_string(&path).unwrap();
             (path, body)
@@ -1384,9 +1512,56 @@ fn disabling_teams_preserves_solo_guidance_roles_bindings_and_unfinished_tasks()
 }
 
 #[test]
+fn exact_previous_defaults_upgrade_without_provenance_and_preserve_a_cached_customization() {
+    let (_temp, repo) = fixture();
+    let previous: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+        "../../tests/fixtures/team_role_defaults_before_duties.json"
+    ))
+    .unwrap();
+    let receipt = repo.root.join(".ait/team-session-bootstrap/role-defaults");
+    for file in &previous {
+        fs::write(
+            repo.root.join("docs").join(file["path"].as_str().unwrap()),
+            file["body"].as_str().unwrap(),
+        )
+        .unwrap();
+    }
+    fs::remove_file(&receipt).unwrap();
+    let upgraded = roles::initialize(&repo).unwrap();
+    assert_eq!(upgraded["status"], "ready");
+    for (index, (name, body)) in crate::role_templates::current().unwrap().iter().enumerate() {
+        assert_eq!(
+            fs::read_to_string(repo.root.join("docs/roles").join(name)).unwrap(),
+            *body
+        );
+        assert_eq!(upgraded["roles"][index]["default_state"], "updated_default");
+    }
+    // Recreate a real previous-template receipt, then upgrade a customized role.
+    let mut provenance = sessions::read_json(&receipt).unwrap();
+    for (index, file) in previous.iter().enumerate() {
+        use sha2::{Digest, Sha256};
+        let body = file["body"].as_str().unwrap();
+        provenance["roles"][index]["default_body"] = body.into();
+        provenance["roles"][index]["default_sha256"] = format!("{:x}", Sha256::digest(body)).into();
+        fs::write(
+            repo.root.join("docs").join(file["path"].as_str().unwrap()),
+            format!("{body}\nLOCAL-DUTY-UPGRADE: keep this repository instruction.\n"),
+        )
+        .unwrap();
+    }
+    fs::write(&receipt, serde_json::to_vec(&provenance).unwrap()).unwrap();
+    assert_eq!(roles::initialize(&repo).unwrap()["status"], "ready");
+    for (name, body) in crate::role_templates::current().unwrap() {
+        let actual = fs::read_to_string(repo.root.join("docs/roles").join(name)).unwrap();
+        assert!(actual.starts_with(body));
+        assert!(actual.contains("LOCAL-DUTY-UPGRADE: keep this repository instruction."));
+    }
+}
+
+#[test]
 fn verified_default_upgrades_and_history_preserve_custom_additions() {
     use sha2::{Digest, Sha256};
-    let current = crate::role_templates::CURRENT[1].1;
+    let current = crate::role_templates::current().unwrap()[1].1;
     // Exercise native provenance and history without archiving old policy text.
     let previous = current.replacen(
         "Handoffs contain only",

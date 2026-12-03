@@ -25,7 +25,7 @@ impl FakeHost {
         Self::new_provider(Provider::Codex)
     }
     fn new_provider(provider: Provider) -> Self {
-        let (temp, repo) = crate::agent_teams::tests::fixture();
+        let (temp, repo) = crate::agent_teams::tests::workflow_fixture();
         let root = repo.authoritative_repo_root();
         let db = repo.binary_db_stores::<1>().local_db();
         let before = single_team::read(&db).unwrap();
@@ -33,6 +33,7 @@ impl FakeHost {
             Provider::Codex => "codex",
             Provider::Claude => "claude",
             Provider::OpenCode => "opencode",
+            Provider::Gemini => "agy",
         };
         single_team::assign_for_executable(
             &db,
@@ -304,6 +305,14 @@ fn unsupported_and_wrong_host_do_not_call_mutating_operations() {
     assert!(host.sends.is_empty());
     assert_eq!(host.resumes, 0);
     assert!(matches!(
+        connect(Path::new("codex-helper")),
+        Err(SessionError::UnsupportedExecutable(_))
+    ));
+}
+
+#[test]
+fn non_codex_executable_connect_diagnostics() {
+    assert!(matches!(
         connect(Path::new("claude")),
         Err(SessionError::Unsupported {
             provider: Provider::Claude,
@@ -313,10 +322,6 @@ fn unsupported_and_wrong_host_do_not_call_mutating_operations() {
     assert!(matches!(
         connect(Path::new("opencode")),
         Err(SessionError::Unknown(_))
-    ));
-    assert!(matches!(
-        connect(Path::new("codex-helper")),
-        Err(SessionError::UnsupportedExecutable(_))
     ));
 }
 
@@ -352,6 +357,43 @@ fn busy_queue_policy_is_scoped_to_opencode_and_keeps_member_role_authority() {
 
 #[test]
 fn stored_provider_is_retained_without_treating_the_binding_as_authentication() {
+    // Provider tags are shared stored metadata. Retaining a foreign tag does
+    // not authenticate it to the Codex host used by the routine test.
+    let agent = ait_core::agent_binary_db::Agent {
+        archived: false,
+        role: Some(1),
+        name: "member".into(),
+        session: "original".into(),
+        provider: Provider::Claude,
+    };
+    let mut host = FakeHost::new();
+    let foreign =
+        SessionIdentity::from_agent(&agent, host.identity().scope, host.source.cwd.clone())
+            .unwrap();
+    assert_eq!(foreign.host.provider, Provider::Claude);
+    assert_eq!(
+        read(&mut host, &foreign),
+        Err(SessionError::IdentityMismatch)
+    );
+    let mut codex = agent.clone();
+    codex.provider = Provider::Codex;
+    let target =
+        SessionIdentity::from_agent(&codex, host.identity().scope, host.source.cwd.clone())
+            .unwrap();
+    assert_eq!(read(&mut host, &target).unwrap().source, target);
+    let mut invalid = agent;
+    invalid.archived = true;
+    assert!(
+        SessionIdentity::from_agent(&invalid, target.host.scope.clone(), target.cwd.clone())
+            .is_err()
+    );
+    invalid.archived = false;
+    invalid.session.clear();
+    assert!(SessionIdentity::from_agent(&invalid, target.host.scope, target.cwd).is_err());
+}
+
+#[test]
+fn claude_stored_provider_read_retains_binding_and_authentication_boundary() {
     let agent = ait_core::agent_binary_db::Agent {
         archived: false,
         role: Some(1),

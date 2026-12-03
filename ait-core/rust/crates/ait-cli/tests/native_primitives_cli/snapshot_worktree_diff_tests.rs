@@ -8,13 +8,7 @@ fn native_snapshot_json_ignores_the_retired_debug_environment() {
     );
     let normal = json_output(
         root,
-        &[
-            "snapshot",
-            "create",
-            "--message",
-            "normal Snapshot JSON",
-            
-        ],
+        &["snapshot", "create", "--message", "normal Snapshot JSON"],
     );
 
     write_file(
@@ -23,13 +17,7 @@ fn native_snapshot_json_ignores_the_retired_debug_environment() {
     );
     let retired = json_output_with_env(
         root,
-        &[
-            "snapshot",
-            "create",
-            "--message",
-            "debug Snapshot JSON",
-            
-        ],
+        &["snapshot", "create", "--message", "debug Snapshot JSON"],
         &[(concat!("AIT_JSON_", "MODE"), "debug")],
     );
 
@@ -56,7 +44,7 @@ fn native_git_friendly_aliases_preserve_snapshot_and_line_contracts() {
         &root.join("src/lib.rs"),
         "pub fn example() -> &'static str { \"alias-commit\" }\n",
     );
-    let alias_snapshot = json_output(root, &["commit", "-m", "Alias Snapshot", ]);
+    let alias_snapshot = json_output(root, &["commit", "-m", "Alias Snapshot"]);
     let alias_snapshot_id = alias_snapshot["commit_id"]
         .as_str()
         .expect("commit alias Snapshot ID")
@@ -68,7 +56,7 @@ fn native_git_friendly_aliases_preserve_snapshot_and_line_contracts() {
         local_line_head(root, "feature/lt-0001").as_deref(),
         Some(native_id(&alias_snapshot_id).as_str())
     );
-    let alias_shown = json_output(root, &["snapshot", "show", &alias_snapshot_id, ]);
+    let alias_shown = json_output(root, &["snapshot", "show", &alias_snapshot_id]);
     assert_eq!(
         alias_shown["commit_id"],
         json!(public_id(&(alias_snapshot_id)))
@@ -79,10 +67,7 @@ fn native_git_friendly_aliases_preserve_snapshot_and_line_contracts() {
         &root.join("src/lib.rs"),
         "pub fn example() -> &'static str { \"canonical-snapshot\" }\n",
     );
-    let canonical_snapshot = json_output(
-        root,
-        &["snapshot", "create", "-m", "Canonical Snapshot", ],
-    );
+    let canonical_snapshot = json_output(root, &["snapshot", "create", "-m", "Canonical Snapshot"]);
     let canonical_snapshot_id = canonical_snapshot["commit_id"]
         .as_str()
         .expect("canonical Snapshot ID")
@@ -107,8 +92,8 @@ fn native_git_friendly_aliases_preserve_snapshot_and_line_contracts() {
         json!(public_id(&(alias_snapshot_id)))
     );
 
-    let branch_created = json_output(root, &["branch", "create", "feature/alias", ]);
-    let line_created = json_output(root, &["line", "create", "feature/canonical", ]);
+    let branch_created = json_output(root, &["branch", "create", "feature/alias"]);
+    let line_created = json_output(root, &["line", "create", "feature/canonical"]);
     assert_eq!(
         branch_created
             .as_object()
@@ -131,17 +116,17 @@ fn native_git_friendly_aliases_preserve_snapshot_and_line_contracts() {
     assert!(branch_created.get("current_branch").is_none());
     assert!(branch_created.get("switched").is_none());
     assert_eq!(
-        json_output(root, &["status", ])["current_branch"],
+        json_output(root, &["status",])["current_branch"],
         json!("feature/lt-0001")
     );
 
     assert_eq!(
-        json_output(root, &["branch", "show", "feature/alias", ]),
-        json_output(root, &["line", "show", "feature/alias", ])
+        json_output(root, &["branch", "show", "feature/alias",]),
+        json_output(root, &["line", "show", "feature/alias",])
     );
     assert_eq!(
-        json_output(root, &["branch", "list", "--all", ])["items"].clone(),
-        json_output(root, &["line", "list", "--all", ])["items"].clone()
+        json_output(root, &["branch", "list", "--all",])["items"].clone(),
+        json_output(root, &["line", "list", "--all",])["items"].clone()
     );
 
     let branch_text = command_output_with_env(root, &["branch", "show", "feature/alias"], &[]);
@@ -155,10 +140,10 @@ fn native_git_friendly_aliases_preserve_snapshot_and_line_contracts() {
         &root.join("src/lib.rs"),
         "pub fn example() -> &'static str { \"unsaved-workspace\" }\n",
     );
-    let switched = json_output(root, &["branch", "switch", "feature/alias", ]);
+    let switched = json_output(root, &["branch", "switch", "feature/alias"]);
     assert_eq!(switched["branch_name"], json!("feature/alias"));
     assert_eq!(
-        json_output(root, &["status", ])["current_branch"],
+        json_output(root, &["status",])["current_branch"],
         json!("feature/alias")
     );
     assert_eq!(
@@ -180,13 +165,7 @@ fn native_snapshot_perfetto_trace_names_cover_stable_hot_phases() {
     let trace_text = trace_path.to_string_lossy().to_string();
     let _ = json_output_with_env(
         root,
-        &[
-            "snapshot",
-            "create",
-            "--message",
-            "Perfetto Snapshot",
-            
-        ],
+        &["snapshot", "create", "--message", "Perfetto Snapshot"],
         &[("AIT_PERFETTO_TRACE", trace_text.as_str())],
     );
     let trace = parse_json_bytes(&fs::read(&trace_path).expect("Perfetto trace"));
@@ -269,7 +248,6 @@ fn native_snapshot_and_remote_primitives_work_end_to_end() {
             "RT-1",
             "--summary",
             "Unbound history",
-            
         ],
         &[],
     );
@@ -289,7 +267,6 @@ fn native_snapshot_and_remote_primitives_work_end_to_end() {
             "Native Rust patchset",
             "--author-mode",
             "ai_only_experimental",
-            
         ],
     );
     assert_eq!(
@@ -319,10 +296,10 @@ fn native_snapshot_and_remote_primitives_work_end_to_end() {
         Some(public_id(&(snapshot_id)).as_str())
     );
 
-    let ci_status = json_output(root, &["patchset", "ci-status", &patchset_id, ]);
+    let ci_status = json_output(root, &["patchset", "ci-status", &patchset_id]);
     assert_eq!(ci_status["tests_status"].as_str(), Some("pass"));
 
-    let rerun = json_output(root, &["patchset", "rerun-ci", &patchset_id, ]);
+    let rerun = json_output(root, &["patchset", "rerun-ci", &patchset_id]);
     assert_eq!(rerun["queued"].as_bool(), Some(true));
     assert_eq!(rerun["trigger"].as_str(), Some("manual_rerun"));
 
@@ -335,7 +312,6 @@ fn native_snapshot_and_remote_primitives_work_end_to_end() {
             "RT-1",
             "--patchset",
             &patchset_id,
-            
         ],
         &reviewer_env,
     );
@@ -352,7 +328,7 @@ fn native_snapshot_and_remote_primitives_work_end_to_end() {
             &patchset_id,
             "--message",
             "Reviewed files: src/lib.rs; Findings: none; Risks: low; Tests: cargo test; Recommendation: land",
-            
+
         ],
         &reviewer_env,
     );
@@ -363,18 +339,15 @@ fn native_snapshot_and_remote_primitives_work_end_to_end() {
         Some("task_approve")
     );
 
-    let attestation = json_output(
-        root,
-        &["attest", "put", &patchset_id, "--tests", "pass", ],
-    );
+    let attestation = json_output(root, &["attest", "put", &patchset_id, "--tests", "pass"]);
     assert_eq!(
         attestation["patchset_id"].as_str(),
         Some(patchset_id.as_str())
     );
-    let attestation_show = json_output(root, &["attest", "show", &patchset_id, ]);
+    let attestation_show = json_output(root, &["attest", "show", &patchset_id]);
     assert_eq!(attestation_show["attestation_id"].as_str(), Some("AT-1"));
 
-    let policy = json_output(root, &["policy", "eval", &patchset_id, ]);
+    let policy = json_output(root, &["policy", "eval", &patchset_id]);
     assert_eq!(policy["decision"].as_str(), Some("pass"));
 
     for (args, exact_patchset_expected) in [
@@ -398,10 +371,7 @@ fn native_snapshot_and_remote_primitives_work_end_to_end() {
         assert!(!result.to_string().contains("RC-1"), "{result}");
     }
 
-    let task_land = json_output(
-        root,
-        &["task", "finish", "RT-1", "--remote", "origin", ],
-    );
+    let task_land = json_output(root, &["task", "finish", "RT-1", "--remote", "origin"]);
     assert_eq!(
         task_land["apply_status"].as_str(),
         Some("done"),
@@ -462,7 +432,6 @@ fn native_snapshot_create_rejects_clean_workspace_without_advancing_head() {
             "LT-0001",
             "--message",
             "message-only snapshot",
-            
         ])
         .output()
         .unwrap();
@@ -479,7 +448,7 @@ fn native_snapshot_create_rejects_clean_workspace_without_advancing_head() {
         local_line_head(root, "feature/lt-0001").as_deref(),
         Some(FIXTURE_BASE_SNAPSHOT_ID)
     );
-    let snapshots = json_output(root, &["snapshot", "list", ])["items"].clone();
+    let snapshots = json_output(root, &["snapshot", "list"])["items"].clone();
     assert_eq!(snapshots.as_array().unwrap().len(), 1);
 
     drop(temp);
@@ -542,10 +511,7 @@ fn native_task_land_closes_when_base_stale_submit_already_moved_target_to_revisi
         guard.omit_landing_summary_after_base_stale_converged = true;
     }
 
-    let task_land = json_output(
-        root,
-        &["task", "finish", "RT-1", "--remote", "origin", ],
-    );
+    let task_land = json_output(root, &["task", "finish", "RT-1", "--remote", "origin"]);
 
     assert_eq!(
         task_land["apply_status"].as_str(),
@@ -556,16 +522,16 @@ fn native_task_land_closes_when_base_stale_submit_already_moved_target_to_revisi
     let land_result = action_result(&task_land, "submit_land");
     assert_eq!(land_result["status"].as_str(), Some("succeeded"));
     assert_eq!(
-        land_result["result"]["landed_snapshot_id"].as_str(),
-        Some(revision_snapshot_id.as_str())
+        land_result["result"]["result_commit_id"],
+        public_id(&revision_snapshot_id)
     );
     assert_eq!(
-        land_result["local_sync"]["landed_snapshot_id"].as_str(),
-        Some(revision_snapshot_id.as_str())
+        task_land["local_branch_sync"]["result_commit_id"],
+        public_id(&revision_snapshot_id)
     );
     assert!(task_land["change"].is_null());
     assert_eq!(
-        task_land["task"]["successful_land"]["landed_snapshot_id"].as_str(),
+        task_land["land"]["landed_snapshot_id"].as_str(),
         Some(native_id(&revision_snapshot_id).as_str())
     );
     assert_eq!(
@@ -613,10 +579,7 @@ fn native_task_land_submits_when_target_line_already_points_at_revision() {
         guard.selected_patchset_revision_snapshot_id = Some(revision_snapshot_id.clone());
     }
 
-    let task_land = json_output(
-        root,
-        &["task", "finish", "RT-1", "--remote", "origin", ],
-    );
+    let task_land = json_output(root, &["task", "finish", "RT-1", "--remote", "origin"]);
 
     assert_eq!(
         task_land["apply_status"].as_str(),
@@ -627,8 +590,8 @@ fn native_task_land_submits_when_target_line_already_points_at_revision() {
     let land_result = action_result(&task_land, "submit_land");
     assert_eq!(land_result["status"].as_str(), Some("succeeded"));
     assert_eq!(
-        land_result["result"]["landed_snapshot_id"].as_str(),
-        Some(revision_snapshot_id.as_str())
+        land_result["result"]["result_commit_id"],
+        public_id(&revision_snapshot_id)
     );
     assert!(task_land["change"].is_null());
     {
@@ -674,10 +637,7 @@ fn native_task_land_submits_when_target_line_already_contains_revision() {
         guard.selected_patchset_revision_snapshot_id = Some(selected_revision_snapshot_id.clone());
     }
 
-    let task_land = json_output(
-        root,
-        &["task", "finish", "RT-1", "--remote", "origin", ],
-    );
+    let task_land = json_output(root, &["task", "finish", "RT-1", "--remote", "origin"]);
 
     assert_eq!(
         task_land["apply_status"].as_str(),
@@ -720,13 +680,7 @@ fn native_snapshot_create_prefers_worktree_workspace_root() {
 
     let snapshot = json_output(
         &worktree,
-        &[
-            "snapshot",
-            "create",
-            "--message",
-            "worktree snapshot",
-            
-        ],
+        &["snapshot", "create", "--message", "worktree snapshot"],
     );
     let snapshot_id = snapshot["commit_id"].as_str().unwrap();
     let size_bytes = snapshot_blob_size(&worktree, snapshot_id, "src/lib.rs");
@@ -756,10 +710,7 @@ fn native_snapshot_revert_and_replay_work_without_snapshot_files_view() {
     write_file(&root.join("notes.txt"), "hello from replay\n");
     let changed_snapshot_id = seed_snapshot(root, "changed snapshot");
 
-    let revert = json_output(
-        root,
-        &["snapshot", "revert", &changed_snapshot_id, ],
-    );
+    let revert = json_output(root, &["snapshot", "revert", &changed_snapshot_id]);
     assert_eq!(revert["affected_path_count"].as_u64(), Some(2));
     assert_eq!(
         fs::read_to_string(root.join("src/lib.rs")).unwrap(),
@@ -768,10 +719,7 @@ fn native_snapshot_revert_and_replay_work_without_snapshot_files_view() {
     assert!(!root.join("notes.txt").exists());
 
     seed_binary_line(root, "main", &base_snapshot_id);
-    let replay = json_output(
-        root,
-        &["snapshot", "replay", &changed_snapshot_id, ],
-    );
+    let replay = json_output(root, &["snapshot", "replay", &changed_snapshot_id]);
     assert_eq!(replay["affected_path_count"].as_u64(), Some(2));
     assert_eq!(
         fs::read_to_string(root.join("src/lib.rs")).unwrap(),
@@ -791,7 +739,7 @@ fn native_worktree_cli_lists_registered_worktrees_from_repo_root() {
     let (temp, worktree) = init_worktree_repo(&base_url);
     let root = temp.path();
 
-    let listed = json_output(root, &["worktree", "list", ])["items"].clone();
+    let listed = json_output(root, &["worktree", "list"])["items"].clone();
     let rows = listed.as_array().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["name"].as_str(), Some("rt-1"));
@@ -800,7 +748,7 @@ fn native_worktree_cli_lists_registered_worktrees_from_repo_root() {
         Some(worktree.to_string_lossy().as_ref())
     );
 
-    let shown = json_output(root, &["worktree", "show", "rt-1", ]);
+    let shown = json_output(root, &["worktree", "show", "rt-1"]);
     assert_eq!(shown["name"].as_str(), Some("rt-1"));
     assert_eq!(shown["bound_task_id"].as_str(), Some("RT-1"));
     assert_eq!(shown["bound_change_id"].as_str(), Some("RC-1"));
@@ -814,14 +762,14 @@ fn native_worktree_cli_path_surface_supports_open_alias() {
     let (base_url, _log, _state, handle) = spawn_fake_remote();
     let (_temp, worktree) = init_worktree_repo(&base_url);
 
-    let path_payload = json_output(&worktree, &["worktree", "path", ]);
+    let path_payload = json_output(&worktree, &["worktree", "path"]);
     assert_eq!(path_payload["name"].as_str(), Some("rt-1"));
     assert_eq!(
         path_payload["open_path"].as_str(),
         Some(worktree.to_string_lossy().as_ref())
     );
 
-    let open_payload = json_output(&worktree, &["worktree", "open", ]);
+    let open_payload = json_output(&worktree, &["worktree", "open"]);
     assert_eq!(open_payload["open_path"], path_payload["open_path"]);
     assert_eq!(open_payload["shell_command"], path_payload["shell_command"]);
 
@@ -834,7 +782,7 @@ fn native_worktree_status_inspects_named_worktree_content() {
     let (_temp, worktree) = init_worktree_repo(&base_url);
     let repo_root = worktree.parent().unwrap().to_path_buf();
 
-    let status = json_output(&repo_root, &["worktree", "status", "rt-1", ]);
+    let status = json_output(&repo_root, &["worktree", "status", "rt-1"]);
     assert_eq!(status["is_worktree"].as_bool(), Some(true));
     assert_eq!(status["worktree_name"].as_str(), Some("rt-1"));
     assert_eq!(status["current_branch"].as_str(), Some("feature/rt-1"));
@@ -849,10 +797,7 @@ fn native_worktree_restore_can_target_named_worktree_from_repo_root() {
     let (_temp, worktree) = init_worktree_repo(&base_url);
     let repo_root = worktree.parent().unwrap().to_path_buf();
 
-    let restored = json_output(
-        &repo_root,
-        &["worktree", "restore", "rt-1", "--force", ],
-    );
+    let restored = json_output(&repo_root, &["worktree", "restore", "rt-1", "--force"]);
     assert_eq!(restored["worktree_name"].as_str(), Some("rt-1"));
     assert_eq!(restored["current_branch"].as_str(), Some("feature/rt-1"));
     assert_eq!(restored["applied"].as_bool(), Some(true));
@@ -861,7 +806,7 @@ fn native_worktree_restore_can_target_named_worktree_from_repo_root() {
         "pub fn example() -> &'static str { \"ok\" }\n"
     );
 
-    let status = json_output(&repo_root, &["worktree", "status", "rt-1", ]);
+    let status = json_output(&repo_root, &["worktree", "status", "rt-1"]);
     assert_eq!(status["clean"].as_bool(), Some(true));
     assert_eq!(status["changed_count"].as_u64(), Some(0));
 
@@ -884,9 +829,7 @@ fn native_worktree_restore_reads_target_snapshot_without_status_manifest_cache()
 
     let restored = json_output(
         &repo_root,
-        &[
-            "worktree", "restore", "rt-1", "--line", "main", "--force", 
-        ],
+        &["worktree", "restore", "rt-1", "--line", "main", "--force"],
     );
     assert_eq!(restored["worktree_name"].as_str(), Some("rt-1"));
     assert_eq!(restored["current_branch"].as_str(), Some("main"));
@@ -901,7 +844,7 @@ fn native_worktree_restore_reads_target_snapshot_without_status_manifest_cache()
         "pub fn main_line_version() -> &'static str { \"target\" }\n"
     );
 
-    let status = json_output(&repo_root, &["worktree", "status", "rt-1", ]);
+    let status = json_output(&repo_root, &["worktree", "status", "rt-1"]);
     assert_eq!(
         status["baseline_commit_id"].as_str(),
         Some(public_id(&(target_snapshot_id)).as_str())
@@ -935,7 +878,7 @@ fn native_snapshot_namespace_supports_list_show_and_diff() {
     let listed_rows = listed["items"].as_array().unwrap();
     assert_eq!(listed_rows[0]["commit_id"].as_str(), Some(snapshot_id));
 
-    let shown = json_output(&worktree, &["snapshot", "show", snapshot_id]);
+    let shown = json_output(&worktree, &["snapshot", "show", snapshot_id, "--files"]);
     assert_eq!(shown["commit_id"].as_str(), Some(snapshot_id));
     let shown_paths = shown["files"]
         .as_array()
@@ -962,14 +905,20 @@ fn native_snapshot_namespace_supports_list_show_and_diff() {
         &worktree,
         &["snapshot", "ancestry", snapshot_id, "--ancestors"],
     );
-    assert_eq!(ancestry["native_contract"].as_str(), Some("snapshot-ancestry/v1"));
+    assert_eq!(
+        ancestry["native_contract"].as_str(),
+        Some("snapshot-ancestry/v1")
+    );
     assert_eq!(ancestry["direction"].as_str(), Some("ancestors"));
     assert_eq!(ancestry["includes_query_commit"].as_bool(), Some(false));
-    assert!(ancestry["commits"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|row| row["commit_id"].as_str() == Some(public_id(FIXTURE_BASE_SNAPSHOT_ID).as_str())));
+    assert!(
+        ancestry["commits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["commit_id"].as_str()
+                == Some(public_id(FIXTURE_BASE_SNAPSHOT_ID).as_str()))
+    );
 
     let descendants = json_output(
         &worktree,
@@ -1068,14 +1017,14 @@ fn native_snapshot_list_json_is_bounded_until_all_is_explicit() {
     let text = command_output_with_env(root, &["snapshot", "list"], &[]);
     assert!(text.status.success());
     let text = cli_result_contract::output_data(&text);
-    assert_eq!(text["items"][0]["commit_id"], public_id(&latest_snapshot_id));
+    assert_eq!(
+        text["items"][0]["commit_id"],
+        public_id(&latest_snapshot_id)
+    );
     assert_eq!(text["shown"], 20);
     assert_eq!(text["total"], 26);
     assert_eq!(text["completeness"], "bounded");
-    assert_eq!(
-        text["next_action"]["command"],
-        "ait commit list --all"
-    );
+    assert_eq!(text["next_action"]["command"], "ait commit list --all");
 
     let bounded = json_output(root, &["snapshot", "list"]);
     let bounded = bounded["items"].as_array().unwrap();
@@ -1121,7 +1070,10 @@ fn native_top_level_diff_reports_repo_root_dirty_text() {
 
     let text = command_output_with_env(root, &["diff"], &[]);
     assert!(text.status.success());
-    assert_eq!(cli_result_contract::output_data(&text)["files"], diff["files"]);
+    assert_eq!(
+        cli_result_contract::output_data(&text)["files"],
+        diff["files"]
+    );
     let stat = command_output_with_env(root, &["diff", "--stat"], &[]);
     assert!(stat.status.success());
     let stat = cli_result_contract::output_data(&stat);
@@ -1260,17 +1212,23 @@ fn native_snapshot_show_defaults_to_bounded_parent_change_evidence() {
     assert!(compact.status.success());
     let compact = cli_result_contract::output_data(&compact);
     assert_eq!(compact["commit_id"], public_id(&snapshot_id));
-    assert_eq!(compact["files"].as_array().unwrap().len(), 26);
-    assert!(compact["files"]
+    assert!(compact.get("files").is_none());
+    assert_eq!(compact["tree_inventory"]["completeness"], "bounded");
+    assert_eq!(compact["tree_inventory"]["total"], 26);
+    assert_eq!(compact["delta"]["files"].as_array().unwrap().len(), 25);
+    let files = command_output_with_env(root, &["snapshot", "show", &snapshot_id, "--files"], &[]);
+    assert!(files.status.success());
+    let files = cli_result_contract::output_data(&files);
+    assert_eq!(files["tree_inventory"]["completeness"], "complete");
+    assert_eq!(files["files"].as_array().unwrap().len(), 26);
+    assert!(files["files"]
         .as_array()
         .unwrap()
         .iter()
         .any(|file| file["path"] == "src/generated_24.rs"
             && file["blob_id"].is_string()
             && file["mode"].is_string()));
-    let files = command_output_with_env(root, &["snapshot", "show", &snapshot_id, "--files"], &[]);
-    assert!(files.status.success());
-    assert_eq!(cli_result_contract::output_data(&files), compact);
+    assert_eq!(files["delta"], compact["delta"]);
 }
 
 #[test]
@@ -1574,7 +1532,7 @@ fn native_removed_blame_options_fail_before_any_mutation() {
     let root = temp.path();
     let workspace_before = fs::read(root.join("src/lib.rs")).unwrap();
     let head_before = local_line_head(root, "main");
-    let snapshots_before = json_output(root, &["snapshot", "list", ])["items"].clone();
+    let snapshots_before = json_output(root, &["snapshot", "list"])["items"].clone();
 
     for args in [
         vec!["blame", "src/lib.rs", "--restore"],
@@ -1600,7 +1558,7 @@ fn native_removed_blame_options_fail_before_any_mutation() {
     assert_eq!(fs::read(root.join("src/lib.rs")).unwrap(), workspace_before);
     assert_eq!(local_line_head(root, "main"), head_before);
     assert_eq!(
-        json_output(root, &["snapshot", "list", ])["items"].clone(),
+        json_output(root, &["snapshot", "list",])["items"].clone(),
         snapshots_before
     );
 }
@@ -1637,7 +1595,10 @@ fn native_blame_resolves_one_exact_patchset_without_repo_or_change_options() {
         "RT-1"
     );
     assert!(cli_result_contract::blame_hunk_at(&payload, 1)["change_id"].is_null());
-    assert_eq!(payload["resolved_commit_id"], public_id(FIXTURE_BASE_SNAPSHOT_ID));
+    assert_eq!(
+        payload["resolved_commit_id"],
+        public_id(FIXTURE_BASE_SNAPSHOT_ID)
+    );
     assert_eq!(fs::read(root.join("src/lib.rs")).unwrap(), workspace_before);
 
     let human = command_output_with_env(

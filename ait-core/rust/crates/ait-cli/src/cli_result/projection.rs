@@ -2,6 +2,7 @@
 //! No recursive key or string substitution is performed.
 use super::CliCommandId as Command;
 use ait_core::json_support::{json, JsonValue};
+mod extra;
 
 type Rename = (&'static str, &'static str);
 const BINDING_RESULT: Rename = ("result_snapshot_id", "result_commit_id");
@@ -39,6 +40,7 @@ const COMMIT_REFERENCE_FIELDS: &[&str] = &[
     "local_commit_id",
     "remote_base_commit_id",
     "target_base_commit_id",
+    "target_branch_head_commit_id",
     "branch_head_commit_id",
     "baseline_commit_id",
     "materialized_commit_id",
@@ -66,9 +68,23 @@ const COMMIT_REFERENCE_FIELDS: &[&str] = &[
     "base_commit_ids",
     "source_base_commit_id",
     "source_head_commit_id",
+    "source_parent_commit_id",
+    "source_parent_commit_ids",
+    "source_primary_parent_commit_id",
     "dropped_commits",
     "previous_commit_id",
     "expected_revision_commit_id",
+    "current_head_commit_id",
+    "previous_head_commit_id",
+    "finished_commit_id",
+    "current_branch_head_commit_id",
+    "onto_branch_head_commit_id",
+    "patchset_base_commit_id",
+    "patchset_revision_commit_id",
+    "checked_commit_ids",
+    "missing_commit_ids",
+    "present_commit_ids",
+    "committed_commit_ids",
 ];
 
 fn public_reference(value: JsonValue) -> JsonValue {
@@ -99,6 +115,7 @@ const COMMIT_ROW: &[Rename] = &[
     ("primary_parent_snapshot_id", "primary_parent_commit_id"),
 ];
 const COMMIT_ROOT: &[Rename] = &[
+    ("default_line", "default_branch"),
     ("old_snapshot_id", "old_commit_id"),
     ("new_snapshot_id", "new_commit_id"),
     ("older_snapshot_id", "older_commit_id"),
@@ -109,6 +126,12 @@ const COMMIT_ROOT: &[Rename] = &[
     ("base_snapshot_id", "base_commit_id"),
     ("revision_snapshot_id", "revision_commit_id"),
     ("source_snapshot_id", "source_commit_id"),
+    ("source_parent_snapshot_id", "source_parent_commit_id"),
+    ("source_parent_snapshot_ids", "source_parent_commit_ids"),
+    (
+        "source_primary_parent_snapshot_id",
+        "source_primary_parent_commit_id",
+    ),
     ("target_snapshot_id", "target_commit_id"),
     ("merge_base_snapshot_id", "merge_base_commit_id"),
     ("merge_base_snapshot_ids", "merge_base_commit_ids"),
@@ -118,6 +141,7 @@ const COMMIT_ROOT: &[Rename] = &[
     ("includes_query_snapshot", "includes_query_commit"),
     ("head_snapshot_id", "head_commit_id"),
     ("snapshot_count", "commit_count"),
+    ("reachable_snapshot_count", "reachable_commit_count"),
     ("aggregate_snapshot_count", "aggregate_commit_count"),
     ("current_line", "current_branch"),
     ("source_line", "source_branch"),
@@ -154,6 +178,14 @@ const BRANCH_ROOT: &[Rename] = &[
 ];
 
 const WORKSPACE_FIELDS: &[Rename] = &[
+    ("moves_line_head", "moves_branch_head"),
+    ("source_base_snapshot_id", "source_base_commit_id"),
+    ("source_head_snapshot_id", "source_head_commit_id"),
+    (
+        "current_line_head_snapshot_id",
+        "current_branch_head_commit_id",
+    ),
+    ("onto_line_head_snapshot_id", "onto_branch_head_commit_id"),
     ("current_line_before", "current_branch_before"),
     ("line_head_snapshot_id", "branch_head_commit_id"),
     ("baseline_snapshot_id", "baseline_commit_id"),
@@ -177,6 +209,7 @@ const WORKSPACE_FIELDS: &[Rename] = &[
     ("line_count", "branch_count"),
 ];
 const SYNC_FIELDS: &[Rename] = &[
+    ("upserted_snapshots", "upserted_commits"),
     ("line", "branch"),
     ("remote_line", "remote_branch"),
     ("updated_line", "updated_branch"),
@@ -193,6 +226,11 @@ const SYNC_FIELDS: &[Rename] = &[
     ("line_updated", "branch_updated"),
     ("line_head_updated", "branch_head_updated"),
     ("line_update_skipped_reason", "branch_update_skipped_reason"),
+];
+const GIT_FIELDS: &[Rename] = &[
+    ("imported_lines", "imported_branches"),
+    ("line_count", "branch_count"),
+    ("code_snapshot_created", "code_commit_created"),
 ];
 const EXTERNAL_FIELDS: &[Rename] = &[
     ("snapshot", "commit_id"),
@@ -297,6 +335,12 @@ fn workspace_fields(command: Command) -> Vec<Rename> {
         | Command::StashApply
         | Command::StashPop
         | Command::StashDrop
+        | Command::BranchSwitch
+        | Command::CommitRestoreLines
+        | Command::CommitRevert
+        | Command::CommitReplay
+        | Command::ChangeRevert
+        | Command::ChangeReplay
         | Command::Pull
         | Command::Push => WORKSPACE_FIELDS.to_vec(),
         _ => Vec::new(),
@@ -314,6 +358,13 @@ fn workspace_fields(command: Command) -> Vec<Rename> {
     }
     if matches!(command, Command::Pull | Command::Push) {
         fields.extend_from_slice(SYNC_FIELDS);
+        fields.push(("target_line_name", "target_branch_name"));
+    }
+    if command.as_str().starts_with("git.") {
+        fields.extend_from_slice(GIT_FIELDS);
+    }
+    if command.as_str().starts_with("release.") {
+        fields.push(("line", "branch"));
     }
     if matches!(
         command,
@@ -367,6 +418,23 @@ fn workspace_objects(command: Command, value: &mut JsonValue, inverse: bool) -> 
 
 // These are public lifecycle projections, never the embedded guarded wire DTOs.
 const LIFECYCLE_FIELDS: &[Rename] = &[
+    ("target_line_head", "target_branch_head_commit_id"),
+    ("target_line_index", "target_branch_index"),
+    ("line_action", "branch_action"),
+    (
+        "local_head_contains_landed_snapshot",
+        "local_head_contains_landed_commit",
+    ),
+    ("feature_lines", "feature_branches"),
+    ("patchset_base_snapshot_id", "patchset_base_commit_id"),
+    (
+        "patchset_revision_snapshot_id",
+        "patchset_revision_commit_id",
+    ),
+    ("line", "branch"),
+    ("current_head_snapshot_id", "current_head_commit_id"),
+    ("previous_head_snapshot_id", "previous_head_commit_id"),
+    ("finished_snapshot_id", "finished_commit_id"),
     ("baseline_snapshot_id", "baseline_commit_id"),
     (
         "expected_revision_snapshot_id",
@@ -419,7 +487,22 @@ const LIFECYCLE_FIELDS: &[Rename] = &[
 ];
 // Children precede their parents so container names can be restored in reverse.
 const LIFECYCLE_OBJECT_PATHS: &[&str] = &[
+    "/items/*/local_finish",
     "/items/*",
+    "/task/local_finish",
+    "/state/task/local_finish",
+    "/state/local_finish",
+    "/local_finish",
+    "/local_closeout_evidence/record",
+    "/local_closeout_evidence/receipt/record",
+    "/task_land_closeout/evidence/receipt/record",
+    "/pre_finish_hooks/hooks/*",
+    "/pre_finish_hooks/results/*",
+    "/pre_finish_hooks",
+    "/post_finish_hooks/hooks/*",
+    "/post_finish_hooks/results/*",
+    "/post_finish_hooks",
+    "/team_handoff",
     "/worktree/main_seed",
     "/state/worktree/main_seed",
     "/state/worktree",
@@ -454,6 +537,10 @@ const LIFECYCLE_OBJECT_PATHS: &[&str] = &[
     "/workspace",
     "/repo_root_restore",
     "/main_seed_sync",
+    "/bound_line_closeout/local/line",
+    "/bound_line_closeout/local",
+    "/bound_line_closeout/remote/line",
+    "/bound_line_closeout/remote",
     "/bound_line_closeout",
     "/local_line_sync/local_sync",
     "/local_line_sync/result",
@@ -464,22 +551,17 @@ const LIFECYCLE_NATIVE_PATHS: &[&str] = &[
     "/native_receipt",
     "/native_expected_identity",
     "/receipt",
-    "/local_finish",
+    "/next_action/request/body",
     "/task/successful_land",
     "/commit_sync/remote_repository",
     "/patchset_refresh/commit_sync/remote_repository",
+    "/commit_sync/remote_sync_backend/capabilities",
+    "/patchset_refresh/commit_sync/remote_sync_backend/capabilities",
     "/land",
     "/landing_summary",
     "/history_promotion",
-    "/completion",
-    "/package_execution",
     "/final_commit_promotion",
-    "/source_history",
     "/atomic_task_land",
-    "/automatic_reconciliation",
-    "/state/local_finish",
-    "/pre_finish_hooks",
-    "/post_finish_hooks",
 ];
 
 fn is_lifecycle(command: Command) -> bool {
@@ -570,19 +652,30 @@ fn row_paths(command: Command) -> &'static [&'static str] {
     }
 }
 
+fn root_fields(command: Command) -> Vec<Rename> {
+    let fields = if is_branch(command) {
+        BRANCH_ROOT
+    } else {
+        COMMIT_ROOT
+    };
+    fields
+        .iter()
+        .copied()
+        .filter(|(old, _)| {
+            *old != "contract" || Command::NATIVE_CONTRACT_COMMANDS.contains(&command)
+        })
+        .collect()
+}
+
 pub(crate) fn public_field_name(command: Command, field: &str) -> &str {
     let rows = if is_branch(command) {
         BRANCH_ROW
     } else {
         COMMIT_ROW
     };
-    let root = if is_branch(command) {
-        BRANCH_ROOT
-    } else {
-        COMMIT_ROOT
-    };
+    let root = root_fields(command);
     rows.iter()
-        .chain(root)
+        .chain(&root)
         .chain(if is_lifecycle(command) {
             LIFECYCLE_FIELDS
         } else {
@@ -629,11 +722,7 @@ pub(super) fn native_text_view(command: Command, data: &JsonValue) -> Result<Jso
     } else {
         COMMIT_ROW
     });
-    let root = inverse(if is_branch(command) {
-        BRANCH_ROOT
-    } else {
-        COMMIT_ROOT
-    });
+    let root = inverse(&root_fields(command));
     rename_object(&mut native, &root)?;
     rename_object(&mut native, &rows)?;
     rename_object(&mut native, &inverse(&workspace_fields(command)))?;
@@ -662,6 +751,7 @@ pub(super) fn native_text_view(command: Command, data: &JsonValue) -> Result<Jso
             rename_object(delta, &root)?;
         }
     }
+    extra::apply(command, &mut native, true)?;
     Ok(native)
 }
 
@@ -853,10 +943,8 @@ pub fn project_owned_data(command: Command, native: &JsonValue) -> Result<JsonVa
     if !native.is_object() {
         return Err("Native operation data must be an object".into());
     }
-    if !Command::VOCABULARY.contains(&command) {
-        return Ok(native.clone());
-    }
     let mut data = native.clone();
+    extra::apply(command, &mut data, false)?;
     let rows = if is_branch(command) {
         BRANCH_ROW
     } else {
@@ -899,19 +987,14 @@ pub fn project_owned_data(command: Command, native: &JsonValue) -> Result<JsonVa
     workspace_objects(command, &mut data, false)?;
     rename_object(&mut data, &workspace_fields(command))?;
     rename_object(&mut data, rows)?;
-    rename_object(
-        &mut data,
-        if is_branch(command) {
-            BRANCH_ROOT
-        } else {
-            COMMIT_ROOT
-        },
-    )?;
+    rename_object(&mut data, &root_fields(command))?;
     Ok(data)
 }
 
 pub fn command_descriptors() -> JsonValue {
-    json!(Command::VOCABULARY.iter().map(|command| {
+    json!(crate::cli_registry::COMMANDS.iter().map(|descriptor| {
+        let command = &descriptor.id;
+        let bound = descriptor.policy != crate::cli_registry::ExitPolicy::ForwardChild;
         let name = command.as_str();
         let canonical_input = if *command == Command::CommitCreate { "commit <TASK_ID>".into() } else { name.replace('.', " ") };
         let compatibility_inputs = if *command == Command::CommitCreate { vec!["snapshot create".into()] }
@@ -919,7 +1002,8 @@ pub fn command_descriptors() -> JsonValue {
             else if let Some(suffix) = name.strip_prefix("branch.") { vec![format!("line {suffix}")] }
             else { Vec::<String>::new() };
         let row_fields = if is_branch(*command) { BRANCH_ROW } else { COMMIT_ROW };
-        let root_fields = row_fields.iter().chain(if is_branch(*command) { BRANCH_ROOT } else { COMMIT_ROOT })
+        let root = root_fields(*command);
+        let root_fields = row_fields.iter().chain(&root)
             .chain(if is_lifecycle(*command) { LIFECYCLE_FIELDS } else { &[] }).copied()
             .chain(workspace_fields(*command)).collect::<Vec<_>>();
         let export = format!("cli_{}", name.replace(['.', '-'], "_"));
@@ -930,10 +1014,10 @@ pub fn command_descriptors() -> JsonValue {
             if let Some(first) = chars.next() { napi.extend(first.to_uppercase()); napi.push_str(chars.as_str()); }
         }
         json!({"operation":name,"contract":super::CONTRACT_V2,"canonical_input":canonical_input,
-            "compatibility_inputs":compatibility_inputs,"rust_export":export,"pyo3_export":export,
+            "compatibility_inputs":compatibility_inputs,"rust_export":bound.then_some(&export),"pyo3_export":bound.then_some(&export),
             "public_commit_prefix":"CMT-","native_commit_prefix":"SNP-","commit_hex_digits":12,
             "owned_commit_reference_fields":COMMIT_REFERENCE_FIELDS,
-            "napi_export":napi,"request":super::requests::schema(*command),"owned_row_paths":row_paths(*command),
+            "napi_export":bound.then_some(&napi),"request":super::requests::schema(*command),"owned_row_paths":row_paths(*command),
             "owned_row_fields":if is_branch(*command) {BRANCH_ROW} else {COMMIT_ROW},
             "owned_root_fields":root_fields,"owned_summary_fields":if *command == Command::CommitDiff {COMMIT_ROOT} else {&[]},
             "owned_delta_paths":if *command == Command::CommitShow {&["/delta","/delta/summary"][..]} else {&[]},
@@ -945,8 +1029,11 @@ pub fn command_descriptors() -> JsonValue {
             "owned_sync_paths":if is_lifecycle(*command) {&["/snapshot_sync","/patchset_refresh/snapshot_sync"][..]} else {&[]},
             "owned_sync_fields":if is_lifecycle(*command) {SYNC_FIELDS} else {&[]},
             "native_evidence_paths":native_evidence_paths(*command),
+            "owned_additional_groups":extra::descriptors(*command),
+            "owned_additional_order":"deepest_first",
+            "public_projection":crate::cli_result_projection::public_descriptor(name),
             "owned_command_paths":["/evidence/command","/next_action/command","/next_command"],"unlisted_paths":"preserve",
-            "native_error_exit":command.query_error_exit(),"evaluated_false_exit":if matches!(command,Command::CommitIsAncestor|Command::CommitMergeBase) {json!(1)} else {JsonValue::Null}})
+            "native_error_exit":descriptor.policy.error_exit(),"evaluated_false_exit":if matches!(command,Command::CommitIsAncestor|Command::CommitMergeBase) {json!(1)} else {JsonValue::Null}})
     }).collect::<Vec<_>>())
 }
 
@@ -957,11 +1044,29 @@ fn native_evidence_paths(command: Command) -> &'static [&'static str] {
         &["/metadata", "/native_receipt"]
     } else {
         match command {
+            Command::CommitCreate => &["/capture_binding"],
             Command::QueueSummary => &["/remote"],
             Command::ExternalStatus | Command::ExternalUpdate | Command::ExternalUnlink => {
                 &["/lockfile", "/manifest", "/current_source_core"]
             }
-            Command::Pull | Command::Push => &["/remote_branch"],
+            Command::Pull | Command::Push => &[
+                "/remote_branch",
+                "/remote_repository",
+                "/remote_sync_backend/capabilities",
+            ],
+            Command::RepoShow | Command::RepoCiCapabilities => {
+                &["/repository", "/ci_capabilities", "/handshake"]
+            }
+            Command::RepoRetire | Command::RepoRestore => &["/server", "/archive"],
+            _ if command.as_str().starts_with("release.") => &[
+                "/family",
+                "/artifacts",
+                "/metadata",
+                "/license_material",
+                "/source_publication",
+                "/promotion",
+                "/authorization",
+            ],
             _ => &[],
         }
     }
@@ -1027,7 +1132,8 @@ mod tests {
         let native = json!({"target_line":"snapshot/line","landed_snapshot_id":"SNP-R",
             "binding":{"target_line":"snapshot/line","result_snapshot_id":"SNP-000000000001"},
             "expected_identity":pin,"completion":{"expected_identity":pin,"outcome":"unknown"},
-            "package_execution":{"expected_identity":pin},"local_finish":{"target_line":"main","landed_snapshot_id":"SNP-R"},
+            "package_execution":{"expected_identity":pin},"native_receipt":pin,"native_expected_identity":pin,
+            "local_finish":{"target_line":"main","landed_snapshot_id":"SNP-R"},
             "state":{"latest_snapshot":{"snapshot_id":"SNP-R","line_id":0},"workspace":{"current_line":"main"}},
             "worktree":{"line_name":"snapshot/line","main_seed":{"snapshot_id":"SNP-B"}},
             "message":{"snapshot_id":"literal","target_line":"literal"}});
@@ -1039,7 +1145,13 @@ mod tests {
         assert_eq!(data["expected_identity"]["worker_job_index"], 0);
         assert_eq!(data["state"]["latest_commit"]["branch_id"], 0);
         assert_eq!(data["worktree"]["main_seed"]["commit_id"], "SNP-B");
-        for field in ["completion", "package_execution", "local_finish", "message"] {
+        assert_eq!(data["local_finish"]["target_branch"], "main");
+        assert_eq!(data["local_finish"]["result_commit_id"], "SNP-R");
+        for field in ["completion", "package_execution"] {
+            assert_eq!(data[field]["expected_identity"]["base_commit_id"], "SNP-B");
+            assert_eq!(data[field]["expected_identity"]["worker_job_index"], 0);
+        }
+        for field in ["native_receipt", "native_expected_identity", "message"] {
             assert_eq!(data[field], native[field]);
         }
         let mut text_view = native;
@@ -1051,8 +1163,19 @@ mod tests {
         let descriptors = command_descriptors();
         assert_eq!(
             descriptors.as_array().unwrap().len(),
-            Command::VOCABULARY.len()
+            crate::cli_registry::COMMANDS.len()
         );
+        for descriptor in descriptors.as_array().unwrap() {
+            let binding =
+                crate::cli_registry::metadata(descriptor["operation"].as_str().unwrap()).unwrap();
+            for (owned, registered) in [
+                ("rust_export", "rust"),
+                ("pyo3_export", "python"),
+                ("napi_export", "napi"),
+            ] {
+                assert_eq!(descriptor[owned], binding[registered]);
+            }
+        }
         assert_eq!(
             descriptors
                 .as_array()
@@ -1086,5 +1209,27 @@ mod tests {
         .unwrap();
         assert_eq!(range["line"], 2);
         assert!(range.get("branch").is_none());
+        let release = project_owned_data(Command::ReleaseCandidateCreate,
+            &json!({"contract":"ait.release.family.candidate/v1", "snapshot_id":"SNP-000000000001"})).unwrap();
+        assert_eq!(release["contract"], "ait.release.family.candidate/v1");
+        assert!(release.get("native_contract").is_none());
+        assert_eq!(release["commit_id"], "CMT-000000000001");
+        let binding = json!({"contract":"ait.snapshot_capture_binding.v2", "snapshot_id":"SNP-000000000001", "line_name":"main", "repository_index":0, "task_id":"RT-1", "change_ref":null});
+        let capture = project_owned_data(
+            Command::CommitCreate,
+            &json!({"snapshot_id":"SNP-000000000001", "capture_binding":binding}),
+        )
+        .unwrap();
+        assert_eq!(capture["commit_id"], "CMT-000000000001");
+        assert_eq!(capture["capture_binding"], binding);
+        let replay =
+            project_owned_data(Command::CommitReplay, &json!({"moves_line_head":false})).unwrap();
+        assert_eq!(replay["moves_branch_head"], false);
+        let tree = project_owned_data(Command::WorktreeList, &json!({"items":[{"merge":{"source_snapshot_id":null,"base_snapshot_ids":["SNP-000000000000"]}}]})).unwrap();
+        assert!(tree["items"][0]["merge"]["source_commit_id"].is_null());
+        assert_eq!(
+            tree["items"][0]["merge"]["base_commit_ids"],
+            json!(["CMT-000000000000"])
+        );
     }
 }

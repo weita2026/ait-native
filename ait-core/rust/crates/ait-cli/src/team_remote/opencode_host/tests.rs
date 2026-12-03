@@ -41,7 +41,12 @@ pub(crate) struct Fixture {
 }
 impl Fixture {
     pub(crate) fn new() -> Self {
-        let (temp, repo) = crate::agent_teams::tests::fixture();
+        Self::from_repo(crate::agent_teams::tests::fixture())
+    }
+    pub(crate) fn for_provider() -> Self {
+        Self::from_repo(crate::agent_teams::tests::workflow_fixture())
+    }
+    fn from_repo((temp, repo): (tempfile::TempDir, crate::runtime::RepoRuntime)) -> Self {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let url = format!("http://{}", server.server_addr());
         let file = temp.path().join("service.json");
@@ -380,7 +385,7 @@ impl Drop for Fixture {
 
 #[test]
 fn opencode_role_instructions_replace_only_the_original_sessions_owned_entry() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::for_provider();
     let host = fixture.host();
     let target = fixture.session(&host);
     let root = fixture.repo.authoritative_repo_root();
@@ -447,7 +452,7 @@ fn opencode_role_instructions_replace_only_the_original_sessions_owned_entry() {
 
 #[test]
 fn opencode_role_instruction_failures_reconcile_the_same_key_without_repeating_put() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::for_provider();
     let host = fixture.host();
     let target = fixture.session(&host);
     fixture.state.lock().unwrap().instruction_put_error = Some(413);
@@ -493,7 +498,7 @@ fn opencode_role_instruction_failures_reconcile_the_same_key_without_repeating_p
 
 #[test]
 fn opencode_native_queue_keeps_literal_input_and_separates_queued_from_reply() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::for_provider();
     let mut host = fixture.host();
     let target = fixture.session(&host);
     fixture.state.lock().unwrap().active = true;
@@ -543,7 +548,7 @@ fn opencode_native_queue_keeps_literal_input_and_separates_queued_from_reply() {
 
 #[test]
 fn opencode_known_invalid_target_never_sends_or_creates() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::for_provider();
     let host = fixture.host();
     let target = fixture.session(&host);
     let recorded = std::cell::Cell::new(false);
@@ -591,7 +596,7 @@ fn opencode_known_invalid_target_never_sends_or_creates() {
 
 #[test]
 fn opencode_contact_action_uses_native_argv_and_one_literal_json_text_value() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::for_provider();
     let host = fixture.host();
     let target = fixture.session(&host);
     let action = host
@@ -625,7 +630,7 @@ fn opencode_contact_action_uses_native_argv_and_one_literal_json_text_value() {
 
 #[test]
 fn opencode_uncertain_ack_and_native_error_retain_the_id_without_retry() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::for_provider();
     let host = fixture.host();
     let target = fixture.session(&host);
     fixture.state.lock().unwrap().lose_ack = true;

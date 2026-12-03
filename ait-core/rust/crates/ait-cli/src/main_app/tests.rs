@@ -2121,7 +2121,7 @@ fn snapshot_help_explains_public_behavior_and_hides_compatibility_inputs() {
 
     let show = help(Some("show"));
     assert!(show.contains("<COMMIT_OR_TAG>"), "{show}");
-    assert!(show.contains("complete tree inventory"), "{show}");
+    assert!(show.contains("complete immutable tree inventory"), "{show}");
 
     let diff = help(Some("diff"));
     assert!(diff.contains("<OLD_COMMIT_OR_TAG>"), "{diff}");

@@ -43,18 +43,30 @@ fn fixture() -> (TempDir, PathBuf) {
     (temp, root)
 }
 fn run(root: &Path, args: &[&str]) -> Output {
-    Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")))
+    let mut command = Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")));
+    command
         .current_dir(root)
         .env("CODEX_HOME", native_home::path())
         .env_remove("CODEX_THREAD_ID")
         .env_remove("CODEX_SESSION_ID")
         .env_remove("CLAUDE_CODE_HOST_SESSION_ID")
-        .args(args)
-        .output()
-        .unwrap()
+        .env_remove("OPENCODE_SESSION_ID")
+        .env_remove("OPENCODE")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_AGENT")
+        .env_remove("ANTIGRAVITY_LS_ADDRESS")
+        .env_remove("ANTIGRAVITY_CSRF_TOKEN")
+        .env_remove("ANTIGRAVITY_PROJECT_ID")
+        .env_remove("ANTIGRAVITY_APP_DATA_DIR")
+        .env_remove("ANTIGRAVITY_EXECUTABLE_DATA_DIR")
+        .args(args);
+    let output = command.output().unwrap();
+    cli_binary::capture(&command, &output);
+    output
 }
 fn result(root: &Path, args: &[&str], exit: i32) -> JsonValue {
     let output = run(root, args);
+    result_reader::result(&output);
     assert_eq!(
         output.status.code(),
         Some(exit),
@@ -66,6 +78,68 @@ fn result(root: &Path, args: &[&str], exit: i32) -> JsonValue {
         JsonCodec::parse_slice_with_error_prefix(&output.stdout, "single public result").unwrap();
     assert_eq!(value["contract"], "ait-cli-result/v2");
     value
+}
+
+#[test]
+fn commit_inspection_selects_changes_and_retrieves_the_same_complete_tree() {
+    let (temp, root) = fixture();
+    let edit = temp.path().canonicalize().unwrap().join("inventory-edit");
+    let started = start(&root, &edit);
+    let task = started["task_id"].as_str().unwrap();
+    for i in 0..40 {
+        fs::write(edit.join(format!("retained-{i}.rs")), "fn retained() {}\n").unwrap();
+    }
+    result(
+        &edit,
+        &["commit", task, "-m", "Establish the retained tree"],
+        0,
+    );
+    fs::write(edit.join("retained-0.rs"), "fn changed() {}\n").unwrap();
+    let created = result(&edit, &["commit", task, "-m", "Change one file"], 0);
+    let id = created["data"]["commit_id"].as_str().unwrap();
+    assert!(created["data"].get("files").is_none());
+    assert_eq!(created["data"]["capture_changes"]["shown"], 0);
+    assert!(created["data"]["capture_changes"]["total"].is_null());
+    let parent = created["data"]["parent_commit_id"].as_str().unwrap();
+    assert_eq!(
+        created["data"]["capture_changes"]["continuation"]["command"],
+        format!("ait commit diff {parent} {id}")
+    );
+    let changes = result(&edit, &["commit", "diff", parent, id], 0);
+    assert_eq!(changes["data"]["files"].as_array().unwrap().len(), 1);
+    assert_eq!(changes["data"]["files"][0]["path"], "retained-0.rs");
+    let summary = result(&edit, &["commit", "show", id], 0);
+    let tree = result(&edit, &["commit", "show", id, "--files"], 0);
+    let data = &summary["data"];
+    assert!(data.get("files").is_none());
+    assert_eq!(data["tree_inventory"]["shown"], 0);
+    assert_eq!(
+        data["tree_inventory"]["total"],
+        tree["data"]["files"].as_array().unwrap().len()
+    );
+    assert_eq!(data["tree_inventory"]["completeness"], "bounded");
+    assert_eq!(
+        data["tree_inventory"]["continuation"]["command"],
+        format!("ait commit show {id} --files")
+    );
+    assert_eq!(tree["data"]["tree_inventory"]["completeness"], "complete");
+    assert_eq!(data["delta"], tree["data"]["delta"]);
+    assert_eq!(data["delta"]["files"].as_array().unwrap().len(), 1);
+    assert!(summary.to_string().len() < tree.to_string().len() / 2);
+    let legacy = result_reader::native_id(id);
+    assert_eq!(summary, result(&edit, &["snapshot", "show", &legacy], 0));
+    let repo = ait_cli::runtime::RepoRuntime::discover_from_path(&edit).unwrap();
+    let raw = ait_cli::binding_services::inspect_snapshot(&repo, &legacy, true).unwrap();
+    assert_eq!(raw["payload"]["files"], tree["data"]["files"]);
+    // The original root commit has no primary-parent delta to stand in for its tree.
+    let initial = started["binding"]["base_commit_id"].as_str().unwrap();
+    let initial = result(&edit, &["commit", "show", initial], 0);
+    assert!(initial["data"]["delta"].is_null());
+    assert!(initial["data"]["files"].is_array());
+    assert_eq!(
+        initial["data"]["tree_inventory"]["completeness"],
+        "complete"
+    );
 }
 fn start(root: &Path, edit: &Path) -> JsonValue {
     result(
@@ -199,10 +273,7 @@ fn commit_aliases_tags_and_literal_content_keep_one_native_identity() {
     let finish = result(&root, &["task", "finish", task, "--local"], 0);
     assert_eq!(finish["outcome"], "ok");
     assert_eq!(finish["data"]["result_commit_id"], second);
-    assert_eq!(
-        finish["data"]["local_finish"]["landed_snapshot_id"],
-        old_second
-    );
+    assert_eq!(finish["data"]["local_finish"]["result_commit_id"], second);
     assert!(!edit.exists());
 }
 
@@ -537,7 +608,10 @@ fn remote_accepted_retry_normalizes_both_pin_spellings_without_another_effect() 
         );
         assert!(first["data"]["expected_identity"].is_null(), "{first}");
         assert_eq!(first["data"]["package_identity_verified"], false);
-        assert_eq!(first["data"]["completion"]["expected_identity"], native);
+        assert_eq!(
+            result_reader::native_pin(&first["data"]["completion"]["expected_identity"]),
+            native
+        );
         let snapshots = fixture.snapshots();
         let task_before = fixture.task(task);
         let request_start = {
@@ -551,7 +625,10 @@ fn remote_accepted_retry_normalizes_both_pin_spellings_without_another_effect() 
         let retry = finish(paths[1], 0);
         assert_eq!(retry["outcome"], "ok");
         assert_eq!(retry["data"]["expected_identity"], public);
-        assert_eq!(retry["data"]["completion"]["expected_identity"], native);
+        assert_eq!(
+            result_reader::native_pin(&retry["data"]["completion"]["expected_identity"]),
+            native
+        );
         assert_eq!(fixture.snapshots(), snapshots);
         let task_after = fixture.task(task);
         for field in ["task_id", "status", "closed_at", "local_finish"] {

@@ -67,6 +67,7 @@ pub enum SessionProvider {
     Codex = 1,
     Claude = 2,
     OpenCode = 3,
+    Gemini = 4,
 }
 
 /// Native executable selection only; not host/session authentication.
@@ -80,6 +81,7 @@ pub fn provider_for_executable(executable: &std::path::Path) -> Option<SessionPr
         "codex" => Some(SessionProvider::Codex),
         "claude" => Some(SessionProvider::Claude),
         "opencode" => Some(SessionProvider::OpenCode),
+        "agy" | "antigravity" | "Antigravity" => Some(SessionProvider::Gemini),
         _ => None,
     }
 }
@@ -101,6 +103,7 @@ impl Agent {
             (1 | 2, 0 | 1) => SessionProvider::Codex,
             (1, 3) | (2, 2) => SessionProvider::Claude,
             (2, 3) => SessionProvider::OpenCode,
+            (2, 4) => SessionProvider::Gemini,
             _ => return Err(invalid("Invalid Agent provider or file layout")),
         };
         if usize::from(u16::from_le_bytes(row[2..4].try_into().unwrap())) != payload.len() {

@@ -1,18 +1,18 @@
+#[path = "support/cli_binary.rs"]
+mod cli_binary;
 #[path = "support/cli_result.rs"]
 mod cli_result_contract;
-use assert_cmd::Command;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
+use std::process::Command;
 use tempfile::TempDir;
 
 fn run_json(root: &Path, args: &[&str]) -> Value {
-    let output = Command::cargo_bin("ait-cli")
-        .expect("ait-cli binary")
-        .current_dir(root)
-        .args(args)
-        .output()
-        .expect("ait-cli command executes");
+    let mut command = Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")));
+    command.current_dir(root).args(args);
+    let output = command.output().expect("ait-cli command executes");
+    cli_binary::capture(&command, &output);
     assert!(
         output.status.success(),
         "command failed: {:?}\nstdout:\n{}\nstderr:\n{}",
@@ -119,7 +119,10 @@ fn assert_real_binary_adapter(working_directory: &str) {
     assert_eq!(checked["contract"], "ait.release.adapter.receipt/v1");
     assert_eq!(checked["status"], "checked");
     assert_eq!(checked["check_summary"]["decision"], "pass");
-    assert_eq!(checked["snapshot_id"], snapshot["snapshot_id"]);
+    assert_eq!(
+        checked["commit_id"],
+        cli_result_contract::public_id(snapshot["snapshot_id"].as_str().unwrap())
+    );
     assert_eq!(checked["authority"]["persistence"], "none");
     assert_eq!(
         checked["authority"]["local_release_authority"],
@@ -139,7 +142,7 @@ fn assert_real_binary_adapter(working_directory: &str) {
         ],
     );
     assert_eq!(built["release_id"], checked["release_id"]);
-    assert_eq!(built["snapshot_id"], checked["snapshot_id"]);
+    assert_eq!(built["commit_id"], checked["commit_id"]);
     assert_eq!(built["status"], "built");
     assert!(built.get("target").is_none());
     assert_eq!(

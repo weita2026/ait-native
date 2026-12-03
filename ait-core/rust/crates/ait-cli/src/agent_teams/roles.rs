@@ -1,5 +1,6 @@
 use super::*;
 use std::collections::BTreeMap;
+mod industries;
 mod refresh;
 
 #[derive(Clone)]
@@ -10,7 +11,7 @@ pub(super) struct Role {
     pub revision: u32,
     pub body: String,
 }
-use crate::role_templates::CURRENT as TEMPLATES;
+use crate::role_templates::current as templates;
 pub(super) fn paths(root: &Path) -> Result<BTreeMap<u32, (String, String)>, String> {
     let dir = root.join("docs/roles");
     if !dir.exists() {

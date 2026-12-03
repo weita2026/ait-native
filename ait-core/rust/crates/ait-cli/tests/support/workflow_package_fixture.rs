@@ -40,12 +40,24 @@ pub fn command(root: &Path, args: &[&str]) -> Command {
         .env_remove("CODEX_THREAD_ID")
         .env_remove("CODEX_SESSION_ID")
         .env_remove("CLAUDE_CODE_HOST_SESSION_ID")
+        .env_remove("OPENCODE_SESSION_ID")
+        .env_remove("OPENCODE")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_AGENT")
+        .env_remove("ANTIGRAVITY_LS_ADDRESS")
+        .env_remove("ANTIGRAVITY_CSRF_TOKEN")
+        .env_remove("ANTIGRAVITY_PROJECT_ID")
+        .env_remove("ANTIGRAVITY_APP_DATA_DIR")
+        .env_remove("ANTIGRAVITY_EXECUTABLE_DATA_DIR")
         .args(args);
     command
 }
 
 pub fn run(root: &Path, args: &[&str]) -> Output {
-    command(root, args).output().unwrap()
+    let mut command = command(root, args);
+    let output = command.output().unwrap();
+    cli_binary::capture(&command, &output);
+    output
 }
 
 pub fn output_json(output: &Output) -> JsonValue {
@@ -488,13 +500,21 @@ impl Fixture {
         Self::with_origin("ait-core", Some(url))
     }
 
+    pub fn with_server_at_named_root(url: &str) -> Self {
+        Self::with_origin_directory("ait-core", Some(url), "ait-core")
+    }
+
     fn with_origin(repo_name: &str, origin: Option<&str>) -> Self {
+        Self::with_origin_directory(repo_name, origin, "repo")
+    }
+
+    fn with_origin_directory(repo_name: &str, origin: Option<&str>, directory: &str) -> Self {
         // Validate a supplied binary before this fixture's in-process init and
         // baseline Snapshot authoring, not only before its first CLI command.
         let _ = cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli"));
         let temp = tempfile::tempdir().unwrap();
         let scratch = temp.path().canonicalize().unwrap();
-        let root = scratch.join("repo");
+        let root = scratch.join(directory);
         fs::create_dir(&root).unwrap();
         init_repo(&InitRequest {
             root: root.clone(),

@@ -138,7 +138,7 @@ fn native_git_import_bootstrap_replay_fills_missing_setup_without_history_rewrit
     let head = json_output(ait.path(), &["status", ])["head_commit_id"].clone();
     let inventory = json_output(
         ait.path(),
-        &["snapshot", "show", head.as_str().unwrap(), ],
+        &["snapshot", "show", head.as_str().unwrap(), "--files"],
     );
     assert!(!inventory["files"]
         .as_array()

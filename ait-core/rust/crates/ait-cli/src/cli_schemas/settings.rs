@@ -39,11 +39,82 @@ pub(super) fn augment(defs: &mut JsonValue) {
     defs["HarnessRefresh"] = closed("status changed artifact_path artifact_paths path artifacts claude_pointer", "status:s changed:b artifact_path:s artifact_paths:[s] path:s artifacts:[HarnessArtifact] claude_pointer:s");
     defs["HarnessPlanSync"] = closed("artifact_path result", "artifact_path:s result:PlanSync");
     defs["AgentHarness"] = closed("status scope remote artifact_path artifact_paths refresh plan_sync plan_syncs", "status:s scope:s remote:s? artifact_path:s artifact_paths:[s] refresh:HarnessRefresh plan_sync:PlanSync plan_syncs:[HarnessPlanSync]");
-    defs["TeamContactDeliveryArguments"] = object("threadId prompt", "threadId:s prompt:s");
-    defs["TeamContactDelivery"] = object(
+    defs["TeamSidecarSendBody"] = closed("conversation_id message", "conversation_id:s message:s");
+    defs["TeamContactDeliveryArguments"] = json!({
+        "anyOf": [
+            closed("threadId prompt", "threadId:s prompt:s"),
+            closed("Recipient Message", "Recipient:s Message:s")
+        ]
+    });
+    let delivery_variants = [
+        (
+            "codex_app_send_message",
+            json!({
+                "required": ["tool", "arguments", "placeholder"],
+                "properties": {
+                    "tool": {"const": "mcp__codex_app__send_message_to_thread"},
+                    "arguments": closed("threadId prompt", "threadId:s prompt:s"),
+                }
+            }),
+        ),
+        (
+            "antigravity_send_message",
+            json!({
+                "required": ["tool", "arguments", "placeholder"],
+                "properties": {
+                    "tool": {"const": "send_message"},
+                    "arguments": closed("Recipient Message", "Recipient:s Message:s"),
+                }
+            }),
+        ),
+        (
+            "antigravity_agentapi_send",
+            json!({
+                "required": ["argv", "placeholder", "instructions"],
+                "properties": {
+                    "argv": {"type": "array", "items": {"type": "string"}},
+                    "placeholder": {"type": "string"},
+                    "instructions": {"type": "string"},
+                }
+            }),
+        ),
+        (
+            "antigravity_sidecar_send",
+            json!({
+                "required": ["socket_path", "method", "url", "body", "argv", "placeholder", "instructions"],
+                "properties": {
+                    "method": {"const": "POST"},
+                    "body": reference("TeamSidecarSendBody"),
+                    "instructions": {"type": "string"},
+                }
+            }),
+        ),
+        (
+            "unavailable",
+            json!({
+                "required": ["detail"],
+                "properties": {
+                    "detail": {"type": "string"}
+                }
+            }),
+        ),
+    ];
+    let mut contact_delivery = object(
         "route",
-        "route:s tool:s to:s argv:[s] placeholder:s run_from:s reason:s arguments:TeamContactDeliveryArguments",
+        "route:s tool:s to:s argv:[s] placeholder:s instructions:s run_from:s reason:s detail:s socket_path:s method:s url:s body:TeamSidecarSendBody arguments:TeamContactDeliveryArguments",
     );
+    contact_delivery["allOf"] = JsonValue::Array(
+        delivery_variants
+            .into_iter()
+            .map(|(route, then_schema)| {
+                json!({
+                    "if": {"required": ["route"], "properties": {"route": {"const": route}}},
+                    "then": then_schema
+                })
+            })
+            .collect(),
+    );
+    defs["TeamContactDelivery"] = contact_delivery;
     defs["TeamMember"] = object("agent_index name role_index role_title role_artifact_path role_revision_index session_id loaded_role_revision_index role_reload_status role_state availability host_status", "agent_index:i name:s role_index:i? role_title:s? role_artifact_path:s? role_revision_index:i? session_id:s loaded_role_revision_index:i? role_reload_status:s role_state:s availability:s host_status:s provider:s? session_title:s native_session_id:s delivery:TeamContactDelivery");
     defs["RoleSynchronizationEntry"] = closed("role_index artifact_path default_state installed_default_sha256", "role_index:i artifact_path:s default_state:s installed_default_sha256:s saved_role_revision_index:i");
     defs["RoleSynchronizationConflict"] = closed(
@@ -80,6 +151,10 @@ pub(super) fn augment(defs: &mut JsonValue) {
             ),
         ),
         ("SendMessage", closed("to message", "to:s message:s")),
+        (
+            "send_message",
+            closed("Recipient Message", "Recipient:s Message:s"),
+        ),
     ];
     let mut app_action = closed("tool arguments", "tool:s arguments:JsonObject");
     app_action["properties"]["tool"] = json!({"type":"string",
@@ -94,6 +169,10 @@ pub(super) fn augment(defs: &mut JsonValue) {
             .collect(),
     );
     defs["TeamAppAction"] = app_action;
+    defs["TeamSidecar"] = closed(
+        "id socket_path status",
+        "id:s socket_path:s status:s detail:s",
+    );
     // The same native session result is used by init/config bootstrap, ensure
     // and acknowledgment, including preserved bindings and pending activation.
     defs["Team"] = object("status", concat!(
@@ -103,8 +182,9 @@ pub(super) fn augment(defs: &mut JsonValue) {
         "host_status:s host_activation:s session_readiness:s work_started:b binding_updated:b ",
         "caller_adopted:b delivery_method:s activation_token:s instructions:s? role_instructions:s? ",
         "acknowledgment_command:s app_actions:[TeamAppAction] synchronization:TeamSynchronization ",
-        "team_enabled:b authority:s owner_agent_index:i planned_seat_count:i actual_member_count:i ",
-        "bound_session_count:i registered:b members:[TeamMember] mutated:b next_unused_agent_index:i?"
+        "sidecar:TeamSidecar team_enabled:b authority:s owner_agent_index:i planned_seat_count:i ",
+        "actual_member_count:i bound_session_count:i registered:b members:[TeamMember] mutated:b ",
+        "next_unused_agent_index:i?"
     ));
     fields(defs, "Configuration", concat!(
         "workflow_default_scope:WorkflowScopeSettings agent_runtime:AgentRuntimeSettings ",

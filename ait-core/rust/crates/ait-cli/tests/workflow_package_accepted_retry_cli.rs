@@ -65,7 +65,10 @@ fn fixture_local_finish_closes_the_worktree_with_one_apply_receipt() {
         let repeated = cli(&fixture.root, &["task", "finish", &task, "--local"]);
         fixture_phase("finish_once.repeat_returned");
 
-        assert_eq!(repeated["local_finish"], receipt);
+        assert_eq!(
+            repeated["local_finish"],
+            result_reader::public_local_finish(&receipt)
+        );
         assert_eq!(
             repeated["result_commit_id"],
             result_reader::public_id(&snapshot)
@@ -118,7 +121,10 @@ fn fixture_local_finish_preserves_nonempty_failed_cleanup() {
         fixture_phase("nonempty_cleanup.retry_returned");
         assert!(!retry.status.success());
         let retry = output_json(&retry);
-        assert_eq!(retry["local_finish"], receipt);
+        assert_eq!(
+            retry["local_finish"],
+            result_reader::public_local_finish(&receipt)
+        );
         assert_eq!(retry["closeout_status"], "partial");
         assert_eq!(fixture.snapshots(), snapshots);
         fixture_phase("nonempty_cleanup.final_snapshot_read");
@@ -138,6 +144,12 @@ fn reviewed_routed_server_preserves_sealed_mode_across_real_cli_processes() {
 #[ignore = "requires reviewed retained-source Server and pinned native Runner artifacts"]
 fn reviewed_routed_server_restart_reprepares_the_original_sealed_candidate() {
     routed_resume::run_reset_pair();
+}
+
+#[test]
+#[ignore = "requires the exact reviewed Server artifact and an isolated CI RAM root"]
+fn reviewed_server_retained_public_recovery_retirement_and_restore_use_real_cli() {
+    routed_resume::run_retained_public_operations();
 }
 
 fn defaults(fixture: &Fixture, teams: bool, mode: &str) {
@@ -182,7 +194,7 @@ fn accepted(output: &Output, identity: &JsonValue) -> JsonValue {
     assert!(value["expected_identity"].is_null(), "{value}");
     assert_eq!(value["package_identity_verified"], false, "{value}");
     assert_eq!(
-        value["completion"]["expected_identity"],
+        result_reader::native_pin(&value["completion"]["expected_identity"]),
         result_reader::native_pin(identity),
         "{value}"
     );
@@ -194,6 +206,14 @@ fn accepted(output: &Output, identity: &JsonValue) -> JsonValue {
     assert_eq!(value["closeout_status"], "partial");
     assert_eq!(value["next_action"]["code"], "restore_publication_mappings");
     value
+}
+
+fn native_completion(public: &JsonValue) -> JsonValue {
+    let mut native = public.clone();
+    if public["expected_identity"].is_object() {
+        native["expected_identity"] = result_reader::native_pin(&public["expected_identity"]);
+    }
+    native
 }
 
 fn accepted_without_pin(output: &Output, identity: &JsonValue) -> JsonValue {
@@ -293,7 +313,10 @@ fn explicit_accepted_finish_reconciles_only_the_original_mappings() {
         );
         let result = output_json(&result);
         assert_eq!(result["expected_identity"], identity);
-        assert_eq!(result["completion"], *batch.accepted.as_ref().unwrap());
+        assert_eq!(
+            native_completion(&result["completion"]),
+            *batch.accepted.as_ref().unwrap()
+        );
         assert_eq!(result["closeout_status"], "complete");
         let current = fixture.task(&task);
         assert_eq!(current["local_finish"], original["local_finish"]);
@@ -447,7 +470,7 @@ fn accepted_reconciliation_requires_the_exact_full_result_and_cleanup() {
         "{}",
         String::from_utf8_lossy(&result.stdout)
     );
-    assert_eq!(output_json(&result)["completion"], full);
+    assert_eq!(native_completion(&output_json(&result)["completion"]), full);
     assert!(tasks
         .iter()
         .all(|task| fixture.task(task)["published_task_id"].is_string()));

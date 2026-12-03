@@ -904,15 +904,15 @@ where
             "change_id":returned_canonical, "remote_name":remote_name,"repo_name":repo_name,
             "dry_run":dry_run,"worktree":{"name":existing.name,"path":verified.workspace_root()}}));
     }
-    if let Some(fork_snapshot_id) = change
-        .as_ref()
-        .and_then(|row| string_field(row, "fork_snapshot_id"))
-    {
-        if !local_snapshot_exists(repo, &fork_snapshot_id)? {
-            return Err(format!(
-                "Remote Task `{task_id}` revision forks from `{fork_snapshot_id}`, which is not available in the local Binary snapshot store. Pull the base line before recovering the task worktree."
-            ));
-        }
+    let (base_line, fork_snapshot_id) =
+        task_start_change_bootstrap_lineage(change.as_ref(), &base_line)?;
+    let fork_snapshot_id = fork_snapshot_id.ok_or_else(|| {
+        format!("Cannot recover Remote Task `{task_id}` without its verified original base Snapshot. No retained worktree registration or revision fork provides that authority.")
+    })?;
+    if !local_snapshot_exists(repo, &fork_snapshot_id)? {
+        return Err(format!(
+            "Remote Task `{task_id}` revision forks from `{fork_snapshot_id}`, which is not available in the local Binary snapshot store. Pull the base line before recovering the task worktree."
+        ));
     }
     let worktree_name = resolve_next_task_worktree_name(repo, &task_id)?;
     let location = task_worktree_layout::resolve_task_worktree_location_with_debug(
@@ -943,7 +943,7 @@ where
             "alias_path": alias_path,
             "current_line": task_feature_line_name(&task_id)?,
             "base_line": base_line,
-            "fork_snapshot_id": change.as_ref().and_then(|row|string_field(row,"fork_snapshot_id")),
+            "fork_snapshot_id": fork_snapshot_id,
             "dry_run": true,
         }));
     }

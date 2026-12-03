@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url";
 import { validateMatrix } from "./release_clean_host.mjs";
 import { runInstalledCoreCases } from "./release_core_installed_cases.mjs";
 import { languageRepository, languageRepositoryNames, runLanguageRepository, seedLanguageRepository, verifyLanguageRepository } from "./release_language_repositories.mjs";
-import { cliCollectionRows, cliResultData, parseNativeCliResult, readVocabularyResult, taskShowData } from "./release_native_workflow.mjs";
+import { cliCollectionRows, cliResultData, localFinishReceipt, localFinishResultReceipt, parseNativeCliResult, readVocabularyResult, taskShowData } from "./release_native_workflow.mjs";
 import { nativeCommitId } from "./release_runner_dependency.mjs";
 
 const PHASE_CONTRACT = "ait.release.clean-host.phase/v1";
@@ -1012,8 +1012,10 @@ function initializePriorState(recorder, aitSpec, root, priorVersion) {
 // Verify only the originally observed failed-seed case or its same-receipt recovery.
 export function validateMacSeedCloseout(value, accepted, recovery, failedSeed = true) {
   const { equal, deepEqual: same } = assert;
-  const { task, snapshot, target, receipt, repository, seed, contract } = accepted;
+  const { task, snapshot, target, repository, seed, contract } = accepted;
   const current = contract === 'ait-cli-result/v2';
+  const receipt = localFinishReceipt(accepted.receipt);
+  const compactLocal = current && Object.hasOwn(value.local_finish ?? {}, 'result_commit_id');
   equal(value.task_id, task);
   equal(value.task?.task_id, task);
   equal(value.task_status, 'completed');
@@ -1023,9 +1025,11 @@ export function validateMacSeedCloseout(value, accepted, recovery, failedSeed = 
   equal(current ? value.current_branch : value.current_line, target);
   equal(current ? value.branch_name : value.line_name, target);
   equal(current ? nativeCommitId(value.result_commit_id) : value.landed_snapshot_id, snapshot);
-  for (const field of ['change', 'change_id', 'change_ref', 'change_status']) equal(value[field], null);
-  same(value.local_finish, receipt);
-  same(value.task.local_finish, receipt);
+  for (const field of ['change', 'change_id', 'change_ref', 'change_status']) {
+    if (!compactLocal || Object.hasOwn(value, field)) equal(value[field], null);
+  }
+  same(localFinishResultReceipt(value), receipt);
+  assert(Object.hasOwn(value.task, 'local_finish') || compactLocal);
   equal(receipt.status, 'succeeded');
   equal(receipt.task_id, task);
   equal(receipt.landed_snapshot_id, snapshot);
@@ -1073,8 +1077,10 @@ export function validateMacSeedCloseout(value, accepted, recovery, failedSeed = 
   equal(line.task_status, 'completed');
   equal(current ? line.target_branch : line.target_line, target);
   equal(current ? nativeCommitId(line.expected_revision_commit_id) : line.expected_revision_snapshot_id, snapshot);
-  equal(line.local.line?.head_snapshot_id, snapshot);
-  equal(line.local.line?.status, 'archived');
+  const projected = current && Object.hasOwn(line.local, 'branch');
+  const local = projected ? line.local.branch : line.local.line;
+  equal(projected ? nativeCommitId(local?.head_commit_id) : local?.head_snapshot_id, snapshot);
+  equal(local?.status, 'archived');
   equal(value.plan_checklist_closeout?.status, 'synced');
   equal(value.plan_checklist_closeout.sync?.status, 'ok');
   equal(value.plan_markdown_materialization?.status, 'in_sync');
@@ -1133,19 +1139,21 @@ function firstTaskFinish(recorder, aitSpec, args, options, currentTaskContract) 
     fail(`${options.label} failed with ${result.status}: ${JSON.stringify(envelope.error)}`);
   }
   // Preserve the phase's native receipt fields and original command capture.
-  const payload = envelope?.contract === "ait-cli-result/v2" ? {
+  const publicVocabulary = envelope?.contract === "ait-cli-result/v2";
+  const compactLocal = publicVocabulary && !Object.hasOwn(data, "task_land_contract");
+  const payload = publicVocabulary ? {
     ...data,
     landed_snapshot_id: nativeCommitId(data.result_commit_id),
     target_line: data.target_branch,
     local_line_sync: data.local_branch_sync,
     bound_line_closeout: data.bound_branch_closeout,
   } : data;
-  if (payload.task_land_contract?.version !== "task-land-plan-closeout/v1" ||
-      payload.task_land_contract?.scope !== "local") {
+  if (!compactLocal && (payload.task_land_contract?.version !== "task-land-plan-closeout/v1" ||
+      payload.task_land_contract?.scope !== "local")) {
     fail("candidate first Task finish did not emit the selected full local contract");
   }
   if (!(options.allowed ?? [0]).includes(result.status) ||
-      envelope && envelope.outcome !== (result.status === 2 ? "partial" : "ok") ||
+      envelope && (envelope.error || envelope.outcome !== (result.status === 2 ? "partial" : "ok")) ||
       (result.status === 2 && payload.closeout_status !== "partial")) {
     const fields = ["local_line_sync", "main_seed_sync", "repo_root_restore",
       "bound_worktree_cleanup", "bound_line_closeout", "plan_checklist_closeout",
@@ -1160,10 +1168,26 @@ function firstTaskFinish(recorder, aitSpec, args, options, currentTaskContract) 
     }
     fail(`${options.label} failed with ${result.status}: ${JSON.stringify(diagnostics)}`);
   }
+  const receipt = localFinishResultReceipt(payload);
+  if (compactLocal) {
+    const binding = data.binding, projectedReceipt = data.local_finish;
+    if (data.mode !== "local" || data.apply_status !== "done" || data.task_status !== "completed" ||
+        data.closeout_status !== (result.status === 2 ? "partial" : "complete") ||
+        data.task?.task_id !== data.task_id || data.task?.status !== data.task_status ||
+        receipt?.task_id !== data.task_id || receipt?.status !== "succeeded" || receipt.change_ref !== null ||
+        projectedReceipt.result_commit_id !== data.result_commit_id || projectedReceipt.target_branch !== data.target_branch ||
+        data.previous_target_head_commit_id !== projectedReceipt.pre_finish_target_commit_id ||
+        binding?.binding_source !== "local_receipt" || binding.target_branch !== data.target_branch ||
+        binding.target_branch_id !== projectedReceipt.target_branch_id ||
+        binding.base_commit_id !== projectedReceipt.pre_finish_target_commit_id || binding.result_commit_id !== data.result_commit_id ||
+        ["change", "change_id", "change_ref", "change_status"].some(key => data[key] != null)) {
+      fail("candidate compact Task finish did not prove the exact Local apply and closeout");
+    }
+  }
   const components = { worktree_status: "bound_worktree_cleanup", line_status: "bound_line_closeout",
     plan_status: "plan_checklist_closeout", plan_markdown_status: "plan_markdown_materialization" };
   const closeout = { status: payload.closeout_status, task_status: payload.task_status,
-    change_status: payload.change_status };
+    change_status: compactLocal ? null : payload.change_status };
   const issues = {};
   for (const [status, key] of Object.entries(components)) {
     const component = payload[key];
@@ -1174,7 +1198,7 @@ function firstTaskFinish(recorder, aitSpec, args, options, currentTaskContract) 
     }
   }
   if (Object.keys(issues).length) closeout.issues = issues;
-  return { ...payload, closeout, next_action: payload.closeout_recovery ?? null };
+  return { ...payload, local_finish: receipt, closeout, next_action: payload.closeout_recovery ?? null };
 }
 
 export function firstLand(recorder, aitSpec, root, expectedText, priorState = null, fixture = null, version = null) {
@@ -1253,18 +1277,26 @@ export function firstLand(recorder, aitSpec, root, expectedText, priorState = nu
   if (!/^SNP-[0-9A-F]{12}$/.test(baselineId ?? "")) {
     fail("candidate task start returned no initial project baseline");
   }
-  const readCommit = (id, label) => {
-    const query = aitSpec.outputContract === "ait-cli-result/v2" ? "commit" : "snapshot";
-    const result = jsonSpec(recorder, aitSpec, [query, "show", id, "--json"], {
+  const readCommit = (id, label, fullTree = false) => {
+    const argv = aitSpec.outputContract === "ait-cli-result/v2"
+      ? ["commit", "show", id, ...(fullTree ? ["--files"] : [])]
+      : ["snapshot", "show", id, "--json"];
+    const result = jsonSpec(recorder, aitSpec, argv, {
       cwd: root, label, operation: "commit.show", captureLimit: FIRST_LAND_CAPTURE_LIMIT,
     });
     const data = cliResultData(result, "commit.show");
     if (result.contract !== "ait-cli-result/v2") return data;
+    const inventory = data.tree_inventory;
+    if (fullTree && (!Array.isArray(data.files) ||
+        Object.hasOwn(data, "tree_inventory") &&
+          (inventory?.completeness !== "complete" || inventory.shown !== inventory.total || inventory.total !== data.files.length))) {
+      fail(`${label} did not return a complete file inventory`);
+    }
     return { ...data, snapshot_id: nativeCommitId(data.commit_id),
       parent_snapshot_id: data.parent_commit_id === null ? null : nativeCommitId(data.parent_commit_id) ?? undefined,
       line_name: data.branch_name };
   };
-  const baseline = readCommit(baselineId, "candidate initial project baseline show");
+  const baseline = readCommit(baselineId, "candidate initial project baseline show", true);
   const existingProjectDigest = sha256Bytes(existingProjectText);
   if (
     baseline.snapshot_id !== baselineId ||
@@ -1307,7 +1339,18 @@ export function firstLand(recorder, aitSpec, root, expectedText, priorState = nu
   }
   const acceptedSnapshot = landed.landed_snapshot_id;
   const acceptedTarget = landed.target_line;
-  const snapshot = readCommit(acceptedSnapshot, "candidate integrated Snapshot show");
+  const firstReceipt = landed.local_finish;
+  if (currentTaskContract) {
+    if (firstReceipt?.task_id !== taskId || firstReceipt.status !== "succeeded" || firstReceipt.change_ref !== null ||
+        !Number.isInteger(firstReceipt.land_ordinal) || firstReceipt.land_ordinal < 0 ||
+        firstReceipt.landed_snapshot_id !== acceptedSnapshot || firstReceipt.target_line !== acceptedTarget ||
+        firstReceipt.pre_land_target_snapshot_id !== baselineId ||
+        started.binding?.target_branch !== undefined && acceptedTarget !== started.binding.target_branch ||
+        started.binding?.target_branch_id !== undefined && firstReceipt.target_line_id !== started.binding.target_branch_id) {
+      fail("initial candidate Task finish receipt differs from its Task, branch or accepted commits");
+    }
+  }
+  const snapshot = readCommit(acceptedSnapshot, "candidate integrated Snapshot show", Boolean(fixture) || process.platform === "darwin");
   if (!/^SNP-[0-9A-F]{12}$/.test(snapshot.snapshot_id ?? "") ||
       snapshot.snapshot_id !== acceptedSnapshot) {
     fail("candidate Snapshot identity is invalid");
@@ -1327,6 +1370,10 @@ export function firstLand(recorder, aitSpec, root, expectedText, priorState = nu
   const readWorktrees = label => cliCollectionRows(jsonSpec(recorder, aitSpec, ["worktree", "list", "--json"], {
     cwd: root, label, operation: "worktree.list",
   }), "worktree.list");
+  const receiptFields = ["task_id", "land_ordinal", "landed_snapshot_id", "target_line", "target_line_id",
+    "pre_land_target_snapshot_id", "change_ref"];
+  const sameReceipt = value => value?.status === "succeeded" &&
+    receiptFields.every(field => value[field] === firstReceipt[field]);
   const resumeCloseout = () => {
     const resumed = firstTaskFinish(
       recorder,
@@ -1342,6 +1389,9 @@ export function firstLand(recorder, aitSpec, root, expectedText, priorState = nu
       resumed.closeout?.change_status !== null
     )) {
       fail("initial Task closeout recovery changed authority");
+    }
+    if (currentTaskContract && !sameReceipt(resumed.local_finish)) {
+      fail("initial Task closeout recovery changed its apply receipt");
     }
     return resumed;
   };
@@ -1405,15 +1455,6 @@ export function firstLand(recorder, aitSpec, root, expectedText, priorState = nu
         retained.path === worktree && retained.alias_path == null &&
         retained.bound_task_id === taskId && (publicVocabulary ? retained.branch_name : retained.line_name) === featureLineName &&
         retained.workspace_status === "detached";
-      const firstReceipt = landed.local_finish;
-      const receiptFields = ["task_id", "land_ordinal", "landed_snapshot_id", "target_line",
-        "pre_land_target_snapshot_id", "change_ref"];
-      const sameReceipt = value => value?.status === "succeeded" && firstReceipt?.status === "succeeded" &&
-        Number.isInteger(firstReceipt.land_ordinal) && firstReceipt.land_ordinal >= 0 &&
-        firstReceipt.task_id === taskId && firstReceipt.landed_snapshot_id === acceptedSnapshot &&
-        firstReceipt.target_line === acceptedTarget && firstReceipt.pre_land_target_snapshot_id === baselineId &&
-        firstReceipt.change_ref === null &&
-        receiptFields.every(field => value[field] === firstReceipt[field]);
       if (
         task.task_id !== taskId ||
         task.status !== "completed" ||
@@ -1429,7 +1470,7 @@ export function firstLand(recorder, aitSpec, root, expectedText, priorState = nu
         featureLine.head_snapshot_id !== landed.landed_snapshot_id ||
         !Array.isArray(worktrees) ||
         (currentTaskContract
-          ? !retainedRegistrationMatches || !sameReceipt(task.local_finish)
+          ? !retainedRegistrationMatches || !sameReceipt(localFinishReceipt(task.local_finish))
           : worktrees.some((row) => row.name === worktreeName))
       ) {
         fail("Windows partial Task finish authoritative readback is inconsistent");
@@ -1437,9 +1478,6 @@ export function firstLand(recorder, aitSpec, root, expectedText, priorState = nu
       let registrationAbsent = true;
       if (currentTaskContract) {
         landed = resumeCloseout();
-        if (!sameReceipt(landed.local_finish)) {
-          fail("Windows initial Task closeout recovery changed its apply receipt");
-        }
         if (landed.closeout?.task_status !== "completed" ||
             landed.closeout?.status !== "complete" || landed.closeout?.plan_status !== "synced") {
           fail("candidate first land did not complete exact Task and Plan closeout");

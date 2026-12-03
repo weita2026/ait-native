@@ -1,5 +1,6 @@
 //! One local team. Agent records own identity, role index and session binding.
 use super::*;
+pub mod pristine;
 
 pub const BASE_SEATS: [(u32, u32); 4] = [(0, 0), (7, 3), (2, 1), (1, 2)];
 

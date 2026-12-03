@@ -89,7 +89,7 @@ fn provider_codec_distinguishes_declared_layouts_and_published_legacy_reader() {
                 if layout == 1 {
                     matches!(meta, 1 | 3)
                 } else {
-                    matches!(meta, 1..=3)
+                    matches!(meta, 1..=4)
                 }
             );
             assert_eq!(
@@ -104,6 +104,7 @@ fn provider_codec_distinguishes_declared_layouts_and_published_legacy_reader() {
         (2, 1, SessionProvider::Codex),
         (2, 2, SessionProvider::Claude),
         (2, 3, SessionProvider::OpenCode),
+        (2, 4, SessionProvider::Gemini),
     ] {
         bound[1] = meta;
         let agent = Agent::decode(layout, &bound, &bound_payload).unwrap();
@@ -115,7 +116,11 @@ fn provider_codec_distinguishes_declared_layouts_and_published_legacy_reader() {
     for layout in [1, 2] {
         let mut agent = Agent::decode(layout, &unbound, &empty_payload).unwrap();
         assert_eq!(agent.encode(layout, 4, 3).unwrap(), unbound);
-        for provider in [SessionProvider::Claude, SessionProvider::OpenCode] {
+        for provider in [
+            SessionProvider::Claude,
+            SessionProvider::OpenCode,
+            SessionProvider::Gemini,
+        ] {
             agent.provider = provider;
             assert!(agent.payload().is_err());
             assert!(agent.encode(layout, 4, 3).is_err());
@@ -126,9 +131,10 @@ fn provider_codec_distinguishes_declared_layouts_and_published_legacy_reader() {
         (
             SessionProvider::Codex as u8,
             SessionProvider::Claude as u8,
-            SessionProvider::OpenCode as u8
+            SessionProvider::OpenCode as u8,
+            SessionProvider::Gemini as u8
         ),
-        (1, 2, 3)
+        (1, 2, 3, 4)
     );
 }
 
@@ -138,6 +144,9 @@ fn executable_selection_is_exact_and_platform_native() {
         ("codex", SessionProvider::Codex),
         ("claude", SessionProvider::Claude),
         ("opencode", SessionProvider::OpenCode),
+        ("agy", SessionProvider::Gemini),
+        ("antigravity", SessionProvider::Gemini),
+        ("Antigravity", SessionProvider::Gemini),
     ] {
         assert_eq!(provider_for_executable(Path::new(name)), Some(provider));
         assert_eq!(
@@ -152,6 +161,10 @@ fn executable_selection_is_exact_and_platform_native() {
         "claude.json",
         "codex/other",
         "claude.cmd",
+        "agy-helper",
+        "myagy",
+        "agy.cmd",
+        "language_server",
     ] {
         assert_eq!(provider_for_executable(Path::new(name)), None);
     }
@@ -160,11 +173,22 @@ fn executable_selection_is_exact_and_platform_native() {
         ("CODEX.EXE", SessionProvider::Codex),
         ("claude.exe", SessionProvider::Claude),
         ("opencode.exe", SessionProvider::OpenCode),
+        ("AGY.EXE", SessionProvider::Gemini),
+        ("antigravity.exe", SessionProvider::Gemini),
+        ("Antigravity.exe", SessionProvider::Gemini),
     ] {
         assert_eq!(provider_for_executable(Path::new(name)), Some(provider));
     }
     #[cfg(not(windows))]
-    for name in ["CODEX", "codex.exe", "claude.exe", "opencode.exe"] {
+    for name in [
+        "CODEX",
+        "codex.exe",
+        "claude.exe",
+        "opencode.exe",
+        "AGY",
+        "agy.exe",
+        "antigravity.exe",
+    ] {
         assert_eq!(provider_for_executable(Path::new(name)), None);
     }
 }
@@ -220,4 +244,39 @@ fn stored_provider_fences_cas_and_same_text_noop_without_rewriting_neighbors() {
         single_team::assign_for_executable(&db, 6, &bound[6], 1, "same", Path::new("claude"))
             .is_err()
     );
+}
+
+#[test]
+fn gemini_agy_provider_byte_four_binds_reopens_and_enforces_uniqueness() {
+    let (temp, db) = tests::fixture();
+    single_team::ensure_pool(&db).unwrap();
+    let before = single_team::read(&db).unwrap();
+    single_team::assign_for_executable(&db, 6, &before[6], 1, "same", Path::new("agy")).unwrap();
+    assert_eq!(agent_bytes(&db)[0][4 + 6 * 16 + 1], 4);
+    let restarted = reopen(&db, &temp);
+    let bound = single_team::read(&restarted).unwrap();
+    assert_eq!(bound[6].provider, SessionProvider::Gemini);
+    assert_eq!(bound[6].session, "same");
+    assert_eq!(bound[6].role, Some(1));
+    assert!(single_team::assign_for_executable(
+        &restarted,
+        7,
+        &bound[7],
+        1,
+        "same",
+        Path::new("Antigravity")
+    )
+    .is_err());
+    single_team::assign_for_executable(
+        &restarted,
+        7,
+        &bound[7],
+        1,
+        "other-gemini",
+        Path::new("Antigravity"),
+    )
+    .unwrap();
+    let updated = single_team::read(&restarted).unwrap();
+    assert_eq!(updated[7].provider, SessionProvider::Gemini);
+    assert_eq!(agent_bytes(&restarted)[0][4 + 7 * 16 + 1], 4);
 }

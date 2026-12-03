@@ -1,16 +1,35 @@
+#[path = "support/cli_binary.rs"]
+mod cli_binary;
 #[path = "support/cli_result.rs"]
 mod cli_result;
 use serde_json::Value;
 use std::process::{Command, Output};
 use tempfile::TempDir;
 
+fn ait_command() -> Command {
+    let mut command = Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")));
+    command
+        .env_remove("CODEX_THREAD_ID")
+        .env_remove("CODEX_SESSION_ID")
+        .env_remove("CLAUDE_CODE_HOST_SESSION_ID")
+        .env_remove("OPENCODE_SESSION_ID")
+        .env_remove("OPENCODE")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_AGENT")
+        .env_remove("ANTIGRAVITY_LS_ADDRESS")
+        .env_remove("ANTIGRAVITY_CSRF_TOKEN")
+        .env_remove("ANTIGRAVITY_PROJECT_ID")
+        .env_remove("ANTIGRAVITY_APP_DATA_DIR")
+        .env_remove("ANTIGRAVITY_EXECUTABLE_DATA_DIR");
+    command
+}
+
 fn invoke(args: &[&str]) -> (Output, Value) {
     let root = TempDir::new().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_ait-cli"))
-        .current_dir(root.path())
-        .args(args)
-        .output()
-        .unwrap();
+    let mut command = ait_command();
+    command.current_dir(root.path()).args(args);
+    let output = command.output().unwrap();
+    cli_binary::capture(&command, &output);
     let result = cli_result::result(&output);
     (output, result)
 }
@@ -251,7 +270,7 @@ fn review_template_and_workflow_guide_share_repository_admission() {
     use ait_cli::cli_result::{cli_review_code_template, cli_workflow_guide, CliCompletion};
     let root = TempDir::new().unwrap();
     let compare = |args: &[&str], completion: CliCompletion| {
-        let output = Command::new(env!("CARGO_BIN_EXE_ait-cli"))
+        let output = ait_command()
             .current_dir(root.path())
             .env_remove("AIT_REPO_ROOT")
             .args(args)
@@ -286,7 +305,7 @@ fn review_template_and_workflow_guide_share_repository_admission() {
             .contains("No .ait directory found"));
     }
 
-    let init = Command::new(env!("CARGO_BIN_EXE_ait-cli"))
+    let init = ait_command()
         .current_dir(root.path())
         .arg("init")
         .output()
@@ -325,7 +344,7 @@ fn corrected_invocation_tracks_commands_after_a_retired_root_option() {
 fn removed_flags_are_pre_entry_errors_and_corrected_tokens_redact_secrets() {
     for option in ["--json", "--full", "--include-text"] {
         let root = TempDir::new().unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_ait-cli"))
+        let output = ait_command()
             .current_dir(root.path())
             .args(["init", option])
             .output()

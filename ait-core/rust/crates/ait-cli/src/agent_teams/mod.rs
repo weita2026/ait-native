@@ -8,6 +8,7 @@ use std::{fs, path::Path};
 mod activation;
 mod claude_desktop;
 mod codex_delivery;
+pub mod gemini;
 mod native_authority;
 pub(crate) use native_authority::with_native_member_authority;
 mod opencode;
@@ -37,6 +38,9 @@ pub(crate) fn caller_session_identity() -> Result<Option<String>, String> {
     if opencode::claimed(|key| std::env::var(key).ok()) {
         return Err("OpenCode acting Reviewer identity is unsupported; inherited Codex markers cannot identify its Reviewer".into());
     }
+    if gemini::claimed(|key| std::env::var(key).ok()) {
+        return Err("Gemini acting Reviewer identity is unsupported; inherited Codex markers cannot identify its Reviewer".into());
+    }
     activation::caller_session()
 }
 pub(crate) fn opencode_host_for_caller(
@@ -47,10 +51,17 @@ pub(crate) fn opencode_host_for_caller(
         .ok_or("No verified native OpenCode caller".into())
 }
 fn synchronize_assets(repo: &RepoRuntime) -> Result<JsonValue, String> {
+    synchronize_assets_with_resource(repo, &crate::team_template_resources::RESOURCE)
+}
+fn synchronize_assets_with_resource(
+    repo: &RepoRuntime,
+    resource: &crate::team_template_resources::Resource<'_>,
+) -> Result<JsonValue, String> {
+    let templates = resource.get()?;
     let before = single_team::read(&repo.binary_db_stores::<1>().local_db())
         .map_err(|e| e.to_string())?
         .len();
-    single_team::ensure_pool(&repo.binary_db_stores::<1>().local_db())
+    single_team::pristine::ensure_pool(&repo.binary_db_stores::<1>().local_db(), &templates.pool)
         .map_err(|e| e.to_string())?;
     let roles = roles::initialize(repo)?;
     let count = single_team::ROSTER.len();
@@ -80,6 +91,18 @@ pub fn bootstrap(repo: &RepoRuntime) -> JsonValue {
                 None => opencode::bootstrap(&repo, &caller)?,
             };
             result["synchronization"] = synchronization;
+            return Ok(result);
+        }
+        if let Some(caller) = gemini::system_caller(&repo.authoritative_repo_root())? {
+            let mut result = match preserve_session_state(&repo, &Owner::Gemini(&caller))? {
+                Some(result) => result,
+                None => gemini::bootstrap(&repo, &caller)?,
+            };
+            result["session_readiness"] = result["status"].clone();
+            result["synchronization"] = synchronization;
+            if let Some(sidecar) = gemini::sidecar::setup_for_caller(&caller) {
+                result["sidecar"] = sidecar;
+            }
             return Ok(result);
         }
         let caller = claude_desktop::system_caller(&repo.authoritative_repo_root());
@@ -117,6 +140,7 @@ enum Owner<'a> {
     Codex,
     OpenCode,
     Claude(&'a claude_desktop::DesktopCaller),
+    Gemini(&'a gemini::Caller),
 }
 impl Owner<'_> {
     fn counts(&self, agent: &Agent) -> bool {
@@ -126,22 +150,34 @@ impl Owner<'_> {
                 Owner::Codex => agent.provider == SessionProvider::Codex,
                 Owner::OpenCode => agent.provider == SessionProvider::OpenCode,
                 Owner::Claude(_) => agent.provider == SessionProvider::Claude,
+                Owner::Gemini(_) => agent.provider == SessionProvider::Gemini,
             }
     }
 }
 
-/// Codex registers its PM only as Agent 0, so a Claude-bound Agent 0 blocks it.
+/// Codex registers its PM only as Agent 0, so a foreign-bound Agent 0 blocks it.
 fn codex_pm_seat(repo: &RepoRuntime) -> Result<(), String> {
     let agents = single_team::read(&repo.binary_db_stores::<1>().local_db())
         .map_err(|error| error.to_string())?;
     match agents.first() {
         Some(agent) if !agent.session.is_empty() && agent.provider != SessionProvider::Codex => {
+            let owner = match agent.provider {
+                SessionProvider::Claude => "Claude",
+                SessionProvider::OpenCode => "OpenCode",
+                SessionProvider::Gemini => "Gemini",
+                SessionProvider::Codex => "Codex",
+            };
             Err(format!(
-                "Agent 0 ({}) belongs to {}, and Codex registers its PM only as Agent 0; no Codex PM was registered and foreign bindings are unchanged",
-                agent.name, if agent.provider == SessionProvider::Claude { "Claude" } else { "OpenCode" }
+                "Agent 0 ({}) belongs to {owner}, and Codex registers its PM only as Agent 0; no Codex PM was registered and foreign bindings are unchanged",
+                agent.name
             ))
         }
-        _ if opencode::held(repo, 0)? => Err("An OpenCode activation holds Agent 0; continue it in its original session".into()),
+        _ if opencode::held(repo, 0)? => {
+            Err("An OpenCode activation holds Agent 0; continue it in its original session".into())
+        }
+        _ if gemini::held(repo, &agents, 0)? => Err(
+            "A Gemini activation holds Agent 0; continue it in its original conversation".into(),
+        ),
         _ => Ok(()),
     }
 }
@@ -162,6 +198,14 @@ fn preserve_session_state(repo: &RepoRuntime, owner: &Owner) -> Result<Option<Js
             hold = Some((
                 foreign["session_id"].clone(),
                 "Another Claude Desktop session's PM activation is pending; continue it there.",
+            ));
+        }
+    } else if let Owner::Gemini(caller) = owner {
+        if let Some(foreign) = gemini::foreign_pm_offer(repo, &agents, caller)? {
+            pending = true;
+            hold = Some((
+                foreign["session_id"].clone(),
+                "Another Antigravity conversation's Gemini PM activation is pending; continue it there.",
             ));
         }
     } else if matches!(owner, Owner::OpenCode) {
@@ -191,13 +235,19 @@ fn preserve_session_state(repo: &RepoRuntime, owner: &Owner) -> Result<Option<Js
                 JsonValue::Null,
                 "A Claude Desktop activation for Agent 0 is pending; Codex PM registration waits until it completes or lapses.",
             ));
+        } else if matches!(owner, Owner::Codex) && !pending && gemini::held(repo, &agents, 0)? {
+            pending = true;
+            hold = Some((
+                JsonValue::Null,
+                "A Gemini activation for Agent 0 is pending; Codex PM registration waits until it completes or lapses.",
+            ));
         }
     }
     if !bound && !pending {
         return Ok(None);
     }
     let session = match owner {
-        Owner::Claude(_) => agents
+        Owner::Claude(_) | Owner::Gemini(_) => agents
             .iter()
             .find(|agent| owner.counts(agent) && agent.role == Some(0))
             .or_else(|| agents.iter().find(|agent| owner.counts(agent)))
@@ -253,6 +303,18 @@ pub fn acknowledge(repo: &RepoRuntime, token: &str) -> JsonValue {
         if let Some(caller) = opencode::system_caller(&repo.authoritative_repo_root())? {
             return opencode::acknowledge(&repo, &caller, token);
         }
+        if let Some(caller) = gemini::system_caller(&repo.authoritative_repo_root())? {
+            let synchronization = synchronize_assets(&repo)?;
+            let result = if synchronization["status"] != "ready" {
+                Err("Customized role defaults require reconciliation before acknowledgment".into())
+            } else {
+                gemini::acknowledge(&repo, &caller, token)
+            };
+            let mut result = result.unwrap_or_else(|error| activation_failure(&repo, error));
+            result["synchronization"] = synchronization;
+            result["session_readiness"] = result["status"].clone();
+            return Ok(result);
+        }
         if let Some(caller) = claude_desktop::system_caller(&repo.authoritative_repo_root())? {
             let synchronization = synchronize_assets(&repo)?;
             let result = if synchronization["status"] != "ready" {
@@ -302,6 +364,9 @@ pub fn ensure(repo: &RepoRuntime, index: u32, role: Option<u32>) -> JsonValue {
         let (_op, _lock) = operation_lock(&repo.authoritative_repo_root())?;
         if let Some(caller) = opencode::system_caller(&repo.authoritative_repo_root())? {
             return opencode::ensure(&repo, &caller, index, role);
+        }
+        if let Some(caller) = gemini::system_caller(&repo.authoritative_repo_root())? {
+            return gemini::ensure(&repo, &caller, index, role);
         }
         if let Some(caller) = claude_desktop::system_caller(&repo.authoritative_repo_root())? {
             return claude_desktop::ensure(&repo, &caller, index, role);
@@ -399,13 +464,15 @@ enum ContactsCaller {
     Claude(String),
     /// Verified by its original native server, tool context and repository scope.
     OpenCode(String),
+    /// Verified Antigravity (Gemini) caller and its own `ANTIGRAVITY_CONVERSATION_ID`.
+    Gemini(String),
     Other,
 }
 
 fn contacts_caller(env: impl Fn(&str) -> Option<String>) -> ContactsCaller {
     // A claim blocks inherited parent identities; only the native probe below
-    // can promote it to OpenCode authority.
-    if opencode::claimed(&env) {
+    // can promote it to OpenCode or Gemini authority.
+    if opencode::claimed(&env) || gemini::claimed(&env) {
         return ContactsCaller::Other;
     }
     match (env("CODEX_THREAD_ID"), env("CLAUDE_CODE_HOST_SESSION_ID")) {
@@ -476,6 +543,12 @@ pub fn contacts(repo: &RepoRuntime) -> JsonValue {
                     .flatten()
                     .map(|caller| ContactsCaller::OpenCode(caller.session))
                     .unwrap_or(ContactsCaller::Other)
+            } else if gemini::claimed(|key| std::env::var(key).ok()) {
+                gemini::system_caller(&repo.authoritative_repo_root())
+                    .ok()
+                    .flatten()
+                    .map(|caller| ContactsCaller::Gemini(caller.session))
+                    .unwrap_or(ContactsCaller::Other)
             } else {
                 contacts_caller(|key| std::env::var(key).ok())
             };
@@ -487,6 +560,7 @@ pub fn contacts(repo: &RepoRuntime) -> JsonValue {
             );
             codex_delivery::project_contacts(members, &caller);
             opencode::project_contacts(&repo, members, &caller);
+            gemini::project_contacts(&repo, members, &caller, gemini::system_conversation_status);
         }
         let fresh = directory(&repo)?;
         if single_team::read(&repo.binary_db_stores::<1>().local_db()).map_err(|e| e.to_string())?

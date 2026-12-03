@@ -3,7 +3,7 @@ use crate::team_remote::opencode_host::tests::{configure_role_model, Fixture};
 
 #[test]
 fn configured_role_creation_uses_native_refs_and_preserves_the_execution_agent() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::for_provider();
     let root = fixture.repo.authoritative_repo_root();
     let host = fixture.host();
     for (role, id, session) in [
@@ -31,7 +31,7 @@ fn configured_role_creation_uses_native_refs_and_preserves_the_execution_agent()
 
 #[test]
 fn missing_role_model_keeps_the_original_create_and_delivery_contract() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::for_provider();
     let root = fixture.repo.authoritative_repo_root();
     let host = fixture.host();
     let model = host.configured_role_model(&root, 1).unwrap();
@@ -64,7 +64,7 @@ fn missing_role_model_keeps_the_original_create_and_delivery_contract() {
 
 #[test]
 fn native_model_update_reconciles_lost_ack_without_replacement_or_repeat() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::for_provider();
     let expected = configure_role_model(&fixture, 1, "gpt-5.6-sol");
     let root = fixture.repo.authoritative_repo_root();
     let host = fixture.host();
@@ -100,7 +100,7 @@ fn native_model_update_reconciles_lost_ack_without_replacement_or_repeat() {
 #[test]
 fn pending_busy_failed_and_ignored_model_changes_never_queue_role_input() {
     for scenario in ["pending", "busy", "rejected", "ignored"] {
-        let fixture = Fixture::new();
+        let fixture = Fixture::for_provider();
         configure_role_model(&fixture, 1, "gpt-5.6-sol");
         let root = fixture.repo.authoritative_repo_root();
         let host = fixture.host();
@@ -146,7 +146,7 @@ fn unavailable_ambiguous_or_foreign_role_selection_has_no_native_writes() {
         "foreign",
         "shape",
     ] {
-        let fixture = Fixture::new();
+        let fixture = Fixture::for_provider();
         configure_role_model(&fixture, 1, "gpt-5.6-sol");
         let root = fixture.repo.authoritative_repo_root();
         let host = fixture.host();
@@ -177,7 +177,7 @@ fn unavailable_ambiguous_or_foreign_role_selection_has_no_native_writes() {
 
 #[test]
 fn delivery_checks_the_configured_model_without_changing_it() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::for_provider();
     let expected = configure_role_model(&fixture, 2, "gpt-6.2-astra");
     let root = fixture.repo.authoritative_repo_root();
     let host = fixture.host();
@@ -207,7 +207,7 @@ fn delivery_checks_the_configured_model_without_changing_it() {
 
 #[test]
 fn existing_creation_with_another_model_is_never_overwritten() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::for_provider();
     configure_role_model(&fixture, 1, "gpt-5.6-sol");
     let root = fixture.repo.authoritative_repo_root();
     let host = fixture.host();

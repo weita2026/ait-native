@@ -49,6 +49,8 @@ pub(super) fn receipt_matches(r: &JsonValue, a: &Agent, index: u32, role: &Role)
         && r["phase"] == "complete"
         && (a.provider != SessionProvider::OpenCode
             || super::opencode::receipt_body_matches(r, index, role))
+        && (a.provider != SessionProvider::Gemini
+            || super::gemini::receipt_body_matches(r, index, role))
 }
 pub(super) fn provider_evidence(r: &JsonValue, provider: SessionProvider) -> bool {
     match provider {
@@ -61,6 +63,7 @@ pub(super) fn provider_evidence(r: &JsonValue, provider: SessionProvider) -> boo
         ait_core::agent_binary_db::SessionProvider::OpenCode => {
             super::opencode::receipt_evidence(r)
         }
+        ait_core::agent_binary_db::SessionProvider::Gemini => super::gemini::receipt_evidence(r),
     }
 }
 /// Codex role delivery: the role plus repository AGENTS.md.
@@ -151,6 +154,16 @@ pub(super) fn ensure_with_host(
     let before = current(repo, index)?;
     if before.session.is_empty() && super::opencode::held(repo, index)? {
         return Err("An original OpenCode activation holds this Agent".into());
+    }
+    if before.session.is_empty()
+        && super::gemini::held(
+            repo,
+            &single_team::read(&repo.binary_db_stores::<1>().local_db())
+                .map_err(|e| e.to_string())?,
+            index,
+        )?
+    {
+        return Err("A Gemini activation holds this Agent".into());
     }
     if before.provider != ait_core::agent_binary_db::SessionProvider::Codex {
         return Err(

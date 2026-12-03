@@ -1,18 +1,31 @@
 #![cfg(unix)]
 #![allow(dead_code)]
+#[path = "cli_binary.rs"]
+pub(super) mod cli_binary;
 #[path = "cli_result.rs"]
 pub mod cli_result;
 use ait_core::json_support::JsonValue;
-use assert_cmd::prelude::*;
 pub use cli_result::output_data;
 use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 use tempfile::TempDir;
+pub fn capture(command: &Command, output: &std::process::Output) {
+    cli_binary::capture(command, output);
+}
 pub fn command(temp: &TempDir) -> Command {
-    let mut c = Command::cargo_bin("ait-cli").unwrap();
+    let mut c = Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")));
     c.current_dir(temp.path())
         .env_remove("CODEX_THREAD_ID")
         .env_remove("CODEX_SESSION_ID")
         .env_remove("CLAUDE_CODE_HOST_SESSION_ID")
+        .env_remove("OPENCODE_SESSION_ID")
+        .env_remove("OPENCODE")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_AGENT")
+        .env_remove("ANTIGRAVITY_LS_ADDRESS")
+        .env_remove("ANTIGRAVITY_CSRF_TOKEN")
+        .env_remove("ANTIGRAVITY_PROJECT_ID")
+        .env_remove("ANTIGRAVITY_APP_DATA_DIR")
+        .env_remove("ANTIGRAVITY_EXECUTABLE_DATA_DIR")
         .env("CODEX_HOME", temp.path().join("native-home"))
         .env(
             "PATH",
@@ -21,7 +34,10 @@ pub fn command(temp: &TempDir) -> Command {
     c
 }
 pub fn run(temp: &TempDir, args: &[&str], success: bool) -> JsonValue {
-    let o = command(temp).args(args).output().unwrap();
+    let mut command = command(temp);
+    command.args(args);
+    let o = command.output().unwrap();
+    cli_binary::capture(&command, &o);
     assert_eq!(
         o.status.success(),
         success,

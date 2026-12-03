@@ -50,6 +50,7 @@ pub(crate) mod external_readiness_gate;
 pub mod external_surface;
 pub(crate) mod filesystem_permissions;
 mod import_workspace_bootstrap;
+pub(crate) mod industry_templates;
 pub mod init_surface;
 pub(crate) mod json_support;
 pub mod language_binding_info;
@@ -73,6 +74,7 @@ pub mod tag_surface;
 pub mod task_land_contract;
 pub(crate) mod task_worktree_layout;
 pub mod team_remote;
+pub(crate) mod team_template_resources;
 pub mod workspace_lock;
 
 #[cfg(test)]

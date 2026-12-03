@@ -79,7 +79,7 @@ export function createNativePorts({ request, cwd, evidenceDir, ait = 'ait', rig 
     const process = await execute(ait, args, cwd);
     const evidence = await recordEvidence(`${phase}-process`, { binary: ait, args, ...process });
     const payload = readAitResult(process, `workflow.${phase}`, evidence);
-    if (phase === 'finish' && payload.task_land_contract) {
+    if (phase === 'finish' && typeof payload.closeout_status === 'string') {
       payload.closeout = { status: payload.closeout_status, task_status: payload.task_status, change_status: payload.change_status };
       // Reuse the existing authoritative recovery action after partial cleanup.
       if (payload.closeout_recovery) payload.next_action = payload.closeout_recovery;

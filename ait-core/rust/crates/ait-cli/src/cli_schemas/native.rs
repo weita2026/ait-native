@@ -4,6 +4,20 @@ use super::{closed, enumeration, fields, object, reference};
 use ait_core::json_support::JsonValue;
 
 pub(super) fn augment(defs: &mut JsonValue) {
+    defs["RegisteredRecoveryLocation"] = object("name path", "name:s path:s");
+    defs["RegisteredTaskRecovery"] = object(
+        "status task_id remote_name repo_name dry_run worktree",
+        "status:s task_id:s change_id:s? remote_name:s repo_name:s dry_run:b worktree:RegisteredRecoveryLocation",
+    );
+    defs["RegisteredTaskRecovery"]["properties"]["status"] = enumeration(&["already_registered"]);
+    defs["CiRunnerOnce"] = object(
+        "status",
+        concat!(
+            "status:s exit_code:i? worker_id:s attempt_root:s command:s? duration_ms:n ",
+            "stdout_tail:s stderr_tail:s reason:s detail:s error:s"
+        ),
+    );
+    fields(defs, "Lifecycle", "ci_runner_once:CiRunnerOnce");
     defs["Initialization"] = object("action repo_root authority_path repo_name plan_language plan_style default_line task_worktree policy_profile default_author_mode default_model repairs", "action:s repo_root:s authority_path:s repo_name:s plan_language:Preference plan_style:Preference default_line:s task_worktree:JsonObject? policy_profile:s? default_author_mode:s? default_model:s? repairs:[s] agent_team_bootstrap:Team agent_harness:JsonObject");
     defs["GcValidation"] = object("state recommended_action next_actions reasons issues needs_attention has_pack_optimization has_delta_optimization tracked_blob_count packed_blob_count packed_delta_blob_count pack_count storage_savings_ratio delta_pre_archive_savings_ratio", "state:s? recommended_action:s? next_actions:[s] reasons:[s] issues:[s] needs_attention:b has_pack_optimization:b has_delta_optimization:b tracked_blob_count:i packed_blob_count:i packed_delta_blob_count:i pack_count:i storage_savings_ratio:n delta_pre_archive_savings_ratio:n");
     defs["GcReachability"] = closed("computed detail", "computed:b detail:s");

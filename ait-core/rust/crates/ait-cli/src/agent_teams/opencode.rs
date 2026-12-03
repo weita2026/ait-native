@@ -365,6 +365,7 @@ pub(super) fn ensure(
     }
     if before.session.is_empty()
         && (claude_desktop::held(repo, &agents, index)?
+            || gemini::held(repo, &agents, index)?
             || (members::has_preparation(&root, index)
                 && !members::is_original_candidate(repo, caller, index, &before)?))
     {
