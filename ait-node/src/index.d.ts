@@ -1,10 +1,5 @@
 import type { Buffer } from "node:buffer";
 
-export type AgentTransport = "telegram" | "discord" | "slack" | "line";
-export type AgentWorkerOperation =
-  | "slack-command"
-  | "discord-interaction"
-  | "reply-provider";
 export type JsonPrimitive = string | number | boolean | null;
 export type JsonValue =
   | JsonPrimitive
@@ -18,19 +13,7 @@ export type NativeJsonValue =
   | { [key: string]: NativeJsonValue };
 
 export type JsonObject = { [key: string]: JsonValue };
-export type EnvironmentOverrides = Record<
-  string,
-  string | number | boolean | null | undefined
->;
-
 export const LANGUAGE_BINDING_CONTRACT: "ait.language.binding.v1";
-/** @deprecated Chat integrations are retired in AIT 1.2.0. Legacy identifier only. */
-export const AGENT_CAPABILITIES_CONTRACT: "ait.agent.worker.capabilities.v1";
-/** @deprecated Chat integrations are retired in AIT 1.2.0. Legacy identifiers only. */
-export const SUPPORTED_TRANSPORTS: readonly AgentTransport[];
-/** @deprecated Chat integrations are retired in AIT 1.2.0. Legacy identifiers only. */
-export const SUPPORTED_WORKER_OPERATIONS: readonly AgentWorkerOperation[];
-
 export class NativeBridgeError extends Error {}
 export class NativeResolutionError extends NativeBridgeError {}
 export class NativeProtocolError extends NativeBridgeError {}
@@ -69,14 +52,6 @@ export interface TaskStartRequest extends ScopeOptions {
   intent: string;
   title?: string;
   source?: string;
-  editRoot?: string;
-  /** Emit native progress directly to terminal stdout. Defaults to false. */
-  humanProgress?: boolean;
-}
-
-export interface TaskQuickRequest extends ScopeOptions {
-  intent: string;
-  title?: string;
   editRoot?: string;
   /** Emit native progress directly to terminal stdout. Defaults to false. */
   humanProgress?: boolean;
@@ -1068,53 +1043,6 @@ export interface UsageBundleOptions {
   usageScope?: string;
 }
 
-export interface TransportBindingMetadataInput {
-  transport: string;
-  surfaceId: string;
-  conversationKey: string;
-  surfaceTitle?: string;
-  surfaceKind?: string;
-  threadId?: string;
-  replyTarget?: NativeJsonValue;
-  metadataExtra?: NativeJsonValue;
-}
-
-export interface TransportEventInput {
-  transport: string;
-  actorIdentity: string;
-  channelId: string;
-  text: string;
-  actorTransportId?: string;
-  actorUsername?: string;
-  actorDisplayName?: string;
-  actorIsBot?: boolean;
-  channelTitle?: string;
-  channelKind?: string;
-  threadId?: string;
-  occurredAt?: string;
-  eventId?: string;
-  dedupeKey?: string;
-  messageId?: NativeJsonValue;
-  messageIds?: NativeJsonValue;
-  attachments?: NativeJsonValue;
-  metadata?: NativeJsonValue;
-}
-
-export interface TransportReplyInput {
-  transport: string;
-  channelId: string;
-  text: string;
-  channelTitle?: string;
-  channelKind?: string;
-  threadId?: string;
-  replyToEventId?: string;
-  deliveryKind?: string;
-  replyToMessageId?: NativeJsonValue;
-  replyToMessageIds?: NativeJsonValue;
-  attachments?: NativeJsonValue;
-  metadata?: NativeJsonValue;
-}
-
 export interface SequenceFactsOptions {
   namespacePrefix?: string;
   width?: number | bigint;
@@ -1424,15 +1352,12 @@ export interface CliTaskScope {
   remote_name?: string | null;
 }
 
-export interface CliTaskQuickRequest extends CliTaskScope {
+export interface CliTaskStartRequest extends CliTaskScope {
   target_branch?: string | null;
   title?: string | null;
   intent: string;
   edit_root?: string | null;
   human_progress?: boolean | null;
-}
-
-export interface CliTaskStartRequest extends CliTaskQuickRequest {
   source?: string | null;
 }
 
@@ -1694,7 +1619,6 @@ export interface NativeAddon {
   cliBranchMerge?(root: string, request: CliBranchMergeRequest): CliCompletionV2;
   cliBranchCleanup?(root: string, request: CliBranchCleanupRequest): CliCompletionV2;
   cliTaskStart?(root: string, request: CliTaskStartRequest): CliCompletionV2;
-  cliTaskQuick?(root: string, request: CliTaskQuickRequest): CliCompletionV2;
   cliTaskList?(root: string, request: CliTaskListRequest): CliCompletionV2;
   cliTaskShow?(root: string, request: CliTaskReferenceRequest): CliCompletionV2;
   cliTaskAudit?(root: string, request: CliTaskReferenceRequest): CliCompletionV2;
@@ -1954,22 +1878,6 @@ export interface NativeAddon {
   extractCodexUsageBundleJsonl(usageJsonlPaths: string[], options?: UsageBundleOptions | null): NativeJsonValue;
   projectRepoRetireRuntimeBlockers(payload: NativeJsonValue): NativeJsonValue;
   languageBindingInfo(): LanguageBindingInfo;
-  transportEnvelopeIrVersion(): string;
-  transportEnvelopeSchema(): NativeJsonValue;
-  runtimeBindingStateIrVersion(): string;
-  runtimeBindingStateSchema(): NativeJsonValue;
-  runtimeBindingStateDefaultPayload(): NativeJsonValue;
-  runtimeBindingStateNormalizeDocument(payload: NativeJsonValue): NativeJsonValue;
-  workerManifestIrVersion(): string;
-  workerManifestSchema(): NativeJsonValue;
-  workerManifestDefaultConfig(): NativeJsonValue;
-  workerManifestNormalizeDocument(payload: NativeJsonValue, path?: string | null): NativeJsonValue;
-  workerManifestSelectTelegramWorker(config: NativeJsonValue, requestedName?: string | null): NativeJsonValue;
-  transportEnvelopeBuildBindingMetadata(input: TransportBindingMetadataInput): NativeJsonValue;
-  transportEnvelopeBuildEventEnvelope(input: TransportEventInput): NativeJsonValue;
-  transportEnvelopeBuildReplyEnvelope(input: TransportReplyInput): NativeJsonValue;
-  transportEnvelopeCompactEventEnvelope(envelope: NativeJsonValue): NativeJsonValue;
-  transportEnvelopeCompactReplyEnvelope(envelope: NativeJsonValue): NativeJsonValue;
 
   HttpTaskRemote: NativeHttpTaskRemoteConstructor;
   HttpWorkflowCloseoutRemote: NativeHttpWorkflowCloseoutRemoteConstructor;
@@ -2424,7 +2332,6 @@ export interface NativeAddon {
   formatDoctorRuntimeRoot(payload: NativeJsonValue): string;
   formatDoctorPlanAuthority(payload: NativeJsonValue): string;
   repositoryAuthorityRoot(repoRoot: string): string;
-  formatTaskQuick(payload: NativeJsonValue): string;
   taskAudit(repoRoot: string, taskId: string, options?: ScopeOptions | null): NativeJsonValue;
   formatTaskAudit(payload: NativeJsonValue, taskId: string): string;
   taskAbandon(repoRoot: string, taskId: string, options?: ScopeOptions | null): WorkflowPhaseResult;
@@ -2462,7 +2369,6 @@ export interface NativeAddon {
   configureRepository(repoRoot: string, payload: NativeJsonValue): NativeJsonValue;
   configurationError(payload: NativeJsonValue): string | null;
   taskStart(repoRoot: string, request: TaskStartRequest): NativeJsonValue;
-  taskQuick(repoRoot: string, request: TaskQuickRequest): NativeJsonValue;
   taskFinish(repoRoot: string, taskId: string, options?: TaskFinishOptions | null): NativeJsonValue;
   taskFinishExitCode(payload: NativeJsonValue): number;
   snapshotCapture(repoRoot: string, reference: string, options?: SnapshotCaptureOptions | null): NativeJsonValue;
@@ -2561,12 +2467,6 @@ export interface NativeAddon {
   taskWorkflowSnapshotCreate(repoRoot: string, message?: string | null): NativeJsonValue;
   taskWorkflowSnapshotList(repoRoot: string): NativeJsonValue;
   taskWorkflowSnapshotShow(repoRoot: string, snapshotId: string): NativeJsonValue;
-  /** @deprecated Throws: Chat integrations are retired in AIT 1.2.0. */
-  agentWorkerCapabilitiesJson(): string;
-  /** @deprecated Throws: Chat integrations are retired in AIT 1.2.0. */
-  agentManagementJson(requestJson: string): string;
-  /** @deprecated Throws: Chat integrations are retired in AIT 1.2.0. */
-  agentWorkerTransactionJson(requestJson: string): string;
 }
 
 export interface LanguageBindingInfo extends JsonObject {
@@ -2630,7 +2530,6 @@ export class NativeRuntime {
   cliBranchMerge(root: string, request: CliBranchMergeRequest): CliCompletionV2;
   cliBranchCleanup(root: string, request: CliBranchCleanupRequest): CliCompletionV2;
   cliTaskStart(root: string, request: CliTaskStartRequest): CliCompletionV2;
-  cliTaskQuick(root: string, request: CliTaskQuickRequest): CliCompletionV2;
   cliTaskList(root: string, request: CliTaskListRequest): CliCompletionV2;
   cliTaskShow(root: string, request: CliTaskReferenceRequest): CliCompletionV2;
   cliTaskAudit(root: string, request: CliTaskReferenceRequest): CliCompletionV2;
@@ -2815,7 +2714,6 @@ export class NativeRuntime {
   call(method: "cliBranchMerge", root: string, request: CliBranchMergeRequest): CliCompletionV2;
   call(method: "cliBranchCleanup", root: string, request: CliBranchCleanupRequest): CliCompletionV2;
   call(method: "cliTaskStart", root: string, request: CliTaskStartRequest): CliCompletionV2;
-  call(method: "cliTaskQuick", root: string, request: CliTaskQuickRequest): CliCompletionV2;
   call(method: "cliTaskList", root: string, request: CliTaskListRequest): CliCompletionV2;
   call(method: "cliTaskShow", root: string, request: CliTaskReferenceRequest): CliCompletionV2;
   call(method: "cliTaskAudit", root: string, request: CliTaskReferenceRequest): CliCompletionV2;
@@ -3061,42 +2959,10 @@ export class NativeRuntime {
   extractCodexUsageBundleJsonl(usageJsonlPaths: string[], options?: UsageBundleOptions | null): NativeJsonValue;
   projectRepoRetireRuntimeBlockers(payload: NativeJsonValue): NativeJsonValue;
   languageBindingInfo(): LanguageBindingInfo;
-  transportEnvelopeIrVersion(): string;
-  transportEnvelopeSchema(): NativeJsonValue;
-  runtimeBindingStateIrVersion(): string;
-  runtimeBindingStateSchema(): NativeJsonValue;
-  runtimeBindingStateDefaultPayload(): NativeJsonValue;
-  runtimeBindingStateNormalizeDocument(payload: NativeJsonValue): NativeJsonValue;
-  workerManifestIrVersion(): string;
-  workerManifestSchema(): NativeJsonValue;
-  workerManifestDefaultConfig(): NativeJsonValue;
-  workerManifestNormalizeDocument(payload: NativeJsonValue, path?: string | null): NativeJsonValue;
-  workerManifestSelectTelegramWorker(config: NativeJsonValue, requestedName?: string | null): NativeJsonValue;
-  transportEnvelopeBuildBindingMetadata(input: TransportBindingMetadataInput): NativeJsonValue;
-  transportEnvelopeBuildEventEnvelope(input: TransportEventInput): NativeJsonValue;
-  transportEnvelopeBuildReplyEnvelope(input: TransportReplyInput): NativeJsonValue;
-  transportEnvelopeCompactEventEnvelope(envelope: NativeJsonValue): NativeJsonValue;
-  transportEnvelopeCompactReplyEnvelope(envelope: NativeJsonValue): NativeJsonValue;
   call(method: "extractCodexUsageJsonl", usageJsonlPath: string, usageScope: string): NativeJsonValue;
   call(method: "extractCodexUsageBundleJsonl", usageJsonlPaths: string[], options?: UsageBundleOptions | null): NativeJsonValue;
   call(method: "projectRepoRetireRuntimeBlockers", payload: NativeJsonValue): NativeJsonValue;
   call(method: "languageBindingInfo"): LanguageBindingInfo;
-  call(method: "transportEnvelopeIrVersion"): string;
-  call(method: "transportEnvelopeSchema"): NativeJsonValue;
-  call(method: "runtimeBindingStateIrVersion"): string;
-  call(method: "runtimeBindingStateSchema"): NativeJsonValue;
-  call(method: "runtimeBindingStateDefaultPayload"): NativeJsonValue;
-  call(method: "runtimeBindingStateNormalizeDocument", payload: NativeJsonValue): NativeJsonValue;
-  call(method: "workerManifestIrVersion"): string;
-  call(method: "workerManifestSchema"): NativeJsonValue;
-  call(method: "workerManifestDefaultConfig"): NativeJsonValue;
-  call(method: "workerManifestNormalizeDocument", payload: NativeJsonValue, path?: string | null): NativeJsonValue;
-  call(method: "workerManifestSelectTelegramWorker", config: NativeJsonValue, requestedName?: string | null): NativeJsonValue;
-  call(method: "transportEnvelopeBuildBindingMetadata", input: TransportBindingMetadataInput): NativeJsonValue;
-  call(method: "transportEnvelopeBuildEventEnvelope", input: TransportEventInput): NativeJsonValue;
-  call(method: "transportEnvelopeBuildReplyEnvelope", input: TransportReplyInput): NativeJsonValue;
-  call(method: "transportEnvelopeCompactEventEnvelope", envelope: NativeJsonValue): NativeJsonValue;
-  call(method: "transportEnvelopeCompactReplyEnvelope", envelope: NativeJsonValue): NativeJsonValue;
 
   joinPath(baseUrl: string, path: string): string;
   buildQueryString(params: Record<string, string>): string | null;
@@ -3352,11 +3218,6 @@ export class NativeRuntime {
   resolveCallable(name: "WorkspaceCommandLock"): NativeWorkspaceCommandLockConstructor;
   resolveCallable(name: keyof NativeAddon | string): (...args: unknown[]) => unknown;
   call(method: "bindingInfoJson"): string;
-  call(method: "agentWorkerCapabilitiesJson"): string;
-  call(
-    name: "agentManagementJson" | "agentWorkerTransactionJson",
-    requestJson: string,
-  ): string;
   call(method: "taskWorkflowInit", repoRoot: string, options?: InitOptions | null): NativeJsonValue;
   call(method: "taskWorkflowConfigShow", repoRoot: string): NativeJsonValue;
   call(method: "taskWorkflowConfigSet", repoRoot: string, payload: NativeJsonValue): NativeJsonValue;
@@ -3448,7 +3309,6 @@ export class NativeRuntime {
   call(method: "configureRepository", repoRoot: string, payload: NativeJsonValue): NativeJsonValue;
   call(method: "configurationError", payload: NativeJsonValue): string | null;
   call(method: "taskStart", repoRoot: string, request: TaskStartRequest): NativeJsonValue;
-  call(method: "taskQuick", repoRoot: string, request: TaskQuickRequest): NativeJsonValue;
   call(method: "taskFinish", repoRoot: string, taskId: string, options?: TaskFinishOptions | null): NativeJsonValue;
   call(method: "taskFinishExitCode", payload: NativeJsonValue): number;
   call(method: "snapshotCapture", repoRoot: string, reference: string, options?: SnapshotCaptureOptions | null): NativeJsonValue;
@@ -3490,7 +3350,6 @@ export class NativeRuntime {
   call(method: "formatWorkflowReconcile", payload: NativeJsonValue): string;
   call(method: "formatWorkflowGuide", payload: NativeJsonValue): string;
   call(method: "repositoryAuthorityRoot", repoRoot: string): string;
-  call(method: "formatTaskQuick", payload: NativeJsonValue): string;
   call(method: "taskAudit", repoRoot: string, taskId: string, options?: ScopeOptions | null): NativeJsonValue;
   call(method: "formatTaskAudit", payload: NativeJsonValue, taskId: string): string;
   call(method: "taskAbandon", repoRoot: string, taskId: string, options?: ScopeOptions | null): WorkflowPhaseResult;
@@ -4135,7 +3994,6 @@ export class NativeRuntime {
   formatDoctorRuntimeRoot(payload: NativeJsonValue): string;
   formatDoctorPlanAuthority(payload: NativeJsonValue): string;
   repositoryAuthorityRoot(repoRoot: string): string;
-  formatTaskQuick(payload: NativeJsonValue): string;
   taskAudit(repoRoot: string, taskId: string, options?: ScopeOptions | null): NativeJsonValue;
   formatTaskAudit(payload: NativeJsonValue, taskId: string): string;
   taskAbandon(repoRoot: string, taskId: string, options?: ScopeOptions | null): WorkflowPhaseResult;
@@ -4173,7 +4031,6 @@ export class NativeRuntime {
   configureRepository(repoRoot: string, payload: NativeJsonValue): NativeJsonValue;
   configurationError(payload: NativeJsonValue): string | null;
   taskStart(repoRoot: string, request: TaskStartRequest): NativeJsonValue;
-  taskQuick(repoRoot: string, request: TaskQuickRequest): NativeJsonValue;
   taskFinish(repoRoot: string, taskId: string, options?: TaskFinishOptions | null): NativeJsonValue;
   taskFinishExitCode(payload: NativeJsonValue): number;
   snapshotCapture(repoRoot: string, reference: string, options?: SnapshotCaptureOptions | null): NativeJsonValue;
@@ -4272,128 +4129,9 @@ export class NativeRuntime {
   taskWorkflowSnapshotCreate(repoRoot: string, message?: string | null): NativeJsonValue;
   taskWorkflowSnapshotList(repoRoot: string): NativeJsonValue;
   taskWorkflowSnapshotShow(repoRoot: string, snapshotId: string): NativeJsonValue;
-  /** @deprecated Throws the native chat retirement error. */
-  agentCapabilities(): AgentCapabilitiesPayload;
-  /** @deprecated Throws the native chat retirement error. */
-  agentManagement<T extends JsonValue = JsonValue>(request: JsonObject): T;
-  /** @deprecated Throws the native chat retirement error. */
-  agentWorkerTransaction<T extends JsonValue = JsonValue>(
-    request: JsonObject,
-  ): T;
 }
 
 export function requiredAddonExports(): string[];
-
-/** @deprecated Historical payload shape; current native calls throw a retirement error. */
-export interface AgentCapabilitiesPayload extends JsonObject {
-  contract: "ait.agent.worker.capabilities.v1";
-  binary: "ait-agent-worker";
-  version: string;
-  platform: string;
-  architecture: string;
-  supported_transports: AgentTransport[];
-  event_loop_backends: string[];
-  default_event_loop_backend: string;
-  python_worker_execution_allowed: false;
-}
-
-/** @deprecated Legacy payload parser; no current chat capability is advertised. */
-export class AgentCapabilities {
-  constructor(payload: AgentCapabilitiesPayload);
-  readonly contract: "ait.agent.worker.capabilities.v1";
-  readonly version: string;
-  readonly platform: string;
-  readonly architecture: string;
-  readonly supportedTransports: readonly AgentTransport[];
-  readonly eventLoopBackends: readonly string[];
-  readonly defaultEventLoopBackend: string;
-  readonly raw: AgentCapabilitiesPayload;
-}
-
-export interface AgentContext {
-  cwd?: string | URL;
-  repoRoot?: string | URL;
-  manifestPath?: string | URL;
-  env?: EnvironmentOverrides;
-}
-
-export interface AgentManagementContext extends AgentContext {
-  workerBinary?: string | URL;
-}
-
-export interface AgentLogsContext extends AgentManagementContext {
-  lines?: number;
-}
-
-export interface AgentWorkerContext extends AgentContext {
-  worker?: string;
-  signature?: string;
-  signatureTimestamp?: string;
-  nowUnixSeconds?: number;
-}
-
-/** @deprecated Chat integrations are retired in AIT 1.2.0. Calls throw native errors. */
-export class AgentClient {
-  constructor(runtime?: NativeRuntime);
-  readonly runtime: NativeRuntime;
-  capabilities(): AgentCapabilities;
-  manage<T extends JsonValue = JsonValue>(request: JsonObject): T;
-  add<T extends JsonValue = JsonValue>(
-    worker: JsonObject,
-    options?: AgentManagementContext,
-  ): T;
-  listWorkers<T extends JsonValue = JsonValue>(
-    transport: AgentTransport,
-    options?: AgentManagementContext,
-  ): T;
-  status<T extends JsonValue = JsonValue>(
-    transport: AgentTransport,
-    name?: string | null,
-    options?: AgentManagementContext,
-  ): T;
-  start<T extends JsonValue = JsonValue>(
-    transport: AgentTransport,
-    name: string,
-    options?: AgentManagementContext,
-  ): T;
-  stop<T extends JsonValue = JsonValue>(
-    transport: AgentTransport,
-    name: string,
-    options?: AgentManagementContext,
-  ): T;
-  restart<T extends JsonValue = JsonValue>(
-    transport: AgentTransport,
-    name: string,
-    options?: AgentManagementContext,
-  ): T;
-  remove<T extends JsonValue = JsonValue>(
-    transport: AgentTransport,
-    name: string,
-    options?: AgentManagementContext,
-  ): T;
-  logs<T extends JsonValue = JsonValue>(
-    transport: AgentTransport,
-    name: string,
-    options?: AgentLogsContext,
-  ): T;
-  workerTransaction<T extends JsonValue = JsonValue>(
-    operation: AgentWorkerOperation,
-    payload: JsonValue,
-    options?: AgentWorkerContext,
-  ): T;
-  slackCommand<T extends JsonValue = JsonValue>(
-    payload: JsonValue,
-    options?: AgentWorkerContext,
-  ): T;
-  discordInteraction<T extends JsonValue = JsonValue>(
-    payload: JsonValue,
-    options?: AgentWorkerContext,
-  ): T;
-  replyProvider<T extends JsonValue = JsonValue>(
-    payload: JsonValue,
-    options?: AgentWorkerContext,
-  ): T;
-}
 
 export function cliMigrationExports(): string[];
 

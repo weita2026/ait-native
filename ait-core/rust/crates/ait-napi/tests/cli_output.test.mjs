@@ -80,7 +80,11 @@ test('compiled Rust N-API and PyO3 controls, inventory and changed output agree'
     ok(root, ['config', 'set', '--default-author-mode', 'ai_only_experimental',
       '--agent-teams', 'disabled', '--user-name', 'Public output fixture']);
     const edit = path.join(scratch, 'edit');
-    const started = ok(root, ['task', 'quick', '--intent', 'Verify compiled public output',
+    const card = 'docs/sprints/compiled-output.md';
+    fs.mkdirSync(path.dirname(path.join(root, card)), { recursive: true });
+    fs.writeFileSync(path.join(root, card), '# Compiled public output [plan-ref: compiled-output/root]\n\n- [ ] Verify compiled public output [ref: compiled-output/task]\n');
+    const started = ok(root, ['task', 'start', '--from', `${card}#compiled-output/task`,
+      '--intent', 'Verify compiled public output',
       '--local', '--edit-root', edit]).data;
     const task = started.task_id;
     for (let i = 0; i < 30; i++) fs.writeFileSync(path.join(edit, `file-${i}.rs`), 'fn retained() {}\n');

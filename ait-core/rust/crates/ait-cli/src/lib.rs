@@ -50,6 +50,7 @@ pub(crate) mod external_readiness_gate;
 pub mod external_surface;
 pub(crate) mod filesystem_permissions;
 mod import_workspace_bootstrap;
+pub(crate) mod industry_profile;
 pub(crate) mod industry_templates;
 pub mod init_surface;
 pub(crate) mod json_support;

@@ -52,12 +52,8 @@ console.log(ait.bindingInfo());
 console.log(ait.taskWorkflowConfigShow("/path/to/repository"));
 ```
 
-Chat integrations are retired in AIT 1.2.0. The old `AgentClient`,
-`AgentCapabilities`, runtime methods and native symbols remain available for
-compatibility. Chat calls throw an error containing
-`Chat integrations are retired in AIT 1.2.0` through the existing native error
-channel. Binding metadata advertises only `ait-core`; loading it does not probe
-chat capabilities. Core CLI and Agent Teams remain available in process.
+Core CLI services and supported Agent Teams contacts and session operations
+use the same in-process binding.
 
 ## Package boundary
 
@@ -82,6 +78,11 @@ Task admission defaults to main. Use `--target-branch NAME` for an independent
 local branch. The compatibility input `--target-line` selects the same branch.
 Direct remote admission accepts main. The native binding preserves the selected
 target through later commits, finish and recovery.
+Start sprint-bound work from the card's exact item ref:
+
+```sh
+ait task start --from docs/sprints/work.md#work/step --intent "Implement the planned step" --local
+```
 
 Normal `ait git export TARGET` exports every headed branch, every Tag and
 their required commit history. The export-only `--all-branches-and-tags` and

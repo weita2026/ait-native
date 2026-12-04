@@ -124,10 +124,9 @@ test("named CLI bindings match the Core native registry and forward typed admiss
   const completion = { result: { contract: "ait-cli-result/v2", command: "task.start", outcome: "ok", data: {} }, exit_code: 0 };
   runtime.call = (name, ...args) => { calls.push([name, ...args]); return completion; };
   const start = { intent: "branch work", source: "docs/sprints/work.md#item", local: true };
-  const quick = { intent: "quick branch work", local: true };
   assert.equal(runtime.cliTaskStart("/repo", start), completion);
-  assert.equal(runtime.cliTaskQuick("/repo", quick), completion);
-  assert.deepEqual(calls, [["cliTaskStart", "/repo", start], ["cliTaskQuick", "/repo", quick]]);
+  assert.deepEqual(calls, [["cliTaskStart", "/repo", start]]);
+  assert.equal(Object.hasOwn(NativeRuntime.prototype, "cliTaskQuick"), false);
   assert.equal(Object.hasOwn(start, "targetLineId"), false);
 });
 
@@ -658,40 +657,48 @@ test("Snapshot diff forwards its independent byte bound and Snapshot show has no
 });
 
 test("Task admission delegates an omitted target to native main", () => {
-  for (const [kind, facade] of [["start", "cliTaskStart"], ["quick", "cliTaskQuick"]]) {
-    let received;
-    runTerminal(["task", kind, "--title", "work", "--intent", "repair", "--local", "--edit-root", "worktree with spaces"], {
-      cwd: "/repository", runtime: {
-        [facade](...parameters) { received = parameters; return completion(`task.${kind}`); },
-      }, write: () => {},
-    });
-    assert.equal(received[0], "/repository");
-    assert.equal(received[1].edit_root, "worktree with spaces");
-    assert.equal(received[1].local, true);
-    assert.equal(Object.hasOwn(received[1], "target_branch"), false);
-  }
+  let received;
+  runTerminal(["task", "start", "--title", "work", "--intent", "repair", "--local", "--edit-root", "worktree with spaces"], {
+    cwd: "/repository", runtime: {
+      cliTaskStart(...parameters) { received = parameters; return completion("task.start"); },
+    }, write: () => {},
+  });
+  assert.equal(received[0], "/repository");
+  assert.equal(received[1].edit_root, "worktree with spaces");
+  assert.equal(received[1].local, true);
+  assert.equal(Object.hasOwn(received[1], "target_branch"), false);
 });
 
 test("Task admission passes explicit canonical and legacy branch options once without changing their value", () => {
-  for (const kind of ["start", "quick"]) {
-    for (const flag of ["--target-branch", "--target-line"]) {
-      const calls = [];
-      const exportName = kind === "start" ? "cliTaskStart" : "cliTaskQuick";
-      runTerminal(["task", kind, "--title", "literal snapshot line", "--intent", "Bind the branch", flag, "snapshot-line"], {
-        cwd: "/repository", runtime: {
-          [exportName](...args) {
-            calls.push(args);
-            return completion(`task.${kind}`);
-          },
-        }, write: () => {},
-      });
-      assert.equal(calls.length, 1);
-      assert.equal(calls[0][0], "/repository");
-      assert.equal(calls[0][1].target_branch, "snapshot-line");
-      const declaration = Object.values(loadCliMetadata().native_requests.napi).find((entry) => entry.export === exportName);
-      assertRequestSchema({ root: calls[0][0], request: calls[0][1] }, declaration.request_schema, exportName);
-    }
+  for (const flag of ["--target-branch", "--target-line"]) {
+    const calls = [];
+    const exportName = "cliTaskStart";
+    runTerminal(["task", "start", "--title", "literal snapshot line", "--intent", "Bind the branch", flag, "snapshot-line"], {
+      cwd: "/repository", runtime: {
+        [exportName](...args) {
+          calls.push(args);
+          return completion("task.start");
+        },
+      }, write: () => {},
+    });
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][0], "/repository");
+    assert.equal(calls[0][1].target_branch, "snapshot-line");
+    const declaration = Object.values(loadCliMetadata().native_requests.napi).find((entry) => entry.export === exportName);
+    assertRequestSchema({ root: calls[0][0], request: calls[0][1] }, declaration.request_schema, exportName);
   }
+});
+
+test("task Quick is absent from live help and rejects before native entry", () => {
+  assert.equal(cliCommandDescriptor(["task", "quick"]), undefined);
+  assert.equal(terminalHelpPaths().includes("task quick"), false);
+  const help = cliHelpCompletion(["task"]);
+  assert.equal(help.result.data.children.some((child) => child.name === "quick"), false);
+  let entered = false;
+  assert.equal(usage(["task", "quick", "--intent", "retired admission"], {
+    cliTaskQuick() { entered = true; },
+  }).exit, 2);
+  assert.equal(entered, false);
 });
 
 test("Team admission preserves zero u32 values and rejects negative or overflowing inputs before entry", () => {
@@ -733,6 +740,29 @@ test("Team contacts preserve all 100 Codex and unbound native rows without reint
   assert.ok(output.data.members.slice(0, 4).every((member) => member.provider === "codex" && member.session_id));
   assert.ok(output.data.members.slice(4).every((member) => member.provider === null && member.session_id === ""));
   assert.equal(output.data.members[99].agent_index, 99);
+});
+
+test("industry selection forwards signed native integers and leaves profile validation to Core", () => {
+  for (const value of ["0", "1", "8", "-1", "9", "9223372036854775807"]) {
+    let request;
+    const native = completion("config.set");
+    assert.equal(runTerminal(["config", "set", `--industry=${value}`], { runtime: {
+      cliConfigSet(_root, payload) { request = payload; return native; },
+    }, write: () => {} }), 0);
+    assert.equal(request.industry, BigInt(value));
+  }
+  for (const value of ["manufacturing", "1.5", "9223372036854775808", "-9223372036854775809"]) {
+    let entered = false;
+    assert.equal(usage(["config", "set", `--industry=${value}`], {
+      cliConfigSet() { entered = true; },
+    }).exit, 2);
+    assert.equal(entered, false);
+  }
+  let key;
+  assert.equal(runTerminal(["config", "unset", "industry"], { runtime: {
+    cliConfigUnset(_root, value) { key = value; return completion("config.unset"); },
+  }, write: () => {} }), 0);
+  assert.equal(key, "industry");
 });
 
 test("semantic all selectors retain their scope and aliases retain canonical native dispatch", () => {

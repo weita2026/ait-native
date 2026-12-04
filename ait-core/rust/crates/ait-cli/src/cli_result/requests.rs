@@ -185,12 +185,6 @@ request!(TaskStartRequest {
     edit_root: Option<std::path::PathBuf> => optional_path, human_progress: bool => boolean,
     target_branch: Option<String> => optional_text,
 });
-request!(TaskQuickRequest {
-    title: Option<String> => optional_text, intent: String => text,
-    local: bool => boolean, remote_name: Option<String> => optional_text,
-    edit_root: Option<std::path::PathBuf> => optional_path, human_progress: bool => boolean,
-    target_branch: Option<String> => optional_text,
-});
 request!(TaskReferenceRequest {
     task_id: String => text, local: bool => boolean, remote_name: Option<String> => optional_text,
 });
@@ -333,7 +327,6 @@ pub(super) fn schema(command: super::CliCommandId) -> JsonValue {
         BranchMerge => BranchMergeRequest::schema(),
         BranchCleanup => BranchCleanupRequest::schema(),
         TaskStart => TaskStartRequest::schema(),
-        TaskQuick => TaskQuickRequest::schema(),
         TaskList => TaskListRequest::schema(),
         TaskShow | TaskAudit | TaskAbandon => TaskReferenceRequest::schema(),
         TaskFinish => TaskFinishRequest::schema(),

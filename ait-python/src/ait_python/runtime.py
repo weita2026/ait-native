@@ -5,7 +5,7 @@ import importlib
 from types import ModuleType
 from typing import Any, Callable, Mapping
 
-from .contract import CHAT_RETIREMENT_MESSAGE, LANGUAGE_BINDING_CONTRACT
+from .contract import LANGUAGE_BINDING_CONTRACT
 from .errors import NativeProtocolError, NativeResolutionError
 
 
@@ -75,15 +75,6 @@ class NativeRuntime:
         return _required_text(
             self.binding_info(), "version", "language binding info"
         )
-
-    def agent_capabilities(self) -> dict[str, Any]:
-        raise RuntimeError(CHAT_RETIREMENT_MESSAGE)
-
-    def agent_management(self, request: Mapping[str, Any]) -> Any:
-        raise RuntimeError(CHAT_RETIREMENT_MESSAGE)
-
-    def agent_worker_transaction(self, request: Mapping[str, Any]) -> Any:
-        raise RuntimeError(CHAT_RETIREMENT_MESSAGE)
 
 
 def _object_payload(payload: Any, label: str) -> dict[str, Any]:

@@ -83,6 +83,60 @@ impl<const WRITE_LAYOUT: u32> LocalContentBinaryDb<WRITE_LAYOUT> {
         options: SnapshotAuthoringOptions,
         binding: Option<(&crate::workflow_binary_db::SnapshotWorkflowBinding, &str)>,
     ) -> Result<JsonValue, String> {
+        self.capture_workspace(
+            repo_name,
+            line_name,
+            parent_snapshot_ids,
+            message,
+            is_worktree,
+            options,
+            binding,
+            false,
+        )
+    }
+
+    /// Freeze the exact tree of a verified parent. A changed workspace must
+    /// never be captured by this recovery path.
+    pub fn freeze_unchanged_workflow_snapshot(
+        &self,
+        repo_name: &str,
+        parent: &str,
+        message: &str,
+        binding: &crate::workflow_binary_db::SnapshotWorkflowBinding,
+        namespace: &str,
+    ) -> Result<JsonValue, String> {
+        if binding.change_id.is_empty() {
+            return Err("An unchanged recovery capture requires an exact Change owner".into());
+        }
+        self.capture_workspace(
+            repo_name,
+            &binding.line_name,
+            &[parent.to_owned()],
+            Some(message),
+            true,
+            SnapshotAuthoringOptions {
+                allow_unchanged_tree: true,
+            },
+            Some((binding, namespace)),
+            true,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared capture with a bounded exact-tree recovery mode"
+    )]
+    fn capture_workspace(
+        &self,
+        repo_name: &str,
+        line_name: &str,
+        parent_snapshot_ids: &[String],
+        message: Option<&str>,
+        is_worktree: bool,
+        options: SnapshotAuthoringOptions,
+        binding: Option<(&crate::workflow_binary_db::SnapshotWorkflowBinding, &str)>,
+        require_parent_tree: bool,
+    ) -> Result<JsonValue, String> {
         if let Some((binding, namespace)) = binding {
             if !is_worktree || binding.line_name != line_name {
                 return Err(
@@ -293,6 +347,16 @@ impl<const WRITE_LAYOUT: u32> LocalContentBinaryDb<WRITE_LAYOUT> {
             "tree_build".to_string(),
             number_json(elapsed_ms(tree_build_started)),
         );
+        if require_parent_tree
+            && primary_parent_root
+                .as_ref()
+                .is_none_or(|parent| parent.root_tree_id != root_tree_id)
+        {
+            return Err(
+                "Workspace tree changed from the verified rebased candidate; no Snapshot created"
+                    .into(),
+            );
+        }
         if !options.allow_unchanged_tree && normalized_parent_snapshot_ids.len() <= 1 {
             if let Some(parent_snapshot_id) = normalized_primary_parent_snapshot_id.as_deref() {
                 let parent_root = primary_parent_root

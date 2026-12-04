@@ -426,17 +426,23 @@ fn repo_patch_ci_manifest_uses_sharded_runner_without_command_bundle() {
         .iter()
         .map(|value| value.as_str().unwrap())
         .collect();
-    // This repo-only diagnostic is not among the patchset build targets.
-    let repo_only = "disabling_agent_teams_preserves_machine_shared_gemini_sidecar_config";
-    assert!(routine.contains(repo_only));
+    // These integration diagnostics are outside formal CI's discovered targets.
+    let repo_only = BTreeSet::from([
+        "disabling_agent_teams_preserves_machine_shared_gemini_sidecar_config",
+        "codex_enable_registers_its_pm_beside_claude_agents_but_never_takes_a_claude_newton",
+    ]);
+    assert!(repo_only.is_subset(&routine));
     assert_eq!(
         sharded,
         routine
             .iter()
             .copied()
-            .filter(|name| *name != repo_only)
+            .filter(|name| !repo_only.contains(name))
             .collect()
     );
+    assert!(sharded.contains(
+        "agent_teams::codex_delivery::tests::codex_precedes_claude_and_addresses_only_the_other_bound_thread"
+    ));
     assert!(!routine.contains(
         "agent_teams::claude_desktop::tests::codex_delivery_text_is_unchanged_and_needs_no_claude_md"
     ));
@@ -1578,6 +1584,9 @@ mod agent_teams {{
     mod gemini {{ mod tests {{
         #[test] fn desktop_detection_and_native_result_projection_cover_all_gemini_flows() {{ panic!("excluded Gemini diagnostic ran"); }}
     }} }}
+    mod codex_delivery {{ mod tests {{
+        #[test] fn codex_precedes_claude_and_addresses_only_the_other_bound_thread() {{ panic!("excluded cross-provider diagnostic ran"); }}
+    }} }}
     mod claude_desktop {{ mod tests {{
         {}
         #[test] fn claude_delivery_carries_claude_md_instead_of_agents_md() {{ panic!("excluded Claude diagnostic ran"); }}
@@ -1599,11 +1608,14 @@ mod agent_teams {{
             "workflow_package_frozen_candidate_cli",
             "workflow_package_accepted_retry_cli",
             "team_session_cli",
+            "team_caller_activation_cli",
         ] {
             let tests = root.join("rust/ait-cli/tests");
             fs::create_dir_all(&tests).unwrap();
             let functions = if target == "team_session_cli" {
                 "#[test] fn concurrent_creation_then_retry_does_not_create_duplicate() { control(\"team-create\"); }\n#[test] fn concurrent_missing_recovery_then_retry_does_not_create_duplicate() { control(\"team-recovery\"); }\n#[test] fn disabling_agent_teams_preserves_machine_shared_gemini_sidecar_config() { panic!(\"excluded repo-only diagnostic ran\"); }".to_string()
+            } else if target == "team_caller_activation_cli" {
+                "#[test] fn codex_enable_registers_its_pm_beside_claude_agents_but_never_takes_a_claude_newton() { panic!(\"excluded repo-only cross-provider diagnostic ran\"); }\n#[test] fn init_and_enable_preserve_unresolved_activation_without_host_access_or_implicit_ack() { control(\"shared-codex-caller\"); }".to_string()
             } else {
                 format!("#[test] fn inventory() {{ control({target:?}); }}")
             };
@@ -1802,6 +1814,10 @@ fn exercise_ci_driver_collection(powershell: bool) {
                 if !executed.contains(&format!("ait-cli/{target}")) {
                     missing.push(format!("integration {target}"));
                 }
+            }
+            let caller_ran = executed.contains("ait-cli/shared-codex-caller");
+            if caller_ran != (mode != "patchset") {
+                missing.push("repo/all-only retained Codex caller case".into());
             }
             if fixture.root.join("docs/binary_db_v0.md").is_file()
                 && !executed.contains("ait-core/schema")

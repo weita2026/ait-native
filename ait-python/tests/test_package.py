@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from importlib.metadata import metadata
+import importlib.util
 import json
 from pathlib import Path
 import tomllib
 
 import ait_py
 import ait_python
+from ait_python import contract
 
 
 ROOT = Path(__file__).parents[1]
@@ -71,7 +73,7 @@ def test_package_declares_the_current_apache_identity() -> None:
     )
     project = pyproject["project"]
 
-    assert project["version"] == ait_python.__version__ == "1.2.1"
+    assert project["version"] == ait_python.__version__ == "1.2.0"
     assert project["license"] == "Apache-2.0"
     assert project["license-files"] == ["LICENSE", "NOTICE"]
     assert "Apache License" in (ROOT / "LICENSE").read_text(encoding="utf-8")
@@ -106,7 +108,7 @@ def test_package_declares_the_current_apache_identity() -> None:
     assert ".ait-external/ait-core/rust/Cargo.toml" in generator
 
     installed = metadata("ait-python")
-    assert installed["Version"] == "1.2.1"
+    assert installed["Version"] == "1.2.0"
     assert installed["License-Expression"] == "Apache-2.0"
     assert installed.get_all("License-File") == ["LICENSE", "NOTICE"]
 
@@ -129,8 +131,8 @@ def test_materialized_core_matches_the_external_lock() -> None:
     node = lock["node"][0]
 
     assert node["repository_index"] == 0
-    assert node["snapshot"] == declaration["snapshot"] == "SNP-C2EF0D3AFF05"
-    assert node["version"] == ait_python.__version__ == "1.2.1"
+    assert node["snapshot"] == declaration["snapshot"] == "SNP-C4BDA6258968"
+    assert node["version"] == ait_python.__version__ == "1.2.0"
     assert marker["format"] == "ait.external.materialized"
     assert marker["name"] == node["name"] == "ait-core"
     assert marker["repo_name"] == node["repo_name"] == "ait-core"
@@ -198,3 +200,33 @@ def test_removed_task_publish_operation_is_not_exported() -> None:
     assert hasattr(ait_py, "task_workflow_task_land")
     assert not hasattr(ait_py, "task_workflow_task_land_apply_direct")
     assert not hasattr(ait_py, "task_workflow_task_publish")
+
+
+def test_standalone_agent_api_is_absent_from_installed_package() -> None:
+    assert importlib.util.find_spec("ait_python.agent") is None
+    for name in ("AgentClient", "AgentCapabilities", "AGENT_CAPABILITIES_CONTRACT"):
+        assert not hasattr(ait_python, name)
+        assert name not in ait_python.__all__
+    for name in ("AGENT_CAPABILITIES_CONTRACT", "CHAT_RETIREMENT_MESSAGE", "SUPPORTED_TRANSPORTS"):
+        assert not hasattr(contract, name)
+    for name in ("agent_capabilities", "agent_management", "agent_worker_transaction"):
+        assert not hasattr(ait_python.NativeRuntime, name)
+    for name in (
+        "ait_agent_worker_capabilities",
+        "ait_agent_management",
+        "ait_agent_worker_transaction",
+        "ait_agent_web_runtime_execute",
+        "ait_agent_env_file_load",
+        "ait_agent_telegram_workflow_notification_format",
+        "ait_agent_telegram_turn_input_plan",
+        "ait_agent_telegram_message_delivery_execute",
+        "ait_agent_telegram_workflow_query_plan",
+    ):
+        assert not hasattr(ait_py, name)
+
+
+def test_task_quick_is_absent_from_installed_binding() -> None:
+    assert callable(ait_py.cli_task_start)
+    assert callable(ait_py.task_start_operation)
+    for name in ("cli_task_quick", "task_quick_operation", "format_task_quick"):
+        assert not hasattr(ait_py, name)

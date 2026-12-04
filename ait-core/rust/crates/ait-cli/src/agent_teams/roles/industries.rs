@@ -1,8 +1,62 @@
 //! Install templates without replacing the target repository's effective Markdown.
 use super::*;
+use sha2::{Digest, Sha256};
 use std::io::Write;
 
+// Exact shipped defaults from CMT-C2EF0D3AFF05. A project edit, including an
+// edited template cache, is not evidence that effective Markdown is pristine.
+fn previous_default(family: &str) -> Option<&'static str> {
+    Some(match family {
+        "industries/README.md" => {
+            "5e3b51580cec5aa9e3dc8eff48b4ed118f8ad78207c42a814f65a3be54b2e40a"
+        }
+        "industries/default.md" => {
+            "285745c6f49a9c5b16aaafa694f791dfcae39cecc324307b1cb83506f22a33f9"
+        }
+        "industries/manufacturing.md" => {
+            "7d3d8e001b64a378f8288be4a3ae446042c325bba94a89dcfeb954988d069a59"
+        }
+        "industries/retail.md" => {
+            "84c09f197c8d998377d7b5d40acad5936a9227ecd431fa17ed4986da003f059c"
+        }
+        "industries/software.md" => {
+            "fabc4951cdf747a0f2eb579111cc5181a1c4f3991a1b32a9962ce8aeb41f75c3"
+        }
+        "industries/finance.md" => {
+            "10cb7a38147ca88863e5cb7e6b18dbb1c10cd45b3b79d47a1f71315565c245cf"
+        }
+        "industries/professional-services.md" => {
+            "de818e647d95bb53952ef0db98e9f6ad43403012b3ff253479f2890456b801bc"
+        }
+        "industries/logistics.md" => {
+            "991883d4d291f58c7c0b5fa70a9a50bc4638a37922545e4bb9386654c7cbb96b"
+        }
+        "industries/media.md" => "9b1c2c9909cfc88af01a11fc01c8b905cbc3bbd4323aa2243e23f5caea5ddf89",
+        "industries/research.md" => {
+            "41a25b3efebbe9f54f5791a8bb38981cfc957e253146444889ee2ea4d99c62f6"
+        }
+        "company_roles/README.md" => {
+            "6deeb2e0334a78aa4d0e174f96fb57e28a281dbdd41c3deaf227617727c11560"
+        }
+        _ => return None,
+    })
+}
+
+fn refresh_effective_seed(path: &Path, body: &str, family: &str) -> Result<(), String> {
+    if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_file()) {
+        let current = fs::read(path).map_err(|error| error.to_string())?;
+        if current != body.as_bytes()
+            && previous_default(family)
+                .is_some_and(|expected| format!("{:x}", Sha256::digest(&current)) == expected)
+        {
+            return fence(path, body);
+        }
+    }
+    seed_missing(path, body)
+}
+
 pub(super) fn seed(root: &Path) -> Result<(), String> {
+    crate::industry_profile::validate_profile_paths(root)?;
     // Loading any view validates all documents and both pool members before writes.
     seed_catalog(root, &crate::industry_templates::catalog()?)?;
     for (name, body) in crate::industry_templates::references()? {
@@ -25,7 +79,11 @@ fn seed_catalog(root: &Path, catalog: &[(&str, &str)]) -> Result<(), String> {
     fs::create_dir_all(&library).map_err(|error| error.to_string())?;
     for (name, body) in catalog {
         refresh_template(&library.join(name), body)?;
-        seed_missing(&root.join("docs/company_roles").join(name), body)?;
+        refresh_effective_seed(
+            &root.join("docs/company_roles").join(name),
+            body,
+            &format!("company_roles/{name}"),
+        )?;
     }
     Ok(())
 }
@@ -100,7 +158,17 @@ fn seed_templates(
     fs::create_dir_all(&profile_library).map_err(|error| error.to_string())?;
     for (name, body) in profiles {
         refresh_template(&profile_library.join(name), body)?;
-        seed_missing(&root.join("docs/industries").join(name), body)?;
+        crate::industry_profile::migrate_profile(root, name)?;
+        let legacy_name = if crate::industry_profile::PROFILES.contains(name) {
+            name.split_once('_').unwrap().1
+        } else {
+            name
+        };
+        refresh_effective_seed(
+            &root.join("docs/industries").join(name),
+            body,
+            &format!("industries/{legacy_name}"),
+        )?;
     }
     let library = root.join(".ait/team-session-bootstrap/industry-role-templates");
     fs::create_dir_all(&library).map_err(|error| error.to_string())?;
@@ -407,7 +475,7 @@ mod tests {
         let profiles = crate::industry_templates::profiles().unwrap();
         let (_, media) = profiles
             .iter()
-            .find(|(name, _)| *name == "media.md")
+            .find(|(name, _)| *name == "7_media.md")
             .unwrap();
         let starters = media
             .lines()
@@ -456,7 +524,7 @@ mod tests {
     fn effective_industry_and_role_overrides_survive_newer_template_refresh() {
         let temp = tempfile::tempdir().unwrap();
         seed(temp.path()).unwrap();
-        let profile = temp.path().join("docs/industries/manufacturing.md");
+        let profile = temp.path().join("docs/industries/1_manufacturing.md");
         let role = temp
             .path()
             .join("docs/roles/54_Supplier Quality Engineer.md");
@@ -467,7 +535,7 @@ mod tests {
         let new_profile = "# New shipped manufacturing [plan-ref: industries/manufacturing]\n\nNew package instructions.\n";
         let new_role =
             "# Supplier Quality Engineer [plan-ref: agent-teams/role/54]\n\nNew shipped role.\n";
-        let profiles = [("manufacturing.md", new_profile)];
+        let profiles = [("1_manufacturing.md", new_profile)];
         let roles = [("54_Supplier Quality Engineer.md", new_role)];
         seed_templates(temp.path(), &profiles, &roles).unwrap();
         seed_templates(temp.path(), &profiles, &roles).unwrap();
@@ -476,7 +544,7 @@ mod tests {
         assert_eq!(
             fs::read_to_string(
                 temp.path().join(
-                    ".ait/team-session-bootstrap/industry-profile-templates/manufacturing.md"
+                    ".ait/team-session-bootstrap/industry-profile-templates/1_manufacturing.md"
                 )
             )
             .unwrap(),
@@ -486,7 +554,7 @@ mod tests {
         let clean = tempfile::tempdir().unwrap();
         seed_templates(clean.path(), &profiles, &roles).unwrap();
         assert_eq!(
-            fs::read_to_string(clean.path().join("docs/industries/manufacturing.md")).unwrap(),
+            fs::read_to_string(clean.path().join("docs/industries/1_manufacturing.md")).unwrap(),
             new_profile
         );
         assert_eq!(

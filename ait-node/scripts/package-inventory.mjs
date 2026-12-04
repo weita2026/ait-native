@@ -6,7 +6,7 @@ import path from "node:path";
 export const ENVELOPE_FILES = Object.freeze([
   "LICENSE", "NOTICE", "README.md", "bin/ait.mjs",
   "lib/npm-payload-contract.json", "lib/cli-control-metadata.json", "package.json",
-  "src/agent.js", "src/cli-capture.js", "src/cli-metadata.js", "src/contract.js", "src/errors.js", "src/index.d.ts",
+  "src/cli-capture.js", "src/cli-metadata.js", "src/contract.js", "src/errors.js", "src/index.d.ts",
   "src/index.js", "src/runtime.js", "src/terminal.js", "src/terminal-help.js",
 ]);
 

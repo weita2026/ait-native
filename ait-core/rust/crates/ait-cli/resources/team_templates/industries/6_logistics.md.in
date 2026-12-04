@@ -1,0 +1,23 @@
+# 運輸及倉儲業 [plan-ref: industries/logistics]
+
+常用說法包括物流、倉儲、運輸。
+
+派工依下方專案配置，Newton（角色 0）為可選協調者。首次部署準備 [6 Operations Manager](../roles/6_Operations%20Manager.md) 與 [57 Receiving Clerk](../roles/57_Receiving%20Clerk.md)，用於協調到貨及核對實收。
+
+| 有這項工作時 | 加入的職責 |
+|---|---|
+| 可用庫存與盤差 | [71 Inventory Control Specialist](../roles/71_Inventory%20Control%20Specialist.md) |
+| 揀貨、出庫及簽收結案 | [72 Order Fulfillment Specialist](../roles/72_Order%20Fulfillment%20Specialist.md) |
+| 派車、配送時窗與簽收異常 | [70 Transportation Dispatcher](../roles/70_Transportation%20Dispatcher.md) |
+| 調查單據與流程落差 | [10 Business Analyst](../roles/10_Business%20Analyst.md) |
+| 客戶異常追蹤 | [45 Customer Success Manager](../roles/45_Customer%20Success%20Manager.md) |
+| 改善作業流程 | [55 Process Engineer](../roles/55_Process%20Engineer.md) |
+
+## 派工與稽核
+
+| 工作類型 | 主責角色 ID | 稽核主管角色 ID | 派工責任 |
+|---|---|---|---|
+| 到貨協調 | 6 Operations Manager | 工單指定的獨立業務主管（列明角色 ID） | 直接派給主責，可選 0 協調 |
+| 實收核對 | 57 Receiving Clerk | 6 Operations Manager | 直接派給主責，可選 0 協調 |
+
+業務主責自行本機結案，指定主管在結案後稽核原始結果。主管必須具有工單授權，稽核不代替付款、投產、品質放行或法定簽核。 詳見[公司工單規則](../company_roles/work-orders.md)。

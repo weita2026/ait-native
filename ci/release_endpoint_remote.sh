@@ -141,6 +141,7 @@ python_version=$(jq -er '.release.python_version' "${endpoint_config}")
 release_tag=$(jq -er '.release.tag' "${endpoint_config}")
 source_commit=$(jq -er '.release.source_commit' "${endpoint_config}")
 github_repository=$(jq -er '.endpoints.github.repository' "${endpoint_config}")
+github_publisher=aitnativeteam
 github_prerelease=$(jq -r '.endpoints.github.prerelease' "${endpoint_config}")
 if [[ ${github_prerelease} != true && ${github_prerelease} != false ]]; then
   printf 'GitHub Release prerelease selector is invalid\n' >&2
@@ -683,7 +684,16 @@ run_authenticated_preflight_check() {
 }
 
 validate_github_repository_token_identity() {
+  local user_record=${temporary_root}/github-publisher.json
   local repository_record=${temporary_root}/repository.json
+  if ! curl --fail --silent --show-error \
+    --header "Authorization: Bearer ${AIT_GITHUB_TOKEN}" \
+    --header 'Accept: application/vnd.github+json' \
+    'https://api.github.com/user' --output "${user_record}" ||
+    ! jq -e --arg publisher "${github_publisher}" '.login == $publisher' "${user_record}" >/dev/null; then
+    printf 'GitHub Release credential must authenticate as %s\n' "${github_publisher}" >&2
+    return 65
+  fi
   curl --fail --silent --show-error --location \
     --header "Authorization: Bearer ${AIT_GITHUB_TOKEN}" \
     --header 'Accept: application/vnd.github+json' \
@@ -740,6 +750,13 @@ require_preflight_receipt() {
   fi
 }
 
+validate_github_release_author() {
+  if ! jq -e --arg publisher "${github_publisher}" '.author.login == $publisher' "$1" >/dev/null; then
+    printf 'GitHub Release author must be %s\n' "${github_publisher}" >&2
+    return 65
+  fi
+}
+
 validate_github_release_state() {
   local require_complete=${1:-false}
   local release_record=${temporary_root}/github-release.json
@@ -754,8 +771,14 @@ validate_github_release_state() {
     --header 'Accept: application/vnd.github+json' \
     "https://api.github.com/repos/${github_repository}/releases/tags/${release_tag}")
   case "${status}" in
-    404) ;;
+    404)
+      if [[ ${require_complete} == true ]]; then
+        printf 'expected GitHub Release is absent\n' >&2
+        return 65
+      fi
+      ;;
     200)
+      validate_github_release_author "${release_record}" || return
       if ! jq -e --arg tag "${release_tag}" \
         --argjson prerelease "${github_prerelease}" '
         .tag_name == $tag and .draft == false and .prerelease == $prerelease
@@ -1150,6 +1173,7 @@ case "${mode}" in
   publish-github)
     require_environment AIT_GITHUB_TOKEN
     require_preflight_receipt
+    validate_github_repository_token_identity
     validate_github_release_state
     release_record=${temporary_root}/github-release-current.json
     status=$(curl --silent --show-error --location --output "${release_record}" --write-out '%{http_code}' \
@@ -1233,10 +1257,13 @@ case "${mode}" in
         --prerelease="${github_prerelease}" \
         --latest=false \
         --verify-tag
+      GH_TOKEN="${AIT_GITHUB_TOKEN}" gh api \
+        "repos/${github_repository}/releases/tags/${release_tag}" >"${release_record}"
     elif [[ ${status} != 200 ]]; then
       printf 'GitHub Release creation preflight returned HTTP %s\n' "${status}" >&2
       exit 69
     fi
+    validate_github_release_author "${release_record}"
     GH_TOKEN="${AIT_GITHUB_TOKEN}" gh release edit "${release_tag}" \
       --repo "${github_repository}" \
       --title "${release_title}" \
@@ -1262,6 +1289,7 @@ case "${mode}" in
     release_record=${temporary_root}/github-release-published.json
     GH_TOKEN="${AIT_GITHUB_TOKEN}" gh api \
       "repos/${github_repository}/releases/tags/${release_tag}" >"${release_record}"
+    validate_github_release_author "${release_record}"
     expected_count=$(wc -l <"${asset_map}" | tr -d '[:space:]')
     if [[ $(jq -r '.assets | length' "${release_record}") != "${expected_count}" ]]; then
       printf 'GitHub Release asset count is incomplete after upload\n' >&2

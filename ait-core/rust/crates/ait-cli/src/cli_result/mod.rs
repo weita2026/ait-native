@@ -62,7 +62,7 @@ commands! {
     BranchShow => "branch.show", BranchCreate => "branch.create", BranchSwitch => "branch.switch",
     BranchArchive => "branch.archive", BranchRename => "branch.rename", BranchDelete => "branch.delete",
     BranchMerge => "branch.merge", BranchCleanup => "branch.cleanup",
-    TaskStart => "task.start", TaskQuick => "task.quick", TaskList => "task.list",
+    TaskStart => "task.start", TaskList => "task.list",
     TaskShow => "task.show", TaskAudit => "task.audit", TaskFinish => "task.finish",
     TaskAbandon => "task.abandon", WorkflowReady => "workflow.ready", WorkflowFinish => "workflow.finish",
     Status => "status", Diff => "diff", Blame => "blame", Pull => "pull", Push => "push",
@@ -296,7 +296,6 @@ pub fn cli_format_result_with_options(
             options.limit,
         ),
         TaskStart => output::format_task_start(&native),
-        TaskQuick => output::format_task_quick(&native),
         TaskList => output::format_task_list(
             &native["items"],
             options.all,

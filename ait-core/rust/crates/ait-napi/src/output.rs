@@ -39,7 +39,6 @@ text_output! {
     (format_configuration_show, ait_cli::binding_output::format_configuration_show),
     (format_status, ait_cli::binding_output::format_status),
     (format_task_start, ait_cli::binding_output::format_task_start),
-    (format_task_quick, ait_cli::binding_output::format_task_quick),
     (format_snapshot_capture, ait_cli::binding_output::format_snapshot_capture),
 }
 

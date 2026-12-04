@@ -48,6 +48,7 @@ fn run_config(repo: RepoRuntime, command: ConfigCommand) -> Result<(), String> {
         }
         ConfigCommand::Set(args) => {
             let request = ConfigSetRequest {
+                industry: args.industry,
                 agent_teams: args.agent_teams,
                 agent_team_size: args.agent_team_size,
                 plan_language: args.plan_language,

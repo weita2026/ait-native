@@ -35,7 +35,7 @@ const CLI_MIGRATION_EXPORTS = Object.freeze([
   "cliCommitIsAncestor", "cliCommitMergeBase", "cliBranchList", "cliBranchShow",
   "cliBranchCreate", "cliBranchSwitch", "cliBranchArchive", "cliBranchRename",
   "cliBranchDelete", "cliBranchMerge", "cliBranchCleanup", "cliFormatResult", "cliCommandInventory",
-  "cliTaskStart", "cliTaskQuick", "cliTaskList", "cliTaskShow", "cliTaskAudit", "cliTaskFinish", "cliTaskAbandon",
+  "cliTaskStart", "cliTaskList", "cliTaskShow", "cliTaskAudit", "cliTaskFinish", "cliTaskAbandon",
   "cliWorkflowReady", "cliWorkflowFinish",
   "cliStatus", "cliDiff", "cliBlame", "cliPull",
   "cliPush", "cliTagCreate", "cliTagList", "cliTagShow",
@@ -168,7 +168,6 @@ const REQUIRED_EXPORTS = Object.freeze([
   "configureRepository",
   "configurationError",
   "taskStart",
-  "taskQuick",
   "taskFinish",
   "taskFinishExitCode",
   "snapshotCapture",
@@ -210,7 +209,6 @@ const REQUIRED_EXPORTS = Object.freeze([
   "formatWorkflowReconcile",
   "formatWorkflowGuide",
   "repositoryAuthorityRoot",
-  "formatTaskQuick",
   "taskAudit",
   "formatTaskAudit",
   "taskAbandon",
@@ -662,22 +660,6 @@ const REQUIRED_EXPORTS = Object.freeze([
   "extractCodexUsageBundleJsonl",
   "projectRepoRetireRuntimeBlockers",
   "languageBindingInfo",
-  "transportEnvelopeIrVersion",
-  "transportEnvelopeSchema",
-  "runtimeBindingStateIrVersion",
-  "runtimeBindingStateSchema",
-  "runtimeBindingStateDefaultPayload",
-  "runtimeBindingStateNormalizeDocument",
-  "workerManifestIrVersion",
-  "workerManifestSchema",
-  "workerManifestDefaultConfig",
-  "workerManifestNormalizeDocument",
-  "workerManifestSelectTelegramWorker",
-  "transportEnvelopeBuildBindingMetadata",
-  "transportEnvelopeBuildEventEnvelope",
-  "transportEnvelopeBuildReplyEnvelope",
-  "transportEnvelopeCompactEventEnvelope",
-  "transportEnvelopeCompactReplyEnvelope",
   "taskWorkflowTimestampFacts",
   "taskWorkflowSequenceIdentityFacts",
   "taskWorkflowWorkflowIdFacts",
@@ -770,10 +752,6 @@ const REQUIRED_EXPORTS = Object.freeze([
   "workflowIdFamilies",
   "workflowTaskChangeOriginNamespacePrefixes",
   "policyRequirementFlags",
-  // Retained compatibility symbols. Presence checks must never invoke them.
-  "agentWorkerCapabilitiesJson",
-  "agentManagementJson",
-  "agentWorkerTransactionJson",
 ]);
 const CONTRACT_KEYS = Object.freeze([
   "family_version",
@@ -1199,7 +1177,6 @@ export class NativeRuntime {
   get LONG_RUNNING_REQUEST_TIMEOUT_SECONDS() {
     return this.loadAddon().LONG_RUNNING_REQUEST_TIMEOUT_SECONDS;
   }
-
 
   constructor(options = {}) {
     if (!isRecord(options)) {
@@ -1762,10 +1739,6 @@ export class NativeRuntime {
     return this.call("taskStart", repoRoot, request);
   }
 
-  taskQuick(repoRoot, request) {
-    return this.call("taskQuick", repoRoot, request);
-  }
-
   taskFinish(repoRoot, taskId, options) {
     return this.call("taskFinish", repoRoot, taskId, options);
   }
@@ -1928,10 +1901,6 @@ export class NativeRuntime {
 
   repositoryAuthorityRoot(repoRoot) {
     return this.call("repositoryAuthorityRoot", repoRoot);
-  }
-
-  formatTaskQuick(payload) {
-    return this.call("formatTaskQuick", payload);
   }
 
   taskAudit(repoRoot, taskId, options) {
@@ -3714,70 +3683,6 @@ export class NativeRuntime {
     return this.call("languageBindingInfo");
   }
 
-  transportEnvelopeIrVersion() {
-    return this.call("transportEnvelopeIrVersion");
-  }
-
-  transportEnvelopeSchema() {
-    return this.call("transportEnvelopeSchema");
-  }
-
-  runtimeBindingStateIrVersion() {
-    return this.call("runtimeBindingStateIrVersion");
-  }
-
-  runtimeBindingStateSchema() {
-    return this.call("runtimeBindingStateSchema");
-  }
-
-  runtimeBindingStateDefaultPayload() {
-    return this.call("runtimeBindingStateDefaultPayload");
-  }
-
-  runtimeBindingStateNormalizeDocument(payload) {
-    return this.call("runtimeBindingStateNormalizeDocument", payload);
-  }
-
-  workerManifestIrVersion() {
-    return this.call("workerManifestIrVersion");
-  }
-
-  workerManifestSchema() {
-    return this.call("workerManifestSchema");
-  }
-
-  workerManifestDefaultConfig() {
-    return this.call("workerManifestDefaultConfig");
-  }
-
-  workerManifestNormalizeDocument(payload, path) {
-    return this.call("workerManifestNormalizeDocument", payload, path);
-  }
-
-  workerManifestSelectTelegramWorker(config, requestedName) {
-    return this.call("workerManifestSelectTelegramWorker", config, requestedName);
-  }
-
-  transportEnvelopeBuildBindingMetadata(input) {
-    return this.call("transportEnvelopeBuildBindingMetadata", input);
-  }
-
-  transportEnvelopeBuildEventEnvelope(input) {
-    return this.call("transportEnvelopeBuildEventEnvelope", input);
-  }
-
-  transportEnvelopeBuildReplyEnvelope(input) {
-    return this.call("transportEnvelopeBuildReplyEnvelope", input);
-  }
-
-  transportEnvelopeCompactEventEnvelope(envelope) {
-    return this.call("transportEnvelopeCompactEventEnvelope", envelope);
-  }
-
-  transportEnvelopeCompactReplyEnvelope(envelope) {
-    return this.call("transportEnvelopeCompactReplyEnvelope", envelope);
-  }
-
   taskWorkflowTimestampFacts(now) {
     return this.call("taskWorkflowTimestampFacts", now);
   }
@@ -4146,29 +4051,6 @@ export class NativeRuntime {
     return this.call("policyRequirementFlags");
   }
 
-  agentCapabilities() {
-    return parseObjectPayload(
-      this.call("agentWorkerCapabilitiesJson"),
-      "ait-agent-worker capabilities",
-    );
-  }
-
-  agentManagement(request) {
-    return parseJsonPayload(
-      this.call("agentManagementJson", encodeRequest(request, "ait-agent")),
-      "ait-agent response",
-    );
-  }
-
-  agentWorkerTransaction(request) {
-    return parseJsonPayload(
-      this.call(
-        "agentWorkerTransactionJson",
-        encodeRequest(request, "ait-agent-worker"),
-      ),
-      "ait-agent-worker response",
-    );
-  }
 }
 
 export function requiredAddonExports() {
@@ -4184,7 +4066,7 @@ function loadContract() {
   if (
     contract.schema !== "ait.node.napi-platform-packages/v2" ||
     contract.top_level_package !== "@wa120/ait-native" ||
-    contract.family_version !== "1.2.1" ||
+    contract.family_version !== "1.2.0" ||
     !Array.isArray(contract.payloads) ||
     contract.payloads.length !== 6
   ) {
@@ -4383,19 +4265,6 @@ function regularNonSymlinkFile(filePath) {
       return false;
     }
     throw error;
-  }
-}
-
-function encodeRequest(request, label) {
-  if (!isRecord(request)) {
-    throw new TypeError(`${label} request must be an object`);
-  }
-  try {
-    return JSON.stringify(request);
-  } catch (error) {
-    throw new TypeError(`${label} request is not JSON-serializable`, {
-      cause: error,
-    });
   }
 }
 

@@ -457,11 +457,6 @@
       "classification": "concrete_binding"
     },
     {
-      "command": "task quick",
-      "operation": "taskQuick",
-      "classification": "concrete_binding"
-    },
-    {
       "command": "task list",
       "operation": "taskWorkflowTaskList",
       "classification": "concrete_binding"

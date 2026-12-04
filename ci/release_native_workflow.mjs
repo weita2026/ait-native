@@ -1,6 +1,6 @@
 // Consume native workflow results. These checks add no workflow authority.
 import { createHash } from "node:crypto";
-import { readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { gzipSync, gunzipSync, inflateRawSync } from "node:zlib";
 import { nativeCommitId } from "./release_runner_dependency.mjs";
@@ -246,6 +246,61 @@ export function embeddedCliMetadata(binary) {
 
 export function embeddedCliContract(binary) {
   return binary.includes(CLI_METADATA_BEGIN) ? JSON.parse(embeddedCliMetadata(binary)).result_contract : null;
+}
+
+// Select controls from the bound candidate, never the operator's current CLI.
+function sealedCliBytes(input) {
+  const executable = input?.executables?.ait;
+  if (!executable || !/^[a-f0-9]{64}$/.test(executable.sha256 ?? ""))
+    throw new Error("Task controls require the bound candidate CLI digest");
+  const stat = lstatSync(executable.path);
+  if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("Candidate CLI must be a regular file");
+  const bytes = readFileSync(executable.path);
+  if (createHash("sha256").update(bytes).digest("hex") !== executable.sha256)
+    throw new Error("Task control candidate CLI changed");
+  return bytes;
+}
+
+export function sealedCliInventory(input) {
+  return JSON.parse(embeddedCliMetadata(sealedCliBytes(input)));
+}
+
+export function candidateTaskLifecycleCases(input) {
+  const bytes = sealedCliBytes(input);
+  // The original 1.2.1 candidate predates embedded inventories. Its existing
+  // Quick captures belong only to this exact Core/candidate pair. A missing
+  // frame on any other candidate is an error, never evidence of retirement.
+  if (!bytes.includes(CLI_METADATA_BEGIN) && input.components?.core === "SNP-F6544D8EFE10" &&
+      input.executables.ait.sha256 === "de57a5a745e9bafe59f068b2f539fb7efd424fcffceaf0b3b5894abb08467c6c")
+    return ["ait.semantic.task.quick", "ait.semantic.task.finish.cleanup"];
+  return taskLifecycleCases(JSON.parse(embeddedCliMetadata(bytes)));
+}
+
+export function historicalQuickInventory(inventory) {
+  // Preserve the archived pre-envelope command table without adding current
+  // fields to it. Any changed or unknown legacy table needs its own authority.
+  return inventory !== null && typeof inventory === "object" && inventory.result_contract === undefined &&
+    createHash("sha256").update(JSON.stringify(inventory)).digest("hex") ===
+    "a7a70405c57fea88240fab7516e65fbeab0a370d19e3d1f0618a274741d7c7be";
+}
+
+export function taskLifecycleCases(inventory) {
+  const historical = historicalQuickInventory(inventory);
+  if (inventory?.schema !== "ait.language-cli-inventory/v1" || !Array.isArray(inventory.commands) ||
+      (!historical && !["ait-cli-result/v1", "ait-cli-result/v2"].includes(inventory.result_contract)))
+    throw new Error("Task controls require the verified Core CLI inventory");
+  const available = command => {
+    const rows = inventory.commands.filter(row => row.canonical_command === `task.${command}` ||
+      JSON.stringify(row.path) === JSON.stringify(["ait", "task", command]));
+    if (rows.length > 1 || rows.some(row => (!historical && (row.canonical_command !== `task.${command}` ||
+        row.kind !== "command")) || row.hidden !== false ||
+        JSON.stringify(row.path) !== JSON.stringify(["ait", "task", command])))
+      throw new Error(`Core CLI inventory has an ambiguous task.${command} command`);
+    return rows.length === 1;
+  };
+  if (!available("start") || !available("finish")) throw new Error("Core CLI inventory lacks Task start/finish");
+  return [...(available("quick") ? ["ait.semantic.task.quick"] : ["ait.semantic.task.start", "ait.semantic.task.finish"]),
+    "ait.semantic.task.finish.cleanup"];
 }
 
 export function localFinishReceipt(receipt) {

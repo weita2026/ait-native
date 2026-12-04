@@ -14,7 +14,7 @@ fn deterministic_level_three_pack_round_trips_every_document_and_both_members() 
     assert_eq!(COMPRESSION_LEVEL, 3);
     assert_eq!(first.document_bytes, DOCUMENT_BYTES);
     assert_eq!(first.seed_bytes, SEED_BYTES);
-    assert_eq!(first.inputs.len(), 96);
+    assert_eq!(first.inputs.len(), 97);
     let resource = templates().unwrap();
     assert!(std::ptr::eq(resource, templates().unwrap()));
     for file in &resource.files {
@@ -47,19 +47,22 @@ fn shipped_links_resolve_to_manifest_keys_including_windows_separator_regression
         .map(|file| file.path.as_str())
         .collect();
     let source = "company_roles/README.md";
-    assert!(!paths.contains(r"industries\default.md"));
+    assert!(!paths.contains(r"industries\0_default.md"));
     #[cfg(windows)]
     assert_eq!(
-        Path::new("industries").join("default.md").to_str().unwrap(),
-        r"industries\default.md"
+        Path::new("industries")
+            .join("0_default.md")
+            .to_str()
+            .unwrap(),
+        r"industries\0_default.md"
     );
     for (target, expected) in [
-        ("../industries/default.md", "industries/default.md"),
+        ("../industries/0_default.md", "industries/0_default.md"),
         ("erp-evidence.md", "company_roles/erp-evidence.md"),
         ("./erp-evidence.md", "company_roles/erp-evidence.md"),
         (
-            "../industries/../industries/default.md",
-            "industries/default.md",
+            "../industries/../industries/0_default.md",
+            "industries/0_default.md",
         ),
     ] {
         let key = resolve_packaged_link(source, target).unwrap();
@@ -93,27 +96,27 @@ fn shipped_links_resolve_to_manifest_keys_including_windows_separator_regression
             count += 1;
         }
     }
-    assert_eq!(count, 162);
+    assert_eq!(count, 173);
 }
 
 #[test]
 fn complete_decode_accepts_relative_links_and_rejects_escape_invalid_or_missing_targets() {
     for (target, expected_error) in [
-        ("../industries/default.md#selection", None),
+        ("../industries/0_default.md#selection", None),
         ("erp-evidence.md", None),
         ("../roles/55_Process%20Engineer.md", None),
         ("../../outside.md", Some("escapes documents")),
         ("../industries/../../outside.md", Some("escapes documents")),
         (
-            "/industries/default.md",
+            "/industries/0_default.md",
             Some("Invalid packaged document link"),
         ),
         (
-            r"..\industries\default.md",
+            r"..\industries\0_default.md",
             Some("Invalid packaged document link"),
         ),
         (
-            "C:/industries/default.md",
+            "C:/industries/0_default.md",
             Some("Invalid packaged document link"),
         ),
         (
@@ -173,7 +176,12 @@ fn complete_validation_rejects_malformed_documents_links_and_mismatched_pool() {
                 value["files"][0]["body"] = "# Catalog\n[missing](../roles/999_Missing.md)".into();
             }
             5 => {
-                value["files"][12]["body"] = "# Wrong [plan-ref: agent-teams/role/81]".into();
+                value["files"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|file| file["path"] == "roles/0_Project Manager.md")
+                    .unwrap()["body"] = "# Wrong [plan-ref: agent-teams/role/81]".into();
             }
             6 => {
                 value["seeds"]

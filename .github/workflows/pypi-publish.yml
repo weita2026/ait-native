@@ -334,7 +334,7 @@ jobs:
           AIT_APT_SIGNING_KEY_B64: ${{ secrets.AIT_APT_SIGNING_KEY_B64 }}
           AIT_APT_SIGNING_PASSPHRASE: ${{ secrets.AIT_APT_SIGNING_PASSPHRASE }}
           AIT_GHCR_PREFLIGHT: pass
-          AIT_GITHUB_TOKEN: ${{ github.token }}
+          AIT_GITHUB_TOKEN: ${{ secrets.AIT_GITHUB_TOKEN }}
           AIT_HOMEBREW_DEPLOY_KEY: ${{ secrets.AIT_HOMEBREW_DEPLOY_KEY }}
           AIT_NPM_TOKEN: ${{ secrets.AIT_NPM_TOKEN }}
         run: |
@@ -375,7 +375,7 @@ jobs:
       - name: Publish the GitHub regular Release and exact assets
         shell: bash
         env:
-          AIT_GITHUB_TOKEN: ${{ github.token }}
+          AIT_GITHUB_TOKEN: ${{ secrets.AIT_GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           bash control/ci/release_endpoint_remote.sh publish-github \

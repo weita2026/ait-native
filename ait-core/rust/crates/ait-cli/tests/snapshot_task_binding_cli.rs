@@ -4,6 +4,8 @@ mod cli_binary;
 mod native_home;
 #[path = "support/cli_result.rs"]
 mod result_reader;
+#[path = "support/sprint_card.rs"]
+mod sprint_card;
 #[path = "support/workflow_process.rs"]
 mod workflow_process;
 #[path = "support/workflow_repository.rs"]
@@ -1511,12 +1513,14 @@ fn automatic_admission_rejects_duplicates_and_unexpected_cohort_without_activati
     }
 }
 
-fn quick_initial(root: &Path, edit: &Path, intent: &str) -> String {
+fn start_initial(root: &Path, edit: &Path, intent: &str) -> String {
     let started = json(
         root,
         &[
             "task",
-            "quick",
+            "start",
+            "--from",
+            &sprint_card::write(root, edit.file_name().unwrap().to_str().unwrap(), intent),
             "--local",
             "--intent",
             intent,
@@ -1536,7 +1540,7 @@ fn fixed_task_worktree_name_survives_recreate_at_an_explicit_physical_path() {
         .canonicalize()
         .unwrap()
         .join("custom-physical-path");
-    let task = quick_initial(&root, &edit, "Verify fixed Task worktree naming");
+    let task = start_initial(&root, &edit, "Verify fixed Task worktree naming");
     let name = task.to_ascii_lowercase();
     let registry = root.join(".ait/worktrees").join(format!("{name}.json"));
     assert!(registry.is_file());
@@ -1571,7 +1575,7 @@ fn fixed_task_worktree_name_survives_recreate_at_an_explicit_physical_path() {
 fn actual_revision_forks_reviewed_task_snapshot_and_reuses_c01_for_two_candidates() {
     let (temp, root) = initialized();
     let edit = temp.path().canonicalize().unwrap().join("revision");
-    let task = quick_initial(&root, &edit, "Review initial Task work before revisions");
+    let task = start_initial(&root, &edit, "Review initial Task work before revisions");
     fs::write(edit.join("code.rs"), "fn reviewed() {}\n").unwrap();
     let baseline = json(
         &edit,
@@ -1642,7 +1646,7 @@ fn old_receipt_retry_preserves_the_newer_target_and_files() {
     let (temp, root) = initialized();
     let parent = temp.path().canonicalize().unwrap();
     let first = parent.join("first");
-    let task = quick_initial(&root, &first, "First complete Task");
+    let task = start_initial(&root, &first, "First complete Task");
     fs::write(first.join("code.rs"), "fn first() {}\n").unwrap();
     let baseline =
         workflow_process::cli_json(&root, &["line", "show", "main"])["head_commit_id"].clone();
@@ -1658,7 +1662,7 @@ fn old_receipt_retry_preserves_the_newer_target_and_files() {
         &["task", "finish", &task, "--local", "--message", "first"],
     );
     let second = parent.join("second");
-    let next = quick_initial(&root, &second, "Second complete Task");
+    let next = start_initial(&root, &second, "Second complete Task");
     fs::write(second.join("code.rs"), "fn first() {}\nfn second() {}\n").unwrap();
     let baseline =
         workflow_process::cli_json(&root, &["line", "show", "main"])["head_commit_id"].clone();
@@ -1707,7 +1711,7 @@ fn parallel_same_task_attempts_create_only_one_successful_receipt() {
     let fixture = Fixture::new(false);
     let root = fixture.root.clone();
     let edit = fixture.edit("parallel");
-    let task = quick_initial(&root, &edit, "Parallel exact finish attempts");
+    let task = start_initial(&root, &edit, "Parallel exact finish attempts");
     fs::write(edit.join("code.rs"), "fn one_apply() {}\n").unwrap();
     let frozen = json(
         &edit,
@@ -1864,7 +1868,7 @@ fn unfinished_zero_change_remote_ready_has_no_publication_or_binding_side_effect
     }});
     fs::write(config_path, serde_json::to_vec(&config).unwrap()).unwrap();
     let edit = temp.path().canonicalize().unwrap().join("capability");
-    let task = quick_initial(&root, &edit, "Unsupported remote contract preflight");
+    let task = start_initial(&root, &edit, "Unsupported remote contract preflight");
     fs::write(edit.join("code.rs"), "fn local_only() {}\n").unwrap();
     json(
         &edit,
@@ -1961,7 +1965,7 @@ fn clean_noop_finish_and_cancellation_keep_distinct_terminal_outcomes() {
     let (temp, root) = initialized();
     let parent = temp.path().canonicalize().unwrap();
     let edit = parent.join("noop");
-    let task = quick_initial(&root, &edit, "No-op complete Task");
+    let task = start_initial(&root, &edit, "No-op complete Task");
     let finish = json(&edit, &["task", "finish", &task, "--local"]);
     assert_eq!(finish["task_status"], "completed");
     assert!(!edit.exists());
@@ -1970,7 +1974,7 @@ fn clean_noop_finish_and_cancellation_keep_distinct_terminal_outcomes() {
         finish["local_finish"]["result_commit_id"]
     );
     let canceled_edit = parent.join("canceled");
-    let canceled = quick_initial(&root, &canceled_edit, "Canceled initial work");
+    let canceled = start_initial(&root, &canceled_edit, "Canceled initial work");
     let abandoned = run(&root, &["task", "abandon", &canceled, "--local"]);
     assert!(!abandoned.status.success());
     let partial: Value = serde_json::from_slice(&abandoned.stdout).unwrap();
@@ -2002,7 +2006,7 @@ fn committed_apply_survives_task_close_failure_and_retry_closes_only_remaining_p
     use std::os::unix::fs::PermissionsExt;
     let (temp, root) = initialized();
     let edit = temp.path().canonicalize().unwrap().join("close-failure");
-    let task = quick_initial(&root, &edit, "Recover Task status after committed apply");
+    let task = start_initial(&root, &edit, "Recover Task status after committed apply");
     fs::write(edit.join("code.rs"), "fn durable_apply() {}\n").unwrap();
     json(
         &edit,
@@ -2041,7 +2045,7 @@ fn plan_closeout_failure_retains_successful_receipt_and_recovers_without_reapply
     use std::os::unix::fs::PermissionsExt;
     let (temp, root) = initialized();
     let edit = temp.path().canonicalize().unwrap().join("plan-failure");
-    let task = quick_initial(&root, &edit, "Recover Plan closeout after successful apply");
+    let task = start_initial(&root, &edit, "Recover Plan closeout after successful apply");
     fs::write(edit.join("code.rs"), "fn saved_before_plan_closeout() {}\n").unwrap();
     json(
         &edit,
@@ -2049,19 +2053,28 @@ fn plan_closeout_failure_retains_successful_receipt_and_recovers_without_reapply
     );
     let directory = root.join("docs/sprints");
     let original = fs::metadata(&directory).unwrap().permissions();
+    let card = directory.join("plan-failure.md");
+    let original_card = fs::metadata(&card).unwrap().permissions();
+    fs::set_permissions(&card, fs::Permissions::from_mode(0o444)).unwrap();
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o555)).unwrap();
     let probe = directory.join("permission-probe");
     if fs::write(&probe, b"probe").is_ok() {
         fs::remove_file(probe).unwrap();
         fs::set_permissions(&directory, original).unwrap();
+        fs::set_permissions(&card, original_card).unwrap();
         return;
     }
     let attempted = run(&edit, &["task", "finish", &task, "--local"]);
     fs::set_permissions(&directory, original).unwrap();
+    fs::set_permissions(&card, original_card).unwrap();
     let partial: Value = serde_json::from_slice(&attempted.stdout)
         .map(result_reader::data)
         .unwrap();
-    assert!(partial.to_string().contains("failed"), "{partial}");
+    assert_eq!(partial["apply_status"], "done", "{partial}");
+    assert_eq!(
+        partial["plan_checklist_closeout"]["status"], "failed",
+        "{partial}"
+    );
     let receipt = fs::read(root.join(".ait/binary-db/land.bin")).unwrap();
     assert_eq!(receipt.len(), 48);
     json(&root, &["task", "finish", &task, "--local"]);
@@ -2104,7 +2117,7 @@ fn failed_worktree_removal_recovers_from_the_receipt_without_another_apply() {
     let parent = temp.path().canonicalize().unwrap().join("cleanup-parent");
     fs::create_dir(&parent).unwrap();
     let edit = parent.join("edit");
-    let task = quick_initial(&root, &edit, "Recover failed worktree cleanup after apply");
+    let task = start_initial(&root, &edit, "Recover failed worktree cleanup after apply");
     fs::write(edit.join("code.rs"), "fn applied_once() {}\n").unwrap();
     json(
         &edit,

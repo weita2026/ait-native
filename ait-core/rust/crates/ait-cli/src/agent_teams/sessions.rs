@@ -1,5 +1,35 @@
 use super::roles::Role;
 use super::*;
+use crate::team_remote::session_host::RegistrationState;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Recovery {
+    None,
+    Missing,
+    ArchivedReviewer,
+}
+
+impl Recovery {
+    fn recheck(
+        self,
+        host: &mut impl SessionHost,
+        id: &str,
+        root: &Path,
+        archived_project: Option<&str>,
+    ) -> Result<(), String> {
+        match self {
+            Self::None => Ok(()),
+            Self::Missing => host.verify_missing(id),
+            Self::ArchivedReviewer => {
+                let project = host.archived_reviewer_project(id, root)?;
+                if Some(project.as_str()) != archived_project {
+                    return Err("Archived Reviewer project changed; binding retained".into());
+                }
+                Ok(())
+            }
+        }
+    }
+}
 
 pub(super) fn session_title(repo: &RepoRuntime, agent: &Agent, role: &Role) -> String {
     title_text(repo, &agent.name, &role.title)
@@ -234,23 +264,67 @@ pub(super) fn ensure_with_host(
     {
         return Err("Pending candidate belongs to another native store; no session changed".into());
     }
-    let recovering = if before.session.is_empty() {
-        false
+    let archive_pending = !saved["archived_reviewer_name"].is_null()
+        && saved["session_id"].as_str() != Some(before.session.as_str());
+    let recovery = if before.session.is_empty() {
+        Recovery::None
+    } else if index == 1 && before.role == Some(2) {
+        match host.registration_state(&before.session, &root)? {
+            RegistrationState::Available(_) => Recovery::None,
+            RegistrationState::Archived => Recovery::ArchivedReviewer,
+            RegistrationState::Missing => Recovery::Missing,
+        }
     } else if let Err(error) = host.inspect(&before.session, &root) {
         host.verify_missing(&before.session).map_err(|proof| {
             format!("Session cannot be reused ({error}); absence is unproven: {proof}")
         })?;
-        true
+        Recovery::Missing
     } else {
-        false
+        Recovery::None
     };
+    if archive_pending
+        && (recovery != Recovery::ArchivedReviewer
+            || saved["expected_session"] != before.session
+            || saved["archived_reviewer_name"] != before.name)
+    {
+        return Err(
+            "Archived Reviewer binding or host state changed; original binding retained".into(),
+        );
+    }
+    if recovery == Recovery::ArchivedReviewer
+        && !archive_pending
+        && (candidate.is_some() || !saved.is_null() || retired_path.exists())
+    {
+        return Err(
+            "Existing recovery evidence does not authorize an archived Reviewer replacement".into(),
+        );
+    }
+    let archived_project = if recovery == Recovery::ArchivedReviewer {
+        let project = host.archived_reviewer_project(&before.session, &root)?;
+        if archive_pending && saved["archived_reviewer_project"] != project {
+            return Err("Pending replacement project differs; original binding retained".into());
+        }
+        Some(project)
+    } else {
+        None
+    };
+    let recovering = recovery != Recovery::None;
     let mut retired = None;
     if before.session.is_empty() || recovering {
         if let Some(id) = candidate.as_deref() {
             if id.is_empty() {
-                return Err("Native creation outcome unknown; no duplicate session".into());
+                return Err(if archive_pending {
+                    "Reviewer rollout is unconfirmed; original binding retained, no duplicate session"
+                } else {
+                    "Native creation outcome unknown; no duplicate session"
+                }.into());
             }
             if (recovering && id == before.session) || host.inspect(id, &root).is_err() {
+                if recovery == Recovery::ArchivedReviewer {
+                    return Err(
+                        "Pending Reviewer replacement cannot be verified; binding retained".into(),
+                    );
+                }
                 host.verify_missing(id)?;
                 verify(repo, index, &before, &role)?;
                 fence(&retired_path, id)?;
@@ -333,6 +407,11 @@ pub(super) fn ensure_with_host(
         host.verify_missing(retired)?;
     }
     let mut request = json!({"version":1,"expected_session":before.session,"role_index":role_index,"revision":role.revision,"phase":"created"});
+    if let Some(project) = &archived_project {
+        request["archived_reviewer_name"] = json!(before.name);
+        request["archived_reviewer_project"] = json!(project);
+    }
+    let needs_checkpoint = candidate.is_none() && archived_project.is_some();
     let id = if let Some(id) = candidate {
         if id.is_empty() {
             return Err("Native creation outcome unknown; no duplicate session".into());
@@ -347,7 +426,11 @@ pub(super) fn ensure_with_host(
         fence(&host_path, &host.recovery_scope()?)?;
         fence(&request_path, &request.to_string())?;
         fence(&pending, "")?;
-        host.create(&root, &title, "", &mut |id| fence(&pending, id))?
+        if let Some(project) = &archived_project {
+            host.create_archived_reviewer(&root, project)?
+        } else {
+            host.create(&root, &title, "", &mut |id| fence(&pending, id))?
+        }
     };
     if id == before.session || fs::read_to_string(&retired_path).ok().as_deref() == Some(&id) {
         return Err("Host returned a retired identity".into());
@@ -365,15 +448,33 @@ pub(super) fn ensure_with_host(
     if let Some(retired) = &retired {
         host.verify_missing(retired)?;
     }
-    if recovering {
-        host.verify_missing(&before.session)?;
+    recovery.recheck(host, &before.session, &root, archived_project.as_deref())?;
+    if let Some(project) = archived_project.as_deref().filter(|_| needs_checkpoint) {
+        host.checkpoint_archived_reviewer(&id, &root, project)?;
+        fence(&pending, &id)?;
+        recovery.recheck(host, &before.session, &root, Some(project))?;
     }
     let prepared = saved["phase"] == "loaded" && saved["session_id"] == id;
     if !prepared {
         request["session_id"] = json!(id);
         request["phase"] = json!("injecting");
-        fence(&request_path, &request.to_string())?;
-        host.prepare_existing(&id, &root, &title, &context(repo, index, &role)?)?;
+        let instructions = context(repo, index, &role)?;
+        if let Some(project) = &archived_project {
+            host.prepare_archived_reviewer(
+                &id,
+                &root,
+                &title,
+                &instructions,
+                project,
+                &mut || {
+                    verify(repo, index, &before, &role)?;
+                    fence(&request_path, &request.to_string())
+                },
+            )?;
+        } else {
+            fence(&request_path, &request.to_string())?;
+            host.prepare_existing(&id, &root, &title, &instructions)?;
+        }
         request["phase"] = json!("loaded");
         fence(&request_path, &request.to_string())?;
     }
@@ -381,9 +482,10 @@ pub(super) fn ensure_with_host(
     if let Some(retired) = &retired {
         host.verify_missing(retired)?;
     }
-    if recovering {
-        host.verify_missing(&before.session)?;
+    if let Some(project) = &archived_project {
+        host.verify_archived_reviewer_candidate(&id, &root, &title, project)?;
     }
+    recovery.recheck(host, &before.session, &root, archived_project.as_deref())?;
     single_team::assign(
         &repo.binary_db_stores::<1>().local_db(),
         index,

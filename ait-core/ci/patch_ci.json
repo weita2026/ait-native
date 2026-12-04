@@ -90,6 +90,7 @@
           "agent_teams::claude_desktop::tests::repeated_bootstrap_by_the_same_caller_returns_its_existing_offer",
           "agent_teams::codex_delivery::tests::claude_gets_queue_argv_with_the_exact_uuid_and_one_literal_message_slot",
           "agent_teams::codex_delivery::tests::claude_unbound_malformed_and_unknown_contacts_get_no_delivery",
+          "agent_teams::codex_delivery::tests::codex_precedes_claude_and_addresses_only_the_other_bound_thread",
           "agent_teams::gemini::sidecar::tests::sidecar_installer_preserves_existing_config_keys_and_0600_mode_idempotently",
           "agent_teams::gemini::sidecar::tests::socket_and_agentapi_resolution_prefer_explicit_env_with_fallbacks",
           "agent_teams::gemini::sidecar::tests::unix_socket_server_handles_concurrent_delayed_writes_without_nonblocking_closes",

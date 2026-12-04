@@ -2,7 +2,7 @@
 
 常用說法包括金融、保險、金融服務。
 
-Newton（角色 0）負責組隊。只說「金融服務」時，首次部署準備 [7 Business Operations Analyst](../roles/7_Business%20Operations%20Analyst.md) 與 [53 Compliance and Privacy Specialist](../roles/53_Compliance%20and%20Privacy%20Specialist.md)，用於分析營運流程及法遵要求。
+派工依下方專案配置，Newton（角色 0）為可選協調者。只說「金融服務」時，首次部署準備 [7 Business Operations Analyst](../roles/7_Business%20Operations%20Analyst.md) 與 [53 Compliance and Privacy Specialist](../roles/53_Compliance%20and%20Privacy%20Specialist.md)，用於分析營運流程及法遵要求。
 
 如已指定業務，依工單準備主責：投保核保選 75、事故理賠選 76、貸款授信選 77。僅說「我們做保險」且未指明工作時由 Newton 詢問先做核保或理賠。
 
@@ -16,3 +16,12 @@ Newton（角色 0）負責組隊。只說「金融服務」時，首次部署準
 | 財務分析 | [47 Financial Analyst](../roles/47_Financial%20Analyst.md) |
 | 核對營運數據 | [26 Data Analyst](../roles/26_Data%20Analyst.md) |
 | 獨立品質稽核 | [30 Quality Auditor](../roles/30_Quality%20Auditor.md) |
+
+## 派工與稽核
+
+| 工作類型 | 主責角色 ID | 稽核主管角色 ID | 派工責任 |
+|---|---|---|---|
+| 營運分析 | 7 Business Operations Analyst | 6 Operations Manager | 直接派給主責，可選 0 協調 |
+| 法遵分析 | 53 Compliance and Privacy Specialist | 工單指定的獨立業務主管（列明角色 ID） | 直接派給主責，可選 0 協調 |
+
+業務主責自行本機結案，指定主管在結案後稽核原始結果。主管必須具有工單授權，稽核不代替付款、投產、品質放行或法定簽核。 詳見[公司工單規則](../company_roles/work-orders.md)。

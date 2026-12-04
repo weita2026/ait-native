@@ -817,6 +817,8 @@ fn native_task_land_current_worktree_skips_unrelated_backlog_refresh() {
     );
     let before: JsonValue = parse_json_file(&extra_metadata_path);
     assert!(before.get("workspace_status_cache").is_none());
+    let (stale_registry, stale_bytes) = seed_unrelated_stale_worktree(root, "unrelated-land");
+    let reconciliation_before = reconciliation_state_bytes(root);
 
     let payload = json_output_with_env(
         &worktree,
@@ -834,17 +836,9 @@ fn native_task_land_current_worktree_skips_unrelated_backlog_refresh() {
         Some("completed")
     );
     assert!(state.lock().unwrap().task_completed);
-    assert!(
-        payload["automatic_reconciliation"]["findings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|finding| finding["code"].as_str() != Some("remote.inventory_unavailable")),
-        "{}",
-        encode_json_pretty(&payload["automatic_reconciliation"])
-    );
-    assert!(payload["automatic_reconciliation"].get("lease").is_none());
-    assert!(payload["automatic_reconciliation"].get("sources").is_none());
+    assert!(payload.get("automatic_reconciliation").is_none());
+    assert_eq!(fs::read(stale_registry).unwrap(), stale_bytes);
+    assert_eq!(reconciliation_state_bytes(root), reconciliation_before);
 
     let after: JsonValue = parse_json_file(&extra_metadata_path);
     assert!(after.get("workspace_status_cache").is_none());
@@ -1016,6 +1010,8 @@ fn assert_guarded_remote_finish_recovers_plan_sync(teams: bool, existing_summary
         "base_snapshot_id":FIXTURE_BASE_SNAPSHOT_ID
     });
     write_file(&expected_path, &encode_json_pretty(&expected));
+    let (stale_registry, stale_bytes) = seed_unrelated_stale_worktree(root, "unrelated-guarded-recovery");
+    let reconciliation_before = reconciliation_state_bytes(root);
     let environment = if teams {
         vec![
             ("CODEX_THREAD_ID", "einstein-session"),
@@ -1147,6 +1143,9 @@ fn assert_guarded_remote_finish_recovers_plan_sync(teams: bool, existing_summary
         String::from_utf8_lossy(&recovery_output.stderr)
     );
     let recovered = parse_cli_json_bytes(&recovery_output.stdout);
+    assert!(recovered.get("automatic_reconciliation").is_none());
+    assert_eq!(fs::read(stale_registry).unwrap(), stale_bytes);
+    assert_eq!(reconciliation_state_bytes(root), reconciliation_before);
     assert_eq!(recovered["apply_status"], "done", "{recovered}");
     assert_eq!(recovered["closeout_status"], "complete", "{recovered}");
     assert_eq!(recovered["plan_checklist_closeout"]["status"], "synced");
@@ -1234,6 +1233,7 @@ fn assert_guarded_remote_finish_recovers_plan_sync(teams: bool, existing_summary
 fn assert_workflow_finish_cli_preserves_review_gates(reference: &str) {
     let (base_url, log, state, handle) = spawn_closeout_recovery_remote();
     let (temp, worktree) = init_worktree_repo(&base_url);
+    let root = temp.path();
     restore_fixture_canonical_base(temp.path());
     let config_path = temp.path().join(".ait/config.json");
     let mut config: JsonValue = parse_json_file(&config_path);
@@ -1256,6 +1256,8 @@ fn assert_workflow_finish_cli_preserves_review_gates(reference: &str) {
         guard.policy_evaluated = false;
     }
 
+    let (stale_registry, stale_bytes) = seed_unrelated_stale_worktree(root, "unrelated-workflow-finish");
+    let reconciliation_before = reconciliation_state_bytes(root);
     let output = command_output_with_env(
         &worktree,
         &[
@@ -1277,6 +1279,11 @@ fn assert_workflow_finish_cli_preserves_review_gates(reference: &str) {
     );
     assert!(state.lock().unwrap().land_submitted);
     assert!(state.lock().unwrap().task_completed);
+
+    let payload = parse_cli_json_bytes(&output.stdout);
+    assert!(payload.get("automatic_reconciliation").is_none());
+    assert_eq!(fs::read(stale_registry).unwrap(), stale_bytes);
+    assert_eq!(reconciliation_state_bytes(root), reconciliation_before);
 
     handle.join().unwrap();
     let logged = log.lock().unwrap().clone();
@@ -1552,6 +1559,9 @@ fn native_task_land_local_apply_lands_snapshot_and_cleans_worktree() {
         ],
     );
     let snapshot_id = snapshot["commit_id"].as_str().unwrap().to_string();
+    let root = temp.path();
+    let (stale_registry, stale_bytes) = seed_unrelated_stale_worktree(root, "unrelated-local-finish");
+    let reconciliation_before = reconciliation_state_bytes(root);
 
     let payload = json_output(
         &worktree,
@@ -1576,6 +1586,17 @@ fn native_task_land_local_apply_lands_snapshot_and_cleans_worktree() {
     );
     assert!(!metadata_path.exists());
     assert!(!worktree.exists());
+    assert!(payload.get("automatic_reconciliation").is_none());
+    assert_eq!(reconciliation_state_bytes(root), reconciliation_before);
+    assert_eq!(json_output(root, &["line", "show", "feature/lt-0001"])["status"], "archived");
+    let receipt = fs::read(root.join(".ait/binary-db/land.bin")).unwrap();
+    let recovered = json_output(root, &["task", "finish", "LT-0001", "--local"]);
+    assert_eq!(recovered["execution_status"], "already_landed");
+    assert_eq!(recovered["result_commit_id"], payload["result_commit_id"]);
+    assert!(recovered.get("automatic_reconciliation").is_none());
+    assert_eq!(fs::read(root.join(".ait/binary-db/land.bin")).unwrap(), receipt);
+    assert_eq!(fs::read(stale_registry).unwrap(), stale_bytes);
+    assert_eq!(reconciliation_state_bytes(root), reconciliation_before);
 }
 
 #[test]

@@ -153,7 +153,6 @@ mod sprint_card_retention;
 mod stash;
 mod status_cache;
 mod task;
-mod task_quick;
 mod task_start_from;
 mod task_target;
 mod workflow;
@@ -195,8 +194,7 @@ pub(crate) use plan_backed_summary::{
 pub(crate) use plan_markdown_materialization::plan_markdown_materialization_text_lines;
 pub use queue::queue_summary;
 pub use reconciliation::{
-    workflow_reconcile_apply, workflow_reconcile_automatic,
-    workflow_reconcile_automatic_best_effort, workflow_reconcile_inventory,
+    workflow_reconcile_apply, workflow_reconcile_automatic, workflow_reconcile_inventory,
     workflow_reconciliation_cached_summary, AutomaticReconciliationScope,
     AutomaticReconciliationTrigger,
 };
@@ -213,9 +211,6 @@ pub use snapshot::{
 pub use stash::{stash_apply, stash_drop, stash_list, stash_pop, stash_save, stash_show};
 pub(in crate::primitives) use task::task_create;
 pub use task::{task_audit, task_list, task_show};
-pub use task_quick::task_quick_with_target_and_edit_root_and_progress;
-#[cfg(test)]
-pub(crate) use task_quick::QUICK_TASK_REQUIRES_SPRINT_MESSAGE;
 pub use task_start_from::task_start_from_with_progress;
 pub use task_start_from::task_start_from_with_target_and_edit_root_and_progress;
 pub(crate) use task_target::resolve_task_admission_target_line;

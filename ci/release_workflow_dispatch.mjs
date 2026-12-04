@@ -1,0 +1,231 @@
+#!/usr/bin/env node
+
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, mkdirSync, writeFileSync, renameSync, openSync, closeSync, realpathSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+import { prepareResultHandoff, readHostedRun, inspectHostedResult, deliverHostedResult, resolveActionBindings } from "./release_ci_result.mjs";
+import { enterOperation } from "./release_operation_owner.mjs";
+
+function fail(message, code = 65) {
+  process.stderr.write(`${message}\n`);
+  process.exit(code);
+}
+
+function usage() {
+  fail("usage: release_workflow_dispatch.mjs --record <absolute-json> --selector <dot-path|endpoint_publication|latest_alias> [--status-record <absolute-json>] --plan <absolute-json> --state <absolute-json> --action <id> [--readback true]", 64);
+}
+
+const argv = process.argv.slice(2);
+const options = {};
+while (argv.length > 0) {
+  const key = argv.shift();
+  const value = argv.shift();
+  if (!["--record", "--selector", "--status-record", "--plan", "--state", "--action", "--readback", "--delivery-retry", "--delivery-received"].includes(key) || value === undefined || options[key] !== undefined) usage();
+  options[key] = value;
+}
+const recordPath = options["--record"];
+const selector = options["--selector"];
+const statusPath = options["--status-record"];
+if (
+  !path.isAbsolute(recordPath ?? "") ||
+  !/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$/.test(selector ?? "") ||
+  (statusPath !== undefined && !path.isAbsolute(statusPath))
+) usage();
+if (!existsSync(recordPath) || !lstatSync(recordPath).isFile() || lstatSync(recordPath).isSymbolicLink()) {
+  fail("release workflow dispatch record must be a regular non-symlink file", 66);
+}
+let record;
+try { record = JSON.parse(readFileSync(recordPath, "utf8")); } catch { fail("release workflow dispatch record is invalid JSON"); }
+const hash = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
+const encoded = (file) => readFileSync(file).toString("base64");
+let dispatch;
+let repository = record?.release?.repository;
+if (selector === "endpoint_publication") {
+  repository = record?.publisher?.repository;
+  dispatch = {
+    workflow: record?.publisher?.workflow,
+    ref: "main",
+    inputs: {
+      release_id: record?.release?.id,
+      protected_run_id: record?.protected_authorization?.workflow_run_id,
+      endpoint_config_sha256: hash(recordPath),
+      endpoint_config_b64: encoded(recordPath),
+      publish_exact_frozen_bytes: true,
+    },
+  };
+} else if (selector === "latest_alias") {
+  if (!statusPath || !existsSync(statusPath) || !lstatSync(statusPath).isFile() || lstatSync(statusPath).isSymbolicLink()) {
+    fail("latest-alias status record must be a regular non-symlink file", 66);
+  }
+  let status;
+  try { status = JSON.parse(readFileSync(statusPath, "utf8")); } catch { fail("latest-alias status record is invalid JSON"); }
+  if (status?.status !== "published_readback_complete" || status?.release?.id !== record?.release?.id) {
+    fail("latest-alias status does not admit the endpoint configuration");
+  }
+  repository = record?.publisher?.repository;
+  dispatch = {
+    workflow: "ait-release-latest-alias.yml",
+    ref: "main",
+    inputs: {
+      release_id: record?.release?.id,
+      endpoint_config_sha256: hash(recordPath),
+      endpoint_config_b64: encoded(recordPath),
+      operator_status_sha256: hash(statusPath),
+      operator_status_b64: encoded(statusPath),
+      promote_exact_release: true,
+    },
+  };
+} else {
+  dispatch = selector.split(".").reduce((current, part) => current?.[part], record);
+}
+if (
+  !/^[^/]+\/[^/]+$/.test(repository ?? "") ||
+  typeof dispatch?.workflow !== "string" || dispatch.workflow.length === 0 ||
+  typeof dispatch?.ref !== "string" || dispatch.ref.length === 0 ||
+  dispatch.inputs === null || typeof dispatch.inputs !== "object" || Array.isArray(dispatch.inputs)
+) fail("release workflow dispatch contract is invalid");
+const command = ["workflow", "run", dispatch.workflow, "--repo", repository, "--ref", dispatch.ref];
+for (const key of Object.keys(dispatch.inputs).sort()) {
+  if (!/^[a-zA-Z0-9_-]+$/.test(key)) fail(`release workflow input name is invalid: ${key}`);
+  const value = dispatch.inputs[key];
+  if (!["string", "number", "boolean"].includes(typeof value)) fail(`release workflow input is not scalar: ${key}`);
+  command.push("-f", `${key}=${String(value)}`);
+}
+const planPath = options["--plan"] ?? process.env.AIT_RELEASE_CI_PLAN;
+const statePath = options["--state"] ?? process.env.AIT_RELEASE_CI_STATE;
+const actionId = options["--action"] ?? process.env.AIT_RELEASE_CI_ACTION;
+if (![planPath, statePath].every(value => typeof value === "string" && path.isAbsolute(value)) || !actionId) {
+  fail("standalone dispatch needs its existing operation --plan, --state and --action; no workflow was dispatched", 75);
+}
+const regularJson = file => {
+  if (!lstatSync(file).isFile() || lstatSync(file).isSymbolicLink()) throw new Error("operation record must be a regular file");
+  return JSON.parse(readFileSync(file, "utf8"));
+};
+function verifyPlannedInputs(action, head) {
+  const replacements = { ...resolveActionBindings(action), "{head_sha}": head };
+  const args = action.dispatch_argv?.map(arg => Object.entries(replacements).reduce((value, [key, replacement]) => value.replaceAll(key, replacement), arg));
+  if (!Array.isArray(args) || !args.length) throw new Error("original action has no planned dispatch inputs");
+  const prefix = path.basename(args[0]);
+  const index = ["node", "node.exe", "bash", "sh"].includes(prefix) ? 1 : 0;
+  const script = path.basename(args[index] ?? "");
+  const tail = args.slice(index + 1);
+  const flag = (name, required = true) => {
+    const positions = tail.flatMap((arg, at) => arg === name ? [at] : []);
+    if ((!required && positions.length === 0)) return undefined;
+    if (positions.length !== 1 || !tail[positions[0] + 1] || tail[positions[0] + 1].startsWith("--")) throw new Error(`original dispatch has ambiguous ${name}`);
+    return tail[positions[0] + 1];
+  };
+  let expectedRecord, expectedSelector, expectedStatus;
+  if (script === "release_workflow_dispatch.mjs" && (index === 0 || ["node", "node.exe"].includes(prefix))) {
+    expectedRecord = flag("--record"); expectedSelector = flag("--selector"); expectedStatus = flag("--status-record", false);
+  } else if (script === "release_operator.sh" && (index === 0 || ["bash", "sh"].includes(prefix))) {
+    expectedSelector = { prepare: "receipt_dispatch", "bind-receipts": "pre_tag_qualification_dispatch",
+      authorize: "protected_dispatch", "bind-authorization": "endpoint_publication" }[tail[0]];
+    if (!expectedSelector || tail.filter(arg => arg === "--dispatch").length !== 1) throw new Error("original operator action is not a supported dispatch entrypoint");
+    expectedRecord = flag("--output");
+  } else throw new Error("original action is not a supported record-based dispatch entrypoint");
+  const same = (actual, expected) => actual && expected && path.isAbsolute(expected) && realpathSync(actual) === realpathSync(expected);
+  if (!same(recordPath, expectedRecord) || selector !== expectedSelector ||
+      (statusPath || expectedStatus) && !same(statusPath, expectedStatus)) {
+    throw new Error("dispatch record/selector/status-record differ from the original planned action; no workflow was dispatched");
+  }
+}
+try {
+  const plan = regularJson(planPath);
+  if (plan.contract !== "ait.release.conductor-plan/v1" || !path.isAbsolute(plan.records_root ?? "") ||
+      !path.resolve(statePath).startsWith(path.resolve(plan.records_root) + path.sep)) throw new Error("dispatch operation context is invalid");
+  await enterOperation(plan.records_root);
+  const planSha = hash(planPath);
+  for (const [file, sha] of Object.entries(plan.source?.control_files ?? {})) {
+    if (hash(file) !== sha) throw new Error("dispatch operation control input drifted");
+  }
+  const matches = plan.phases.flatMap((phase, phaseIndex) => phase.actions.map((action, actionIndex) => ({ action, phaseIndex, actionIndex })))
+    .filter(row => row.action.id === actionId);
+  if (matches.length !== 1) throw new Error("dispatch needs one original workflow action");
+  const { action, phaseIndex, actionIndex } = matches[0];
+  if (action.type !== "github_workflow" || action.repository !== repository || action.workflow !== dispatch.workflow) {
+    throw new Error("dispatch record differs from the original operation workflow");
+  }
+  const head = action.head_sha ?? readFileSync(action.head_sha_path, "utf8").trim();
+  if (!/^[0-9a-f]{40}$/.test(head)) throw new Error("original dispatch head is unavailable");
+  verifyPlannedInputs(action, head);
+  const state = existsSync(statePath) ? regularJson(statePath) : {
+    contract: "ait.release.conductor-state/v1", plan_sha256: planSha, release: plan.release, status: "running",
+    phases: plan.phases.map(phase => ({ id: phase.id, status: phase.id === "web_admission" && plan.web_admission === "owner-deferred" ? "owner-deferred" : "pending",
+      actions: phase.actions.map(row => ({ id: row.id, status: "pending" })) })),
+  };
+  if (state.contract !== "ait.release.conductor-state/v1" || state.plan_sha256 !== planSha ||
+      JSON.stringify(state.release) !== JSON.stringify(plan.release)) throw new Error("dispatch state does not bind the original immutable operation");
+  const current = state.phases[phaseIndex]?.actions[actionIndex];
+  if (current?.id !== actionId || (current.head_sha && current.head_sha !== head)) throw new Error("original action binding differs");
+  const originalAttempt = current.run_attempt ?? state.ci_result_handoffs?.[actionId]?.dispatch?.attempt;
+  if (current.run_id && (!Number.isSafeInteger(originalAttempt) || originalAttempt <= 0)) throw new Error("original recorded run attempt is unavailable; caller input cannot replace it");
+  const owner = { reviewer_session: process.env.AIT_RELEASE_REVIEWER_SESSION ?? state.ci_result_owner?.reviewer_session,
+    check_at: process.env.AIT_RELEASE_CI_CHECK_AT ?? state.ci_result_owner?.check_at };
+  if (state.ci_result_owner?.reviewer_session && state.ci_result_owner.reviewer_session !== owner.reviewer_session) {
+    throw new Error("original release Reviewer differs; no workflow was dispatched");
+  }
+  prepareResultHandoff({}, owner, () => {});
+  if (options["--readback"] === "true" && (!current.run_id || !state.ci_result_owner?.reviewer_session)) {
+    throw new Error("notification recovery requires the original recorded dispatch/Reviewer; no caller-selected run is accepted");
+  }
+  {
+    let dispatchedNow = false;
+    const save = () => {
+      const next = `${statePath}.new`;
+      writeFileSync(next, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 }); renameSync(next, statePath);
+    };
+    state.ci_result_owner = owner;
+    state.ci_result_handoffs ??= {};
+    const recordState = state.ci_result_handoffs[actionId] ??= {};
+    prepareResultHandoff(recordState, owner, save);
+    const identity = { repository, workflow: dispatch.workflow, head_sha: head, record: recordPath, record_sha256: hash(recordPath),
+      selector, status_record: statusPath ?? null, status_sha256: statusPath ? hash(statusPath) : null, reviewer_session: owner.reviewer_session };
+    if (recordState.dispatch && JSON.stringify(recordState.dispatch.identity) !== JSON.stringify(identity)) {
+      throw new Error("original dispatch inputs/recipient differ; preserve its original run");
+    }
+    if (!recordState.dispatch && !current.run_id) {
+      const log = path.join(plan.records_root, "conductor-logs", `${actionId}.standalone-dispatch.log`);
+      mkdirSync(path.dirname(log), { recursive: true, mode: 0o700 });
+      if (existsSync(log)) throw new Error("original dispatch acknowledgement is unbound; do not dispatch again");
+      recordState.dispatch = { identity, phase: "prepared", log };
+      save(); // Persist before the only external dispatch.
+      const fd = openSync(log, "wx", 0o600);
+      let result;
+      try { result = spawnSync("gh", command, { stdio: ["ignore", fd, "pipe"], encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }); }
+      finally { closeSync(fd); }
+      if (result.stderr) process.stderr.write(result.stderr);
+      dispatchedNow = true;
+    }
+    let runId = current.run_id;
+    const acknowledgement = recordState.dispatch?.log ? readFileSync(recordState.dispatch.log, "utf8") : "";
+    if (!runId) {
+      const urls = acknowledgement.match(/https:\/\/github\.com\/[^\s]+/g) ?? [];
+      const ids = new Set(urls.flatMap(value => {
+        const url = new URL(value), prefix = `/${repository}/actions/runs/`;
+        const tail = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) : "";
+        return /^\d+$/.test(tail) ? [Number(tail)] : [];
+      }));
+      if (ids.size !== 1) throw new Error("original dispatch acknowledgement has no unique run; preserve the intent/log and do not dispatch again");
+      runId = [...ids][0];
+    }
+    const run = readHostedRun(action, runId, head, originalAttempt);
+    if (current.status !== "complete") Object.assign(current, { run_id: runId, run_attempt: run.run_attempt, head_sha: head });
+    if (current.status !== "complete") current.status = "dispatched";
+    recordState.dispatch ??= { identity };
+    Object.assign(recordState.dispatch, { phase: "bound", run_id: runId, attempt: run.run_attempt });
+    save();
+    if (options["--readback"] === "true") {
+      const result = inspectHostedResult(action, runId, head, originalAttempt ?? run.run_attempt);
+      if (result.status !== "completed") throw new Error(`original run ${runId} attempt ${run.run_attempt} is ${result.status}; next owner ${owner.reviewer_session}; check ${owner.check_at}`);
+      deliverHostedResult(recordState, result, save, { retryUnsent: options["--delivery-retry"] === "confirmed-unsent",
+        receivedBy: options["--delivery-received"] });
+      process.stdout.write(`${dispatch.workflow}: original result notified; use the original operator bind step and stage gates\n`);
+      process.exit(0);
+    }
+    if (acknowledgement) process.stdout.write(acknowledgement);
+    if (dispatchedNow) process.stdout.write(`${dispatch.workflow}: dispatched\n`);
+    process.stdout.write(`${dispatch.workflow}: original run ${runId} attempt ${run.run_attempt}; Reviewer ${owner.reviewer_session}\n`);
+  }
+} catch (error) { fail(error.message, 75); }

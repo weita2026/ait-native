@@ -27,7 +27,6 @@ mod tests {
     use crate::primitives::{
         planning_only_artifact_sync_command, render_planning_only_artifact_drift_error,
         review_message_required_error, review_summary_missing_sections_error,
-        QUICK_TASK_REQUIRES_SPRINT_MESSAGE,
     };
     use crate::runner_hint::{derive_runner_hint, runner_hint_text};
     use ait_core::json_support::json;
@@ -67,7 +66,6 @@ mod tests {
             ),
         );
         assert!(planning_only_artifact_sync_command("docs/x.md", true).ends_with("--prune --local"));
-        assert_actionable("quick requires sprint", QUICK_TASK_REQUIRES_SPRINT_MESSAGE);
         assert_actionable("review message required", &review_message_required_error());
         assert_actionable(
             "review sections missing",

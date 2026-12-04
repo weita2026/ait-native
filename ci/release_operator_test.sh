@@ -491,6 +491,40 @@ jq -e --arg commit "${source_commit}" '
   ([.mutation[]] | all(. == false))
 ' "${prepare}" >/dev/null
 
+# This also runs against the actual exported operator in the monorepo suite.
+# Its dispatch runtime must retain the original acknowledgement and owner.
+dispatch_operation=${temporary_root}/dispatch-operation
+mkdir -p "${dispatch_operation}/bin"
+jq -n --arg root "${dispatch_operation}" --arg head "${source_commit}" --arg operator "${operator}" \
+  --arg source "${source_root}" --arg admission "${admission}" --slurpfile record "${prepare}" '
+  {contract:"ait.release.conductor-plan/v1",release:$record[0].release,records_root:$root,
+   phases:[{id:"component_receipts",actions:[{id:"receipts",type:"github_workflow",repository:$record[0].release.repository,
+     workflow:$record[0].receipt_dispatch.workflow,head_sha:$head,cwd:$root,
+     dispatch_argv:[$operator,"prepare","--source-root",$source,"--admission",$admission,"--prior-version","1.2.3-rc.4",
+       "--prior-python-version","1.2.3rc4","--output",($root+"/prepare.json"),"--dispatch"]}]}]}' >"${dispatch_operation}/plan.json"
+jq -n --arg head "${source_commit}" --slurpfile record "${prepare}" '
+  {id:909,run_attempt:1,repository:{full_name:$record[0].release.repository},path:(".github/workflows/"+$record[0].receipt_dispatch.workflow),
+   head_sha:$head,event:"workflow_dispatch",status:"queued",conclusion:null,
+   html_url:("https://github.com/"+$record[0].release.repository+"/actions/runs/909")}' >"${dispatch_operation}/run.json"
+cat >"${dispatch_operation}/bin/gh" <<'DISPATCH_GH'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $1 == auth && $2 == status ]]; then exit 0
+elif [[ $1 == workflow && $2 == run && $3 == ait-release-component-receipts.yml ]]; then
+  printf 'dispatched\n' >"${AIT_OPERATOR_DISPATCH_ROOT}/ack"
+  jq -r '.html_url' "${AIT_OPERATOR_DISPATCH_ROOT}/run.json"
+elif [[ $1 == api && $2 == */actions/runs/909 ]]; then cat "${AIT_OPERATOR_DISPATCH_ROOT}/run.json"
+else exit 99; fi
+DISPATCH_GH
+chmod +x "${dispatch_operation}/bin/gh"
+AIT_OPERATOR_DISPATCH_ROOT="${dispatch_operation}" \
+AIT_RELEASE_REVIEWER_SESSION=11111111-2222-3333-4444-555555555555 AIT_RELEASE_CI_CHECK_AT=2099-01-01T00:00:00Z \
+AIT_RELEASE_CI_PLAN="${dispatch_operation}/plan.json" AIT_RELEASE_CI_STATE="${dispatch_operation}/state.json" AIT_RELEASE_CI_ACTION=receipts \
+PATH="${dispatch_operation}/bin:${PATH}" "${operator}" prepare --source-root "${source_root}" --admission "${admission}" \
+  --prior-version 1.2.3-rc.4 --prior-python-version 1.2.3rc4 --output "${dispatch_operation}/prepare.json" --dispatch >/dev/null
+test -f "${dispatch_operation}/ack"
+jq -e '.ci_result_owner.reviewer_session == "11111111-2222-3333-4444-555555555555" and .phases[0].actions[0].run_id == 909' "${dispatch_operation}/state.json" >/dev/null
+
 version_drift=${temporary_root}/version-drift
 git clone -q "${source_root}" "${version_drift}"
 jq '.family.version = "1.2.3-rc.6"' \
@@ -632,6 +666,27 @@ jq -e '
   .pre_tag_qualification_dispatch.requested == false and
   ([.mutation[]] | all(. == false))
 ' "${receipts}" >/dev/null
+
+compact_dossier=${temporary_root}/dossier-compact
+cp -R "${dossier}" "${compact_dossier}"
+compact_candidate=${compact_dossier}/ait-release.candidate.json
+jq '.commit_id = (.snapshot_id | sub("^SNP-"; "CMT-")) | del(.snapshot_id)' \
+  "${dossier}/ait-release.candidate.json" >"${compact_candidate}"
+compact_receipts=${temporary_root}/compact-receipts.json
+"${operator}" bind-receipts \
+  --prepare "${prepare}" --run-record "${receipt_run}" --artifact-record "${receipt_artifact}" \
+  --dossier-root "${compact_dossier}" --output "${compact_receipts}" >/dev/null
+cmp "${receipts}" "${compact_receipts}"
+for projection in \
+  '.commit_id = "CMT-111111111111" | del(.snapshot_id)' \
+  '.commit_id = .snapshot_id | del(.snapshot_id)' \
+  '.commit_id = (.snapshot_id | sub("^SNP-"; "CMT-"))'; do
+  jq "${projection}" "${dossier}/ait-release.candidate.json" >"${compact_candidate}"
+  expect_failure invalid-family-commit "${operator}" bind-receipts \
+    --prepare "${prepare}" --run-record "${receipt_run}" --artifact-record "${receipt_artifact}" \
+    --dossier-root "${compact_dossier}" --output "${temporary_root}/invalid-family-commit.json"
+  grep -F 'family dossier candidate differs from preparation' "${temporary_root}/invalid-family-commit.stderr" >/dev/null
+done
 
 jq '.id = 999' "${receipt_run}" >"${temporary_root}/wrong-run.json"
 expect_failure wrong-run "${operator}" bind-receipts \

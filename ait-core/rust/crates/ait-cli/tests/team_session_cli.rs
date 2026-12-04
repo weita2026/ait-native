@@ -353,6 +353,161 @@ fn unavailable_archived_mismatched_or_still_listed_bound_session_is_not_replaced
     );
 }
 
+const ENSURE_REVIEWER: &[&str] = &["team", "session", "ensure", "--agent", "1"];
+
+fn archived_reviewer_fixture() -> tempfile::TempDir {
+    let temp = fixture();
+    let config_path = temp.path().join(".ait/config.json");
+    let mut config: serde_json::Value =
+        serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+    config["repository_index"] = serde_json::json!(7);
+    config["default_remote"] = serde_json::json!("origin");
+    config["remotes"] = serde_json::json!({
+        "origin":{"remote_id":1,"url":"http://127.0.0.1:1","repo_name":"fixture"}
+    });
+    fs::write(config_path, config.to_string()).unwrap();
+    let old = run(&temp, ENSURE_REVIEWER, true);
+    assert_eq!(old["session_id"], "fake-2");
+    assert_eq!(old["name"], "Einstein");
+    assert_eq!(old["role_index"], 2);
+    fs::write(temp.path().join("fake-2.archived"), "").unwrap();
+    fs::write(temp.path().join("fake-2.persisted"), "old history").unwrap();
+    fs::write(temp.path().join("rpc.log"), "").unwrap();
+    temp
+}
+
+fn assert_archived_reviewer_rebound(temp: &tempfile::TempDir) {
+    let ready = run(temp, ENSURE_REVIEWER, true);
+    assert_eq!(ready["action"], "recovered");
+    assert_eq!(ready["agent_index"], 1);
+    assert_eq!(ready["role_index"], 2);
+    assert_eq!(ready["name"], "Einstein");
+    assert_eq!(ready["session_id"], "fake-3");
+    assert_eq!(ready["work_started"], false);
+    assert_eq!(run(temp, ENSURE_REVIEWER, true)["session_id"], "fake-3");
+    let root = temp.path();
+    assert!(root.join("fake-2.archived").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("fake-2.persisted")).unwrap(),
+        "old history"
+    );
+    assert!(root.join("fake-3.reviewer-preset").exists());
+    assert_eq!(
+        fs::read_to_string(root.join("fake-3.project"))
+            .unwrap()
+            .trim(),
+        "fixture-project"
+    );
+    let rpc = fs::read_to_string(root.join("rpc.log")).unwrap();
+    assert_eq!(rpc.matches("\"method\":\"thread/start\"").count(), 1);
+    assert_eq!(rpc.matches("\"method\":\"thread/inject_items\"").count(), 2);
+    assert_eq!(rpc.matches("AIT provisioning checkpoint.").count(), 1);
+    assert_eq!(rpc.matches("Role MD:").count(), 1);
+    assert!(rpc.contains("\"model_reasoning_effort\":\"medium\""));
+    assert!(!rpc.contains("\"method\":\"turn/start\""));
+}
+
+#[test]
+fn archived_codex_reviewer_rebinds_the_same_seat_and_preserves_history() {
+    assert_archived_reviewer_rebound(&archived_reviewer_fixture());
+}
+
+#[test]
+fn archived_codex_reviewer_restored_before_bind_keeps_original_binding() {
+    let temp = archived_reviewer_fixture();
+    let agents = temp.path().join(".ait/binary-db/agents.bin");
+    let before = fs::read(&agents).unwrap();
+    fs::write(temp.path().join("restore-reviewer-on-inject"), "").unwrap();
+    let blocked = run(&temp, ENSURE_REVIEWER, false);
+    assert!(blocked["detail"]
+        .as_str()
+        .unwrap()
+        .contains("no longer confirmed archived"));
+    assert_eq!(fs::read(&agents).unwrap(), before);
+    run(&temp, ENSURE_REVIEWER, false);
+    assert_eq!(fs::read(&agents).unwrap(), before);
+    fs::write(temp.path().join("fake-2.archived"), "").unwrap();
+    assert_archived_reviewer_rebound(&temp);
+}
+
+#[test]
+fn archived_codex_reviewer_retry_uses_confirmed_candidate_after_disconnect() {
+    let temp = archived_reviewer_fixture();
+    let agents = temp.path().join(".ait/binary-db/agents.bin");
+    let before = fs::read(&agents).unwrap();
+    fs::write(temp.path().join("drop-after-reviewer-create"), "").unwrap();
+    run(&temp, ENSURE_REVIEWER, false);
+    assert_eq!(fs::read(&agents).unwrap(), before);
+    assert_eq!(
+        fs::read_to_string(
+            temp.path()
+                .join(".ait/team-session-bootstrap/agent-1.pending")
+        )
+        .unwrap(),
+        "fake-3"
+    );
+    assert_archived_reviewer_rebound(&temp);
+}
+
+#[test]
+fn archived_codex_reviewer_unconfirmed_rollout_keeps_empty_fence() {
+    let temp = archived_reviewer_fixture();
+    let root = temp.path();
+    let agents = root.join(".ait/binary-db/agents.bin");
+    let before = fs::read(&agents).unwrap();
+    fs::write(root.join("drop-before-reviewer-checkpoint"), "").unwrap();
+    run(&temp, ENSURE_REVIEWER, false);
+    assert!(!root.join("fake-3.persisted").exists());
+    assert_eq!(
+        fs::read_to_string(root.join(".ait/team-session-bootstrap/agent-1.pending")).unwrap(),
+        ""
+    );
+    let retry = run(&temp, ENSURE_REVIEWER, false);
+    assert!(retry["detail"]
+        .as_str()
+        .unwrap()
+        .contains("rollout is unconfirmed"));
+    let rpc = fs::read_to_string(root.join("rpc.log")).unwrap();
+    assert_eq!(rpc.matches("\"method\":\"thread/start\"").count(), 1);
+    assert!(!rpc.contains("Role MD:"));
+    assert_eq!(fs::read(agents).unwrap(), before);
+}
+
+#[test]
+fn archived_codex_reviewer_moved_candidate_gets_no_role_or_metadata_writes() {
+    let temp = archived_reviewer_fixture();
+    let root = temp.path();
+    let agents = root.join(".ait/binary-db/agents.bin");
+    let before = fs::read(&agents).unwrap();
+    fs::write(root.join("drop-after-reviewer-create"), "").unwrap();
+    run(&temp, ENSURE_REVIEWER, false);
+    fs::write(root.join("fake-3.project"), "different-project\n").unwrap();
+    let prior = fs::read_to_string(root.join("rpc.log")).unwrap();
+    let retry = run(&temp, ENSURE_REVIEWER, false);
+    assert!(retry["detail"]
+        .as_str()
+        .unwrap()
+        .contains("replacement project differs"));
+    let rpc = fs::read_to_string(root.join("rpc.log")).unwrap();
+    let added = rpc.strip_prefix(&prior).unwrap();
+    for method in [
+        "thread/start",
+        "thread/resume",
+        "thread/inject_items",
+        "thread/metadata/update",
+        "thread/name/set",
+    ] {
+        assert!(!added.contains(method), "unexpected {method}");
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("fake-3.project")).unwrap(),
+        "different-project\n"
+    );
+    assert_eq!(fs::read(agents).unwrap(), before);
+    fs::write(root.join("fake-3.project"), "fixture-project\n").unwrap();
+    assert_archived_reviewer_rebound(&temp);
+}
+
 fn concurrent_ensure_retries_same_identity(t: &tempfile::TempDir, args: &[&str], expected: &str) {
     use std::{
         process::Stdio,

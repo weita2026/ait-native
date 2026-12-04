@@ -68,6 +68,24 @@ def initialize(root: Path) -> None:
             "--user-email", "binding@example.invalid", "--post-finish-hooks", "[]")
 
 
+def start_bound_task(root: Path, edit: Path, intent: str,
+                     target_branch: str | None = None) -> dict[str, object]:
+    source = Path("docs/sprints") / f"{edit.name}.md"
+    reference = f"binding/{edit.name}/implement"
+    card = root / source
+    card.parent.mkdir(parents=True, exist_ok=True)
+    card.write_text(f"# {intent} [plan-ref: binding/{edit.name}]\n\n"
+                    f"- [ ] {intent}. [ref: {reference}]\n", encoding="utf-8")
+    arguments = ["task", "start", "--from", f"{source.as_posix()}#{reference}",
+                 "--intent", intent, "--local", "--edit-root", str(edit)]
+    if target_branch is not None:
+        arguments += ["--target-branch", target_branch]
+    started = v2_payload(root, "task.start", *arguments)
+    assert started["plan_item_ref"] == reference
+    assert Path(started["worktree"]["path"]).resolve() == edit.resolve()
+    return started
+
+
 @pytest.mark.parametrize("arguments,target", [
     (("help",), ()),
     (("help", "task", "finish"), ("task", "finish")),
@@ -164,6 +182,20 @@ def test_installed_git_export_rejects_removed_selectors_before_loading_native(
     assert not (tmp_path / "destination").exists()
 
 
+def test_installed_task_quick_is_absent_from_help_and_rejected_before_native(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "ait_py.py").write_text("raise AssertionError('retired command loaded PyO3')\n")
+    help_result = json.loads(run(tmp_path, "task", "--help", block_native=True).stdout)
+    assert "quick" not in {child["name"] for child in help_result["data"]["children"]}
+    for arguments in (("task", "quick", "--intent", "Retired command"),
+                      ("task", "quick", "--help"), ("help", "task", "quick")):
+        failure = json.loads(run(tmp_path, *arguments, status=2, block_native=True).stdout)
+        assert failure["error"]["details"]["kind"] == "unknown_command"
+        assert failure["data"]["operation_started"] is False
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["ait_py.py"]
+
+
 @pytest.mark.parametrize("arguments,status", [
     (("--bogus", "task"), 2),
     (("--bogus", "commit"), 2),
@@ -230,10 +262,7 @@ def test_installed_git_export_defaults_to_all_headed_branches_and_tags(tmp_path:
 
     def finish_branch(name: str, branch: str | None = None) -> str:
         edit = tmp_path / name
-        arguments = ["task", "quick", "--intent", name, "--local", "--edit-root", str(edit)]
-        if branch is not None:
-            arguments += ["--target-branch", branch]
-        started = v2_payload(root, "task.quick", *arguments)
+        started = start_bound_task(root, edit, name, branch)
         (edit / (name + ".txt")).write_text(name + "\n")
         closed = v2_payload(edit, "task.finish", "task", "finish", started["task_id"], "--local",
                             "--message", name)
@@ -326,8 +355,7 @@ def test_installed_industry_defaults_match_core_and_preserve_local_overrides(tmp
     root = tmp_path / "repo"
     root.mkdir()
     initialized = payload(root, "init")
-    synchronization = initialized["agent_team_bootstrap"]["synchronization"]
-    assert synchronization["contacts"]["entry_count"] == 100
+    assert initialized["action"] == "initialized"
     templates = (Path(__file__).resolve().parents[1] / ".ait-external/ait-core/rust/crates/ait-cli"
                  / "resources/team_templates")
     role_inputs = list((templates / "roles").glob("*.md.in"))
@@ -339,7 +367,7 @@ def test_installed_industry_defaults_match_core_and_preserve_local_overrides(tmp
             installed = root / "docs" / group / source.name.removesuffix(".in")
             assert installed.read_bytes() == source.read_bytes(), source.name
     role = next((root / "docs/roles").glob("60_*.md"))
-    industry = root / "docs/industries/media.md"
+    industry = root / "docs/industries/7_media.md"
     custom_role = role.read_text(encoding="utf-8") + "\nSDK local role priority.\n"
     custom_industry = industry.read_text(encoding="utf-8") + "\nSDK local industry selection.\n"
     role.write_text(custom_role, encoding="utf-8")
@@ -347,6 +375,40 @@ def test_installed_industry_defaults_match_core_and_preserve_local_overrides(tmp
     payload(root, "init")
     assert role.read_text(encoding="utf-8") == custom_role
     assert industry.read_text(encoding="utf-8") == custom_industry
+
+
+def test_installed_industry_selector_preserves_the_native_contract_without_sessions(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    initialize(root)
+    help_result = json.loads(run(root, "config", "set", "--help").stdout)
+    assert any(argument.get("long") == "industry" for argument in help_result["data"]["arguments"])
+
+    # The pure configuration binding selects a profile without session deployment.
+    # Returning to profile 0 through the CLI has no starter seats to prepare.
+    selected = NativeRuntime().call("task_workflow_config_set", str(root), payload={"industry": 3})
+    assert selected["industry"]["id"] == 3
+    assert selected["industry"]["profile_path"] == "docs/industries/3_software.md"
+    assert selected["industry"]["status"] == "synced"
+    assert "team_bootstrap" not in selected and "industry_deployment" not in selected
+    assert payload(root, "config", "show")["industry"]["id"] == 3
+
+    reset = payload(root, "config", "set", "--industry", "0")
+    assert reset["industry"]["id"] == 0
+    assert reset["industry"]["mode"] == "existing_ait_workflow"
+    assert reset["agent_teams"] is True and "team_bootstrap" not in reset
+    assert reset["industry_deployment"] == {"status": "ready", "seats": [], "work_started": False}
+    assert payload(root, "config", "show")["industry"]["id"] == 0
+
+    protected = [root / name for name in (".ait/config.json", "AGENTS.md", "CLAUDE.md")]
+    before = [path.read_bytes() for path in protected]
+    for selector in ("-1", "9"):
+        failure = json.loads(run(root, "config", "set", "--industry", selector, status=1).stdout)
+        assert failure["command"] == "config.set" and failure["outcome"] == "error"
+        assert f"Unknown industry ID {selector}" in failure["error"]["message"]
+        assert [path.read_bytes() for path in protected] == before
+    failure = json.loads(run(root, "config", "set", "--industry", "software", status=2).stdout)
+    assert failure["data"]["operation_started"] is False
+    assert [path.read_bytes() for path in protected] == before
 
 
 @pytest.mark.parametrize("mismatch", ["version", "metadata"])
@@ -585,8 +647,7 @@ def test_installed_tasks_preserve_the_admitted_branch_through_finish_and_retry(t
     root = tmp_path / "repo"
     initialize(root)
     seed = tmp_path / "seed"
-    started = v2_payload(root, "task.quick", "task", "quick", "--intent", "Seed branch fixture",
-                         "--local", "--edit-root", str(seed))
+    started = start_bound_task(root, seed, "Seed branch fixture")
     (seed / "base.txt").write_text("base\n")
     finished = v2_payload(seed, "task.finish", "task", "finish", started["task_id"], "--local",
                           "--message", "Accepted base")
@@ -595,8 +656,7 @@ def test_installed_tasks_preserve_the_admitted_branch_through_finish_and_retry(t
     v2_payload(root, "branch.switch", "branch", "switch", "alpha")
 
     default = tmp_path / "default"
-    main_task = v2_payload(root, "task.quick", "task", "quick", "--intent", "Default main",
-                           "--local", "--edit-root", str(default))
+    main_task = start_bound_task(root, default, "Default main")
     assert main_task["binding"]["target_branch"] == "main"
     main_finished = v2_payload(default, "task.finish", "task", "finish", main_task["task_id"], "--local")
     assert main_finished["target_branch"] == "main"
@@ -630,18 +690,16 @@ def test_installed_tasks_preserve_the_admitted_branch_through_finish_and_retry(t
     assert replay["binding"] == closed["binding"]
 
 
-@pytest.mark.parametrize("command", ["start", "quick"])
 def test_installed_remote_branch_admission_rejects_before_plan_or_worktree_writes(
-    tmp_path: Path, command: str,
+    tmp_path: Path,
 ) -> None:
     root = tmp_path / "repo"
     initialize(root)
     original = {str(path.relative_to(root)): path.read_bytes() for path in root.rglob("*") if path.is_file()}
     edit = tmp_path / "remote-branch"
-    arguments = ["task", command, "--intent", "Refuse direct remote branch", "--remote", "origin",
+    arguments = ["task", "start", "--from", "docs/missing.md#ref",
+                 "--intent", "Refuse direct remote branch", "--remote", "origin",
                  "--target-branch", "alpha", "--edit-root", str(edit)]
-    if command == "start":
-        arguments += ["--from", "docs/missing.md#ref"]
     failed = json.loads(run(root, *arguments, status=1).stdout)
     assert failed["outcome"] == "error"
     assert "non-main" in failed["error"]["message"]

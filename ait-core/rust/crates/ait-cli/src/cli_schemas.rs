@@ -233,7 +233,7 @@ fn operation_schema(command: &str) -> Option<JsonValue> {
     let schema=match command {
         "task.list"=>inventory("Task"),"change.list"=>inventory("Change"),"commit.list"=>inventory("Snapshot"),"branch.list"=>inventory("Line"),"remote.list"=>inventory("Remote"),"tag.list"=>inventory("Tag"),"stash.list"=>inventory("Stash"),"worktree.list"=>inventory("Worktree"),"patchset.list"=>inventory("Patchset"),"auth.bindings"=>inventory("AuthBinding"),
         "task.show"=>reference("Task"),"change.show"|"change.create"|"change.close"|"change.publish"=>reference("Change"),
-        "task.start"|"task.quick"=>json!({"allOf":[reference("Lifecycle"),object("task_id","worktree:Worktree? edit_root:s? root_source:s head_snapshot_id:s? title:s intent:s plan:Plan? plan_binding:JsonObject")]}),
+        "task.start"=>json!({"allOf":[reference("Lifecycle"),object("task_id","worktree:Worktree? edit_root:s? root_source:s head_snapshot_id:s? title:s intent:s plan:Plan? plan_binding:JsonObject")]}),
         "task.audit"=>json!({"allOf":[reference("Lifecycle"),reference("TaskAudit")]}),
         "task.finish"|"task.abandon"|"workflow.ready"|"workflow.finish"=>reference("Lifecycle"),
         "workflow.reconcile"=>reference("ReconcileResult"),
@@ -992,7 +992,6 @@ mod tests {
         for command in [
             "task.show",
             "task.start",
-            "task.quick",
             "task.audit",
             "task.finish",
             "task.abandon",

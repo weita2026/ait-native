@@ -38,7 +38,7 @@ pub(crate) fn compact_public(command: Option<&str>, data: &mut JsonValue) {
     if let Some(phase) = data.get_mut("automatic_reconciliation") {
         task::compact_automatic_reconciliation(phase);
     }
-    if matches!(command, Some("task.start" | "task.quick")) {
+    if matches!(command, Some("task.start")) {
         task::compact_admission(data);
     }
     if command == Some("commit.create") {
@@ -102,7 +102,7 @@ fn compact_capture(data: &mut JsonValue) {
 
 pub(crate) fn public_descriptor(command: &str) -> JsonValue {
     let mut descriptor = match command {
-        "task.start" | "task.quick" => json!({
+        "task.start" => json!({
             "kind":"task_admission_summary",
             "retained":"task_plan_binding_edit_root_source_heads_seed_identity_warnings_and_next_action",
             "profiling":"omit_internal_phase_timings",
@@ -148,21 +148,13 @@ pub(crate) fn public_descriptor(command: &str) -> JsonValue {
 pub(crate) fn adapts(command: Option<&str>) -> bool {
     matches!(
         command,
-        Some(
-            "task.start"
-                | "task.quick"
-                | "blame"
-                | "commit.diff"
-                | "diff"
-                | "review.show"
-                | "policy.show"
-        )
+        Some("task.start" | "blame" | "commit.diff" | "diff" | "review.show" | "policy.show")
     )
 }
 
 pub(crate) fn project(command: Option<&str>, mut data: JsonValue) -> Result<JsonValue, String> {
     match command {
-        Some("task.start" | "task.quick") => {
+        Some("task.start") => {
             if data.get("next_action").is_none() {
                 if let Some(path) = data["worktree"]["path"].as_str() {
                     data["next_action"] = json!({"code":"enter_worktree","command":format!("cd '{}'",path.replace('\'',"'\\''"))});

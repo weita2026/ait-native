@@ -886,11 +886,6 @@ fn finish_windows_partial(
                 json!("task_closeout_recovery_pending"),
             ),
             ("/main_seed_sync/branch_name", json!("main")),
-            ("/automatic_reconciliation/status", json!("skipped")),
-            (
-                "/automatic_reconciliation/reason",
-                json!("task_closeout_recovery_pending"),
-            ),
             (
                 "/closeout_recovery/code",
                 json!("resume_task_land_closeout"),
@@ -950,7 +945,6 @@ fn finish_complete(
                 "/bound_branch_closeout/local/branch/head_commit_id",
                 identity.snapshot.clone(),
             ),
-            ("/automatic_reconciliation/status", json!("completed")),
         ],
     )?;
     if !value.get("closeout_recovery").is_none_or(Value::is_null)
@@ -1154,9 +1148,6 @@ pub fn finish_guard_controls(
     partial["main_seed_sync"] = json!({
         "status":"pending", "reason":"task_closeout_recovery_pending", "branch_name":"main"
     });
-    partial["automatic_reconciliation"] = json!({
-        "status":"skipped", "reason":"task_closeout_recovery_pending"
-    });
     partial["closeout_recovery"] = json!({
         "code":"resume_task_land_closeout", "idempotent":true,
         "command":format!("ait task finish {} --local", context.task)
@@ -1231,7 +1222,6 @@ pub fn finish_guard_controls(
         ),
         ("/bound_branch_closeout/reason", json!("unrelated")),
         ("/main_seed_sync/status", json!("failed")),
-        ("/automatic_reconciliation/reason", json!("unrelated")),
         ("/post_finish_hooks/status", json!("failed")),
         (
             "/closeout_recovery/command",
@@ -1265,7 +1255,6 @@ pub fn finish_guard_controls(
         "local":{"branch":{"status":"archived", "head_commit_id":identity.snapshot}}
     });
     recovered["main_seed_sync"] = json!({"status":"refreshed"});
-    recovered["automatic_reconciliation"] = json!({"status":"completed"});
     recovered["repo_root_restore"]["plan"]["write_count"] = json!(0);
     recovered["repo_root_restore"]["plan"]["remove_count"] = json!(0);
     finish_recovered(context, identity, &recovered, Some(0)).unwrap();

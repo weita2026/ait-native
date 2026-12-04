@@ -258,9 +258,10 @@ import path from 'node:path';
 const [root, temporary] = process.argv.slice(2);
 const source = readFileSync(path.join(root, 'ci/release_protected_promotion.sh'), 'utf8');
 const helpers = source.slice(source.indexOf('sha256_file() {'), source.indexOf('\nrequire_real_directory "${dossier_root}"'));
+const nativeRecords = source.slice(source.indexOf('native_records='), source.indexOf('\nversion=${AIT_RELEASE_TAG#v}'));
 const body = source.slice(source.indexOf('read_cli_result() {'), source.indexOf('\npackages=$(jq -s'));
 const script = path.join(temporary, 'typed-promotion.sh');
-writeFileSync(script, '#!/usr/bin/env bash\nset -euo pipefail\n' + helpers + '\n' + body);
+writeFileSync(script, '#!/usr/bin/env bash\nset -euo pipefail\n' + helpers + '\n' + nativeRecords + '\n' + body);
 assert.equal(spawnSync('bash', ['-n', script]).status, 0);
 const cli = path.join(temporary, 'typed-promotion-cli');
 writeFileSync(cli, `#!/usr/bin/env node
@@ -292,29 +293,57 @@ writeFileSync(path.join(tools, 'rustup'), `#!/usr/bin/env node
 const fs=require('node:fs'),path=require('node:path'),a=process.argv.slice(2);
 if(a[0]==='run'){const target=a[a.indexOf('--target-dir')+1];fs.mkdirSync(path.join(target,'release'),{recursive:true});fs.copyFileSync(process.env.AIT_PROMOTION_TEST_CLI,path.join(target,'release/ait-cli'));fs.chmodSync(path.join(target,'release/ait-cli'),0o755);}
 `, { mode: 0o755 });
-for (const fault of ['', 'v2', 'promotion-blocked', 'old-frozen', 'wrong-built-version', 'wrong-init-command', 'two-init-results', 'partial-rename', 'partial-promotion', 'raw-diagnostic', 'domain-error', 'wrong-promote-command', 'different-promotion']) {
+const snapshot = 'SNP-ABCDEF123456';
+const commit = 'CMT-ABCDEF123456';
+const nativeIdentity = { snapshot_id: snapshot, line: 'main' };
+const compactIdentity = { commit_id: commit, branch: 'main' };
+const writeRecord = (file, record) => writeFileSync(file, JSON.stringify(record, null, 2) + '\n');
+const projectionFaults = ['mixed-family', 'wrong-family', 'wrong-component'];
+for (const fault of ['', 'v2', ...projectionFaults, 'promotion-blocked', 'old-frozen', 'wrong-built-version', 'wrong-init-command', 'two-init-results', 'partial-rename', 'partial-promotion', 'raw-diagnostic', 'domain-error', 'wrong-promote-command', 'different-promotion']) {
   const run = path.join(temporary, 'typed-promotion-' + (fault || 'valid')); mkdirSync(run);
   const publicRoot = path.join(run, 'source'), familySource = path.join(publicRoot, 'ait-core/rust/crates/ait-cli/src/release_surface');
   mkdirSync(familySource, { recursive: true });
   for (const name of ['family_packages.rs', 'family_release.rs']) writeFileSync(path.join(familySource, name), 'owned source\n');
   writeFileSync(path.join(publicRoot, 'ait-core/rust/Cargo.lock'), 'owned lock\n');
   const platform = path.join(run, 'platform.json'); writeFileSync(platform, JSON.stringify({ rust_toolchain: '1.90.0' }));
-  const promotion = path.join(run, 'promotion.json');
-  writeFileSync(promotion, JSON.stringify({ contract: 'ait.release.family.promotion/v1', release_id: process.env.AIT_RELEASE_ID,
-    status: 'ready_for_protected_ci', authorization: { required: true, granted: false }, native_fact: false }));
+  const compact = fault === 'v2' || projectionFaults.includes(fault);
+  const identity = compact ? compactIdentity : nativeIdentity;
+  const candidate = path.join(run, 'ait-release.candidate.json');
+  const check = path.join(run, 'ait-release.check.json');
+  const build = path.join(run, 'ait-release.build.json');
+  const promotion = path.join(run, 'ait-release.promotion.json');
+  writeRecord(candidate, { ...identity, ...(compact ? { branch_name: 'main' } : { line_name: 'main' }),
+    ...(fault === 'mixed-family' ? { snapshot_id: snapshot } : {}) });
+  const component = compact ? { commit_id: fault === 'wrong-component' ? 'CMT-111111111111' : commit } : { snapshot_id: snapshot };
+  writeRecord(check, { ...identity, component_receipts: [component] });
+  writeRecord(build, { ...identity, component_receipts: [component],
+    ...(fault === 'wrong-family' ? { commit_id: 'CMT-111111111111' } : {}) });
+  writeRecord(promotion, { ...identity, contract: 'ait.release.family.promotion/v1', release_id: process.env.AIT_RELEASE_ID,
+    status: 'ready_for_protected_ci', authorization: { required: true, granted: false }, native_fact: false });
   const frozen = path.join(run, 'frozen'); mkdirSync(frozen);
+  const canonicalBuild = { component_receipts: [{ snapshot_id: snapshot }], line: 'main', snapshot_id: snapshot };
+  const frozenBuild = path.join(frozen, 'ait-release.build.json');
+  if (compact) writeRecord(frozenBuild, canonicalBuild);
+  else writeFileSync(frozenBuild, readFileSync(build));
   const calls = path.join(run, 'calls.jsonl');
+  writeFileSync(calls, '');
   const result = spawnSync('bash', [script], { encoding: 'utf8', env: { ...process.env,
     PATH: tools + path.delimiter + process.env.PATH, temporary_root: run, control_root: root, version: '1.2.1',
     frozen_ait: cli, frozen_root: frozen, public_source_root: publicRoot, platform_contract: platform,
-    candidate: promotion, check: promotion, build: promotion, promotion,
+    candidate, check, build, promotion,
     AIT_PROMOTION_TEST_CLI: cli, AIT_PROMOTION_TEST_CALLS: calls, AIT_PROMOTION_TEST_FAULT: fault, AIT_PROMOTION_TEST_EXPECTED: promotion } });
   if (['', 'v2', 'promotion-blocked'].includes(fault)) {
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(JSON.parse(readFileSync(path.join(run, 'promotion-readback.json'))), JSON.parse(readFileSync(promotion)));
     assert.equal(JSON.parse(readFileSync(path.join(run, 'promotion-readback.stdout'))).command, 'release.promote');
+    const admitted = path.join(run, 'ait-core', 'dist', process.env.AIT_RELEASE_ID);
+    assert.deepEqual(JSON.parse(readFileSync(path.join(admitted, 'ait-release.candidate.json'))),
+      { ...nativeIdentity, line_name: 'main' });
+    assert.deepEqual(JSON.parse(readFileSync(path.join(admitted, 'ait-release.check.json'))), canonicalBuild);
   } else assert.notEqual(result.status, 0, fault);
-  const invoked = readFileSync(calls, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  if (fault === 'mixed-family') assert.match(result.stderr, /invalid compact family commit identity/);
+  if (fault === 'wrong-family' || fault === 'wrong-component') assert.match(result.stderr, /top-level and frozen family build receipts differ/);
+  const invoked = readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
   assert(invoked.filter(a => a[0] === 'init').length <= 1, 'never retry initialization for another output format');
   const attemptedPromotion = invoked.filter(a => a[0] === 'release' && a[1] === 'promote');
   assert.equal(attemptedPromotion.length, ['', 'v2', 'promotion-blocked', 'partial-promotion', 'domain-error', 'wrong-promote-command', 'different-promotion'].includes(fault) ? 1 : 0, 'no mutation retry or unvalidated next phase');

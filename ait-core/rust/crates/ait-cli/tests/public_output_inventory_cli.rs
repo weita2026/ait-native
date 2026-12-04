@@ -5,6 +5,8 @@ mod cli_binary;
 mod native_home;
 #[path = "support/cli_result.rs"]
 mod result_reader;
+#[path = "support/sprint_card.rs"]
+mod sprint_card;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
@@ -125,7 +127,13 @@ fn retained_local_operations_share_one_owned_lifecycle_and_keep_recovery_content
         &root,
         &[
             "task",
-            "quick",
+            "start",
+            "--from",
+            &sprint_card::write(
+                &root,
+                "public-writes",
+                "Verify retained public writes and immutable recovery",
+            ),
             "--local",
             "--intent",
             "Verify retained public writes and immutable recovery",

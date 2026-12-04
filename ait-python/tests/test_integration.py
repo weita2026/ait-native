@@ -22,5 +22,11 @@ def test_installed_extension_retains_core_and_shared_helpers() -> None:
         "task_workflow_task_land",
         "task_workflow_task_list",
         "plan_application_build_list",
+        "team_contacts_operation",
+        "team_session_ensure_operation",
+        "team_session_acknowledge_operation",
+        "cli_team_contacts",
+        "cli_team_session_ensure",
+        "cli_team_session_acknowledge",
     ):
         assert callable(runtime.resolve_callable(name))

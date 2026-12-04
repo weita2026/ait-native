@@ -2,7 +2,7 @@
 
 常用說法包括零售、批發、電商。
 
-Newton（角色 0）負責組隊。首次部署準備 [6 Operations Manager](../roles/6_Operations%20Manager.md) 與 [49 Buyer](../roles/49_Buyer.md)，用於安排商品營運與進貨。
+派工依下方專案配置，Newton（角色 0）為可選協調者。首次部署準備 [6 Operations Manager](../roles/6_Operations%20Manager.md) 與 [49 Buyer](../roles/49_Buyer.md)，用於安排商品營運與進貨。
 
 | 有這項工作時 | 加入的職責 |
 |---|---|
@@ -14,3 +14,12 @@ Newton（角色 0）負責組隊。首次部署準備 [6 Operations Manager](../
 | 進貨點收 | [57 Receiving Clerk](../roles/57_Receiving%20Clerk.md) |
 | 分析轉換及銷售表現 | [37 Growth Analyst](../roles/37_Growth%20Analyst.md) |
 | 供應商發票核對 | [48 Accounts Payable Accountant](../roles/48_Accounts%20Payable%20Accountant.md) |
+
+## 派工與稽核
+
+| 工作類型 | 主責角色 ID | 稽核主管角色 ID | 派工責任 |
+|---|---|---|---|
+| 商品營運 | 6 Operations Manager | 工單指定的獨立業務主管（列明角色 ID） | 直接派給主責，可選 0 協調 |
+| 採購發單 | 49 Buyer | 6 Operations Manager | 直接派給主責，可選 0 協調 |
+
+業務主責自行本機結案，指定主管在結案後稽核原始結果。主管必須具有工單授權，稽核不代替付款、投產、品質放行或法定簽核。 詳見[公司工單規則](../company_roles/work-orders.md)。

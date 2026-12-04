@@ -138,6 +138,28 @@ require_regular_file() {
   fi
 }
 
+write_native_family_record() {
+  local source=$1 destination=$2
+  if ! jq -e 'has("commit_id") or has("branch") or has("branch_name")' "${source}" >/dev/null; then
+    cp "${source}" "${destination}"
+    return
+  fi
+  # D saves the CLI result data. The frozen build and native replay use native fields.
+  jq -Se '
+    def native_snapshot:
+      if has("snapshot_id") or (.commit_id | test("^CMT-[0-9A-F]{12}$") | not) then
+        error("invalid compact family commit identity")
+      else .snapshot_id = (.commit_id | sub("^CMT-"; "SNP-")) | del(.commit_id) end;
+    if has("line") or (.branch | type != "string" or length == 0) or (has("branch_name") and has("line_name")) then
+      error("invalid compact family branch identity")
+    else
+      native_snapshot | .line = .branch | del(.branch) |
+      if has("branch_name") then .line_name = .branch_name | del(.branch_name) else . end |
+      if has("component_receipts") then .component_receipts |= map(native_snapshot) else . end
+    end
+  ' "${source}" >"${destination}"
+}
+
 require_real_directory "${dossier_root}" 'family dossier root'
 require_real_directory "${public_source_root}" 'public source root'
 if [[ ${evidence_output} != /* || -e ${evidence_output} || -L ${evidence_output} ]]; then
@@ -223,7 +245,15 @@ if [[ ${actual_frozen_manifest_sha256} != "${AIT_RELEASE_FROZEN_MANIFEST_SHA256}
   printf 'approved frozen family digest does not match the downloaded dossier\n' >&2
   exit 65
 fi
-if ! cmp "${build}" "${frozen_root}/ait-release.build.json"; then
+native_records=${temporary_root}/native-family
+mkdir "${native_records}"
+for record in "${candidate}" "${check}" "${build}" "${promotion}"; do
+  if ! write_native_family_record "${record}" "${native_records}/$(basename -- "${record}")"; then
+    printf 'family record cannot be read in native form: %s\n' "$(basename -- "${record}")" >&2
+    exit 65
+  fi
+done
+if ! cmp "${native_records}/ait-release.build.json" "${frozen_root}/ait-release.build.json"; then
   printf 'top-level and frozen family build receipts differ\n' >&2
   exit 65
 fi
@@ -300,12 +330,12 @@ if ! jq -e \
     .family.public_source.identity == $repository and
     .authority.local_release_authority == "not_activated" and
     .authority.remote_release_authority == "not_activated"
-  ' "${candidate}" >/dev/null; then
+  ' "${native_records}/ait-release.candidate.json" >/dev/null; then
   printf 'family candidate identity or authority is invalid\n' >&2
   exit 65
 fi
 
-for record in "${check}" "${build}" "${promotion}"; do
+for record in "${native_records}"/ait-release.{check,build,promotion}.json; do
   if ! jq -e \
     --arg release_id "${AIT_RELEASE_ID}" \
     --arg version "${version}" \
@@ -833,10 +863,7 @@ mkdir "${admission_root}"
   read_cli_result "${temporary_root}/admission-line-rename.stdout" branch.rename "${temporary_root}/admission-line-rename.stderr" >/dev/null
   release_root=${admission_root}/dist/${AIT_RELEASE_ID}
   mkdir -p "${release_root}"
-  cp "${candidate}" "${release_root}/ait-release.candidate.json"
-  cp "${check}" "${release_root}/ait-release.check.json"
-  cp "${build}" "${release_root}/ait-release.build.json"
-  cp "${promotion}" "${release_root}/ait-release.promotion.json"
+  cp "${native_records}"/ait-release.{candidate,check,build,promotion}.json "${release_root}/"
   cp -R "${frozen_root}" "${release_root}/frozen"
   run_cli "${temporary_root}/promotion-readback.stdout" "${temporary_root}/promotion-readback.stderr" release.promote "${ait_bin}" release promote "${AIT_RELEASE_ID}" \
     --channel "${AIT_RELEASE_CHANNEL}" \

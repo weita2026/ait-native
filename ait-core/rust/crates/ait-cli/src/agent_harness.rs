@@ -84,8 +84,6 @@ pub fn render_worktree_facts(scope_label: &str, remote_name: &str) -> String {
                 .to_string(),
         )
     };
-    let quick_rule =
-        "`ait task quick --intent \"<intent>\" --edit-root <absolute-path>` covers small changes.";
     format!(
         r#"### Worktree facts
 
@@ -94,7 +92,6 @@ pub fn render_worktree_facts(scope_label: &str, remote_name: &str) -> String {
   commits{finish_clause}.
 - Plan-backed Markdown outside `docs/` is absent from worktrees; edit it at the root.
 - One Markdown file may bind several Plans; `ait plan list` shows `head_match`.
-- {quick_rule}
 - `hooks.post_finish` (see `ait config show`) runs after each successful local finish."#
     )
 }
@@ -116,6 +113,18 @@ enum GuidanceAudience {
 pub fn refresh_agent_workflow_harness(repo: &RepoRuntime) -> Result<JsonValue, String> {
     let agents_block = render_agent_workflow_block(repo)?;
     let claude_block = render_claude_workflow_block(repo)?;
+    // Check both destinations before publishing either managed block. A later
+    // retry can then converge both documents from the same saved config.
+    for (path, block) in [
+        (AGENT_HARNESS_PATH, &agents_block),
+        (CLAUDE_HARNESS_PATH, &claude_block),
+    ] {
+        if let Some(body) =
+            read_optional_regular_text(&repo.authoritative_repo_root().join(path), path)?
+        {
+            replace_or_insert_managed_block(&body, block, path)?;
+        }
+    }
     let (agents, agents_changed, _) = refresh_workflow_document(
         repo,
         AGENT_HARNESS_PATH,
@@ -307,7 +316,7 @@ where
     }))
 }
 
-fn agent_harness_plan_sync_request(
+pub(crate) fn agent_harness_plan_sync_request(
     repo: &RepoRuntime,
     artifact_path: &str,
 ) -> Result<JsonValue, String> {
@@ -360,7 +369,10 @@ fn effective_plan_binding_mode(repo: &RepoRuntime, sprint_enabled: bool) -> Stri
         })
 }
 
-fn render_effective_workflow_admission(repo: &RepoRuntime, sprint_enabled: bool) -> String {
+pub(crate) fn render_effective_workflow_admission(
+    repo: &RepoRuntime,
+    sprint_enabled: bool,
+) -> String {
     let mut action_required = Vec::new();
     let sprint = if sprint_enabled { "on" } else { "off" };
     let binding = effective_plan_binding_mode(repo, sprint_enabled);
@@ -382,7 +394,9 @@ fn render_effective_workflow_admission(repo: &RepoRuntime, sprint_enabled: bool)
         markdown_code_span(sprint),
         markdown_code_span(&author_mode),
     );
-    let review = if repo.team_review_enabled() {
+    let review = if repo.team_review_enabled()
+        && matches!(crate::industry_profile::selected(repo), Ok(0 | 3))
+    {
         TEAM_REVIEW_GUIDANCE
     } else {
         ""
@@ -421,6 +435,14 @@ fn render_workflow_block(repo: &RepoRuntime, audience: GuidanceAudience) -> Resu
     // Shared command routing remains local; team review affects fresh author mode.
     let worktree_facts = render_worktree_facts("local", "");
     let admission = render_effective_workflow_admission(repo, sprint_enabled);
+    let industry = crate::industry_profile::summary(repo)?;
+    let industry_guidance = if industry["id"] == 0 {
+        String::new()
+    } else {
+        format!("\n\n### Industry work orders\n\nIndustry {}. Read the effective synced repository profile `{}` (revision {}).\nIts dispatch and supervisor assignments are authoritative; Newton is optional.\nFor business work, the assigned owner captures the result CMT and performs local\nTask finish. The authorized supervisor audits that exact result afterward.\nFollow `{}` for audit findings, corrections and delivery.\nFor software changes, retain the independent Developer/Reviewer finish route.\nProfile changes apply to new assignments; preserve in-flight Task ownership.",
+            industry["id"], industry["profile_path"].as_str().unwrap(), industry["revision"],
+            crate::industry_profile::WORK_ORDER)
+    };
     let server_guidance = if repo.repository_index().is_some() {
         format!("\n\n{REGISTERED_SERVER_PACKET_GUIDANCE}")
     } else {
@@ -536,7 +558,7 @@ retain the returned Task ID and verify that its `edit_root` is the selected path
         r#"{MANAGED_START}
 ## Effective Ait Workflow (Generated)
 
-{admission}{server_guidance}
+{admission}{industry_guidance}{server_guidance}
 
 {prose_guidance}
 
@@ -827,6 +849,7 @@ mod tests {
                 assert!(rendered.contains("ait blame <path>"));
                 assert!(!rendered.contains("workflow tier"));
                 assert!(!rendered.contains("--profile quick"));
+                assert!(!rendered.contains("ait task quick"));
                 assert!(rendered.contains("### Code-change path"));
                 assert_eq!(
                     rendered.contains("### Worktree facts"),
@@ -962,6 +985,7 @@ mod tests {
 
                 let claude = render_claude_workflow_block(&repo(teams, sprint)).unwrap();
                 for guidance in [&rendered, &claude] {
+                    assert!(!guidance.contains("ait task quick"));
                     assert_eq!(guidance.matches(WORKSPACE_IGNORE_GUIDANCE).count(), 1);
                     assert_eq!(guidance.matches(GUIDANCE_REUSE).count(), 1);
                     assert_eq!(guidance.matches(TOOL_DISCIPLINE).count(), 1);

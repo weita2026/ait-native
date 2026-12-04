@@ -7,6 +7,8 @@ mod native_home;
 mod package_fixture;
 #[path = "support/cli_result.rs"]
 mod result_reader;
+#[path = "support/sprint_card.rs"]
+mod sprint_card;
 use ait_cli::init_surface::{init_repo, InitRequest};
 use ait_core::json_support::{JsonCodec, JsonValue};
 use std::{
@@ -146,7 +148,13 @@ fn start(root: &Path, edit: &Path) -> JsonValue {
         root,
         &[
             "task",
-            "quick",
+            "start",
+            "--from",
+            &sprint_card::write(
+                root,
+                edit.file_name().unwrap().to_str().unwrap(),
+                "Verify public vocabulary",
+            ),
             "--intent",
             "Verify public vocabulary",
             "--local",

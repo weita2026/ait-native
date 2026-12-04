@@ -34,7 +34,7 @@ function invocationSuffix(parser, operation) {
 export function verifyVocabularyInventory(inventory) {
   assert.equal(inventory.schema, "ait.language-cli-inventory/v1");
   const descriptors = inventory.result_descriptors.filter((row) => row.request !== null);
-  assert.equal(descriptors.length, 75);
+  assert.equal(descriptors.length, 74);
   assert.deepEqual(Object.keys(inventory.result_schemas.operations).sort(),
     inventory.result_descriptors.map((row) => row.operation).sort());
   assert.deepEqual(cliMigrationExports().sort(),

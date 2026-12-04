@@ -12,7 +12,7 @@ After the conversations end, maintainers can still trace a change on main to the
 artifacts are being qualified. 1.2.1 packages and channel availability remain
 pending publication; installation examples below select published 1.2.0.
 
-**1.2.1 acceptance test for Task `LT-0003`**
+**Historical 1.2.1 Task example `LT-0003`**
 
 - **Codex review.** The reviewer gave feedback on the change.
 - **OpenCode revision.** The developer revised it in the same Task.
@@ -34,8 +34,9 @@ pending publication; installation examples below select published 1.2.0.
 
 The development line prepares reviewed security and platform repairs and
 shared autonomous-rebase guidance. Full source admission, matching package
-artifacts, cross-platform and Web qualification, and publication readback
-remain required. It retains these published 1.2.0 workflow boundaries:
+artifacts, cross-platform qualification and publication readback remain
+required. Web test is deferred for 1.2.1. The published 1.2.0 workflow
+boundaries below still apply:
 
 - **[Agent Teams enabled for new repositories.](#how-agent-teams-work)** Fresh `ait init` enables Teams;
   existing repository settings and session bindings are preserved. Team setup,
@@ -377,8 +378,12 @@ existing member; assignment and desktop execution status remain separate.
 Preparing a Reviewer session requires server registration.
 
 Automatic session preparation and session checks currently use the native
-Codex host. AIT also generates `CLAUDE.md` repository guidance. In the 1.2.1
-preparation, an isolated Codex/OpenCode pair completed a bounded two-way message
+Codex host. AIT also generates `CLAUDE.md` repository guidance.
+
+<details>
+<summary>Historical session checks</summary>
+
+During 1.2.1 preparation, an isolated Codex/OpenCode pair completed a bounded two-way message
 exchange and a Local Task. This evidence covers that pair and operation.
 
 An isolated Claude/OpenCode pair completed one native round trip with the
@@ -389,6 +394,8 @@ The acknowledgment returned `instructions: null`. Fresh activation remains unver
 The external-PM return path is not implemented. General live Claude host
 orchestration and mobile workflows remain unqualified. Generated guidance and
 the incomplete benchmark do not establish Claude host qualification.
+
+</details>
 
 Agent Teams and configuration reference:
 [Agent Teams contacts and sessions](https://ait-native.dev/technical/1.2.1/agent-teams/) ·
@@ -413,7 +420,7 @@ required review. Accepted formal retries reuse their original acceptance.
 - [Python CLI/API](https://ait-native.dev/technical/1.2.1/integrations/python/) and [Node.js CLI/API](https://ait-native.dev/technical/1.2.1/integrations/node/)
 - [Components](https://ait-native.dev/components/) and [release status](https://ait-native.dev/proof/)
 
-Source target: **v1.2.1**. `ait-monorepo-source.json` records
+Source target: **v1.2.0**. `ait-monorepo-source.json` records
 the exported component Snapshots. See [release status](https://ait-native.dev/proof/)
 for package-channel availability.
 
@@ -478,6 +485,17 @@ package contains standalone native CLI, Server or Runner executables.
 These commands pin 1.2.0. GitHub's latest release, npm's `latest`, and the
 Server and Runner OCI `latest` tags have been verified against 1.2.0. Check
 [release status](https://ait-native.dev/proof/) for current channel availability.
+
+## Migrating to 1.2.1
+
+The 1.2.1 candidate removes the retired standalone `ait-agent` SDK from the
+Node and Python packages, including `AgentClient` and `AgentCapabilities`.
+Use the supported Agent Teams APIs for contacts, sessions and delivery, and
+the direct language bindings for repository operations.
+
+For new governed work, run `ait task start --from <card>#<ref> --intent "<intent>"`.
+The 1.2.1 candidate retires `ait task quick` in the native CLI and both SDKs.
+Use the regular Task and Plan commands to read existing Quick records.
 
 ## Migrating to 1.2.0
 

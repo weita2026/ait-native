@@ -141,25 +141,24 @@ fn commit_and_branch_value_names_match_packaged_controls() {
 
 #[test]
 fn task_target_request_metadata_matches_native_decoders() {
-    use crate::cli_result::requests::{TaskQuickRequest, TaskStartRequest};
+    use crate::cli_result::requests::TaskStartRequest;
     use ait_core::json_support::json;
 
     let packaged = crate::cli_metadata_asset::packaged_inventory_ref().unwrap();
+    let name = "cli_task_start";
     for language in ["napi", "python"] {
-        for name in ["cli_task_start", "cli_task_quick"] {
-            let schema = &packaged["native_requests"][language][name]["request_schema"]
-                ["properties"]["request"];
-            assert_eq!(
-                schema["properties"]["target_branch"],
-                json!({
-                    "anyOf": [{"type": "string", "default": null}, {"type": "null"}],
-                    "default": null
-                }),
-                "{language}.{name}"
-            );
-            assert_eq!(schema["required"], json!(["intent"]));
-            assert_eq!(schema["additionalProperties"], false);
-        }
+        let schema =
+            &packaged["native_requests"][language][name]["request_schema"]["properties"]["request"];
+        assert_eq!(
+            schema["properties"]["target_branch"],
+            json!({
+                "anyOf": [{"type": "string", "default": null}, {"type": "null"}],
+                "default": null
+            }),
+            "{language}.{name}"
+        );
+        assert_eq!(schema["required"], json!(["intent"]));
+        assert_eq!(schema["additionalProperties"], false);
     }
     for (value, target) in [
         (json!({"intent": "Task target parity"}), None),
@@ -173,14 +172,11 @@ fn task_target_request_metadata_matches_native_decoders() {
         ),
     ] {
         let start = TaskStartRequest::from_value(&value).unwrap();
-        let quick = TaskQuickRequest::from_value(&value).unwrap();
         assert_eq!(start.target_branch.as_deref(), target);
-        assert_eq!(quick.target_branch.as_deref(), target);
     }
     for target in [json!(false), json!(1), json!([]), json!({})] {
         let value = json!({"intent": "Task target parity", "target_branch": target});
         assert!(TaskStartRequest::from_value(&value).is_err());
-        assert!(TaskQuickRequest::from_value(&value).is_err());
     }
 }
 

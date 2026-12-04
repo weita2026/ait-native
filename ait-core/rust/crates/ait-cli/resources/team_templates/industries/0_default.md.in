@@ -10,3 +10,11 @@
 | [3 產品經理](../roles/3_Product%20Manager.md) | 界定產品問題、優先順序與驗收範圍。 |
 
 新 repo 的團隊初始化、既有 repo 的綁定保留，以及角色載入依 [Agent Teams](../rust/agent_teams.md) 的規則執行。PM 按工單需要從通訊錄選人；每個候選保留其既有審查與驗收要求。
+
+## 派工與稽核
+
+| 工作類型 | 主責角色 ID | 稽核主管角色 ID | 派工責任 |
+|---|---|---|---|
+| 軟體變更 | 1 Developer | 2 Reviewer | 依現有 AIT 專案設定 |
+
+0 沿用專案已儲存的 AIT 工作流程；與另行選取的軟體產業 3 保持不同身分。 詳見[公司工單規則](../company_roles/work-orders.md)。

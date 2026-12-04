@@ -396,7 +396,6 @@ pub(crate) fn workflow_finish_service(
     if let Some(bound) = bound {
         bound.main_only_native_identity()?;
     }
-    let guarded = expected.is_some() || bound.is_some();
     let mut payload = if request.apply {
         run_task_scoped_workspace_command(
             repo,
@@ -455,25 +454,6 @@ pub(crate) fn workflow_finish_service(
         state
     };
     attach_formal_process_pin(repo, &mut payload);
-    if workflow_finish_should_reconcile(request.apply, guarded) {
-        let task_id = workflow_payload_task_id(&payload);
-        let reconciliation = run_automatic_reconciliation_locked(
-            repo,
-            AutomaticReconciliationScope::Remote(request.remote_name.clone()),
-            task_id.as_deref(),
-            task_land_automatic_trigger(&payload),
-        );
-        attach_automatic_reconciliation(&mut payload, reconciliation);
-    } else if request.apply && guarded {
-        attach_automatic_reconciliation(
-            &mut payload,
-            json!({
-                "status": "skipped", "mutated": false,
-                "reason": "expected_identity_scope",
-                "detail": "Guarded finish retains only exact-candidate mutations; reconciliation is a separate explicit action."
-            }),
-        );
-    }
     attach_runner_hint_best_effort(repo, request.remote_name.as_deref(), &mut payload);
     if request.apply && payload["closeout_status"].as_str() == Some("partial") {
         if let Some(path) = expected_path.as_deref() {

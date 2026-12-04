@@ -1578,6 +1578,7 @@ impl ConfigTaskReviewArg {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum ConfigUnsetKeyArg {
+    Industry,
     #[value(name = "plan-language")]
     PlanLanguage,
     #[value(name = "plan-style")]
@@ -1605,6 +1606,7 @@ enum ConfigUnsetKeyArg {
 impl ConfigUnsetKeyArg {
     fn into_config_key(self) -> ConfigUnsetKey {
         match self {
+            Self::Industry => ConfigUnsetKey::Industry,
             Self::PlanLanguage => ConfigUnsetKey::PlanLanguage,
             Self::PlanStyle => ConfigUnsetKey::PlanStyle,
             Self::DefaultAuthorMode => ConfigUnsetKey::DefaultAuthorMode,
@@ -1624,6 +1626,8 @@ impl ConfigUnsetKeyArg {
 
 #[derive(Args, Clone)]
 struct ConfigSetArgs {
+    #[arg(long, help = "Select a stable repository industry ID (0 uses the existing AIT workflow) and enable Agent Teams.")]
+    industry: Option<i64>,
     #[arg(long, value_parser=["enabled","disabled"])]
     agent_teams: Option<String>,
     #[arg(skip)]
@@ -1747,11 +1751,6 @@ enum TaskCommand {
         override_usage = "ait task start --intent <INTENT> (--from <MARKDOWN_PATH#ITEM_REF> | --title <TITLE>) [--edit-root <ABSOLUTE_PATH>] [--local | --remote <REMOTE>]"
     )]
     Start(TaskStartArgs),
-    #[command(
-        about = "Start a Task from a generated minimal sprint card; sprint mode only",
-        override_usage = "ait task quick --intent <INTENT> [--title <TITLE>] [--edit-root <ABSOLUTE_PATH>] [--local | --remote <REMOTE>]"
-    )]
-    Quick(TaskQuickArgs),
     #[command(about = "List open Tasks or complete Task history locally or on a remote")]
     List(TaskListArgs),
     #[command(about = "Show one local or remote Task")]
@@ -2343,49 +2342,6 @@ struct TaskStartArgs {
         conflicts_with = "title"
     )]
     source: Option<String>,
-    #[arg(
-        long,
-        value_name = "ABSOLUTE_PATH",
-        help = "Use this safe absolute path as the Task worktree; omit it to keep automatic managed worktree allocation"
-    )]
-    edit_root: Option<PathBuf>,
-    #[arg(
-        long,
-        conflicts_with = "remote",
-        help = "Start the Task locally by default"
-    )]
-    local: bool,
-    #[arg(
-        long,
-        conflicts_with = "local",
-        help = "Start the Task on the named remote explicitly"
-    )]
-    remote: Option<String>,
-    #[arg(skip = true)]
-    json: bool,
-    #[arg(skip = true)]
-    full: bool,
-}
-
-#[derive(Args, Clone)]
-struct TaskQuickArgs {
-    #[arg(
-        long,
-        alias = "target-line",
-        value_name = "BRANCH",
-        help = "Bind the Task to this existing branch; defaults to main. Direct remote Tasks use main."
-    )]
-    target_branch: Option<String>,
-    #[arg(
-        long,
-        help = "Required Task intent; it becomes the generated card summary and, without --title, the Task title"
-    )]
-    intent: String,
-    #[arg(
-        long,
-        help = "Task title for the generated sprint card and Task; defaults to the intent"
-    )]
-    title: Option<String>,
     #[arg(
         long,
         value_name = "ABSOLUTE_PATH",

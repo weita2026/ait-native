@@ -3,6 +3,92 @@ use crate::init_surface::{init_repo, InitRequest};
 use tempfile::TempDir;
 
 #[test]
+fn multiline_industry_starters_report_both_pending_provider_seats_on_repeat() {
+    let (temp, repo) = fixture();
+    fs::write(temp.path().join("docs/industries/1_manufacturing.md"),
+        "# Factory [plan-ref: industries/manufacturing]\n\n首次部署準備\n\n- [56 Production Planner](../roles/56_Production%20Planner.md)\n\n- [55 Process Engineer](../roles/55_Process%20Engineer.md)\n\n## 派工與稽核\n\nDirect owners; supervisor 78.\n").unwrap();
+    for _ in 0..2 {
+        let selected =
+            crate::config_surface::config_set_from_payload(&repo, &json!({"industry":1})).unwrap();
+        let mut roles = Vec::new();
+        let result = deploy_industry_sessions_with(
+            &repo,
+            &selected["industry"]["starter_roles"],
+            |_, _, role| {
+                roles.push(role.unwrap());
+                json!({"status":"pending","role_index":role,"detail":"provider unavailable"})
+            },
+        );
+        assert_eq!(roles, vec![56, 55]);
+        assert_eq!(result["status"], "pending");
+        assert_eq!(result["seats"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn industry_deployment_preserves_business_bindings_without_newton_or_reloading() {
+    let (_temp, repo) = fixture();
+    for (seat, role, session) in [(2, 56, "worker-56"), (3, 55, "worker-55")] {
+        let before = sessions::current(&repo, seat).unwrap();
+        single_team::assign(
+            &repo.binary_db_stores::<1>().local_db(),
+            seat,
+            &before,
+            role,
+            session,
+        )
+        .unwrap();
+    }
+    let required = json!([{"role_index":56,"filename":"56_Production Planner.md"},
+        {"role_index":55,"filename":"55_Process Engineer.md"}]);
+    for _ in 0..2 {
+        let result = deploy_industry_sessions_with(&repo, &required, |_, _, _| {
+            panic!("bound industry seats must not be reloaded or recreated")
+        });
+        assert_eq!(result["status"], "ready");
+        assert_eq!(result["seats"][0]["session_id"], "worker-56");
+        assert_eq!(result["seats"][1]["session_id"], "worker-55");
+        assert!(sessions::current(&repo, 0).unwrap().session.is_empty());
+    }
+}
+
+#[test]
+fn industry_deployment_keeps_custom_role_ids_and_only_prepares_missing_seats() {
+    let (temp, repo) = fixture();
+    let before = sessions::current(&repo, 3).unwrap();
+    single_team::assign(
+        &repo.binary_db_stores::<1>().local_db(),
+        3,
+        &before,
+        55,
+        "custom-role-session",
+    )
+    .unwrap();
+    let required = json!([{"role_index":56,"filename":"56_Production Planner.md"},
+        {"role_index":55,"filename":"55_Process Engineer.md"}]);
+    fs::rename(
+        temp.path().join("docs/roles/55_Process Engineer.md"),
+        temp.path().join("docs/roles/55_Custom.md"),
+    )
+    .unwrap();
+    let mut calls = Vec::new();
+    let result = deploy_industry_sessions_with(&repo, &required, |_, seat, role| {
+        calls.push((seat, role));
+        json!({"status":"pending","detail":"provider unavailable"})
+    });
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1, Some(56));
+    assert_eq!(result["status"], "pending");
+    assert_eq!(result["seats"][1]["role_index"], 55);
+    assert!(result["seats"][1]["detail"]
+        .as_str()
+        .unwrap()
+        .contains("append a new role ID"));
+    assert!(temp.path().join("docs/roles/55_Custom.md").is_file());
+    assert!(sessions::current(&repo, 0).unwrap().session.is_empty());
+}
+
+#[test]
 fn damaged_pack_fails_before_pool_templates_or_provenance_are_written() {
     use ait_core::binary_db::BinaryDb;
     let temp = TempDir::new().unwrap();

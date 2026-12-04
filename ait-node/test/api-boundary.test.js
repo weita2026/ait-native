@@ -24,8 +24,21 @@ test("published functions have no CLI parser or process transport backdoor", asy
   assert.doesNotMatch(types, /\brunCli\s*\(/);
   assert.doesNotMatch(types, /\btaskWorkflowRepoCommand\s*\(/);
   assert.equal("runCli" in NativeRuntime.prototype, false);
+  for (const name of ["taskQuick", "cliTaskQuick", "formatTaskQuick"]) {
+    assert.equal(name in NativeRuntime.prototype, false);
+  }
+  assert.doesNotMatch(types, /\b(?:TaskQuickRequest|CliTaskQuickRequest|taskQuick|cliTaskQuick|formatTaskQuick)\b/);
   assert.equal(requiredAddonExports().includes("runCli"), false);
   assert.equal(requiredAddonExports().includes("taskWorkflowRepoCommand"), false);
+  const sdk = await import("../src/index.js");
+  for (const name of ["AgentClient", "AgentCapabilities", "AGENT_CAPABILITIES_CONTRACT", "SUPPORTED_TRANSPORTS", "SUPPORTED_WORKER_OPERATIONS"]) {
+    assert.equal(Object.hasOwn(sdk, name), false);
+  }
+  const retired = /^(?:agentCapabilities|agentManagement|agentWorker|workerManifest|runtimeBindingState|transportEnvelope)/;
+  assert.deepEqual(requiredAddonExports().filter((name) => retired.test(name)), []);
+  assert.deepEqual(Object.getOwnPropertyNames(NativeRuntime.prototype).filter((name) => retired.test(name)), []);
+  assert.doesNotMatch(types, /\b(?:AgentClient|AgentCapabilities|AgentTransport|AgentWorkerOperation|AgentContext|AgentManagementContext|AgentLogsContext|AgentWorkerContext|TransportBindingMetadataInput|TransportEventInput|TransportReplyInput)\b/);
+  assert.doesNotMatch(types, /\b(?:agentCapabilities|agentManagement|agentWorker\w*|workerManifest\w*|runtimeBindingState\w*|transportEnvelope\w*)\s*\(/);
 });
 
 test("the reused loader rejects an addon exposing the removed CLI relay", async (context) => {
@@ -76,7 +89,7 @@ test("generic lookup cannot resolve inherited JavaScript methods as native expor
 });
 
 test("public vocabulary methods forward exact named semantic calls without modifying requests", () => {
-  assert.equal(cliMigrationExports().length, 77);
+  assert.equal(cliMigrationExports().length, 76);
   const runtime = new NativeRuntime();
   const calls = [];
   const native = { result: { contract: "ait-cli-result/v2", command: "commit.create", outcome: "ok", data: {} }, exitCode: 0 };

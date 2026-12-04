@@ -95,7 +95,7 @@ function assertLockedNode(lock) {
     parent_path: "",
     materialize_to: ".ait-external/ait-core",
     license: "Apache-2.0",
-    version: "1.2.1",
+    version: "1.2.0",
   };
   if (!sameSourceCommit(lock.node.snapshot, CORE_BINDING_SNAPSHOT)) {
     fail(`ait-external.lock node.snapshot must identify ${CORE_BINDING_SNAPSHOT}`);

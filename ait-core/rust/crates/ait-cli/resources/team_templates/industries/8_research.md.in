@@ -1,0 +1,20 @@
+# 科學研究服務業 [plan-ref: industries/research]
+
+常用說法包括研發服務、研究機構、科研。
+
+派工依下方專案配置，Newton（角色 0）為可選協調者。首次部署準備 [14 Research Scientist](../roles/14_Research%20Scientist.md) 與 [15 Statistician](../roles/15_Statistician.md)，用於設計研究與分析方法。
+
+| 有這項工作時 | 加入的職責 |
+|---|---|
+| 整理資料來源 | [25 Data Engineer](../roles/25_Data%20Engineer.md) |
+| 撰寫研究交付物 | [19 Technical Writer](../roles/19_Technical%20Writer.md) |
+| 品質稽核 | [30 Quality Auditor](../roles/30_Quality%20Auditor.md) |
+
+## 派工與稽核
+
+| 工作類型 | 主責角色 ID | 稽核主管角色 ID | 派工責任 |
+|---|---|---|---|
+| 研究設計 | 14 Research Scientist | 工單指定的獨立研究主管（列明角色 ID） | 直接派給主責，可選 0 協調 |
+| 統計分析 | 15 Statistician | 工單指定的獨立研究主管（列明角色 ID） | 直接派給主責，可選 0 協調 |
+
+業務主責自行本機結案，指定主管在結案後稽核原始結果。主管必須具有工單授權，稽核不代替付款、投產、品質放行或法定簽核。 詳見[公司工單規則](../company_roles/work-orders.md)。

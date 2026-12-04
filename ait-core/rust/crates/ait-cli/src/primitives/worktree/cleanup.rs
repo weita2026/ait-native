@@ -1619,7 +1619,7 @@ mod tests {
     #[test]
     fn local_finish_waits_for_an_admission_reader_without_reapplying_or_removing_peer_work() {
         use crate::binding_services::{
-            finish_task, quick_task, TaskFinishRequest, TaskQuickRequest,
+            finish_task, start_task, TaskFinishRequest, TaskStartRequest,
         };
         use ait_core::repo_state_json::RootConfigLease;
         use std::sync::mpsc;
@@ -1657,10 +1657,14 @@ mod tests {
         .unwrap();
         let repo = RepoRuntime::discover_from_path(&root).unwrap();
         let start = |name: &str| {
-            quick_task(
+            let card = format!("docs/sprints/{name}.md");
+            fs::create_dir_all(root.join("docs/sprints")).unwrap();
+            fs::write(root.join(&card), format!("# {name} [plan-ref: {name}/root]\n\n- [ ] Complete {name} [ref: {name}/task]\n")).unwrap();
+            start_task(
                 &repo,
-                &TaskQuickRequest {
-                    title: Some(name.into()),
+                &TaskStartRequest {
+                    title: None,
+                    source: Some(format!("{card}#{name}/task")),
                     intent: name.into(),
                     local: true,
                     remote_name: None,
@@ -1731,6 +1735,7 @@ mod tests {
             result["bound_worktree_cleanup"]
         );
         assert_eq!(result["bound_worktree_cleanup"]["status"], "removed");
+        assert!(result.get("automatic_reconciliation").is_none());
         assert_eq!(result["landed_snapshot_id"], candidate["snapshot_id"]);
         assert!(!required_path_field(&owner["worktree"], "path")
             .unwrap()
@@ -1747,6 +1752,7 @@ mod tests {
         let head = local_line_row(&repo, "main").unwrap()["head_snapshot_id"].clone();
         let recovered = finish_task(&repo, &request).unwrap();
         assert_eq!(recovered["execution_status"], "already_landed");
+        assert!(recovered.get("automatic_reconciliation").is_none());
         assert_eq!(
             fs::read(root.join(".ait/binary-db/land.bin")).unwrap(),
             receipt_bytes
@@ -1771,6 +1777,7 @@ mod tests {
         let partial = finish_task(&blocked_repo, &blocked_request).unwrap();
         drop(same_thread);
         assert_eq!(partial["execution_status"], "applied");
+        assert!(partial.get("automatic_reconciliation").is_none());
         assert_eq!(partial["bound_worktree_cleanup"]["status"], "failed");
         assert!(partial["bound_worktree_cleanup"]["error"]
             .as_str()
@@ -1784,6 +1791,7 @@ mod tests {
         let blocked_head = local_line_row(&repo, "main").unwrap()["head_snapshot_id"].clone();
         let recovered = finish_task(&repo, &blocked_request).unwrap();
         assert_eq!(recovered["execution_status"], "already_landed");
+        assert!(recovered.get("automatic_reconciliation").is_none());
         assert_eq!(recovered["bound_worktree_cleanup"]["status"], "removed");
         assert_eq!(
             fs::read(root.join(".ait/binary-db/land.bin")).unwrap(),
@@ -1794,6 +1802,7 @@ mod tests {
             blocked_head
         );
         assert!(peer_edit.join(WORKTREE_CONFIG_NAME).is_file());
+        assert!(!root.join(".ait/reconciliation").exists());
     }
 
     #[test]

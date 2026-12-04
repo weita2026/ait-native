@@ -549,7 +549,7 @@ def build_parser() -> argparse.ArgumentParser:
     config = commands.add_parser("config", allow_abbrev=False).add_subparsers(required=True)
     command(config, "show", BindingCommand())
     config_fields = (
-        "agent_teams", "plan_language", "plan_style", "sprint", "default_author_mode",
+        "industry", "agent_teams", "plan_language", "plan_style", "sprint", "default_author_mode",
         "default_model", "task_review", "task_worktree_alias_root",
         "task_worktree_main_seed_ram_max_bytes", "id_namespace_prefix", "user_name",
         "user_email", "post_finish_hooks",
@@ -559,7 +559,7 @@ def build_parser() -> argparse.ArgumentParser:
                       "sprint": ("on", "off"), "default_author_mode": AUTHOR_MODES,
                       "task_review": ("required", "automatic")}
     for field in config_fields:
-        options = {"type": _i64 if field.endswith("_bytes") else str}
+        options = {"type": _i64 if field == "industry" or field.endswith("_bytes") else str}
         if field in config_choices:
             options["choices"] = config_choices[field]
         setter.add_argument("--" + field.replace("_", "-"), **options)
@@ -807,14 +807,6 @@ def build_parser() -> argparse.ArgumentParser:
     start.set_defaults(human_progress=False)
     completion(start, "task.start", "cli_task_start",
                (("intent", "intent"), ("source", "source")) + start_options)
-    quick = command(tasks, "quick", BindingCommand(("intent",), start_options))
-    quick.add_argument("--intent", required=True)
-    quick.add_argument("--title")
-    quick.add_argument("--edit-root")
-    _compatibility_option(quick, "--target-branch", "--target-line", dest="target_branch")
-    _scope(quick)
-    quick.set_defaults(human_progress=False)
-    completion(quick, "task.quick", "cli_task_quick", (("intent", "intent"),) + start_options)
     finish = command(tasks, "finish", BindingCommand(("task_id",), SCOPE_OPTIONS +
         (("message", "message"), ("sync_plan_markdown", "sync_plan_markdown"))))
     finish.add_argument("task_id")

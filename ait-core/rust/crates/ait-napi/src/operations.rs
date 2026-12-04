@@ -61,29 +61,10 @@ pub struct TaskStartRequest {
 }
 
 #[napi(object)]
-pub struct TaskQuickRequest {
-    pub intent: String,
-    pub title: Option<String>,
-    pub local: Option<bool>,
-    pub remote_name: Option<String>,
-    pub edit_root: Option<String>,
-    pub human_progress: Option<bool>,
-}
-
-#[napi(object)]
 pub struct CliTaskStartRequest {
     pub intent: String,
     pub title: Option<String>,
     pub source: Option<String>,
-    pub local: Option<bool>,
-    pub remote_name: Option<String>,
-    pub edit_root: Option<String>,
-}
-
-#[napi(object)]
-pub struct CliTaskQuickRequest {
-    pub intent: String,
-    pub title: Option<String>,
     pub local: Option<bool>,
     pub remote_name: Option<String>,
     pub edit_root: Option<String>,
@@ -132,26 +113,6 @@ pub fn task_start(root: String, request: TaskStartRequest) -> Result<JsonValue> 
         &services::TaskStartRequest {
             title: request.title,
             source: request.source,
-            intent: request.intent,
-            local: request.local.unwrap_or(false),
-            remote_name: request.remote_name,
-            edit_root: request.edit_root.map(PathBuf::from),
-        },
-        request
-            .human_progress
-            .unwrap_or(false)
-            .then_some(&mut progress),
-    )
-    .map_err(Error::from_reason)
-}
-
-#[napi]
-pub fn task_quick(root: String, request: TaskQuickRequest) -> Result<JsonValue> {
-    let mut progress = services::emit_task_start_progress;
-    services::quick_task(
-        &repository(&root)?,
-        &services::TaskQuickRequest {
-            title: request.title,
             intent: request.intent,
             local: request.local.unwrap_or(false),
             remote_name: request.remote_name,

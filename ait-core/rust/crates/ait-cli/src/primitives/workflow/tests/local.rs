@@ -2569,13 +2569,18 @@ fn atomic_sync_waits_for_local_finish_and_rechecks_the_committed_local_head() {
     let (temp, repo, _, accepted) = atomic_sync_fast_forward_fixture();
     let edit = tempdir().unwrap();
     let edit_path = edit.path().canonicalize().unwrap().join("author");
-    let task = crate::primitives::task_quick::task_quick_with_edit_root_and_progress(
+    let card = "docs/sprints/pending-local.md";
+    fs::create_dir_all(temp.path().join("docs/sprints")).unwrap();
+    fs::write(temp.path().join(card), "# Pending Local feature [plan-ref: pending-local/root]\n\n- [ ] Pending Local feature [ref: pending-local/task]\n").unwrap();
+    let task = task_start_from_with_target_and_edit_root_and_progress(
         &repo,
-        Some("Pending Local feature"),
+        "docs/sprints/pending-local.md#pending-local/task",
         "Preserve concurrent pending Local work",
         true,
         None,
+        None,
         Some(&edit_path),
+        None,
         None,
     )
     .unwrap();

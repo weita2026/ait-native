@@ -53,6 +53,112 @@ pub(crate) fn opencode_host_for_caller(
 fn synchronize_assets(repo: &RepoRuntime) -> Result<JsonValue, String> {
     synchronize_assets_with_resource(repo, &crate::team_template_resources::RESOURCE)
 }
+
+/// Profile deployment reconciles shipped documents, never provider sessions.
+pub(crate) fn deploy_industry_assets(repo: &RepoRuntime) -> Result<(), String> {
+    let (_op, _lock) = operation_lock(&repo.authoritative_repo_root())?;
+    crate::industry_profile::validate_profile_paths(&repo.authoritative_repo_root())?;
+    let result = synchronize_assets(repo)?;
+    if result["status"] != "ready" {
+        return Err("Industry documents were preserved; reconcile customized role defaults before selection".into());
+    }
+    Ok(())
+}
+
+/// Reuse bound members; prepare only missing profile roles through native ensure.
+/// This deliberately does not enable Teams, bootstrap Newton or reload active sessions.
+pub(crate) fn deploy_industry_sessions(repo: &RepoRuntime, required: &JsonValue) -> JsonValue {
+    let result = (|| {
+        let _lease = crate::config_surface::lock_root_config(repo, true)?;
+        let repo = RepoRuntime::discover_from_path(&repo.authoritative_repo_root())?;
+        let (_op, _lock) = operation_lock(&repo.authoritative_repo_root())?;
+        if !enabled(&repo) || crate::industry_profile::summary(&repo)?["starter_roles"] != *required
+        {
+            return Err("Industry selection advanced during deployment; inspect config show before retrying".to_string());
+        }
+        Ok(deploy_industry_sessions_with(
+            &repo,
+            required,
+            |repo, seat, role| {
+                ensure_locked(repo,seat,role).unwrap_or_else(|detail|
+                json!({"status":"pending","agent_index":seat,"role_index":role,"detail":detail,"work_started":false}))
+            },
+        ))
+    })();
+    result.unwrap_or_else(
+        |detail: String| json!({"status":"pending","detail":detail,"work_started":false}),
+    )
+}
+
+fn deploy_industry_sessions_with(
+    repo: &RepoRuntime,
+    required: &JsonValue,
+    mut prepare: impl FnMut(&RepoRuntime, u32, Option<u32>) -> JsonValue,
+) -> JsonValue {
+    let result = (|| {
+        let mut agents = single_team::read(&repo.binary_db_stores::<1>().local_db())
+            .map_err(|e| e.to_string())?;
+        let known = roles::paths(&repo.authoritative_repo_root())?;
+        let mut seats = Vec::new();
+        for role in required
+            .as_array()
+            .ok_or("Industry starter roles must be an array")?
+        {
+            let index = role["role_index"].as_u64().ok_or("Invalid industry role")? as u32;
+            let expected = role["filename"]
+                .as_str()
+                .ok_or("Missing industry role filename")?;
+            if known.get(&index).is_none_or(|(path, _)| {
+                Path::new(path).file_name().and_then(|name| name.to_str()) != Some(expected)
+            }) {
+                seats.push(json!({"status":"pending","role_index":index,
+                    "detail":"Role index is missing or occupied by a project role; preserve it and append a new role ID in the effective profile","work_started":false}));
+                continue;
+            }
+            if let Some((seat, agent)) = agents.iter().enumerate().find(|(_, agent)| {
+                !agent.archived && !agent.session.is_empty() && agent.role == Some(index)
+            }) {
+                seats.push(
+                    json!({"status":"ready","action":"preserved","agent_index":seat,
+                    "role_index":index,"session_id":agent.session,"work_started":false}),
+                );
+                continue;
+            }
+            let seat = if index == 2 {
+                agents
+                    .get(1)
+                    .filter(|agent| agent.session.is_empty() && !agent.archived)
+                    .map(|_| 1)
+            } else {
+                agents
+                    .iter()
+                    .enumerate()
+                    .skip(2)
+                    .find(|(_, agent)| {
+                        !agent.archived && agent.session.is_empty() && agent.role.is_none()
+                    })
+                    .map(|(seat, _)| seat)
+            };
+            let Some(seat) = seat else {
+                seats.push(json!({"status":"pending","role_index":index,
+                    "detail":"No vacant native seat; preserve existing bindings","work_started":false}));
+                continue;
+            };
+            // Reserve it for this pass even when native activation is pending.
+            agents[seat].role = Some(index);
+            seats.push(prepare(repo, seat as u32, Some(index)));
+        }
+        let pending = seats
+            .iter()
+            .any(|seat| !matches!(seat["status"].as_str(), Some("ready" | "preserved")));
+        Ok(
+            json!({"status":if pending {"pending"} else {"ready"},"seats":seats,"work_started":false}),
+        )
+    })();
+    result.unwrap_or_else(
+        |detail: String| json!({"status":"pending","detail":detail,"work_started":false}),
+    )
+}
 fn synchronize_assets_with_resource(
     repo: &RepoRuntime,
     resource: &crate::team_template_resources::Resource<'_>,
@@ -362,39 +468,43 @@ pub fn ensure(repo: &RepoRuntime, index: u32, role: Option<u32>) -> JsonValue {
             return Err("Agent Teams is disabled".into());
         }
         let (_op, _lock) = operation_lock(&repo.authoritative_repo_root())?;
-        if let Some(caller) = opencode::system_caller(&repo.authoritative_repo_root())? {
-            return opencode::ensure(&repo, &caller, index, role);
-        }
-        if let Some(caller) = gemini::system_caller(&repo.authoritative_repo_root())? {
-            return gemini::ensure(&repo, &caller, index, role);
-        }
-        if let Some(caller) = claude_desktop::system_caller(&repo.authoritative_repo_root())? {
-            return claude_desktop::ensure(&repo, &caller, index, role);
-        }
-        if sessions::current(&repo, index)?.provider == SessionProvider::OpenCode {
-            let caller = activation::caller_session()?
-                .ok_or("Native caller identity is required for OpenCode role dispatch")?;
-            CodexSessionHost::connect()?
-                .activation_metadata(&caller, &repo.authoritative_repo_root())?;
-            return opencode::ensure_bound(&repo, index, role);
-        }
-        if index == 0 && role.is_none_or(|role| role == 0) {
-            if let Some(offer) = activation::pending(&repo)? {
-                let caller = activation::caller_session()?;
-                if caller.as_deref() == offer["session_id"].as_str() {
-                    let mut host = CodexSessionHost::connect()?;
-                    return activation::prepare(&repo, &mut host, caller.as_deref());
-                }
-                return Err("Caller activation is pending; continue in its original conversation before session ensure".into());
-            }
-        }
-        let mut host = CodexSessionHost::connect()?;
-        sessions::ensure_with_host(&repo, &mut host, index, role)
+        ensure_locked(&repo, index, role)
     })();
     result.unwrap_or_else(
         |e: String| json!({"status":"pending","agent_index":index,"detail":e,"work_started":false}),
     )
 }
+fn ensure_locked(repo: &RepoRuntime, index: u32, role: Option<u32>) -> Result<JsonValue, String> {
+    if let Some(caller) = opencode::system_caller(&repo.authoritative_repo_root())? {
+        return opencode::ensure(repo, &caller, index, role);
+    }
+    if let Some(caller) = gemini::system_caller(&repo.authoritative_repo_root())? {
+        return gemini::ensure(repo, &caller, index, role);
+    }
+    if let Some(caller) = claude_desktop::system_caller(&repo.authoritative_repo_root())? {
+        return claude_desktop::ensure(repo, &caller, index, role);
+    }
+    if sessions::current(repo, index)?.provider == SessionProvider::OpenCode {
+        let caller = activation::caller_session()?
+            .ok_or("Native caller identity is required for OpenCode role dispatch")?;
+        CodexSessionHost::connect()?
+            .activation_metadata(&caller, &repo.authoritative_repo_root())?;
+        return opencode::ensure_bound(repo, index, role);
+    }
+    if index == 0 && role.is_none_or(|role| role == 0) {
+        if let Some(offer) = activation::pending(repo)? {
+            let caller = activation::caller_session()?;
+            if caller.as_deref() == offer["session_id"].as_str() {
+                let mut host = CodexSessionHost::connect()?;
+                return activation::prepare(repo, &mut host, caller.as_deref());
+            }
+            return Err("Caller activation is pending; continue in its original conversation before session ensure".into());
+        }
+    }
+    let mut host = CodexSessionHost::connect()?;
+    sessions::ensure_with_host(repo, &mut host, index, role)
+}
+
 pub fn directory(repo: &RepoRuntime) -> Result<JsonValue, String> {
     if !enabled(repo) {
         return Ok(json!({"status":"ok","team_enabled":false,"members":[],"mutated":false}));

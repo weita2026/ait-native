@@ -29,6 +29,7 @@ const CAPTURE = {
   }),
 };
 const CONFIG_FIELDS = Object.freeze({
+  industry: "industry",
   "agent-teams": "agent_teams",
   "plan-language": "plan_language",
   "plan-style": "plan_style",
@@ -69,7 +70,6 @@ const COMMIT_HISTORY_COMMANDS = new Set([
 // the matching Core producer owns the versioned public result vocabulary.
 const PUBLIC_OPTION_INPUTS = Object.freeze({
   "task start": { "target-line": "target-branch" },
-  "task quick": { "target-line": "target-branch" },
   pull: { branch: "line" },
   push: { branch: "line" },
   blame: { commit: "snapshot" },
@@ -163,7 +163,7 @@ const COMMANDS = Object.freeze({
     invoke: (runtime, root) => runtime.cliConfigShow(root),
   },
   "config set": {
-    options: {"agent-teams":STRING,"plan-language":STRING,"plan-style":STRING,"sprint":STRING,"default-author-mode":STRING,"default-model":STRING,"task-review":STRING,"task-worktree-alias-root":STRING,"task-worktree-main-seed-ram-max-bytes":STRING,"id-namespace-prefix":STRING,"user-name":STRING,"user-email":STRING,"post-finish-hooks":STRING},
+    options: {industry:STRING,"agent-teams":STRING,"plan-language":STRING,"plan-style":STRING,"sprint":STRING,"default-author-mode":STRING,"default-model":STRING,"task-review":STRING,"task-worktree-alias-root":STRING,"task-worktree-main-seed-ram-max-bytes":STRING,"id-namespace-prefix":STRING,"user-name":STRING,"user-email":STRING,"post-finish-hooks":STRING},
     positional: [],
     validate: (values) => {
       for (const [name, choices] of Object.entries(CONFIG_ENUMS)) {
@@ -173,7 +173,7 @@ const COMMANDS = Object.freeze({
     invoke: (runtime, root, values, _positionals, context) => {
       context.request = Object.fromEntries(Object.entries(CONFIG_FIELDS)
         .filter(([name]) => values[name] !== undefined)
-        .map(([name, field]) => [field, name === "task-worktree-main-seed-ram-max-bytes"
+        .map(([name, field]) => [field, ["task-worktree-main-seed-ram-max-bytes", "industry"].includes(name)
           ? signed64(values[name], `--${name}`) : values[name]]));
       return runtime.cliConfigSet(root, context.request);
     },
@@ -854,12 +854,7 @@ const COMMANDS = Object.freeze({
   "task start": {
     resultCommand: "task.start",
     options: { ...TASK_START_OPTIONS, from: STRING }, positional: [],
-    invoke: (runtime, root, values) => runtime.cliTaskStart(root, taskRequest(values, false)),
-  },
-  "task quick": {
-    resultCommand: "task.quick",
-    options: TASK_START_OPTIONS, positional: [],
-    invoke: (runtime, root, values) => runtime.cliTaskQuick(root, taskRequest(values, true)),
+    invoke: (runtime, root, values) => runtime.cliTaskStart(root, taskRequest(values)),
   },
   "task audit": {
     resultCommand: "task.audit",
@@ -1358,12 +1353,11 @@ const SCALAR_ARGUMENTS = Object.freeze({
   "release show": {"public-source-root":{"kind":"path","label":"--public-source-root <DIR>"}},
   "release promote": {"channel":{"kind":"choice","label":"--channel <CHANNEL>","choices":["rc","stable"]},"public-source-root":{"kind":"path","label":"--public-source-root <DIR>"}},
   "repo jobs": {"worker-job-index":{"kind":"u32","label":"--worker-job-index <INDEX>"},"state":{"kind":"choice","label":"--state <STATE>","choices":["queued","running","succeeded","failed"]},"limit":{"kind":"jobLimit","label":"--limit <COUNT>"}},
-  "config set": {"agent-teams":{"kind":"choice","label":"--agent-teams <AGENT_TEAMS>","choices":["enabled","disabled"]},"plan-style":{"kind":"choice","label":"--plan-style <PLAN_STYLE>","choices":["concise","detailed"]},"sprint":{"kind":"choice","label":"--sprint <SPRINT>","choices":["on","off"]},"default-author-mode":{"kind":"choice","label":"--default-author-mode <DEFAULT_AUTHOR_MODE>","choices":["human_only","human_with_ai_assist","ai_with_human_review","ai_only_experimental"]},"task-review":{"kind":"choice","label":"--task-review <TASK_REVIEW>","choices":["required","automatic"]},"task-worktree-main-seed-ram-max-bytes":{"kind":"i64","label":"--task-worktree-main-seed-ram-max-bytes <TASK_WORKTREE_MAIN_SEED_RAM_MAX_BYTES>"}},
-  "config unset": {"#0":{"kind":"choice","label":"<KEY>","choices":["plan-language","plan-style","default-author-mode","default-model","task-review","task-worktree-alias-root","task-worktree-main-seed-ram-max-bytes","id-namespace-prefix","user-name","user-email","post-finish-hooks"]}},
+  "config set": {"agent-teams":{"kind":"choice","label":"--agent-teams <AGENT_TEAMS>","choices":["enabled","disabled"]},"plan-style":{"kind":"choice","label":"--plan-style <PLAN_STYLE>","choices":["concise","detailed"]},"sprint":{"kind":"choice","label":"--sprint <SPRINT>","choices":["on","off"]},"default-author-mode":{"kind":"choice","label":"--default-author-mode <DEFAULT_AUTHOR_MODE>","choices":["human_only","human_with_ai_assist","ai_with_human_review","ai_only_experimental"]},"task-review":{"kind":"choice","label":"--task-review <TASK_REVIEW>","choices":["required","automatic"]},"task-worktree-main-seed-ram-max-bytes":{"kind":"i64","label":"--task-worktree-main-seed-ram-max-bytes <TASK_WORKTREE_MAIN_SEED_RAM_MAX_BYTES>"},"industry":{"kind":"i64","label":"--industry <INDUSTRY>"}},
+  "config unset": {"#0":{"kind":"choice","label":"<KEY>","choices":["industry","plan-language","plan-style","default-author-mode","default-model","task-review","task-worktree-alias-root","task-worktree-main-seed-ram-max-bytes","id-namespace-prefix","user-name","user-email","post-finish-hooks"]}},
   "team session ensure": {"agent":{"kind":"u32","label":"--agent <AGENT>"},"role":{"kind":"u32","label":"--role <ROLE>"}},
   "plan sync": {"#0":{"kind":"path","label":"<TARGET>"}},
   "task start": {"edit-root":{"kind":"path","label":"--edit-root <ABSOLUTE_PATH>"}},
-  "task quick": {"edit-root":{"kind":"path","label":"--edit-root <ABSOLUTE_PATH>"}},
   "snapshot create": {"#0":{"kind":"authoring","label":"<TASK_ID>"}},
   "snapshot diff": {"max-bytes":{"kind":"positive","label":"--max-bytes <BYTES>"}},
   "snapshot restore-lines": {"line":{"kind":"line","label":"--line <LINE>"},"start":{"kind":"line","label":"--start <START_LINE>"},"end":{"kind":"line","label":"--end <END_LINE>"}},
@@ -1458,7 +1452,7 @@ const COMMAND_SYNTAX = Object.freeze({
   "auth grant": {"args":[{"key":"actor","label":"--actor <ACTOR>","required":true},{"key":"role","label":"--role <ROLE>"},{"key":"repo","label":"--repo <REPO>"},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@AuthGrantArgs","members":["actor","role","repo","remote"]}]},
   "auth bindings": {"args":[{"key":"repo","label":"--repo <REPO>"},{"key":"remote","label":"--remote <REMOTE>"}],"groups":[{"key":"@AuthBindingsArgs","members":["repo","remote"]}]},
   "config show": {"args":[],"groups":[{"key":"@ConfigShowArgs","members":[]}]},
-  "config set": {"args":[{"key":"agent-teams","label":"--agent-teams <AGENT_TEAMS>"},{"key":"plan-language","label":"--plan-language <PLAN_LANGUAGE>"},{"key":"plan-style","label":"--plan-style <PLAN_STYLE>"},{"key":"sprint","label":"--sprint <SPRINT>"},{"key":"default-author-mode","label":"--default-author-mode <DEFAULT_AUTHOR_MODE>"},{"key":"default-model","label":"--default-model <DEFAULT_MODEL>"},{"key":"task-review","label":"--task-review <TASK_REVIEW>"},{"key":"task-worktree-alias-root","label":"--task-worktree-alias-root <TASK_WORKTREE_ALIAS_ROOT>"},{"key":"task-worktree-main-seed-ram-max-bytes","label":"--task-worktree-main-seed-ram-max-bytes <TASK_WORKTREE_MAIN_SEED_RAM_MAX_BYTES>"},{"key":"id-namespace-prefix","label":"--id-namespace-prefix <ID_NAMESPACE_PREFIX>"},{"key":"user-name","label":"--user-name <USER_NAME>"},{"key":"user-email","label":"--user-email <USER_EMAIL>"},{"key":"post-finish-hooks","label":"--post-finish-hooks <JSON>"}],"groups":[{"key":"@ConfigSetArgs","members":["agent-teams","plan-language","plan-style","sprint","default-author-mode","default-model","task-review","task-worktree-alias-root","task-worktree-main-seed-ram-max-bytes","id-namespace-prefix","user-name","user-email","post-finish-hooks"]}]},
+  "config set": {"args":[{"key":"industry","label":"--industry <INDUSTRY>"},{"key":"agent-teams","label":"--agent-teams <AGENT_TEAMS>"},{"key":"plan-language","label":"--plan-language <PLAN_LANGUAGE>"},{"key":"plan-style","label":"--plan-style <PLAN_STYLE>"},{"key":"sprint","label":"--sprint <SPRINT>"},{"key":"default-author-mode","label":"--default-author-mode <DEFAULT_AUTHOR_MODE>"},{"key":"default-model","label":"--default-model <DEFAULT_MODEL>"},{"key":"task-review","label":"--task-review <TASK_REVIEW>"},{"key":"task-worktree-alias-root","label":"--task-worktree-alias-root <TASK_WORKTREE_ALIAS_ROOT>"},{"key":"task-worktree-main-seed-ram-max-bytes","label":"--task-worktree-main-seed-ram-max-bytes <TASK_WORKTREE_MAIN_SEED_RAM_MAX_BYTES>"},{"key":"id-namespace-prefix","label":"--id-namespace-prefix <ID_NAMESPACE_PREFIX>"},{"key":"user-name","label":"--user-name <USER_NAME>"},{"key":"user-email","label":"--user-email <USER_EMAIL>"},{"key":"post-finish-hooks","label":"--post-finish-hooks <JSON>"}],"groups":[{"key":"@ConfigSetArgs","members":["industry","agent-teams","plan-language","plan-style","sprint","default-author-mode","default-model","task-review","task-worktree-alias-root","task-worktree-main-seed-ram-max-bytes","id-namespace-prefix","user-name","user-email","post-finish-hooks"]}]},
   "config unset": {"args":[{"key":"#0","label":"<KEY>","required":true}],"groups":[{"key":"@ConfigUnsetArgs","members":["#0"]}]},
   "team session acknowledge": {"args":[{"key":"activation","label":"--activation <ACTIVATION>","required":true}],"groups":[{"key":"@Acknowledge","members":["activation"]}]},
   "team session ensure": {"args":[{"key":"agent","label":"--agent <AGENT>","required":true},{"key":"role","label":"--role <ROLE>"}],"groups":[{"key":"@Ensure","members":["agent","role"]}]},
@@ -1489,7 +1483,6 @@ const COMMAND_SYNTAX = Object.freeze({
   "plan inspect": {"args":[{"key":"#0","label":"<PLAN>","required":true},{"key":"revision","label":"--revision <REVISION>"},{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <NAME>","conflicts":["local"]}],"groups":[{"key":"@ShowArgs","members":[]},{"key":"@QueryScopeArgs","members":["local","remote"]}]},
   "plan sync": {"args":[{"key":"#0","label":"<TARGET>","required":true},{"key":"plan-ref","label":"--plan-ref <PLAN_REF>"},{"key":"prune","label":"--prune"},{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <NAME>","conflicts":["local"]},{"key":"reconcile","label":"--reconcile"}],"groups":[{"key":"@SyncArgs","members":["#0","plan-ref","prune","local","remote","reconcile"]}]},
   "task start": {"args":[{"key":"title","label":"--title <TITLE>","unless":["from"],"conflicts":["from"]},{"key":"intent","label":"--intent <INTENT>","required":true},{"key":"from","label":"--from <MARKDOWN_PATH#ITEM_REF>","conflicts":["title"]},{"key":"edit-root","label":"--edit-root <ABSOLUTE_PATH>"},{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <REMOTE>","conflicts":["local"]},{"key":"target-branch","label":"--target-branch <BRANCH>"}],"groups":[{"key":"@TaskStartArgs","members":["title","intent","from","edit-root","local","remote"]}]},
-  "task quick": {"args":[{"key":"intent","label":"--intent <INTENT>","required":true},{"key":"title","label":"--title <TITLE>"},{"key":"edit-root","label":"--edit-root <ABSOLUTE_PATH>"},{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <REMOTE>","conflicts":["local"]},{"key":"target-branch","label":"--target-branch <BRANCH>"}],"groups":[{"key":"@TaskQuickArgs","members":["intent","title","edit-root","local","remote"]}]},
   "task list": {"args":[{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <REMOTE>","conflicts":["local"]},{"key":"all","label":"--all"}],"groups":[{"key":"@TaskListArgs","members":["local","remote","all"]}]},
   "task show": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <REMOTE>","conflicts":["local"]}],"groups":[{"key":"@TaskShowArgs","members":["#0","local","remote"]}]},
   "task audit": {"args":[{"key":"#0","label":"<TASK_ID>","required":true},{"key":"local","label":"--local","conflicts":["remote"]},{"key":"remote","label":"--remote <REMOTE>","conflicts":["local"]}],"groups":[{"key":"@TaskAuditArgs","members":["#0","local","remote"]}]},
@@ -1631,21 +1624,21 @@ function cliTaskScope(values) {
   return { local, remote_name: remoteName };
 }
 
-function taskRequest(values, quick) {
+function taskRequest(values) {
   if (values.intent === undefined) {
     throw new TerminalUsageError("required option --intent is missing");
   }
-  if (!quick && values.title !== undefined && values.from !== undefined) {
+  if (values.title !== undefined && values.from !== undefined) {
     throw new TerminalUsageError("--title conflicts with --from");
   }
-  if (!quick && values.title === undefined && values.from === undefined) {
+  if (values.title === undefined && values.from === undefined) {
     throw new TerminalUsageError("task start requires --title or --from");
   }
   const request = {
     ...cliTaskScope(values), intent: values.intent, title: values.title, edit_root: values["edit-root"],
   };
   if (values["target-branch"] !== undefined) request.target_branch = values["target-branch"];
-  if (!quick) request.source = values.from;
+  request.source = values.from;
   return request;
 }
 
@@ -1759,7 +1752,7 @@ function optionLabel(name, key, command) {
 
 function selectedUsage(name, command, keys, requiredKeys = [], includeDependencies = true) {
   const usage = usageText(name);
-  if (["external update", "task start", "task quick", "snapshot restore-lines"].includes(name)) return usage;
+  if (["external update", "task start", "snapshot restore-lines"].includes(name)) return usage;
   const syntax = COMMAND_SYNTAX[name];
   const requiredFlags = new Set([...(syntax?.args.filter((arg) => arg.required).map((arg) => arg.key) ?? []), ...requiredKeys]);
   const pending = [...keys, ...requiredFlags];
@@ -1795,7 +1788,7 @@ function syntaxFailure(message, diagnostic, kind = "invalid_value", details = {}
 }
 
 function booleanValueUsage(name, command, key, processed) {
-  if (["external update", "task start", "task quick", "snapshot restore-lines"].includes(name)) return usageText(name);
+  if (["external update", "task start", "snapshot restore-lines"].includes(name)) return usageText(name);
   const syntax = COMMAND_SYNTAX[name];
   const matched = processed.map((item) => command.variadic && item.startsWith("#")
     ? `#${Math.min(Number(item.slice(1)), command.positional.length - 1)}` : item);

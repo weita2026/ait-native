@@ -1,0 +1,23 @@
+# 專業及技術服務業 [plan-ref: industries/professional-services]
+
+常用說法包括顧問、專業服務、技術顧問。
+
+派工依下方專案配置，Newton（角色 0）為可選協調者。首次部署準備 [40 Account Manager](../roles/40_Account%20Manager.md) 與 [44 Delivery Manager](../roles/44_Delivery%20Manager.md)，用於釐清客戶委託並安排交付。
+
+| 有這項工作時 | 加入的職責 |
+|---|---|
+| 銷售目標與報價例外 | [63 Sales Director](../roles/63_Sales%20Director.md) |
+| 合約條款與授權簽署交接 | [64 Legal Counsel](../roles/64_Legal%20Counsel.md) |
+| 交付後開票與收款 | [66 Accounts Receivable Accountant](../roles/66_Accounts%20Receivable%20Accountant.md) |
+| 業務需求分析 | [10 Business Analyst](../roles/10_Business%20Analyst.md) |
+| 導入系統 | [43 Implementation Consultant](../roles/43_Implementation%20Consultant.md) |
+| 法律資料研究 | [52 Legal Researcher](../roles/52_Legal%20Researcher.md) |
+
+## 派工與稽核
+
+| 工作類型 | 主責角色 ID | 稽核主管角色 ID | 派工責任 |
+|---|---|---|---|
+| 客戶委託 | 40 Account Manager | 44 Delivery Manager | 直接派給主責，可選 0 協調 |
+| 交付安排 | 44 Delivery Manager | 工單指定的獨立業務主管（列明角色 ID） | 直接派給主責，可選 0 協調 |
+
+業務主責自行本機結案，指定主管在結案後稽核原始結果。主管必須具有工單授權，稽核不代替付款、投產、品質放行或法定簽核。 詳見[公司工單規則](../company_roles/work-orders.md)。

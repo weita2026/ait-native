@@ -98,18 +98,28 @@ test("real CLI Task admission preserves native main and independent branch bindi
   runtime.taskWorkflowLineCreate(root, "Node-B");
   const otherHead = runtime.lineShow(root, "Node-B").head_snapshot_id;
 
-  for (const [index, [target, kind, flag]] of [
-    [undefined, "start", undefined],
-    ["Node-A", "start", "--target-branch"],
-    ["Node-A", "quick", "--target-line"],
+  for (const [index, [target, planBound, flag]] of [
+    [undefined, false, undefined],
+    ["Node-A", false, "--target-branch"],
+    ["Node-A", true, "--target-line"],
   ].entries()) {
-    runtime.taskWorkflowConfigSet(root, { sprint: kind === "quick" ? "on" : "off" });
+    runtime.taskWorkflowConfigSet(root, { sprint: planBound ? "on" : "off" });
     runtime.taskWorkflowLineSwitch(root, "Node-B");
+    const cardPath = "docs/sprints/cli-branch.md";
+    const itemRef = "node/fixtures/cli-branch/admission";
+    if (planBound) {
+      await mkdir(path.dirname(path.join(root, cardPath)), { recursive: true });
+      await writeFile(path.join(root, cardPath), "# CLI branch admission [plan-ref: node/fixtures/cli-branch]\n\n"
+        + "Goal: exercise sprint-bound CLI Task admission.\nScope: this isolated local repository.\n"
+        + "Acceptance: preserve exact Task/worktree and target-branch bindings through finish.\n"
+        + "Verification: run the existing branch lifecycle and failure assertions.\n\n"
+        + `- [ ] Exercise branch admission. [ref: ${itemRef}]\n`);
+    }
     const mainBefore = runtime.lineShow(root, "main").head_snapshot_id;
     const targetBefore = runtime.lineShow(root, target ?? "main").head_snapshot_id;
     const editRoot = path.join(path.dirname(root), `cli-branch-${index}`);
-    const started = cli(root, "task", kind, "--intent", "Verify exact branch binding",
-      ...(kind === "start" ? ["--title", "Branch fixture"] : []),
+    const started = cli(root, "task", "start", "--intent", "Verify exact branch binding",
+      ...(planBound ? ["--from", `${cardPath}#${itemRef}`] : ["--title", "Branch fixture"]),
       "--local", "--edit-root", editRoot, ...(flag ? [flag, target] : []));
     assert.equal(started.status, 0, runtime.encodeJson(started.document));
     const { task_id: taskId, binding } = started.document.data;
@@ -117,6 +127,8 @@ test("real CLI Task admission preserves native main and independent branch bindi
     assert.match(binding.target_branch_id, /^LNE-/);
     assert.match(binding.base_commit_id, /^CMT-/);
     assert.equal(binding.base_commit_id.slice(4), targetBefore.slice(4));
+    assert.equal(path.relative(path.toNamespacedPath(editRoot), path.toNamespacedPath(started.document.data.worktree.path)), "");
+    if (planBound) assert.equal(runtime.taskWorkflowTaskShow(root, taskId, { local: true }).plan_item_ref, itemRef);
     const shown = cli(editRoot, "task", "show", taskId, "--local");
     assert.equal(shown.status, 0);
     assert.equal(shown.document.data.binding.target_branch_id, binding.target_branch_id);
@@ -1526,7 +1538,21 @@ test("real lower-level Task helpers retain native files, layout, status metadata
   assert.equal(runtime.taskWorkflowEnsureMainSeedMirror(root, { lineName: "other" }).reason, "target_not_default_line");
   const seed = runtime.taskWorkflowResolveMainSeedMirrorLocation(root, "fixture-seed");
   runtime.configureRepository(root, { sprint: "on" });
-  const task = runtime.taskQuick(root, { intent: "Exercise retained raw Task SDK", local: true, editRoot: path.join(fixture, "work") });
+  const cardPath = "docs/sprints/raw-task-sdk.md";
+  const card = path.join(root, cardPath);
+  const itemRef = "node/fixtures/raw-task-sdk/lifecycle";
+  await mkdir(path.dirname(card), { recursive: true });
+  await writeFile(card, "# Raw Task SDK lifecycle [plan-ref: node/fixtures/raw-task-sdk]\n\n"
+    + "Goal: exercise the retained raw Task SDK.\nScope: this isolated local repository.\n"
+    + "Acceptance: preserve exact Task/worktree binding and finish the captured content.\n"
+    + "Verification: run the existing lifecycle, path and failure assertions.\n\n"
+    + `- [ ] Exercise retained raw Task SDK. [ref: ${itemRef}]\n`);
+  const editRoot = path.join(fixture, "work");
+  const task = runtime.taskStart(root, { intent: "Exercise retained raw Task SDK", source: `${cardPath}#${itemRef}`,
+    local: true, editRoot });
+  assert.equal(task.plan_item_ref, itemRef);
+  assert.equal(task.worktree.bound_task_id, task.task_id);
+  assert.equal(path.relative(path.toNamespacedPath(editRoot), path.toNamespacedPath(task.worktree.path)), "");
   const location = runtime.taskWorkflowResolveTaskWorktreeLocation(root, task.worktree.name);
   // Rust canonicalization can return a Windows extended-length path while
   // Node realpath returns its ordinary form. Compare strict descendants in
@@ -2866,7 +2892,7 @@ test("real Team synchronization reports 100 seats and keeps native index refusal
   assert.equal(bootstrap.synchronization.contacts.entry_count, 100);
   const { manifestPath } = await resolveNativeManifest();
   const coreRoot = path.resolve(path.dirname(manifestPath), "..", "..", "..");
-  for (const relative of ["industries/manufacturing.md", "roles/56_Production Planner.md", "company_roles/README.md"]) {
+  for (const relative of ["industries/1_manufacturing.md", "roles/56_Production Planner.md", "company_roles/README.md"]) {
     const template = path.join(coreRoot, "rust", "crates", "ait-cli", "resources", "team_templates", `${relative}.in`);
     assert.deepEqual(await readFile(path.join(root, "docs", relative)), await readFile(template));
   }

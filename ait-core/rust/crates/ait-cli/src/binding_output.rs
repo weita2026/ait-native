@@ -405,18 +405,6 @@ pub fn format_line_cleanup(
     )
 }
 
-pub fn format_task_quick(payload: &JsonValue) -> Result<String, String> {
-    let mut text = format_task_start(payload)?;
-    if let Some(card) = payload
-        .get("quick_card")
-        .and_then(|card| card.get("artifact_path"))
-        .and_then(JsonValue::as_str)
-    {
-        text.push_str(&format!("\ncard: {card}"));
-    }
-    Ok(text)
-}
-
 pub fn format_task_audit(payload: &JsonValue, task_id: &str) -> Result<String, String> {
     crate::main_app::task_audit_result_text(task_id, payload)
 }

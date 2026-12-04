@@ -1,4 +1,4 @@
-# Provider-specific diagnostics outside routine CI and 1.2.1 qualification.
+# Cross-provider and external-provider diagnostics outside routine CI and 1.2.1 qualification.
 # Exact libtest names. Explicit diagnostic selectors remain available.
 # Shared codec, Codex ownership, evidence and product workflow checks remain selected.
 agent_binary_db::provider_tests::gemini_agy_provider_byte_four_binds_reopens_and_enforces_uniqueness
@@ -23,6 +23,7 @@ agent_teams::claude_desktop::tests::missing_claude_md_fails_claude_delivery_and_
 agent_teams::claude_desktop::tests::repeated_bootstrap_by_the_same_caller_returns_its_existing_offer
 agent_teams::codex_delivery::tests::claude_gets_queue_argv_with_the_exact_uuid_and_one_literal_message_slot
 agent_teams::codex_delivery::tests::claude_unbound_malformed_and_unknown_contacts_get_no_delivery
+agent_teams::codex_delivery::tests::codex_precedes_claude_and_addresses_only_the_other_bound_thread
 agent_teams::gemini::sidecar::tests::sidecar_installer_preserves_existing_config_keys_and_0600_mode_idempotently
 agent_teams::gemini::sidecar::tests::socket_and_agentapi_resolution_prefer_explicit_env_with_fallbacks
 agent_teams::gemini::sidecar::tests::unix_socket_server_handles_concurrent_delayed_writes_without_nonblocking_closes
@@ -76,6 +77,7 @@ agent_token_runner::tests::claude_model_request_state_retains_session_and_fallba
 agent_token_runner::tests::claude_preflight_inspector_admits_the_captured_opus_evidence
 agent_token_runner::tests::claude_project_document_loading_uses_mirrored_guidance
 agent_token_runner::tests::report_discloses_served_model_mix_and_fallback_tokens
+codex_enable_registers_its_pm_beside_claude_agents_but_never_takes_a_claude_newton
 disabling_agent_teams_preserves_machine_shared_gemini_sidecar_config
 team_remote::native_session::tests::busy_queue_policy_is_scoped_to_opencode_and_keeps_member_role_authority
 team_remote::native_session::tests::claude_stored_provider_read_retains_binding_and_authentication_boundary

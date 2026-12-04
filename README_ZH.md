@@ -11,7 +11,7 @@
 **開發目標：1.2.1。** 原始碼、相依元件相容性與最終產物仍在驗證中。
 1.2.1 套件與通路可用性須待實際發布；下方安裝範例選用已發布的 1.2.0。
 
-**1.2.1 驗收實例 Task `LT-0003`**
+**1.2.1 歷史任務實例 `LT-0003`**
 
 - **Codex 審查。** 審查者對修改提出意見。
 - **OpenCode 修正。** 開發者在同一個 Task 裡修改。
@@ -32,7 +32,7 @@
 ## 1.2.1 開發目標
 
 開發版本整合經審查的安全與平台修正，以及共用的自主 rebase 指引。
-完整原始碼准入、相符套件產物、跨平台與 Web 驗證、發布後回讀仍須完成。
+完整原始碼准入、相符套件產物、跨平台驗證與發布後回讀仍須完成。1.2.1 的 Web test 已延後。
 以下已發布的 1.2.0 工作流邊界繼續適用：
 
 - **[新儲存庫預設啟用 Agent Teams。](#agent-teams-如何運作)** 全新 `ait init` 預設啟用團隊；既有儲存庫的設定與
@@ -317,8 +317,12 @@ Agent Teams、sprint 綁定與 Local/Remote 範圍各自獨立。
 `ait team contacts` 提供綁定與原生可用性；`ait team session ensure` 準備既有成員，
 不等於派發工作，也不提供桌面執行狀態。準備 Reviewer 對話需要 server registration。
 
-自動 session 準備與檢查目前使用原生 Codex host。AIT 也會產生 `CLAUDE.md` 儲存庫指引；
-1.2.1 準備中，一組隔離的 Codex/OpenCode 對話已完成指定範圍的雙向訊息交換與 Local Task。
+自動 session 準備與檢查目前使用原生 Codex host。AIT 也會產生 `CLAUDE.md` 儲存庫指引。
+
+<details>
+<summary>歷史會話檢查</summary>
+
+在 1.2.1 準備期間，一組隔離的 Codex/OpenCode 對話已完成指定範圍的雙向訊息交換與 Local Task。
 此證據僅涵蓋該組對話與操作。
 
 一組隔離的 Claude/OpenCode 對話使用同一個 Core 候選版本（`CMT-75997D091452`）完成一次原生雙向訊息交換。
@@ -327,6 +331,8 @@ Agent Teams、sprint 綁定與 Local/Remote 範圍各自獨立。
 
 external-PM 回程尚未實作。一般的 live Claude host 編排與行動工作流仍未通過資格驗證。
 產生指引與未完成的 benchmark 不能證明 Claude host 已通過驗證。
+
+</details>
 
 Agent Teams 與設定參考：
 [Agent Teams 聯絡資料與 session](https://ait-native.dev/zh-tw/technical/1.2.1/agent-teams/) ·
@@ -346,7 +352,7 @@ Remote `ait workflow ready` 唯讀檢查 readiness；加 `--apply` 才準備 can
 - [Python CLI/API](https://ait-native.dev/zh-tw/technical/1.2.1/integrations/python/)與[Node.js CLI/API](https://ait-native.dev/zh-tw/technical/1.2.1/integrations/node/)
 - [元件](https://ait-native.dev/zh-tw/components/)與[發行狀態](https://ait-native.dev/zh-tw/proof/)
 
-原始碼目標：**v1.2.1**。`ait-monorepo-source.json` 記錄匯出的元件 Snapshot。
+原始碼目標：**v1.2.0**。`ait-monorepo-source.json` 記錄匯出的元件 Snapshot。
 套件通路可用性請參閱[發行狀態](https://ait-native.dev/zh-tw/proof/)。
 
 <details>
@@ -404,6 +410,16 @@ Python wheel 提供 Python `ait` 前端與 PyO3 綁定；npm 套件提供 JavaSc
 Node-API 附加元件。兩者均不含獨立的原生 CLI、Server 或 Runner 執行檔。
 這些命令固定安裝 1.2.0。GitHub 最新發行、npm `latest` 與 Server、Runner 的 OCI `latest` 標籤
 已核對為 1.2.0。各通路目前可用性請查看[發布狀態](https://ait-native.dev/zh-tw/proof/)。
+
+## 遷移至 1.2.1
+
+1.2.1 候選版本從 Node 和 Python 套件移除已退役的獨立 `ait-agent` SDK，
+包括 `AgentClient` 和 `AgentCapabilities`。通訊錄、會話和交付請使用受支援的
+Agent Teams API，儲存庫操作請使用語言的直接綁定。
+
+新的受治理工作請執行 `ait task start --from <card>#<ref> --intent "<intent>"`。
+1.2.1 候選版本將從原生 CLI 和兩套 SDK 移除 `ait task quick`。
+既有 Quick 紀錄可透過原有的 Task 與 Plan 命令查閱。
 
 ## 遷移至 1.2.0
 

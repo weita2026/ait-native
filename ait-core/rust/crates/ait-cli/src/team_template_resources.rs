@@ -152,7 +152,7 @@ fn decode(bytes: &[u8], expected: Integrity) -> Result<Templates, String> {
 }
 
 fn validate(envelope: Envelope) -> Result<Templates, String> {
-    if envelope.version != 1 || envelope.files.len() != 95 {
+    if envelope.version != 1 || envelope.files.len() != 96 {
         return Err("Incomplete or unsupported team resource".into());
     }
     let mut paths = BTreeSet::new();
@@ -200,7 +200,7 @@ fn validate(envelope: Envelope) -> Result<Templates, String> {
             return Err("Unknown packaged document family".into());
         }
     }
-    if role_positions.contains(&usize::MAX) || counts != [10, 2, 1] {
+    if role_positions.contains(&usize::MAX) || counts != [10, 3, 1] {
         return Err("Incomplete packaged document families".into());
     }
     for file in envelope.files.iter().filter(|file| {

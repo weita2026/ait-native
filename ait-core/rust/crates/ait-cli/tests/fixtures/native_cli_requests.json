@@ -7487,112 +7487,6 @@
       },
       "source_path": "rust/crates/ait-napi/src/cli_result.rs"
     },
-    "cli_task_quick": {
-      "export": "cliTaskQuick",
-      "parameters": [
-        "root",
-        "request"
-      ],
-      "request_schema": {
-        "additionalProperties": false,
-        "properties": {
-          "request": {
-            "additionalProperties": false,
-            "properties": {
-              "edit_root": {
-                "anyOf": [
-                  {
-                    "default": null,
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null
-              },
-              "human_progress": {
-                "anyOf": [
-                  {
-                    "default": false,
-                    "type": "boolean"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": false
-              },
-              "intent": {
-                "default": null,
-                "type": "string"
-              },
-              "local": {
-                "anyOf": [
-                  {
-                    "default": false,
-                    "type": "boolean"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": false
-              },
-              "remote_name": {
-                "anyOf": [
-                  {
-                    "default": null,
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null
-              },
-              "target_branch": {
-                "anyOf": [
-                  {
-                    "default": null,
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null
-              },
-              "title": {
-                "anyOf": [
-                  {
-                    "default": null,
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null
-              }
-            },
-            "required": [
-              "intent"
-            ],
-            "type": "object"
-          },
-          "root": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "root",
-          "request"
-        ],
-        "type": "object"
-      },
-      "source_path": "rust/crates/ait-napi/src/cli_result.rs"
-    },
     "cli_task_show": {
       "export": "cliTaskShow",
       "parameters": [
@@ -16171,112 +16065,6 @@
       },
       "source_path": "rust/crates/ait-py/src/exports/cli_result.rs"
     },
-    "cli_task_quick": {
-      "export": "cli_task_quick",
-      "parameters": [
-        "root",
-        "request"
-      ],
-      "request_schema": {
-        "additionalProperties": false,
-        "properties": {
-          "request": {
-            "additionalProperties": false,
-            "properties": {
-              "edit_root": {
-                "anyOf": [
-                  {
-                    "default": null,
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null
-              },
-              "human_progress": {
-                "anyOf": [
-                  {
-                    "default": false,
-                    "type": "boolean"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": false
-              },
-              "intent": {
-                "default": null,
-                "type": "string"
-              },
-              "local": {
-                "anyOf": [
-                  {
-                    "default": false,
-                    "type": "boolean"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": false
-              },
-              "remote_name": {
-                "anyOf": [
-                  {
-                    "default": null,
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null
-              },
-              "target_branch": {
-                "anyOf": [
-                  {
-                    "default": null,
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null
-              },
-              "title": {
-                "anyOf": [
-                  {
-                    "default": null,
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "default": null
-              }
-            },
-            "required": [
-              "intent"
-            ],
-            "type": "object"
-          },
-          "root": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "root",
-          "request"
-        ],
-        "type": "object"
-      },
-      "source_path": "rust/crates/ait-py/src/exports/cli_result.rs"
-    },
     "cli_task_show": {
       "export": "cli_task_show",
       "parameters": [
@@ -17951,14 +17739,14 @@
   },
   "schema": "ait.native-cli-requests/v1",
   "sources": {
-    "rust/crates/ait-cli/src/cli_result/requests.rs": "955d1220dcd4b5fb41ab881937e511c6f28250d49094597e87d699176fd936e7",
-    "rust/crates/ait-napi/src/agent_sdk.rs": "3b04a191b747348199ca43771f6dc1c288c62055a385d2f5ad4987796198f000",
+    "rust/crates/ait-cli/src/cli_result/requests.rs": "d3ab729acb1dccaa3d74eac08a6503e090bdce0649e2b3eb285c0f26c92f0097",
+    "rust/crates/ait-napi/src/agent_sdk.rs": "72ff743a05187cbd239dc97c96ea3eb21741e2c68a8ca52438f9249159063b05",
     "rust/crates/ait-napi/src/artifacts.rs": "2b51cec53c189d7a3968f8f92a83a76fad36f21a5a97c777d0be696fbc43f629",
     "rust/crates/ait-napi/src/auth.rs": "c5f8ae282b3f20a47a4241f441fb8f1afbf0c81d9bd90a92fdcb608d6014e3fb",
     "rust/crates/ait-napi/src/binary_db.rs": "9ff5e8d88a3cc6c09f1ca39212e2ef3722f3d8e15cbdd4404ee1dceb5347639c",
     "rust/crates/ait-napi/src/changes.rs": "c07e949ff4735cac2bc7212fd6202593b592c7e744c6f46811b14e2a0554e871",
     "rust/crates/ait-napi/src/cli_completion.rs": "021ed80af7686116d794125c75cd8838451855ed11cff3fe279bc8ec6ef9ebb1",
-    "rust/crates/ait-napi/src/cli_result.rs": "da204b2d5e6f82720df2e6d4cb584d1033e0f28e1649046f27dea01a7bf6d809",
+    "rust/crates/ait-napi/src/cli_result.rs": "e5034090c6d844d59d1a7b06930684dc48c83a3088b6e65013a97d6fc109aa11",
     "rust/crates/ait-napi/src/constants.rs": "7c199c0cc3bdb4d6add7d6aed0c64c15a61a0b001a0bf6cf768700f909fee677",
     "rust/crates/ait-napi/src/external.rs": "3a5ada1a665d1d041621c1e2828ea27702f20644867b3fb4b872641679e1bc99",
     "rust/crates/ait-napi/src/filesystem.rs": "9791d7e7ad117a191c1e304dce7be5006ad0db61bdb124cb6f96ef7d37dcf5de",
@@ -17968,11 +17756,11 @@
     "rust/crates/ait-napi/src/inspection.rs": "3cde3b6dd1444d618b7c43b98639eee4131a01a683e17abd92885fce980cfb0f",
     "rust/crates/ait-napi/src/json_requests.rs": "75c1792177c64760c50679ae6e4f631d1271cfa3fff7cce68469faad610ed295",
     "rust/crates/ait-napi/src/json_value.rs": "35f8bb21b65144fdf46fda3c688da61ec9615776f9cd651f24857f666bf398a0",
-    "rust/crates/ait-napi/src/lib.rs": "8bb98f2567c2ee5a213d7e65f1c076e16700677ee4604c14e1c3a3bdc91d2f08",
+    "rust/crates/ait-napi/src/lib.rs": "d4036b7e660868a54c781ec0954f8feb572bfb9fb451cc66270ae472215e233c",
     "rust/crates/ait-napi/src/lines.rs": "d1e817a98689c5f84daec6217592f95c8d035326d85397cb5d5dc3db52b13a7a",
     "rust/crates/ait-napi/src/maintenance.rs": "fba375d8b3275cf0afc2b438977f66ef49a496bc70a0108e6e9b7573c61bbc4e",
-    "rust/crates/ait-napi/src/operations.rs": "dad348c562937d64340b8b8663f2cb45e14735cf32a0f93bd6048341763a7175",
-    "rust/crates/ait-napi/src/output.rs": "856e20f11190c7f408da7eed53f1211c9836c527c4c67a071bf5079d7d4a4ec5",
+    "rust/crates/ait-napi/src/operations.rs": "051c38db1793790cffdab235b8db157fc00fa67cc1a1b33d651fcc70028b3353",
+    "rust/crates/ait-napi/src/output.rs": "4ff6d3c8c03679ad20652c3efe61b2f673cb29df5389109be713dea916db37d3",
     "rust/crates/ait-napi/src/plan_dispatch.rs": "c5a4327cf0a75e0ab6a3908362d65b925d439910e4a1113d51adf75003ce293a",
     "rust/crates/ait-napi/src/plan_http.rs": "54512eecacf6a432c4c14b65d99d213dac559ce0f9f62d371611a6666c0415bc",
     "rust/crates/ait-napi/src/plan_sdk.rs": "df5b95403761cec6d88f4a9163e214a74c600b711b947dfa5b92ea0d8923a348",
@@ -17999,6 +17787,6 @@
     "rust/crates/ait-napi/src/worktree_operations.rs": "6ab567bbf422ea423c1ba332999f3e2c778980a70c8938cb2e87e97a5672cd1e",
     "rust/crates/ait-napi/src/worktrees.rs": "e000be55fb5cac6452021c5ea826372d057a7deff5bcc4f8db8fec6945226921",
     "rust/crates/ait-py/src/exports/binding_cli_completions.rs": "95f935e5ed126f01432dbe0f429034ba7ee7a6d1bafa47a53f823a70ade3916a",
-    "rust/crates/ait-py/src/exports/cli_result.rs": "4a07d4c0f6d410b449a0c0ae223e58c9a0baa7f437278cfa7c989622db96ca70"
+    "rust/crates/ait-py/src/exports/cli_result.rs": "2b4ad949d22b92ad2caf54430a00852dddc36e65f814b74bc3e478365e095e5e"
   }
 }

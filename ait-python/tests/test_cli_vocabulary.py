@@ -118,7 +118,7 @@ def test_vocabulary_parser_preserves_literals_and_file_line_numbers(
     ["branch", "create", "selected", "--from-commit", "first", "--from-snapshot", "second"],
     ["blame", "file.py", "--commit", "first", "--snapshot", "second"],
     ["push", "--branch", "first", "--line", "second"],
-    ["task", "quick", "--intent", "Target", "--target-branch", "alpha", "--target-line", "beta"],
+    ["task", "start", "--from", "docs/card.md#ref", "--intent", "Target", "--target-branch", "alpha", "--target-line", "beta"],
 ])
 def test_compatibility_option_aliases_remain_singletons(argv: list[str]) -> None:
     with pytest.raises(cli._UsageFailure, match="cannot be used multiple times"):
@@ -179,13 +179,13 @@ def test_compatibility_option_aliases_remain_singletons(argv: list[str]) -> None
       "--edit-root", r"C:\snapshot\line"], "task.start", "cli_task_start",
      {"intent": "snapshot line", "source": "docs/snapshot_line.md#ref", "local": True,
       "edit_root": r"C:\snapshot\line", "human_progress": False}),
-    (["task", "quick", "--title", "snapshot line", "--intent", "record changes", "--remote", "origin"],
-     "task.quick", "cli_task_quick",
+    (["task", "start", "--title", "snapshot line", "--intent", "record changes", "--remote", "origin"],
+     "task.start", "cli_task_start",
      {"title": "snapshot line", "intent": "record changes", "local": False, "remote_name": "origin",
       "human_progress": False}),
-    (["task", "quick", "--intent", "Independent branch", "--local", "--target-branch", "alpha"],
-     "task.quick", "cli_task_quick",
-     {"intent": "Independent branch", "local": True, "target_branch": "alpha", "human_progress": False}),
+    (["task", "start", "--from", "docs/card.md#ref", "--intent", "Independent branch", "--local", "--target-branch", "alpha"],
+     "task.start", "cli_task_start",
+     {"source": "docs/card.md#ref", "intent": "Independent branch", "local": True, "target_branch": "alpha", "human_progress": False}),
     (["task", "start", "--from", "docs/card.md#ref", "--intent", "Independent branch",
       "--local", "--target-line", "alpha"],
      "task.start", "cli_task_start",

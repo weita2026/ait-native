@@ -257,15 +257,6 @@ pub struct TaskStartRequest {
 }
 
 #[derive(Clone, Debug)]
-pub struct TaskQuickRequest {
-    pub title: Option<String>,
-    pub intent: String,
-    pub local: bool,
-    pub remote_name: Option<String>,
-    pub edit_root: Option<PathBuf>,
-}
-
-#[derive(Clone, Debug)]
 pub struct SnapshotCaptureRequest {
     pub reference: String,
     pub message: Option<String>,
@@ -509,22 +500,10 @@ pub(crate) fn start_task_with_target(
         return Err("Task start accepts a title or Plan source, not both.".into());
     }
     let use_local = repo.task_uses_local_scope(request.local, request.remote_name.as_deref())?;
-    let automatic_scope = if use_local {
-        AutomaticReconciliationScope::Local
-    } else {
-        AutomaticReconciliationScope::Remote(request.remote_name.clone())
-    };
     run_locked_workspace_command(repo, "ait-cli task start", || {
         if target_branch.is_some() {
             resolve_task_admission_target_line(repo, target_branch, use_local)?;
         }
-        let reconciliation = workflow_reconcile_automatic_best_effort(
-            repo,
-            automatic_scope,
-            None,
-            AutomaticReconciliationTrigger::PreTaskStart,
-            None,
-        );
         let mut payload = if let Some(source) = request.source.as_deref() {
             task_start_from_with_target_and_edit_root_and_progress(
                 repo,
@@ -557,54 +536,6 @@ pub(crate) fn start_task_with_target(
                 progress,
             )?
         };
-        attach_automatic_reconciliation(&mut payload, reconciliation);
-        attach_plan_backed_markdown_summary(repo, &mut payload);
-        Ok(payload)
-    })
-}
-
-pub fn quick_task(
-    repo: &RepoRuntime,
-    request: &TaskQuickRequest,
-    progress: Option<&mut TaskStartProgress<'_>>,
-) -> Result<JsonValue, String> {
-    quick_task_with_target(repo, request, None, progress)
-}
-
-pub(crate) fn quick_task_with_target(
-    repo: &RepoRuntime,
-    request: &TaskQuickRequest,
-    target_branch: Option<&str>,
-    progress: Option<&mut TaskStartProgress<'_>>,
-) -> Result<JsonValue, String> {
-    let use_local = repo.task_uses_local_scope(request.local, request.remote_name.as_deref())?;
-    let automatic_scope = if use_local {
-        AutomaticReconciliationScope::Local
-    } else {
-        AutomaticReconciliationScope::Remote(request.remote_name.clone())
-    };
-    run_locked_workspace_command(repo, "ait-cli task quick", || {
-        if target_branch.is_some() {
-            resolve_task_admission_target_line(repo, target_branch, use_local)?;
-        }
-        let reconciliation = workflow_reconcile_automatic_best_effort(
-            repo,
-            automatic_scope,
-            None,
-            AutomaticReconciliationTrigger::PreTaskStart,
-            None,
-        );
-        let mut payload = task_quick_with_target_and_edit_root_and_progress(
-            repo,
-            request.title.as_deref(),
-            &request.intent,
-            request.local,
-            request.remote_name.as_deref(),
-            target_branch,
-            request.edit_root.as_deref(),
-            progress,
-        )?;
-        attach_automatic_reconciliation(&mut payload, reconciliation);
         attach_plan_backed_markdown_summary(repo, &mut payload);
         Ok(payload)
     })
@@ -676,29 +607,6 @@ pub fn finish_task(repo: &RepoRuntime, request: &TaskFinishRequest) -> Result<Js
             )
         },
     )?;
-    let task_id = workflow_payload_task_id(&payload);
-    let scope = if use_local_scope {
-        AutomaticReconciliationScope::Local
-    } else {
-        AutomaticReconciliationScope::Remote(scoped_remote_name.clone())
-    };
-    let incomplete_local_closeout = use_local_scope
-        && (payload["apply_status"].as_str() != Some("done")
-            || payload["repo_root_restore"]["status"].as_str() == Some("failed")
-            || payload["bound_worktree_cleanup"]["status"].as_str() == Some("failed"));
-    let reconciliation = if incomplete_local_closeout {
-        json!({"contract":"workflow-automatic-reconciliation/v1","automatic":true,"status":"skipped",
-            "scope":"local","mutated":false,"reason":"task_closeout_recovery_pending",
-            "task_filter":task_id,"detail":"Preserve worktree registration until exact Task closeout recovery succeeds."})
-    } else {
-        run_automatic_reconciliation_locked(
-            repo,
-            scope,
-            task_id.as_deref(),
-            task_land_automatic_trigger(&payload),
-        )
-    };
-    attach_automatic_reconciliation(&mut payload, reconciliation);
     if let (Some(presync), Some(object)) = (presync, payload.as_object_mut()) {
         object.insert(PLAN_MARKDOWN_PRESYNC_PAYLOAD_KEY.to_string(), presync);
     }
@@ -875,69 +783,6 @@ pub(crate) fn resolve_task_land_scope(
     Ok((false, Some(remote.name)))
 }
 
-pub(crate) fn reconciliation_scope_label(scope: &AutomaticReconciliationScope) -> &'static str {
-    match scope {
-        AutomaticReconciliationScope::Local => "local",
-        AutomaticReconciliationScope::Remote(_) => "remote",
-    }
-}
-
-pub(crate) fn run_automatic_reconciliation_locked(
-    repo: &RepoRuntime,
-    scope: AutomaticReconciliationScope,
-    task_filter: Option<&str>,
-    trigger: AutomaticReconciliationTrigger,
-) -> JsonValue {
-    let scope_label = reconciliation_scope_label(&scope);
-    let command = format!("ait-cli automatic reconciliation {}", trigger.label());
-    let root_repo = match RepoRuntime::discover_from_path(&repo.authoritative_repo_root()) {
-        Ok(root_repo) => root_repo,
-        Err(error) => {
-            return json!({
-                "contract": "workflow-automatic-reconciliation/v1",
-                "automatic": true,
-                "status": "failed_non_blocking",
-                "trigger": trigger.label(),
-                "scope": scope_label,
-                "task_filter": task_filter,
-                "safe_only": true,
-                "mutated": false,
-                "error": format!("Failed to run automatic repair from the main repository root: {error}"),
-                "next_command": "ait workflow reconcile --dry-run",
-            });
-        }
-    };
-    match run_locked_workspace_command(&root_repo, &command, || {
-        Ok(workflow_reconcile_automatic_best_effort(
-            &root_repo,
-            scope,
-            task_filter,
-            trigger,
-            None,
-        ))
-    }) {
-        Ok(payload) => payload,
-        Err(error) => json!({
-            "contract": "workflow-automatic-reconciliation/v1",
-            "automatic": true,
-            "status": "failed_non_blocking",
-            "trigger": trigger.label(),
-            "scope": scope_label,
-            "task_filter": task_filter,
-            "safe_only": true,
-            "mutated": false,
-            "error": error,
-            "next_command": "ait workflow reconcile --dry-run",
-        }),
-    }
-}
-
-pub(crate) fn attach_automatic_reconciliation(payload: &mut JsonValue, reconciliation: JsonValue) {
-    if let Some(object) = payload.as_object_mut() {
-        object.insert("automatic_reconciliation".to_string(), reconciliation);
-    }
-}
-
 pub(crate) fn workflow_payload_task_id(payload: &JsonValue) -> Option<String> {
     payload
         .get("task_id")
@@ -952,23 +797,6 @@ pub(crate) fn workflow_payload_task_id(payload: &JsonValue) -> Option<String> {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToString::to_string)
-}
-
-pub(crate) fn task_land_automatic_trigger(payload: &JsonValue) -> AutomaticReconciliationTrigger {
-    let recovery = payload
-        .get("execution_status")
-        .and_then(JsonValue::as_str)
-        .is_some_and(|status| status == "already_landed")
-        || payload
-            .get("status")
-            .and_then(JsonValue::as_str)
-            .is_some_and(|status| status.contains("recovery"))
-        || payload.get("closeout_recovery").is_some();
-    if recovery {
-        AutomaticReconciliationTrigger::LandRecovery
-    } else {
-        AutomaticReconciliationTrigger::LandTerminal
-    }
 }
 
 pub fn recover_remote_head(

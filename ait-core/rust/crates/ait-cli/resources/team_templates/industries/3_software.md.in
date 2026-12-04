@@ -2,7 +2,7 @@
 
 常用說法包括軟體、SaaS、資訊服務。
 
-Newton（角色 0）負責組隊。首次部署準備 [3 Product Manager](../roles/3_Product%20Manager.md) 與 [1 Developer](../roles/1_Developer.md)，用於定義產品需求並交付軟體變更。
+派工依下方專案配置，Newton（角色 0）為可選協調者。首次部署準備 [3 Product Manager](../roles/3_Product%20Manager.md) 與 [1 Developer](../roles/1_Developer.md)，用於定義產品需求並交付軟體變更。
 
 | 有這項工作時 | 加入的職責 |
 |---|---|
@@ -13,3 +13,11 @@ Newton（角色 0）負責組隊。首次部署準備 [3 Product Manager](../rol
 | 版本發布 | [32 Release Manager](../roles/32_Release%20Manager.md) |
 
 候選審查依預設軟體流程交由獨立 Reviewer。
+
+## 派工與稽核
+
+| 工作類型 | 主責角色 ID | 稽核主管角色 ID | 派工責任 |
+|---|---|---|---|
+| 軟體變更 | 1 Developer | 2 Reviewer | 0 Project Manager 或工單授權的直接指派 |
+
+軟體 Developer 交付候選 CMT，獨立 Reviewer 執行審查及結案；保留既有原生審查規則。 詳見[公司工單規則](../company_roles/work-orders.md)。

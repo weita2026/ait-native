@@ -91,13 +91,27 @@ while IFS= read -r req; do
       fi
       n=0; test ! -f '@ROOT@/count' || read -r n < '@ROOT@/count'
       n=$((n+1)); echo "$n" > '@ROOT@/count'; sid="fake-$n"
-      result="{\"thread\":{\"id\":\"$sid\",\"cwd\":\"@ROOT@\"}}";;
+      options=''
+      thread_options=''
+      case "$req" in *'"model":"gpt-6.2-astra"'*)
+        case "$req" in *'"model_reasoning_effort":"medium"'*) ;; *) exit 75;; esac
+        options=',"model":"gpt-6.2-astra","reasoningEffort":"medium"'
+        touch "@ROOT@/$sid.reviewer-preset"
+        printf '%s\n' "$req" | sed -E 's/.*"projectId":"([^"]+)".*/\1/' > "@ROOT@/$sid.project"
+        read -r started_project < "@ROOT@/$sid.project"
+        thread_options=",\"projectId\":\"$started_project\""
+      esac
+      result="{\"thread\":{\"id\":\"$sid\",\"cwd\":\"@ROOT@\"$thread_options}$options}";;
     *'"method":"thread/name/set"'*)
       sid=$(printf '%s' "$req" | sed -E 's/.*"threadId":"([^"]+)".*/\1/')
       printf '%s' "$req" | sed -E 's/.*"name":"([^"]+)".*/\1/' > "@ROOT@/$sid.name"
       result='{}';;
     *'"method":"thread/read"'*)
       sid=$(printf '%s' "$req" | sed -E 's/.*"threadId":"([^"]+)".*/\1/')
+      if test -f "@ROOT@/$sid.archived" && test -f '@ROOT@/drop-after-reviewer-create' &&
+         test -f '@ROOT@/fake-3.persisted'; then
+        rm '@ROOT@/drop-after-reviewer-create'; exit 76
+      fi
       if test -f "@ROOT@/$sid.missing" || test -f "@ROOT@/$sid.denied"; then
         message="thread not loaded: $sid"
         test ! -f "@ROOT@/$sid.denied" || message='permission denied'
@@ -137,7 +151,14 @@ while IFS= read -r req; do
       if test -f '@ROOT@/active-role'; then status=active; turns='[{"id":"active-turn","status":"inProgress"}]'; fi
       test ! -f "@ROOT@/$sid.system-error" || status=systemError
       test ! -f "@ROOT@/$sid.not-loaded" || status=notLoaded
-      result="{\"thread\":{\"id\":\"$sid\",\"cwd\":\"@ROOT@\",\"name\":\"$name\",\"projectId\":\"$project\",\"status\":{\"type\":\"$status\"},\"turns\":$turns}}";;
+      options=''
+      if test -f "@ROOT@/$sid.reviewer-preset"; then
+        options=',"model":"gpt-6.2-astra","reasoningEffort":"medium"'
+        if test -f "@ROOT@/$sid.persisted"; then
+          options="$options,\"path\":\"@ROOT@/$sid.persisted\""
+        fi
+      fi
+      result="{\"thread\":{\"id\":\"$sid\",\"cwd\":\"@ROOT@\",\"name\":\"$name\",\"projectId\":\"$project\",\"status\":{\"type\":\"$status\"},\"turns\":$turns$options}}";;
     *'"method":"turn/interrupt"'*) rm '@ROOT@/active-role'; result='{}';;
     *'"method":"thread/resume"'*)
       if test -f '@ROOT@/writer-busy'; then
@@ -176,7 +197,18 @@ while IFS= read -r req; do
       if test -f '@ROOT@/bad-cursor'; then result='{"data":[],"nextCursor":"repeat"}'; fi;;
     *'"method":"thread/inject_items"'*)
       sid=$(printf '%s' "$req" | sed -E 's/.*"threadId":"([^"]+)".*/\1/')
+      case "$req" in *'AIT provisioning checkpoint.'*)
+        if test -f '@ROOT@/drop-before-reviewer-checkpoint'; then
+          rm '@ROOT@/drop-before-reviewer-checkpoint'; exit 76
+        fi
+        touch "@ROOT@/$sid.persisted"
+        printf '{"id":%s,"result":{}}\n' "$id"
+        continue;;
+      esac
       touch "@ROOT@/$sid.persisted"
+      if test -f '@ROOT@/restore-reviewer-on-inject' && test -f "@ROOT@/$sid.reviewer-preset"; then
+        rm '@ROOT@/restore-reviewer-on-inject' '@ROOT@/fake-2.archived'
+      fi
       if test -f '@ROOT@/fail-prepare'; then
         rm '@ROOT@/fail-prepare'
         printf '{"id":%s,"error":{"code":-32600,"message":"test prepare interruption"}}\n' "$id"

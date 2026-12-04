@@ -411,6 +411,10 @@ require_gh() {
   gh auth status >/dev/null 2>&1 || fail 77 'gh is not authenticated'
 }
 
+require_result_handoff() {
+  node "${repo_root}/ci/release_ci_result.mjs" --check-handoff || exit $?
+}
+
 fetch_run_record() {
   local repository=$1
   local run_id=$2
@@ -994,13 +998,9 @@ case "${mode}" in
         }
       ' >"${output}"
     if [[ ${dispatch} == true ]]; then
+      require_result_handoff
       require_gh
-      gh workflow run ait-release-component-receipts.yml \
-        --repo "${repository}" --ref main \
-        -f "coordinator_snapshot=${coordinator_snapshot}" \
-        -f "source_commit=${source_commit}" \
-        -f "pre_tag_admission_sha256=${admission_sha}" \
-        -f "pre_tag_admission_b64=${admission_b64}"
+      node "${repo_root}/ci/release_workflow_dispatch.mjs" --record "${output}" --selector receipt_dispatch
     fi
     printf '%s\n' "${output}"
     ;;
@@ -1123,7 +1123,10 @@ case "${mode}" in
       --arg snapshot "${coordinator_snapshot}" --arg family_sha "${family_sha}" '
         .contract == "ait.release.family.candidate/v1" and
         .release_id == $release_id and .version == $version and
-        .channel == $channel and .tag == $tag and .snapshot_id == $snapshot and
+        .channel == $channel and .tag == $tag and
+        (if has("commit_id") then
+          (has("snapshot_id") | not) and .commit_id == ($snapshot | sub("^SNP-"; "CMT-"))
+        else .snapshot_id == $snapshot end) and
         .family_manifest_sha256 == $family_sha
       ' "${candidate}" >/dev/null || fail 65 'family dossier candidate differs from preparation'
     jq -e \
@@ -1337,17 +1340,9 @@ case "${mode}" in
         }
       ' >"${output}"
     if [[ ${dispatch} == true ]]; then
+      require_result_handoff
       require_gh
-      gh workflow run ait-release-pre-tag-qualification.yml \
-        --repo "${repository}" --ref main \
-        -f "release_id=${release_id}" \
-        -f "source_run_id=${run_id}" \
-        -f "source_artifact_id=${artifact_id}" \
-        -f "source_artifact_digest=${artifact_digest}" \
-        -f "candidate_authority_sha256=${candidate_authority_sha}" \
-        -f "candidate_authority_b64=${candidate_authority_b64}" \
-        -f "prior_version=$(jq -er '.prior_release.version' "${prepare}")" \
-        -f "prior_python_version=$(jq -er '.prior_release.python_version' "${prepare}")"
+      node "${repo_root}/ci/release_workflow_dispatch.mjs" --record "${output}" --selector pre_tag_qualification_dispatch
     fi
     printf '%s\n' "${output}"
     ;;
@@ -1649,28 +1644,9 @@ case "${mode}" in
       }
     ' >"${output}"
     if [[ ${dispatch} == true ]]; then
+      require_result_handoff
       require_gh
-      gh workflow run ait-release-protected-promotion.yml \
-        --repo "${repository}" --ref main \
-        -f "source_run_id=${source_run_id}" \
-        -f "source_run_attempt=${source_run_attempt}" \
-        -f "dossier_artifact_id=${dossier_artifact_id}" \
-        -f "dossier_artifact_digest=${dossier_artifact_digest}" \
-        -f "release_id=${release_id}" -f "channel=${channel}" -f "tag=${tag}" \
-        -f "source_commit=${source_commit}" \
-        -f "source_control_commit=${source_control_commit}" \
-        -f "coordinator_snapshot=${coordinator_snapshot}" \
-        -f "frozen_manifest_sha256=${frozen_manifest_sha}" \
-        -f "checksum_sha256=${frozen_checksums_sha}" \
-        -f "qualification_run_id=${qualification_run_id}" \
-        -f "qualification_run_attempt=${qualification_run_attempt}" \
-        -f "qualification_control_commit=${qualification_control_commit}" \
-        -f "candidate_artifact_id=${candidate_artifact_id}" \
-        -f "candidate_artifact_digest=${candidate_artifact_digest}" \
-        -f "candidate_status_sha256=${candidate_status_sha}" \
-        -f "aggregate_artifact_id=${aggregate_artifact_id}" \
-        -f "aggregate_artifact_digest=${aggregate_artifact_digest}" \
-        -f "aggregate_status_sha256=${aggregate_status_sha}"
+      node "${repo_root}/ci/release_workflow_dispatch.mjs" --record "${output}" --selector protected_dispatch
     fi
     printf '%s\n' "${output}"
     ;;
@@ -1857,16 +1833,11 @@ case "${mode}" in
       ' >"${output}"
     validate_endpoint_config "${output}" "${release_id}"
     if [[ ${dispatch} == true ]]; then
+      require_result_handoff
       require_gh
       config_sha=$(sha256_file "${output}")
       config_b64=$(base64 <"${output}" | tr -d '\n')
-      gh workflow run pypi-publish.yml \
-        --repo "${repository}" --ref main \
-        -f "release_id=${release_id}" \
-        -f "protected_run_id=${run_id}" \
-        -f "endpoint_config_sha256=${config_sha}" \
-        -f "endpoint_config_b64=${config_b64}" \
-        -f 'publish_exact_frozen_bytes=true'
+      node "${repo_root}/ci/release_workflow_dispatch.mjs" --record "${output}" --selector endpoint_publication
     fi
     printf '%s\n' "${output}"
     ;;

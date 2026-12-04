@@ -568,7 +568,6 @@ fn is_lifecycle(command: Command) -> bool {
     matches!(
         command,
         Command::TaskStart
-            | Command::TaskQuick
             | Command::TaskList
             | Command::TaskShow
             | Command::TaskAudit

@@ -37,7 +37,6 @@ binding_text_output! {
     (format_configuration_show_py, "format_configuration_show", ait_cli::binding_output::format_configuration_show),
     (format_status_py, "format_status", ait_cli::binding_output::format_status),
     (format_task_start_py, "format_task_start", ait_cli::binding_output::format_task_start),
-    (format_task_quick_py, "format_task_quick", ait_cli::binding_output::format_task_quick),
     (format_snapshot_capture_py, "format_snapshot_capture", ait_cli::binding_output::format_snapshot_capture),
 }
 
@@ -184,7 +183,6 @@ fn register_binding_output(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(project_snapshot_capture_py, module)?)?;
     module.add_function(wrap_pyfunction!(format_status_py, module)?)?;
     module.add_function(wrap_pyfunction!(format_task_start_py, module)?)?;
-    module.add_function(wrap_pyfunction!(format_task_quick_py, module)?)?;
     module.add_function(wrap_pyfunction!(format_task_audit_py, module)?)?;
     module.add_function(wrap_pyfunction!(format_task_abandon_py, module)?)?;
     module.add_function(wrap_pyfunction!(format_task_finish_py, module)?)?;
