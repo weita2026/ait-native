@@ -3113,27 +3113,37 @@ fn validate_npm_envelope(
     node_materials: &[(FrozenLicenseMaterial, Vec<u8>)],
 ) -> Result<Vec<NpmAddonDefinition>, String> {
     let language_cli = super::family_release::language_cli_bindings_required(&input.version)?;
+    let cli_control_paths = npm_cli_control_paths(&input.version)?;
+    let mut runtime_paths = vec![
+        "package/bin/ait.mjs",
+        "package/src/contract.js",
+        "package/src/errors.js",
+        "package/src/index.d.ts",
+        "package/src/index.js",
+        "package/src/runtime.js",
+    ];
+    // Envelopes with Core-generated CLI controls retire the standalone SDK.
+    // Historical envelopes still require and scan its runtime member.
+    if cli_control_paths.is_empty() {
+        runtime_paths.push("package/src/agent.js");
+    }
+    if language_cli {
+        runtime_paths.extend(["package/src/terminal.js", "package/src/terminal-help.js"]);
+    }
+    runtime_paths.extend(
+        cli_control_paths
+            .iter()
+            .copied()
+            .filter(|path| path.ends_with(".js")),
+    );
     let mut expected_paths = BTreeSet::from([
         "package/LICENSE".to_string(),
         "package/NOTICE".to_string(),
         "package/README.md".to_string(),
-        "package/bin/ait.mjs".to_string(),
         "package/lib/npm-payload-contract.json".to_string(),
         "package/package.json".to_string(),
-        "package/src/agent.js".to_string(),
-        "package/src/contract.js".to_string(),
-        "package/src/errors.js".to_string(),
-        "package/src/index.d.ts".to_string(),
-        "package/src/index.js".to_string(),
-        "package/src/runtime.js".to_string(),
     ]);
-    if language_cli {
-        expected_paths.extend([
-            "package/src/terminal.js".to_string(),
-            "package/src/terminal-help.js".to_string(),
-        ]);
-    }
-    let cli_control_paths = npm_cli_control_paths(&input.version)?;
+    expected_paths.extend(runtime_paths.iter().map(|path| (*path).to_string()));
     expected_paths.extend(cli_control_paths.iter().map(|path| (*path).to_string()));
     if entries.keys().cloned().collect::<BTreeSet<_>>() != expected_paths {
         return Err(
@@ -3297,24 +3307,6 @@ fn validate_npm_envelope(
         );
     }
 
-    let mut runtime_paths = vec![
-        "package/bin/ait.mjs",
-        "package/src/agent.js",
-        "package/src/contract.js",
-        "package/src/errors.js",
-        "package/src/index.d.ts",
-        "package/src/index.js",
-        "package/src/runtime.js",
-    ];
-    if language_cli {
-        runtime_paths.extend(["package/src/terminal.js", "package/src/terminal-help.js"]);
-    }
-    runtime_paths.extend(
-        cli_control_paths
-            .iter()
-            .copied()
-            .filter(|path| path.ends_with(".js")),
-    );
     let mut runtime_text = String::new();
     let mut runtime_members = BTreeMap::new();
     for path in runtime_paths {
@@ -3365,9 +3357,11 @@ fn validate_npm_envelope(
     for required in [
         "native/ait_napi.node",
         "require(addonpath)",
-        "agentclient",
         "interfacenativeaddon",
-    ] {
+    ]
+    .into_iter()
+    .chain(cli_control_paths.is_empty().then_some("agentclient"))
+    {
         if !compact_runtime.contains(required) {
             return Err(format!(
                 "Frozen npm runtime lacks required direct Node-API marker {required:?}."
@@ -4369,6 +4363,7 @@ mod tests {
 
     fn npm_current_storefront_fixture() -> (FamilyPackageInput, PackageEntries) {
         let (mut input, mut entries) = npm_language_validation_fixture();
+        entries.remove("package/src/agent.js");
         input.version = "1.2.1".to_string();
         input.tag = "v1.2.1".to_string();
         for component in input.components.values_mut() {
@@ -4483,7 +4478,9 @@ at <https://github.com/weita2026/ait-native/blob/main/docs/distribution.md>.
     fn npm_current_storefront_admits_copy_without_retired_upgrade_section() {
         let (input, entries) = npm_current_storefront_fixture();
         let materials = npm_validation_materials();
+        assert_eq!(entries.len(), 16);
         assert_npm_language_inventory_controls(&input, &entries, &materials);
+        assert_npm_language_frontend_controls(&input, &entries, &materials);
         let readme = std::str::from_utf8(&entries["package/README.md"].0).unwrap();
         assert!(!readme.contains("## Upgrading from 0.x"));
         assert!(!readme.contains("`ait install`"));
@@ -4493,6 +4490,21 @@ at <https://github.com/weita2026/ait-native/blob/main/docs/distribution.md>.
                 .len(),
             REGISTRY_TARGETS.len()
         );
+    }
+
+    #[test]
+    fn npm_current_envelope_rejects_retired_agent_payload() {
+        let (input, mut entries) = npm_current_storefront_fixture();
+        let materials = npm_validation_materials();
+        assert_eq!(entries.len(), 16);
+        assert!(!entries.contains_key("package/src/agent.js"));
+        entries.insert(
+            "package/src/agent.js".to_string(),
+            (b"export class AgentClient {}\n".to_vec(), 0o644),
+        );
+        assert!(validate_npm_envelope(&input, &entries, &materials)
+            .unwrap_err()
+            .contains("inventory differs"));
     }
 
     #[test]
@@ -4671,7 +4683,21 @@ at <https://github.com/weita2026/ait-native/blob/main/docs/distribution.md>.
     fn npm_language_envelope_requires_exact_inventory_and_scans_terminal_members() {
         let (input, entries) = npm_language_validation_fixture();
         let materials = npm_validation_materials();
+        assert_eq!(entries.len(), 14);
         assert_npm_language_inventory_controls(&input, &entries, &materials);
+    }
+
+    #[test]
+    fn npm_historical_envelopes_require_agent_client_runtime() {
+        let materials = npm_validation_materials();
+        for (input, mut entries) in [
+            (npm_validation_input(), npm_validation_entries()),
+            npm_language_validation_fixture(),
+        ] {
+            entries.get_mut("package/src/agent.js").unwrap().0 = b"export {};\n".to_vec();
+            let error = validate_npm_envelope(&input, &entries, &materials).unwrap_err();
+            assert!(error.contains("required direct Node-API marker \"agentclient\""));
+        }
     }
 
     fn assert_npm_language_inventory_controls(
@@ -4679,8 +4705,6 @@ at <https://github.com/weita2026/ait-native/blob/main/docs/distribution.md>.
         entries: &PackageEntries,
         materials: &[(FrozenLicenseMaterial, Vec<u8>)],
     ) {
-        let controls = npm_cli_control_paths(&input.version).unwrap();
-        assert_eq!(entries.len(), 14 + controls.len());
         assert_eq!(
             validate_npm_envelope(input, entries, materials)
                 .unwrap()
@@ -4694,14 +4718,9 @@ at <https://github.com/weita2026/ait-native/blob/main/docs/distribution.md>.
                 .unwrap_err()
                 .contains("inventory differs"));
         }
-        let mut runtime_paths = vec!["package/src/terminal.js", "package/src/terminal-help.js"];
-        runtime_paths.extend(
-            controls
-                .iter()
-                .copied()
-                .filter(|path| path.ends_with(".js")),
-        );
-        for path in runtime_paths {
+        for path in entries.keys().filter(|path| {
+            path.ends_with(".js") || path.ends_with(".mjs") || path.ends_with(".d.ts")
+        }) {
             for marker in ["node:child_process", "https://example.invalid/addon"] {
                 let mut forbidden = entries.clone();
                 forbidden
