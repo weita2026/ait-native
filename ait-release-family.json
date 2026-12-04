@@ -77,7 +77,7 @@
     {
       "id": "ait",
       "source_repository": "ait-core",
-      "source_snapshot": "SNP-C4BDA6258968",
+      "source_snapshot": "SNP-04E237348683",
       "ecosystem": "native",
       "license": "Apache-2.0",
       "version_scheme": "family",
@@ -143,7 +143,7 @@
     {
       "id": "ait-python",
       "source_repository": "ait-python",
-      "source_snapshot": "SNP-F0B2700A2C7B",
+      "source_snapshot": "SNP-A3AF05F2C3C0",
       "ecosystem": "python",
       "license": "Apache-2.0",
       "version_scheme": "pep440",
@@ -165,7 +165,7 @@
     {
       "id": "ait-node",
       "source_repository": "ait-node",
-      "source_snapshot": "SNP-9FE1329EA7D2",
+      "source_snapshot": "SNP-051588BC2EE2",
       "ecosystem": "node",
       "license": "Apache-2.0",
       "version_scheme": "family",

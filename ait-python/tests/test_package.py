@@ -131,7 +131,7 @@ def test_materialized_core_matches_the_external_lock() -> None:
     node = lock["node"][0]
 
     assert node["repository_index"] == 0
-    assert node["snapshot"] == declaration["snapshot"] == "SNP-C4BDA6258968"
+    assert node["snapshot"] == declaration["snapshot"] == "SNP-04E237348683"
     assert node["version"] == ait_python.__version__ == "1.2.0"
     assert marker["format"] == "ait.external.materialized"
     assert marker["name"] == node["name"] == "ait-core"

@@ -1,51 +1,51 @@
 {
   "schema": "ait.release.monorepo-source/v1",
   "public_source_identity": "weita2026/ait-native",
-  "coordinator_snapshot": "SNP-C4BDA6258968",
-  "coordinator_manifest_hash": "c4bda625896853672905ae825687a8cc0259bde17aeeb5e53ad94a2e15e8ff79",
-  "coordinator_created_at": "1796374713",
+  "coordinator_snapshot": "SNP-04E237348683",
+  "coordinator_manifest_hash": "04e237348683715377e2ae399e25da8a55f03e904eaaaf492b7c2e304f14d35a",
+  "coordinator_created_at": "1796380804",
   "family_version": "1.2.0",
   "family_tag": "v1.2.0",
-  "family_manifest_sha256": "77cb1f42de114d3fbe00dc58131ad1c3cfc6029ebf87dad3a8c778859d95c049",
+  "family_manifest_sha256": "ddd76cbcfce9265202b367fe7dc004b59d9ae2bddba8633cbdddddc4a4251adc",
   "product_document_sha256": "21461cb88ec6bd48227cf693758a3859d6b67a7cefde84bf89f371da7bfbf84e",
   "content_digest_contract": "size-sha256-path/v1; excludes ait-monorepo-source.json",
-  "content_sha256": "99ae2433c386c4101121b2f5a7a3e928e78ae32747bdc6aba02958fe702a2fdc",
+  "content_sha256": "3cf26dc3e8689167357144f4d711d99595287aa8cf45402a7867cfb0f9b05979",
   "subtrees": [
     {
       "source_repository": "ait-core",
-      "source_snapshot": "SNP-C4BDA6258968",
-      "source_manifest_hash": "c4bda625896853672905ae825687a8cc0259bde17aeeb5e53ad94a2e15e8ff79",
-      "source_snapshot_created_at": "1796374713",
+      "source_snapshot": "SNP-04E237348683",
+      "source_manifest_hash": "04e237348683715377e2ae399e25da8a55f03e904eaaaf492b7c2e304f14d35a",
+      "source_snapshot_created_at": "1796380804",
       "path": "ait-core",
       "license": "Apache-2.0",
       "components": [
         "ait"
       ],
       "transforms": [],
-      "source_cache_evidence_sha256": "e1c5965e7ed0ff43f975264f84d3055d9f2ddf297f741a97ccabc2890531f282",
-      "source_content_sha256": "91f5c80124d28fbe6e9d64cdefd95b6b474f31cb501a712a0e692c6884213616",
-      "exported_content_sha256": "91f5c80124d28fbe6e9d64cdefd95b6b474f31cb501a712a0e692c6884213616"
+      "source_cache_evidence_sha256": "9dbc84731f6edf8c32fc66d4988754b22921e6ed39970b9cab5e993cba97be9b",
+      "source_content_sha256": "8888352f28dce737da7de0433a2b7838a543b0906725feb211ea63fe2f4ec9b2",
+      "exported_content_sha256": "8888352f28dce737da7de0433a2b7838a543b0906725feb211ea63fe2f4ec9b2"
     },
     {
       "source_repository": "ait-node",
-      "source_snapshot": "SNP-9FE1329EA7D2",
-      "source_manifest_hash": "9fe1329ea7d2d6c757aadc56c06974efe4dfe200c615bb017004051aa1222d27",
-      "source_snapshot_created_at": "1796375929",
+      "source_snapshot": "SNP-051588BC2EE2",
+      "source_manifest_hash": "051588bc2ee296c821dcd80980c4603e4d32ed8f87b5795a0056a6ed54a0931d",
+      "source_snapshot_created_at": "1796381629",
       "path": "ait-node",
       "license": "Apache-2.0",
       "components": [
         "ait-node"
       ],
       "transforms": [],
-      "source_cache_evidence_sha256": "23e575fcef515a2069c55e66505e1db9a5535b13bc4fcb6c10f22988ed7d6617",
-      "source_content_sha256": "a9284a84cf687bf2e525de6d51d19c3776f2303b6a716a9b30330dddf556f0b7",
-      "exported_content_sha256": "a9284a84cf687bf2e525de6d51d19c3776f2303b6a716a9b30330dddf556f0b7"
+      "source_cache_evidence_sha256": "fa6b63e0866312d1c1150310ac740b36133f34c8f9d6ec6a9389fff119337f41",
+      "source_content_sha256": "c16c339c0816297974600dceb45f3ef7b517f4c7f5d2204441b5ea48d74fdab3",
+      "exported_content_sha256": "c16c339c0816297974600dceb45f3ef7b517f4c7f5d2204441b5ea48d74fdab3"
     },
     {
       "source_repository": "ait-python",
-      "source_snapshot": "SNP-F0B2700A2C7B",
-      "source_manifest_hash": "f0b2700a2c7bb82ad7072be94a5e42e12da78b153bd6c61852d6a9741e557fa8",
-      "source_snapshot_created_at": "1796375334",
+      "source_snapshot": "SNP-A3AF05F2C3C0",
+      "source_manifest_hash": "a3af05f2c3c0d9df25637b86a6897c7a40a1ed71f4129ff706004938655d0d4e",
+      "source_snapshot_created_at": "1796381650",
       "path": "ait-python",
       "license": "Apache-2.0",
       "components": [
@@ -54,9 +54,9 @@
       "transforms": [
         "python-core-path/v1"
       ],
-      "source_cache_evidence_sha256": "96c4a31ade13bd5b2950000fa5781209142f7b15152a996b558e375f6e619ffc",
-      "source_content_sha256": "50c894bd1d4de87ed7ec976c5bc77e1a35d984aa602c4cfd94d92f16f208bbd7",
-      "exported_content_sha256": "bcf96a422f1dc2daba04afbf7e4e5ad2007fdecfe5143622bf8a022e145bf4ee"
+      "source_cache_evidence_sha256": "ac2c03890206a40fe1ca572a9b395b6f1a3728d763a6abfd1898b1508f364456",
+      "source_content_sha256": "2779ea654680223dfa9fc4d7df87dd11582caea4dae7759b8c89634a9b1c1955",
+      "exported_content_sha256": "37dfb3ebf9b6f05fecda0c4541bc14d3cc794dc444f101c6dd71b3c4e2fb2115"
     },
     {
       "source_repository": "ait-runner",

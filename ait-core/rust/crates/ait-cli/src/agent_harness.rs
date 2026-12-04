@@ -115,12 +115,12 @@ pub fn refresh_agent_workflow_harness(repo: &RepoRuntime) -> Result<JsonValue, S
     let claude_block = render_claude_workflow_block(repo)?;
     // Check both destinations before publishing either managed block. A later
     // retry can then converge both documents from the same saved config.
-    for (path, block) in [
-        (AGENT_HARNESS_PATH, &agents_block),
-        (CLAUDE_HARNESS_PATH, &claude_block),
+    for (path, label, block) in [
+        (AGENT_HARNESS_PATH, "Agent contract", &agents_block),
+        (CLAUDE_HARNESS_PATH, "Claude agent contract", &claude_block),
     ] {
         if let Some(body) =
-            read_optional_regular_text(&repo.authoritative_repo_root().join(path), path)?
+            read_optional_regular_text(&repo.authoritative_repo_root().join(path), label)?
         {
             replace_or_insert_managed_block(&body, block, path)?;
         }

@@ -3,7 +3,7 @@
 Status: **1.2.1 development target**; published stable is **1.2.0**.
 Setup: run `ait init`, then use the Teams configuration commands below.
 
-See the [default team](../industries/default.md) for the existing software workflow. The [company role catalog](../company_roles/README.md) lists additional numbered repository roles.
+See the [default team](../industries/0_default.md) for the existing software workflow. The [company role catalog](../company_roles/README.md) lists additional numbered repository roles.
 
 ## Enable and retain
 
