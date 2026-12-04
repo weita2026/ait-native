@@ -34,7 +34,7 @@ assert.equal(info.contract, "ait.language.binding.v1");
 assert.equal(info.runtime_authority, "rust");
 assert.equal(info.node_binding, "napi");
 assert.equal(info.process_transport_allowed, false);
-assert.equal(info.version, "1.2.0");
+assert.equal(info.version, "1.2.1");
 assert.match(runtime.resolveAddonPath(), /ait_napi\.node$/);
 await assertPackageFiles(path.dirname(path.dirname(runtime.resolveAddonPath())), ADDON_FILES);
 const expectedInventory = runtime.decodeJson(await readFile(new URL("../lib/cli-control-metadata.json", import.meta.url), "utf8"));
