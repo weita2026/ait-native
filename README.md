@@ -2,15 +2,15 @@
 
 **[English](README.md)** · [简体中文](README_CN.md) · [繁體中文](README_ZH.md)
 
-**AIT is a local-first version control system for teams of coding agents.**
+**AIT is AI-native version control for agent teams.** From coding agents to work orders across industries, every agent delivery is verifiable and traceable. In public coding benchmarks, it also used fewer tokens.
 
 After the conversations end, maintainers can still trace a change on main to the request that prompted it and the commit that passed review.
 
-**Current stable: 1.2.0.**
+Current stable: **[1.2.1](https://github.com/weita2026/ait-native/releases/tag/v1.2.1)**, published 2026-12-04.
 
-**Development target: 1.2.1.** Its source, consumer compatibility and final
-artifacts are being qualified. 1.2.1 packages and channel availability remain
-pending publication; installation examples below select published 1.2.0.
+1.2.1 uses **commit** and **branch** as its public vocabulary and prints one
+compact JSON result (`ait-cli-result/v2`) for every command. Installation
+examples below select published 1.2.1; WinGet 1.2.1 remains pending review.
 
 **Historical 1.2.1 Task example `LT-0003`**
 
@@ -24,19 +24,18 @@ pending publication; installation examples below select published 1.2.0.
 
 **[Try your first Task](https://ait-native.dev/local-quickstart/#first-task)** ·
 [Watch the demo](https://ait-native.dev/demo/#in-action) ·
-[1.2.1 manual preparation](https://ait-native.dev/technical/1.2.1/) ·
+[1.2.1 manuals](https://ait-native.dev/technical/1.2.1/) ·
 [Get help](https://github.com/weita2026/ait-native/discussions)
 
 [简体中文入门](https://ait-native.dev/zh-cn/local-quickstart/#first-task) ·
 [繁體中文入門](https://ait-native.dev/zh-tw/local-quickstart/#first-task)
 
-## 1.2.1 development target
+## 1.2.1 release summary
 
-The development line prepares reviewed security and platform repairs and
-shared autonomous-rebase guidance. Full source admission, matching package
-artifacts, cross-platform qualification and publication readback remain
-required. Web test is deferred for 1.2.1. The published 1.2.0 workflow
-boundaries below still apply:
+AIT 1.2.1 ships reviewed security and platform repairs, shared autonomous-rebase
+guidance, `commit` and `branch` CLI commands, and compact `ait-cli-result/v2`
+JSON output by default. Web test was deferred for 1.2.1. The workflow boundaries
+below apply:
 
 - **[Agent Teams enabled for new repositories.](#how-agent-teams-work)** Fresh `ait init` enables Teams;
   existing repository settings and session bindings are preserved. Team setup,
@@ -50,16 +49,16 @@ boundaries below still apply:
   typed PyO3 or Node-API operations in-process, without launching a Rust CLI
   subprocess.
 - **Chat integrations retired; source retained.** Standalone `ait-agent` and
-  `ait-agent-worker` are excluded from 1.2.0. Agent Teams and core Python/Node
-  bindings remain supported; source, licenses and historical releases remain.
+  `ait-agent-worker` were excluded starting in 1.2.0, and 1.2.1 removes the
+  retired standalone `ait-agent` SDK. Agent Teams and core Python/Node bindings
+  remain supported; source, licenses and historical releases remain.
 
-### Planned commit and branch commands
+### Commit and branch commands
 
-The matching development release will use `commit` and `branch` as its public
-vocabulary. These examples are staged; published stable remains 1.2.0. Replace
-`TASK_ID` with the returned Task ID and `COMMIT_ID` with a commit ID. The migrated
-CLI displays `CMT-` followed by the original 12 hexadecimal digits. Both
-`CMT-` and `SNP-` identify the same commit. Shared lockfiles retain `SNP-`.
+AIT 1.2.1 uses `commit` and `branch` as its public vocabulary. Replace
+`TASK_ID` with the returned Task ID and `COMMIT_ID` with a commit ID. The CLI
+displays `CMT-` followed by the original 12 hexadecimal digits. Both `CMT-` and
+`SNP-` identify the same commit. Shared lockfiles retain `SNP-`.
 
 ```sh
 ait commit TASK_ID -m "Keep snapshot and line literally"
@@ -70,12 +69,11 @@ ait branch switch main --restore
 ```
 
 `branch switch` selects the branch. Add `--restore` to restore its files.
-The expanded 1.2.1 target emits one `ait-cli-result/v2` JSON result on stdout.
+AIT 1.2.1 emits one `ait-cli-result/v2` JSON result on stdout for every command.
 Invoke it without `--json`, `--full`, or `--include-text`. Eligible text
 diffs are included by default. Existing captures retain their original producer
 contracts. Compatibility inputs such as `snapshot` and `line` remain until an
-announced breaking release. Consumer cutover and publication require
-same-source Core, Node and Python acceptance.
+announced breaking release.
 
 ## How Agent Teams work
 
@@ -109,8 +107,8 @@ and Local/Remote scope are independent choices; local initialization does not
 require a running Server. Use the generated instructions for exact commands and
 the installed version's guide for session preparation prerequisites.
 
-The planned [1.2.1 Agent Teams guide](https://ait-native.dev/technical/1.2.1/agent-teams/)
-describes the development contract. With Teams disabled, the executor rebases
+The [1.2.1 Agent Teams guide](https://ait-native.dev/technical/1.2.1/agent-teams/)
+describes the contract. With Teams disabled, the executor rebases
 in-scope work independently when needed. With Teams enabled, the Developer
 rebases and resolves in-scope conflicts, then the Reviewer verifies integration
 before finish. Ordinary target advancement needs no PM relay; scope decisions
@@ -121,9 +119,8 @@ and unresolved blockers still follow the existing escalation rules.
 [![LT-0003: OpenCode revision, Codex review and the same locally applied commit](https://ait-native.dev/public/tour/1.2.1/en/ait-task-tour.gif)](https://ait-native.dev/demo/#in-action)
 
 Edited replay of the LT-0003 review and local finish described above: the
-reviewed and locally applied commit is the same. This 1.2.1 replay is staged;
-availability follows release and site deployment. Playback duration is not a
-performance measurement. The published 1.2.0 first-Task tutorial below retains
+reviewed and locally applied commit is the same. Playback duration is not a
+performance measurement. The historical 1.2.0 first-Task tutorial retains
 its own version and scope.
 [Watch with captions and the full transcript](https://ait-native.dev/demo/#in-action).
 
@@ -136,16 +133,16 @@ or the [workflow diagram, with Traditional Chinese labels](https://ait-native.de
 Start in a fresh example folder. You need your own coding agent and Node.js 22+
 for this small example; Node.js is not an AIT repository requirement.
 
-**1. Install AIT 1.2.0.**
+**1. Install AIT 1.2.1.**
 
-Choose the native package for your platform from the [v1.2.0 release](https://github.com/weita2026/ait-native/releases/tag/v1.2.0)
+Choose the native package for your platform from the [v1.2.1 release](https://github.com/weita2026/ait-native/releases/tag/v1.2.1)
 or the [install guide](https://ait-native.dev/local-quickstart/). Then check the installed version:
 
 ```sh
 ait --version
 ```
 
-The version must be 1.2.0. Python and JavaScript package routes are listed below.
+The version must report `1.2.1`. Python and JavaScript package routes are listed below.
 
 Other package channels are in the [install guide](https://ait-native.dev/local-quickstart/).
 
@@ -162,9 +159,10 @@ ait init
 ait config set --user-name "your-name"
 ```
 
-The three baseline tests should pass. Task start records the initial baseline
-through its initialization workflow. Create checkpoints only inside the returned
-Task worktree, using its Task ID. For an existing project, use the
+The three baseline tests should pass. When the agent starts the first Task,
+`ait task start` records the unchanged example as the initial
+`Initialize Task base` commit. Create commits only inside the returned Task
+worktree, using its Task ID. For an existing project, use the
 [published Quickstart](https://ait-native.dev/local-quickstart/) instead.
 
 **3. After initialization, start a fresh coding-agent session in the example folder.**
@@ -227,7 +225,7 @@ agent, Git, issue tracker, CI and scripts you already use:
 | Which result passed, and can it finish against today's target? | Revision identity, applicable evidence, target checks and recoverable finish state. |
 | Where did this later regression come from? | Recorded revision and workflow context available through blame. Unknown provenance stays unknown. |
 
-Authoring and validation can run in parallel; admission to a shared target Line
+Authoring and validation can run in parallel; admission to a shared target branch
 is revalidated and serialized. A clean rebase still needs relevant validation.
 Worktree instructions are a workflow constraint, not an operating-system sandbox;
 blame supplies provenance, not automatic diagnosis or repair.
@@ -367,7 +365,7 @@ the task lifecycle and enforces the applicable workflow conditions.
 blocks in `AGENTS.md` and `CLAUDE.md`. The generated block is the source of truth for the
 effective commands; local repository initialization does not need a running `ait-server`.
 
-**1.2.1 development workflow:** Follow the instructions generated by your installed
+**1.2.1 workflow:** Follow the instructions generated by your installed
 version for commands and completion requirements.
 
 Agent Teams, sprint binding and Local/Remote scope are independent.
@@ -400,14 +398,14 @@ the incomplete benchmark do not establish Claude host qualification.
 Agent Teams and configuration reference:
 [Agent Teams contacts and sessions](https://ait-native.dev/technical/1.2.1/agent-teams/) ·
 [Native command reference, including init and config](https://ait-native.dev/technical/1.2.1/cli/reference/ait/).
-These are planned 1.2.1 references. Existing
+These are the 1.2.1 references. Existing
 [1.2.0 documentation](https://ait-native.dev/development/1.2.0/) retains its
 published-version scope. Generated Claude guidance currently requires an
 explicit safe `--edit-root`; AGENTS guidance may use the returned root.
 Follow the actual installed harness instructions.
 
-For published 1.2.0, follow generated instructions for `ait task start`,
-`ait snapshot create` checkpoints, Markdown lineage through `ait plan sync`, and the applicable
+For 1.2.1, follow generated instructions for `ait task start`,
+`ait commit` checkpoints, Markdown lineage through `ait plan sync`, and the applicable
 `ait task finish` or `ait workflow finish` closeout. In a team, the assigned
 independent Reviewer owns the required review and finish. Remote `ait workflow ready`
 checks readiness; `--apply` prepares the candidate. Preserve the returned exact
@@ -421,7 +419,7 @@ required review. Accepted formal retries reuse their original acceptance.
 - [Components](https://ait-native.dev/components/) and [release status](https://ait-native.dev/proof/)
 
 Source target: **v1.2.1**. `ait-monorepo-source.json` records
-the exported component Snapshots. See [release status](https://ait-native.dev/proof/)
+the exported component commits. See [release status](https://ait-native.dev/proof/)
 for package-channel availability.
 
 <details>
@@ -431,20 +429,19 @@ Checked 2026-10-07: stable 1.1.4 is published through GitHub, PyPI, npm, Homebre
 
 </details>
 
-The planned 1.2.1 manuals include [usage](https://ait-native.dev/technical/1.2.1/#user-manual-pdf),
+The 1.2.1 manuals include [usage](https://ait-native.dev/technical/1.2.1/#user-manual-pdf),
 [command](https://ait-native.dev/technical/1.2.1/#command-manual-pdf) and
 [Agent Teams](https://ait-native.dev/technical/1.2.1/#agent-teams-pdf) PDF editions.
-These links are coordinated preparation, with deployment and final-artifact
-readback pending. Archived 1.1.1 technical manuals/PDFs and recorded demos keep
+Archived 1.1.1 technical manuals/PDFs and recorded demos keep
 their original version and date. Use the [Quickstart](https://ait-native.dev/local-quickstart/)
-and installed-version guidance for published installation.
+and installed-version guidance for current installation.
 
 ## What each install route gives you
 
 <details>
 <summary>Package contents and historical version differences</summary>
 
-Package contents in the published AIT 1.2.0:
+Package contents in the published AIT 1.2.1:
 
 | Route | Declared surface |
 | --- | --- |
@@ -452,11 +449,11 @@ Package contents in the published AIT 1.2.0:
 | npm `@wa120/ait-native` | The JavaScript/TypeScript API, Node-API addon and JavaScript `ait` frontend; no standalone native CLI, Server or Runner. |
 | Homebrew | The native product bundle contains `ait`, `ait-server` and `ait-runner`. Installation starts neither background process. |
 | APT | `ait-native` owns all three native commands; `ait-runner` is a dependency-only transition alias. The packaged service remains server-only. |
-| WinGet | The [1.2.0 submission](https://github.com/microsoft/winget-pkgs/pull/468379) is under community review. Use the Windows archives from GitHub until WinGet's public catalog lists 1.2.0. |
-| OCI | Separate `ait-server` and `ait-runner` images with the version tag `1.2.0`. |
+| WinGet | WinGet 1.2.0 ([PR 468379](https://github.com/microsoft/winget-pkgs/pull/468379)) is merged; the [1.2.1 submission](https://github.com/microsoft/winget-pkgs/pull/497471) is pending community review. Use the Windows archives from GitHub until WinGet's public catalog lists 1.2.1. |
+| OCI | Separate `ait-server` and `ait-runner` images with the version tag `1.2.1` and `latest`. |
 | GitHub Release | Checksum-bound native archives and the package assets used by the declared routes. |
 
-AIT 1.2.0 uses Python and JavaScript `ait` frontends with typed PyO3 and
+AIT 1.2.1 uses Python and JavaScript `ait` frontends with typed PyO3 and
 Node-API operations. Both run Core operations in-process. Use the native
 distribution channels for standalone CLI, Server and Runner executables.
 
@@ -475,27 +472,38 @@ Choose one package for the `ait` command, then check `ait --version`:
 Python requires Python 3.11+; the npm package requires Node.js 20+.
 
 ```sh
-python -m pip install ait-native==1.2.0
-npm install --global @wa120/ait-native@1.2.0
+python -m pip install ait-native==1.2.1
+npm install --global @wa120/ait-native@1.2.1
 ```
 
 The Python wheel provides a Python `ait` frontend and PyO3 binding. The npm
 package provides a JavaScript `ait` frontend and Node-API addon. Neither
 package contains standalone native CLI, Server or Runner executables.
-These commands pin 1.2.0. GitHub's latest release, npm's `latest`, and the
-Server and Runner OCI `latest` tags have been verified against 1.2.0. Check
-[release status](https://ait-native.dev/proof/) for current channel availability.
+These commands pin 1.2.1. GitHub's latest release, PyPI, npm's `latest`,
+Homebrew, and the Server and Runner OCI `latest` tags serve 1.2.1; WinGet
+1.2.1 remains pending review. Check [release status](https://ait-native.dev/proof/)
+for current channel availability.
 
 ## Migrating to 1.2.1
 
-The 1.2.1 candidate removes the retired standalone `ait-agent` SDK from the
-Node and Python packages, including `AgentClient` and `AgentCapabilities`.
-Use the supported Agent Teams APIs for contacts, sessions and delivery, and
-the direct language bindings for repository operations.
-
-For new governed work, run `ait task start --from <card>#<ref> --intent "<intent>"`.
-The 1.2.1 candidate retires `ait task quick` in the native CLI and both SDKs.
-Use the regular Task and Plan commands to read existing Quick records.
+- **Retired `ait-agent` SDK.** AIT 1.2.1 removes the retired standalone `ait-agent`
+  SDK from the Node and Python packages, including `AgentClient` and
+  `AgentCapabilities`. Use the supported Agent Teams APIs for contacts, sessions
+  and delivery, and the direct language bindings for repository operations.
+- **No quick Tasks.** AIT 1.2.1 retires `ait task quick` in the native CLI and
+  both SDKs. For new governed work, run
+  `ait task start --from <card>#<ref> --intent "<intent>"`. Use the regular Task
+  and Plan commands to read existing Quick records.
+- **commit and branch.** Record work with `ait commit TASK_ID -m MESSAGE` and
+  inspect it with `ait commit list|show|diff|ancestry`. Use `ait branch create
+  NAME --from-commit ID` and `ait branch switch NAME` (`--restore` to change
+  workspace files). The old `snapshot` and `line` names remain as aliases, but
+  the 1.2.0 standalone checkpoint form without a Task ID no longer works: a
+  commit needs a Task ID inside that Task's worktree. Commit IDs print as `CMT-`
+  plus 12 hexadecimal digits (`SNP-` with the same digits resolves to the same
+  commit).
+- **One result format.** Every command prints one compact JSON result
+  (`ait-cli-result/v2`). `--json`, `--full` and `--include-text` are removed.
 
 ## Migrating to 1.2.0
 
