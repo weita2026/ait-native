@@ -2,7 +2,7 @@
 
 **[English](README.md)** · [简体中文](README_CN.md) · [繁體中文](README_ZH.md)
 
-**AIT is AI-native version control for agent teams.** From coding agents to work orders across industries, every agent delivery is verifiable and traceable. In public coding benchmarks, it also used fewer tokens.
+**AIT is AI-native version control for agent teams.** From coding agents to work orders across industries, every agent delivery is verifiable and traceable. In public single-agent coding benchmarks, it also used fewer tokens.
 
 After the conversations end, maintainers can still trace a change on main to the request that prompted it and the commit that passed review.
 

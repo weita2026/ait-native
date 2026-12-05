@@ -2,7 +2,7 @@
 
 [English](README.md) · **[简体中文](README_CN.md)** · [繁體中文](README_ZH.md)
 
-**AIT 是为 agent 团队打造的 AI-native 版本控制**。从 coding agent 写代码到各行业的工单，agent 团队的每项交付都能验收、能追溯；在公开的编程实验中也更省 token。
+**AIT 是为 agent 团队打造的 AI-native 版本控制**。从 coding agent 写代码到各行业的工单，agent 团队的每项交付都能验收、能追溯；在公开的单一 agent 编程实验中也更省 token。
 
 对话结束后，维护者仍能从 main 上的一项变更，查到最初的需求，以及通过审查的 commit。
 
