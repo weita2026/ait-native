@@ -43,8 +43,47 @@ try {
     $reported = & $executable --version 2>&1
     $commandExit = $LASTEXITCODE
     $reportedText = ($reported -join "`n").Trim()
-    if ($commandExit -ne 0 -or $reportedText -cne "$command $env:RELEASE_VERSION") { throw "Installed version differs: $command => $reportedText" }
-    $commands += @{name=$command;reported_version=$reportedText;sha256=(Get-FileHash $executable -Algorithm SHA256).Hash.ToLowerInvariant()}
+    $canonicalVersion = "$command $env:RELEASE_VERSION"
+    $versionVerified = $false
+    if ($commandExit -eq 0) {
+      if ($reportedText -ceq $canonicalVersion) {
+        $versionVerified = $true
+      } elseif ($command -ceq 'ait' -and $reportedText -cmatch '\A\{[\s\S]*\}\z') {
+        try {
+          $parsed = ConvertFrom-Json -InputObject $reportedText -AsHashtable -NoEnumerate
+          if (
+            $parsed -is [System.Collections.IDictionary] -and
+            $parsed.Keys -ccontains 'contract' -and
+            $parsed['contract'] -is [string] -and
+            $parsed['contract'] -cin @('ait-cli-result/v1', 'ait-cli-result/v2') -and
+            $parsed.Keys -ccontains 'command' -and
+            $parsed['command'] -is [string] -and
+            $parsed['command'] -ceq 'version' -and
+            $parsed.Keys -ccontains 'outcome' -and
+            $parsed['outcome'] -is [string] -and
+            $parsed['outcome'] -ceq 'ok' -and
+            $parsed.Keys -ccontains 'data' -and
+            $parsed['data'] -is [System.Collections.IDictionary]
+          ) {
+            $data = $parsed['data']
+            if (
+              $data.Keys -ccontains 'program' -and
+              $data['program'] -is [string] -and
+              $data['program'] -ceq 'ait' -and
+              $data.Keys -ccontains 'version' -and
+              $data['version'] -is [string] -and
+              $data['version'] -ceq $env:RELEASE_VERSION
+            ) {
+              $versionVerified = $true
+            }
+          }
+        } catch {
+          $versionVerified = $false
+        }
+      }
+    }
+    if (-not $versionVerified) { throw "Installed version differs: $command => $reportedText" }
+    $commands += @{name=$command;reported_version=$canonicalVersion;sha256=(Get-FileHash $executable -Algorithm SHA256).Hash.ToLowerInvariant()}
   }
   @{contract='ait.release.winget-pre-review/v1';status='installed_verified';version=$env:RELEASE_VERSION;release_id=$env:RELEASE_ID;architecture=$env:INSTALL_ARCH;scope='user';fresh_host=$true;manifests=$manifestHashes;commands=$commands;control_commit=$env:GITHUB_SHA;bootstrap_sha256=(Get-FileHash ci/release_winget_bootstrap.ps1 -Algorithm SHA256).Hash.ToLowerInvariant();checked_at=[DateTime]::UtcNow.ToString('o')} | ConvertTo-Json -Depth 8 | Set-Content -Encoding utf8 winget-pre-review.json
 } catch {
