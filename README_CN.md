@@ -23,16 +23,17 @@
 
 ## AIT 如何为你工作
 
-**你不需要操作命令行——连安装与配置都不用。** 直接让你的 AI agent 安装 AIT、初始化项目、切换模式并执行需求。配置完成后，AIT 会在 `AGENTS.md` 和 `CLAUDE.md` 自动生成工作流指引，让 agent 在独立工作区完成每一步，你只需专注提出意图、审查与确认。
+**你不必自己操作命令行——连安装与配置都不用。** 直接让你的 AI agent 安装 AIT、初始化项目、切换模式并执行需求。配置完成后，AIT 会在 `AGENTS.md` 和 `CLAUDE.md` 自动生成工作流指引，让 agent 在独立工作区完成每一步，你只需专注意图、审查与确认。*（开发者与 CI 运维人员也可直接调用 `ait`、Python／Node SDK 或可选的服务器／执行器。）*
 
-### 为两种 AI 协作场景设计
+### 为三种 AI 协作场景设计
 
-| | Vibe Coding（指挥 Agent 写软件） | 白领 Agent 团队（文书与跨行业工单） |
-| --- | --- | --- |
-| **核心承诺** | **Agent 做的每次修改都能先审查、可追溯、随时撤销。** | **Agent 的每项交付都有工单、负责人与可追溯来源。** |
-| **运作方式** | Agent 在独立工作区处理每条需求、保存版本，通过检查并经你确认后再应用。小幅快速修改可切换基本交付模式（`sprint off`），较大改动则使用默认的工单模式（`sprint on`）保留验收条件。 | 每条文书或业务需求成为绑定 Task 的 Markdown 工单，由对应角色负责准备、审查并以版本形式交付文档在仓库中。 |
-| **你能得到什么** | 应用前看清所有变更、不满意时随时**撤销**回之前的正常版本，以及从出错代码行直接追回原始需求。 | 交付前必经独立审查，并清楚记录工单、负责角色与批准版本。*（注：多 agent 团队消耗的 token 高于单一 agent；更省 token 仅适用于单一 agent 编程。）* |
-| **当前范围与边界** | 通过 Codex、Claude、Gemini 或 OpenCode 运行的本地仓库工作流；目前没有浏览器界面。独立工作区属于工作流边界，非操作系统沙箱。 | 内置 8 个起始行业模板与 82 份角色模板（编号 `1–8`；`0` 保持默认软件流程，让 agent 启用即可）。模板仅准备角色席位，不授予 ERP／外部系统权限、无外部系统集成，且暂无公开非软件客户实绩；付款、法定签核、质量放行与正式上线仍由人负责。 |
+| | Coding-Agent 开发者与项目维护者 | Vibe Coding 用户 | 白领 Agent 团队 |
+| --- | --- | --- | --- |
+| **核心承诺** | **多 agent 并行开发免手动猜测集成：每项变更绑定需求、独立审查，并以 `ait blame` 直接追查回归。** | **Agent 做的每次修改都能先审查、可追溯、随时撤销。** | **Agent 的每项交付都有工单、负责人与可追溯来源。** |
+| **解决痛点** | 大型更新掩盖意图、票单与交付脱节、多 agent 并行 Git 手动集成瓶颈、压缩后规格失焦、回归诊断耗时，以及 agent 猜测状态浪费 token。 | 看不清 agent 实际改了什么、分不清哪一版正常，以及改坏后无法干净撤销。 | 分不清谁对 agent 交付负责、对应哪张工单，以及哪一版通过审查。 |
+| **运作方式** | 默认工单模式（`sprint on`）：每条 Markdown 工单绑定独立 Task 工作区、保存不可变版本、运行仓库检查与独立审查、将兼容并行成果对齐最新进度并应用审核过的版本。 | 在独立工作区启动 Task、保存版本，经确认后再应用。小幅快速调整可用基本交付模式（`sprint off`），较大改动切回工单模式（`sprint on`）保留验收条件。 | 每条文书或业务需求成为绑定 Task 的 Markdown 工单，由内置角色模板指派负责人准备、审查并以版本形式交付文档在仓库中。 |
+| **你能得到什么** | 多 agent 并行下保证“审过的＝应用的”、跨压缩持久意图、行级 `ait blame` 回归定位、单一 agent 实测省 token、直连 PyO3／Node-API SDK、显式 Git 导入／导出与可选 `ait-server`/`ait-runner` CI。 | 应用前看清所有变更、不满意时随时**撤销**回之前的正常版本，以及从出错代码行直接追回原始需求。 | 交付前必经独立审查，并清楚记录工单、负责角色与批准版本。*（注：多 agent 团队消耗的 token 高于单一 agent；更省 token 仅适用于单一 agent 编程。）* |
+| **当前范围与边界** | 独立工作区属于工作流边界，非操作系统沙箱；顺利对齐进度不证明语义正确；多 agent 短任务消耗 token 高于单一 agent。 | 通过 Codex、Claude、Gemini 或 OpenCode 运行的本地仓库工作流；目前没有浏览器界面。独立工作区属于工作流边界，非操作系统沙箱。 | 内置 8 个起始行业模板与 82 份角色模板（编号 `1–8`；`0` 保持默认软件流程，让 agent 启用即可）。模板仅准备角色席位，不授予 ERP／外部系统权限、无外部系统集成，且暂无公开非软件客户实绩；付款、法定签核、质量放行与正式上线仍由人负责。 |
 
 > **八大起始行业模板：** 制造业、批发与零售业、软件与信息服务业、金融与保险业、专业与技术服务业、运输与仓储业、媒体与出版业、科学研究。*（角色模板 `4–81` 与行业文档目前为繁体中文；核心角色 `0–3` 为英文。）*
 
@@ -120,20 +121,20 @@ flowchart LR
 
 ### 1. 粘贴一段配置提示词给 Agent
 
-- **快速 Vibe Coding（快速改动、先审后用、随时撤销，免正式工单）：**
-  > 请帮我安装 `ait-native` 1.2.1（参考官方安装指南 https://ait-native.dev/zh-cn/local-quickstart/；如果是 Windows，在 WinGet 1.2.1 审核完成前请改用 GitHub Release v1.2.1、PyPI 或 npm），在这个项目运行 `ait init`，将我的名称设为 `"<你的名称>"`，并切换为基本交付模式（`sprint off`）。之后所有修改请按生成的 `AGENTS.md` / `CLAUDE.md` 指引执行。
+- **Coding-agent 开发者与维护者（工单模式、多工作区并行与独立审查 — 默认）：**
+  > 请帮我安装 `ait-native` 1.2.1（参考 https://ait-native.dev/zh-cn/local-quickstart/；如果是 Windows，在 WinGet 1.2.1 审核完成前请改用 GitHub Release v1.2.1、PyPI 或 npm），在这个项目运行 `ait init`，将我的名称设为 `"<你的名称>"`，保持工单模式（`sprint on`），并按生成的 `AGENTS.md` / `CLAUDE.md` 指引执行每条 Task。
 
-- **结构化软件项目（带验收条件的工单模式 — 默认）：**
-  > 请帮我安装 `ait-native` 1.2.1（参考 https://ait-native.dev/zh-cn/local-quickstart/），在这个项目运行 `ait init`，将我的名称设为 `"<你的名称>"`，保持工单模式（`sprint on`），并按生成的 `AGENTS.md` / `CLAUDE.md` 指引工作。
+- **Vibe Coding 用户（快速改动、先审后用、随时撤销，免正式工单）：**
+  > 请帮我安装 `ait-native` 1.2.1（参考 https://ait-native.dev/zh-cn/local-quickstart/；如果是 Windows，在 WinGet 1.2.1 审核完成前请改用 GitHub Release v1.2.1、PyPI 或 npm），在这个项目运行 `ait init`，将我的名称设为 `"<你的名称>"`，并切换为基本交付模式（`sprint off`）。之后所有修改请按生成的 `AGENTS.md` / `CLAUDE.md` 指引执行。
 
-- **白领／跨行业工单（八大起始行业模板）：**
+- **白领／跨行业 Agent 团队（八大起始行业模板）：**
   > 请帮我安装 `ait-native` 1.2.1（参考 https://ait-native.dev/zh-cn/local-quickstart/），在这个项目运行 `ait init`，将我的名称设为 `"<你的名称>"`，并启用“`<你的行业>`”模板（编号 `1–8`）。之后请按生成的 `AGENTS.md` / `CLAUDE.md` 指引工作。
 
 Agent 会自动安装 `ait`、初始化 `.ait`、配置模式并同步更新 `AGENTS.md` / `CLAUDE.md`，让你全程无需手动敲命令。
 
 ### 2. 用自然语言提需求、切模式、审查、追溯或撤销
 
-- **日常交办**：像平常一样告诉 agent 想做什么；它会自动在独立工作区作业、保存版本、跑项目检查，等你确认后再应用。
+- **日常交办**：像平常一样告诉 agent 想实现、重构、编辑或起草什么；它会自动在独立工作区作业、保存版本、跑项目检查，等你确认后再应用。
 - **随时切换模式**：直接告诉 agent“*这个改动比较大，切回工单模式*”或“*先切到快速模式做小调整*”，agent 会自动调整配置并更新工作流指引。
 - **随时审查、追溯或撤销**：让 agent 展示应用前的差异、用 `ait blame` 追查出错来源，或将不满意的更新**撤销**回之前的正常版本。
 - **想先跑 5 分钟示例沙盒？** 下载 [第一个 Task 示例 ZIP](https://ait-native.dev/downloads/ait-first-task.zip)（[SHA-256](https://ait-native.dev/downloads/ait-first-task.sha256)），交给 agent 打开并按[互动入门指南](https://ait-native.dev/zh-cn/local-quickstart/#first-task)体验。
@@ -141,7 +142,7 @@ Agent 会自动安装 `ait`、初始化 `.ait`、配置模式并同步更新 `AG
 AIT 保持**仓库语言无关**：不检测编程语言、不猜测构建／测试／忽略规则（由仓库显式提供），并支持随时与 Git 双向导入／导出。
 
 <details>
-<summary>手动终端命令（供运维人员或 CI 脚本使用）</summary>
+<summary>手动终端命令（供开发者、运维人员或 CI 脚本使用）</summary>
 
 GitHub Releases、PyPI、npm、Homebrew、APT 与 GHCR OCI 均已提供 **1.2.1**（[WinGet 1.2.1 PR 497471](https://github.com/microsoft/winget-pkgs/pull/497471) 社区审核中）。完整渠道说明见[安装指南](https://ait-native.dev/zh-cn/local-quickstart/)与[发布状态](https://ait-native.dev/zh-cn/proof/)。
 
@@ -157,8 +158,8 @@ ait init
 ait config set --user-name "your-name"
 
 # 可选模式切换
-ait config set --sprint off          # 基本交付（快速 vibe coding）
 ait config set --sprint on           # 工单模式（默认）
+ait config set --sprint off          # 基本交付（快速 vibe coding）
 ait config set --industry <1..8>     # 跨行业 agent 团队模板（0 = 默认软件）
 ```
 
@@ -171,7 +172,8 @@ ait config set --industry <1..8>     # 跨行业 agent 团队模板（0 = 默认
 | 你真正想确认的问题 | AIT 提供的保证 |
 | --- | --- |
 | 这次改动对应哪条需求与验收条件？ | 每个 Task 与 Markdown 需求及验收标准持久绑定，上下文压缩后也能找回。 |
-| 审核过的版本真的原封不动应用了吗？ | 审查、检查与交付都锁定同一个不可变版本；目标落后或冲突时明确停下。 |
+| 多个 agent 并行时如何省去手动 Git 集成？ | 每个 Task 拥有独立工作区；兼容更新会对齐最新进度并重测，实质冲突则明确停下。 |
+| 审核过的版本真的原封不动应用了吗？ | 审查、检查与交付都锁定同一个不可变版本；缺证据或批准一律拒绝。 |
 | Agent 改坏东西怎么办？ | `ait blame` 直接从问题行追回需求与交付脉络，并可随时撤销回之前版本。 |
 | 可以沿用 Git 和现有 agent 吗？ | 可以。AIT 与 Git 显式互通（导入／导出），直接搭配 Codex、Claude、Gemini 或 OpenCode。 |
 

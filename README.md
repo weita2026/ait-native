@@ -23,16 +23,17 @@ Current stable: **[1.2.1](https://github.com/weita2026/ait-native/releases/tag/v
 
 ## How AIT Works for You
 
-**You do not operate a CLI—not even for setup.** Tell your AI agent to install AIT, initialize your project, switch modes, and handle your requests. After setup, AIT generates live workflow instructions in `AGENTS.md` and `CLAUDE.md` so your agent runs every step automatically in a separate workspace while you stay in charge of intent, review, and approval.
+**You do not have to operate a CLI—not even for setup.** Tell your AI agent to install AIT, initialize your project, switch modes, and handle your requests. After setup, AIT generates live workflow instructions in `AGENTS.md` and `CLAUDE.md` so your agent runs every step automatically in a separate workspace while you stay in charge of intent, review, and approval. *(Developers and CI operators can also call `ait`, Python/Node SDKs, or optional server/runner infrastructure directly.)*
 
-### Built for Two Ways People Work with AI Agents
+### Built for Three Ways People Work with AI Agents
 
-| | Vibe Coding (Building Software with Agents) | White-Collar Agent Teams (Work Orders & Documents) |
-| --- | --- | --- |
-| **Core promise** | **Every change your agent makes can be reviewed first, traced, and undone.** | **Every agent deliverable has a work order, an owner, and a traceable source.** |
-| **How it works** | Your agent takes each request in a separate workspace, saves versions, and applies the approved version only after checks pass. Use basic delivery (`sprint off`) for quick changes, or work-order mode (`sprint on`, default) when you want explicit acceptance criteria. | Each clerical or document request becomes a Markdown work order bound to a Task. Role templates assign owners to prepare, review, and deliver versioned documents in your repository. |
-| **What you get** | Review exact changes before applying, **undo** a bad update back to an earlier working version, and trace any broken line back to the request that created it. | Independent review before delivery plus a clear record of which work order, role, and version was approved. *(Note: agent teams use more tokens than a single agent; token savings apply to single-agent coding only.)* |
-| **Current scope & limits** | Local repository workflow through Codex, Claude, Gemini, or OpenCode. No browser interface today. Separate workspaces are a workflow boundary, not an OS sandbox. | Ships 8 starting industry templates and 82 role templates (IDs `1–8`; `0` keeps the default software flow—your agent activates the one you pick). Templates prepare role seats only—no ERP/external permissions, no live integrations, and no published non-software customer outcomes yet. Payments, legal sign-off, quality approval, and production release stay with people. |
+| | Coding-Agent Developers & Maintainers | Vibe Coding Users | White-Collar Agent Teams |
+| --- | --- | --- | --- |
+| **Core promise** | **Ship parallel coding-agent work with zero integration guesswork: every change stays bound to intent, independently reviewed, and traceable via `ait blame`.** | **Every change your agent makes can be reviewed first, traced, and undone.** | **Every agent deliverable has a work order, an owner, and a traceable source.** |
+| **Pain solved** | Giant agent updates hiding intent, disconnected tickets, manual multi-agent Git integration bottlenecks, specs lost after chat compaction, slow regression triage, and agents wasting tokens guessing state. | Not seeing what the agent actually changed, not knowing which version last worked, and not being able to cleanly undo a broken edit. | Not knowing who is responsible for an agent deliverable, which work order it answers, or which version passed review. |
+| **How it works** | Defaults to work-order mode (`sprint on`): binds each Markdown sprint card item to an isolated Task workspace, saves immutable versions, runs repository checks and independent review, brings compatible parallel work up to date, and applies the reviewed version. | Starts a Task in a separate workspace, saves versions, and applies only after review. Use basic delivery (`sprint off`) for quick tweaks, or switch to work-order mode (`sprint on`) for larger changes needing acceptance criteria. | Each clerical or document request becomes a Markdown work order bound to a Task. Bundled role templates assign owners to prepare, review, and deliver versioned documents in your repository. |
+| **What you get** | Proven reviewed-equals-applied delivery across parallel agents, durable intent across compaction, line-level `ait blame` regression triage, measured single-agent token savings, direct PyO3/Node-API SDKs, explicit Git import/export, and optional `ait-server`/`ait-runner` CI. | Review exact changes before applying, **undo** a bad update back to an earlier working version, and trace any broken line back to the request that created it. | Independent review before delivery plus a clear record of which work order, role, and version was approved. *(Note: agent teams use more tokens than a single agent; token savings apply to single-agent coding only.)* |
+| **Current scope & limits** | Separate workspaces are a workflow boundary, not an OS sandbox; clean updates do not prove semantic correctness; multi-agent short tasks use more tokens than single-agent sessions. | Local repository workflow through Codex, Claude, Gemini, or OpenCode. No browser interface today. Separate workspaces are a workflow boundary, not an OS sandbox. | Ships 8 starting industry templates and 82 role templates (IDs `1–8`; `0` keeps the default software flow—your agent activates the one you pick). Templates prepare role seats only—no ERP/external permissions, no live integrations, and no published non-software customer outcomes yet. Payments, legal sign-off, quality approval, and production release stay with people. |
 
 > **Eight starting industry templates:** manufacturing, wholesale and retail, software and information services, finance and insurance, professional and technical services, transport and warehousing, media and publishing, and scientific research. *(Role templates `4–81` and industry docs are currently in Traditional Chinese; core roles `0–3` are in English.)*
 
@@ -120,20 +121,20 @@ Open your project folder in **Codex, Claude, Gemini, or OpenCode**, and ask your
 
 ### 1. Paste One Setup Prompt to Your Agent
 
-- **Quick vibe coding (fast changes, review & undo, no formal work order):**
-  > Install `ait-native` 1.2.1 on this machine (check the official install guide at https://ait-native.dev/local-quickstart/; on Windows use GitHub Release v1.2.1, PyPI, or npm while WinGet 1.2.1 is pending review), run `ait init` in this project, set my user name to `"<your-name>"`, and switch to basic delivery mode (`sprint off`). Follow the generated `AGENTS.md` / `CLAUDE.md` instructions for all changes.
+- **Coding-agent developers & maintainers (work orders, parallel workspaces, independent review — default):**
+  > Install `ait-native` 1.2.1 on this machine (check https://ait-native.dev/local-quickstart/; on Windows use GitHub Release v1.2.1, PyPI, or npm while WinGet 1.2.1 is pending review), run `ait init` in this project, set my user name to `"<your-name>"`, and keep work-order mode (`sprint on`). Follow the generated `AGENTS.md` / `CLAUDE.md` instructions for every Task.
 
-- **Structured software project (work orders with acceptance criteria — default):**
-  > Install `ait-native` 1.2.1 on this machine (see https://ait-native.dev/local-quickstart/), run `ait init` in this project, set my user name to `"<your-name>"`, and keep work-order mode (`sprint on`). Follow the generated `AGENTS.md` / `CLAUDE.md` instructions.
+- **Vibe coding users (quick changes, review & undo, no formal work order):**
+  > Install `ait-native` 1.2.1 on this machine (check https://ait-native.dev/local-quickstart/; on Windows use GitHub Release v1.2.1, PyPI, or npm while WinGet 1.2.1 is pending review), run `ait init` in this project, set my user name to `"<your-name>"`, and switch to basic delivery mode (`sprint off`). Follow the generated `AGENTS.md` / `CLAUDE.md` instructions for all changes.
 
-- **White-collar / cross-industry work orders (8 starting industries):**
+- **White-collar / cross-industry agent teams (8 starting industries):**
   > Install `ait-native` 1.2.1 on this machine (see https://ait-native.dev/local-quickstart/), run `ait init` in this project, set my user name to `"<your-name>"`, and enable the `<your industry>` template (IDs `1–8`). Follow the generated `AGENTS.md` / `CLAUDE.md` instructions.
 
 Your agent installs `ait`, initializes the local `.ait` repository, configures your mode automatically, and regenerates `AGENTS.md` / `CLAUDE.md` so every future turn stays on the right workflow without you touching a CLI.
 
 ### 2. Describe Your Request—and Switch Modes, Review, Trace, or Undo in Plain Language
 
-- **Give normal requests:** tell your agent what to build, edit, or draft. It automatically works in a separate workspace, saves versions, runs your project's checks, and asks for your approval before applying.
+- **Give normal requests:** tell your agent what to build, refactor, edit, or draft. It automatically works in a separate workspace, saves versions, runs your project's checks, and asks for your approval before applying.
 - **Switch modes anytime:** tell your agent *"switch to work-order mode for this larger change"* or *"switch to quick mode for small tweaks"*—it updates AIT config and `AGENTS.md` / `CLAUDE.md` automatically.
 - **Review, trace, or undo anytime:** ask your agent to show what changed before applying, trace which request introduced a broken line (`ait blame`), or **undo** an unwanted update back to an earlier working version.
 - **Want a 5-minute guided sandbox first?** Download the [first-task example ZIP](https://ait-native.dev/downloads/ait-first-task.zip) ([SHA-256](https://ait-native.dev/downloads/ait-first-task.sha256)), open it in your agent, and follow the [interactive first-Task guide](https://ait-native.dev/local-quickstart/#first-task).
@@ -141,7 +142,7 @@ Your agent installs `ait`, initializes the local `.ait` repository, configures y
 Your repository stays language-neutral: AIT never detects project languages or guesses build, test, or ignore rules—your repository supplies them explicitly, and you can import from or export to Git at any time.
 
 <details>
-<summary>Manual terminal commands (for operators or CI scripts)</summary>
+<summary>Manual terminal commands (for developers, operators, or CI scripts)</summary>
 
 GitHub Releases, PyPI, npm, Homebrew, APT, and GHCR OCI serve **1.2.1** ([WinGet 1.2.1 PR 497471](https://github.com/microsoft/winget-pkgs/pull/497471) is pending review). Full channel instructions live in the [Quickstart](https://ait-native.dev/local-quickstart/) and [Release Status](https://ait-native.dev/proof/).
 
@@ -157,8 +158,8 @@ ait init
 ait config set --user-name "your-name"
 
 # Optional mode switches
-ait config set --sprint off          # basic delivery (quick vibe coding)
 ait config set --sprint on           # work-order mode (default)
+ait config set --sprint off          # basic delivery (quick vibe coding)
 ait config set --industry <1..8>     # cross-industry agent-team template (0 = default software)
 ```
 
@@ -171,7 +172,8 @@ ait config set --industry <1..8>     # cross-industry agent-team template (0 = d
 | Question you need to answer | What AIT gives you |
 | --- | --- |
 | Which request and acceptance criteria belong to this change? | Every Task stays bound to its Markdown request and acceptance criteria—even after chat context compaction. |
-| Did the approved version actually get applied? | Review, checks, and delivery target one exact immutable version; stale or conflicting updates halt cleanly. |
+| How do multiple agents integrate cleanly without manual Git choreography? | Each Task owns an isolated workspace; compatible updates are brought up to date and re-checked, while real conflicts halt cleanly. |
+| Did the approved version actually get applied? | Review, checks, and delivery target one exact immutable version; missing evidence or approval fails closed. |
 | What if my agent broke something? | `ait blame` traces lines back to the request and delivery context, and you can undo to a prior working version. |
 | Can I keep using Git and my current agents? | Yes. AIT works alongside Git (explicit import/export) and your existing Codex, Claude, Gemini, or OpenCode setup. |
 
