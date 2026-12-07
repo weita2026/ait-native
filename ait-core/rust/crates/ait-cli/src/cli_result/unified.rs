@@ -1912,18 +1912,38 @@ mod tests {
         if std::env::var_os("AIT_UPDATE_CLI_CONFORMANCE").as_deref()
             == Some(std::ffi::OsStr::new("1"))
         {
+            let mut frozen = actual.clone();
+            if let Some(items) = frozen["vectors"].as_array_mut() {
+                for vector in items {
+                    if vector["id"] == "version" {
+                        vector["completion"]["result"]["data"]["version"] =
+                            json!(crate::cli_metadata_asset::CARGO_PKG_VERSION_PLACEHOLDER);
+                    }
+                }
+            }
             std::fs::write(
                 path,
-                crate::json_support::encode_value_pretty_with_newline(&actual, "CLI conformance")
+                crate::json_support::encode_value_pretty_with_newline(&frozen, "CLI conformance")
                     .unwrap(),
             )
             .unwrap();
         } else {
-            let expected = ait_core::json_support::JsonCodec::parse_slice_with_error_prefix(
+            let mut expected = ait_core::json_support::JsonCodec::parse_slice_with_error_prefix(
                 &std::fs::read(path).unwrap(),
                 "CLI conformance",
             )
             .unwrap();
+            if let Some(items) = expected["vectors"].as_array_mut() {
+                for vector in items {
+                    if vector["id"] == "version"
+                        && vector["completion"]["result"]["data"]["version"].as_str()
+                            == Some(crate::cli_metadata_asset::CARGO_PKG_VERSION_PLACEHOLDER)
+                    {
+                        vector["completion"]["result"]["data"]["version"] =
+                            json!(env!("CARGO_PKG_VERSION"));
+                    }
+                }
+            }
             assert_eq!(
                 actual, expected,
                 "Review and regenerate the shared frontend vectors."

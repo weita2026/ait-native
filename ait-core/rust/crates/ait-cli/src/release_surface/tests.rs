@@ -442,7 +442,7 @@ fn release_external_readiness_gate_blocks_lock_drift() {
     let error = release_require_external_readiness(&repo).unwrap_err();
 
     assert!(error.contains("external_lock_drift"));
-    assert!(error.contains("field snapshot"));
+    assert!(error.contains("field commit"));
 }
 
 #[test]
@@ -517,7 +517,7 @@ package = "ait-codec"
         json!("ait-db")
     );
     assert_eq!(
-        closure["canonical_snapshots"][0]["snapshot"],
+        closure["canonical_snapshots"][0]["commit"],
         json!("SNP-DB-RECURSIVE")
     );
     assert_eq!(
@@ -525,12 +525,12 @@ package = "ait-codec"
         json!(".ait-external/ait-db:ait-codec")
     );
     assert_eq!(
-        closure["canonical_snapshots"][1]["snapshot"],
+        closure["canonical_snapshots"][1]["commit"],
         json!("SNP-CODEC-RECURSIVE")
     );
     assert_eq!(closure["version_labels"][0]["version"], json!("0.1.0"));
     assert_eq!(
-        closure["version_labels"][0]["snapshot"],
+        closure["version_labels"][0]["commit"],
         json!("SNP-DB-RECURSIVE")
     );
     assert!(closure.get("canonical_versions").is_none());

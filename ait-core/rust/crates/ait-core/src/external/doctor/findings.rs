@@ -210,7 +210,7 @@ pub fn build_external_doctor_report(
                 "external_materialization_outdated",
                 entry.name.clone(),
                 entry.materialize_to.clone(),
-                "external materialization does not match the lockfile snapshot",
+                "external materialization does not match the lockfile commit",
             )),
             ExternalStatusState::Materialized => {}
         }

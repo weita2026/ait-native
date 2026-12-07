@@ -619,7 +619,11 @@ fn markdown_link_checker_decodes_local_paths_once_and_keeps_missing_targets() {
     let docs = temp.path().join("docs");
     fs::create_dir_all(&docs).unwrap();
     let docs = docs.canonicalize().unwrap();
-    for name in ["Role Name.md", "角色#1.md", "literal%20name.md"] {
+    for name in [
+        "Role Name.md",
+        crate::test_text::text("unicode_role_filename"),
+        "literal%20name.md",
+    ] {
         fs::write(docs.join(name), "# Existing\n").unwrap();
     }
     fs::write(

@@ -19,6 +19,7 @@ pub fn external_release_closure_metadata(lockfile: &ExternalLockfile) -> JsonVal
     let canonical_snapshots = nodes
         .iter()
         .map(|node| {
+            let commit = crate::commit_identity::public_commit_id(&node.snapshot);
             json!({
                 "identity": external_lock_node_identity(node),
                 "name": node.name,
@@ -26,8 +27,8 @@ pub fn external_release_closure_metadata(lockfile: &ExternalLockfile) -> JsonVal
                 "repo_name": node.repo_name,
                 "repository_index": node.repository_index,
                 "remote": node.remote,
-                "line": node.line,
-                "snapshot": node.snapshot,
+                "branch": node.line,
+                "commit": commit.as_ref(),
                 "materialize_to": node.materialize_to,
             })
         })
@@ -36,6 +37,7 @@ pub fn external_release_closure_metadata(lockfile: &ExternalLockfile) -> JsonVal
         .iter()
         .filter_map(|node| {
             node.version.as_ref().map(|version| {
+                let commit = crate::commit_identity::public_commit_id(&node.snapshot);
                 json!({
                     "identity": external_lock_node_identity(node),
                     "name": node.name,
@@ -43,7 +45,7 @@ pub fn external_release_closure_metadata(lockfile: &ExternalLockfile) -> JsonVal
                     "repo_name": node.repo_name,
                     "repository_index": node.repository_index,
                     "version": version,
-                    "snapshot": node.snapshot,
+                    "commit": commit.as_ref(),
                 })
             })
         })

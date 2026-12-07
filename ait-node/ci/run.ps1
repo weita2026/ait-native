@@ -101,17 +101,22 @@ try {
     [void][System.IO.Directory]::CreateDirectory($externalRoot)
     Copy-Item -LiteralPath $externalCore `
         -Destination (Join-Path $externalRoot "ait-core") -Recurse
+    $packageVersion = & $node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).version)'
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($packageVersion)) {
+        throw "failed to resolve package.json version"
+    }
     Invoke-NativeCommand -FilePath $node -ArgumentList @("scripts/native-build.mjs", "verify-source")
+    Invoke-NativeCommand -FilePath $node -ArgumentList @("scripts/sync-manifests.mjs", "--check")
     Invoke-NativeCommand -FilePath $npm -ArgumentList @("run", "native:build")
     Invoke-NativeCommand -FilePath $npm -ArgumentList @("test")
     Invoke-NativeCommand -FilePath $npm -ArgumentList @("run", "check")
 
     $releaseAdapter = Join-Path $projectRoot "release/release-adapter.mjs"
     Invoke-NativeCommand -FilePath $node -ArgumentList @(
-        $releaseAdapter, "build", "portable", "1.2.1"
+        $releaseAdapter, "build", "portable", $packageVersion
     )
     Invoke-NativeCommand -FilePath $node -ArgumentList @(
-        $releaseAdapter, "smoke", "portable", "1.2.1"
+        $releaseAdapter, "smoke", "portable", $packageVersion
     )
 }
 finally {

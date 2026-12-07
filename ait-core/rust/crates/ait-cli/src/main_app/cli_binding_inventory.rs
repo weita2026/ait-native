@@ -66,9 +66,12 @@ fn language_cli_command_and_option_inventory_matches_frozen_source() {
     );
     if std::env::var_os("AIT_UPDATE_CLI_METADATA").as_deref() == Some(std::ffi::OsStr::new("1")) {
         let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let mut frozen_inventory = actual.clone();
+        frozen_inventory["controls"]["version"]["result"]["data"]["version"] =
+            ait_core::json_support::json!(crate::cli_metadata_asset::CARGO_PKG_VERSION_PLACEHOLDER);
         for (name, inventory) in [
             ("native_cli_requests.json", &actual["native_requests"]),
-            ("language_cli_inventory.json", &actual),
+            ("language_cli_inventory.json", &frozen_inventory),
         ] {
             let text =
                 crate::json_support::encode_value_pretty_with_newline(inventory, name).unwrap();
@@ -81,14 +84,20 @@ fn language_cli_command_and_option_inventory_matches_frozen_source() {
         *crate::cli_registry::request_catalog(),
         "Packaged native requests must match the current typed binding declarations."
     );
-    let expected = JsonCodec::parse_slice_with_error_prefix(
+    let mut expected = JsonCodec::parse_slice_with_error_prefix(
         include_bytes!("../../tests/fixtures/language_cli_inventory.json"),
         "frozen CLI inventory",
     )
     .unwrap();
+    crate::cli_metadata_asset::resolve_version_placeholder(&mut expected);
     assert_eq!(
         actual, expected,
         "Regenerate and review Core and frontend metadata together."
+    );
+    assert_eq!(
+        crate::cli_metadata_asset::packaged_inventory().unwrap(),
+        actual,
+        "Packaged runtime inventory must resolve the current crate version."
     );
 }
 

@@ -10,6 +10,7 @@ mod sprint_card;
 mod workflow_process;
 #[path = "support/workflow_repository.rs"]
 mod workflow_repository;
+
 use ait_cli::runtime::RepoRuntime;
 use ait_core::task_store::TaskStore;
 use ait_core::task_workflow_store_traits::TaskWorkflowChangeCreator;
@@ -18,6 +19,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use tempfile::TempDir;
+use workflow_process::test_text;
 
 fn run(root: &Path, args: &[&str]) -> Output {
     let mut command = Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")));
@@ -665,7 +667,13 @@ fn ordinary_task_text_workflow_needs_no_change_and_creates_none() {
     fs::write(edit.join("code.rs"), "fn checkpoint() {}\n").unwrap();
     let snapshot = run(
         &edit,
-        &["snapshot", "create", &task, "-m", "原樣保存 checkpoint"],
+        &[
+            "snapshot",
+            "create",
+            &task,
+            "-m",
+            crate::test_text::text("snapshot_message"),
+        ],
     );
     assert!(
         snapshot.status.success(),
@@ -674,7 +682,7 @@ fn ordinary_task_text_workflow_needs_no_change_and_creates_none() {
     );
     let output = String::from_utf8_lossy(&snapshot.stdout);
     assert!(
-        output.contains(&task) && output.contains("原樣保存 checkpoint"),
+        output.contains(&task) && output.contains(crate::test_text::text("snapshot_message")),
         "{output}"
     );
     assert!(!output.contains("C-01"), "{output}");

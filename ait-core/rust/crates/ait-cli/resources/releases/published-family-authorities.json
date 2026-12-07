@@ -1,0 +1,16 @@
+{
+  "schema": "ait.release.published-family-authorities/v1",
+  "publications": [
+    {
+      "repository": "weita2026/ait-native",
+      "release_id": "REL-FAM-EAFEB12313896F90",
+      "version": "1.2.1",
+      "tag": "v1.2.1",
+      "github_release_id": 469820559,
+      "github_asset_id": 834367749,
+      "asset_name": "ait-release-family.manifest.json",
+      "sha256": "1eb3e0e1fdc9362dc6752bea37f58ae1f82236dd6c4abd146648c69b5eb9de72",
+      "publication_url": "https://github.com/weita2026/ait-native/releases/download/v1.2.1/ait-release-family.manifest.json"
+    }
+  ]
+}

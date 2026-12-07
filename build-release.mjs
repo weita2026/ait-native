@@ -2,7 +2,7 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import {
   chmod,
   copyFile,
@@ -118,7 +118,9 @@ const NPM_ADDON_PLATFORMS = new Map([
 ]);
 const PUBLIC_SOURCE_IDENTITY = "weita2026/ait-native";
 const PRODUCT_DESCRIPTION =
-  "AIT is a local-first version control system for teams of coding agents.";
+  "AIT is AI-native version control for agent teams: every agent delivery is verifiable and traceable.";
+const README_POSITIONING =
+  "**AIT is AI-native version control for agent teams.** From coding agents to work orders across industries, every agent delivery is verifiable and traceable. In public single-agent coding benchmarks, it also used fewer tokens.";
 const OFFICIAL_WEBSITE = "https://ait-native.dev/";
 const WINDOWS_MSVC_TARGETS = new Set([
   "aarch64-pc-windows-msvc",
@@ -142,11 +144,14 @@ function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-export function validateNpmAddonContract(contract, version) {
+export function validateNpmAddonContract(contract, version, bindingCommit) {
+  const bindingKey = bindingCommit === undefined ? "binding_snapshot" : "binding_commit";
+  if (bindingCommit !== undefined && !/^CMT-[0-9A-F]{12}$/u.test(bindingCommit)) {
+    fail("npm addon contract requires a canonical Core binding");
+  }
   const exactPayloadKeys = [
     "addon",
     "binding_repository",
-    "binding_snapshot",
     "component",
     "cpu",
     "libc",
@@ -155,7 +160,8 @@ export function validateNpmAddonContract(contract, version) {
     "package",
     "target",
     "version",
-  ];
+    bindingKey,
+  ].sort();
   if (
     contract?.schema !== "ait.node.napi-platform-packages/v2" ||
     contract?.family_version !== version ||
@@ -184,8 +190,10 @@ export function validateNpmAddonContract(contract, version) {
       payload.package !== expectedPackage ||
       payload.version !== version ||
       payload.binding_repository !== "ait-core" ||
-      typeof payload.binding_snapshot !== "string" ||
-      !/^SNP-[0-9A-F]{12}$/u.test(payload.binding_snapshot) ||
+      typeof payload[bindingKey] !== "string" ||
+      (bindingCommit === undefined
+        ? !/^(?:SNP|CMT)-[0-9A-F]{12}$/u.test(payload[bindingKey])
+        : payload[bindingKey] !== bindingCommit) ||
       payload.license !== "Apache-2.0" ||
       payload.addon !== "native/ait_napi.node" ||
       seenTargets.has(payload.target) ||
@@ -1074,55 +1082,171 @@ async function validateProtectedWorkflows() {
   }
 }
 
+const GOVERNANCE_DOC_REFERENCE_PATTERN =
+  /ait-core\/docs\/|docs\/plan\.md|docs\/product\.md|docs\/history\.md|docs\/marketing_plan\.md|docs\/business_plan\.md|docs\/engineering_plan\.md|docs\/operations_plan\.md|docs\/legal_plan\.md|docs\/human_resource\.md|docs\/finance\.md|docs\/platform_strategy\.md|docs\/motivation\.md|docs\/binary_db_v0\.md|docs\/governance_index\.md|docs\/sprints\/|release_sop\.md/u;
+const PUBLIC_MARKDOWN_PATHS = [
+  "README.md",
+  "README_CN.md",
+  "README_ZH.md",
+  "CONTRIBUTING.md",
+  "SECURITY.md",
+  "CODE_OF_CONDUCT.md",
+  "SUPPORT.md",
+  "docs/distribution.md",
+];
+
+export async function validatePublicGovernanceExclusion(rootDir = ROOT) {
+  for (const repository of EXPECTED_REPOSITORIES) {
+    const componentRoot = path.join(rootDir, repository);
+    async function scanComponent(current, relative = "") {
+      const entries = await readdir(current, { withFileTypes: true });
+      for (const entry of entries) {
+        const rel = relative === "" ? entry.name : `${relative}/${entry.name}`;
+        if (entry.name === "docs") {
+          fail(`public component subtree ${repository} contains forbidden docs path: ${rel}`);
+        }
+        if (entry.isDirectory()) {
+          await scanComponent(path.join(current, entry.name), rel);
+        }
+      }
+    }
+    await scanComponent(componentRoot);
+  }
+
+  async function scanRoot(current, relative = "") {
+    const entries = await readdir(current, { withFileTypes: true });
+    for (const entry of entries) {
+      const rel = relative === "" ? entry.name : `${relative}/${entry.name}`;
+      if (relative === "" && (entry.name === ".git" || entry.name === ".build" || entry.name === "dist")) {
+        continue;
+      }
+      if (entry.isDirectory() && AIT_OPERATIONAL_DIRECTORIES.has(entry.name) && rel !== "ait-runner/.ait-external") {
+        continue;
+      }
+      if (entry.name === "AGENTS.md" || entry.name === "CLAUDE.md" || entry.name === ".ait-github-publish-ignore") {
+        fail(`public source tree contains forbidden governance or agent control file: ${rel}`);
+      }
+      if (rel === "docs/sprints" || rel.startsWith("docs/sprints/")) {
+        fail(`public source tree contains forbidden sprint directory: ${rel}`);
+      }
+      if (entry.isDirectory()) {
+        await scanRoot(path.join(current, entry.name), rel);
+      }
+    }
+  }
+  await scanRoot(rootDir);
+
+  const rootDocsDir = path.join(rootDir, "docs");
+  await directory(rootDocsDir, "public root docs directory");
+  const rootDocsEntries = await readdir(rootDocsDir, { withFileTypes: true });
+  if (
+    rootDocsEntries.length !== 1 ||
+    rootDocsEntries[0].name !== "distribution.md" ||
+    !rootDocsEntries[0].isFile()
+  ) {
+    fail("public root docs/ may contain only docs/distribution.md");
+  }
+
+  for (const publicDoc of PUBLIC_MARKDOWN_PATHS) {
+    const filePath = path.join(rootDir, publicDoc);
+    await regularFile(filePath, `public Markdown file ${publicDoc}`);
+    const contents = await readFile(filePath, "utf8");
+    if (GOVERNANCE_DOC_REFERENCE_PATTERN.test(contents)) {
+      fail(`public Markdown ${publicDoc} references internal governance document`);
+    }
+  }
+}
+
 async function validatePublicReadme(family) {
+  const localeFiles = ["README.md", "README_CN.md", "README_ZH.md"];
+  const contractPath = path.join(ROOT, "release", "readme-contract.json");
+  await regularFile(contractPath, "public README contract");
+  const contract = await readJson(contractPath, "public README contract");
+  const { published, locales, language_links: languageLinks, stale_guidance: staleGuidance } = contract;
+  const stableVersion = published?.version;
+  const priorVersion = published?.prior_version;
+  const releaseDate = published?.date;
+  const versionPattern = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u;
+  const stringList = value => Array.isArray(value) && value.length > 0 &&
+    value.every(item => typeof item === "string" && item.length > 0);
+  if (typeof stableVersion !== "string" || !versionPattern.test(stableVersion) ||
+      typeof priorVersion !== "string" || !versionPattern.test(priorVersion) ||
+      typeof releaseDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(releaseDate) ||
+      !Number.isSafeInteger(published.winget_pr) || published.winget_pr < 1 ||
+      !stringList(languageLinks) || languageLinks.length !== localeFiles.length || !stringList(staleGuidance) ||
+      typeof contract.obsolete_upgrade_pattern !== "string" || !contract.obsolete_upgrade_pattern ||
+      !localeFiles.every(name => {
+        const locale = locales?.[name];
+        return typeof locale?.manual_prefix === "string" &&
+          typeof locale.stable_notice === "string" && locale.stable_notice.includes("@VERSION@") &&
+          locale.stable_notice.includes("@DATE@") && typeof locale.source_tag_prefix === "string" &&
+          stringList(locale.required);
+      })) {
+    fail("public README contract is invalid");
+  }
+  const stableNotice = locale => locale.stable_notice
+    .replaceAll("@VERSION@", stableVersion).replaceAll("@DATE@", releaseDate);
+  const obsoleteUpgrade = new RegExp(contract.obsolete_upgrade_pattern, "imu");
   const readmePath = path.join(ROOT, "README.md");
   await regularFile(readmePath, "public agent-first README");
   const readme = await readFile(readmePath, "utf8");
   for (const required of [
-    "## Why I Built AIT",
-    "I wanted a Jira-like workflow where opening a sprint card starts a real,",
-    PRODUCT_DESCRIPTION,
-    "maintainers can still trace a change on main to the request that prompted it and the commit that passed review.",
+    "Why I Built AIT (the six problems behind AIT)",
+    "AI agents often produce one giant update that hides intent.",
+    README_POSITIONING,
+    "**Every change your agent makes can be reviewed first, traced, and undone.**",
+    "**Every agent deliverable has a work order, an owner, and a traceable source.**",
+    "## Quick Start (Ask Your Agent—No Terminal Commands Needed)",
+    "**You do not have to operate a CLI—not even for setup.**",
+    "Codex",
+    "Claude",
+    "Gemini",
+    "OpenCode",
+    "separate workspace",
+    "## How AIT Works for You",
+    "### Built for Three Ways People Work with AI Agents",
+    "Coding-Agent Developers & Maintainers",
+    "Vibe Coding Users",
+    "White-Collar Agent Teams",
+    "**Ship parallel coding-agent work with zero integration guesswork: every change stays bound to intent, independently reviewed, and traceable via `ait blame`.**",
+    "**Pain solved**",
+    "8 starting industry templates and 82 role templates",
+    "## Three Core Values",
+    "## What `ait-native` Ships",
+    "flowchart LR",
     "img.shields.io/github/v/release/weita2026/ait-native",
     "https://github.com/weita2026/ait-native/discussions",
     "https://github.com/weita2026/ait-native/issues/new/choose",
     "python -m pip install ait-native==",
-    "## Install the Python or JavaScript package",
     "npm install --global @wa120/ait-native@",
     "ait init",
     "ait --version",
-    "## Try your first Task",
     "https://ait-native.dev/local-quickstart/#first-task",
     "https://ait-native.dev/downloads/ait-first-task.zip",
-    "FIRST_TASK_ACCEPTED",
-    "## Why AIT beyond worktrees?",
     OFFICIAL_WEBSITE,
-    "Current stable: 1.2.0.",
-    "Development target: 1.2.1.",
-    "Agent Teams, sprint binding and Local/Remote scope are independent.",
-    "`ait team contacts`",
-    "## Migrating to 1.2.0",
-    "Package contents in the published AIT 1.2.0:",
-    "## What each install route gives you",
-    "AGENTS.md",
+    stableNotice(locales["README.md"]),
+    `PR ${published.winget_pr}`,
+    `Install routes and package contents (${stableVersion})`,
+    `Upgrading from ${priorVersion} to ${stableVersion} & ${stableVersion} technical manuals`,
     "ait task start",
     "ait blame",
-    "ait plan sync",
-    "ait snapshot create",
-    "ait task finish",
+    "ait commit",
+    "ait commit list|show|diff|ancestry|revert",
+    "ait branch switch NAME [--restore]",
     "Two separately published 200-session campaigns",
+    "34.95%",
     "36.28%",
     "benchmark-sprint-on-20260829",
-    "not pooled observations or a causal sprint-on/off A/B test",
-    "It never tries to\ndetect a project type",
-    "local repository initialization does not need a running `ait-server`",
+    "Do not expect fewer tokens from multi-agent teams",
+    "AIT never detects project languages",
     "package-owned `native/ait_napi.node`",
     "does not locate or launch a child executable",
     "non-publishable",
-    "## License map",
-    "`ait-core/**`, `ait-runner/**`, `ait-python/**`, and\n`ait-node/**` are Apache-2.0",
+    "## License Map",
+    "`ait-core/**`, `ait-runner/**`, `ait-python/**`, and `ait-node/**` are Apache-2.0",
     "`ait-server/**`, which is AGPL-3.0-only",
     "bundling does not relicense either component",
+    "[`docs/distribution.md`](docs/distribution.md)",
   ]) {
     if (!readme.includes(required)) {
       fail(`public README is missing the agent-first contract: ${JSON.stringify(required)}`);
@@ -1138,6 +1262,7 @@ async function validatePublicReadme(family) {
     "--profile quick",
     "ait workflow local-land",
     "AIT has two workflow presets",
+    "Built for Two Ways People Work with AI Agents",
     "parallel AI execution",
     "90 seconds",
   ]) {
@@ -1148,12 +1273,7 @@ async function validatePublicReadme(family) {
   if (/@AIT_[A-Z0-9_]+@/u.test(readme)) {
     fail("public README contains an unresolved release token");
   }
-  const languageLinks = [
-    "[English](README.md)",
-    "[简体中文](README_CN.md)",
-    "[繁體中文](README_ZH.md)",
-  ];
-  for (const name of ["README.md", "README_CN.md", "README_ZH.md"]) {
+  for (const name of localeFiles) {
     const localizedPath = path.join(ROOT, name);
     await regularFile(localizedPath, `public README language variant ${name}`);
     const text = await readFile(localizedPath, "utf8");
@@ -1165,61 +1285,33 @@ async function validatePublicReadme(family) {
       previous = index;
     }
     for (const required of [
-      "FIRST_TASK_ACCEPTED", "34.95%", "36.28%",
+      "34.95%", "36.28%",
       "@wa120/ait-native", "Apache-2.0", "AGPL-3.0-only",
       "python -m pip install ait-native==", "npm install --global @wa120/ait-native@", "./build-release.sh",
+      "Codex", "Claude", "Gemini", "OpenCode", "flowchart LR", `PR ${published.winget_pr}`,
     ]) {
       if (!text.includes(required)) fail(`${name} is missing ${JSON.stringify(required)}`);
     }
-    const guidance = {
-      "README.md": [
-        PRODUCT_DESCRIPTION,
-        "Current stable: 1.2.0.", "**1. Install AIT 1.2.0.**", "The version must be 1.2.0.",
-        "Development target: 1.2.1.", "**1.2.1 development workflow:**", "## Migrating to 1.2.0",
-        "WinGet's public catalog lists 1.2.0.",
-        `Source target: **${family.family.tag}**.`,
-      ],
-      "README_CN.md": [
-        "AIT 是为多个 coding agent 协作设计的本地优先版本控制系统。",
-        "对话结束后，维护者仍能从 main 上的一项变更，查到最初的需求，以及通过审查的 commit。",
-        "当前稳定版：1.2.0。", "**1. 安装 AIT 1.2.0。**", "版本应为 1.2.0。",
-        "开发目标：1.2.1。", "**AIT 1.2.1 开发工作流：**", "## 迁移至 1.2.0", "在 WinGet 公共目录列出 1.2.0 前",
-        `源代码目标：**${family.family.tag}**。`,
-      ],
-      "README_ZH.md": [
-        "AIT 是為多個 coding agent 協作設計的本機優先版本控制系統。",
-        "對話結束後，維護者仍能從 main 上的一項變更，查回當初的需求，以及通過審查的 commit。",
-        "目前穩定版：1.2.0。", "**1. 安裝 AIT 1.2.0。**", "版本應為 1.2.0。",
-        "開發目標：1.2.1。", "**AIT 1.2.1 開發工作流：**", "## 遷移至 1.2.0", "在 WinGet 公開目錄列出 1.2.0 前",
-        `原始碼目標：**${family.family.tag}**。`,
-      ],
-    }[name];
+    const locale = locales[name];
     for (const required of [
-      ...guidance, "releases/tag/v1.2.0", "ait-native==1.2.0", "@wa120/ait-native@1.2.0", "PyO3", "Node-API",
+      ...locale.required, stableNotice(locale), "## License Map",
+      `${locale.source_tag_prefix}**${family.family.tag}**`,
+      `releases/tag/v${stableVersion}`, `ait-native==${stableVersion}`, `@wa120/ait-native@${stableVersion}`,
+      "PyO3", "Node-API",
     ]) {
-      if (!text.includes(required)) fail(`${name} is missing published 1.2.0 availability guidance`);
+      if (!text.includes(required)) fail(`${name} is missing published ${stableVersion} availability guidance`);
     }
-    const localePrefix = { "README.md": "", "README_CN.md": "zh-cn/", "README_ZH.md": "zh-tw/" }[name];
-    const manualRoot = `${OFFICIAL_WEBSITE}${localePrefix}technical/1.2.1/`;
+    const manualRoot = `${OFFICIAL_WEBSITE}${locale.manual_prefix}technical/${stableVersion}/`;
     for (const suffix of ["", "cli/reference/", "cli/reference/ait/", "integrations/python/", "integrations/node/", "agent-teams/", "#user-manual-pdf", "#command-manual-pdf", "#agent-teams-pdf"]) {
-      if (!text.includes(manualRoot + suffix)) fail(`${name} is missing a planned 1.2.1 manual link: ${suffix}`);
+      if (!text.includes(manualRoot + suffix)) fail(`${name} is missing a planned ${stableVersion} manual link: ${suffix}`);
     }
-    if (text.includes("/technical/v1.2.1/")) fail(`${name} uses a reserved historical manual route`);
+    if (text.includes(`/technical/v${stableVersion}/`)) fail(`${name} uses a reserved historical manual route`);
     // Dated historical release links remain valid. Current install selectors
     // and availability claims must describe the actually published version.
-    for (const stale of [
-      "ait-native==1.1.4", "@wa120/ait-native@1.1.4", "Current stable: 1.1.4.",
-      "当前稳定版：1.1.4。", "目前穩定版：1.1.4。",
-      "AIT 1.2.0 is in development and has not been released.",
-      "AIT 1.2.0 仍在开发中，尚未发布。", "AIT 1.2.0 仍在開發中，尚未發布。",
-      "Development preview (unreleased 1.2.0)", "Planned migration to 1.2.0 (unreleased)",
-      "开发预览（尚未发布的 1.2.0）", "開發預覽（尚未發布的 1.2.0）",
-      "The published Python wheel installs the native `ait` workflow.",
-      "已发布的 Python wheel 安装原生 `ait` 工作流。", "已發布的 Python wheel 安裝原生 `ait` 工作流。",
-    ]) {
+    for (const stale of staleGuidance) {
       if (text.includes(stale)) fail(`${name} contains stale prepublication availability guidance`);
     }
-    if (/^## (?:Upgrading from 0\.x|從 0\.x 升級|从 0\.x 升级)\s*$|\]\(#(?:upgrading-from-0x|從-0x-升級|从-0x-升级)\)/imu.test(text)) {
+    if (obsoleteUpgrade.test(text)) {
       fail(`${name} contains obsolete 0.x upgrade guidance`);
     }
     if (/@AIT_[A-Z0-9_]+@/u.test(text)) fail(`${name} contains an unresolved release token`);
@@ -1690,13 +1782,34 @@ function validatePublicSourceContract(family) {
   exactSet(github[0].targets, family.targets, "GitHub target coverage");
 }
 
-function validateSourceMapping(mapping, family) {
+function familyRepositoryVersion(family, repository) {
+  const rows = (family?.components ?? []).filter(
+    (candidate) => candidate?.source_repository === repository,
+  );
+  const versions = [...new Set(rows.map((row) => row?.version))];
+  if (rows.length === 0 || versions.length !== 1 || typeof versions[0] !== "string") {
+    fail(`${repository} BOM version is missing or ambiguous in ait-release-family.json`);
+  }
+  return versions[0];
+}
+
+async function importRunnerDependencyModule() {
+  const local = new URL("./ci/release_runner_dependency.mjs", import.meta.url);
+  const repo = new URL("../../ci/release_runner_dependency.mjs", import.meta.url);
+  return import(existsSync(local) ? local : repo);
+}
+
+function validateSourceMapping(mapping, family, { isBomCutoverVersion, isCmtCommitId, nativeCommitId }) {
+  const cutover = isBomCutoverVersion(family.family?.version) || family.components.some(component => Object.hasOwn(component, "source_commit"));
+  const coordinator = cutover ? mapping?.coordinator_commit : mapping?.coordinator_snapshot;
+  const validSourceId = id => cutover ? isCmtCommitId(id) : /^SNP-[0-9A-F]{12}$/.test(id ?? "");
   if (
     mapping?.schema !== "ait.release.monorepo-source/v1" ||
     mapping?.public_source_identity !== family.public_source.identity ||
     mapping?.family_version !== family.family.version ||
     mapping?.family_tag !== family.family.tag ||
-    !/^SNP-[0-9A-F]{12}$/.test(mapping?.coordinator_snapshot ?? "") ||
+    !validSourceId(coordinator) ||
+    Object.hasOwn(mapping, cutover ? "coordinator_snapshot" : "coordinator_commit") ||
     !/^[0-9a-f]{64}$/.test(mapping?.coordinator_manifest_hash ?? "") ||
     !/^(0|[1-9][0-9]*)$/.test(mapping?.coordinator_created_at ?? "") ||
     mapping?.content_digest_contract !==
@@ -1719,11 +1832,19 @@ function validateSourceMapping(mapping, family) {
     const component = family.components.find(
       (candidate) => candidate.source_repository === row.source_repository,
     );
+    const key = cutover ? "source_commit" : "source_snapshot";
+    const otherKey = cutover ? "source_snapshot" : "source_commit";
+    const componentPin = component?.[key];
+    const rowPin = row?.[key];
     if (
       component === undefined ||
       row.path !== row.source_repository ||
-      row.source_snapshot !== component.source_snapshot ||
-      !/^SNP-[0-9A-F]{12}$/.test(row.source_snapshot ?? "") ||
+      !validSourceId(rowPin) ||
+      Object.hasOwn(row, otherKey) ||
+      !validSourceId(componentPin) ||
+      Object.hasOwn(component, otherKey) ||
+      nativeCommitId(rowPin) !== nativeCommitId(componentPin) ||
+      (cutover && row.source_repository === "ait-core" && rowPin !== coordinator) ||
       !/^[0-9a-f]{64}$/.test(row.source_manifest_hash ?? "") ||
       !/^(0|[1-9][0-9]*)$/.test(row.source_snapshot_created_at ?? "") ||
       row.license !== component.license ||
@@ -1772,10 +1893,11 @@ async function validateBuildInputs(expectedGitCommit) {
   if (!Number.isSafeInteger(nodeMajor) || nodeMajor < 20) {
     fail("the public source build requires Node.js 20 or newer");
   }
+  const runnerDep = await importRunnerDependencyModule();
   const family = await readJson(FAMILY_MANIFEST, "family manifest");
   const mapping = await readJson(SOURCE_MAPPING, "source mapping");
   validatePublicSourceContract(family);
-  validateSourceMapping(mapping, family);
+  validateSourceMapping(mapping, family, runnerDep);
   if (
     mapping.family_manifest_sha256 !== sha256(await readFile(FAMILY_MANIFEST)) ||
     mapping.product_document_sha256 !==
@@ -1872,6 +1994,7 @@ async function validateBuildInputs(expectedGitCommit) {
     await regularFile(path.join(ROOT, required), `required build input ${required}`);
   }
   await validateLicenseTopology(family);
+  await validatePublicGovernanceExclusion();
   await validatePublicReadme(family);
   await validatePublicPolicies();
   await validateGitBytePolicy();
@@ -1880,8 +2003,33 @@ async function validateBuildInputs(expectedGitCommit) {
   await validateReleaseControl(family);
   await validateProtectedWorkflows();
   const pythonManifest = await readFile(path.join(ROOT, "ait-python", "pyproject.toml"), "utf8");
-  const { validateRunnerDependencySource } = await import(new URL("./ci/release_runner_dependency.mjs", import.meta.url));
-  validateRunnerDependencySource(path.join(ROOT, "ait-runner"), path.join(ROOT, "ait-core"));
+  const { pythonUsesDynamicVersion, pythonReleaseDefinition, readComponentSourceManifestVersion,
+    readCoreBindingPackageVersion, validateRunnerDependencySource } = await importRunnerDependencyModule();
+  const coreRoot = path.join(ROOT, "ait-core");
+  const coreBinding = family.components.find(component => component.source_repository === "ait-core");
+  const pythonRoot = path.join(ROOT, "ait-python");
+  const pythonAuthority = {
+    coreRoot,
+    coreCommit: coreBinding.source_commit ?? coreBinding.source_snapshot,
+  };
+  const pythonDefinition = pythonUsesDynamicVersion(pythonRoot) ? pythonReleaseDefinition(pythonRoot, pythonAuthority).adapter : undefined;
+  validateRunnerDependencySource(path.join(ROOT, "ait-runner"), coreRoot);
+  for (const repository of EXPECTED_REPOSITORIES) {
+    const bomVersion = familyRepositoryVersion(family, repository);
+    const manifestVersion = repository === "ait-python" && pythonDefinition ? pythonDefinition.package.version
+      : readComponentSourceManifestVersion(path.join(ROOT, repository), repository);
+    if (manifestVersion !== null && manifestVersion !== bomVersion) {
+      fail(`${repository} source manifest version ${manifestVersion} differs from BOM version ${bomVersion}`);
+    }
+  }
+  const nodeVersion = familyRepositoryVersion(family, "ait-node");
+  if (coreBinding.source_commit !== undefined) {
+    const pythonCargoVersion = readCoreBindingPackageVersion(coreRoot, "ait-py").replace("-rc.", "rc");
+    const nodeCargoVersion = readCoreBindingPackageVersion(coreRoot, "ait-napi");
+    if (familyRepositoryVersion(family, "ait-python") !== pythonCargoVersion || nodeVersion !== nodeCargoVersion) {
+      fail("Python or Node package version differs from its selected Core Cargo package");
+    }
+  }
   if (
     !pythonManifest.includes('manifest-path = "../ait-core/rust/crates/ait-py/Cargo.toml"') ||
     pythonManifest.includes(".ait-external/")
@@ -1898,10 +2046,10 @@ async function validateBuildInputs(expectedGitCommit) {
     "npm addon contract",
   );
   const nodeRuntime = await readFile(path.join(ROOT, "ait-node", "src", "runtime.js"), "utf8");
-  validateNpmAddonContract(nodeContract, family.family.version);
+  validateNpmAddonContract(nodeContract, nodeVersion, coreBinding.source_commit);
   if (
     nodePackage?.name !== "@wa120/ait-native" ||
-    nodePackage?.version !== family.family.version ||
+    nodePackage?.version !== nodeVersion ||
     nodePackage?.description !== PRODUCT_DESCRIPTION ||
     nodePackage?.homepage !== OFFICIAL_WEBSITE ||
     nodePackage?.bin?.ait !== "bin/ait.mjs" ||
@@ -1913,7 +2061,7 @@ async function validateBuildInputs(expectedGitCommit) {
     JSON.stringify(Object.keys(nodePackage?.optionalDependencies ?? {}).sort()) !==
       JSON.stringify(nodeContract.payloads.map((payload) => payload.package).sort()) ||
     Object.values(nodePackage?.optionalDependencies ?? {}).some(
-      (version) => version !== family.family.version,
+      (version) => version !== nodeVersion,
     ) ||
     ["os", "cpu", "libc", "aitNativeAddon"].some((key) =>
       Object.hasOwn(nodePackage ?? {}, key),
@@ -1970,7 +2118,7 @@ async function validateBuildInputs(expectedGitCommit) {
       fail(`checked-out Git commit ${gitCommit} differs from requested ${expectedGitCommit}`);
     }
   }
-  return { family, mapping, gitCommit };
+  return { family, mapping, gitCommit, pythonDefinition, pythonAuthority };
 }
 
 function run(command, args, cwd = ROOT, extraEnv = {}) {
@@ -2104,24 +2252,31 @@ function commandRows(value, label) {
   return value;
 }
 
-async function publicAdapter(repository, version) {
+async function publicAdapter(repository, version, pythonMetadata) {
   identifier(repository, "release repository");
   const repositoryRoot = path.join(ROOT, repository);
   await directory(repositoryRoot, `${repository} source subtree`);
   const manifestPath = path.join(repositoryRoot, "ait-release.json");
   await regularFile(manifestPath, `${repository} release adapter`);
   const bytes = await readFile(manifestPath);
-  const definition = JSON.parse(bytes.toString("utf8"));
+  const definition = repository === "ait-python" && pythonMetadata ? pythonMetadata : JSON.parse(bytes.toString("utf8"));
   if (
     definition?.schema !== "ait.release.adapter/v1" ||
     typeof definition?.package !== "object" ||
-    definition.package?.version !== version ||
+    definition.package === null || Array.isArray(definition.package) ||
     !Array.isArray(definition?.components) ||
     definition.components.length === 0 ||
     definition.components.length > 64
   ) {
     fail(`${repository} release adapter identity or version is invalid`);
   }
+  if ((repository === "ait-core" && definition.package?.version === "$AIT_RELEASE_VERSION") ||
+      (["ait-server", "ait-runner"].includes(repository) && definition.package?.version === undefined)) {
+    const { validateComponentSourceVersion } = await importRunnerDependencyModule();
+    validateComponentSourceVersion(repositoryRoot, repository, version);
+    definition.package.version = version;
+  }
+  if (definition.package?.version !== version) fail(`${repository} release adapter version differs from its source`);
   const licenseFiles = definition.package.license_files ?? [];
   if (!Array.isArray(licenseFiles) || licenseFiles.length === 0 || licenseFiles.length > 8) {
     fail(`${repository} release adapter must declare bounded license material`);
@@ -2223,7 +2378,7 @@ async function receiptArtifact(source, destination, relative, row) {
 }
 
 async function publicGitComponentReceipt(
-  { family, mapping, gitCommit },
+  { family, mapping, gitCommit, pythonDefinition, pythonAuthority },
   { repository, target, version, outputDirectory },
 ) {
   if (gitCommit === undefined) {
@@ -2240,15 +2395,28 @@ async function publicGitComponentReceipt(
   const familyComponents = family.components.filter(
     (component) => component.source_repository === repository,
   );
+  const { nativeCommitId } = await importRunnerDependencyModule();
+  const sourceId = mappingRow.source_commit ?? mappingRow.source_snapshot;
+  const canonical = Object.hasOwn(mappingRow, "source_commit");
+  const sourceAuthority = canonical ? { source_commit: sourceId } : { source_snapshot: sourceId };
+  const coordinatorAuthority = canonical ? { coordinator_commit: mapping.coordinator_commit } :
+    { coordinator_snapshot: mapping.coordinator_snapshot };
   if (
     familyComponents.length === 0 ||
     familyComponents.some(
-      (component) => component.version !== version || component.source_snapshot !== mappingRow.source_snapshot,
+      (component) =>
+        component.version !== version ||
+        nativeCommitId(component.source_commit ?? component.source_snapshot) !== nativeCommitId(sourceId),
     )
   ) {
     fail(`${repository} version or Snapshot differs from the family manifest`);
   }
-  const { definition, manifestSha256, repositoryRoot } = await publicAdapter(repository, version);
+  let pythonMetadata;
+  if (repository === "ait-python" && pythonDefinition) {
+    const { readPythonReleaseMetadata } = await importRunnerDependencyModule();
+    pythonMetadata = readPythonReleaseMetadata(path.join(ROOT, repository), pythonAuthority);
+  }
+  const { definition, manifestSha256, repositoryRoot } = await publicAdapter(repository, version, pythonMetadata);
   const retired = new Set(["ait-agent", "ait-agent-worker"]);
   const components = selectedPublicComponents(definition, target).filter(component =>
     !retired.has(component.id) || familyComponents.some(row => row.id === component.id));
@@ -2303,7 +2471,7 @@ async function publicGitComponentReceipt(
     PUBLIC_SOURCE_IDENTITY,
     gitCommit,
     repository,
-    mappingRow.source_snapshot,
+    sourceId,
     version,
     target,
     manifestSha256,
@@ -2415,7 +2583,7 @@ async function publicGitComponentReceipt(
     version,
     target,
     git_commit: gitCommit,
-    source_snapshot: mappingRow.source_snapshot,
+    ...sourceAuthority,
     source_mapping_sha256: sha256(await readFile(SOURCE_MAPPING)),
     adapter_manifest_sha256: manifestSha256,
     components: components.map((component) => ({
@@ -2463,9 +2631,8 @@ async function publicGitComponentReceipt(
     release_id: releaseId,
     repo_name: repository,
     version,
-    line: "main",
-    line_name: "main",
-    snapshot_id: mappingRow.source_snapshot,
+    ...(canonical ? { branch: "main", source_commit: sourceId } :
+      { line: "main", line_name: "main", snapshot_id: sourceId }),
     manifest_hash: mappingRow.source_manifest_hash,
     profile: "generic-command",
     package_name: definition.package.name,
@@ -2554,8 +2721,8 @@ async function publicGitComponentReceipt(
       source: "public_git_commit",
       public_source_identity: PUBLIC_SOURCE_IDENTITY,
       git_commit: gitCommit,
-      coordinator_snapshot: mapping.coordinator_snapshot,
-      source_snapshot: mappingRow.source_snapshot,
+      ...coordinatorAuthority,
+      ...sourceAuthority,
       source_manifest_hash: mappingRow.source_manifest_hash,
       source_mapping_path: "ait-monorepo-source.json",
       source_mapping_sha256: sourceMappingSha256,
@@ -2586,7 +2753,7 @@ async function publicGitComponentReceipt(
     contract: "ait.release.component-ci-evidence/v2",
     status: "pass",
     repo_name: repository,
-    source_snapshot: mappingRow.source_snapshot,
+    ...sourceAuthority,
     version,
     target,
     runner: {
@@ -2694,14 +2861,15 @@ async function build({ family, mapping }, skipTests) {
   }
   const npmOutput = path.join(OUTPUT_ROOT, target, "npm");
   await mkdir(npmOutput, { recursive: true });
+  const nodeVersion = familyRepositoryVersion(family, "ait-node");
   const nodeAdapter = path.join(nodeRoot, "release", "release-adapter.mjs");
-  const portableArtifactRelative = `dist/wa120-ait-native-${family.family.version}.tgz`;
+  const portableArtifactRelative = `dist/wa120-ait-native-${nodeVersion}.tgz`;
   let portableArtifact;
   try {
     portableArtifact = JSON.parse(
       runCaptured(
         "node",
-        [nodeAdapter, "build", "portable", family.family.version],
+        [nodeAdapter, "build", "portable", nodeVersion],
         nodeRoot,
       ),
     );
@@ -2740,12 +2908,12 @@ async function build({ family, mapping }, skipTests) {
   run("node", [
     payloadTool, "build",
     "--target", target,
-    "--version", family.family.version,
+    "--version", nodeVersion,
     "--addon", nodeAddon,
     "--out-dir", npmOutput,
   ], nodeRoot);
 
-  await cleanLocalNodeBuildTransients(family.family.version);
+  await cleanLocalNodeBuildTransients(nodeVersion);
   if (mapping.content_sha256 !== (await sourceContentDigest())) {
     fail("local source build changed the public source content");
   }
@@ -2755,7 +2923,8 @@ async function build({ family, mapping }, skipTests) {
     contract: "ait.release.local-source-build/v1",
     family_version: family.family.version,
     family_tag: family.family.tag,
-    coordinator_snapshot: mapping.coordinator_snapshot,
+    ...(Object.hasOwn(mapping, "coordinator_commit") ? { coordinator_commit: mapping.coordinator_commit } :
+      { coordinator_snapshot: mapping.coordinator_snapshot }),
     target,
     source_mapping_sha256: sha256(await readFile(SOURCE_MAPPING)),
     source_content_sha256: mapping.content_sha256,

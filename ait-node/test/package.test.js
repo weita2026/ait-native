@@ -1,18 +1,28 @@
 import assert from "node:assert/strict";
-import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { readCargoPackageVersion } from "../scripts/cargo-version.mjs";
+import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { resolveNativeManifest } from "../scripts/native-build.mjs";
-import { CORE_BINDING_SNAPSHOT } from "../src/contract.js";
+import { syncDerivedManifests } from "../scripts/sync-manifests.mjs";
+import { stageSelectedCore } from "./core-source-fixture.mjs";
+import {
+  CORE_BINDING_COMMIT,
+  CORE_BINDING_SNAPSHOT,
+  PACKAGE_VERSION,
+  readCoreBinding,
+  sameSourceCommit,
+} from "../src/contract.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const VERSION = "1.2.1";
-const CORE_SNAPSHOT = "SNP-674BE8E4539B";
+const VERSION = PACKAGE_VERSION;
+const CORE_SNAPSHOT = CORE_BINDING_SNAPSHOT;
 const PACKAGE_NAME = "@wa120/ait-native";
 const PRODUCT_DESCRIPTION =
-  "AIT is a local-first version control system for teams of coding agents.";
+  "AIT is AI-native version control for agent teams: every agent delivery is verifiable and traceable.";
 const OFFICIAL_WEBSITE = "https://ait-native.dev/";
 const REPOSITORY = {
   type: "git",
@@ -135,8 +145,8 @@ test("platform contract declares one exact addon per target", async () => {
   for (const payload of contract.payloads) {
     assert.deepEqual(Object.keys(payload).sort(), [
       "addon",
+      "binding_commit",
       "binding_repository",
-      "binding_snapshot",
       "component",
       "cpu",
       "libc",
@@ -153,7 +163,7 @@ test("platform contract declares one exact addon per target", async () => {
     assert.equal(payload.component, "ait-node");
     assert.equal(payload.version, VERSION);
     assert.equal(payload.binding_repository, "ait-core");
-    assert.equal(payload.binding_snapshot, CORE_SNAPSHOT);
+    assert.equal(payload.binding_commit, CORE_BINDING_COMMIT);
     assert.equal(payload.license, "Apache-2.0");
     assert.equal(payload.addon, "native/ait_napi.node");
     assert.equal(
@@ -174,9 +184,15 @@ test("source build is locked to the restored ait-core binding", async () => {
   const manifest = await readFile(path.join(ROOT, "ait-external.toml"), "utf8");
   const lock = await readFile(path.join(ROOT, "ait-external.lock"), "utf8");
 
+  assert.equal(readCoreBinding(ROOT).snapshot, CORE_SNAPSHOT);
+  assert.equal(readCoreBinding(ROOT).commit, CORE_BINDING_COMMIT);
   for (const source of [manifest, lock]) {
     assert.match(source, /repository_index = 0/);
-    assert.match(source, new RegExp(`snapshot = "${CORE_SNAPSHOT}"`));
+    assert.doesNotMatch(source, /^\s*version\s*=/m);
+    assert.doesNotMatch(source, /^\s*(?:snapshot|line)\s*=/m);
+    assert.doesNotMatch(source, /SNP-/);
+    assert.match(source, /branch = "main"/);
+    assert.match(source, new RegExp(`commit = "${CORE_BINDING_COMMIT}"`));
     assert.match(source, /path = "rust\/crates\/ait-napi"/);
     assert.match(source, /package = "ait-napi"/);
   }
@@ -210,7 +226,7 @@ test("native build validates the locked external and public monorepo layouts", a
   const build = await readFile(path.join(ROOT, "scripts", "native-build.mjs"), "utf8");
 
   assert.equal(CORE_BINDING_SNAPSHOT, CORE_SNAPSHOT);
-  assert.match(build, /CORE_BINDING_SNAPSHOT/);
+  assert.match(build, /readCoreBinding/);
   assert.match(build, /\.ait-external-marker\.json/);
   assert.match(build, /ait-monorepo-source\.json/);
   assert.match(build, /ait-release-family\.json/);
@@ -222,12 +238,14 @@ test("native build validates the locked external and public monorepo layouts", a
 async function copySourceReader(nodeRoot) {
   await mkdir(path.join(nodeRoot, "scripts"), { recursive: true });
   await mkdir(path.join(nodeRoot, "src"));
-  await writeFile(path.join(nodeRoot, "package.json"), '{"type":"module"}');
+  await copyFile(path.join(ROOT, "package.json"), path.join(nodeRoot, "package.json"));
+  await copyFile(path.join(ROOT, "ait-external.toml"), path.join(nodeRoot, "ait-external.toml"));
   for (const name of ["contract.js", "cli-metadata.js", "errors.js"]) {
     await copyFile(path.join(ROOT, "src", name), path.join(nodeRoot, "src", name));
   }
   const script = path.join(nodeRoot, "scripts", "native-build.mjs");
   await copyFile(path.join(ROOT, "scripts", "native-build.mjs"), script);
+  await copyFile(path.join(ROOT, "scripts", "cargo-version.mjs"), path.join(nodeRoot, "scripts", "cargo-version.mjs"));
   return (await import(pathToFileURL(script).href)).resolveNativeManifest;
 }
 
@@ -259,7 +277,7 @@ test("current public source validation compares source IDs across spellings", as
     components: repositories.map((repository, index) => ({
       id: components[index],
       source_repository: repository,
-      source_snapshot: repository === "ait-core" ? `CMT-${CORE_SNAPSHOT.slice(4)}` : "CMT-000000000001",
+      source_snapshot: repository === "ait-core" ? CORE_BINDING_COMMIT : "CMT-000000000001",
     })),
   };
   const writeMetadata = async () => {
@@ -270,14 +288,38 @@ test("current public source validation compares source IDs across spellings", as
   const source = await resolveFixture();
   assert.equal(source.layout, "public-monorepo");
   assert.equal(await realpath(source.manifestPath), await realpath(coreManifest));
+
+  // Canonical source_commit records work alongside legacy source_snapshot records.
+  mapping.subtrees = mapping.subtrees.map((row) => ({
+    ...row,
+    source_commit: row.source_repository === "ait-core" ? CORE_BINDING_COMMIT : "CMT-000000000001",
+  }));
+  for (const row of mapping.subtrees) delete row.source_snapshot;
+  family.components = family.components.map((component) => ({
+    ...component,
+    source_commit: component.source_repository === "ait-core" ? CORE_BINDING_COMMIT : "CMT-000000000001",
+  }));
+  for (const component of family.components) delete component.source_snapshot;
+  await writeMetadata();
+  assert.equal((await resolveFixture()).layout, "public-monorepo");
+
+  // Conflicting dual keys fail closed.
+  family.components[0].source_snapshot = "SNP-000000000000";
+  await writeMetadata();
+  await assert.rejects(resolveFixture(), /conflicting source_commit and source_snapshot/);
+  delete family.components[0].source_commit;
+
   for (const invalid of ["CMT-000000000000", "CMT-0123456789AZ", "CMT-0123456789A", "0123456789AB"]) {
     family.components[0].source_snapshot = invalid;
     await writeMetadata();
-    await assert.rejects(resolveFixture(), /public family Snapshots differ/);
+    await assert.rejects(
+      resolveFixture(),
+      /public family Snapshots differ|invalid public family ait-core\.source_snapshot/,
+    );
   }
 });
 
-test("the external source reader accepts equivalent SNP and CMT pins without rewriting the lock", async (context) => {
+test("the external source reader accepts canonical commit/branch, legacy snapshot/line, and rejects conflicts or version", async (context) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "ait-node-source-pin-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const resolveFixture = await copySourceReader(root);
@@ -288,19 +330,180 @@ test("the external source reader accepts equivalent SNP and CMT pins without rew
   const marker = path.join(coreRoot, ".ait-external-marker.json");
   const lock = path.join(root, "ait-external.lock");
   const saved = await readFile(path.join(ROOT, "ait-external.lock"), "utf8");
-  const current = `CMT-${CORE_SNAPSHOT.slice(4)}`;
+  const current = CORE_BINDING_COMMIT;
+  const legacyLockBase = saved
+    .replace(/^(?:branch|line) = "main"$/m, 'line = "main"')
+    .replace(/^(?:commit|snapshot) = "(?:CMT|SNP)-[0-9A-F]{12}"$/m, `snapshot = "${CORE_SNAPSHOT}"`);
   for (const [lockId, markerId] of [[CORE_SNAPSHOT, current], [current, CORE_SNAPSHOT]]) {
-    const text = saved.replace(CORE_SNAPSHOT, lockId);
+    const text = legacyLockBase.replace(CORE_SNAPSHOT, lockId);
     await writeFile(lock, text);
     await writeFile(marker, JSON.stringify({
       name: "ait-core", repo_name: "ait-core", repository_index: 0,
-      snapshot: markerId, materialize_to: ".ait-external/ait-core",
+      snapshot: markerId, line: "main", materialize_to: ".ait-external/ait-core",
     }));
     assert.equal((await resolveFixture()).layout, "materialized-external");
     assert.equal(await readFile(lock, "utf8"), text);
+    const staged = await stageSelectedCore(root, path.join(root, `reused-${lockId}`));
+    assert.equal(staged.layout, "materialized-external");
+    assert.equal(await realpath(staged.coreRoot), await realpath(coreRoot));
+    assert.deepEqual(await readFile(path.join(staged.coreRoot, ".ait-external-marker.json")), await readFile(marker));
   }
-  await writeFile(lock, saved.replace(CORE_SNAPSHOT, "CMT-000000000000"));
+  const canonicalLock = legacyLockBase
+    .replace('line = "main"', 'branch = "main"')
+    .replace(`snapshot = "${CORE_SNAPSHOT}"`, `commit = "${current}"`);
+  await writeFile(lock, canonicalLock);
+  await writeFile(marker, JSON.stringify({
+    name: "ait-core", repo_name: "ait-core", repository_index: 0,
+    commit: current, branch: "main", materialize_to: ".ait-external/ait-core",
+  }));
+  assert.equal((await resolveFixture()).layout, "materialized-external");
+
+  // Conflicting dual keys and version field in ait-external.lock fail closed.
+  const insertLockField = (fieldLine) =>
+    canonicalLock.replace("[[node.binding]]", `${fieldLine}\n[[node.binding]]`);
+  await writeFile(lock, insertLockField('snapshot = "SNP-000000000000"'));
+  await assert.rejects(resolveFixture(), /conflicting commit and snapshot/);
+  await writeFile(lock, insertLockField('line = "other"'));
+  await assert.rejects(resolveFixture(), /conflicting branch and line/);
+  await writeFile(lock, insertLockField('version = "9.9.9"'));
+  await assert.rejects(resolveFixture(), /must not declare a version field/);
+
+  await writeFile(lock, canonicalLock.replace(current, "CMT-000000000000"));
   await assert.rejects(resolveFixture(), /node\.snapshot must identify/);
+});
+
+test("single-source contract reader supports canonical CMT, legacy SNP, and installed-package fallback", async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ait-node-contract-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, "lib"), { recursive: true });
+  await copyFile(path.join(ROOT, "package.json"), path.join(root, "package.json"));
+  await copyFile(
+    path.join(ROOT, "lib", "npm-payload-contract.json"),
+    path.join(root, "lib", "npm-payload-contract.json"),
+  );
+
+  // Installed-package fallback when ait-external.toml is absent.
+  const fallback = readCoreBinding(root);
+  assert.equal(fallback.source, "lib/npm-payload-contract.json");
+  assert.equal(fallback.snapshot, CORE_SNAPSHOT);
+  assert.equal(fallback.commit, CORE_BINDING_COMMIT);
+
+  const payloadPath = path.join(root, "lib/npm-payload-contract.json");
+  const currentPayloads = await readFile(payloadPath, "utf8");
+  const historical = JSON.parse(currentPayloads);
+  for (const payload of historical.payloads) {
+    payload.binding_snapshot = `SNP-${payload.binding_commit.slice(4)}`;
+    delete payload.binding_commit;
+  }
+  await writeFile(payloadPath, JSON.stringify(historical));
+  assert.equal(readCoreBinding(root).commit, CORE_BINDING_COMMIT);
+  historical.payloads[0].binding_commit = "CMT-000000000000";
+  await writeFile(payloadPath, JSON.stringify(historical));
+  assert.throws(() => readCoreBinding(root), /conflicting/);
+  await writeFile(payloadPath, currentPayloads);
+
+  // Canonical commit + branch in ait-external.toml.
+  const baseToml = (await readFile(path.join(ROOT, "ait-external.toml"), "utf8"))
+    .replace(/^(?:branch|line) = "main"$/m, 'branch = "main"')
+    .replace(/^(?:commit|snapshot) = "(?:CMT|SNP)-[0-9A-F]{12}"$/m, `commit = "${CORE_BINDING_COMMIT}"`);
+  await writeFile(path.join(root, "ait-external.toml"), baseToml);
+  const canonical = readCoreBinding(root);
+  assert.equal(canonical.source, "ait-external.toml");
+  assert.equal(canonical.commit, CORE_BINDING_COMMIT);
+  assert.equal(canonical.snapshot, CORE_SNAPSHOT);
+  assert.equal(canonical.branch, "main");
+
+  // Negative checks: version field and conflicting dual keys fail closed.
+  const insertTomlField = (fieldLine) =>
+    baseToml.replace("[external.bindings.rust]", `${fieldLine}\n[external.bindings.rust]`);
+  await writeFile(path.join(root, "ait-external.toml"), insertTomlField('version = "9.9.9"'));
+  assert.throws(() => readCoreBinding(root), /must not declare a version field/);
+  await writeFile(path.join(root, "ait-external.toml"), insertTomlField('snapshot = "SNP-000000000000"'));
+  assert.throws(() => readCoreBinding(root), /conflicting commit and snapshot/);
+  await writeFile(path.join(root, "ait-external.toml"), insertTomlField('line = "other"'));
+  assert.throws(() => readCoreBinding(root), /conflicting branch and line/);
+});
+
+test("sync-manifests check passes on repository and detects drift fail-closed", async (context) => {
+  const checked = await syncDerivedManifests(ROOT, { checkOnly: true });
+  assert.equal(checked.status, "ok");
+  assert.equal(checked.version, VERSION);
+  assert.equal(checked.binding_commit, CORE_BINDING_COMMIT);
+
+  const temporary = await mkdtemp(path.join(os.tmpdir(), "ait-node-sync-manifests-"));
+  context.after(() => rm(temporary, { recursive: true, force: true }));
+  const root = path.join(temporary, "ait-node");
+  await mkdir(path.join(root, "lib"), { recursive: true });
+  for (const rel of ["package.json", "ait-external.toml", "ait-external.lock", "ait-release.json", "lib/npm-payload-contract.json"]) {
+    await cp(path.join(ROOT, rel), path.join(root, rel));
+  }
+  const selected = await stageSelectedCore(ROOT, root);
+  const pkg = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
+  pkg.version = "9.9.9";
+  for (const dep of Object.keys(pkg.optionalDependencies)) {
+    pkg.optionalDependencies[dep] = "9.9.9";
+  }
+  await writeFile(path.join(root, "package.json"), `${JSON.stringify(pkg, null, 2)}\n`);
+  await assert.rejects(
+    () => syncDerivedManifests(root, { checkOnly: true }),
+    /derived release manifests drifted/,
+  );
+  const synced = await syncDerivedManifests(root, { checkOnly: false });
+  assert.deepEqual(synced.changed, ["package.json"]);
+  assert.equal((await syncDerivedManifests(root, { checkOnly: true })).version, VERSION);
+  const repaired = JSON.parse(await readFile(path.join(root, "package.json"), "utf8"));
+  assert.equal(repaired.version, VERSION);
+  assert.ok(Object.values(repaired.optionalDependencies).every((version) => version === VERSION));
+  const updatedContract = JSON.parse(await readFile(path.join(root, "lib", "npm-payload-contract.json"), "utf8"));
+  assert.equal(updatedContract.family_version, VERSION);
+  assert.equal(updatedContract.payloads.every((p) => p.binding_commit === CORE_BINDING_COMMIT && !Object.hasOwn(p, "binding_snapshot")), true);
+
+  // Derived labels cannot override the selected Cargo package.
+  const releasePath = path.join(root, "ait-release.json");
+  const release = JSON.parse(await readFile(releasePath, "utf8"));
+  release.package.version = "9.9.9";
+  updatedContract.family_version = "9.9.9";
+  await writeFile(releasePath, JSON.stringify(release));
+  const contractPath = path.join(root, "lib/npm-payload-contract.json");
+  await writeFile(contractPath, JSON.stringify(updatedContract));
+  await assert.rejects(syncDerivedManifests(root, { checkOnly: true }), /drifted/);
+  await syncDerivedManifests(root);
+  assert.equal((await syncDerivedManifests(root, { checkOnly: true })).version, VERSION);
+
+  const validContract = await readFile(contractPath, "utf8");
+  for (const invalid of [
+    { binding_commit: "SNP-000000000000" },
+    { binding_commit: CORE_BINDING_COMMIT, binding_snapshot: "SNP-000000000000" },
+  ]) {
+    const invalidContract = JSON.parse(validContract);
+    Object.assign(invalidContract.payloads[0], invalid);
+    await writeFile(contractPath, JSON.stringify(invalidContract));
+    for (const checkOnly of [false, true]) {
+      await assert.rejects(syncDerivedManifests(root, { checkOnly }), /invalid|conflicting/);
+    }
+  }
+  await writeFile(contractPath, validContract);
+  const wrongContract = JSON.parse(validContract);
+  wrongContract.payloads[0].binding_commit = "CMT-000000000000";
+  await writeFile(contractPath, JSON.stringify(wrongContract));
+  await assert.rejects(syncDerivedManifests(root, { checkOnly: true }), /drifted/);
+  await writeFile(contractPath, validContract);
+
+  // A malformed selected Cargo input fails before any materialized write.
+  const selectedCore = selected.coreRoot;
+  const marker = selected.layout === "materialized-external"
+    ? await readFile(path.join(selectedCore, ".ait-external-marker.json"))
+    : null;
+  await rm(selectedCore, { recursive: true, force: true });
+  const badManifest = path.join(selectedCore, "rust/crates/ait-napi/Cargo.toml");
+  await mkdir(path.dirname(badManifest), { recursive: true });
+  if (marker !== null) await writeFile(path.join(selectedCore, ".ait-external-marker.json"), marker);
+  await writeFile(badManifest, '[package]\nname = "ait-napi"\nversion = "invalid"\n');
+  const before = await readFile(path.join(root, "package.json"));
+  for (const checkOnly of [false, true]) {
+    await assert.rejects(syncDerivedManifests(root, { checkOnly }), /selected Cargo package version/);
+    assert.deepEqual(await readFile(path.join(root, "package.json")), before);
+  }
 });
 
 test("cross-platform CI uses one logical runner and builds the addon first", async () => {
@@ -312,8 +515,29 @@ test("cross-platform CI uses one logical runner and builds the addon first", asy
   const windows = await readFile(path.join(ROOT, "ci", "run.ps1"), "utf8");
   for (const source of [unix, windows]) {
     assert.match(source, /native:build/);
-    assert.match(source, /1\.2\.1/);
+    assert.match(source, /sync-manifests\.mjs.*--check/);
+    assert.match(source, /package\.json/);
     assert.match(source, /ait-external/);
-    assert.doesNotMatch(source, /1\.1\.0-rc\.1(?!\d)/);
+    assert.doesNotMatch(source, /1\.2\.1|1\.1\.0-rc\.1(?!\d)/);
   }
+});
+
+
+test("Cargo version resolution honors workspace inheritance and rejects invalid selected versions", async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ait-node-cargo-version-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const crate = path.join(root, "crate");
+  await mkdir(path.join(crate, "src"), { recursive: true });
+  await writeFile(path.join(crate, "src/lib.rs"), "");
+  const workspace = path.join(root, "Cargo.toml");
+  const manifest = path.join(crate, "Cargo.toml");
+  await writeFile(workspace, '[workspace]\nmembers = ["crate"]\n[workspace.package]\nversion = "9.8.7-rc.2"\n');
+  await writeFile(manifest, '[package]\nname = "ait-napi"\nversion.workspace = true\nedition = "2021"\n');
+  const locked = spawnSync("cargo", ["generate-lockfile", "--offline", "--manifest-path", manifest], { encoding: "utf8" });
+  assert.equal(locked.status, 0, locked.stderr);
+  assert.equal(readCargoPackageVersion(manifest), "9.8.7-rc.2");
+  await writeFile(workspace, '[workspace]\nmembers = ["crate"]\n[workspace.package]\nversion = "invalid"\n');
+  assert.throws(() => readCargoPackageVersion(manifest), /selected Cargo package version/);
+  await writeFile(workspace, '[workspace]\nmembers = ["crate"]\n');
+  assert.throws(() => readCargoPackageVersion(manifest), /selected Cargo package version/);
 });

@@ -24,7 +24,7 @@ fn language_tags_preserve_script_and_region_without_names_or_inference() {
         "en ",
         "a",
         "auto",
-        "中文",
+        crate::test_text::text("invalid_plan_language"),
         "zh_TW",
         "en.UTF-8",
         "en-",

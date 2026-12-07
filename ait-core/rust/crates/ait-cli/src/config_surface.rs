@@ -294,7 +294,7 @@ pub fn config_set_with_team_bootstrap(
     )
 }
 
-fn config_set_with_deployers(
+pub(crate) fn config_set_with_deployers(
     repo: &RepoRuntime,
     request: &ConfigSetRequest,
     mut bootstrap: impl FnMut(&RepoRuntime) -> JsonValue,

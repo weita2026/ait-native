@@ -152,19 +152,37 @@ function validateReceipt() {
   return { receipt, pull };
 }
 
-const releaseId = options['--release-id'] ?? (options['--release-record'] ? JSON.parse(readFileSync(options['--release-record'], 'utf8')).release?.id : undefined);
+const releaseRecord = options['--release-record'] ? JSON.parse(readFileSync(options['--release-record'], 'utf8')) : null;
+const releaseId = options['--release-id'] ?? releaseRecord?.release?.id;
+let componentVersions = releaseRecord?.component_versions ?? releaseRecord?.candidate_authority?.record?.component_versions ?? null;
+if (options['--component-versions-json']) {
+  try { componentVersions = JSON.parse(options['--component-versions-json']); }
+  catch { fail('WinGet --component-versions-json is invalid JSON'); }
+}
+if (componentVersions !== null) {
+  if (typeof componentVersions !== 'object' || Array.isArray(componentVersions)) fail('WinGet component versions must be an object');
+  for (const [key, val] of Object.entries(componentVersions)) {
+    if (!['ait', 'ait-core', 'ait-server', 'ait-runner', 'ait-python', 'ait-node'].includes(key) || !/^\d+\.\d+\.\d+$/.test(val ?? '')) {
+      fail(`WinGet component version is invalid for ${key}`);
+    }
+  }
+}
 if (mode === 'pre-review-dispatch') {
   if (!/^REL-FAM-[0-9A-F]{16}$(?![\s\S])/.test(releaseId ?? '')) fail('Pre-review release identity is required');
   if (!/^[a-f0-9]{40}$/.test(options['--head-sha'] ?? '')) fail('Pre-review expected control commit is required');
   const head = gh(`repos/${releaseRepository}/git/ref/heads/main`);
   if (head.object.sha !== options['--head-sha']) fail('Pre-review control main differs from admitted head');
   const encoded = Buffer.from(JSON.stringify(Object.fromEntries(files.map(file => [file.name,file.contents.toString('base64')])))).toString('base64');
-  const result = spawnSync('gh',['workflow','run','ait-release-winget-pre-review.yml','--repo',releaseRepository,'--ref','main','-f',`version=${version}`,'-f',`release_id=${releaseId}`,'-f',`manifests_b64=${encoded}`],{stdio:'inherit'});
+  const workflowArgs = ['workflow','run','ait-release-winget-pre-review.yml','--repo',releaseRepository,'--ref','main','-f',`version=${version}`,'-f',`release_id=${releaseId}`,'-f',`manifests_b64=${encoded}`];
+  if (componentVersions !== null) {
+    workflowArgs.push('-f', `component_versions_json=${JSON.stringify(componentVersions)}`);
+  }
+  const result = spawnSync('gh',workflowArgs,{stdio:'inherit'});
   process.exit(result.status ?? 1);
 }
 if (mode === 'pre-review-bind') {
   let receipt;
-  try { receipt = verifyPreReview({runId:options['--pre-review-run-id'],releaseId,repository:releaseRepository,version,files}); }
+  try { receipt = verifyPreReview({runId:options['--pre-review-run-id'],releaseId,repository:releaseRepository,version,files,componentVersions}); }
   catch (error) { fail(error.message); }
   writeFileSync(output, JSON.stringify({contract:'ait.release.winget-pre-review-binding/v1',version,...receipt},null,2)+'\n',{flag:'wx',mode:0o600});
   process.exit(0);
@@ -216,7 +234,7 @@ if (existsSync(output)) {
 let preReview;
 try {
   const bound = options['--pre-review-record'] ? JSON.parse(readFileSync(options['--pre-review-record'],'utf8')) : null;
-  preReview = verifyPreReview({runId: options['--pre-review-run-id'] ?? (bound ? String(bound.workflow_run_id) : undefined), releaseId, repository: releaseRepository, version, files});
+  preReview = verifyPreReview({runId: options['--pre-review-run-id'] ?? (bound ? String(bound.workflow_run_id) : undefined), releaseId, repository: releaseRepository, version, files, componentVersions});
 } catch (error) { fail(error.message); }
 
 await verifyPublicAssets();

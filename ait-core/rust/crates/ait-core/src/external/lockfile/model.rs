@@ -169,27 +169,119 @@ impl ExternalLockfile {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternalLockNode {
     pub name: String,
     pub repo_name: String,
     pub repository_index: u32,
     pub remote: String,
     pub line: String,
-    #[serde(
-        deserialize_with = "crate::commit_identity::deserialize_native_commit_id",
-        serialize_with = "crate::commit_identity::serialize_native_commit_id"
-    )]
     pub snapshot: String,
     pub parent_path: String,
     pub materialize_to: String,
     pub license: String,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-
-    #[serde(rename = "binding", default, skip_serializing_if = "Vec::is_empty")]
     pub bindings: Vec<ExternalLockBindingSummary>,
+}
+
+#[derive(Serialize)]
+struct ExternalLockNodeWire<'a> {
+    name: &'a str,
+    repo_name: &'a str,
+    repository_index: u32,
+    remote: &'a str,
+    branch: &'a str,
+    #[serde(serialize_with = "crate::commit_identity::serialize_public_commit_id")]
+    commit: &'a str,
+    parent_path: &'a str,
+    materialize_to: &'a str,
+    license: &'a str,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: &'a Option<String>,
+    #[serde(rename = "binding", default, skip_serializing_if = "slice_is_empty")]
+    bindings: &'a [ExternalLockBindingSummary],
+}
+
+fn slice_is_empty<T>(slice: &&[T]) -> bool {
+    slice.is_empty()
+}
+
+#[derive(Deserialize)]
+struct ExternalLockNodeRaw {
+    name: String,
+    repo_name: String,
+    repository_index: u32,
+    remote: String,
+    #[serde(default)]
+    branch: Option<String>,
+    #[serde(default)]
+    line: Option<String>,
+    #[serde(default)]
+    commit: Option<String>,
+    #[serde(default)]
+    snapshot: Option<String>,
+    parent_path: String,
+    materialize_to: String,
+    license: String,
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(rename = "binding", default)]
+    bindings: Vec<ExternalLockBindingSummary>,
+}
+
+impl Serialize for ExternalLockNode {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        ExternalLockNodeWire {
+            name: &self.name,
+            repo_name: &self.repo_name,
+            repository_index: self.repository_index,
+            remote: &self.remote,
+            branch: &self.line,
+            commit: &self.snapshot,
+            parent_path: &self.parent_path,
+            materialize_to: &self.materialize_to,
+            license: &self.license,
+            version: &self.version,
+            bindings: &self.bindings,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ExternalLockNode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = ExternalLockNodeRaw::deserialize(deserializer)?;
+        let context = format!("lock node {:?}", raw.name);
+        let line = crate::commit_identity::resolve_branch_fields(&context, raw.branch, raw.line)
+            .map_err(serde::de::Error::custom)?;
+        let snapshot = crate::commit_identity::resolve_commit_fields(
+            &context,
+            raw.commit,
+            raw.snapshot,
+            "commit",
+            "snapshot",
+        )
+        .map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            name: raw.name,
+            repo_name: raw.repo_name,
+            repository_index: raw.repository_index,
+            remote: raw.remote,
+            line,
+            snapshot,
+            parent_path: raw.parent_path,
+            materialize_to: raw.materialize_to,
+            license: raw.license,
+            version: raw.version,
+            bindings: raw.bindings,
+        })
+    }
 }
 
 impl ExternalLockNode {
@@ -224,10 +316,10 @@ impl ExternalLockNode {
             lock_node_field(&self.name, "repo_name").as_str(),
         )?;
         require_non_empty(&self.remote, lock_node_field(&self.name, "remote").as_str())?;
-        require_non_empty(&self.line, lock_node_field(&self.name, "line").as_str())?;
+        require_non_empty(&self.line, lock_node_field(&self.name, "branch").as_str())?;
         require_non_empty(
             &self.snapshot,
-            lock_node_field(&self.name, "snapshot").as_str(),
+            lock_node_field(&self.name, "commit").as_str(),
         )?;
         require_non_empty(
             &self.materialize_to,
@@ -274,19 +366,23 @@ impl ExternalLockNode {
             .iter()
             .map(ExternalLockBindingSummary::to_json_value)
             .collect::<Vec<_>>();
-        json!({
+        let commit = crate::commit_identity::public_commit_id(&self.snapshot);
+        let mut payload = json!({
             "name": self.name,
             "repo_name": self.repo_name,
             "repository_index": self.repository_index,
             "remote": self.remote,
-            "line": self.line,
-            "snapshot": self.snapshot,
+            "branch": self.line,
+            "commit": commit.as_ref(),
             "parent_path": self.parent_path,
             "materialize_to": self.materialize_to,
             "license": self.license,
-            "version": self.version,
             "bindings": bindings,
-        })
+        });
+        if let (Some(version), Some(object)) = (&self.version, payload.as_object_mut()) {
+            object.insert("version".to_string(), json!(version));
+        }
+        payload
     }
 }
 
@@ -410,7 +506,9 @@ impl ExternalLockDrift {
             name: node.name.clone(),
             parent_path: node.parent_path.clone(),
             field: None,
-            manifest_value: Some(node.snapshot.clone()),
+            manifest_value: Some(
+                crate::commit_identity::public_commit_id(&node.snapshot).into_owned(),
+            ),
             lock_value: None,
             message: format!(
                 "ait-external.lock is missing direct external {:?}",
@@ -426,7 +524,7 @@ impl ExternalLockDrift {
             parent_path: node.parent_path.clone(),
             field: None,
             manifest_value: None,
-            lock_value: Some(node.snapshot.clone()),
+            lock_value: Some(crate::commit_identity::public_commit_id(&node.snapshot).into_owned()),
             message: format!(
                 "ait-external.lock contains extra direct external {:?}",
                 node.name
@@ -534,7 +632,7 @@ fn compare_node_fields(
         &mut drifts,
         manifest_node,
         lock_node,
-        "line",
+        "branch",
         Some(manifest_node.line.clone()),
         Some(lock_node.line.clone()),
     );
@@ -542,9 +640,9 @@ fn compare_node_fields(
         &mut drifts,
         manifest_node,
         lock_node,
-        "snapshot",
-        Some(manifest_node.snapshot.clone()),
-        Some(lock_node.snapshot.clone()),
+        "commit",
+        Some(crate::commit_identity::public_commit_id(&manifest_node.snapshot).into_owned()),
+        Some(crate::commit_identity::public_commit_id(&lock_node.snapshot).into_owned()),
     );
     compare_field(
         &mut drifts,

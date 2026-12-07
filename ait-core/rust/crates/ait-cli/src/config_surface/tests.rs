@@ -19,7 +19,7 @@ fn mixed_reference_starters_fail_before_config_or_session_deployment() {
         }
         let path = "docs/industries/1_manufacturing.md";
         std::fs::write(temp.path().join(path),
-            "# Factory [plan-ref: industries/manufacturing]\n\n## 首次部署準備\n\n- [Production Planner](../roles/56_Production%20Planner.md)\n- [Process Engineer][engineer]\n\n## Notes\n\n[engineer]: ../roles/55_Process%20Engineer.md\n").unwrap();
+            "# Factory [plan-ref: industries/manufacturing]\n\n## Initial deployment:\n\n- [Production Planner](../roles/56_Production%20Planner.md)\n- [Process Engineer][engineer]\n\n## Notes\n\n[engineer]: ../roles/55_Process%20Engineer.md\n").unwrap();
         let request = crate::agent_harness::agent_harness_plan_sync_request(&repo, path).unwrap();
         let synced = ait_core::plan_sync_execution::execute_plan_sync_command_request_json(
             &request.to_string(),
@@ -95,7 +95,7 @@ fn previous_pristine_industry_upgrades_without_rebinding_its_plan_or_custom_cata
         assert!(dispatch.contains("78 Production Supervisor"));
         assert!(std::fs::read_to_string(temp.path().join(numbered))
             .unwrap()
-            .contains("為可選協調者"));
+            .contains("Newton (role 0) is an optional coordinator."));
         assert_eq!(
             sync(numbered)["results"][0]["plan_id"],
             original["results"][0]["plan_id"]
@@ -193,7 +193,7 @@ fn unresolved_declared_starters_fail_before_enabling_teams() {
     crate::agent_teams::deploy_industry_assets(&repo).unwrap();
     std::fs::write(
         temp.path().join("docs/industries/1_manufacturing.md"),
-        "# Factory [plan-ref: industries/manufacturing]\n\n首次部署準備：角色56及55。\n",
+        "# Factory [plan-ref: industries/manufacturing]\n\nInitial deployment: role 56 and role 55.\n",
     )
     .unwrap();
     let before = std::fs::read(temp.path().join(".ait/config.json")).unwrap();
@@ -211,7 +211,7 @@ fn legacy_industry_migration_retains_custom_content_and_stable_plan_identity() {
     crate::agent_teams::deploy_industry_assets(&repo).unwrap();
     let numbered = temp.path().join("docs/industries/1_manufacturing.md");
     std::fs::remove_file(&numbered).unwrap();
-    let body = "# Local factory [plan-ref: industries/manufacturing]\n\nLOCAL_FACTORY_ONLY\n\n## 派工與稽核\n\nDirect to role 56; authorized supervisor 78.\n";
+    let body = crate::test_text::text("industry_legacy_dispatch_profile");
     let path = "docs/industries/manufacturing.md";
     std::fs::write(temp.path().join(path), body).unwrap();
     let request = crate::agent_harness::agent_harness_plan_sync_request(&repo, path).unwrap();

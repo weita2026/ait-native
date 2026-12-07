@@ -983,12 +983,21 @@ fn fresh_team_default_uses_independent_review_and_real_policy_still_blocks_human
     let selected = tasks.last().unwrap();
     defaults(&fixture, true, "ai_with_human_review");
     let (identity, pin) = seal(&fixture, selected);
-    let config: JsonValue =
-        serde_json::from_slice(&fs::read(fixture.root.join(".ait/config.json")).unwrap()).unwrap();
+    let config_path = fixture.root.join(".ait/config.json");
+    let mut config: JsonValue = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
     assert_eq!(config["default_author_mode"], "ai_with_human_review");
+
+    // Without user_name or a bound Agent session, unnamed workflow finish fails before mutation.
+    let saved_user_name = config["user_name"].clone();
+    config["user_name"] = JsonValue::Null;
+    fs::write(&config_path, config.to_string()).unwrap();
     let missing = finish(&fixture, selected, Some(&pin));
     assert!(!missing.status.success());
-    assert!(result_reader::error_text(&missing).contains("independent Reviewer assignment"));
+    let missing_err = result_reader::error_text(&missing);
+    assert!(
+        missing_err.contains("user_name") || missing_err.contains("--reviewer"),
+        "{missing_err}"
+    );
     {
         let state = fixture.state.lock().unwrap();
         assert_eq!(state.batches[0].manifest["author_mode"], MODE);
@@ -998,8 +1007,30 @@ fn fresh_team_default_uses_independent_review_and_real_policy_still_blocks_human
             .values()
             .all(|row| row["operation"] == "attestation"));
     }
-    fixture.state.lock().unwrap().policy_requires_human = true;
-    let blocked = fixture.finish_output(selected, &pin);
+
+    // Restoring configured user_name allows unnamed caller fallback with reviewer_kind: "bot",
+    // while PACKAGE_HUMAN_REVIEW_REQUIRED still blocks finish until an explicit user approval.
+    config["user_name"] = saved_user_name.clone();
+    fs::write(&config_path, config.to_string()).unwrap();
+    {
+        let mut state = fixture.state.lock().unwrap();
+        state.expected_reviewer = "Fixture initiator";
+        state.policy_requires_human = true;
+    }
+    let mut args = vec![
+        "workflow",
+        "finish",
+        selected,
+        "--apply",
+        "--remote",
+        "origin",
+        "--expected-identity",
+        pin.to_str().unwrap(),
+        "--review-message",
+        REVIEW,
+    ];
+    let blocked = run(&fixture.root, &args);
+    args.clear();
     let value = output_json(&blocked);
     assert_eq!(value["next_action"]["code"], "finish_incomplete", "{value}");
     assert_eq!(value["expected_identity"], identity);
@@ -1009,10 +1040,15 @@ fn fresh_team_default_uses_independent_review_and_real_policy_still_blocks_human
     assert_eq!(state.finishes.len(), 1);
     assert!(state.batches[0].accepted.is_none());
     assert!(state.mappings.is_empty());
-    assert!(state.batches[0]
+    let review_rows: Vec<&JsonValue> = state.batches[0]
         .evidence
         .values()
-        .all(|row| row["operation"] == "attestation" || row["payload"]["reviewer_kind"] == "bot"));
+        .filter(|row| row["operation"] != "attestation")
+        .collect();
+    assert!(!review_rows.is_empty());
+    assert!(review_rows.iter().all(|row| {
+        row["payload"]["reviewer"] == saved_user_name && row["payload"]["reviewer_kind"] == "bot"
+    }));
 }
 
 #[test]

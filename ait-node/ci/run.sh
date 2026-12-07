@@ -61,10 +61,12 @@ if [ ! -f "$external_core/.ait-external-marker.json" ]; then
 fi
 mkdir -p .ait-external
 ln -s "$external_core" .ait-external/ait-core
+package_version=$(node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).version)')
 node scripts/native-build.mjs verify-source
+node scripts/sync-manifests.mjs --check
 bash ci/generate_notice.sh --check
 npm run native:build
 npm test
 npm run check
-node release/release-adapter.mjs build portable 1.2.1
-node release/release-adapter.mjs smoke portable 1.2.1
+node release/release-adapter.mjs build portable "$package_version"
+node release/release-adapter.mjs smoke portable "$package_version"

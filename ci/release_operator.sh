@@ -148,6 +148,9 @@ release_identity_tsv() {
   local family=$1
   jq -er '
     . as $root |
+    def stable_re: "^[0-9]+\\.[0-9]+\\.[0-9]+$";
+    def rc_re: "^[0-9]+\\.[0-9]+\\.[0-9]+-rc\\.[1-9][0-9]*$";
+    def pep440_re: "^[0-9]+\\.[0-9]+\\.[0-9]+(?:rc[1-9][0-9]*)?$";
     .schema == "ait.release.family/v3" and
     .family.name == "ait-native" and
     (.family.channel == "rc" or .family.channel == "stable") and
@@ -159,9 +162,19 @@ release_identity_tsv() {
       ["ait-core", "ait-node", "ait-python", "ait-runner", "ait-server"] and
     ([.components[].source_repository] | unique | sort) ==
       ["ait-core", "ait-node", "ait-python", "ait-runner", "ait-server"] and
-    ([.components[] | select(.id != "ait-python") | .version] | unique) ==
-      [.family.version] and
-    ([.components[] | select(.id == "ait-python") | .version] | length) == 1
+    ([.components[] | select(.id == "ait-python") | .version] | length) == 1 and
+    all(.components[];
+      (.version_scheme // (if .id == "ait-python" then "pep440" else "family" end)) as $scheme |
+      if $scheme == "family" then .version == $root.family.version
+      elif $scheme == "pep440" then .version == ($root.family.version | sub("-rc\\."; "rc"))
+      elif $scheme == "component" then
+        if $root.family.channel == "stable" then (.version | test(stable_re))
+        else (.version | (test(stable_re) or test(rc_re))) end
+      elif $scheme == "component_pep440" then
+        if $root.family.channel == "stable" then (.version | test(stable_re))
+        else (.version | test(pep440_re)) end
+      else false end) and
+    all((.components | group_by(.source_repository))[]; ([.[].version] | unique | length) == 1)
     | if . then
         [
           $root.family.version,
@@ -175,30 +188,35 @@ release_identity_tsv() {
   ' "${family}"
 }
 
+release_component_versions_json() {
+  local family=$1
+  jq -c '
+    [.components[] | {key: .source_repository, value: .version}] |
+    unique_by(.key) | from_entries
+  ' "${family}"
+}
+
 validate_version_identity() {
   local version=$1
   local channel=$2
   local tag=$3
   local python_version=$4
-  local base ordinal expected_python
   [[ ${tag} == "v${version}" ]] || fail 65 'release tag and version differ'
   case "${channel}" in
     rc)
       [[ ${version} =~ ^([0-9]+\.[0-9]+\.[0-9]+)-rc\.([1-9][0-9]*)$ ]] ||
         fail 65 'RC version is not canonical SemVer'
-      base=${BASH_REMATCH[1]}
-      ordinal=${BASH_REMATCH[2]}
-      expected_python=${base}rc${ordinal}
+      [[ ${python_version} =~ ^[0-9]+\.[0-9]+\.[0-9]+(rc[1-9][0-9]*)?$ ]] ||
+        fail 65 'Python version does not match the family channel and version'
       ;;
     stable)
       [[ ${version} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
         fail 65 'stable version is not canonical SemVer'
-      expected_python=${version}
+      [[ ${python_version} =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] ||
+        fail 65 'Python version does not match the family channel and version'
       ;;
     *) fail 65 'release channel must be rc or stable' ;;
   esac
-  [[ ${python_version} == "${expected_python}" ]] ||
-    fail 65 'Python version does not match the family channel and version'
 }
 
 validate_pretag_native_bundle() {
@@ -297,7 +315,17 @@ validate_endpoint_config() {
         immutable_tag: .release.version,
         moving_tag: (if .release.channel == "rc" then "rc" else "latest" end)
       })
-    }
+    } and
+    (if has("component_versions") then
+      (.component_versions | type == "object" and
+        (keys | sort) == ["ait-core", "ait-node", "ait-python", "ait-runner", "ait-server"] and
+        all(.[]; type == "string" and length > 0))
+    else true end) and
+    (if has("prior_component_versions") then
+      (.prior_component_versions | type == "object" and
+        (keys | sort) == ["ait-core", "ait-node", "ait-python", "ait-runner", "ait-server"] and
+        all(.[]; type == "string" and length > 0))
+    else true end)
   ' "${config}" >/dev/null; then
     fail 65 'endpoint configuration differs from the reviewed static and dynamic routes'
   fi
@@ -374,6 +402,16 @@ validate_candidate_config() {
         moving_tag: (if .release.channel == "rc" then "rc" else "latest" end)
       })
     } and
+    (if has("component_versions") then
+      (.component_versions | type == "object" and
+        (keys | sort) == ["ait-core", "ait-node", "ait-python", "ait-runner", "ait-server"] and
+        all(.[]; type == "string" and length > 0))
+    else true end) and
+    (if has("prior_component_versions") then
+      (.prior_component_versions | type == "object" and
+        (keys | sort) == ["ait-core", "ait-node", "ait-python", "ait-runner", "ait-server"] and
+        all(.[]; type == "string" and length > 0))
+    else true end) and
     .mutation == {
       artifact_rebuild: false,
       component_rebuild: false,
@@ -767,6 +805,11 @@ case "${mode}" in
     qualification_artifact_id=$(jq -er '.workflow.artifact_id' "${qualification}")
     qualification_artifact_digest=$(jq -er '.workflow.artifact_digest' "${qualification}")
     qualification_evidence_sha=$(jq -er '.workflow.evidence_sha256' "${qualification}")
+    component_versions=$(release_component_versions_json "${family}")
+    prior_component_versions=null
+    if prior_family_json=$(git -C "${source_root}" show "${qualified_commit}:ait-release-family.json" 2>/dev/null); then
+      prior_component_versions=$(jq -c '[.components[] | {key: .source_repository, value: .version}] | unique_by(.key) | from_entries' <<<"${prior_family_json}" 2>/dev/null || echo null)
+    fi
     jq -S -n \
       --arg repository 'weita2026/ait-native' \
       --arg version "${version}" \
@@ -783,6 +826,8 @@ case "${mode}" in
       --argjson qualification_run_id "${qualification_run_id}" \
       --argjson qualification_run_attempt "${qualification_run_attempt}" \
       --argjson qualification_artifact_id "${qualification_artifact_id}" \
+      --argjson component_versions "${component_versions}" \
+      --argjson prior_component_versions "${prior_component_versions}" \
       --slurpfile delta "${delta}" '
         {
           contract: "ait.release.operator.pre-tag-admission/v1",
@@ -795,6 +840,7 @@ case "${mode}" in
             tag: $tag,
             source_commit: $release_commit
           },
+          component_versions: $component_versions,
           qualification: {
             source_commit: $qualified_commit,
             workflow_run_id: $qualification_run_id,
@@ -817,7 +863,7 @@ case "${mode}" in
             registry_write: false,
             endpoint_repository_write: false
           }
-        }
+        } + (if $prior_component_versions != null then {prior_component_versions: $prior_component_versions} else {} end)
       ' >"${output}"
     printf '%s\n' "${output}"
     ;;
@@ -874,16 +920,17 @@ case "${mode}" in
     node "${build_entrypoint}" --validate-only --git-commit "${source_commit}" >/dev/null
     family_sha=$(sha256_file "${family}")
     mapping_sha=$(sha256_file "${mapping}")
-    coordinator_snapshot=$(jq -er '.coordinator_snapshot | select(test("^SNP-[0-9A-F]{12}$"))' "${mapping}")
+    coordinator_key=$(jq -er 'if has("coordinator_commit") then "coordinator_commit" else "coordinator_snapshot" end' "${mapping}")
+    coordinator_id=$(jq -er --arg key "${coordinator_key}" '.[$key]' "${mapping}")
     jq -e \
       --arg version "${version}" \
       --arg tag "${tag}" \
-      --arg snapshot "${coordinator_snapshot}" \
+      --arg coordinator_key "${coordinator_key}" --arg coordinator_id "${coordinator_id}" \
       --arg family_sha "${family_sha}" '
         .schema == "ait.release.monorepo-source/v1" and
         .public_source_identity == "weita2026/ait-native" and
         .family_version == $version and .family_tag == $tag and
-        .coordinator_snapshot == $snapshot and
+        .[$coordinator_key] == $coordinator_id and
         .family_manifest_sha256 == $family_sha and
         (.subtrees | length) == 5 and
         .git_commit_created == false and .public_publish == false
@@ -932,6 +979,8 @@ case "${mode}" in
     qualification_artifact_id=$(jq -er '.qualification.artifact_id' "${admission}")
     delta_sha=$(jq -er '.delta.sha256' "${admission}")
     admission_b64=$(base64 <"${admission}" | tr -d '\r\n')
+    component_versions=$(release_component_versions_json "${family}")
+    prior_component_versions=$(jq -c '.prior_component_versions // null' "${admission}")
     jq -S -n \
       --arg version "${version}" \
       --arg channel "${channel}" \
@@ -939,7 +988,7 @@ case "${mode}" in
       --arg tag "${tag}" \
       --arg repository "${repository}" \
       --arg source_commit "${source_commit}" \
-      --arg coordinator_snapshot "${coordinator_snapshot}" \
+      --arg coordinator_key "${coordinator_key}" --arg coordinator_id "${coordinator_id}" \
       --arg family_sha "${family_sha}" \
       --arg mapping_sha "${mapping_sha}" \
       --arg admission_sha "${admission_sha}" \
@@ -948,6 +997,8 @@ case "${mode}" in
       --arg admission_b64 "${admission_b64}" \
       --arg prior_version "${prior_version}" \
       --arg prior_python_version "${prior_python_version}" \
+      --argjson component_versions "${component_versions}" \
+      --argjson prior_component_versions "${prior_component_versions}" \
       --argjson qualification_run_id "${qualification_run_id}" \
       --argjson qualification_artifact_id "${qualification_artifact_id}" \
       --argjson dispatch "${dispatch}" '
@@ -961,10 +1012,11 @@ case "${mode}" in
             tag: $tag,
             repository: $repository,
             source_commit: $source_commit,
-            coordinator_snapshot: $coordinator_snapshot,
+            ($coordinator_key): $coordinator_id,
             family_manifest_sha256: $family_sha,
             source_mapping_sha256: $mapping_sha
           },
+          component_versions: $component_versions,
           pre_rc_admission: {
             admission_sha256: $admission_sha,
             qualified_source_commit: $qualified_commit,
@@ -981,7 +1033,7 @@ case "${mode}" in
             workflow: "ait-release-component-receipts.yml",
             ref: "main",
             inputs: {
-              coordinator_snapshot: $coordinator_snapshot,
+              ($coordinator_key): $coordinator_id,
               source_commit: $source_commit,
               pre_tag_admission_sha256: $admission_sha,
               pre_tag_admission_b64: $admission_b64
@@ -995,7 +1047,7 @@ case "${mode}" in
             artifact_rebuild: false,
             ait_remote_release_activation: false
           }
-        }
+        } + (if $prior_component_versions != null then {prior_component_versions: $prior_component_versions} else {} end)
       ' >"${output}"
     if [[ ${dispatch} == true ]]; then
       require_result_handoff
@@ -1034,7 +1086,17 @@ case "${mode}" in
       .contract == "ait.release.operator.prepare/v3" and
       .status == "ready_for_component_receipts" and
       (.release.source_commit | test("^[0-9a-f]{40}$")) and
-      (.release.coordinator_snapshot | test("^SNP-[0-9A-F]{12}$")) and
+      (if (.release.version | split("-")[0] | split(".") | map(tonumber)) > [1, 2, 1] then
+        (.release | (has("coordinator_snapshot") | not) and
+          ((.coordinator_commit // "") | test("^CMT-[0-9A-F]{12}$"))) and
+        .receipt_dispatch.inputs.coordinator_commit == .release.coordinator_commit and
+        (.receipt_dispatch.inputs | has("coordinator_snapshot") | not)
+      else
+        (.release | (has("coordinator_commit") | not) and
+          ((.coordinator_snapshot // "") | test("^SNP-[0-9A-F]{12}$"))) and
+        .receipt_dispatch.inputs.coordinator_snapshot == .release.coordinator_snapshot and
+        (.receipt_dispatch.inputs | has("coordinator_commit") | not)
+      end) and
       (.pre_rc_admission.admission_sha256 | test("^[0-9a-f]{64}$")) and
       (.pre_rc_admission.qualified_source_commit | test("^[0-9a-f]{40}$")) and
       (.pre_rc_admission.qualification_workflow_run_id | type == "number" and . > 0 and floor == .) and
@@ -1087,7 +1149,9 @@ case "${mode}" in
     python_version=$(jq -er '.release.python_version' "${prepare}")
     tag=$(jq -er '.release.tag' "${prepare}")
     source_commit=$(jq -er '.release.source_commit' "${prepare}")
-    coordinator_snapshot=$(jq -er '.release.coordinator_snapshot' "${prepare}")
+    coordinator_key=$(jq -er '.release | if has("coordinator_commit") then "coordinator_commit" else "coordinator_snapshot" end' "${prepare}")
+    coordinator_id=$(jq -er --arg key "${coordinator_key}" '.release[$key]' "${prepare}")
+    coordinator_snapshot=SNP-${coordinator_id#*-}
     family_sha=$(jq -er '.release.family_manifest_sha256' "${prepare}")
     mapping_sha=$(jq -er '.release.source_mapping_sha256' "${prepare}")
     admission_sha=$(jq -er '.pre_rc_admission.admission_sha256' "${prepare}")
@@ -1120,48 +1184,76 @@ case "${mode}" in
     jq -e \
       --arg release_id "${release_id}" --arg version "${version}" \
       --arg channel "${channel}" --arg tag "${tag}" \
+      --arg coordinator_key "${coordinator_key}" --arg coordinator_id "${coordinator_id}" \
       --arg snapshot "${coordinator_snapshot}" --arg family_sha "${family_sha}" '
         .contract == "ait.release.family.candidate/v1" and
         .release_id == $release_id and .version == $version and
         .channel == $channel and .tag == $tag and
-        (if has("commit_id") then
+        (if $coordinator_key == "coordinator_commit" then
+          .commit_id == $coordinator_id and .branch == "main" and
+          (has("snapshot_id") or has("line") or has("line_name") | not)
+        elif has("commit_id") then
           (has("snapshot_id") | not) and .commit_id == ($snapshot | sub("^SNP-"; "CMT-"))
         else .snapshot_id == $snapshot end) and
         .family_manifest_sha256 == $family_sha
       ' "${candidate}" >/dev/null || fail 65 'family dossier candidate differs from preparation'
     jq -e \
       --arg version "${version}" --arg tag "${tag}" \
-      --arg snapshot "${coordinator_snapshot}" --arg family_sha "${family_sha}" '
+      --arg coordinator_key "${coordinator_key}" --arg coordinator_id "${coordinator_id}" --arg family_sha "${family_sha}" '
         .schema == "ait.release.monorepo-source/v1" and
         .family_version == $version and .family_tag == $tag and
-        .coordinator_snapshot == $snapshot and .family_manifest_sha256 == $family_sha
+        .[$coordinator_key] == $coordinator_id and
+        (if $coordinator_key == "coordinator_commit" then has("coordinator_snapshot") | not
+         else has("coordinator_commit") | not end) and .family_manifest_sha256 == $family_sha
       ' "${source_mapping}" >/dev/null || fail 65 'family dossier source mapping differs from preparation'
     [[ $(sha256_file "${source_mapping}") == "${mapping_sha}" ]] ||
       fail 65 'family dossier source mapping digest differs from preparation'
     jq -e \
       --arg repository "${repository}" --arg commit "${source_commit}" \
-      --arg control_commit "${control_commit}" --arg snapshot "${coordinator_snapshot}" \
+      --arg control_commit "${control_commit}" --arg coordinator_key "${coordinator_key}" --arg coordinator_id "${coordinator_id}" \
       --arg mapping_sha "${mapping_sha}" '
         .contract == "ait.release.public-git-source/v1" and .status == "ready" and
         .public_source_identity == $repository and .git_commit == $commit and
         .workflow_control_commit == $control_commit and
-        .coordinator_snapshot == $snapshot and .mapping_sha256 == $mapping_sha and
+        .[$coordinator_key] == $coordinator_id and
+        (if $coordinator_key == "coordinator_commit" then has("coordinator_snapshot") | not
+         else has("coordinator_commit") | not end) and .mapping_sha256 == $mapping_sha and
         .registry_write == false and .public_publish == false
       ' "${source_evidence}" >/dev/null || fail 65 'public source evidence differs from the selected workflow run'
     jq -e \
       --arg release_id "${release_id}" --arg version "${version}" \
-      --arg channel "${channel}" --arg tag "${tag}" --arg snapshot "${coordinator_snapshot}" '
+      --arg channel "${channel}" --arg tag "${tag}" --arg snapshot "${coordinator_snapshot}" \
+      --arg coordinator_key "${coordinator_key}" --arg coordinator_id "${coordinator_id}" \
+      --slurpfile source_mapping "${source_mapping}" '
         .contract == "ait.release.family.frozen/v1" and
         .release_id == $release_id and .version == $version and
-        .channel == $channel and .tag == $tag and .snapshot_id == $snapshot and
+        .channel == $channel and .tag == $tag and
+        (if $coordinator_key == "coordinator_commit" then
+          ($source_mapping[0].subtrees | INDEX(.source_repository)) as $sources |
+          .commit_id == $coordinator_id and .branch == "main" and
+          (has("snapshot_id") or has("line") or has("line_name") | not) and
+          (.component_receipts | type == "array") and
+          ([.component_receipts[].repo_name] | unique) == ($sources | keys) and
+          all(.component_receipts[];
+            ((.source_commit // "") | test("^CMT-[0-9A-F]{12}$")) and
+            (has("snapshot_id") or has("commit_id") or has("source_snapshot") | not) and
+            .source_commit == $sources[.repo_name].source_commit)
+        else
+          .snapshot_id == $snapshot and (has("commit_id") | not)
+        end) and
         .promotion.authorized == false and .promotion.registry_write == false
       ' "${frozen_manifest}" >/dev/null || fail 65 'frozen family manifest differs from preparation'
     jq -e \
       --arg release_id "${release_id}" --arg version "${version}" \
-      --arg channel "${channel}" --arg tag "${tag}" '
+      --arg channel "${channel}" --arg tag "${tag}" \
+      --arg coordinator_key "${coordinator_key}" --arg coordinator_id "${coordinator_id}" '
         .contract == "ait.release.family.promotion/v1" and
         .release_id == $release_id and .version == $version and
         .channel == $channel and .tag == $tag and
+        (if $coordinator_key == "coordinator_commit" then
+          .commit_id == $coordinator_id and .branch == "main" and
+          (has("snapshot_id") or has("line") or has("line_name") | not)
+        else true end) and
         .status == "ready_for_protected_ci" and
         .authorization.required == true and .authorization.granted == false and
         .mutation.performed == false and .mutation.registry_write == false
@@ -1268,7 +1360,8 @@ case "${mode}" in
             registry_write: false,
             tag_write: false
           }
-        }
+        } + (if $prepare_record[0].component_versions? != null then {component_versions: $prepare_record[0].component_versions} else {} end)
+          + (if $prepare_record[0].prior_component_versions? != null then {prior_component_versions: $prepare_record[0].prior_component_versions} else {} end)
       ' >"${candidate_authority}"
     validate_candidate_config "${candidate_authority}" "${release_id}"
     candidate_authority_sha=$(sha256_file "${candidate_authority}")
@@ -1337,7 +1430,8 @@ case "${mode}" in
             artifact_rebuild: false,
             ait_remote_release_activation: false
           }
-        }
+        } + (if $prepare_record[0].component_versions? != null then {component_versions: $prepare_record[0].component_versions} else {} end)
+          + (if $prepare_record[0].prior_component_versions? != null then {prior_component_versions: $prepare_record[0].prior_component_versions} else {} end)
       ' >"${output}"
     if [[ ${dispatch} == true ]]; then
       require_result_handoff
@@ -1529,7 +1623,8 @@ case "${mode}" in
             registry_write: false,
             tag_write: false
           }
-        }
+        } + (if $r.component_versions? != null then {component_versions: $r.component_versions} else {} end)
+          + (if $r.prior_component_versions? != null then {prior_component_versions: $r.prior_component_versions} else {} end)
       ' >"${output}"
     printf '%s\n' "${output}"
     ;;
@@ -1829,7 +1924,8 @@ case "${mode}" in
               moving_tag: (if $r.release.channel == "rc" then "rc" else "latest" end)
             })
           }
-        }
+        } + (if $r.candidate_authority.record.component_versions? != null then {component_versions: $r.candidate_authority.record.component_versions} else {} end)
+          + (if $r.candidate_authority.record.prior_component_versions? != null then {prior_component_versions: $r.candidate_authority.record.prior_component_versions} else {} end)
       ' >"${output}"
     validate_endpoint_config "${output}" "${release_id}"
     if [[ ${dispatch} == true ]]; then

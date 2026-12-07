@@ -8,6 +8,10 @@ mod main_app;
 pub use main_app::{entry, entry_with_args};
 
 #[cfg(test)]
+#[path = "../../../test_text.rs"]
+pub(crate) mod test_text;
+
+#[cfg(test)]
 #[path = "../../../test_support.rs"]
 mod workspace_test_support;
 

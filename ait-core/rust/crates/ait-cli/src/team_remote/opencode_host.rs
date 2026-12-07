@@ -276,6 +276,17 @@ impl OpenCodeHost {
         let project = text(&value["data"], "projectID")?.to_owned();
         Ok(Self { service, project })
     }
+    /// Verified read-only contacts caller without asserting target repository placement.
+    pub(crate) fn for_contacts_caller(
+        file: &Path,
+        session: &str,
+    ) -> Result<(Self, PathBuf), SessionError> {
+        let service = Service::read(file)?;
+        let value = service.request("GET", &session_path(session)?, None)?;
+        let caller_dir = verify_session_identity(&value["data"], session)?;
+        let project = text(&value["data"], "projectID")?.to_owned();
+        Ok((Self { service, project }, caller_dir))
+    }
     pub(crate) fn from_scope(scope: &str) -> Result<Self, SessionError> {
         let fields: Vec<_> = scope.split('\n').collect();
         let ["opencode", file, id, project] = fields.as_slice() else {
@@ -322,12 +333,35 @@ impl OpenCodeHost {
         session: &str,
         root: &Path,
     ) -> Result<Vec<JsonValue>, SessionError> {
+        self.shells_with_scope(session, Some(root), None)
+    }
+    pub(crate) fn contacts_shells(
+        &self,
+        session: &str,
+        caller_dir: &Path,
+    ) -> Result<Vec<JsonValue>, SessionError> {
+        self.shells_with_scope(session, None, Some(caller_dir))
+    }
+    fn shells_with_scope(
+        &self,
+        session: &str,
+        target_root: Option<&Path>,
+        expected_dir: Option<&Path>,
+    ) -> Result<Vec<JsonValue>, SessionError> {
         let info = self.service.request("GET", &session_path(session)?, None)?;
-        verify_placement(&info["data"], session, root)?;
+        let caller_dir = if let Some(root) = target_root {
+            verify_placement(&info["data"], session, root)?;
+            PathBuf::from(text(&info["data"]["location"], "directory")?)
+        } else {
+            verify_session_identity(&info["data"], session)?
+        };
+        if expected_dir.is_some_and(|dir| caller_dir != dir) {
+            return Err(SessionError::IdentityMismatch);
+        }
         if info["data"]["projectID"] != self.project.as_str() {
             return Err(SessionError::IdentityMismatch);
         }
-        let directory = text(&info["data"]["location"], "directory")?;
+        let directory = caller_dir.to_str().ok_or(SessionError::IdentityMismatch)?;
         let mut url = self
             .service
             .url
@@ -447,19 +481,22 @@ fn session_path(id: &str) -> Result<String, SessionError> {
     }
     Ok(format!("/api/session/{id}"))
 }
-fn verify_placement(info: &JsonValue, session: &str, root: &Path) -> Result<(), SessionError> {
+fn verify_session_identity(info: &JsonValue, session: &str) -> Result<PathBuf, SessionError> {
     if info["id"] != session || !info["time"].is_object() || !info["time"]["archived"].is_null() {
         return Err(SessionError::Rejected(
             "Native OpenCode session is missing, archived or differs".into(),
         ));
     }
-    let directory = text(&info["location"], "directory")?;
-    let observed = crate::runtime::RepoRuntime::discover_from_path(Path::new(directory))
+    text(info, "projectID")?;
+    Ok(PathBuf::from(text(&info["location"], "directory")?))
+}
+fn verify_placement(info: &JsonValue, session: &str, root: &Path) -> Result<(), SessionError> {
+    let directory = verify_session_identity(info, session)?;
+    let observed = crate::runtime::RepoRuntime::discover_from_path(&directory)
         .map_err(|_| SessionError::IdentityMismatch)?;
     if observed.authoritative_repo_root() != root {
         return Err(SessionError::IdentityMismatch);
     }
-    text(info, "projectID")?;
     Ok(())
 }
 

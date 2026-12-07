@@ -116,16 +116,16 @@ jq -n --arg family_sha "${family_sha}" '
   {
     schema: "ait.release.monorepo-source/v1",
     public_source_identity: "weita2026/ait-native",
-    coordinator_snapshot: "SNP-ABCDEF123456",
+    coordinator_commit: "CMT-ABCDEF123456",
     family_version: "1.2.3-rc.4",
     family_tag: "v1.2.3-rc.4",
     family_manifest_sha256: $family_sha,
     subtrees: [
-      {source_repository: "ait-core", source_snapshot: "SNP-111111111111"},
-      {source_repository: "ait-node", source_snapshot: "SNP-222222222222"},
-      {source_repository: "ait-python", source_snapshot: "SNP-333333333333"},
-      {source_repository: "ait-runner", source_snapshot: "SNP-444444444444"},
-      {source_repository: "ait-server", source_snapshot: "SNP-555555555555"}
+      {source_repository: "ait-core", source_commit: "CMT-111111111111"},
+      {source_repository: "ait-node", source_commit: "CMT-222222222222"},
+      {source_repository: "ait-python", source_commit: "CMT-333333333333"},
+      {source_repository: "ait-runner", source_commit: "CMT-444444444444"},
+      {source_repository: "ait-server", source_commit: "CMT-555555555555"}
     ],
     git_commit_created: false,
     public_publish: false
@@ -483,7 +483,8 @@ jq -e --arg commit "${source_commit}" '
   .pre_rc_admission.release_commit_untagged == true and
   .pre_rc_admission.qualification_workflow_run_id == 90 and
   .prior_release == {version: "1.2.3-rc.4", python_version: "1.2.3rc4"} and
-  .receipt_dispatch.inputs.coordinator_snapshot == "SNP-ABCDEF123456" and
+  .receipt_dispatch.inputs.coordinator_commit == "CMT-ABCDEF123456" and
+  (.receipt_dispatch.inputs | has("coordinator_snapshot") | not) and
   .receipt_dispatch.inputs.pre_tag_admission_sha256 ==
     .pre_rc_admission.admission_sha256 and
   (.receipt_dispatch.inputs.pre_tag_admission_b64 | test("^[A-Za-z0-9+/=]+$")) and
@@ -569,7 +570,7 @@ jq -n --arg commit "${source_commit}" --arg control "${control_commit}" \
     public_source_identity: "weita2026/ait-native",
     git_commit: $commit,
     workflow_control_commit: $control,
-    coordinator_snapshot: "SNP-ABCDEF123456",
+    coordinator_commit: "CMT-ABCDEF123456",
     mapping_sha256: $mapping_sha,
     registry_write: false,
     public_publish: false
@@ -582,7 +583,8 @@ jq -n --arg family_sha "${family_sha}" '
     version: "1.2.3-rc.5",
     channel: "rc",
     tag: "v1.2.3-rc.5",
-    snapshot_id: "SNP-ABCDEF123456",
+    commit_id: "CMT-ABCDEF123456",
+    branch: "main",
     family_manifest_sha256: $family_sha
   }
 ' >"${dossier}/ait-release.candidate.json"
@@ -593,19 +595,23 @@ jq -n '
     version: "1.2.3-rc.5",
     channel: "rc",
     tag: "v1.2.3-rc.5",
+    commit_id: "CMT-ABCDEF123456",
+    branch: "main",
     status: "ready_for_protected_ci",
     authorization: {required: true, granted: false},
     mutation: {performed: false, registry_write: false}
   }
 ' >"${dossier}/ait-release.promotion.json"
-jq -n '
+jq -n --slurpfile source_mapping "${dossier}/ait-monorepo-source.json" '
   {
     contract: "ait.release.family.frozen/v1",
     release_id: "REL-FAM-0123456789ABCDEF",
     version: "1.2.3-rc.5",
     channel: "rc",
     tag: "v1.2.3-rc.5",
-    snapshot_id: "SNP-ABCDEF123456",
+    commit_id: "CMT-ABCDEF123456",
+    branch: "main",
+    component_receipts: ($source_mapping[0].subtrees | map({repo_name: .source_repository, source_commit})),
     promotion: {authorized: false, registry_write: false}
   }
 ' >"${dossier}/frozen/ait-release-family.manifest.json"
@@ -667,25 +673,32 @@ jq -e '
   ([.mutation[]] | all(. == false))
 ' "${receipts}" >/dev/null
 
-compact_dossier=${temporary_root}/dossier-compact
-cp -R "${dossier}" "${compact_dossier}"
-compact_candidate=${compact_dossier}/ait-release.candidate.json
-jq '.commit_id = (.snapshot_id | sub("^SNP-"; "CMT-")) | del(.snapshot_id)' \
-  "${dossier}/ait-release.candidate.json" >"${compact_candidate}"
-compact_receipts=${temporary_root}/compact-receipts.json
-"${operator}" bind-receipts \
-  --prepare "${prepare}" --run-record "${receipt_run}" --artifact-record "${receipt_artifact}" \
-  --dossier-root "${compact_dossier}" --output "${compact_receipts}" >/dev/null
-cmp "${receipts}" "${compact_receipts}"
+invalid_dossier=${temporary_root}/dossier-invalid
+cp -R "${dossier}" "${invalid_dossier}"
 for projection in \
-  '.commit_id = "CMT-111111111111" | del(.snapshot_id)' \
-  '.commit_id = .snapshot_id | del(.snapshot_id)' \
-  '.commit_id = (.snapshot_id | sub("^SNP-"; "CMT-"))'; do
-  jq "${projection}" "${dossier}/ait-release.candidate.json" >"${compact_candidate}"
+  '.commit_id = "CMT-111111111111"' \
+  '.commit_id = "SNP-ABCDEF123456"' \
+  '.snapshot_id = "SNP-ABCDEF123456"' \
+  'del(.branch)' \
+  '.branch = "other"'; do
+  jq "${projection}" "${dossier}/ait-release.candidate.json" >"${invalid_dossier}/ait-release.candidate.json"
   expect_failure invalid-family-commit "${operator}" bind-receipts \
     --prepare "${prepare}" --run-record "${receipt_run}" --artifact-record "${receipt_artifact}" \
-    --dossier-root "${compact_dossier}" --output "${temporary_root}/invalid-family-commit.json"
+    --dossier-root "${invalid_dossier}" --output "${temporary_root}/invalid-family-commit.json"
   grep -F 'family dossier candidate differs from preparation' "${temporary_root}/invalid-family-commit.stderr" >/dev/null
+done
+cp "${dossier}/ait-release.candidate.json" "${invalid_dossier}/ait-release.candidate.json"
+for projection in \
+  '.snapshot_id = "SNP-ABCDEF123456" | del(.commit_id, .branch)' \
+  '.component_receipts[0].source_commit = "CMT-999999999999"' \
+  '.component_receipts[0].snapshot_id = "SNP-111111111111"' \
+  '.component_receipts |= .[1:]'; do
+  jq "${projection}" "${dossier}/frozen/ait-release-family.manifest.json" \
+    >"${invalid_dossier}/frozen/ait-release-family.manifest.json"
+  expect_failure invalid-frozen-commit "${operator}" bind-receipts \
+    --prepare "${prepare}" --run-record "${receipt_run}" --artifact-record "${receipt_artifact}" \
+    --dossier-root "${invalid_dossier}" --output "${temporary_root}/invalid-frozen-commit.json"
+  grep -F 'frozen family manifest differs from preparation' "${temporary_root}/invalid-frozen-commit.stderr" >/dev/null
 done
 
 jq '.id = 999' "${receipt_run}" >"${temporary_root}/wrong-run.json"
@@ -1407,6 +1420,18 @@ const published = path.join(scope, 'published.json');
 run(operator, ['status', '--config', endpointFile, '--run-record', path.join(temporary, 'endpoint-run.json'),
   '--artifact-record', path.join(temporary, 'endpoint-artifact.json'), '--evidence-root', evidence, '--output', published]);
 assert.equal(read(published).prepublication.clean_host_rows, 24);
+
+// Mixed-version BOM (family=1.2.2, ait-server/ait-runner=1.2.1) config validation
+const bomConfig = read(endpointFile);
+bomConfig.release = { ...bomConfig.release, version: '1.2.2', python_version: '1.2.2', channel: 'stable', tag: 'v1.2.2' };
+bomConfig.pre_tag_qualification.clean_host_rows = 32;
+bomConfig.endpoints.oci.immutable_tag = '1.2.2';
+bomConfig.component_versions = { 'ait-core': '1.2.2', 'ait-node': '1.2.2', 'ait-python': '1.2.2', 'ait-server': '1.2.1', 'ait-runner': '1.2.1' };
+bomConfig.prior_component_versions = { 'ait-core': '1.2.1', 'ait-node': '1.2.1', 'ait-python': '1.2.1', 'ait-server': '1.2.1', 'ait-runner': '1.2.1' };
+const bomConfigFile = path.join(scope, 'bom-endpoints.json'); json(bomConfigFile, bomConfig);
+run(operator, ['validate-config', '--config', bomConfigFile]);
+bomConfig.component_versions = { 'ait-core': '1.2.2' }; json(bomConfigFile, bomConfig);
+run(operator, ['validate-config', '--config', bomConfigFile], 1);
 SCOPED_OPERATOR_TEST
 
 printf 'release operator contract: pass\n'

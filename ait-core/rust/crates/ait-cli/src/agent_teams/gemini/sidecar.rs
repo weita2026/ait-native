@@ -267,17 +267,24 @@ fn install_sidecar_config(home_root: &Path, sidecar_bin: &Path) -> Result<(), St
 /// Automatically install/enable the Antigravity Desktop sidecar when `caller`
 /// is verified as Antigravity Desktop, then probe `bridge.sock`.
 pub(crate) fn setup_for_caller(caller: &super::Caller) -> Option<JsonValue> {
-    if !is_antigravity_desktop(caller) {
-        return None;
-    }
     let home = std::env::var_os("HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
+    setup_for_caller_in_home(caller, home.as_deref())
+}
+
+pub(crate) fn setup_for_caller_in_home(
+    caller: &super::Caller,
+    home_root: Option<&Path>,
+) -> Option<JsonValue> {
+    if !is_antigravity_desktop(caller) {
+        return None;
+    }
     let current_exe = std::env::current_exe().ok();
     let path_env = std::env::var_os("PATH");
     Some(install_and_probe(
         &caller.app_data_dir,
-        home.as_deref(),
+        home_root,
         current_exe.as_deref(),
         path_env.as_deref(),
         probe_health,

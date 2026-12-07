@@ -114,6 +114,13 @@ test('compiled Rust N-API and PyO3 controls, inventory and changed output agree'
     record('node', addon, root, ['cliTaskFinish', { task_id: task, local: true }], nodeRetry);
     assert.equal(nodeRetry.exitCode, 0);
     assert.deepEqual(nodeRetry.result.data.local_finish, first.data.local_finish);
+    const version = binding.cliVersion();
+    record('node', addon, empty, ['cliVersion'], version);
+    assert.deepEqual(version.result, ok(empty, ['--version']));
+    assert.notEqual(version.result.data.version, '$CARGO_PKG_VERSION');
+    if (inventory.controls?.version?.result?.data?.version === '$CARGO_PKG_VERSION') {
+      inventory.controls.version.result.data.version = version.result.data.version;
+    }
     assert.deepEqual(binding.cliCommandInventory(), inventory);
     const controls = inventory.commands.filter(row => row.kind !== 'control').map(row => row.path.slice(1));
     for (const commandPath of controls) {
@@ -122,9 +129,6 @@ test('compiled Rust N-API and PyO3 controls, inventory and changed output agree'
       assert.equal(completion.exitCode, 0);
       assert.deepEqual(completion.result, ok(empty, [...commandPath, '--help']));
     }
-    const version = binding.cliVersion();
-    record('node', addon, empty, ['cliVersion'], version);
-    assert.deepEqual(version.result, ok(empty, ['--version']));
     const available = inventory.commands.filter(row => row.facade?.availability?.python).map(row => row.facade.python);
     for (const row of inventory.commands.filter(row => row.facade?.availability?.node)) {
       assert.equal(typeof binding[row.facade.napi], 'function', row.canonical_command);

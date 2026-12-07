@@ -144,5 +144,51 @@ try{
  assert.deepEqual(closeout.evidence.slice(0,8).map(row=>row.path),
    ['candidate.json',planFile,checkpointFile,specFile,acceptedFile,preparationFile,receiptFile,'public-final/head.txt']);
  assert(!closeout.evidence.some(row=>row.path.startsWith('web-admission/')));
+
+ rmSync(output);
+ const nextSelected={...release,version:'1.2.2',channel:'stable',tag:'v1.2.2',prior_version:'1.2.1',repository,source_commit:head};
+ const nextCandidate={...candidate,release:nextSelected};
+ write('candidate.json',nextCandidate);
+ chmodSync(candidatePath,0o600);
+ const nextDigest=createHash('sha256').update(`f\0.\0${0o600}\0`).update(readFileSync(candidatePath)).digest('hex');
+ const nextAction={...action,outputs:{[candidatePath]:nextDigest}};
+ write('endpoints.json',{release:nextSelected});write('operator-status.json',{release:nextSelected,status:'published_readback_complete'});
+ write('winget-submission.json',{contract:'ait.release.winget-submission/v1',version:nextSelected.version,status:'submitted',pull_request:{number:42}});
+ merge.version=nextSelected.version;merge.submission_sha256=sha('winget-submission.json');
+ write('winget-status.json',merge);
+ Object.assign(discovery,{version:nextSelected.version,submission_sha256:merge.submission_sha256});
+ write('winget-discovery-cache/payload/winget-discovery.json',discovery);
+ write('winget-discovery-cache/payload/winget-installation.json',{...installation,version:nextSelected.version,
+   submission_sha256:merge.submission_sha256,commands:installation.commands.map(row=>({...row,reported_version:`${row.name} ${nextSelected.version}`}))});
+ accepted.release={version:nextSelected.version,channel:nextSelected.channel,prior_version:nextSelected.prior_version};
+ spec.release=accepted.release;
+ preparation.version=nextSelected.version;
+ plan.release={...accepted.release,tag:'v1.2.1'};
+ writePrepared(accepted);writeExecution(nextAction);
+ assert.match(run(nextSelected.version).stderr,/only for stable 1\.2\.1/);
+ plan.release={...accepted.release,tag:nextSelected.tag};
+ writePrepared(accepted);writeExecution(nextAction);
+ write(receiptFile,{contract:'ait.release.action-receipt/v1',plan_sha256:sha(planFile),release:plan.release,
+   bindings:{'{run_id}':nextAction.run_id,'{head_sha}':nextAction.head_sha},outputs:[{path:candidatePath,sha256:nextDigest}]});
+ const deferred122=run(nextSelected.version);
+ assert.equal(deferred122.status,0,deferred122.stderr);
+ const closeout122=JSON.parse(readFileSync(output));
+ assert.deepEqual(closeout122.release,{id,version:nextSelected.version,tag:nextSelected.tag});
+ assert.equal(closeout122.web_admission,'owner-deferred');
+
+ // Mixed-version BOM closeout: family=1.2.2, ait=1.2.2, ait-server=1.2.1, ait-runner=1.2.1
+ rmSync(output);
+ const bomComponentVersions={ait:'1.2.2','ait-server':'1.2.1','ait-runner':'1.2.1','ait-python':'1.2.2','ait-node':'1.2.2'};
+ write('endpoints.json',{release:nextSelected,component_versions:bomComponentVersions});
+ assert.notEqual(run(nextSelected.version).status,0,'mismatched BOM winget-installation must fail closed');
+ write('winget-discovery-cache/payload/winget-installation.json',{...installation,version:nextSelected.version,
+   submission_sha256:merge.submission_sha256,commands:[
+     {name:'ait',reported_version:'ait 1.2.2',sha256:'b'.repeat(64)},
+     {name:'ait-server',reported_version:'ait-server 1.2.1',sha256:'b'.repeat(64)},
+     {name:'ait-runner',reported_version:'ait-runner 1.2.1',sha256:'b'.repeat(64)},
+   ]});
+ const bomCloseout=run(nextSelected.version);
+ assert.equal(bomCloseout.status,0,bomCloseout.stderr);
+ assert.equal(JSON.parse(readFileSync(output)).status,'published');
  console.log('closeout pending, discovery and owner-deferred WT checks passed');
 }finally{rmSync(root,{recursive:true,force:true});}

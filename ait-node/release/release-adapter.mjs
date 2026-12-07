@@ -19,14 +19,14 @@ import { createFixturePayloadTarballs } from "../scripts/fixture-payloads.mjs";
 import { hostTarget, nativeBuild, TARGETS, verifyCliControlMetadata } from "../scripts/native-build.mjs";
 import { spawnNpmSync } from "../scripts/npm-command.mjs";
 import { ADDON_FILES, assertPackageFiles, ENVELOPE_FILES } from "../scripts/package-inventory.mjs";
-import { CORE_BINDING_SNAPSHOT, sameSourceCommit } from "../src/contract.js";
+import { npmTarballName, syncDerivedManifests } from "../scripts/sync-manifests.mjs";
+import { CORE_BINDING_COMMIT, PACKAGE_VERSION, sameSourceCommit, readBindingCommit } from "../src/contract.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PACKAGE_NAME = "@wa120/ait-native";
-const PACKAGE_VERSION = "1.2.1";
 const PORTABLE_TARGET = "portable";
 const PRODUCT_DESCRIPTION =
-  "AIT is a local-first version control system for teams of coding agents.";
+  "AIT is AI-native version control for agent teams: every agent delivery is verifiable and traceable.";
 const OFFICIAL_WEBSITE = "https://ait-native.dev/";
 const README_VERSION_TOKEN = "@AIT_NPM_VERSION@";
 const PACKAGE_REPOSITORY = Object.freeze({
@@ -34,16 +34,6 @@ const PACKAGE_REPOSITORY = Object.freeze({
   url: "git+https://github.com/weita2026/ait-native.git",
   directory: "ait-node",
 });
-
-function npmTarballName(packageName, version) {
-  const match = /^@([^/]+)\/([^/]+)$/.exec(packageName);
-  assert.notEqual(match, null, `invalid scoped npm package ${packageName}`);
-  return `${match[1]}-${match[2]}-${version}.tgz`;
-}
-
-const TARBALL_NAME = npmTarballName(PACKAGE_NAME, PACKAGE_VERSION);
-const TARBALL_PATH = path.join(ROOT, "dist", TARBALL_NAME);
-const ADDON_OUTPUT_ROOT = path.join(ROOT, "dist", "npm-addons");
 
 function renderStorefrontReadme(template, version) {
   assert.equal(
@@ -134,6 +124,10 @@ async function readJson(filePath) {
   return JSON.parse(await readFile(filePath, "utf8"));
 }
 
+const TARBALL_NAME = npmTarballName(PACKAGE_NAME, PACKAGE_VERSION);
+const TARBALL_PATH = path.join(ROOT, "dist", TARBALL_NAME);
+const ADDON_OUTPUT_ROOT = path.join(ROOT, "dist", "npm-addons");
+
 function targetArtifact(payload) {
   return path.join(
     ADDON_OUTPUT_ROOT,
@@ -177,7 +171,7 @@ async function validateContract(target, version) {
           payload.version === version &&
           payload.component === "ait-node" &&
           payload.binding_repository === "ait-core" &&
-          sameSourceCommit(payload.binding_snapshot, CORE_BINDING_SNAPSHOT) &&
+          sameSourceCommit(readBindingCommit(payload), CORE_BINDING_COMMIT) &&
           payload.addon === "native/ait_napi.node"
         );
       },
@@ -188,6 +182,7 @@ async function validateContract(target, version) {
   assert.equal(packageJson.name, PACKAGE_NAME);
   assert.equal(packageJson.version, version);
   assert.equal(packageJson.description, PRODUCT_DESCRIPTION);
+  await syncDerivedManifests(ROOT, { checkOnly: true });
   assert.equal(packageJson.homepage, OFFICIAL_WEBSITE);
   assert.equal(packageJson.license, "Apache-2.0");
   assert.deepEqual(packageJson.repository, PACKAGE_REPOSITORY);
@@ -452,7 +447,7 @@ async function smokeAddon(target, payload) {
     const packageJson = await readJson(path.join(packageRoot, "package.json"));
     const provenance = await readJson(path.join(packageRoot, "provenance.json"));
     assert.equal(provenance.binding_repository, payload.binding_repository);
-    assert.ok(sameSourceCommit(provenance.binding_snapshot, payload.binding_snapshot), "installed binding source differs from the package contract");
+    assert.ok(sameSourceCommit(readBindingCommit(provenance), readBindingCommit(payload)), "installed binding source differs from the package contract");
     const installedAddon = await readFile(path.join(packageRoot, ...payload.addon.split("/")));
     assert.equal(provenance.source_artifact.sha256, createHash("sha256").update(installedAddon).digest("hex"));
     assert.equal(provenance.source_artifact.size_bytes, installedAddon.length);
@@ -532,7 +527,7 @@ async function main() {
   const [action, target, version] = process.argv.slice(2);
   if (process.argv.length !== 5) {
     throw new Error(
-      "usage: node release/release-adapter.mjs {check|build|smoke} <target|portable> 1.2.1",
+      `usage: node release/release-adapter.mjs {check|build|smoke} <target|portable> ${PACKAGE_VERSION}`,
     );
   }
   const handlers = { build, check, smoke };

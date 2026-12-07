@@ -297,29 +297,32 @@ wait_for_github_admitted_release >/dev/null ||
 npm_rows=${temporary_root}/npm-rows.jsonl
 : >"${npm_rows}"
 npm_write_count=0
+node_version=$(jq -er '.component_versions["ait-node"] // .release.version' "${endpoint_config}")
+server_version=$(jq -er '.component_versions["ait-server"] // .endpoints.oci.immutable_tag // .release.version' "${endpoint_config}")
+runner_version=$(jq -er '.component_versions["ait-runner"] // .endpoints.oci.immutable_tag // .release.version' "${endpoint_config}")
 while IFS= read -r package_name; do
-  published_version=$(npm view "${package_name}@${release_version}" version --json \
+  published_version=$(npm view "${package_name}@${node_version}" version --json \
     --registry "${npm_registry}" | jq -er 'select(type == "string")')
-  [[ ${published_version} == "${release_version}" ]] ||
-    fail 65 "npm exact version readback failed: ${package_name}@${release_version}"
+  [[ ${published_version} == "${node_version}" ]] ||
+    fail 65 "npm exact version readback failed: ${package_name}@${node_version}"
   tags_before=$(npm view "${package_name}" dist-tags --json --registry "${npm_registry}")
-  if [[ ${release_channel} == rc ]] && ! jq -e --arg version "${release_version}" \
+  if [[ ${release_channel} == rc ]] && ! jq -e --arg version "${node_version}" \
     '.rc == $version' <<<"${tags_before}" >/dev/null; then
     fail 65 "npm rc tag does not retain the approved version: ${package_name}"
   fi
   before_latest=$(jq -r '.latest // ""' <<<"${tags_before}")
   package_write=false
-  if [[ ${mode} == apply && ${before_latest} != "${release_version}" ]]; then
-    npm dist-tag add "${package_name}@${release_version}" latest \
+  if [[ ${mode} == apply && ${before_latest} != "${node_version}" ]]; then
+    npm dist-tag add "${package_name}@${node_version}" latest \
       --registry "${npm_registry}" >/dev/null
     package_write=true
     npm_write_count=$((npm_write_count + 1))
   fi
   wait_for_npm_dist_tags \
-    "${package_name}" "${release_version}" "${release_channel}" >/dev/null ||
+    "${package_name}" "${node_version}" "${release_channel}" >/dev/null ||
     fail 65 "npm latest/rc tag did not converge: ${package_name}"
   jq -cn --arg package "${package_name}" --arg before "${before_latest}" \
-    --arg after "${release_version}" --argjson mutated "${package_write}" \
+    --arg after "${node_version}" --argjson mutated "${package_write}" \
     '{package: $package, before: (if $before == "" then null else $before end), after: $after, rc_retained: true, mutated: $mutated}' \
     >>"${npm_rows}"
 done < <(jq -er '.endpoints.npm.packages[]' "${endpoint_config}")
@@ -331,8 +334,8 @@ oci_write_count=0
 while IFS= read -r image; do
   component=${image##*/}
   case "${component}" in
-    ait-server) status_key=server ;;
-    ait-runner) status_key=runner ;;
+    ait-server) status_key=server; component_tag=${server_version} ;;
+    ait-runner) status_key=runner; component_tag=${runner_version} ;;
     *) fail 65 "OCI image is not a supported AIT release component: ${image}" ;;
   esac
   expected_digest=$(jq -er --arg component "${status_key}" \
@@ -341,6 +344,11 @@ while IFS= read -r image; do
   immutable_digest=$(oci_digest "${image}@${expected_digest}")
   [[ ${immutable_digest} == "${expected_digest}" ]] ||
     fail 65 "OCI immutable digest readback failed: ${image}"
+  if [[ -n ${component_tag} && ${component_tag} != "${release_version}" ]]; then
+    tag_digest=$(oci_digest "${image}:${component_tag}")
+    [[ ${tag_digest} == "${expected_digest}" ]] ||
+      fail 65 "OCI component tag ${component_tag} does not resolve to the approved digest: ${image}"
+  fi
   if [[ ${release_channel} == rc ]]; then
     rc_digest=$(oci_digest "${image}:rc")
     [[ ${rc_digest} == "${expected_digest}" ]] ||

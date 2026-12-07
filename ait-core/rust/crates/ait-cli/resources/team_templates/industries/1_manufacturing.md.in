@@ -1,25 +1,25 @@
-# 製造業 [plan-ref: industries/manufacturing]
+# Manufacturing [plan-ref: industries/manufacturing]
 
-常用說法包括製造、工廠、製造業。
+Common terms include manufacturing, factory, and industrial production.
 
-派工依下方專案配置，Newton（角色 0）為可選協調者。首次部署準備 [56 Production Planner](../roles/56_Production%20Planner.md) 與 [55 Process Engineer](../roles/55_Process%20Engineer.md)，用於協調生產排程與製程異常。
+Dispatch follows the project configuration below; Newton (role 0) is an optional coordinator. Initial deployment: [56 Production Planner](../roles/56_Production%20Planner.md) and [55 Process Engineer](../roles/55_Process%20Engineer.md) to coordinate production scheduling and process exceptions.
 
-| 有這項工作時 | 加入的職責 |
+| When This Work Occurs | Role to Add |
 |---|---|
-| 排班、投產及完工回報 | [78 Production Supervisor](../roles/78_Production%20Supervisor.md) |
-| 設備點檢、維修排程與復機 | [79 Maintenance Planner](../roles/79_Maintenance%20Planner.md) |
-| 成品批次檢驗放行或隔離 | [80 Quality Release Specialist](../roles/80_Quality%20Release%20Specialist.md) |
-| 已放行成品入庫與可用量 | [71 Inventory Control Specialist](../roles/71_Inventory%20Control%20Specialist.md) |
-| 來料品質或供應商異常 | [54 Supplier Quality Engineer](../roles/54_Supplier%20Quality%20Engineer.md) |
-| 採購發單 | [49 Buyer](../roles/49_Buyer.md) |
-| 核對實收 | [57 Receiving Clerk](../roles/57_Receiving%20Clerk.md) |
-| 發票比對與差異處置 | [48 Accounts Payable Accountant](../roles/48_Accounts%20Payable%20Accountant.md) |
+| Shift scheduling, production launch, and completion reporting | [78 Production Supervisor](../roles/78_Production%20Supervisor.md) |
+| Equipment inspection, maintenance scheduling, and return-to-service | [79 Maintenance Planner](../roles/79_Maintenance%20Planner.md) |
+| Finished-goods lot inspection, release, or quarantine | [80 Quality Release Specialist](../roles/80_Quality%20Release%20Specialist.md) |
+| Putaway and available inventory of released goods | [71 Inventory Control Specialist](../roles/71_Inventory%20Control%20Specialist.md) |
+| Incoming material quality or supplier nonconformance | [54 Supplier Quality Engineer](../roles/54_Supplier%20Quality%20Engineer.md) |
+| Purchase order issuance | [49 Buyer](../roles/49_Buyer.md) |
+| Physical receipt verification | [57 Receiving Clerk](../roles/57_Receiving%20Clerk.md) |
+| Invoice matching and variance disposition | [48 Accounts Payable Accountant](../roles/48_Accounts%20Payable%20Accountant.md) |
 
-## 派工與稽核
+## Dispatch and Audit
 
-| 工作類型 | 主責角色 ID | 稽核主管角色 ID | 派工責任 |
+| Work Type | Primary Owner Role ID | Audit Supervisor Role ID | Dispatch Responsibility |
 |---|---|---|---|
-| 生產排程 | 56 Production Planner | 78 Production Supervisor | 直接派給主責；需要跨工作協調時可選 0 |
-| 製程與完工證據 | 55 Process Engineer | 78 Production Supervisor | 直接派給主責；需要跨工作協調時可選 0 |
+| Production scheduling | 56 Production Planner | 78 Production Supervisor | Dispatch directly to owner; optional role 0 for cross-work coordination |
+| Process and completion evidence | 55 Process Engineer | 78 Production Supervisor | Dispatch directly to owner; optional role 0 for cross-work coordination |
 
-業務主責自行本機結案，指定主管在結案後稽核原始結果。主管必須具有工單授權，稽核不代替付款、投產、品質放行或法定簽核。 詳見[公司工單規則](../company_roles/work-orders.md)。
+Business owners complete work orders locally on their own, and the designated supervisor audits raw results after closeout. The supervisor must hold work-order authority; auditing never substitutes for payment release, production launch, quality release, or statutory sign-off. See [company work-order rules](../company_roles/work-orders.md).

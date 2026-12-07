@@ -451,12 +451,25 @@ function validateFamily(family) {
       "1.1+ clean-host qualification requires the native runner-bundle matrix; the legacy matrix is admitted only for the exact immutable published 1.1.0 family",
     );
   }
+  const componentVersions = Array.isArray(family.components)
+    ? Object.fromEntries(
+        family.components
+          .filter((row) => typeof row?.source_repository === "string" && typeof row?.version === "string")
+          .map((row) => [row.source_repository, row.version]),
+      )
+    : null;
   return {
     version: family.family.version,
+    componentVersions,
     matrixRevision,
     distributions: contract.distributions,
     rowCount: contract.rowCount,
   };
+}
+
+export function resolveComponentVersion(component, fallbackVersion, componentVersions = null) {
+  const repo = component === "ait" ? "ait-core" : component;
+  return componentVersions?.[component] ?? componentVersions?.[repo] ?? fallbackVersion;
 }
 
 function rowIdentity(authority, platform) {

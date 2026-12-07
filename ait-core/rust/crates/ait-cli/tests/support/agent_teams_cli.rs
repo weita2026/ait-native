@@ -71,6 +71,9 @@ while IFS= read -r req; do
       if test -f '@ROOT@/project.name'; then
         read -r pname < '@ROOT@/project.name'
         result="{\"data\":[{\"id\":\"fixture-project\",\"name\":\"$pname\",\"roots\":[{\"path\":\"@ROOT@\"}]}],\"nextCursor\":null}"
+        if test -f '@ROOT@/ambiguous-projects'; then
+          result="{\"data\":[{\"id\":\"other-project\",\"name\":\"$pname\",\"roots\":[{\"path\":\"@ROOT@\"}]},{\"id\":\"fixture-project\",\"name\":\"$pname\",\"roots\":[{\"path\":\"@ROOT@\"}]}],\"nextCursor\":null}"
+        fi
       fi;;
     *'"method":"project/create"'*|*'"method":"project/update"'*)
       printf '%s' "$req" | sed -E 's/.*"name":"([^"]+)".*/\1/' > '@ROOT@/project.name'
@@ -91,15 +94,15 @@ while IFS= read -r req; do
       fi
       n=0; test ! -f '@ROOT@/count' || read -r n < '@ROOT@/count'
       n=$((n+1)); echo "$n" > '@ROOT@/count'; sid="fake-$n"
+      test ! -f '@ROOT@/drop-start-reply' || exit 76
       options=''
-      thread_options=''
+      printf '%s\n' "$req" | sed -E 's/.*"projectId":"([^"]+)".*/\1/' > "@ROOT@/$sid.project"
+      read -r started_project < "@ROOT@/$sid.project"
+      thread_options=",\"projectId\":\"$started_project\""
       case "$req" in *'"model":"gpt-6.2-astra"'*)
         case "$req" in *'"model_reasoning_effort":"medium"'*) ;; *) exit 75;; esac
         options=',"model":"gpt-6.2-astra","reasoningEffort":"medium"'
         touch "@ROOT@/$sid.reviewer-preset"
-        printf '%s\n' "$req" | sed -E 's/.*"projectId":"([^"]+)".*/\1/' > "@ROOT@/$sid.project"
-        read -r started_project < "@ROOT@/$sid.project"
-        thread_options=",\"projectId\":\"$started_project\""
       esac
       result="{\"thread\":{\"id\":\"$sid\",\"cwd\":\"@ROOT@\"$thread_options}$options}";;
     *'"method":"thread/name/set"'*)
@@ -158,6 +161,8 @@ while IFS= read -r req; do
           options="$options,\"path\":\"@ROOT@/$sid.persisted\""
         fi
       fi
+      rollout="@ROOT@/native-home/sessions/rollout-test-$sid.jsonl"
+      if test -f "$rollout"; then options="$options,\"path\":\"$rollout\""; fi
       result="{\"thread\":{\"id\":\"$sid\",\"cwd\":\"@ROOT@\",\"name\":\"$name\",\"projectId\":\"$project\",\"status\":{\"type\":\"$status\"},\"turns\":$turns$options}}";;
     *'"method":"turn/interrupt"'*) rm '@ROOT@/active-role'; result='{}';;
     *'"method":"thread/resume"'*)

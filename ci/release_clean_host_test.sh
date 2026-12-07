@@ -502,16 +502,19 @@ const context = vm.createContext({
   aptAcquireBounds: () => [],
 });
 vm.runInContext(aptFunction + "\nthis.apt = aptContext;", context);
-function aptArgs(version, stage = null, lifecycle = "standalone-runner") {
+function aptArgs(version, stage = null, lifecycle = "standalone-runner", componentVersions = null) {
   assert.throws(() => context.apt({ lifecycle, architecture: "arm64" }, version, {
     run(command, args) { calls.push({ command, args: Array.from(args) }); throw stop; },
-  }, false, stage), (error) => error === stop);
+  }, false, stage, componentVersions), (error) => error === stop);
   return calls.at(-1).args.slice(4);
 }
 assert.deepEqual(aptArgs("1.1.1"), ["ait-native=1.1.1", "ait-runner=1.1.1"]);
 assert.deepEqual(aptArgs("1.1.0"), ["ait-runner=1.1.0"]);
 assert.deepEqual(aptArgs("1.1.3", "/frozen"), ["/frozen/ait-native_1.1.3_arm64.deb", "/frozen/ait-runner_1.1.3_arm64.deb"]);
 assert.deepEqual(aptArgs("1.1.1", null, "product"), ["ait-native=1.1.1"]);
+assert.deepEqual(aptArgs("1.2.2", null, "standalone-runner", { "ait-runner": "1.2.1" }), ["ait-native=1.2.2", "ait-runner=1.2.1"]);
+assert.deepEqual(aptArgs("1.2.2", "/frozen", "standalone-runner", { "ait-runner": "1.2.1" }), ["/frozen/ait-native_1.2.2_arm64.deb", "/frozen/ait-runner_1.2.1_arm64.deb"]);
+assert.deepEqual(aptArgs("1.2.2", null, "product", { "ait-runner": "1.2.1" }), ["ait-native=1.2.2"]);
 
 const nativeCliStart = source.indexOf("function validateExactVersionOutput(");
 const nativeCliReaders = source.slice(nativeCliStart, source.indexOf("function generatedWorkflowCurrent(", nativeCliStart));

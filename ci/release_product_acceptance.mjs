@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { fileURLToPath } from "node:url";
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 
 // Map product scenarios to existing decisions. Source/fixture checks support
 // these rows; they do not supply current-candidate host/Runner/agent results.
@@ -19,11 +19,18 @@ export const REQUIRED_PRODUCT_CHECKS = {
 
 export const OWNER_DEFERRED_WEB = "owner-deferred";
 
+function isOwnerDeferralSupportedVersion(version) {
+  const match = typeof version === "string" ? /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(version) : null;
+  if (!match) return false;
+  const [, major, minor, patch] = match.map(Number);
+  return major > 1 || (major === 1 && (minor > 2 || (minor === 2 && patch >= 1)));
+}
+
 export function ownerDeferredWeb(release, disposition) {
   if (disposition === undefined) return false;
-  if (disposition !== OWNER_DEFERRED_WEB || release?.version !== "1.2.1" ||
-      release.channel !== "stable" || (release.tag !== undefined && release.tag !== "v1.2.1")) {
-    throw new Error("WT owner deferral is valid only for stable 1.2.1");
+  if (disposition !== OWNER_DEFERRED_WEB || !isOwnerDeferralSupportedVersion(release?.version) ||
+      release.channel !== "stable" || (release.tag !== undefined && release.tag !== `v${release.version}`)) {
+    throw new Error("WT owner deferral is valid only for stable 1.2.1+");
   }
   return true;
 }
@@ -45,7 +52,7 @@ export function requireProductAcceptance(version, webAdmission) {
     Object.entries(checks).map(([id, check]) => `${id}: ${check}`).join("; ") + ". Gate H remains operator-owned.");
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try { requireProductAcceptance(process.argv[2]); }
   catch (error) { process.stderr.write(error.message + "\n"); process.exit(75); }
 }

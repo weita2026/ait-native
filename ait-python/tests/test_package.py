@@ -1,17 +1,69 @@
 from __future__ import annotations
 
-from importlib.metadata import metadata
+from importlib.metadata import PackageNotFoundError, metadata
 import importlib.util
 import json
 from pathlib import Path
 import tomllib
 
+import pytest
+
 import ait_py
 import ait_python
-from ait_python import contract
+from ait_python import _version, contract
 
 
 ROOT = Path(__file__).parents[1]
+
+
+def _normalize_commit_pin(value: object, *, canonical: bool = False) -> str | None:
+    prefixes = ("CMT-",) if canonical else ("CMT-", "SNP-")
+    if (
+        isinstance(value, str)
+        and len(value) == 16
+        and value.startswith(prefixes)
+        and all(ch in "0123456789ABCDEF" for ch in value[4:])
+    ):
+        return "CMT-" + value[4:]
+    return None
+
+
+def _resolve_external_pin(mapping: dict[str, object], label: str) -> str:
+    has_commit = "commit" in mapping
+    has_snapshot = "snapshot" in mapping
+    commit_id = _normalize_commit_pin(mapping.get("commit"), canonical=True) if has_commit else None
+    snapshot_id = _normalize_commit_pin(mapping.get("snapshot")) if has_snapshot else None
+    if has_commit and commit_id is None:
+        raise AssertionError(f"{label} has invalid 'commit': {mapping.get('commit')!r}")
+    if has_snapshot and snapshot_id is None:
+        raise AssertionError(f"{label} has invalid 'snapshot': {mapping.get('snapshot')!r}")
+    if has_commit and has_snapshot and commit_id != snapshot_id:
+        raise AssertionError(f"{label} has conflicting 'commit' and 'snapshot'")
+    if commit_id is not None:
+        return commit_id
+    if snapshot_id is not None:
+        return snapshot_id
+    raise AssertionError(f"{label} is missing 'commit' or 'snapshot'")
+
+
+def _resolve_external_branch(mapping: dict[str, object], label: str) -> str:
+    has_branch = "branch" in mapping
+    has_line = "line" in mapping
+    branch = mapping.get("branch") if has_branch else None
+    line = mapping.get("line") if has_line else None
+    if has_branch and (not isinstance(branch, str) or not branch.strip()):
+        raise AssertionError(f"{label} has invalid 'branch': {branch!r}")
+    if has_line and (not isinstance(line, str) or not line.strip()):
+        raise AssertionError(f"{label} has invalid 'line': {line!r}")
+    if has_branch and has_line and branch != line:
+        raise AssertionError(f"{label} has conflicting 'branch' and 'line'")
+    if has_branch:
+        assert isinstance(branch, str)
+        return branch
+    if has_line:
+        assert isinstance(line, str)
+        return line
+    raise AssertionError(f"{label} is missing 'branch' or 'line'")
 
 
 def test_package_builds_the_pinned_pyo3_extension() -> None:
@@ -19,7 +71,8 @@ def test_package_builds_the_pinned_pyo3_extension() -> None:
         (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     )
 
-    assert pyproject["build-system"]["build-backend"] == "maturin"
+    assert pyproject["build-system"]["build-backend"] == "build_backend"
+    assert pyproject["build-system"]["backend-path"] == ["release"]
     assert pyproject["build-system"]["requires"] == ["maturin==1.13.3"]
     assert pyproject["project"]["scripts"] == {"ait": "ait_python.cli:main"}
     assert pyproject["project"]["dependencies"] == []
@@ -72,8 +125,11 @@ def test_package_declares_the_current_apache_identity() -> None:
         (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     )
     project = pyproject["project"]
+    expected_version = _version.resolve_version(ROOT / "pyproject.toml")
 
-    assert project["version"] == ait_python.__version__ == "1.2.1"
+    assert isinstance(expected_version, str) and expected_version
+    assert "version" not in project and project["dynamic"] == ["version"]
+    assert ait_python.__version__ == expected_version
     assert project["license"] == "Apache-2.0"
     assert project["license-files"] == ["LICENSE", "NOTICE"]
     assert "Apache License" in (ROOT / "LICENSE").read_text(encoding="utf-8")
@@ -108,9 +164,20 @@ def test_package_declares_the_current_apache_identity() -> None:
     assert ".ait-external/ait-core/rust/Cargo.toml" in generator
 
     installed = metadata("ait-python")
-    assert installed["Version"] == "1.2.1"
+    assert installed["Version"] == expected_version
     assert installed["License-Expression"] == "Apache-2.0"
     assert installed.get_all("License-File") == ["LICENSE", "NOTICE"]
+
+
+def test_version_resolution_rejects_distribution_drift_and_reads_source_cargo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    expected = _version.resolve_version(ROOT / "pyproject.toml")
+    assert _version.resolve_version() == expected
+    monkeypatch.setattr(_version, "_installed_versions", lambda: [("ait-python", "9.9.0")])
+    assert _version.resolve_version(ROOT / "pyproject.toml") == expected
+    with pytest.raises(RuntimeError, match="drift"):
+        _version.resolve_version()
 
 
 def test_materialized_core_matches_the_external_lock() -> None:
@@ -130,14 +197,23 @@ def test_materialized_core_matches_the_external_lock() -> None:
     )
     node = lock["node"][0]
 
+    assert "version" not in declaration
+    assert "version" not in node
     assert node["repository_index"] == 0
-    assert node["snapshot"] == declaration["snapshot"] == "SNP-674BE8E4539B"
-    assert node["version"] == ait_python.__version__ == "1.2.1"
+    assert (
+        _resolve_external_pin(declaration, "ait-external.toml")
+        == _resolve_external_pin(node, "ait-external.lock")
+        == _resolve_external_pin(marker, ".ait-external-marker.json")
+    )
+    assert (
+        _resolve_external_branch(declaration, "ait-external.toml")
+        == _resolve_external_branch(node, "ait-external.lock")
+        == _resolve_external_branch(marker, ".ait-external-marker.json")
+    )
     assert marker["format"] == "ait.external.materialized"
     assert marker["name"] == node["name"] == "ait-core"
     assert marker["repo_name"] == node["repo_name"] == "ait-core"
     assert marker["repository_index"] == node["repository_index"]
-    assert marker["snapshot"] == node["snapshot"]
     assert marker["materialize_to"] == node["materialize_to"]
     assert (
         ROOT
@@ -148,6 +224,19 @@ def test_materialized_core_matches_the_external_lock() -> None:
         / "ait-py"
         / "Cargo.toml"
     ).is_file()
+
+
+def test_external_pin_helper_rejects_conflicting_dual_keys() -> None:
+    with pytest.raises(AssertionError, match="conflicting 'commit' and 'snapshot'"):
+        _resolve_external_pin(
+            {"commit": "CMT-111111111111", "snapshot": "SNP-222222222222"},
+            "fixture",
+        )
+    with pytest.raises(AssertionError, match="conflicting 'branch' and 'line'"):
+        _resolve_external_branch(
+            {"branch": "main", "line": "other"},
+            "fixture",
+        )
 
 
 def test_patchset_ci_keeps_dependent_build_steps_in_one_workspace() -> None:

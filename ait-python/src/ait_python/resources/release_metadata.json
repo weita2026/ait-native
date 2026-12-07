@@ -1,0 +1,7 @@
+{
+  "dynamic": "Python version must be dynamic and derived from the selected ait-py Cargo package.",
+  "cargo": "Invalid ait-py Cargo version metadata: {detail}",
+  "pep440": "Cargo version {version!r} cannot be represented as a supported PEP 440 version.",
+  "record": "Packaged Cargo version metadata is missing or invalid.",
+  "drift": "Version metadata drift: {label} reports {actual!r}; Cargo requires {expected!r}."
+}

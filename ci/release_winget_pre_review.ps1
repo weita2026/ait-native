@@ -36,6 +36,16 @@ try {
   $installExit = $LASTEXITCODE
   $install | Out-File -Encoding utf8 winget-install-readback.txt
   if ($installExit -ne 0) { throw "Candidate manifest installation failed: $installExit" }
+  $expectedComponentVersions = @{}
+  if (-not [string]::IsNullOrWhiteSpace($env:COMPONENT_VERSIONS_JSON)) {
+    $parsedVersions = ConvertFrom-Json -InputObject $env:COMPONENT_VERSIONS_JSON -AsHashtable -NoEnumerate
+    if (-not ($parsedVersions -is [System.Collections.IDictionary])) { throw 'Invalid component versions map' }
+    foreach ($key in $parsedVersions.Keys) {
+      if ($key -cnotin @('ait', 'ait-core', 'ait-server', 'ait-runner', 'ait-python', 'ait-node')) { throw "Unsupported component version key: $key" }
+      if (-not ($parsedVersions[$key] -is [string]) -or $parsedVersions[$key] -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid component version for $key" }
+      $expectedComponentVersions[$key] = $parsedVersions[$key]
+    }
+  }
   $commands = @()
   foreach ($command in @('ait','ait-server','ait-runner')) {
     $executable = Join-Path $links "$command.exe"
@@ -43,7 +53,10 @@ try {
     $reported = & $executable --version 2>&1
     $commandExit = $LASTEXITCODE
     $reportedText = ($reported -join "`n").Trim()
-    $canonicalVersion = "$command $env:RELEASE_VERSION"
+    $expectedCommandVersion = $env:RELEASE_VERSION
+    if ($expectedComponentVersions.ContainsKey($command)) { $expectedCommandVersion = $expectedComponentVersions[$command] }
+    elseif ($command -ceq 'ait' -and $expectedComponentVersions.ContainsKey('ait-core')) { $expectedCommandVersion = $expectedComponentVersions['ait-core'] }
+    $canonicalVersion = "$command $expectedCommandVersion"
     $versionVerified = $false
     if ($commandExit -eq 0) {
       if ($reportedText -ceq $canonicalVersion) {
@@ -72,7 +85,7 @@ try {
               $data['program'] -ceq 'ait' -and
               $data.Keys -ccontains 'version' -and
               $data['version'] -is [string] -and
-              $data['version'] -ceq $env:RELEASE_VERSION
+              $data['version'] -ceq $expectedCommandVersion
             ) {
               $versionVerified = $true
             }

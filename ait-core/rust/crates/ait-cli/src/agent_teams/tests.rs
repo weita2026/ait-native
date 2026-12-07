@@ -6,10 +6,14 @@ use tempfile::TempDir;
 fn multiline_industry_starters_report_both_pending_provider_seats_on_repeat() {
     let (temp, repo) = fixture();
     fs::write(temp.path().join("docs/industries/1_manufacturing.md"),
-        "# Factory [plan-ref: industries/manufacturing]\n\n首次部署準備\n\n- [56 Production Planner](../roles/56_Production%20Planner.md)\n\n- [55 Process Engineer](../roles/55_Process%20Engineer.md)\n\n## 派工與稽核\n\nDirect owners; supervisor 78.\n").unwrap();
+        "# Factory [plan-ref: industries/manufacturing]\n\nInitial deployment:\n\n- [56 Production Planner](../roles/56_Production%20Planner.md)\n\n- [55 Process Engineer](../roles/55_Process%20Engineer.md)\n\n## Dispatch and Audit\n\nDirect owners; supervisor 78.\n").unwrap();
     for _ in 0..2 {
         let selected =
             crate::config_surface::config_set_from_payload(&repo, &json!({"industry":1})).unwrap();
+        assert_eq!(
+            selected["industry"]["dispatch"],
+            "Direct owners; supervisor 78."
+        );
         let mut roles = Vec::new();
         let result = deploy_industry_sessions_with(
             &repo,
@@ -23,6 +27,29 @@ fn multiline_industry_starters_report_both_pending_provider_seats_on_repeat() {
         assert_eq!(result["status"], "pending");
         assert_eq!(result["seats"].as_array().unwrap().len(), 2);
     }
+}
+
+#[test]
+fn legacy_chinese_custom_industry_markers_parse_identically() {
+    let (temp, repo) = fixture();
+    fs::write(
+        temp.path().join("docs/industries/1_manufacturing.md"),
+        crate::test_text::text("industry_legacy_loose_starters"),
+    )
+    .unwrap();
+    let selected =
+        crate::config_surface::config_set_from_payload(&repo, &json!({"industry":1})).unwrap();
+    assert_eq!(
+        selected["industry"]["dispatch"],
+        "Direct owners; supervisor 78."
+    );
+    assert_eq!(
+        selected["industry"]["starter_roles"],
+        json!([
+            {"role_index": 56, "filename": "56_Production Planner.md"},
+            {"role_index": 55, "filename": "55_Process Engineer.md"},
+        ])
+    );
 }
 
 #[test]
@@ -189,8 +216,10 @@ impl SessionHost for Host {
         _: &Path,
         _: &str,
         _: &str,
+        begin: &mut dyn FnMut() -> Result<(), String>,
         receipt: &mut dyn FnMut(&str) -> Result<(), String>,
     ) -> Result<String, String> {
+        begin()?;
         self.creates += 1;
         let id = format!("fake-{}", self.creates);
         self.ids.push(id.clone());
@@ -531,6 +560,7 @@ impl SessionHost for CallerHost {
         _: &Path,
         _: &str,
         _: &str,
+        _: &mut dyn FnMut() -> Result<(), String>,
         _: &mut dyn FnMut(&str) -> Result<(), String>,
     ) -> Result<String, String> {
         panic!("no blank caller replacement")
@@ -1728,4 +1758,600 @@ fn verified_default_upgrades_and_history_preserve_custom_additions() {
             assert_eq!(fs::read_to_string(repo.root.join(path)).unwrap(), expected);
         }
     }
+}
+
+#[test]
+fn conflicting_and_baseless_customized_roles_win_and_advance_provenance_without_blocking() {
+    use sha2::{Digest, Sha256};
+    let templates = crate::role_templates::current().unwrap();
+
+    // Case 1: role 0 has an overlapping previous-default edit (upgraded default conflict).
+    let (_temp, repo) = fixture();
+    let provenance_path = repo.root.join(".ait/team-session-bootstrap/role-defaults");
+    let mut saved = sessions::read_json(&provenance_path).unwrap();
+    let pm_path = repo.root.join(format!("docs/roles/{}", templates[0].0));
+    let previous_pm =
+        templates[0]
+            .1
+            .replacen("Handoffs contain only", "Legacy handoffs contained only", 1);
+    let custom_pm = templates[0].1.replacen(
+        "Handoffs contain only",
+        "Custom repository handoffs contain only",
+        1,
+    );
+    assert_ne!(previous_pm, templates[0].1);
+    assert_ne!(custom_pm, templates[0].1);
+    fs::write(&pm_path, &custom_pm).unwrap();
+    saved["roles"][0]["default_body"] = json!(previous_pm);
+    saved["roles"][0]["default_sha256"] =
+        json!(format!("{:x}", Sha256::digest(previous_pm.as_bytes())));
+    fence(&provenance_path, &saved.to_string()).unwrap();
+
+    let first = roles::initialize(&repo).unwrap();
+    assert_eq!(first["status"], "ready");
+    assert_eq!(first["conflicts"], json!([]));
+    assert_eq!(first["roles"][0]["default_state"], "customized");
+    assert_eq!(fs::read_to_string(&pm_path).unwrap(), custom_pm);
+
+    let updated_provenance = sessions::read_json(&provenance_path).unwrap();
+    assert_eq!(
+        updated_provenance["roles"][0]["default_body"],
+        templates[0].1
+    );
+    assert_eq!(
+        updated_provenance["roles"][0]["default_sha256"],
+        format!("{:x}", Sha256::digest(templates[0].1.as_bytes()))
+    );
+
+    let repeated = roles::initialize(&repo).unwrap();
+    assert_eq!(repeated["status"], "ready");
+    assert_eq!(repeated["conflicts"], json!([]));
+    assert_eq!(repeated["roles"][0]["default_state"], "customized");
+    assert_eq!(fs::read_to_string(&pm_path).unwrap(), custom_pm);
+
+    // Case 2: role 1 has a bespoke body and zero verified historical default base.
+    let (_baseless_temp, baseless_repo) = fixture_repository();
+    let dev_rel = format!("docs/roles/{}", templates[1].0);
+    let dev_path = baseless_repo.root.join(&dev_rel);
+    fs::create_dir_all(dev_path.parent().unwrap()).unwrap();
+    let custom_dev = "# Developer Custom Role [plan-ref: agent-teams/role/1]\n\nCompletely custom repository instructions.\n";
+    fs::write(&dev_path, custom_dev).unwrap();
+    let request = json!({"root_path":baseless_repo.root,"repo_name":baseless_repo.repo_name(),"target":dev_rel,
+        "local":true,"plan_storage":baseless_repo.plan_binary_db_storage_request::<1>().unwrap()});
+    assert_eq!(
+        ait_core::plan_sync_execution::execute_plan_sync_command_request_json(&request.to_string())
+            .unwrap()["status"],
+        "ok"
+    );
+
+    let baseless_first = roles::initialize(&baseless_repo).unwrap();
+    assert_eq!(baseless_first["status"], "ready");
+    assert_eq!(baseless_first["conflicts"], json!([]));
+    assert_eq!(baseless_first["roles"][1]["default_state"], "customized");
+    assert_eq!(fs::read_to_string(&dev_path).unwrap(), custom_dev);
+
+    let baseless_provenance = sessions::read_json(
+        &baseless_repo
+            .root
+            .join(".ait/team-session-bootstrap/role-defaults"),
+    )
+    .unwrap();
+    for (index, (_, template)) in templates.iter().enumerate() {
+        assert_eq!(
+            baseless_provenance["roles"][index]["default_body"],
+            *template
+        );
+        assert_eq!(
+            baseless_provenance["roles"][index]["default_sha256"],
+            format!("{:x}", Sha256::digest(template.as_bytes()))
+        );
+    }
+
+    let baseless_repeated = roles::initialize(&baseless_repo).unwrap();
+    assert_eq!(baseless_repeated["status"], "ready");
+    assert_eq!(baseless_repeated["conflicts"], json!([]));
+    assert_eq!(baseless_repeated["roles"][1]["default_state"], "customized");
+    assert_eq!(fs::read_to_string(&dev_path).unwrap(), custom_dev);
+
+    deploy_industry_assets(&baseless_repo).unwrap();
+    assert_eq!(fs::read_to_string(&dev_path).unwrap(), custom_dev);
+}
+
+#[test]
+fn gemini_reenable_with_legacy_pool_bound_codex_pm_and_custom_roles_succeeds_and_acknowledges() {
+    use crate::config_surface::{
+        config_set, config_set_with_deployers, config_show, ConfigSetRequest,
+    };
+    use ait_core::agent_binary_db::agents_file;
+    use ait_core::binary_db::{BinaryDbCommandScope, BinaryDbWriteTxn, BinaryFileId};
+
+    let (_temp, repo) = fixture();
+    let db = repo.binary_db_stores::<1>().local_db();
+    let role_0 = roles::load(&repo, 0).unwrap();
+    let before_pm = sessions::current(&repo, 0).unwrap();
+    single_team::assign(&db, 0, &before_pm, 0, "fake-codex-pm").unwrap();
+    let pm_receipt = sessions::loaded_record(&repo.root, 0, "fake-codex-pm", &role_0);
+    let receipt_path = sessions::loaded_path(&repo.root, 0);
+    fs::create_dir_all(receipt_path.parent().unwrap()).unwrap();
+    fence(&receipt_path, &pm_receipt.to_string()).unwrap();
+
+    // Rewrite agents.bin to a legacy layout-1, 50-seat pool with Codex PM bound at Agent 0.
+    let mut write = BinaryDbWriteTxn::begin(&db, BinaryDbCommandScope::General).unwrap();
+    let mut legacy = 1u32.to_le_bytes().to_vec();
+    for index in 0..50 {
+        legacy.extend(write.read_record(agents_file(), index).unwrap());
+    }
+    write
+        .commit_with_atomic_file_replacement(
+            BinaryFileId::new("agents.bin", 1, 16),
+            &legacy,
+            "legacy-50-seat-codex-pm",
+        )
+        .unwrap();
+    drop(write);
+
+    // Customize roles 0, 1, 3 with bespoke content and remove provenance (conflicting baseline).
+    let templates = crate::role_templates::current().unwrap();
+    let mut saved_roles = Vec::new();
+    for role_index in [0usize, 1, 3] {
+        let rel = format!("docs/roles/{}", templates[role_index].0);
+        let custom = format!(
+            "# Bespoke Role {role_index} [plan-ref: agent-teams/role/{role_index}]\n\nRepository custom rules.\n"
+        );
+        fs::write(repo.root.join(&rel), &custom).unwrap();
+        let request = json!({"root_path":repo.root,"repo_name":repo.repo_name(),"target":rel,
+            "local":true,"plan_storage":repo.plan_binary_db_storage_request::<1>().unwrap()});
+        assert_eq!(
+            ait_core::plan_sync_execution::execute_plan_sync_command_request_json(
+                &request.to_string()
+            )
+            .unwrap()["status"],
+            "ok"
+        );
+        saved_roles.push((
+            role_index as u32,
+            rel,
+            custom,
+            roles::load(&repo, role_index as u32).unwrap().revision,
+        ));
+    }
+    let provenance = repo.root.join(".ait/team-session-bootstrap/role-defaults");
+    if provenance.exists() {
+        fs::remove_file(&provenance).unwrap();
+    }
+
+    // Re-update Codex PM role receipt to the synced role-0 revision so PM stays complete.
+    let synced_role_0 = roles::load(&repo, 0).unwrap();
+    let pm_receipt_before = sessions::loaded_record(&repo.root, 0, "fake-codex-pm", &synced_role_0);
+    fence(&receipt_path, &pm_receipt_before.to_string()).unwrap();
+
+    config_set(
+        &repo,
+        &ConfigSetRequest {
+            agent_teams: Some("disabled".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let authority = repo.root.join(".ait/binary-db");
+    let agents_bin_before = fs::read(authority.join("agents.bin")).unwrap();
+    let agents_payload_before = fs::read(authority.join("agents_payload.bin")).unwrap();
+    let receipt_bytes_before = fs::read(&receipt_path).unwrap();
+
+    // Prepare Antigravity Desktop caller + isolated HOME for sidecar setup.
+    let sidecar_home = tempfile::tempdir().unwrap();
+    let app_data = tempfile::tempdir().unwrap();
+    fs::create_dir_all(app_data.path().join("bin")).unwrap();
+    fs::write(app_data.path().join("bin/agentapi"), "#!/bin/sh\n").unwrap();
+    let mut probe = super::gemini::tests::FakeProbe::new(
+        &repo.root,
+        super::gemini::tests::PM_CONV,
+        "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
+    );
+    probe.env.insert(
+        "ANTIGRAVITY_APP_DATA_DIR".into(),
+        app_data.path().to_string_lossy().into_owned(),
+    );
+    let gemini_caller = super::gemini::caller(&probe, &repo.root).unwrap().unwrap();
+
+    let repo = RepoRuntime::discover_from_path(&repo.root).unwrap();
+    let config_payload = config_set_with_deployers(
+        &repo,
+        &ConfigSetRequest {
+            agent_teams: Some("enabled".into()),
+            ..Default::default()
+        },
+        |r| bootstrap_with(r, Some((&gemini_caller, &probe, Some(sidecar_home.path())))),
+        deploy_industry_sessions,
+    )
+    .unwrap();
+
+    let completed_config = crate::cli_result::complete_native(
+        Some("config.set"),
+        Some(config_payload.clone()),
+        0,
+        None,
+    );
+    assert_eq!(
+        completed_config.result["outcome"], "ok",
+        "{}",
+        completed_config.result
+    );
+    let boot = &config_payload["team_bootstrap"];
+    assert_eq!(boot["status"], "activation_required", "{boot}");
+    assert_eq!(boot["synchronization"]["status"], "ready");
+    assert_eq!(boot["synchronization"]["contacts"]["entry_count"], 50);
+    assert_eq!(boot["synchronization"]["contacts"]["added_count"], 0);
+    assert_eq!(boot["synchronization"]["roles"]["conflicts"], json!([]));
+    assert_eq!(boot["sidecar"]["id"], "ait-contacts-bridge");
+    assert!(sidecar_home
+        .path()
+        .join(".gemini/config/sidecars/ait-contacts-bridge/sidecar.json")
+        .is_file());
+
+    // Legacy 50-seat pool, custom role files, Plan revisions, and Codex PM receipt are untouched.
+    assert_eq!(
+        fs::read(authority.join("agents.bin")).unwrap(),
+        agents_bin_before
+    );
+    assert_eq!(
+        fs::read(authority.join("agents_payload.bin")).unwrap(),
+        agents_payload_before
+    );
+    assert_eq!(fs::read(&receipt_path).unwrap(), receipt_bytes_before);
+    for (role_index, rel, body, rev) in &saved_roles {
+        assert_eq!(fs::read_to_string(repo.root.join(rel)).unwrap(), *body);
+        assert_eq!(roles::load(&repo, *role_index).unwrap().revision, *rev);
+    }
+
+    let repo = RepoRuntime::discover_from_path(&repo.root).unwrap();
+    let contacts_mid = directory(&repo).unwrap();
+    assert_eq!(contacts_mid["members"][0]["session_id"], "fake-codex-pm");
+    assert_eq!(contacts_mid["members"][0]["role_reload_status"], "complete");
+
+    // Acknowledge Gemini PM activation while keeping all legacy/custom state intact.
+    let token = boot["activation_token"].as_str().unwrap();
+    let gemini_after = super::gemini::caller(&probe, &repo.root).unwrap().unwrap();
+    let ack = acknowledge_with(&repo, token, Some((&gemini_after, &probe)));
+    let completed_ack = crate::cli_result::complete_native(
+        Some("team.session.acknowledge"),
+        Some(ack.clone()),
+        0,
+        None,
+    );
+    assert_eq!(
+        completed_ack.result["outcome"], "ok",
+        "{}",
+        completed_ack.result
+    );
+    assert_eq!(ack["status"], "ready");
+    assert_eq!(ack["synchronization"]["contacts"]["added_count"], 0);
+
+    let contacts_after = directory(&repo).unwrap();
+    let codex_pm = contacts_after["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["session_id"] == "fake-codex-pm")
+        .unwrap();
+    assert_eq!(codex_pm["role_reload_status"], "complete");
+    let gemini_pm = contacts_after["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["session_id"] == super::gemini::tests::PM_CONV)
+        .unwrap();
+    assert_eq!(gemini_pm["role_reload_status"], "complete");
+    assert_eq!(
+        single_team::read(&repo.binary_db_stores::<1>().local_db())
+            .unwrap()
+            .len(),
+        50
+    );
+    assert_eq!(config_show(&repo).unwrap()["agent_teams"], true);
+}
+
+#[test]
+fn fresh_init_initializes_full_pool_roles_industries_and_validates_schemas() {
+    use crate::config_surface::{config_set, config_set_with_deployers, ConfigSetRequest};
+
+    let (_temp, repo) = fixture_repository();
+    let _ = config_set(
+        &repo,
+        &ConfigSetRequest {
+            agent_teams: Some("enabled".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let sidecar_home = tempfile::tempdir().unwrap();
+    let app_data = tempfile::tempdir().unwrap();
+    fs::create_dir_all(app_data.path().join("bin")).unwrap();
+    fs::write(app_data.path().join("bin/agentapi"), "#!/bin/sh\n").unwrap();
+    let mut probe = super::gemini::tests::FakeProbe::new(
+        &repo.root,
+        super::gemini::tests::PM_CONV,
+        "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
+    );
+    probe.env.insert(
+        "ANTIGRAVITY_APP_DATA_DIR".into(),
+        app_data.path().to_string_lossy().into_owned(),
+    );
+    let gemini_caller = super::gemini::caller(&probe, &repo.root).unwrap().unwrap();
+
+    let repo = RepoRuntime::discover_from_path(&repo.root).unwrap();
+    let boot = bootstrap_with(
+        &repo,
+        Some((&gemini_caller, &probe, Some(sidecar_home.path()))),
+    );
+    let token = boot["activation_token"].as_str().unwrap().to_owned();
+    let mut init_payload = json!({
+        "status": "ok",
+        "repo_root": repo.root,
+        "repo_name": repo.repo_name(),
+        "default_line": "main",
+        "policy_profile": "prototype",
+        "default_author_mode": "ai_with_human_review",
+        "mutated": true,
+        "already_initialized": false,
+        "agent_team_bootstrap": boot,
+    });
+    assert_eq!(
+        init_payload["agent_team_bootstrap"]["synchronization"]["contacts"]["entry_count"],
+        100
+    );
+    assert_eq!(
+        init_payload["agent_team_bootstrap"]["synchronization"]["contacts"]["added_count"],
+        100
+    );
+    let role_paths = roles::paths(&repo.root).unwrap();
+    assert!((0..4).all(|i| role_paths.contains_key(&i)));
+    assert_eq!(role_paths.len(), 82);
+    assert!(repo.root.join("docs/industries/0_default.md").is_file());
+    let init_completed =
+        crate::cli_result::complete_native(Some("init"), Some(init_payload.take()), 0, None);
+    assert!(
+        init_completed.result["schema_errors"]
+            .as_array()
+            .is_none_or(Vec::is_empty),
+        "{}",
+        init_completed.result
+    );
+
+    let gemini_after = super::gemini::caller(&probe, &repo.root).unwrap().unwrap();
+    let ack = acknowledge_with(&repo, &token, Some((&gemini_after, &probe)));
+    let ack_completed =
+        crate::cli_result::complete_native(Some("team.session.acknowledge"), Some(ack), 0, None);
+    assert_eq!(
+        ack_completed.result["outcome"], "ok",
+        "{}",
+        ack_completed.result
+    );
+
+    let config_payload = config_set_with_deployers(
+        &repo,
+        &ConfigSetRequest {
+            agent_teams: Some("enabled".into()),
+            ..Default::default()
+        },
+        |r| bootstrap_with(r, Some((&gemini_after, &probe, Some(sidecar_home.path())))),
+        deploy_industry_sessions,
+    )
+    .unwrap();
+    let config_completed =
+        crate::cli_result::complete_native(Some("config.set"), Some(config_payload), 0, None);
+    assert_eq!(
+        config_completed.result["outcome"], "ok",
+        "{}",
+        config_completed.result
+    );
+}
+
+#[test]
+fn resolve_provider_caller_isolates_markers_across_all_four_providers() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+
+    // Claimed Gemini with inherited CODEX_THREAD_ID fails closed when Gemini refuses verification.
+    let err = super::resolve_provider_caller(
+        |key| match key {
+            "ANTIGRAVITY_CONVERSATION_ID" => Some("22222222-2222-4222-8222-222222222222".into()),
+            "CODEX_THREAD_ID" => Some("inherited-codex-thread".into()),
+            _ => None,
+        },
+        root,
+        |_| unreachable!("opencode should not run when claimed is false"),
+        |_| Err("unverified gemini caller".into()),
+        |_| unreachable!("claude should not run when gemini fails closed"),
+        || unreachable!("codex should never be borrowed under gemini claim"),
+    )
+    .err()
+    .expect("claimed gemini must fail closed");
+    assert!(err.contains("unverified gemini caller"), "{err}");
+
+    // Verified Gemini with inherited CODEX_THREAD_ID resolves SessionProvider::Gemini.
+    let gemini = super::resolve_provider_caller(
+        |key| match key {
+            "ANTIGRAVITY_AGENT" => Some("1".into()),
+            "CODEX_THREAD_ID" => Some("inherited-codex-thread".into()),
+            _ => None,
+        },
+        root,
+        |_| unreachable!(),
+        |_| Ok(Some("22222222-2222-4222-8222-222222222222".into())),
+        |_| unreachable!(),
+        || unreachable!(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(gemini.provider, SessionProvider::Gemini);
+    assert_eq!(gemini.session_id, "22222222-2222-4222-8222-222222222222");
+
+    // Claimed OpenCode with inherited CODEX_THREAD_ID fails closed before Codex lookup.
+    let opencode_err = super::resolve_provider_caller(
+        |key| match key {
+            "OPENCODE" => Some("1".into()),
+            "CODEX_THREAD_ID" => Some("inherited-codex-thread".into()),
+            _ => None,
+        },
+        root,
+        |_| Err("unverified opencode caller".into()),
+        |_| unreachable!(),
+        |_| unreachable!(),
+        || unreachable!(),
+    )
+    .err()
+    .expect("claimed opencode must fail closed");
+    assert!(
+        opencode_err.contains("unverified opencode caller"),
+        "{opencode_err}"
+    );
+
+    // Verified Claude Desktop resolves SessionProvider::Claude; malformed fails closed.
+    let claude = super::resolve_provider_caller(
+        |_| None,
+        root,
+        |_| unreachable!(),
+        |_| unreachable!(),
+        |_| Ok(Some("local_11111111-1111-4111-8111-111111111111".into())),
+        || unreachable!(),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(claude.provider, SessionProvider::Claude);
+    assert_eq!(
+        claude.session_id,
+        "local_11111111-1111-4111-8111-111111111111"
+    );
+
+    let claude_err = super::resolve_provider_caller(
+        |_| None,
+        root,
+        |_| unreachable!(),
+        |_| unreachable!(),
+        |_| Err("Claude Desktop caller identity is unsupported: bad".into()),
+        || unreachable!(),
+    )
+    .err()
+    .expect("malformed claude desktop must fail closed");
+    assert!(claude_err.contains("Claude Desktop"), "{claude_err}");
+
+    // Codex resolves SessionProvider::Codex when no foreign claim/desktop session exists.
+    let codex = super::resolve_provider_caller(
+        |key| (key == "CODEX_THREAD_ID").then(|| "codex-thread-1".into()),
+        root,
+        |_| unreachable!(),
+        |_| unreachable!(),
+        |_| Ok(None),
+        || Ok(Some("codex-thread-1".into())),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(codex.provider, SessionProvider::Codex);
+    assert_eq!(codex.session_id, "codex-thread-1");
+
+    // Unbound caller returns None so ActingReviewer can fall back to --reviewer / user_name.
+    assert!(super::resolve_provider_caller(
+        |_| None,
+        root,
+        |_| unreachable!(),
+        |_| unreachable!(),
+        |_| Ok(None),
+        || Ok(None),
+    )
+    .unwrap()
+    .is_none());
+}
+
+#[test]
+fn resolve_contacts_caller_isolates_claimed_unverified_providers_and_preserves_codex_claude() {
+    // Verified cross-repo OpenCode caller promotes to ContactsCaller::OpenCode even with inherited Codex/Claude markers.
+    assert_eq!(
+        super::resolve_contacts_caller(
+            |key| match key {
+                "OPENCODE" => Some("1".into()),
+                "OPENCODE_SESSION_ID" => Some("ses_repo_a".into()),
+                "CODEX_THREAD_ID" => Some("inherited-codex".into()),
+                "CLAUDE_CODE_HOST_SESSION_ID" =>
+                    Some("local_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into()),
+                _ => None,
+            },
+            || Ok(Some("ses_repo_a".into())),
+            || unreachable!(),
+        ),
+        super::ContactsCaller::OpenCode("ses_repo_a".into())
+    );
+
+    // Unverified/failing OpenCode claim degrades to Other (NEVER borrows inherited Codex/Claude).
+    assert_eq!(
+        super::resolve_contacts_caller(
+            |key| match key {
+                "OPENCODE_SESSION_ID" => Some("ses_spoof".into()),
+                "CODEX_THREAD_ID" => Some("inherited-codex".into()),
+                "CLAUDE_CODE_HOST_SESSION_ID" =>
+                    Some("local_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into()),
+                _ => None,
+            },
+            || Err("missing native shell".into()),
+            || unreachable!(),
+        ),
+        super::ContactsCaller::Other
+    );
+
+    // Verified cross-repo Gemini caller carries both session UUID and project_id.
+    assert_eq!(
+        super::resolve_contacts_caller(
+            |key| match key {
+                "ANTIGRAVITY_AGENT" => Some("1".into()),
+                "CODEX_THREAD_ID" => Some("inherited-codex".into()),
+                _ => None,
+            },
+            || unreachable!(),
+            || Ok(Some((
+                "22222222-2222-4222-8222-222222222222".into(),
+                "proj-a".into(),
+            ))),
+        ),
+        super::ContactsCaller::Gemini {
+            session: "22222222-2222-4222-8222-222222222222".into(),
+            project_id: "proj-a".into(),
+        }
+    );
+
+    // Unverified Gemini claim degrades to Other (NEVER borrows inherited Codex/Claude).
+    assert_eq!(
+        super::resolve_contacts_caller(
+            |key| match key {
+                "ANTIGRAVITY_CONVERSATION_ID" =>
+                    Some("22222222-2222-4222-8222-222222222222".into()),
+                "CODEX_THREAD_ID" => Some("inherited-codex".into()),
+                "CLAUDE_CODE_HOST_SESSION_ID" =>
+                    Some("local_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into()),
+                _ => None,
+            },
+            || unreachable!(),
+            || Err("unverified gemini".into()),
+        ),
+        super::ContactsCaller::Other
+    );
+
+    // Unclaimed Codex and Claude Desktop retain their exact ContactsCaller variants.
+    assert_eq!(
+        super::resolve_contacts_caller(
+            |key| (key == "CODEX_THREAD_ID").then(|| "codex-thread".into()),
+            || unreachable!(),
+            || unreachable!(),
+        ),
+        super::ContactsCaller::Codex("codex-thread".into())
+    );
+    assert_eq!(
+        super::resolve_contacts_caller(
+            |key| (key == "CLAUDE_CODE_HOST_SESSION_ID")
+                .then(|| "local_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into()),
+            || unreachable!(),
+            || unreachable!(),
+        ),
+        super::ContactsCaller::Claude("local_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".into())
+    );
 }

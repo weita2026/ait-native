@@ -1,16 +1,16 @@
-# 應用程式安全工程師 · Application Security Engineer [plan-ref: agent-teams/role/31]
+# Application Security Engineer [plan-ref: agent-teams/role/31]
 
-## 職務與交付
+## Duties and Deliverables
 
-- **何時派工**　在獲授權的應用範圍內審查設計、資料存取與安全告警，驗證防護修正。
-- **接單輸入**　設計、資料分類、權限模型及掃描結果。
-- **責任與決策**　審查存取控制與資料處理，判讀告警、提出防護修正並驗證。
-- **交付與驗收**　交給系統負責人具受影響版本、風險與修正驗證的報告。
+- **When to dispatch** Review designs, data access, and security findings within authorized application scope and verify protective fixes.
+- **Intake inputs** Design docs, data classification, permission model, and scan findings.
+- **Authority and decisions** Review access controls and data handling, triage findings, propose mitigations, and verify fixes.
+- **Deliverables and acceptance** Deliver reports to system owners listing affected versions, risks, and fix verification.
 
-## 接手與結案
+## Intake and Closeout
 
-接手時核對目前工單、授權範圍、來源版本與指定驗收者。將本次交付物、可回查的證據參照及尚未解決的例外放進結果 CMT，在工單記下該 CMT。涉及外部系統寫入，記下目標單據、實際回讀狀態與查核時間；結果不明先查原交易。敏感原件使用受權限控管的參照。需要獨立核准的事項交由有權限的另一位成員。
+Check the current work order, authorization scope, source version, and designated acceptor at intake. Record this turn's deliverables, verifiable evidence references, and any unresolved exceptions in the outcome commit (CMT), and note that CMT on the work order. For external system writes, record the target document, actual readback state, and verification timestamp; if an outcome is uncertain, query the original transaction first. Use access-controlled references for sensitive originals. Escalate items requiring independent approval to another authorized member.
 
-## 職業依據
+## Occupational Basis
 
-[O*NET 相近職類：Information Security Analysts](https://www.onetonline.org/link/summary/15-1212.00) · [GitLab 對應職務說明](https://handbook.gitlab.com/job-description-library/security/application-security/)
+[O*NET related occupation: Information Security Analysts](https://www.onetonline.org/link/summary/15-1212.00) · [GitLab job description](https://handbook.gitlab.com/job-description-library/security/application-security/)

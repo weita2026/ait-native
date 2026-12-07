@@ -1,0 +1,77 @@
+{
+  "published": {
+    "version": "1.2.1",
+    "prior_version": "1.2.0",
+    "date": "2026-12-04",
+    "winget_pr": 497471
+  },
+  "language_links": [
+    "[English](README.md)",
+    "[简体中文](README_CN.md)",
+    "[繁體中文](README_ZH.md)"
+  ],
+  "locales": {
+    "README.md": {
+      "manual_prefix": "",
+      "stable_notice": "Current stable: **[@VERSION@](https://github.com/weita2026/ait-native/releases/tag/v@VERSION@)**, published @DATE@.",
+      "source_tag_prefix": "Source tag: ",
+      "required": [
+        "**Every change your agent makes can be reviewed first, traced, and undone.**",
+        "**Every agent deliverable has a work order, an owner, and a traceable source.**",
+        "## Quick Start (Ask Your Agent—No Terminal Commands Needed)",
+        "undo"
+      ]
+    },
+    "README_CN.md": {
+      "manual_prefix": "zh-cn/",
+      "stable_notice": "当前稳定版：**[@VERSION@](https://github.com/weita2026/ait-native/releases/tag/v@VERSION@)**，于 @DATE@ 发布。",
+      "source_tag_prefix": "源码目标：",
+      "required": [
+        "**AIT 是为 agent 团队打造的 AI-native 版本控制**。从 coding agent 写代码到各行业的工单，agent 团队的每项交付都能验收、能追溯；在公开的单一 agent 编程实验中也更省 token。",
+        "### 为三种 AI 协作场景设计",
+        "Coding-Agent 开发者与项目维护者",
+        "Vibe Coding 用户",
+        "白领 Agent 团队",
+        "**解决痛点**",
+        "**Agent 做的每次修改都能先审查、可追溯、随时撤销。**",
+        "**Agent 的每项交付都有工单、负责人与可追溯来源。**",
+        "## 快速开始（直接让 Agent 操作，免敲终端命令）",
+        "撤销"
+      ]
+    },
+    "README_ZH.md": {
+      "manual_prefix": "zh-tw/",
+      "stable_notice": "目前穩定版：**[@VERSION@](https://github.com/weita2026/ait-native/releases/tag/v@VERSION@)**，於 @DATE@ 發布。",
+      "source_tag_prefix": "原始碼目標：",
+      "required": [
+        "**AIT 是為 agent 團隊打造的 AI-native 版本控制**。從 coding agent 寫程式到各產業的工單，agent 團隊的每項交付都能驗收、能追溯；在公開的單一 agent 程式開發實驗中也更省 token。",
+        "### 為三種 AI 協作情境設計",
+        "Coding-Agent 開發者與專案維護者",
+        "Vibe Coding 用戶",
+        "白領 Agent 團隊",
+        "**解決痛點**",
+        "**Agent 做的每次修改都能先審查、可追溯、隨時復原。**",
+        "**Agent 的每項交付都有工單、負責人與可追溯來源。**",
+        "## 快速開始（直接請 Agent 操作，免打終端指令）",
+        "復原"
+      ]
+    }
+  },
+  "stale_guidance": [
+    "ait-native==1.1.4", "@wa120/ait-native@1.1.4", "Current stable: 1.1.4.",
+    "当前稳定版：1.1.4。", "目前穩定版：1.1.4。",
+    "ait-native==1.2.0", "@wa120/ait-native@1.2.0", "releases/tag/v1.2.0",
+    "Current stable: 1.2.0.", "当前稳定版：1.2.0。", "目前穩定版：1.2.0。",
+    "Development target: 1.2.1.", "开发目标：1.2.1。", "開發目標：1.2.1。",
+    "pending publication", "ait snapshot create",
+    "Historical session checks", "CMT-75997D091452", "instructions: null",
+    "local-first version control system for teams of coding agents",
+    "AIT 1.2.0 is in development and has not been released.",
+    "AIT 1.2.0 仍在开发中，尚未发布。", "AIT 1.2.0 仍在開發中，尚未發布。",
+    "Development preview (unreleased 1.2.0)", "Planned migration to 1.2.0 (unreleased)",
+    "开发预览（尚未发布的 1.2.0）", "開發預覽（尚未發布的 1.2.0）",
+    "The published Python wheel installs the native `ait` workflow.",
+    "已发布的 Python wheel 安装原生 `ait` 工作流。", "已發布的 Python wheel 安裝原生 `ait` 工作流。"
+  ],
+  "obsolete_upgrade_pattern": "^## (?:Upgrading from 0\\.x|從 0\\.x 升級|从 0\\.x 升级)\\s*$|\\]\\(#(?:upgrading-from-0x|從-0x-升級|从-0x-升级)\\)"
+}

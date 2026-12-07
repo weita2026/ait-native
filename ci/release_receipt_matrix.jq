@@ -1,6 +1,59 @@
 def ensure($condition; $message):
   if $condition then . else error($message) end;
 
+def source_ref($canonical):
+  if $canonical then
+    if (has("source_snapshot") | not) and ((.source_commit // "") | test("^CMT-[0-9A-F]{12}$"))
+    then {source_commit}
+    else error("canonical family components require source_commit with a CMT- identity")
+    end
+  else
+    if (has("source_commit") | not) and ((.source_snapshot // "") | test("^SNP-[0-9A-F]{12}$"))
+    then {source_snapshot}
+    else error("historical family components require source_snapshot with an SNP- identity")
+    end
+  end;
+
+def artifact_key:
+  [.component, .ecosystem, .kind, (.target // "portable")];
+
+def published_receipt($published; $artifact_rows):
+  . as $job |
+  [$published.component_receipts[] | select(.repo_name == $job.repo_name and .version == $job.version)] as $repository_receipts |
+  if ($repository_receipts | length) == 0 then null
+  else
+  ([$artifact_rows[] | select(.repo_name == $job.repo_name and .target == $job.target) | artifact_key]
+    | sort) as $expected |
+  [
+    $repository_receipts[]
+    | select(.path == ($job.receipt_artifact + "/ait-release.receipt.json"))
+    | . as $receipt
+    | (if $receipt | has("source_commit") then
+          if $receipt | has("snapshot_id") then null else $receipt.source_commit end
+       elif ($receipt.snapshot_id // "") | test("^SNP-[0-9A-F]{12}$") then
+          ($receipt.snapshot_id | sub("^SNP-"; "CMT-"))
+       else null end) as $commit
+    | [$published.artifacts[] | select(.source_receipt == $receipt.path and .role == "component-artifact")] as $artifacts
+    | if $commit != $job.source_commit or ($artifacts | map(artifact_key) | sort) != $expected or
+        (($receipt.sha256 // "") | test("^[0-9a-f]{64}$") | not) or
+        (($receipt.git_commit // "") | test("^[0-9a-f]{40}$") | not) or
+        any($artifacts[]; ((.sha256 // "") | test("^[0-9a-f]{64}$") | not) or
+          (.size_bytes | type) != "number" or .size_bytes <= 0 or
+          (.source_path | type) != "string" or .source_path == "")
+      then error("published receipt inventory differs for " + $job.receipt_artifact)
+      else {
+        release_id: $published.release_id,
+        tag: $published.tag,
+        git_commit: $receipt.git_commit,
+        receipt_path: $receipt.path,
+        receipt_sha256: $receipt.sha256,
+        artifacts: ($artifacts | map({component, ecosystem, kind, target, source_path, sha256, size_bytes}))
+      }
+      end
+  ] | if length != 1 then error("published receipt is missing or ambiguous for " + $job.receipt_artifact) else .[0] end
+  end;
+
+($ARGS.named.published_family // []) as $published_families |
 ($family[0]) as $family_manifest |
 ($platforms[0]) as $platform_contract |
 ($authorities[0]) as $authority_contract |
@@ -13,7 +66,18 @@ def ensure($condition; $message):
 (if $component_ids == $current_ids then 31
  elif $component_ids == $legacy_ids then 43
  else error("unsupported public family component selector") end) as $artifact_count |
-($family_manifest.family.version | split(".") | .[0:2] | map(tonumber)) as $family_version |
+($family_manifest.family.version | split("-")[0] | split(".") | map(tonumber)) as $family_version |
+($family_version > [1, 2, 1] or any($family_manifest.components[]; has("source_commit"))) as $canonical |
+(if ($published_families | length) == 0 then null
+ elif ($published_families | length) == 1 and $canonical then
+   $published_families[0]
+   | ensure(.contract == "ait.release.family.frozen/v1" and .channel == "stable" and
+       ((.release_id // "") | test("^REL-FAM-[0-9A-F]{16}$")) and
+       ((.version // "") | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and .tag == ("v" + .version) and
+       ((.version | split(".") | map(tonumber)) < $family_version) and (.component_receipts | type) == "array" and
+       (.artifacts | type) == "array"; "published family receipt authority is invalid")
+ else error("published family receipt authority requires one canonical release input")
+ end) as $published_family |
 (if ($family_version[0] > 1 or ($family_version[0] == 1 and $family_version[1] >= 2)) and $component_ids != $current_ids
  then error("current public family must exclude retired chat components") else . end) |
 [
@@ -22,24 +86,22 @@ def ensure($condition; $message):
   | if ($artifact.targets | length) == 0 then
       {
         repo_name: $component.source_repository,
-        source_snapshot: $component.source_snapshot,
         version: $component.version,
         component: $component.id,
         ecosystem: $component.ecosystem,
         kind: $artifact.kind,
         target: "portable"
-      }
+      } + ($component | source_ref($canonical))
     else
       $artifact.targets[] as $target
       | {
           repo_name: $component.source_repository,
-          source_snapshot: $component.source_snapshot,
           version: $component.version,
           component: $component.id,
           ecosystem: $component.ecosystem,
           kind: $artifact.kind,
           target: $target
-        }
+        } + ($component | source_ref($canonical))
     end
 ] as $artifact_rows |
 [
@@ -50,7 +112,6 @@ def ensure($condition; $message):
       repo_name: $repo_name,
       repository_index: $authority.repository_index,
       namespace: $authority.namespace,
-      source_snapshot: $group[0].source_snapshot,
       version: $group[0].version,
       license: $group[0].license,
       line: $authority_contract.source_line,
@@ -59,7 +120,7 @@ def ensure($condition; $message):
       source_cache_artifact: (
         $authority_contract.source_cache_artifact_prefix + "-" + $repo_name
       )
-    }
+    } + ($group[0] | source_ref($canonical))
 ] | sort_by(.repository_index) as $sources |
 [
   ($artifact_rows | group_by([.repo_name, .target]))[] as $group
@@ -213,7 +274,7 @@ null
 | ensure(
     all(
       $component_groups[];
-      ([ .[].source_snapshot ] | unique | length) == 1
+      ([ .[] | source_ref($canonical) ] | unique | length) == 1
         and ([ .[].version ] | unique | length) == 1
         and ([ .[].license ] | unique | length) == 1
     );
@@ -222,8 +283,7 @@ null
 | ensure(
     all(
       $family_manifest.components[];
-      (.source_snapshot | test("^SNP-[0-9A-F]{12}$"))
-        and (.artifacts | length) > 0
+      (.artifacts | length) > 0
         and all(.artifacts[]; (.targets | type) == "array")
     );
     "family components contain an invalid Snapshot or artifact declaration"
@@ -277,6 +337,11 @@ null
       and ([ $builds[] | select(.repo_name == "ait-node") ] | length) == 7;
     "ait-node must select one portable envelope and six target addon receipts"
   )
+| (
+    if $published_family == null then $builds
+    else [$builds[] | . + {published_receipt: published_receipt($published_family; $artifact_rows)}]
+    end
+  ) as $planned
 | {
     contract: "ait.release.receipt-matrix/v1",
     family: $family_manifest.family,
@@ -295,5 +360,8 @@ null
       ]
     },
     sources: {include: $sources},
-    builds: {include: $builds}
+    builds: {include: [$planned[] | select(.published_receipt == null) | del(.published_receipt)]}
   }
+  + (if $published_family == null then {}
+     else {retained: {include: [$planned[] | select(.published_receipt != null)]}}
+     end)

@@ -77,10 +77,9 @@
     {
       "id": "ait",
       "source_repository": "ait-core",
-      "source_snapshot": "SNP-674BE8E4539B",
       "ecosystem": "native",
       "license": "Apache-2.0",
-      "version_scheme": "family",
+      "version_scheme": "component",
       "version": "1.2.1",
       "artifacts": [
         {
@@ -94,15 +93,15 @@
             "x86_64-pc-windows-msvc"
           ]
         }
-      ]
+      ],
+      "source_commit": "CMT-94D75C680F22"
     },
     {
       "id": "ait-server",
       "source_repository": "ait-server",
-      "source_snapshot": "SNP-ECF4E3D6C6F3",
       "ecosystem": "native",
       "license": "AGPL-3.0-only",
-      "version_scheme": "family",
+      "version_scheme": "component",
       "version": "1.2.1",
       "artifacts": [
         {
@@ -116,15 +115,15 @@
             "x86_64-pc-windows-msvc"
           ]
         }
-      ]
+      ],
+      "source_commit": "CMT-ECF4E3D6C6F3"
     },
     {
       "id": "ait-runner",
       "source_repository": "ait-runner",
-      "source_snapshot": "SNP-07089820A954",
       "ecosystem": "native",
       "license": "Apache-2.0",
-      "version_scheme": "family",
+      "version_scheme": "component",
       "version": "1.2.1",
       "artifacts": [
         {
@@ -138,15 +137,15 @@
             "x86_64-pc-windows-msvc"
           ]
         }
-      ]
+      ],
+      "source_commit": "CMT-07089820A954"
     },
     {
       "id": "ait-python",
       "source_repository": "ait-python",
-      "source_snapshot": "SNP-A66AB9D0013B",
       "ecosystem": "python",
       "license": "Apache-2.0",
-      "version_scheme": "pep440",
+      "version_scheme": "component_pep440",
       "version": "1.2.1",
       "artifacts": [
         {
@@ -160,15 +159,15 @@
             "x86_64-pc-windows-msvc"
           ]
         }
-      ]
+      ],
+      "source_commit": "CMT-51AA2357728C"
     },
     {
       "id": "ait-node",
       "source_repository": "ait-node",
-      "source_snapshot": "SNP-8A512BE3F7B6",
       "ecosystem": "node",
       "license": "Apache-2.0",
-      "version_scheme": "family",
+      "version_scheme": "component",
       "version": "1.2.1",
       "artifacts": [
         {
@@ -186,7 +185,8 @@
             "x86_64-pc-windows-msvc"
           ]
         }
-      ]
+      ],
+      "source_commit": "CMT-A8C22154AC65"
     }
   ],
   "distributions": [

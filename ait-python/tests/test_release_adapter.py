@@ -30,10 +30,11 @@ def test_release_adapter_maps_all_six_targets_to_exact_abi3_wheels() -> None:
     expected_wheel_name = adapter["expected_wheel_name"]
     targets = adapter["TARGETS"]
     manifest = json.loads((ROOT / "ait-release.json").read_text(encoding="utf-8"))
+    expected_version = adapter["cargo_release_metadata"]()["python_version"]
     component = manifest["components"][0]
 
     assert manifest["package"]["name"] == component["id"] == "ait-python"
-    assert manifest["package"]["version"] == "1.2.1"
+    assert manifest["package"]["version"] == "$AIT_RELEASE_VERSION"
     assert manifest["package"]["license_files"] == [
         {"path": "LICENSE", "role": "license"},
         {"path": "NOTICE", "role": "notice"},
@@ -41,10 +42,10 @@ def test_release_adapter_maps_all_six_targets_to_exact_abi3_wheels() -> None:
     assert component["ecosystem"] == "python"
     assert len(targets) == len(component["artifacts"]) == 6
     assert {
-        artifact["target"]: artifact["path"]
+        artifact["target"]: artifact["path"].replace("$AIT_RELEASE_VERSION", expected_version)
         for artifact in component["artifacts"]
     } == {
-        target: f"dist/wheels/{expected_wheel_name(target, '1.2.1')}"
+        target: f"dist/wheels/{expected_wheel_name(target, expected_version)}"
         for target in targets
     }
     assert {artifact["kind"] for artifact in component["artifacts"]} == {
@@ -287,6 +288,108 @@ materialize_to = ".ait-external/ait-core"
         validate_layout(public_path, python_root)
     with pytest.raises(error_type, match="not locked to ait-core"):
         validate_layout("../../unmapped/Cargo.toml", python_root)
+
+
+def _write_external_lock_and_marker(
+    root: Path,
+    lock_fields: str,
+    marker_fields: dict[str, object],
+) -> Path:
+    manifest = root / ".ait-external" / "ait-core" / "rust" / "crates" / "ait-py" / "Cargo.toml"
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text("[package]\nname = 'ait-py'\n", encoding="utf-8")
+    (root / "ait-external.lock").write_text(
+        f'format = "ait.external.lock"\n\n[[node]]\n'
+        f'name = "ait-core"\nrepo_name = "ait-core"\nrepository_index = 0\n'
+        f'materialize_to = ".ait-external/ait-core"\n{lock_fields}\n',
+        encoding="utf-8",
+    )
+    marker = {
+        "name": "ait-core",
+        "repo_name": "ait-core",
+        "repository_index": 0,
+        "materialize_to": ".ait-external/ait-core",
+        **marker_fields,
+    }
+    marker_path = root / ".ait-external" / "ait-core" / ".ait-external-marker.json"
+    marker_path.write_text(json.dumps(marker), encoding="utf-8")
+    return manifest
+
+
+def test_external_materialization_supports_canonical_cmt_and_legacy_snp_without_version(
+    tmp_path: Path,
+) -> None:
+    adapter = release_adapter_namespace()
+    validate = adapter["validate_external_materialization"]
+    error_type = adapter["ReleaseAdapterError"]
+
+    canonical = tmp_path / "canonical"
+    canonical_manifest = _write_external_lock_and_marker(
+        canonical,
+        'commit = "CMT-111111111111"\nbranch = "main"',
+        {"commit": "CMT-111111111111", "branch": "main"},
+    )
+    validate(canonical, canonical_manifest)
+
+    cross_spelling = tmp_path / "cross"
+    cross_manifest = _write_external_lock_and_marker(
+        cross_spelling,
+        'commit = "CMT-111111111111"\nbranch = "main"',
+        {"snapshot": "SNP-111111111111", "line": "main"},
+    )
+    validate(cross_spelling, cross_manifest)
+
+    legacy = tmp_path / "legacy"
+    legacy_manifest = _write_external_lock_and_marker(
+        legacy,
+        'snapshot = "SNP-111111111111"\nline = "main"',
+        {"snapshot": "SNP-111111111111", "line": "main"},
+    )
+    validate(legacy, legacy_manifest)
+
+    bad_cases = [
+        (
+            "conflicting-lock-commit",
+            'commit = "CMT-111111111111"\nsnapshot = "SNP-222222222222"\nbranch = "main"',
+            {"commit": "CMT-111111111111", "branch": "main"},
+            "conflicting 'commit' and 'snapshot'",
+        ),
+        (
+            "conflicting-marker-commit",
+            'commit = "CMT-111111111111"\nbranch = "main"',
+            {"commit": "CMT-111111111111", "snapshot": "SNP-222222222222", "branch": "main"},
+            "conflicting 'commit' and 'snapshot'",
+        ),
+        (
+            "conflicting-lock-branch",
+            'commit = "CMT-111111111111"\nbranch = "main"\nline = "other"',
+            {"commit": "CMT-111111111111", "branch": "main"},
+            "conflicting 'branch' and 'line'",
+        ),
+        (
+            "mismatched-branch",
+            'commit = "CMT-111111111111"\nbranch = "main"',
+            {"commit": "CMT-111111111111", "branch": "release"},
+            "field 'branch' does not match",
+        ),
+        (
+            "invalid-canonical-prefix",
+            'commit = "SNP-111111111111"\nbranch = "main"',
+            {"commit": "CMT-111111111111", "branch": "main"},
+            "field 'commit' does not match",
+        ),
+        (
+            "missing-commit",
+            'branch = "main"',
+            {"commit": "CMT-111111111111", "branch": "main"},
+            "field 'commit' does not match",
+        ),
+    ]
+    for name, lock_fields, marker_fields, reason in bad_cases:
+        root = tmp_path / name
+        manifest = _write_external_lock_and_marker(root, lock_fields, marker_fields)
+        with pytest.raises(error_type, match=reason):
+            validate(root, manifest)
 
 
 def write_fixture_wheel(

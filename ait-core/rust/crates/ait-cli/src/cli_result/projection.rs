@@ -8,6 +8,8 @@ type Rename = (&'static str, &'static str);
 const BINDING_RESULT: Rename = ("result_snapshot_id", "result_commit_id");
 const COMMIT_REFERENCE_FIELDS: &[&str] = &[
     "commit_id",
+    "source_commit",
+    "coordinator_commit",
     "parent_commit_id",
     "parent_commit_ids",
     "primary_parent_commit_id",
@@ -233,10 +235,9 @@ const GIT_FIELDS: &[Rename] = &[
     ("code_snapshot_created", "code_commit_created"),
 ];
 const EXTERNAL_FIELDS: &[Rename] = &[
-    ("snapshot", "commit_id"),
-    ("line", "branch"),
-    ("previous_snapshot", "previous_commit_id"),
-    ("new_snapshot", "new_commit_id"),
+    ("commit", "commit_id"),
+    ("previous_commit", "previous_commit_id"),
+    ("new_commit", "new_commit_id"),
 ];
 
 const WORKTREE_FIELDS: &[Rename] = &[
@@ -1076,19 +1077,24 @@ mod tests {
     use super::*;
     #[test]
     fn external_display_references_restore_their_own_field_names_and_keep_wire_evidence() {
-        let native = json!({"externals":[{"snapshot":"SNP-0123456789AB","name":"SNP-0123456789AB"}],
-            "lockfile":{"nodes":[{"snapshot":"SNP-0123456789AB"}]}});
+        let native = json!({"externals":[{"commit":"SNP-0123456789AB","name":"SNP-0123456789AB"}],
+            "lockfile":{"nodes":[{"commit":"CMT-0123456789AB"}]}});
         let public = project_owned_data(Command::ExternalStatus, &native).unwrap();
         assert_eq!(public["externals"][0]["commit_id"], "CMT-0123456789AB");
         assert_eq!(public["externals"][0]["name"], "SNP-0123456789AB");
         assert_eq!(public["lockfile"], native["lockfile"]);
         let text = native_text_view(Command::ExternalStatus, &public).unwrap();
-        assert_eq!(text["externals"][0]["snapshot"], "CMT-0123456789AB");
-        assert!(text["externals"][0].get("snapshot_id").is_none());
-        let update=project_owned_data(Command::ExternalUpdate,&json!({"changed_pins":[{"previous_snapshot":"SNP-000000000000","new_snapshot":"SNP-0123456789AB"}]})).unwrap();
+        assert_eq!(text["externals"][0]["commit"], "CMT-0123456789AB");
+        assert!(text["externals"][0].get("commit_id").is_none());
+        let update=project_owned_data(Command::ExternalUpdate,&json!({"changed_pins":[{"branch":"main","previous_commit":"SNP-000000000000","new_commit":"SNP-0123456789AB"}]})).unwrap();
+        assert_eq!(update["changed_pins"][0]["branch"], "main");
+        assert_eq!(
+            update["changed_pins"][0]["new_commit_id"],
+            "CMT-0123456789AB"
+        );
         assert_eq!(
             native_text_view(Command::ExternalUpdate, &update).unwrap()["changed_pins"][0]
-                ["new_snapshot"],
+                ["new_commit"],
             "CMT-0123456789AB"
         );
     }

@@ -15,12 +15,16 @@ export function validatePreReviewReceipt(receipt, expected) {
   requireThat(Object.keys(receipt.manifests ?? {}).length === expected.files.length, 'manifest inventory differs');
   for (const file of expected.files) requireThat(receipt.manifests?.[file.name] === file.sha256, `manifest hash differs: ${file.name}`);
   requireThat(receipt.commands?.length === 3, 'three installed commands are required');
+  const expectedCommandVersion = (name) =>
+    expected.component_versions?.[name] ??
+    (name === 'ait' ? expected.component_versions?.['ait-core'] : undefined) ??
+    expected.version;
   for (const name of ['ait','ait-server','ait-runner']) {
     const rows = receipt.commands.filter(row => row.name === name);
-    requireThat(rows.length === 1 && rows[0].reported_version === `${name} ${expected.version}` && /^[a-f0-9]{64}$/.test(rows[0].sha256), `installed command differs: ${name}`);
+    requireThat(rows.length === 1 && rows[0].reported_version === `${name} ${expectedCommandVersion(name)}` && /^[a-f0-9]{64}$/.test(rows[0].sha256), `installed command differs: ${name}`);
   }
 }
-export function verifyPreReview({runId, releaseId, repository, version, files}) {
+export function verifyPreReview({runId, releaseId, repository, version, files, componentVersions = null}) {
   requireThat(/^[1-9][0-9]*$/.test(runId ?? ''), 'a successful --pre-review-run-id is required before submission');
   requireThat(/^REL-FAM-[0-9A-F]{16}$(?![\s\S])/.test(releaseId ?? ''), '--release-id is required before submission');
   const api = endpoint => {
@@ -49,7 +53,7 @@ export function verifyPreReview({runId, releaseId, repository, version, files}) 
       const result = spawnSync('unzip',['-p',zip,'winget-pre-review.json'],{encoding:'utf8'});
       requireThat(result.status === 0, `${architecture} receipt missing`);
       const receipt = JSON.parse(result.stdout.replace(/^\uFEFF/,''));
-      validatePreReviewReceipt(receipt,{version,release_id:releaseId,architecture,control_commit:run.head_sha,bootstrap_sha256:sha(readFileSync(path.join(root,controlFiles[0]))),files});
+      validatePreReviewReceipt(receipt,{version,release_id:releaseId,architecture,control_commit:run.head_sha,bootstrap_sha256:sha(readFileSync(path.join(root,controlFiles[0]))),files,component_versions:componentVersions});
       records.push({architecture,artifact_id:artifact.id,artifact_digest:artifact.digest,receipt_sha256:sha(Buffer.from(result.stdout))});
     }
   } finally { rmSync(temp,{recursive:true,force:true}); }

@@ -1,7 +1,7 @@
 {
   "name": "@wa120/ait-native",
   "version": "1.2.1",
-  "description": "AIT is a local-first version control system for teams of coding agents.",
+  "description": "AIT is AI-native version control for agent teams: every agent delivery is verifiable and traceable.",
   "homepage": "https://ait-native.dev/",
   "license": "Apache-2.0",
   "repository": {
@@ -39,7 +39,7 @@
   "scripts": {
     "native:build": "node scripts/native-build.mjs build",
     "test": "node scripts/test-runner.mjs",
-    "check": "node --check bin/ait.mjs && node --check src/terminal.js && node --check src/terminal-help.js && node --check src/runtime.js && node --check src/index.js && node --check scripts/native-build.mjs && node --check scripts/npm-command.mjs && node --check scripts/fixture-payloads.mjs && node --check scripts/installed-smoke.mjs && node --check scripts/package-inventory.mjs && node --check release/npm-payload-package.mjs && node --check release/release-adapter.mjs && node --check scripts/test-runner.mjs && node --check src/cli-capture.js && node --check scripts/vocabulary-fixture.mjs && node --check src/cli-metadata.js"
+    "check": "node --check bin/ait.mjs && node --check src/terminal.js && node --check src/terminal-help.js && node --check src/runtime.js && node --check src/index.js && node --check src/contract.js && node --check scripts/native-build.mjs && node --check scripts/npm-command.mjs && node --check scripts/fixture-payloads.mjs && node --check scripts/installed-smoke.mjs && node --check scripts/package-inventory.mjs && node --check scripts/cargo-version.mjs && node --check scripts/sync-manifests.mjs && node --check release/npm-payload-package.mjs && node --check release/release-adapter.mjs && node --check scripts/test-runner.mjs && node --check src/cli-capture.js && node --check scripts/vocabulary-fixture.mjs && node --check src/cli-metadata.js"
   },
   "bin": {
     "ait": "bin/ait.mjs"

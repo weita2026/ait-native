@@ -105,7 +105,6 @@ pub(super) fn synchronize(repo: &RepoRuntime) -> Result<JsonValue, String> {
     }
     let mut records = Vec::new();
     let mut outcomes = Vec::new();
-    let mut conflicts = Vec::new();
     for (index, (name, template)) in current.iter().enumerate() {
         let path = known
             .get(&(index as u32))
@@ -139,35 +138,30 @@ pub(super) fn synchronize(repo: &RepoRuntime) -> Result<JsonValue, String> {
         } else if local == *template {
             (local.clone(), "current")
         } else if let Some(base) = &base {
-            match merge_utf8_text_bytes(base.as_bytes(), local.as_bytes(), template.as_bytes()) {
-                TextMergeOutcome::Merged(bytes) => (
-                    String::from_utf8(bytes).map_err(|_| "Merged role is not UTF-8")?,
-                    if base == template {
-                        "customized"
-                    } else {
-                        "updated_default"
-                    },
-                ),
-                _ => {
-                    conflicts.push(json!({"role_index":index,"artifact_path":path,"reason":"customized_default_upgrade_conflict","installed_default_sha256":digest(template)}));
-                    (local.clone(), "conflict")
+            if base == *template {
+                (local.clone(), "customized")
+            } else {
+                match merge_utf8_text_bytes(base.as_bytes(), local.as_bytes(), template.as_bytes())
+                {
+                    TextMergeOutcome::Merged(bytes) => (
+                        String::from_utf8(bytes).map_err(|_| "Merged role is not UTF-8")?,
+                        "updated_default",
+                    ),
+                    // Customized local role text wins when a shipped default update conflicts.
+                    _ => (local.clone(), "customized"),
                 }
             }
         } else {
-            conflicts.push(json!({"role_index":index,"artifact_path":path,"reason":"customized_role_has_no_verified_default_base","installed_default_sha256":digest(template)}));
-            (local.clone(), "conflict")
+            // Preserve local customized roles even without a verified historical default base.
+            (local.clone(), "customized")
         };
         if missing || body != local {
             fence(&absolute, &body)?;
         }
-        if state != "conflict" {
-            records.push(json!({"role_index":index,"artifact_path":path,"default_sha256":digest(template),"default_body":template}));
-        } else if let Some(previous) = previous {
-            records.push(previous.clone());
-        }
+        records.push(json!({"role_index":index,"artifact_path":path,"default_sha256":digest(template),"default_body":template}));
         outcomes.push(json!({"role_index":index,"artifact_path":path,"default_state":state,"installed_default_sha256":digest(template)}));
     }
-    // Always sync actual Markdown, including custom edits and conflicts. An old
+    // Always sync actual Markdown, including customized local roles. An old
     // saved Plan must never be delivered as though it represented the local file.
     for (index, (path, _)) in paths(&root)? {
         let request = json!({"root_path":root,"repo_name":repo.repo_name(),"target":path,"local":true,
@@ -184,7 +178,5 @@ pub(super) fn synchronize(repo: &RepoRuntime) -> Result<JsonValue, String> {
         &receipt_path,
         &json!({"version":1,"repository":root,"roles":records}).to_string(),
     )?;
-    Ok(
-        json!({"status":if conflicts.is_empty(){"ready"}else{"pending"},"roles":outcomes,"conflicts":conflicts}),
-    )
+    Ok(json!({"status":"ready","roles":outcomes,"conflicts":[]}))
 }

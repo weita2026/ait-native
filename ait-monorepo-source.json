@@ -1,51 +1,51 @@
 {
   "schema": "ait.release.monorepo-source/v1",
   "public_source_identity": "weita2026/ait-native",
-  "coordinator_snapshot": "SNP-674BE8E4539B",
-  "coordinator_manifest_hash": "674be8e4539b9d5d77a686a2affd4cc1fde42d2aa869ea77bfe28652c4a1b573",
-  "coordinator_created_at": "1796387977",
+  "coordinator_commit": "CMT-94D75C680F22",
+  "coordinator_manifest_hash": "94d75c680f220ed60ccb2d8a5f0a4eaf930d8d03071177191a6e957dd7987502",
+  "coordinator_created_at": "1796659286",
   "family_version": "1.2.1",
   "family_tag": "v1.2.1",
-  "family_manifest_sha256": "c526d5728baed7ae9a7320f270d475808c6625c08c8645bfeec4faec7cd7e4ad",
-  "product_document_sha256": "21461cb88ec6bd48227cf693758a3859d6b67a7cefde84bf89f371da7bfbf84e",
+  "family_manifest_sha256": "ea65665478c3f53060dffbde91b00fe61886c3155f26a9ef1a5743077497837c",
+  "product_document_sha256": "5226295310a7bac9ac8d9ef67db0445c33276b1f3ff85552895831d8e20ef1de",
   "content_digest_contract": "size-sha256-path/v1; excludes ait-monorepo-source.json",
-  "content_sha256": "ea86709b66d877f1cafd9d70f3ffb25c437ecb46a9449927941034f0ac40c4ec",
+  "content_sha256": "24ca464f0005200c69b482aef2ee38453ad6e2c7372294c9a15f03ddd4ec59e6",
   "subtrees": [
     {
       "source_repository": "ait-core",
-      "source_snapshot": "SNP-674BE8E4539B",
-      "source_manifest_hash": "674be8e4539b9d5d77a686a2affd4cc1fde42d2aa869ea77bfe28652c4a1b573",
-      "source_snapshot_created_at": "1796387977",
+      "source_commit": "CMT-94D75C680F22",
+      "source_manifest_hash": "94d75c680f220ed60ccb2d8a5f0a4eaf930d8d03071177191a6e957dd7987502",
+      "source_snapshot_created_at": "1796659286",
       "path": "ait-core",
       "license": "Apache-2.0",
       "components": [
         "ait"
       ],
       "transforms": [],
-      "source_cache_evidence_sha256": "28419fdc2b81aca47b59fffbca1ff8be97e043f9ccedc0c3d6e98aa40f194d4b",
-      "source_content_sha256": "e3ac9994ccc10038db8f9e1dacf1000b81e66fa9c9b21ff8fb34f5beb7294f6a",
-      "exported_content_sha256": "e3ac9994ccc10038db8f9e1dacf1000b81e66fa9c9b21ff8fb34f5beb7294f6a"
+      "source_cache_evidence_sha256": "07e44f51fe4f8a987445a5d1369e6984c236e126f07a2fed97b39709146f1908",
+      "source_content_sha256": "df9fb39a6f608bf27d30a7e5cac6c6b7cfd7c858a0e2f6ab0f1f70a1fd64b720",
+      "exported_content_sha256": "df9fb39a6f608bf27d30a7e5cac6c6b7cfd7c858a0e2f6ab0f1f70a1fd64b720"
     },
     {
       "source_repository": "ait-node",
-      "source_snapshot": "SNP-8A512BE3F7B6",
-      "source_manifest_hash": "8a512be3f7b6c9f802c5624b02deb8254955afa062d82a77dc9d97801c59a14a",
-      "source_snapshot_created_at": "1796388975",
+      "source_commit": "CMT-A8C22154AC65",
+      "source_manifest_hash": "a8c22154ac657b9f6f720bdee9d78d2693235f511c743bbd94c1b750e67d5e95",
+      "source_snapshot_created_at": "1796659785",
       "path": "ait-node",
       "license": "Apache-2.0",
       "components": [
         "ait-node"
       ],
       "transforms": [],
-      "source_cache_evidence_sha256": "26c1cbd830053baa5de28a9926c97a7eb44145a0fc46b22bf200c4136a4708e5",
-      "source_content_sha256": "7fcb152a7a3971b5bdbcbf64ce0fdf128cec3624d4f18b1bed7437b4b9e08956",
-      "exported_content_sha256": "7fcb152a7a3971b5bdbcbf64ce0fdf128cec3624d4f18b1bed7437b4b9e08956"
+      "source_cache_evidence_sha256": "e498ca074afb8a718b1f410784437db114eeba44679b6579a79c00619a3cc87a",
+      "source_content_sha256": "8139702d33ee89ea92cd013694861ffcff69cdb49f42757699ece39399b3ce14",
+      "exported_content_sha256": "8139702d33ee89ea92cd013694861ffcff69cdb49f42757699ece39399b3ce14"
     },
     {
       "source_repository": "ait-python",
-      "source_snapshot": "SNP-A66AB9D0013B",
-      "source_manifest_hash": "a66ab9d0013bf233fd7fa18af6ea5b5220b86e576aa3ab0c947b44f768e19fac",
-      "source_snapshot_created_at": "1796388961",
+      "source_commit": "CMT-51AA2357728C",
+      "source_manifest_hash": "51aa2357728c83fc82c9b370094cd00c708e921493c96aab3a057d99341a3c12",
+      "source_snapshot_created_at": "1796659642",
       "path": "ait-python",
       "license": "Apache-2.0",
       "components": [
@@ -54,13 +54,13 @@
       "transforms": [
         "python-core-path/v1"
       ],
-      "source_cache_evidence_sha256": "4d7331e219396c9a2cc60e52a55fc0a00a85d2e2e6d1f8960557158223407012",
-      "source_content_sha256": "facd2c9819223b186016d0bb566fe2e2482fb5d2cb3b3e0f77ab6c7fbf0fa34a",
-      "exported_content_sha256": "d7eac467ba6c7dc8c2606be6cceca3d4b1fca4f9bb95e865c1368c924e78f9ee"
+      "source_cache_evidence_sha256": "1b40d04d72fc1f4196a9bc3768e1aa4028a0efa9df18ed35c94620c4cfcdff61",
+      "source_content_sha256": "8c4fe4749b4d694ebc6a27d30aeec20de8ef139b2049187dd231ac4a5b71ee51",
+      "exported_content_sha256": "f66423fad55c0b53a10da6aa1327fe688fd2969a1393b0baf66f93746ddd8e5c"
     },
     {
       "source_repository": "ait-runner",
-      "source_snapshot": "SNP-07089820A954",
+      "source_commit": "CMT-07089820A954",
       "source_manifest_hash": "07089820a954f56d8913f4ccc83462e39900caf4dc300cde9ae22cf8dbc6ac89",
       "source_snapshot_created_at": "1795960714",
       "path": "ait-runner",
@@ -73,11 +73,11 @@
       ],
       "source_cache_evidence_sha256": "56fb8f6c3fce58ad4514ab47e4db58a9563ada681cb0b609f020db7d807407f1",
       "source_content_sha256": "cae8706593828231db41e6d49794d1d4d97010a9a5da40e348f5213d17b6f1c1",
-      "exported_content_sha256": "fe312398dd132274e9dcd3f98ad883b842f7b41d0ebc39d1ba2c5d35668f5856"
+      "exported_content_sha256": "1375569a12cd5866896932855202b83a14b70ca33908e2c3d6642b27bed645f1"
     },
     {
       "source_repository": "ait-server",
-      "source_snapshot": "SNP-ECF4E3D6C6F3",
+      "source_commit": "CMT-ECF4E3D6C6F3",
       "source_manifest_hash": "ecf4e3d6c6f30ccc94f9a0f4fcc3e55f7e978d4cc655d047beb93ac8395cf3d1",
       "source_snapshot_created_at": "1795964267",
       "path": "ait-server",
@@ -87,8 +87,8 @@
       ],
       "transforms": [],
       "source_cache_evidence_sha256": "1de46fcc4d5bf11e4d610bd0677d3374ec1f01e602084fc8497c245255277c81",
-      "source_content_sha256": "be56f6196edbdb6cfc4798cf3d169a63e4a94727736a75650d80b694821aa5ca",
-      "exported_content_sha256": "be56f6196edbdb6cfc4798cf3d169a63e4a94727736a75650d80b694821aa5ca"
+      "source_content_sha256": "56bd4ad562c1f4e727e125912c7e58e4749aea1e38e18f9b0dec737e3121028f",
+      "exported_content_sha256": "56bd4ad562c1f4e727e125912c7e58e4749aea1e38e18f9b0dec737e3121028f"
     }
   ],
   "excluded_operational_roots": [
@@ -96,6 +96,7 @@
     ".ait-external",
     ".ait-runtime",
     ".ait-worktree-links",
+    ".ait-github-publish-ignore",
     ".git"
   ],
   "git_commit_created": false,

@@ -45,6 +45,221 @@ fn on_demand_role_assignment_and_reuse() {
     );
 }
 #[test]
+fn definite_project_rejection_leaves_seat_available_for_verified_caller_retry() {
+    let temp = fixture();
+    let root = temp.path();
+    let ensure = ["team", "session", "ensure", "--agent", "6", "--role", "1"];
+    let ops = root.join(".ait/team-session-bootstrap");
+    fs::write(root.join("ambiguous-projects"), "").unwrap();
+    let blocked = run(&temp, &ensure, false);
+    assert!(blocked["detail"]
+        .as_str()
+        .unwrap()
+        .contains("Ambiguous native project roots"));
+    for name in ["agent-6.host", "agent-6.assignment", "agent-6.pending"] {
+        assert!(!ops.join(name).exists());
+    }
+    fs::write(root.join("rpc.log"), "").unwrap();
+    for expected_action in ["created", "reused"] {
+        let result = command(&temp)
+            .args(ensure)
+            .env("CODEX_THREAD_ID", "fake-1")
+            .env("CODEX_SESSION_ID", "fake-1")
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            cli_result_contract::messages(&result)
+        );
+        let data = cli_result_contract::output_data(&result);
+        assert_eq!(data["agent_index"], 6);
+        assert_eq!(data["role_index"], 1);
+        assert_eq!(data["session_id"], "fake-2");
+        assert_eq!(data["action"], expected_action);
+    }
+    let rpc = fs::read_to_string(root.join("rpc.log")).unwrap();
+    assert_eq!(rpc.matches("\"method\":\"thread/start\"").count(), 1);
+    assert_eq!(rpc.matches("Role MD:").count(), 1);
+    for mutation in ["project/create", "project/update", "thread/metadata/update"] {
+        assert!(!rpc.contains(mutation));
+    }
+    assert_eq!(
+        fs::read_to_string(root.join("fake-2.project"))
+            .unwrap()
+            .trim(),
+        "fixture-project"
+    );
+}
+
+#[test]
+fn bound_session_with_other_project_is_rejected_before_role_reload_or_cleanup() {
+    let temp = fixture();
+    let root = temp.path();
+    let ensure = ["team", "session", "ensure", "--agent", "6", "--role", "1"];
+    let created = run(&temp, &ensure, true);
+    assert_eq!(created["session_id"], "fake-2");
+
+    let ops = root.join(".ait/team-session-bootstrap");
+    let receipt = ops.join("agent-6.role-loaded");
+    let pending = ops.join("agent-6.pending");
+    fs::remove_file(&receipt).unwrap();
+    fs::write(&pending, "fake-2").unwrap();
+    let agents = root.join(".ait/binary-db/agents.bin");
+    let binding = fs::read(&agents).unwrap();
+    fs::write(root.join("fake-2.project"), "other-project\n").unwrap();
+    fs::write(root.join("ambiguous-projects"), "").unwrap();
+    fs::write(root.join("rpc.log"), "").unwrap();
+
+    let result = command(&temp)
+        .args(ensure)
+        .env("CODEX_THREAD_ID", "fake-1")
+        .env("CODEX_SESSION_ID", "fake-1")
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let data = cli_result_contract::output_data(&result);
+    assert_eq!(
+        data["detail"],
+        "Existing session has a different project; binding retained"
+    );
+    assert!(!receipt.exists());
+    assert_eq!(fs::read_to_string(pending).unwrap(), "fake-2");
+    assert_eq!(fs::read(&agents).unwrap(), binding);
+    assert_eq!(
+        fs::read_to_string(root.join("fake-2.project")).unwrap(),
+        "other-project\n"
+    );
+
+    let rpc = fs::read_to_string(root.join("rpc.log")).unwrap();
+    for row in rpc.lines() {
+        let row: serde_json::Value = serde_json::from_str(row).unwrap();
+        assert!(
+            matches!(
+                row["method"].as_str(),
+                Some(
+                    "initialize"
+                        | "initialized"
+                        | "project/list"
+                        | "project/read"
+                        | "thread/list"
+                        | "thread/read"
+                )
+            ),
+            "unexpected RPC: {row}"
+        );
+    }
+}
+
+#[test]
+fn lost_start_reply_keeps_empty_fence_and_blocks_duplicate_retry() {
+    let temp = fixture();
+    let root = temp.path();
+    let ensure = ["team", "session", "ensure", "--agent", "6", "--role", "1"];
+    fs::write(root.join("rpc.log"), "").unwrap();
+    fs::write(root.join("drop-start-reply"), "").unwrap();
+    run(&temp, &ensure, false);
+    fs::remove_file(root.join("drop-start-reply")).unwrap();
+    let pending = root.join(".ait/team-session-bootstrap/agent-6.pending");
+    assert_eq!(fs::read(pending).unwrap(), b"");
+    let blocked = run(&temp, &ensure, false);
+    assert!(blocked["detail"]
+        .as_str()
+        .unwrap()
+        .contains("creation outcome unknown"));
+    let rpc = fs::read_to_string(root.join("rpc.log")).unwrap();
+    assert_eq!(rpc.matches("\"method\":\"thread/start\"").count(), 1);
+    assert!(!rpc.contains("Role MD:"));
+}
+
+#[test]
+fn legacy_empty_fence_requires_the_original_bound_caller_and_correlated_rejection() {
+    use chrono::Utc;
+    use fixture::cli_result::output_data;
+    use serde_json::json;
+    use std::io::Write;
+
+    let temp = fixture();
+    let root = temp.path().canonicalize().unwrap();
+    let ensure = ["team", "session", "ensure", "--agent", "6", "--role", "1"];
+    let ops = root.join(".ait/team-session-bootstrap");
+    let developer = run(&temp, &["team", "session", "ensure", "--agent", "2"], true);
+    let role_revision = developer["role_revision_index"].as_u64().unwrap();
+    let started = Utc::now().to_rfc3339();
+    fs::write(
+        ops.join("agent-6.host"),
+        fs::read(ops.join("agent-0.host")).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        ops.join("agent-6.assignment"),
+        json!({"version":1,"expected_session":"","role_index":1,"revision":role_revision,"phase":"created"})
+            .to_string(),
+    )
+    .unwrap();
+    fs::write(ops.join("agent-6.pending"), "").unwrap();
+    let finished = Utc::now().to_rfc3339();
+
+    let sessions = root.join("native-home/sessions");
+    fs::create_dir(&sessions).unwrap();
+    let mut rollout = fs::File::create(sessions.join("rollout-test-fake-1.jsonl")).unwrap();
+    let rejected = json!({"command":"team.session.ensure","contract":"ait-cli-result/v2",
+        "data":{"agent_index":6,"detail":"Ambiguous native project roots; no project created or renamed",
+            "status":"pending","work_started":false},"outcome":"blocked"});
+    for row in [
+        json!({"type":"session_meta","payload":{"id":"fake-1"}}),
+        json!({"type":"turn_context","payload":{"turn_id":"turn","cwd":root}}),
+        json!({"timestamp":started,"type":"response_item","payload":{
+            "type":"custom_tool_call","status":"completed","name":"exec","call_id":"call",
+            "input":r#"const r=await tools.exec_command({cmd:"ait team session ensure --agent 6 --role 1","max_output_tokens":6000,"yield_time_ms":1000});store("legacy_rejection",r);text(r);"#,
+            "internal_chat_message_metadata_passthrough":{"turn_id":"turn"}
+        }}),
+    ] {
+        writeln!(rollout, "{row}").unwrap();
+    }
+    let run_as_caller = || {
+        command(&temp)
+            .args(ensure)
+            .env("CODEX_THREAD_ID", "fake-1")
+            .env("CODEX_SESSION_ID", "fake-1")
+            .output()
+            .unwrap()
+    };
+    let unconfirmed = run_as_caller();
+    assert!(!unconfirmed.status.success());
+    assert_eq!(fs::read(ops.join("agent-6.pending")).unwrap(), b"");
+
+    writeln!(
+        rollout, "{}",
+        json!({"timestamp":finished,"type":"response_item","payload":{
+            "type":"custom_tool_call_output","call_id":"call","output":[
+                {"type":"input_text","text":"Script completed\nOutput:\n"},
+                {"type":"input_text","text":json!({"exit_code":1,"output":rejected.to_string()}).to_string()}
+            ]
+        }})
+    ).unwrap();
+    assert!(run(&temp, &ensure, false)["detail"]
+        .as_str()
+        .unwrap()
+        .contains("creation outcome unknown"));
+    fs::write(root.join("ambiguous-projects"), "").unwrap();
+
+    for action in ["created", "reused"] {
+        let result = run_as_caller();
+        assert!(
+            result.status.success(),
+            "{}",
+            cli_result_contract::messages(&result)
+        );
+        let data = output_data(&result);
+        assert_eq!(data["action"], action);
+        assert_eq!(data["session_id"], "fake-3");
+        assert_eq!(data["role_revision_index"], role_revision);
+    }
+    assert_eq!(fs::read_to_string(root.join("count")).unwrap().trim(), "3");
+}
+
+#[test]
 fn uncertain_prepare_preserves_candidate_without_duplicate_creation() {
     let t = fixture();
     fs::write(t.path().join("fail-prepare"), "").unwrap();

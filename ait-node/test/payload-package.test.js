@@ -17,6 +17,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { npmInvocation, spawnNpmSync } from "../scripts/npm-command.mjs";
 import { detectRuntimeLibc } from "../src/runtime.js";
+import { stageSelectedCore } from "./core-source-fixture.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PACKAGER = path.join(ROOT, "release", "npm-payload-package.mjs");
@@ -101,21 +102,25 @@ function packagerArgs(action, payload, addon, outputRoot, packager = PACKAGER) {
   ];
 }
 
-test("the packager accepts a CMT source pin and writes the stored SNP identity", async (context) => {
+test("the packager accepts historical source spelling and emits canonical commit provenance", async (context) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "ait-node-addon-pack-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const payload = await hostPayload();
   const outputRoot = path.join(root, "output");
-  const source = path.join(root, "source");
+  const source = path.join(root, "ait-node");
   await mkdir(source);
-  for (const entry of ["release", "scripts", "src", "lib", "package.json", "LICENSE", "NOTICE"]) {
+  for (const entry of ["release", "scripts", "src", "lib", "package.json", "LICENSE", "NOTICE", "ait-external.toml", "ait-external.lock", "ait-release.json"]) {
     await cp(path.join(ROOT, entry), path.join(source, entry), { recursive: true });
   }
+  await stageSelectedCore(ROOT, source);
   const contractPath = path.join(source, "lib", "npm-payload-contract.json");
   const contract = JSON.parse(await readFile(contractPath, "utf8"));
   const sourceRow = contract.payloads.find((row) => row.target === payload.target);
-  sourceRow.binding_snapshot = `CMT-${payload.binding_snapshot.slice(4)}`;
+  sourceRow.binding_snapshot = `SNP-${payload.binding_commit.slice(4)}`;
+  delete sourceRow.binding_commit;
   await writeFile(contractPath, JSON.stringify(contract));
+  const synced = run(process.execPath, ["scripts/sync-manifests.mjs"], source);
+  assert.equal(synced.status, 0, synced.stderr);
   const packager = path.join(source, "release", "npm-payload-package.mjs");
 
   const checked = run(
@@ -126,7 +131,8 @@ test("the packager accepts a CMT source pin and writes the stored SNP identity",
   const checkResult = JSON.parse(checked.stdout);
   assert.equal(checkResult.package, `${payload.package}@${payload.version}`);
   assert.equal(checkResult.binding_repository, "ait-core");
-  assert.equal(checkResult.binding_snapshot, payload.binding_snapshot);
+  assert.equal(checkResult.binding_commit, payload.binding_commit);
+  assert.equal(Object.hasOwn(checkResult, "binding_snapshot"), false);
 
   const built = run(
     process.execPath,
@@ -191,8 +197,8 @@ test("the packager accepts a CMT source pin and writes the stored SNP identity",
   );
   assert.equal(packageJson.aitNativeAddon.libc, payload.libc);
   assert.equal(
-    packageJson.aitNativeAddon.binding_snapshot,
-    payload.binding_snapshot,
+    packageJson.aitNativeAddon.binding_commit,
+    payload.binding_commit,
   );
 
   const provenance = JSON.parse(
@@ -204,7 +210,8 @@ test("the packager accepts a CMT source pin and writes the stored SNP identity",
   );
   assert.equal(provenance.package_source_repository, "ait-node");
   assert.equal(provenance.binding_repository, "ait-core");
-  assert.equal(provenance.binding_snapshot, payload.binding_snapshot);
+  assert.equal(provenance.binding_commit, payload.binding_commit);
+  assert.equal(Object.hasOwn(provenance, "binding_snapshot"), false);
   assert.equal(provenance.libc, payload.libc);
   assert.equal(provenance.installed_path, payload.addon);
   assert.equal(provenance.license_file.path, "LICENSE");

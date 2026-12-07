@@ -11,7 +11,6 @@ fn native_patchset_publish_recovers_busy_response_from_exact_task_candidate() {
         "RT-1",
         "--summary",
         "Recovery publish",
-        
     ];
     let patchset = json_output(&worktree, &args);
     assert_eq!(patchset["patchset"]["patchset_id"], "RT-1/P-01");
@@ -56,9 +55,7 @@ const CLOSEOUT_RECOVERY_ENV: [(&str, &str); 3] = [
 fn closeout_recovery_json(root: &Path, fixture_seed: u64, phase: &str) -> JsonValue {
     let output = command_output_with_env(
         root,
-        &[
-            "task", "finish", "RT-1", "--remote", "origin",  
-        ],
+        &["task", "finish", "RT-1", "--remote", "origin"],
         &CLOSEOUT_RECOVERY_ENV,
     );
     assert!(
@@ -104,7 +101,6 @@ fn native_first_local_task_finish_descends_from_task_start_baseline() {
             "docs/sprints/first_land.md#first-land/write",
             "--intent",
             "Prove the empty default Line first-land boundary",
-            
         ],
     );
     let task_id = started["task_id"]
@@ -132,15 +128,11 @@ fn native_first_local_task_finish_descends_from_task_start_baseline() {
             "create",
             "--message",
             "First local Task Snapshot",
-            
         ],
     );
     assert_eq!(snapshot["parent_commit_id"], baseline_snapshot_id);
 
-    let landed = json_output(
-        &worktree,
-        &["task", "finish", task_id.as_str(), "--local", ],
-    );
+    let landed = json_output(&worktree, &["task", "finish", task_id.as_str(), "--local"]);
 
     assert_eq!(landed["task_status"].as_str(), Some("completed"));
     assert_eq!(landed["closeout_status"].as_str(), Some("complete"));
@@ -148,11 +140,10 @@ fn native_first_local_task_finish_descends_from_task_start_baseline() {
         landed["repo_root_restore"]["landed_diff_paths"],
         json!(["first-land.txt"])
     );
-    assert_eq!(
-        landed["repo_root_restore"]["plan"]["write_count"],
-        json!(1)
-    );
-    assert!(landed["repo_root_restore"]["plan"].get("write_paths").is_none());
+    assert_eq!(landed["repo_root_restore"]["plan"]["write_count"], json!(1));
+    assert!(landed["repo_root_restore"]["plan"]
+        .get("write_paths")
+        .is_none());
     assert_eq!(
         landed["plan_checklist_closeout"]["status"].as_str(),
         Some("synced")
@@ -307,9 +298,7 @@ fn native_task_land_waits_for_timed_out_in_flight_mutation_then_replays() {
     let started = Instant::now();
     let output = command_output_with_env(
         root,
-        &[
-            "task", "finish", "RT-1", "--remote", "origin",  
-        ],
+        &["task", "finish", "RT-1", "--remote", "origin"],
         &[
             ("AIT_REMOTE_MUTATION_RESPONSE_DEADLINE_SECONDS", "0.02"),
             // Preserve headroom above the 70 ms fixture mutation when the
@@ -404,9 +393,7 @@ fn native_task_land_timeout_before_remote_mutation_stays_failed_and_bounded() {
     let started = Instant::now();
     let output = command_output_with_env(
         root,
-        &[
-            "task", "finish", "RT-1", "--remote", "origin",  
-        ],
+        &["task", "finish", "RT-1", "--remote", "origin"],
         &[
             ("AIT_REMOTE_MUTATION_RESPONSE_DEADLINE_SECONDS", "0.01"),
             ("AIT_REMOTE_MUTATION_SETTLE_WINDOW_SECONDS", "0.05"),
@@ -590,7 +577,7 @@ fn read_closeout_fixture_reply(reader: impl std::io::Read) -> Result<(u16, JsonV
 #[test]
 fn native_closeout_fixture_reply_bounds_input_and_rejects_invalid_json() {
     use std::io::Cursor;
-    let expected = json!({"replayed": false, "extension": ["第二行", 7, null]});
+    let expected = json!({"replayed": false, "extension": [crate::test_text::text("protocol_second_line"), 7, null]});
     let response = format!(
         "HTTP/1.1 503 Service Unavailable\r\n\r\n{}",
         encode_json(&expected)
@@ -822,7 +809,7 @@ fn native_task_land_current_worktree_skips_unrelated_backlog_refresh() {
 
     let payload = json_output_with_env(
         &worktree,
-        &["task", "finish", "RT-1", "--remote", "origin", ],
+        &["task", "finish", "RT-1", "--remote", "origin"],
         &[
             ("AIT_REMOTE_MUTATION_RESPONSE_DEADLINE_SECONDS", "0.05"),
             ("AIT_REMOTE_MUTATION_SETTLE_WINDOW_SECONDS", "1.0"),
@@ -975,9 +962,9 @@ fn assert_guarded_remote_finish_recovers_plan_sync(teams: bool, existing_summary
     let artifact = "docs/sprints/remote-closeout.md";
     let original = "# Finish [plan-ref: finish/root]\n\n- [ ] Ship [ref: finish/ship]\n- [ ] Other [ref: finish/other]\n";
     write_file(&root.join(artifact), original);
-    let synced = json_output(root, &["plan", "sync", artifact, "--local", ]);
+    let synced = json_output(root, &["plan", "sync", artifact, "--local"]);
     let plan_id = synced["results"][0]["plan_id"].as_str().unwrap();
-    let mut plan = json_output(root, &["plan", "show", plan_id, "--local", ]);
+    let mut plan = json_output(root, &["plan", "show", plan_id, "--local"]);
     for item in plan["head_revision"]["items"].as_array_mut().unwrap() {
         item.as_object_mut().unwrap().remove("taskable_hint");
     }
@@ -1010,7 +997,8 @@ fn assert_guarded_remote_finish_recovers_plan_sync(teams: bool, existing_summary
         "base_snapshot_id":FIXTURE_BASE_SNAPSHOT_ID
     });
     write_file(&expected_path, &encode_json_pretty(&expected));
-    let (stale_registry, stale_bytes) = seed_unrelated_stale_worktree(root, "unrelated-guarded-recovery");
+    let (stale_registry, stale_bytes) =
+        seed_unrelated_stale_worktree(root, "unrelated-guarded-recovery");
     let reconciliation_before = reconciliation_state_bytes(root);
     let environment = if teams {
         vec![
@@ -1025,7 +1013,7 @@ fn assert_guarded_remote_finish_recovers_plan_sync(teams: bool, existing_summary
         "workflow", "finish", "RT-1", "--apply", "--remote", "origin",
         "--expected-identity", identity.to_str().unwrap(),
         "--reviewer", "Einstein", "--review-message", "Reviewed files: src/lib.rs; Findings: none; Risks: low; Tests: cargo test passed; Recommendation: finish.",
-         
+
     ], &environment)
     };
     for (field, value) in [
@@ -1108,7 +1096,7 @@ fn assert_guarded_remote_finish_recovers_plan_sync(teams: bool, existing_summary
         .unwrap()
         .atomic_task_land_idempotency_key
         .clone();
-    let before = json_output(root, &["snapshot", "list", "--all", ])["items"].clone();
+    let before = json_output(root, &["snapshot", "list", "--all"])["items"].clone();
     for field in [
         "repository_index",
         "patchset_id",
@@ -1157,7 +1145,7 @@ fn assert_guarded_remote_finish_recovers_plan_sync(teams: bool, existing_summary
     );
     assert_closeout_mutated_once(&state, 0);
     assert_eq!(
-        json_output(root, &["snapshot", "list", "--all", ])["items"].clone(),
+        json_output(root, &["snapshot", "list", "--all",])["items"].clone(),
         before
     );
     let mut expected_markdown = original.replacen("- [ ] Ship", "- [x] Ship", 1);
@@ -1256,7 +1244,8 @@ fn assert_workflow_finish_cli_preserves_review_gates(reference: &str) {
         guard.policy_evaluated = false;
     }
 
-    let (stale_registry, stale_bytes) = seed_unrelated_stale_worktree(root, "unrelated-workflow-finish");
+    let (stale_registry, stale_bytes) =
+        seed_unrelated_stale_worktree(root, "unrelated-workflow-finish");
     let reconciliation_before = reconciliation_state_bytes(root);
     let output = command_output_with_env(
         &worktree,
@@ -1352,10 +1341,7 @@ fn native_task_audit_remote_task_reference_does_not_probe_remote_change() {
             "\"task_default_scope\": \"local\"",
         );
     write_file(&config_path, &config);
-    let payload = json_output(
-        &worktree,
-        &["task", "audit", "RT-1", "--remote", "origin", ],
-    );
+    let payload = json_output(&worktree, &["task", "audit", "RT-1", "--remote", "origin"]);
 
     assert_eq!(
         payload["changes"][0]["change_id"].as_str(),
@@ -1376,15 +1362,9 @@ fn native_task_audit_cli_explicit_remote_reads_shared_task_for_unpublished_local
     let (base_url, log, _state, handle) = spawn_closeout_recovery_remote();
     let (temp, worktree) = init_local_draft_worktree_repo(&base_url);
 
-    let payload = json_output(
-        &worktree,
-        &["task", "audit", "RT-1", "--remote", "origin", ],
-    );
+    let payload = json_output(&worktree, &["task", "audit", "RT-1", "--remote", "origin"]);
 
-    assert_eq!(
-        payload["changes"][0]["change_id"].as_str(),
-        Some("RC-1")
-    );
+    assert_eq!(payload["changes"][0]["change_id"].as_str(), Some("RC-1"));
     assert_eq!(payload["task"]["task_id"].as_str(), Some("RT-1"));
     assert!(log.lock().unwrap().iter().any(|row| {
         row.method == "GET"
@@ -1400,10 +1380,7 @@ fn native_task_audit_cli_explicit_remote_reads_shared_task_for_unpublished_local
 fn native_task_audit_cli_local_override_reads_local_draft() {
     let (_temp, worktree, _started) = init_cli_local_draft_worktree_repo("http://127.0.0.1:1");
 
-    let payload = json_output(
-        &worktree,
-        &["task", "audit", "LT-0001", "--local", ],
-    );
+    let payload = json_output(&worktree, &["task", "audit", "LT-0001", "--local"]);
 
     assert_eq!(payload["audit_source"]["mode"].as_str(), Some("local"));
     assert_eq!(payload["task"]["task_id"].as_str(), Some("LT-0001"));
@@ -1426,7 +1403,7 @@ fn native_task_audit_cli_local_default_does_not_fallback_to_remote() {
         );
     write_file(&config_path, &config);
 
-    let payload = json_output(&worktree, &["task", "audit", "LT-0001", ]);
+    let payload = json_output(&worktree, &["task", "audit", "LT-0001"]);
 
     assert_eq!(payload["audit_source"]["mode"].as_str(), Some("local"));
     assert_eq!(payload["task"]["task_id"].as_str(), Some("LT-0001"));
@@ -1454,7 +1431,6 @@ fn native_local_task_land_from_root_routes_to_exact_bound_worktree() {
             "create",
             "--message",
             "guarded local land snapshot",
-            
         ],
     );
     let snapshot_id = snapshot["commit_id"].as_str().unwrap().to_string();
@@ -1468,20 +1444,19 @@ fn native_local_task_land_from_root_routes_to_exact_bound_worktree() {
             "Unrelated active Task",
             "--intent",
             "Keep this Task open during exact routing",
-            
         ],
     );
     assert_eq!(unrelated["task_id"], "LT-0002");
     let unrelated_worktree = PathBuf::from(unrelated["worktree"]["path"].as_str().unwrap());
     set_active_root_worktree(root, "lt-0002");
 
-    let main_before = json_output(root, &["line", "show", "main", ]);
+    let main_before = json_output(root, &["line", "show", "main"]);
     assert_eq!(
         main_before["head_commit_id"].as_str(),
         started["worktree"]["fork_commit_id"].as_str()
     );
 
-    let landed = json_output(root, &["task", "finish", "LT-0001", "--local", ]);
+    let landed = json_output(root, &["task", "finish", "LT-0001", "--local"]);
 
     assert_eq!(landed["task_status"].as_str(), Some("completed"));
     assert!(landed["change_status"].is_null());
@@ -1514,7 +1489,6 @@ fn native_local_task_land_from_root_rejects_root_authoring_drift_before_mutation
             "--local",
             "--message",
             "must not snapshot root drift",
-            
         ],
         &[],
     );
@@ -1524,15 +1498,15 @@ fn native_local_task_land_from_root_rejects_root_authoring_drift_before_mutation
     assert!(stderr.contains("code/workspace drift"));
     assert!(stderr.contains("src/root_only.rs"));
     assert_eq!(
-        json_output(root, &["task", "show", "LT-0001", "--local", ])["status"].as_str(),
+        json_output(root, &["task", "show", "LT-0001", "--local",])["status"].as_str(),
         Some("active")
     );
     assert_eq!(
-        json_output(root, &["change", "list", "--local", ])["items"].clone(),
+        json_output(root, &["change", "list", "--local",])["items"].clone(),
         json!([])
     );
     assert_eq!(
-        json_output(root, &["line", "show", "main", ])["head_commit_id"],
+        json_output(root, &["line", "show", "main",])["head_commit_id"],
         started["worktree"]["fork_commit_id"]
     );
     assert_eq!(
@@ -1555,18 +1529,15 @@ fn native_task_land_local_apply_lands_snapshot_and_cleans_worktree() {
             "create",
             "--message",
             "local land integration snapshot",
-            
         ],
     );
     let snapshot_id = snapshot["commit_id"].as_str().unwrap().to_string();
     let root = temp.path();
-    let (stale_registry, stale_bytes) = seed_unrelated_stale_worktree(root, "unrelated-local-finish");
+    let (stale_registry, stale_bytes) =
+        seed_unrelated_stale_worktree(root, "unrelated-local-finish");
     let reconciliation_before = reconciliation_state_bytes(root);
 
-    let payload = json_output(
-        &worktree,
-        &["task", "finish", "LT-0001", "--local", ],
-    );
+    let payload = json_output(&worktree, &["task", "finish", "LT-0001", "--local"]);
 
     assert_eq!(payload["mode"].as_str(), Some("local"));
     assert_eq!(payload["apply_status"].as_str(), Some("done"));
@@ -1588,13 +1559,19 @@ fn native_task_land_local_apply_lands_snapshot_and_cleans_worktree() {
     assert!(!worktree.exists());
     assert!(payload.get("automatic_reconciliation").is_none());
     assert_eq!(reconciliation_state_bytes(root), reconciliation_before);
-    assert_eq!(json_output(root, &["line", "show", "feature/lt-0001"])["status"], "archived");
+    assert_eq!(
+        json_output(root, &["line", "show", "feature/lt-0001"])["status"],
+        "archived"
+    );
     let receipt = fs::read(root.join(".ait/binary-db/land.bin")).unwrap();
     let recovered = json_output(root, &["task", "finish", "LT-0001", "--local"]);
     assert_eq!(recovered["execution_status"], "already_landed");
     assert_eq!(recovered["result_commit_id"], payload["result_commit_id"]);
     assert!(recovered.get("automatic_reconciliation").is_none());
-    assert_eq!(fs::read(root.join(".ait/binary-db/land.bin")).unwrap(), receipt);
+    assert_eq!(
+        fs::read(root.join(".ait/binary-db/land.bin")).unwrap(),
+        receipt
+    );
     assert_eq!(fs::read(stale_registry).unwrap(), stale_bytes);
     assert_eq!(reconciliation_state_bytes(root), reconciliation_before);
 }

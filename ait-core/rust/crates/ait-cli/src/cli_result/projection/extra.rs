@@ -221,9 +221,23 @@ fn groups(command: Command) -> Vec<Group> {
             .copied()
             .filter(|(old, _)| *old != "contract")
             .collect::<Vec<_>>();
+        groups.push(group(strings(&["/provenance/*"]), &references));
+        let receipts = references
+            .iter()
+            .copied()
+            .filter(|(old, _)| *old != "snapshot_id")
+            .chain([("snapshot_id", "source_commit")])
+            .collect::<Vec<_>>();
+        groups.push(group(strings(&["/component_receipts/*"]), &receipts));
         groups.push(group(
-            strings(&["/component_receipts/*", "/provenance/*"]),
-            &references,
+            strings(&[
+                "/family/components/*",
+                "/artifacts/*",
+                "/license_material/*",
+                "/source_publication/requirements/*/subtrees/*",
+                "/promotion/source_publication/requirements/*/subtrees/*",
+            ]),
+            &[("source_snapshot", "source_commit")],
         ));
     }
     if matches!(command, Command::Pull | Command::Push) || is_lifecycle(command) {

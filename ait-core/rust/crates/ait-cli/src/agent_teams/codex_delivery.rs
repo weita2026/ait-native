@@ -20,7 +20,9 @@ pub(super) fn project_contacts(members: &mut [JsonValue], caller: &ContactsCalle
                 "arguments": {"threadId": thread, "prompt": MESSAGE},
                 "placeholder": MESSAGE,
             }),
-            ContactsCaller::Claude(_) | ContactsCaller::OpenCode(_) | ContactsCaller::Gemini(_) => {
+            ContactsCaller::Claude(_)
+            | ContactsCaller::OpenCode(_)
+            | ContactsCaller::Gemini { .. } => {
                 json!({
                     "route": "codex_cli_queue",
                     "argv": ["codex", "queue", "--thread", thread, "--message", MESSAGE],

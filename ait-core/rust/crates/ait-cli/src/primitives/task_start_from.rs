@@ -1258,14 +1258,14 @@ mod tests {
             ordinary_long_title
         );
 
-        let maximum_title = "界".repeat(500);
+        let maximum_title = crate::test_text::text("han_boundary_character").repeat(500);
         assert_eq!(maximum_title.chars().count(), 500);
         assert!(maximum_title.len() > 500);
         assert_eq!(
             derive_plan_item_task_title(&maximum_title).unwrap(),
             maximum_title
         );
-        let oversized_title = "界".repeat(501);
+        let oversized_title = crate::test_text::text("han_boundary_character").repeat(501);
         let error = derive_plan_item_task_title(&oversized_title).unwrap_err();
         assert!(error.contains("501 characters"), "{error}");
         assert!(error.contains("limit is 500"), "{error}");

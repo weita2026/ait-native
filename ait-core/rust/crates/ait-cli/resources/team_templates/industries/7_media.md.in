@@ -1,21 +1,21 @@
-# 媒體及出版業 [plan-ref: industries/media]
+# Media and Publishing [plan-ref: industries/media]
 
-常用說法包括媒體、出版、內容製作。
+Common terms include media, publishing, and content production.
 
-派工依下方專案配置，Newton（角色 0）為可選協調者。本配置涵蓋內容推廣與社群發行。首次部署準備 [36 Content Marketing Manager](../roles/36_Content%20Marketing%20Manager.md) 與 [38 Community Manager](../roles/38_Community%20Manager.md)，分別負責發行內容與社群觸達。新聞採編、出版選題及定稿需要專案指定編輯主責。
+Dispatch follows the project configuration below; Newton (role 0) is an optional coordinator. This configuration covers content promotion and community distribution. Initial deployment: [36 Content Marketing Manager](../roles/36_Content%20Marketing%20Manager.md) and [38 Community Manager](../roles/38_Community%20Manager.md), owning published promotional content and community outreach respectively. News reporting, editorial commissioning, and final publication require an assigned managing editor.
 
-| 有這項工作時 | 加入的職責 |
+| When This Work Occurs | Role to Add |
 |---|---|
-| 選題、稿件審定與定稿交付 | [81 Managing Editor](../roles/81_Managing%20Editor.md) |
-| 多語在地化 | [20 Localization Editor](../roles/20_Localization%20Editor.md) |
-| 品牌一致性 | [35 Brand Manager](../roles/35_Brand%20Manager.md) |
-| 數位產品介面文字與錯誤提示 | [18 Content Designer](../roles/18_Content%20Designer.md) |
+| Commissioning, manuscript review, and final publication sign-off | [81 Managing Editor](../roles/81_Managing%20Editor.md) |
+| Multilingual localization | [20 Localization Editor](../roles/20_Localization%20Editor.md) |
+| Brand consistency | [35 Brand Manager](../roles/35_Brand%20Manager.md) |
+| digital product UI copy and error messages | [18 Content Designer](../roles/18_Content%20Designer.md) |
 
-## 派工與稽核
+## Dispatch and Audit
 
-| 工作類型 | 主責角色 ID | 稽核主管角色 ID | 派工責任 |
+| Work Type | Primary Owner Role ID | Audit Supervisor Role ID | Dispatch Responsibility |
 |---|---|---|---|
-| 推廣內容 | 36 Content Marketing Manager | 60 Marketing Manager | 直接派給主責，可選 0 協調 |
-| 社群發行 | 38 Community Manager | 60 Marketing Manager | 直接派給主責，可選 0 協調 |
+| Promotional content | 36 Content Marketing Manager | 60 Marketing Manager | Dispatch directly to owner; optional role 0 coordination |
+| Community distribution | 38 Community Manager | 60 Marketing Manager | Dispatch directly to owner; optional role 0 coordination |
 
-業務主責自行本機結案，指定主管在結案後稽核原始結果。主管必須具有工單授權，稽核不代替付款、投產、品質放行或法定簽核。 詳見[公司工單規則](../company_roles/work-orders.md)。
+Business owners complete work orders locally on their own, and the designated supervisor audits raw results after closeout. The supervisor must hold work-order authority; auditing never substitutes for payment release, production launch, quality release, or statutory sign-off. See [company work-order rules](../company_roles/work-orders.md).

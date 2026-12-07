@@ -5,11 +5,12 @@ use super::native_session::{
 };
 use ait_core::json_support::{json, JsonValue};
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
+mod pre_start_rejection;
 mod project;
 
 const ARCHIVED_REVIEWER_MODEL: &str = "gpt-6.2-astra";
@@ -47,6 +48,9 @@ pub trait SessionHost {
     fn set_title(&mut self, _id: &str, _cwd: &Path, _title: &str) -> Result<(), String> {
         Err("Host cannot verify title update".into())
     }
+    fn verify_reuse_project(&mut self, _id: &str, _cwd: &Path) -> Result<(), String> {
+        Ok(())
+    }
     fn reuse(&mut self, id: &str, cwd: &Path, _title: &str) -> Result<String, String> {
         self.inspect(id, cwd)
     }
@@ -67,17 +71,29 @@ pub trait SessionHost {
         Err("Host cannot verify missing candidates".into())
     }
 
+    fn confirms_pre_start_rejection(
+        &mut self,
+        _cwd: &Path,
+        _agent: u32,
+        _role: u32,
+        _receipt_writes: (SystemTime, SystemTime),
+    ) -> bool {
+        false
+    }
+
     fn create(
         &mut self,
         cwd: &Path,
         title: &str,
         instructions: &str,
+        begin: &mut dyn FnMut() -> Result<(), String>,
         record_receipt: &mut dyn FnMut(&str) -> Result<(), String>,
     ) -> Result<String, String>;
     fn create_archived_reviewer(
         &mut self,
         _cwd: &Path,
         _project_id: &str,
+        _begin: &mut dyn FnMut() -> Result<(), String>,
     ) -> Result<String, String> {
         Err("Host cannot provision an archived Reviewer replacement".into())
     }
@@ -129,8 +145,11 @@ pub struct CodexSessionHost {
     fresh_thread: Option<String>,
     reload_writers: Vec<String>,
     recovery_scope: Option<String>,
+    store_home: Option<PathBuf>,
     query_deadline: Option<Instant>,
     contact_archives: Option<Result<std::collections::HashSet<String>, String>>,
+    bound_project_caller: Option<String>,
+    fresh_verified_project: Option<String>,
 }
 impl CodexSessionHost {
     pub fn connect() -> Result<Self, String> {
@@ -184,8 +203,11 @@ impl CodexSessionHost {
             fresh_thread: None,
             reload_writers: Vec::new(),
             recovery_scope: None,
+            store_home: None,
             query_deadline,
             contact_archives: None,
+            bound_project_caller: None,
+            fresh_verified_project: None,
         };
         host.rpc(
             "initialize",
@@ -195,10 +217,11 @@ impl CodexSessionHost {
         host.input.flush().map_err(|e| e.to_string())?;
         // A first startup may create its home. An unidentifiable store only
         // disables replacement recovery, not ordinary native provisioning.
-        host.recovery_scope = home
-            .canonicalize()
-            .ok()
-            .and_then(|p| local_recovery_scope(&p).ok());
+        host.store_home = home.canonicalize().ok();
+        host.recovery_scope = host
+            .store_home
+            .as_deref()
+            .and_then(|path| local_recovery_scope(path).ok());
         Ok(host)
     }
     fn rpc(&mut self, method: &str, params: JsonValue) -> Result<JsonValue, String> {
@@ -499,10 +522,25 @@ impl SessionHost for CodexSessionHost {
         }
         self.acquire_idle(id, cwd)
     }
+    fn verify_reuse_project(&mut self, id: &str, cwd: &Path) -> Result<(), String> {
+        let caller = self.bound_project_caller.clone();
+        let project = project::inspect_project(cwd, caller.as_deref(), |method, params| {
+            self.workspace_project_rpc(cwd, method, params)
+        })?;
+        if let Some(project) = project.filter(|project| project.caller_verified) {
+            let read = self.rpc("thread/read", json!({"threadId":id,"includeTurns":false}))?;
+            inspect_thread(&read, id, cwd)?;
+            check_existing_project(&read["thread"], &project)?;
+        }
+        Ok(())
+    }
+
     fn reuse(&mut self, id: &str, cwd: &Path, title: &str) -> Result<String, String> {
         let read = self.rpc("thread/read", json!({"threadId":id,"includeTurns":false}))?;
         let state = inspect_thread(&read, id, cwd)?;
-        let project_id = project::ensure_project(cwd, |method, params| self.rpc(method, params))?;
+        let selected = self.resolve_workspace_project(cwd)?;
+        check_existing_project(&read["thread"], &selected)?;
+        let project_id = selected.id;
         if read["thread"]["name"] == json!(title)
             && read["thread"]["projectId"] == json!(project_id)
         {
@@ -511,10 +549,12 @@ impl SessionHost for CodexSessionHost {
         // Reconcile metadata only under native writer ownership, never inject
         // role context or start/fork a replacement for an already bound member.
         self.acquire_idle(id, cwd)?;
-        self.rpc(
-            "thread/metadata/update",
-            json!({"threadId":id,"projectId":project_id}),
-        )?;
+        if !selected.caller_verified {
+            self.rpc(
+                "thread/metadata/update",
+                json!({"threadId":id,"projectId":project_id}),
+            )?;
+        }
         self.rpc("thread/name/set", json!({"threadId":id,"name":title}))?;
         let read = self.rpc("thread/read", json!({"threadId":id,"includeTurns":false}))?;
         validate_prepared_candidate(&read, id, cwd, title, &project_id)?;
@@ -597,18 +637,65 @@ impl SessionHost for CodexSessionHost {
         inspect_thread(&read, id, cwd)
     }
 
+    fn confirms_pre_start_rejection(
+        &mut self,
+        cwd: &Path,
+        agent: u32,
+        role: u32,
+        receipt_writes: (SystemTime, SystemTime),
+    ) -> bool {
+        let Some(caller) = self.bound_project_caller.clone() else {
+            return false;
+        };
+        let Ok(thread) = self.activation_metadata(&caller, cwd) else {
+            return false;
+        };
+        let Some(home) = self.store_home.as_ref() else {
+            return false;
+        };
+        let Some(path) = thread["path"]
+            .as_str()
+            .and_then(|path| Path::new(path).canonicalize().ok())
+        else {
+            return false;
+        };
+        if !path.starts_with(home.join("sessions"))
+            || !path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(&format!("-{caller}.jsonl")))
+        {
+            return false;
+        }
+        pre_start_rejection::confirms(
+            &path,
+            &caller,
+            cwd,
+            agent,
+            role,
+            receipt_writes.0,
+            receipt_writes.1,
+        )
+    }
+
     fn create(
         &mut self,
         cwd: &Path,
         _title: &str,
         _instructions: &str,
+        begin: &mut dyn FnMut() -> Result<(), String>,
         record_receipt: &mut dyn FnMut(&str) -> Result<(), String>,
     ) -> Result<String, String> {
-        self.create_thread(cwd, None, record_receipt)
+        self.create_thread(cwd, None, begin, record_receipt)
     }
 
-    fn create_archived_reviewer(&mut self, cwd: &Path, project_id: &str) -> Result<String, String> {
-        self.create_thread(cwd, Some(project_id), &mut |_| Ok(()))
+    fn create_archived_reviewer(
+        &mut self,
+        cwd: &Path,
+        project_id: &str,
+        begin: &mut dyn FnMut() -> Result<(), String>,
+    ) -> Result<String, String> {
+        self.create_thread(cwd, Some(project_id), begin, &mut |_| Ok(()))
     }
 
     fn checkpoint_archived_reviewer(
@@ -728,6 +815,37 @@ impl SessionHost for CodexSessionHost {
 }
 
 impl CodexSessionHost {
+    pub(crate) fn set_bound_project_caller(&mut self, caller: String) {
+        self.bound_project_caller = Some(caller);
+    }
+
+    fn resolve_workspace_project(
+        &mut self,
+        cwd: &Path,
+    ) -> Result<project::ProjectSelection, String> {
+        let caller = self.bound_project_caller.clone();
+        project::resolve_project(cwd, caller.as_deref(), |method, params| {
+            self.workspace_project_rpc(cwd, method, params)
+        })
+    }
+
+    fn workspace_project_rpc(
+        &mut self,
+        cwd: &Path,
+        method: &str,
+        params: JsonValue,
+    ) -> Result<JsonValue, String> {
+        if method == "thread/read" {
+            let id = params["threadId"]
+                .as_str()
+                .ok_or("Missing bound native project caller")?;
+            return self
+                .activation_metadata(id, cwd)
+                .map(|thread| json!({"thread":thread}));
+        }
+        self.rpc(method, params)
+    }
+
     fn read_reviewer_candidate(
         &mut self,
         id: &str,
@@ -757,9 +875,11 @@ impl CodexSessionHost {
         &mut self,
         cwd: &Path,
         archived_project: Option<&str>,
+        begin: &mut dyn FnMut() -> Result<(), String>,
         record_receipt: &mut dyn FnMut(&str) -> Result<(), String>,
     ) -> Result<String, String> {
-        let project_id = project::ensure_project(cwd, |method, params| self.rpc(method, params))?;
+        let selected = self.resolve_workspace_project(cwd)?;
+        let project_id = selected.id;
         if archived_project.is_some_and(|expected| expected != project_id) {
             return Err(
                 "Native repository project differs from the archived Reviewer's project".into(),
@@ -771,6 +891,8 @@ impl CodexSessionHost {
             params["model"] = json!(ARCHIVED_REVIEWER_MODEL);
             params["config"] = json!({"model_reasoning_effort":ARCHIVED_REVIEWER_EFFORT});
         }
+        // Only a start that might reach the host needs an unknown-outcome fence.
+        begin()?;
         let response = self.rpc("thread/start", params)?;
         let id = response["thread"]["id"]
             .as_str()
@@ -779,10 +901,14 @@ impl CodexSessionHost {
             .to_owned();
         record_receipt(&id)?;
         self.fresh_thread = Some(id.clone());
+        self.fresh_verified_project = selected.caller_verified.then(|| project_id.clone());
         if response["thread"]["cwd"] != json!(cwd) {
             return Err(format!(
                 "Created thread {id}, but its workspace differs; reconcile before retrying"
             ));
+        }
+        if selected.caller_verified && response["thread"]["projectId"] != project_id {
+            return Err("Created session project differs; binding retained".into());
         }
         if archived_project.is_some() {
             validate_archived_reviewer_model(&response)?;
@@ -806,10 +932,22 @@ impl CodexSessionHost {
             );
         }
         validate_candidate_state(&read)?;
+        let selected = self.resolve_workspace_project(cwd)?;
+        let fresh = self.fresh_thread.as_deref() == Some(id);
+        let pinned = self.fresh_verified_project.as_deref().filter(|_| fresh);
+        let current_project = &read["thread"]["projectId"];
+        let matches_project = current_project == &selected.id
+            || (pinned == Some(selected.id.as_str()) && current_project.is_null());
+        if (selected.caller_verified || pinned.is_some())
+            && (!matches_project || pinned.is_some_and(|project| project != selected.id))
+        {
+            return Err("Pending session has a different project; binding retained".into());
+        }
+        let pinned = pinned.is_some();
         // A thread started by this host is already loaded and may not have a
         // rollout yet. Resume requires a persisted rollout. Only skip it for
         // this exact host-local receipt; pending candidates still use resume.
-        if self.fresh_thread.as_deref() != Some(id) {
+        if !fresh {
             let resumed = self.rpc(
                 "thread/resume",
                 json!({"threadId":id,"cwd":cwd,"excludeTurns":true}),
@@ -817,18 +955,33 @@ impl CodexSessionHost {
             validate_resumed_candidate(&resumed, id, cwd)?;
             let current = self.rpc("thread/read", json!({"threadId":id,"includeTurns":false}))?;
             validate_resumed_candidate(&current, id, cwd)?;
+            if selected.caller_verified && current["thread"]["projectId"] != selected.id {
+                return Err("Resumed session has a different project; binding retained".into());
+            }
         }
         self.append_developer_item(id, instructions)?;
-        let project_id = project::ensure_project(cwd, |method, params| self.rpc(method, params))?;
-        self.rpc(
-            "thread/metadata/update",
-            json!({"threadId":id,"projectId":project_id}),
-        )?;
+        let project_id = selected.id;
+        if !selected.caller_verified && !pinned {
+            self.rpc(
+                "thread/metadata/update",
+                json!({"threadId":id,"projectId":project_id}),
+            )?;
+        }
         self.rpc("thread/name/set", json!({"threadId":id,"name":title}))?;
         let read = self.rpc("thread/read", json!({"threadId":id,"includeTurns":false}))?;
         validate_prepared_candidate(&read, id, cwd, title, &project_id)?;
         Ok(())
     }
+}
+
+fn check_existing_project(
+    thread: &JsonValue,
+    project: &project::ProjectSelection,
+) -> Result<(), String> {
+    if project.caller_verified && thread["projectId"] != project.id {
+        return Err("Existing session has a different project; binding retained".into());
+    }
+    Ok(())
 }
 
 fn validate_archived_reviewer_model(metadata: &JsonValue) -> Result<(), String> {

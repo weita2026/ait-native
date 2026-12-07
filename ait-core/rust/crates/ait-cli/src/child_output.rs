@@ -122,8 +122,8 @@ mod tests {
                 "--token [REDACTED] tail".into(),
             ),
             (
-                format!("進度\u{a0}--api-key {SECRET} done café"),
-                "進度\u{a0}--api-key [REDACTED] done café".into(),
+                crate::test_text::text("redaction_input").replace("{SECRET}", SECRET),
+                crate::test_text::text("redaction_expected").into(),
             ),
             (
                 format!("read https://user:{SECRET}@example.test/path done\n"),

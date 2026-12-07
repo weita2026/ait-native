@@ -219,13 +219,21 @@ cargo_memory_mount_available() {
   esac
 }
 
-cargo_available_bytes() {
-  local probe="$1"
+cargo_filesystem_bytes() {
+  local probe="$1" column="$2"
   while [[ ! -d "$probe" ]]; do
     [[ "$probe" != / ]] || return 1
     probe="$(dirname "$probe")"
   done
-  LC_ALL=C df -Pk "$probe" 2>/dev/null | awk 'NR==2 && $4~/^[0-9]+$/ {printf "%.0f\n",$4*1024}'
+  LC_ALL=C df -Pk "$probe" 2>/dev/null | awk -v column="$column" 'NR==2 && $column~/^[0-9]+$/ {printf "%.0f\n",$column*1024}'
+}
+
+cargo_available_bytes() {
+  cargo_filesystem_bytes "$1" 4
+}
+
+cargo_volume_bytes() {
+  cargo_filesystem_bytes "$1" 2
 }
 
 repository_cargo_ssd_build_root() {
@@ -775,6 +783,99 @@ auto_reclaim_repository_cargo_build_pool() {
   release_cargo_gc_lock "${lock_dir}"
 }
 
+shared_cargo_ram_leaves_by_age() {
+  local shared_root="$1" repository candidate
+  for repository in "$shared_root"/*; do
+    [[ -d "$repository" && ! -L "$repository" ]] || continue
+    while IFS= read -r candidate; do
+      printf '%020d\t%s\n' "$(cargo_build_leaf_activity_mtime "$candidate")" "$candidate"
+    done < <(repository_managed_cargo_build_leaves "$repository")
+  done | sort -n
+}
+
+# The RAM volume is shared: every repository keeps its managed Cargo caches
+# beneath <memory root>/ait-runtime/cargo-build/<repo>. Together they may use
+# it only while one build's headroom stays free. This clears idle managed
+# leaves of any repository, oldest first, never the protected leaf or an
+# active one. It clears nothing unless that restores the headroom.
+reclaim_shared_cargo_ram() {
+  local ram="$1" needed="$2" protected="$3"
+  local shared_root="${ram}/ait-runtime/cargo-build"
+  local free capacity reclaimable lock_dir candidate size_kib index
+  local selected=() selected_kib=()
+  [[ -d "$shared_root" && ! -L "$shared_root" ]] || return 1
+  free="$(cargo_available_bytes "$shared_root")" || free=""
+  [[ "$free" =~ ^[0-9]+$ && "$needed" =~ ^[0-9]+$ ]] || return 1
+  (( free < needed )) || return 0
+  [[ "${AIT_CARGO_BUILD_MAX_BYTES:-}" != 0 ]] || return 1
+  capacity="$(cargo_volume_bytes "$shared_root")" || capacity=""
+  if [[ ! "$capacity" =~ ^[0-9]+$ ]] || (( needed >= capacity )); then
+    printf 'Shared RAM Cargo caches kept: %s bytes of build headroom cannot fit the shared RAM volume: %s\n' \
+      "$needed" "$shared_root" >&2
+    return 1
+  fi
+  if ! command -v lsof >/dev/null 2>&1; then
+    printf 'Skipping shared RAM Cargo GC because active use cannot be verified without lsof: %s\n' \
+      "$shared_root" >&2
+    return 1
+  fi
+  lock_dir="$shared_root/.ait-gc-lock"
+  if ! acquire_cargo_gc_lock "$lock_dir" "$(date +%s)"; then
+    return 1
+  fi
+  reclaimable="$free"
+  while IFS=$'\t' read -r _ candidate; do
+    (( reclaimable < needed )) || break
+    [[ -n "${candidate:-}" && "$candidate" != "$protected" ]] || continue
+    if cargo_cache_in_use "$candidate"; then
+      continue
+    fi
+    size_kib="$(du -sk "$candidate" 2>/dev/null | awk '{print $1}')"
+    [[ "$size_kib" =~ ^[0-9]+$ ]] && (( size_kib > 0 )) || continue
+    selected+=("$candidate")
+    selected_kib+=("$size_kib")
+    reclaimable=$((reclaimable + size_kib * 1024))
+  done < <(shared_cargo_ram_leaves_by_age "$shared_root")
+  if (( reclaimable < needed )); then
+    printf 'Shared RAM Cargo caches kept: idle leaves of all repositories cannot restore %s bytes of build headroom: %s\n' \
+      "$needed" "$shared_root" >&2
+    release_cargo_gc_lock "$lock_dir"
+    return 1
+  fi
+  index=0
+  while (( index < ${#selected[@]} )); do
+    candidate="${selected[$index]}"
+    size_kib="${selected_kib[$index]}"
+    index=$((index + 1))
+    if cargo_cache_in_use "$candidate"; then
+      printf 'Skipping active Cargo build-dir GC: %s\n' "$candidate" >&2
+      continue
+    fi
+    printf 'Reclaiming idle shared RAM Cargo leaf: %s\n' "$candidate"
+    if ! clear_cargo_build_contents "$candidate"; then
+      printf 'Cargo build-dir GC could not remove every intermediate: %s\n' "$candidate" >&2
+      continue
+    fi
+    touch "$candidate/.ait-gc-marker"
+    free=$((free + size_kib * 1024))
+  done
+  release_cargo_gc_lock "$lock_dir"
+  if (( free < needed )); then
+    printf 'Shared RAM volume remains below %s bytes of build headroom because active leaves were retained: %s\n' \
+      "$needed" "$shared_root" >&2
+    return 1
+  fi
+}
+
+# Restore one build's headroom on the shared RAM volume around a launcher leaf.
+keep_shared_cargo_ram_headroom() {
+  local leaf="$1" ram
+  ram="$(cargo_memory_root 2>/dev/null)" || return 0
+  [[ -n "$ram" && "$ram" != / && "$leaf" == "$ram/"* ]] || return 0
+  cargo_memory_mount_available "$ram" || return 0
+  reclaim_shared_cargo_ram "$ram" "$(cargo_ram_headroom)" "$leaf" || true
+}
+
 cargo_build_dir_is_repository_owned() {
   repository_cargo_owned_build_root "$1" >/dev/null
 }
@@ -840,6 +941,7 @@ auto_reclaim_cargo_build_dir() {
       auto_reclaim_single_cargo_build_dir \
         "${build_dir}" "${canonical_max_bytes}" 0
     fi
+    keep_shared_cargo_ram_headroom "$(resolved_cargo_dir "${build_dir}")"
     return 0
   fi
   auto_reclaim_single_cargo_build_dir "${build_dir}" "${max_bytes}" "${interval_seconds}"
@@ -920,6 +1022,13 @@ run_cargo() {
   if [[ -z "${AIT_SHARED_CARGO_BUILD_DIR:-}" && -z "${CARGO_BUILD_BUILD_DIR:-}" ]]; then
     automatic_build=1
   fi
+  if [[ "$automatic_build" == 1 && -L "$(repository_ait_dir)/cargo-build" ]]; then
+    # Admission measures the shared volume after idle caches of any repository yield.
+    local primary
+    if primary="$(repository_cargo_primary_build_root 2>/dev/null)"; then
+      keep_shared_cargo_ram_headroom "$(repository_cargo_build_leaf "$primary" 2>/dev/null || true)"
+    fi
+  fi
   target_dir="$(cargo_target_dir)" || return
   build_dir="$(cargo_build_dir)" || return
   ensure_distinct_cargo_dirs "${target_dir}" "${build_dir}" || return
@@ -945,8 +1054,21 @@ run_cargo() {
     export CARGO_BUILD_BUILD_DIR="$build_dir"
     invoke_cargo_once "$@" 3>&1 4>&2
   fi
+  if [[ "$cargo_status" == 0 && "${stage_native_cli_metadata_after_build:-0}" == 1 ]]; then
+    stage_native_cli_metadata "$target_dir" "$build_dir" || cargo_status=$?
+  fi
   auto_reclaim_cargo_build_dir "${build_dir}"
   return "${cargo_status}"
+}
+
+# Used by `core build` and `core install`; run_cargo stages install inputs
+# before cache GC because GC may empty the build dir.
+build_native_core() {
+  require_canonical_cargo_source_policy
+  local profile stage_native_cli_metadata_after_build=1
+  profile="$(core_build_profile)"
+  run_cargo build --profile "${profile}" --manifest-path "${ROOT_DIR}/rust/Cargo.toml" --workspace
+  refresh_build_artifact_mtimes
 }
 
 refresh_build_artifact_mtimes() {
@@ -1068,6 +1190,32 @@ exit(defined($selected) && $selected eq $sidecar ? 0 : 1);
 PERL
 }
 
+# Cache GC may empty the build dir after any launcher-owned Cargo invocation,
+# so a launcher release build stages the CLI metadata sidecar beside the
+# executables, where `core install --skip-build` reads it.
+stage_native_cli_metadata() {
+  local target_dir="$1" build_dir="$2" profile_dir artifact_dir built cli staged temporary
+  if [[ "$(basename "${build_dir}")" == "{workspace-path-hash}" ]]; then
+    printf 'Cannot stage CLI metadata from a workspace-template build dir: %s\n' "${build_dir}" >&2
+    return 0
+  fi
+  profile_dir="$(cargo_profile_dir)" || return
+  artifact_dir="${target_dir}/${profile_dir}"
+  built="${build_dir}/${profile_dir}/ait-cli-metadata.json"
+  staged="${artifact_dir}/ait-cli-metadata.json"
+  cli="$(resolve_native_artifact "${artifact_dir}" ait-cli)" || return
+  if ! native_cli_metadata_matches "${cli}" "${built}"; then
+    printf 'CLI metadata is missing or differs from the built executable: %s\n' "${built}" >&2
+    return 2
+  fi
+  temporary="$(mktemp "${artifact_dir}/.ait-cli-metadata.XXXXXX")" || return
+  if ! install -m 0644 "${built}" "${temporary}" || ! mv -f -- "${temporary}" "${staged}"; then
+    rm -f -- "${temporary}"
+    printf 'Cannot stage CLI metadata beside the executable: %s\n' "${staged}" >&2
+    return 2
+  fi
+}
+
 install_native_core_commands() {
   local bin_dir="${AIT_NATIVE_BIN_DIR:-}"
   local skip_build=0
@@ -1099,6 +1247,8 @@ The default destination is AIT_NATIVE_BIN_DIR when set, otherwise
 ${XDG_BIN_HOME}/ when set, otherwise ${HOME}/.local/bin. The destination must
 already be on PATH if the commands should be available by name. --skip-build
 uses the existing release artifacts and fails when any artifact is missing.
+A launcher build stages ait-cli-metadata.json beside the executables, so
+Cargo cache GC never removes an install input.
 EOF
         return 0
         ;;
@@ -1122,21 +1272,18 @@ EOF
   fi
 
   if [[ "${skip_build}" != "1" ]]; then
-    require_canonical_cargo_source_policy
-    local profile
-    profile="$(core_build_profile)"
-    run_cargo build --profile "${profile}" --manifest-path "${ROOT_DIR}/rust/Cargo.toml" --workspace
-    refresh_build_artifact_mtimes
+    build_native_core
   fi
 
   local target_dir
   local profile_dir
   local artifact_dir
   local metadata_artifact
+  local build_metadata_dir
   target_dir="$(cargo_target_dir)"
   profile_dir="$(cargo_profile_dir)"
   artifact_dir="${target_dir}/${profile_dir}"
-  metadata_artifact="$(cargo_build_dir)/${profile_dir}/ait-cli-metadata.json"
+  metadata_artifact="${artifact_dir}/ait-cli-metadata.json"
 
   local cli_artifact
   local aitk_artifact
@@ -1145,8 +1292,15 @@ EOF
   aitk_artifact="$(resolve_native_artifact "${artifact_dir}" aitk)"
   sidecar_artifact="$(resolve_native_artifact "${artifact_dir}" ait-antigravity-sidecar)"
   if ! native_cli_metadata_matches "${cli_artifact}" "${metadata_artifact}"; then
-    printf 'CLI metadata is missing or differs from the selected executable: %s\n' "${metadata_artifact}" >&2
-    return 2
+    # A direct Cargo build or an earlier launcher left it only in the build dir.
+    build_metadata_dir="$(cargo_build_dir)" || return
+    metadata_artifact="${build_metadata_dir}/${profile_dir}/ait-cli-metadata.json"
+    if ! native_cli_metadata_matches "${cli_artifact}" "${metadata_artifact}"; then
+      printf 'CLI metadata is missing or differs from the selected executable: %s\n' "${metadata_artifact}" >&2
+      printf 'The staged sidecar beside it is also missing or different: %s\n' \
+        "${artifact_dir}/ait-cli-metadata.json" >&2
+      return 2
+    fi
   fi
 
   local command_suffix=""
@@ -1486,7 +1640,12 @@ task-workspaces leaf, and the canonical checkout reuses the fixed
 .ait/cargo-build/canonical directory. The repository pool is bounded to 4 GiB
 and the canonical cache to 1 GiB by default. Set AIT_CARGO_BUILD_MAX_BYTES=0 to
 disable cache GC or set one explicit byte limit. Automatic RAM admission always
-requires at least 4 GiB free, raised by a larger positive byte limit. Each
+requires at least 4 GiB free, raised by a larger positive byte limit. The RAM
+volume is one budget shared by the caches of every repository under
+<memory root>/ait-runtime/cargo-build: before a launcher build and after a RAM
+build, idle managed leaves of any repository are cleared, oldest first and
+never the current or an active leaf, until that headroom is free again. Nothing
+is cleared when idle leaves cannot restore it. Each
 invocation rechecks the actual RAM filesystem and selects .ait/cargo-build-ssd
 when capacity is insufficient or unavailable, without changing a shared link.
 An admitted RAM invocation that reports filesystem space exhaustion is retried
@@ -1506,11 +1665,7 @@ main() {
 
   case "${2:-}" in
     build)
-      require_canonical_cargo_source_policy
-      local profile
-      profile="$(core_build_profile)"
-      run_cargo build --profile "${profile}" --manifest-path "${ROOT_DIR}/rust/Cargo.toml" --workspace
-      refresh_build_artifact_mtimes
+      build_native_core
       ;;
     install)
       shift 2

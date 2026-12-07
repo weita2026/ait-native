@@ -302,15 +302,17 @@ pub(super) fn project_contacts(
             ContactsCaller::Claude(own) if *own == session => None,
             ContactsCaller::Claude(_) => Some(json!({"route":"desktop_send_message",
                 "tool":"SendMessage","to":session})),
-            ContactsCaller::Codex(_) | ContactsCaller::OpenCode(_) | ContactsCaller::Gemini(_)
+            ContactsCaller::Codex(_)
+            | ContactsCaller::OpenCode(_)
+            | ContactsCaller::Gemini { .. }
                 if observed =>
             {
                 Some(bridge_delivery(&title))
             }
-            ContactsCaller::Codex(_) | ContactsCaller::OpenCode(_) | ContactsCaller::Gemini(_) => {
-                Some(json!({"route":"unavailable",
-                "detail":"No single live Claude session in this repository has this title"}))
-            }
+            ContactsCaller::Codex(_)
+            | ContactsCaller::OpenCode(_)
+            | ContactsCaller::Gemini { .. } => Some(json!({"route":"unavailable",
+                "detail":"No single live Claude session in this repository has this title"})),
             ContactsCaller::Other => None,
         };
         if let Some(delivery) = delivery {

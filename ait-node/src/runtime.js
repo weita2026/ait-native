@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { CORE_BINDING_SNAPSHOT, LANGUAGE_BINDING_CONTRACT, sameSourceCommit } from "./contract.js";
+import { CORE_BINDING_COMMIT, LANGUAGE_BINDING_CONTRACT, PACKAGE_VERSION, sameSourceCommit, readBindingCommit, bindingFieldKeys } from "./contract.js";
 import {
   NativeProtocolError,
   NativeResolutionError,
@@ -762,7 +762,6 @@ const CONTRACT_KEYS = Object.freeze([
 const PAYLOAD_KEYS = Object.freeze([
   "addon",
   "binding_repository",
-  "binding_snapshot",
   "component",
   "cpu",
   "libc",
@@ -775,7 +774,6 @@ const PAYLOAD_KEYS = Object.freeze([
 const ADDON_METADATA_KEYS = Object.freeze([
   "addon",
   "binding_repository",
-  "binding_snapshot",
   "component",
   "libc",
   "schema",
@@ -1232,6 +1230,7 @@ export class NativeRuntime {
       );
     }
     assertRegularAddon(addonPath);
+    validatePackageProvenance(packageRoot, payload, packageJson.aitNativeAddon);
     this.addonPath = addonPath;
     return addonPath;
   }
@@ -4066,7 +4065,7 @@ function loadContract() {
   if (
     contract.schema !== "ait.node.napi-platform-packages/v2" ||
     contract.top_level_package !== "@wa120/ait-native" ||
-    contract.family_version !== "1.2.1" ||
+    contract.family_version !== PACKAGE_VERSION ||
     !Array.isArray(contract.payloads) ||
     contract.payloads.length !== 6
   ) {
@@ -4075,7 +4074,7 @@ function loadContract() {
   const packages = new Set();
   const targets = new Set();
   for (const [index, payload] of contract.payloads.entries()) {
-    assertExactKeys(payload, PAYLOAD_KEYS, `npm addon contract row ${index}`);
+    assertExactKeys(payload, [...PAYLOAD_KEYS, ...bindingFieldKeys(payload)], `npm addon contract row ${index}`);
     const platform = TARGETS.get(payload.target);
     const expectedPackage =
       platform === undefined
@@ -4089,7 +4088,7 @@ function loadContract() {
       payload.package !== expectedPackage ||
       payload.component !== "ait-node" ||
       payload.binding_repository !== "ait-core" ||
-      !sameSourceCommit(payload.binding_snapshot, CORE_BINDING_SNAPSHOT) ||
+      !sameSourceCommit(bindingCommit(payload), CORE_BINDING_COMMIT) ||
       payload.license !== "Apache-2.0" ||
       payload.version !== contract.family_version ||
       payload.addon !== "native/ait_napi.node"
@@ -4168,9 +4167,31 @@ function runtimeReport() {
   }
 }
 
+function bindingCommit(record) {
+  try { return readBindingCommit(record); }
+  catch (error) { throw new NativeResolutionError(error.message, { cause: error }); }
+}
+
+function validatePackageProvenance(packageRoot, payload, metadata) {
+  const provenancePath = path.join(packageRoot, "provenance.json");
+  const canonical = Object.hasOwn(metadata, "binding_commit");
+  if (!canonical && !regularNonSymlinkFile(provenancePath)) return;
+  if (!regularNonSymlinkFile(provenancePath)) {
+    throw new NativeResolutionError("new addon provenance must be a regular non-symlink file");
+  }
+  const provenance = readJson(provenancePath, "addon provenance");
+  if (!canonical && bindingFieldKeys(provenance).length === 0) return;
+  if (canonical && !Object.hasOwn(provenance, "binding_commit")) {
+    throw new NativeResolutionError("new addon provenance requires binding_commit");
+  }
+  if (!sameSourceCommit(bindingCommit(provenance), bindingCommit(payload))) {
+    throw new NativeResolutionError("addon provenance has a wrong embedded Core commit");
+  }
+}
+
 function validatePlatformPackage(packageJson, payload) {
   const metadata = packageJson.aitNativeAddon;
-  assertExactKeys(metadata, ADDON_METADATA_KEYS, payload.package);
+  assertExactKeys(metadata, [...ADDON_METADATA_KEYS, ...bindingFieldKeys(metadata)], payload.package);
   const libcMatches =
     payload.libc === null
       ? packageJson.libc === undefined
@@ -4195,7 +4216,7 @@ function validatePlatformPackage(packageJson, payload) {
     metadata.libc !== payload.libc ||
     metadata.addon !== payload.addon ||
     metadata.binding_repository !== payload.binding_repository ||
-    !sameSourceCommit(metadata.binding_snapshot, payload.binding_snapshot) ||
+    !sameSourceCommit(bindingCommit(metadata), bindingCommit(payload)) ||
     packageJson.dependencies !== undefined ||
     packageJson.optionalDependencies !== undefined ||
     packageJson.scripts !== undefined ||

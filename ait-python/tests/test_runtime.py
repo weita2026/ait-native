@@ -4,13 +4,16 @@ import builtins
 import importlib.util
 from pathlib import Path
 import sys
+import tomllib
 
 import pytest
 
 from ait_python import NativeProtocolError, NativeResolutionError, NativeRuntime, __version__
+from ait_python._cargo import source_metadata
 
 
 def test_direct_pyo3_binding_info_and_version() -> None:
+    expected = source_metadata(Path(__file__).parents[1] / "pyproject.toml")
     runtime = NativeRuntime()
 
     payload = runtime.binding_info()
@@ -19,7 +22,8 @@ def test_direct_pyo3_binding_info_and_version() -> None:
     assert payload["runtime_authority"] == "rust"
     assert payload["python_binding"] == "pyo3"
     assert payload["process_transport_allowed"] is False
-    assert runtime.version() == payload["version"] == __version__ == "1.2.1"
+    assert runtime.version() == payload["version"] == expected["cargo_version"]
+    assert __version__ == expected["python_version"]
 
 
 def test_generic_call_uses_installed_ait_py_export() -> None:

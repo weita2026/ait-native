@@ -48,6 +48,15 @@ pub(crate) fn templates() -> Result<&'static Templates, String> {
 }
 
 #[cfg(test)]
+pub(crate) fn all_documents() -> Result<Pairs<'static>, String> {
+    Ok(templates()?
+        .files
+        .iter()
+        .map(|doc| (doc.path.as_str(), doc.body.as_str()))
+        .collect())
+}
+
+#[cfg(test)]
 pub(crate) fn damaged_for_test() -> Resource<'static> {
     Resource {
         bytes: &PACKED[..PACKED.len() - 1],

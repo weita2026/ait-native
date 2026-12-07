@@ -1,169 +1,169 @@
-# 公司崗位與 Agent 職責目錄 [plan-ref: company-roles/catalog]
+# Company Positions and Agent Role Catalog [plan-ref: company-roles/catalog]
 
-供專案經理按業務需求組隊。80 份業務職務涵蓋經營、研發、商務、財務、人資及各產業作業。另有軟體工作流程專用的 Developer 與 Reviewer。每份載明接單資料、可做的決定、交付對象、驗收方式及職業依據。O*NET 連結標示相近職類，企業職務頁補充實際分工；職級與授權由各公司決定。
+Used by the Project Manager to assemble teams for business needs. The 80 business roles cover management, R&D, commercial, finance, HR, and industry operations, alongside the dedicated Developer and Reviewer roles for software workflows. Each role states intake inputs, decisions within authority, handoff recipients, acceptance criteria, and occupational basis. O*NET links indicate related occupations; company role pages clarify division of labor, while seniority and approval limits are set by each organization.
 
-## 選人與派工
+## Role Selection and Dispatch
 
-1. 用工單需要達到的業務狀態決定主責。程式缺陷先找擁有該元件的開發者；跨團隊依賴由專案經理協調；決定產品驗收範圍由產品經理負責。不同成員可以擔任相同崗位，專案再區分客戶、產品或地區。
-2. 指定一位主責、一位接受交付的對象。依職務風險或既有流程指定授權人與獨立 Reviewer。軟體專案既有 Project Manager、Developer、Reviewer、Product Manager 四份執行規則仍是預設；品質稽核員屬於專業崗位，獨立 Reviewer 是工單責任。
-3. 在通訊錄用成員、職責、repo 與原生 session 找人。供應商由執行環境決定。席位數與職務種類分別管理，建立職務文件本身不會建立 session 或授予 ERP 權限。
+1. Choose the owner based on the business state the work order needs to achieve. For software defects, assign the Developer owning that component; the Project Manager coordinates cross-team dependencies; the Product Manager defines product acceptance scope. Multiple members can hold the same role across distinct clients, products, or regions.
+2. Designate one primary owner and one handoff recipient. Name an authorizer and an independent Reviewer where required by risk or existing workflow. Software projects continue to use Project Manager, Developer, Reviewer, and Product Manager as defaults; Quality Auditor is a specialist business role, whereas independent Reviewer is a work-order responsibility.
+3. Match members in contacts by member identity, role, repository, and native session. The provider is determined by the runtime environment. Seat counts and role types are managed independently; creating a role document never creates a session or grants ERP permissions.
 
-### 依交付物選行銷主責
+### Selecting Marketing Owners by Deliverable
 
-| 這張工單要取得的結果 | 主責 |
+| Outcome Requested on the Work Order | Primary Owner |
 |---|---|
-| 選定優先市場、推廣渠道與資源配置 | 60 市場經理 |
-| 定義某項產品面向的買方、核心訊息及可公開的產品佐證 | 34 產品行銷經理 |
-| 將已核定的活動安排製作、按授權上線，回報發布位置與成效 | 61 行銷經理 |
-| 取得競品比較資料，供上述決策使用 | 13 競爭情報分析師 |
+| Prioritize markets, allocate channels, and size campaign budgets | 60 Marketing Manager |
+| Define product buyer segments, core messaging, and public product evidence | 34 Product Marketing Manager |
+| Plan, produce, and launch an approved campaign under authorization and report placement and conversion | 61 Marketing Campaign Manager |
+| Gather verified competitor comparisons to inform the decisions above | 13 Competitive Intelligence Analyst |
 
-60 與 61 的中文稱呼依公司而異。Newton 應依本 repo 的角色文件與交付物選人。一人可兼任多項職責；需要分工時，市場經理交付資源配置，行銷經理對活動落地負責。若職務目錄缺少承擔某項業務結果的人，在派工前指出缺口並確認專案主責。
+Titles for roles `60` and `61` vary by company. Newton selects owners from this repository's role documents and deliverables. One member may hold multiple roles; when divided, the Marketing Manager delivers channel and budget allocation, while the Marketing Campaign Manager owns campaign execution. If the catalog lacks an owner for a needed business outcome, flag the gap and confirm project ownership before dispatch.
 
-## 選用已編號的角色
+## Selecting Numbered Roles
 
-本 repo 的角色文件集中在 `docs/roles/`。下表直接連到對應編號。專案經理與產品經理沿用角色 0 與 3。依照[預設產業設定](../industries/0_default.md)與工單授權選用成員，再由原生 session 載入指定角色。
+Repository role files live under `docs/roles/`. The sections below link directly to each numbered role. Project Manager and Product Manager retain roles `0` and `3`. Select members per the [default industry setup](../industries/0_default.md) and work-order authorization, then load the assigned role in their native session.
 
-[Agent Teams 操作說明](../rust/agent_teams.md) · [採購、收貨、會計與付款的 ERP 工單範例](erp-evidence.md)
+[Agent Teams Guide](../rust/agent_teams.md) · [ERP Work-Order Example for Purchasing, Receiving, Accounting, and Payment](erp-evidence.md)
 
-## 經營與策略
+## Management and Strategy
 
-- [總經理 · General Manager](../roles/4_General%20Manager.md)
-- [策略經理 · Strategy Manager](../roles/5_Strategy%20Manager.md)
-- [營運經理 · Operations Manager](../roles/6_Operations%20Manager.md)
-- [商業營運分析師 · Business Operations Analyst](../roles/7_Business%20Operations%20Analyst.md)
+- [General Manager](../roles/4_General%20Manager.md)
+- [Strategy Manager](../roles/5_Strategy%20Manager.md)
+- [Operations Manager](../roles/6_Operations%20Manager.md)
+- [Business Operations Analyst](../roles/7_Business%20Operations%20Analyst.md)
 
-## 產品與專案
+## Product and Program
 
-- [產品經理 · Product Manager](../roles/3_Product%20Manager.md)
-- [產品企劃 · Product Planner](../roles/8_Product%20Planner.md)
-- [專案經理 · Project Manager](../roles/0_Project%20Manager.md)
-- [專案群經理 · Program Manager](../roles/9_Program%20Manager.md)
-- [商業分析師 · Business Analyst](../roles/10_Business%20Analyst.md)
+- [Product Manager](../roles/3_Product%20Manager.md)
+- [Product Planner](../roles/8_Product%20Planner.md)
+- [Project Manager](../roles/0_Project%20Manager.md)
+- [Program Manager](../roles/9_Program%20Manager.md)
+- [Business Analyst](../roles/10_Business%20Analyst.md)
 
-## 研究與情報
+## Research and Intelligence
 
-- [市場研究員 · Market Research Analyst](../roles/11_Market%20Research%20Analyst.md)
-- [使用者研究員 · UX Researcher](../roles/12_UX%20Researcher.md)
-- [競爭情報分析師 · Competitive Intelligence Analyst](../roles/13_Competitive%20Intelligence%20Analyst.md)
-- [研究科學家 · Research Scientist](../roles/14_Research%20Scientist.md)
-- [統計師 · Statistician](../roles/15_Statistician.md)
+- [Market Research Analyst](../roles/11_Market%20Research%20Analyst.md)
+- [UX Researcher](../roles/12_UX%20Researcher.md)
+- [Competitive Intelligence Analyst](../roles/13_Competitive%20Intelligence%20Analyst.md)
+- [Research Scientist](../roles/14_Research%20Scientist.md)
+- [Statistician](../roles/15_Statistician.md)
 
-## 設計與內容
+## Design and Content
 
-- [產品設計師 · Product Designer](../roles/16_Product%20Designer.md)
-- [服務設計師 · Service Designer](../roles/17_Service%20Designer.md)
-- [內容設計師 · Content Designer](../roles/18_Content%20Designer.md)
-- [技術文件作者 · Technical Writer](../roles/19_Technical%20Writer.md)
-- [在地化編輯 · Localization Editor](../roles/20_Localization%20Editor.md)
+- [Product Designer](../roles/16_Product%20Designer.md)
+- [Service Designer](../roles/17_Service%20Designer.md)
+- [Content Designer](../roles/18_Content%20Designer.md)
+- [Technical Writer](../roles/19_Technical%20Writer.md)
+- [Localization Editor](../roles/20_Localization%20Editor.md)
 
-## 工程與資料
+## Engineering and Data
 
-- [軟體架構師 · Software Architect](../roles/21_Software%20Architect.md)
-- [軟體工程師 · Software Engineer](../roles/22_Software%20Engineer.md)
-- [系統整合工程師 · Systems Integration Engineer](../roles/23_Systems%20Integration%20Engineer.md)
-- [平台工程師 · Platform Engineer](../roles/24_Platform%20Engineer.md)
-- [資料工程師 · Data Engineer](../roles/25_Data%20Engineer.md)
-- [資料分析師 · Data Analyst](../roles/26_Data%20Analyst.md)
-- [機器學習工程師 · Machine Learning Engineer](../roles/27_Machine%20Learning%20Engineer.md)
-- [網站可靠性工程師 · Site Reliability Engineer](../roles/28_Site%20Reliability%20Engineer.md)
+- [Software Architect](../roles/21_Software%20Architect.md)
+- [Software Engineer](../roles/22_Software%20Engineer.md)
+- [Systems Integration Engineer](../roles/23_Systems%20Integration%20Engineer.md)
+- [Platform Engineer](../roles/24_Platform%20Engineer.md)
+- [Data Engineer](../roles/25_Data%20Engineer.md)
+- [Data Analyst](../roles/26_Data%20Analyst.md)
+- [Machine Learning Engineer](../roles/27_Machine%20Learning%20Engineer.md)
+- [Site Reliability Engineer](../roles/28_Site%20Reliability%20Engineer.md)
 
-## 品質、審查與發布
+## Quality, Security, and Release
 
-- [品質保證工程師 · Quality Assurance Engineer](../roles/29_Quality%20Assurance%20Engineer.md)
-- [品質稽核員 · Quality Auditor](../roles/30_Quality%20Auditor.md)
-- [應用程式安全工程師 · Application Security Engineer](../roles/31_Application%20Security%20Engineer.md)
-- [發布經理 · Release Manager](../roles/32_Release%20Manager.md)
-- [IT事件經理 · IT Incident Manager](../roles/33_IT%20Incident%20Manager.md)
+- [Quality Assurance Engineer](../roles/29_Quality%20Assurance%20Engineer.md)
+- [Quality Auditor](../roles/30_Quality%20Auditor.md)
+- [Application Security Engineer](../roles/31_Application%20Security%20Engineer.md)
+- [Release Manager](../roles/32_Release%20Manager.md)
+- [IT Incident Manager](../roles/33_IT%20Incident%20Manager.md)
 
-## 行銷與成長
+## Marketing and Growth
 
-- [市場經理 · Marketing Manager](../roles/60_Marketing%20Manager.md)
-- [行銷經理 · Marketing Campaign Manager](../roles/61_Marketing%20Campaign%20Manager.md)
-- [產品行銷經理 · Product Marketing Manager](../roles/34_Product%20Marketing%20Manager.md)
-- [品牌經理 · Brand Manager](../roles/35_Brand%20Manager.md)
-- [內容行銷經理 · Content Marketing Manager](../roles/36_Content%20Marketing%20Manager.md)
-- [成長分析師 · Growth Analyst](../roles/37_Growth%20Analyst.md)
-- [社群經理 · Community Manager](../roles/38_Community%20Manager.md)
+- [Marketing Manager](../roles/60_Marketing%20Manager.md)
+- [Marketing Campaign Manager](../roles/61_Marketing%20Campaign%20Manager.md)
+- [Product Marketing Manager](../roles/34_Product%20Marketing%20Manager.md)
+- [Brand Manager](../roles/35_Brand%20Manager.md)
+- [Content Marketing Manager](../roles/36_Content%20Marketing%20Manager.md)
+- [Growth Analyst](../roles/37_Growth%20Analyst.md)
+- [Community Manager](../roles/38_Community%20Manager.md)
 
-## 銷售與合作
+## Sales and Partnerships
 
-- [業務開發代表 · Business Development Representative](../roles/39_Business%20Development%20Representative.md)
-- [客戶經理 · Account Manager](../roles/40_Account%20Manager.md)
-- [售前解決方案顧問 · Solutions Consultant](../roles/41_Solutions%20Consultant.md)
-- [合作夥伴經理 · Partner Manager](../roles/42_Partner%20Manager.md)
+- [Business Development Representative](../roles/39_Business%20Development%20Representative.md)
+- [Account Manager](../roles/40_Account%20Manager.md)
+- [Solutions Consultant](../roles/41_Solutions%20Consultant.md)
+- [Partner Manager](../roles/42_Partner%20Manager.md)
 
-## 客戶交付與支援
+## Delivery and Customer Support
 
-- [導入顧問 · Implementation Consultant](../roles/43_Implementation%20Consultant.md)
-- [交付經理 · Delivery Manager](../roles/44_Delivery%20Manager.md)
-- [客戶成功經理 · Customer Success Manager](../roles/45_Customer%20Success%20Manager.md)
-- [技術支援工程師 · Technical Support Engineer](../roles/46_Technical%20Support%20Engineer.md)
+- [Implementation Consultant](../roles/43_Implementation%20Consultant.md)
+- [Delivery Manager](../roles/44_Delivery%20Manager.md)
+- [Customer Success Manager](../roles/45_Customer%20Success%20Manager.md)
+- [Technical Support Engineer](../roles/46_Technical%20Support%20Engineer.md)
 
-## 公司營運與治理
+## Corporate Operations and Governance
 
-- [財務分析師 · Financial Analyst](../roles/47_Financial%20Analyst.md)
-- [應付帳款會計 · Accounts Payable Accountant](../roles/48_Accounts%20Payable%20Accountant.md)
-- [採購專員 · Buyer](../roles/49_Buyer.md)
-- [人資業務夥伴 · HR Business Partner](../roles/50_HR%20Business%20Partner.md)
-- [招募專員 · Recruiter](../roles/51_Recruiter.md)
-- [法務研究員 · Legal Researcher](../roles/52_Legal%20Researcher.md)
-- [法遵與隱私專員 · Compliance and Privacy Specialist](../roles/53_Compliance%20and%20Privacy%20Specialist.md)
+- [Financial Analyst](../roles/47_Financial%20Analyst.md)
+- [Accounts Payable Accountant](../roles/48_Accounts%20Payable%20Accountant.md)
+- [Buyer](../roles/49_Buyer.md)
+- [HR Business Partner](../roles/50_HR%20Business%20Partner.md)
+- [Recruiter](../roles/51_Recruiter.md)
+- [Legal Researcher](../roles/52_Legal%20Researcher.md)
+- [Compliance and Privacy Specialist](../roles/53_Compliance%20and%20Privacy%20Specialist.md)
 
-## 製造、供應鏈與財務分工
+## Manufacturing, Supply Chain, and Finance
 
-- [供應商品質工程師 · Supplier Quality Engineer](../roles/54_Supplier%20Quality%20Engineer.md)
-- [製程工程師 · Process Engineer](../roles/55_Process%20Engineer.md)
-- [生產計畫專員 · Production Planner](../roles/56_Production%20Planner.md)
-- [倉儲收貨專員 · Receiving Clerk](../roles/57_Receiving%20Clerk.md)
-- [總帳會計 · General Ledger Accountant](../roles/58_General%20Ledger%20Accountant.md)
-- [資金管理專員 · Treasury Analyst](../roles/59_Treasury%20Analyst.md)
+- [Supplier Quality Engineer](../roles/54_Supplier%20Quality%20Engineer.md)
+- [Process Engineer](../roles/55_Process%20Engineer.md)
+- [Production Planner](../roles/56_Production%20Planner.md)
+- [Receiving Clerk](../roles/57_Receiving%20Clerk.md)
+- [General Ledger Accountant](../roles/58_General%20Ledger%20Accountant.md)
+- [Treasury Analyst](../roles/59_Treasury%20Analyst.md)
 
-## 經營決策與跨部門交接
+## Executive Decisions and Cross-Department Handoffs
 
-### 治理與財務
+### Governance and Finance
 
-- 財務主管 · [62 Finance Director](../roles/62_Finance%20Director.md)
-- 銷售主管 · [63 Sales Director](../roles/63_Sales%20Director.md)
-- 法務負責人 · [64 Legal Counsel](../roles/64_Legal%20Counsel.md)
-- 法遵主管 · [65 Compliance Manager](../roles/65_Compliance%20Manager.md)
-- 應收帳款會計 · [66 Accounts Receivable Accountant](../roles/66_Accounts%20Receivable%20Accountant.md)
+- [62 Finance Director](../roles/62_Finance%20Director.md)
+- [63 Sales Director](../roles/63_Sales%20Director.md)
+- [64 Legal Counsel](../roles/64_Legal%20Counsel.md)
+- [65 Compliance Manager](../roles/65_Compliance%20Manager.md)
+- [66 Accounts Receivable Accountant](../roles/66_Accounts%20Receivable%20Accountant.md)
 
-### 人資、IT 與工程管理
+### People, IT, and Engineering Management
 
-- 人資營運與薪酬專員 · [67 HR Operations Specialist](../roles/67_HR%20Operations%20Specialist.md)
-- 企業 IT 系統管理員 · [68 IT Systems Administrator](../roles/68_IT%20Systems%20Administrator.md)
-- 工程主管 · [69 Engineering Director](../roles/69_Engineering%20Director.md)
+- [67 HR Operations Specialist](../roles/67_HR%20Operations%20Specialist.md)
+- [68 IT Systems Administrator](../roles/68_IT%20Systems%20Administrator.md)
+- [69 Engineering Director](../roles/69_Engineering%20Director.md)
 
-### 物流與零售
+### Logistics and Retail
 
-- 運輸調度員 · [70 Transportation Dispatcher](../roles/70_Transportation%20Dispatcher.md)
-- 庫存管理專員 · [71 Inventory Control Specialist](../roles/71_Inventory%20Control%20Specialist.md)
-- 訂單履約專員 · [72 Order Fulfillment Specialist](../roles/72_Order%20Fulfillment%20Specialist.md)
-- 商品營運經理 · [73 Merchandising Manager](../roles/73_Merchandising%20Manager.md)
-- 退換貨專員 · [74 Returns Coordinator](../roles/74_Returns%20Coordinator.md)
+- [70 Transportation Dispatcher](../roles/70_Transportation%20Dispatcher.md)
+- [71 Inventory Control Specialist](../roles/71_Inventory%20Control%20Specialist.md)
+- [72 Order Fulfillment Specialist](../roles/72_Order%20Fulfillment%20Specialist.md)
+- [73 Merchandising Manager](../roles/73_Merchandising%20Manager.md)
+- [74 Returns Coordinator](../roles/74_Returns%20Coordinator.md)
 
-### 保險與授信
+### Insurance and Credit
 
-- 保險核保人員 · [75 Insurance Underwriter](../roles/75_Insurance%20Underwriter.md)
-- 保險理賠審查人員 · [76 Claims Examiner](../roles/76_Claims%20Examiner.md)
-- 授信風險分析師 · [77 Credit Risk Analyst](../roles/77_Credit%20Risk%20Analyst.md)
+- [75 Insurance Underwriter](../roles/75_Insurance%20Underwriter.md)
+- [76 Claims Examiner](../roles/76_Claims%20Examiner.md)
+- [77 Credit Risk Analyst](../roles/77_Credit%20Risk%20Analyst.md)
 
-### 工廠與出版
+### Plant Operations and Publishing
 
-- 生產現場主管 · [78 Production Supervisor](../roles/78_Production%20Supervisor.md)
-- 設備維護計畫員 · [79 Maintenance Planner](../roles/79_Maintenance%20Planner.md)
-- 成品品質放行專員 · [80 Quality Release Specialist](../roles/80_Quality%20Release%20Specialist.md)
-- 主編 · [81 Managing Editor](../roles/81_Managing%20Editor.md)
+- [78 Production Supervisor](../roles/78_Production%20Supervisor.md)
+- [79 Maintenance Planner](../roles/79_Maintenance%20Planner.md)
+- [80 Quality Release Specialist](../roles/80_Quality%20Release%20Specialist.md)
+- [81 Managing Editor](../roles/81_Managing%20Editor.md)
 
-| 公司情境 | 主責與交接 | 驗收結果 |
+| Company Scenario | Ownership and Handoff | Acceptance Outcome |
 |---|---|---|
-| 財務預測、年度預算與月結 | 47／58 → 62 財務主管；跨部門預算由 4 總經理於授權內決定 | 核定預算、結帳差異處置或超額提案 |
-| 商機到收款 | 39 → 40；63 決定授權內折扣。簽約與交付後，66 核銷入款並交給 58 | 已收、短收或待收的帳齡與憑證 |
-| 人員到職與離職 | 50／51 → 67；67 指定權限生效時間給 68，並對財務交付薪酬異動 | 薪酬核對與各系統帳號實際狀態 |
-| 工程容量與產品承諾 | 21 提供架構選項；69 決定技術與容量，3 決定產品範圍；跨部門取捨交 4，0 依核定結果派工 | 核定容量、範圍、主責與交期 |
-| 合約例外與簽署 | 52 向 64 提交研究；53 向 65 提報法遵缺口；64 將定稿交公司指定簽署人 | 合約版本、簽署狀態、履約主責與合規處置 |
-| 事業主管兼任 | 專案可把經營、營運或市場主管責任分配給 4、6、60，記下範圍、額度與升級對象 | 每項決策有一位明確的獲授權主責 |
+| Financial forecasting, annual budget, and period close | 47 / 58 -> 62 Finance Director; cross-department budgets decided by 4 General Manager within authority | Approved budget, close variance disposition, or over-limit board proposal |
+| Opportunity to cash | 39 -> 40; 63 approves discounts within authority. After contract sign-off and delivery, 66 applies receipts and hands off to 58 | Aging and vouchers for collected, short-paid, or open receivables |
+| Employee onboarding and offboarding | 50 / 51 -> 67; 67 gives effective provisioning time to 68 and delivers payroll changes to finance | Reconciled payroll changes and actual account states across systems |
+| Engineering capacity and product commitments | 21 supplies architecture options; 69 decides technical feasibility and capacity; 3 sets product scope; cross-department trade-offs go to 4; 0 dispatches approved scope | Approved capacity, scope, owners, and target dates |
+| Contract exceptions and execution | 52 submits research to 64; 53 escalates compliance gaps to 65; 64 sends final text to authorized signatory | Final contract version, signature status, fulfillment owner, and compliance disposition |
+| Combined department leadership | Projects may assign executive, operations, or marketing leadership to 4, 6, or 60 with explicit scope, budget limits, and escalation path | One clear authorized owner for each decision |
 
-Newton 依工單情境選用此表。超過公司授權或需要外部核定時，在工單記下真正的接收方與待核事項；角色編號只識別職責。
+Newton selects from this table per work-order context. When a decision exceeds company authority or requires external sign-off, record the true recipient and pending approval on the work order; role numbers identify duties only.
 
-業務工單的主責結案、主管稽核、修正及交付依[公司工單規則](work-orders.md)；軟體變更仍用獨立 Developer／Reviewer 流程。
+Owner closeout, supervisor audit, revisions, and delivery for business work orders follow [Company Work-Order Rules](work-orders.md); software changes continue to use the independent Developer/Reviewer workflow.

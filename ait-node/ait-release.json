@@ -3,7 +3,7 @@
   "package": {
     "name": "@wa120/ait-native",
     "version": "1.2.1",
-    "description": "AIT is a local-first version control system for teams of coding agents.",
+    "description": "AIT is AI-native version control for agent teams: every agent delivery is verifiable and traceable.",
     "license_files": [
       {
         "path": "LICENSE",
@@ -37,6 +37,8 @@
         "scripts/fixture-payloads.mjs",
         "scripts/installed-smoke.mjs",
         "scripts/package-inventory.mjs",
+        "scripts/sync-manifests.mjs",
+        "scripts/cargo-version.mjs",
         "release/npm-payload-package.mjs",
         "release/release-adapter.mjs",
         "release/npm-readme.txt",

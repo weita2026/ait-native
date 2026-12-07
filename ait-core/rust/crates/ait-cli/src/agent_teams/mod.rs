@@ -23,25 +23,109 @@ pub fn enabled(repo: &RepoRuntime) -> bool {
 pub fn registered(repo: &RepoRuntime) -> Result<bool, String> {
     crate::team_remote::lookup::has_registration(repo)
 }
-pub(crate) fn opencode_reviewer_name(
-    repo: &RepoRuntime,
-    requested: Option<&str>,
-) -> Result<Option<String>, String> {
-    if !opencode::claimed(|key| std::env::var(key).ok()) {
-        return Ok(None);
-    }
-    let caller = opencode::system_caller(&repo.authoritative_repo_root())?
-        .ok_or("Native OpenCode Reviewer caller is unknown")?;
-    opencode::reviewer_name(repo, &caller, requested).map(Some)
+pub(crate) struct VerifiedCaller {
+    pub provider: SessionProvider,
+    pub session_id: String,
+    opencode: Option<opencode::Caller>,
 }
-pub(crate) fn caller_session_identity() -> Result<Option<String>, String> {
-    if opencode::claimed(|key| std::env::var(key).ok()) {
-        return Err("OpenCode acting Reviewer identity is unsupported; inherited Codex markers cannot identify its Reviewer".into());
+
+impl VerifiedCaller {
+    #[cfg(test)]
+    pub(crate) fn synthetic(provider: SessionProvider, session_id: impl Into<String>) -> Self {
+        Self {
+            provider,
+            session_id: session_id.into(),
+            opencode: None,
+        }
     }
-    if gemini::claimed(|key| std::env::var(key).ok()) {
-        return Err("Gemini acting Reviewer identity is unsupported; inherited Codex markers cannot identify its Reviewer".into());
+
+    pub(crate) fn verify_bound_seat(
+        &self,
+        repo: &RepoRuntime,
+        index: u32,
+        agent: &Agent,
+    ) -> Result<(), String> {
+        if let Some(caller) = self.opencode.as_ref() {
+            opencode::verify_bound_caller(repo, caller, index, agent)?;
+        }
+        Ok(())
     }
-    activation::caller_session()
+}
+
+fn resolve_provider_caller<E, O, G, C, X>(
+    env: E,
+    root: &Path,
+    opencode_caller: O,
+    gemini_caller: G,
+    claude_caller: C,
+    codex_caller: X,
+) -> Result<Option<VerifiedCaller>, String>
+where
+    E: Fn(&str) -> Option<String>,
+    O: FnOnce(&Path) -> Result<Option<opencode::Caller>, String>,
+    G: FnOnce(&Path) -> Result<Option<String>, String>,
+    C: FnOnce(&Path) -> Result<Option<String>, String>,
+    X: FnOnce() -> Result<Option<String>, String>,
+{
+    // Claimed OpenCode and Gemini contexts fail closed before Codex markers are
+    // ever inspected, so inherited CODEX_THREAD_ID can never be borrowed.
+    if opencode::claimed(&env) {
+        let caller = opencode_caller(root)?.ok_or("Native OpenCode caller is unknown")?;
+        return Ok(Some(VerifiedCaller {
+            provider: SessionProvider::OpenCode,
+            session_id: caller.session.clone(),
+            opencode: Some(caller),
+        }));
+    }
+    if gemini::claimed(&env) {
+        let session_id = gemini_caller(root)?.ok_or("Native Gemini caller is unknown")?;
+        return Ok(Some(VerifiedCaller {
+            provider: SessionProvider::Gemini,
+            session_id,
+            opencode: None,
+        }));
+    }
+    if let Some(session_id) = claude_caller(root)? {
+        return Ok(Some(VerifiedCaller {
+            provider: SessionProvider::Claude,
+            session_id,
+            opencode: None,
+        }));
+    }
+    Ok(codex_caller()?.map(|session_id| VerifiedCaller {
+        provider: SessionProvider::Codex,
+        session_id,
+        opencode: None,
+    }))
+}
+
+pub(crate) fn verified_caller_for_repo(
+    repo: &RepoRuntime,
+) -> Result<Option<VerifiedCaller>, String> {
+    let root = repo.authoritative_repo_root();
+    resolve_provider_caller(
+        |key| std::env::var(key).ok(),
+        &root,
+        opencode::system_caller,
+        |root| Ok(gemini::system_caller(root)?.map(|caller| caller.session)),
+        |root| Ok(claude_desktop::system_caller(root)?.map(|caller| caller.host_session)),
+        activation::caller_session,
+    )
+}
+
+pub(crate) fn opencode_reviewer_role_present(repo: &RepoRuntime) -> bool {
+    if !opencode::claimed(|key| std::env::var(key).ok()) {
+        return false;
+    }
+    opencode::system_caller(&repo.authoritative_repo_root())
+        .ok()
+        .flatten()
+        .and_then(|caller| {
+            opencode::calling_actor_name(repo, &caller, None, true)
+                .ok()
+                .flatten()
+        })
+        .is_some()
 }
 pub(crate) fn opencode_host_for_caller(
 ) -> Result<crate::team_remote::opencode_host::OpenCodeHost, String> {
@@ -175,20 +259,71 @@ fn synchronize_assets_with_resource(
         json!({"status":roles["status"],"contacts":{"status":"ready","entry_count":count,"added_count":count-before},"roles":roles}),
     )
 }
+fn ensure_assets_synchronized(repo: &RepoRuntime) -> Result<JsonValue, String> {
+    let agents =
+        single_team::read(&repo.binary_db_stores::<1>().local_db()).map_err(|e| e.to_string())?;
+    let has_bound = agents.iter().any(|agent| !agent.session.is_empty());
+    let configured = if has_bound {
+        roles::role_configured(repo, 0)?
+    } else {
+        !agents.is_empty() && roles::baseline_roles_configured(repo)?
+    };
+    if configured {
+        return Ok(json!({
+            "status": "ready",
+            "contacts": {"status": "ready", "entry_count": agents.len(), "added_count": 0},
+            "roles": {"status": "ready", "roles": [], "conflicts": []}
+        }));
+    }
+    synchronize_assets(repo)
+}
 pub fn bootstrap(repo: &RepoRuntime) -> JsonValue {
+    bootstrap_with(repo, None)
+}
+fn run_gemini_bootstrap(
+    repo: &RepoRuntime,
+    caller: &gemini::Caller,
+    test_override: Option<(&dyn gemini::GeminiProbe, Option<&Path>)>,
+    synchronization: JsonValue,
+) -> Result<JsonValue, String> {
+    let mut result = match preserve_session_state(repo, &Owner::Gemini(caller))? {
+        Some(result) => result,
+        None => match test_override {
+            Some((probe, _)) => gemini::bootstrap_with_probe(repo, caller, probe)?,
+            None => gemini::bootstrap(repo, caller)?,
+        },
+    };
+    result["session_readiness"] = result["status"].clone();
+    result["synchronization"] = synchronization;
+    let sidecar = match test_override {
+        Some((_, sidecar_home)) => gemini::sidecar::setup_for_caller_in_home(caller, sidecar_home),
+        None => gemini::sidecar::setup_for_caller(caller),
+    };
+    if let Some(sidecar) = sidecar {
+        result["sidecar"] = sidecar;
+    }
+    Ok(result)
+}
+pub(crate) fn bootstrap_with(
+    repo: &RepoRuntime,
+    gemini_override: Option<(&gemini::Caller, &dyn gemini::GeminiProbe, Option<&Path>)>,
+) -> JsonValue {
     let result = (|| {
         let _lease = crate::config_surface::lock_root_config(repo, true)?;
         let repo = RepoRuntime::discover_from_path(&repo.authoritative_repo_root())?;
         let (_op, _lock) = operation_lock(&repo.authoritative_repo_root())?;
-        let synchronization = synchronize_assets(&repo)?;
-        if synchronization["status"] != "ready" {
-            let mut result=activation_failure(&repo,"Customized role defaults require reconciliation; local Markdown was synced and preserved".into());
-            result["synchronization"] = synchronization;
-            return Ok(result);
-        }
+        let synchronization = ensure_assets_synchronized(&repo)?;
         if !enabled(&repo) {
             return Ok(
                 json!({"status":"disabled","synchronization":synchronization,"session_readiness":"disabled","work_started":false}),
+            );
+        }
+        if let Some((caller, probe, sidecar_home)) = gemini_override {
+            return run_gemini_bootstrap(
+                &repo,
+                caller,
+                Some((probe, sidecar_home)),
+                synchronization,
             );
         }
         if let Some(caller) = opencode::system_caller(&repo.authoritative_repo_root())? {
@@ -200,16 +335,7 @@ pub fn bootstrap(repo: &RepoRuntime) -> JsonValue {
             return Ok(result);
         }
         if let Some(caller) = gemini::system_caller(&repo.authoritative_repo_root())? {
-            let mut result = match preserve_session_state(&repo, &Owner::Gemini(&caller))? {
-                Some(result) => result,
-                None => gemini::bootstrap(&repo, &caller)?,
-            };
-            result["session_readiness"] = result["status"].clone();
-            result["synchronization"] = synchronization;
-            if let Some(sidecar) = gemini::sidecar::setup_for_caller(&caller) {
-                result["sidecar"] = sidecar;
-            }
-            return Ok(result);
+            return run_gemini_bootstrap(&repo, &caller, None, synchronization);
         }
         let caller = claude_desktop::system_caller(&repo.authoritative_repo_root());
         let owner = match &caller {
@@ -399,6 +525,23 @@ fn activation_failure(repo: &RepoRuntime, detail: String) -> JsonValue {
         "session_id":owner.or(candidate).or_else(||activation::caller_session().ok().flatten())})
 }
 pub fn acknowledge(repo: &RepoRuntime, token: &str) -> JsonValue {
+    acknowledge_with(repo, token, None)
+}
+fn complete_acknowledge_step(
+    repo: &RepoRuntime,
+    outcome: Result<JsonValue, String>,
+) -> Result<JsonValue, String> {
+    let synchronization = ensure_assets_synchronized(repo)?;
+    let mut result = outcome.unwrap_or_else(|error| activation_failure(repo, error));
+    result["synchronization"] = synchronization;
+    result["session_readiness"] = result["status"].clone();
+    Ok(result)
+}
+pub(crate) fn acknowledge_with(
+    repo: &RepoRuntime,
+    token: &str,
+    gemini_override: Option<(&gemini::Caller, &dyn gemini::GeminiProbe)>,
+) -> JsonValue {
     let result = (|| {
         let _lease = crate::config_surface::lock_root_config(repo, true)?;
         let repo = RepoRuntime::discover_from_path(&repo.authoritative_repo_root())?;
@@ -406,47 +549,30 @@ pub fn acknowledge(repo: &RepoRuntime, token: &str) -> JsonValue {
             return Err("Agent Teams is disabled".into());
         }
         let (_op, _lock) = operation_lock(&repo.authoritative_repo_root())?;
+        if let Some((caller, probe)) = gemini_override {
+            return complete_acknowledge_step(
+                &repo,
+                gemini::acknowledge_with_probe(&repo, caller, probe, token),
+            );
+        }
         if let Some(caller) = opencode::system_caller(&repo.authoritative_repo_root())? {
             return opencode::acknowledge(&repo, &caller, token);
         }
         if let Some(caller) = gemini::system_caller(&repo.authoritative_repo_root())? {
-            let synchronization = synchronize_assets(&repo)?;
-            let result = if synchronization["status"] != "ready" {
-                Err("Customized role defaults require reconciliation before acknowledgment".into())
-            } else {
-                gemini::acknowledge(&repo, &caller, token)
-            };
-            let mut result = result.unwrap_or_else(|error| activation_failure(&repo, error));
-            result["synchronization"] = synchronization;
-            result["session_readiness"] = result["status"].clone();
-            return Ok(result);
+            return complete_acknowledge_step(&repo, gemini::acknowledge(&repo, &caller, token));
         }
         if let Some(caller) = claude_desktop::system_caller(&repo.authoritative_repo_root())? {
-            let synchronization = synchronize_assets(&repo)?;
-            let result = if synchronization["status"] != "ready" {
-                Err("Customized role defaults require reconciliation before acknowledgment".into())
-            } else {
-                claude_desktop::acknowledge(&repo, &caller, token)
-            };
-            let mut result = result.unwrap_or_else(|error| activation_failure(&repo, error));
-            result["synchronization"] = synchronization;
-            result["session_readiness"] = result["status"].clone();
-            return Ok(result);
+            return complete_acknowledge_step(
+                &repo,
+                claude_desktop::acknowledge(&repo, &caller, token),
+            );
         }
         let caller = activation::caller_session()?
             .ok_or("Native caller identity is required for acknowledgment")?;
-        let synchronization = synchronize_assets(&repo)?;
-        let result = if synchronization["status"] != "ready" {
-            Err("Customized role defaults require reconciliation before acknowledgment".into())
-        } else {
-            CodexSessionHost::connect().and_then(|mut host| {
-                activation::acknowledge_with_host(&repo, &mut host, &caller, token)
-            })
-        };
-        let mut result = result.unwrap_or_else(|error| activation_failure(&repo, error));
-        result["synchronization"] = synchronization;
-        result["session_readiness"] = result["status"].clone();
-        Ok(result)
+        let outcome = CodexSessionHost::connect().and_then(|mut host| {
+            activation::acknowledge_with_host(&repo, &mut host, &caller, token)
+        });
+        complete_acknowledge_step(&repo, outcome)
     })();
     result.unwrap_or_else(|error| activation_failure(repo, error))
 }
@@ -502,6 +628,15 @@ fn ensure_locked(repo: &RepoRuntime, index: u32, role: Option<u32>) -> Result<Js
         }
     }
     let mut host = CodexSessionHost::connect()?;
+    if let Ok(Some(caller)) = activation::caller_session() {
+        let agents = single_team::read(&repo.binary_db_stores::<1>().local_db())
+            .map_err(|error| error.to_string())?;
+        if agents.iter().any(|agent| {
+            !agent.archived && agent.provider == SessionProvider::Codex && agent.session == caller
+        }) {
+            host.set_bound_project_caller(caller);
+        }
+    }
     sessions::ensure_with_host(repo, &mut host, index, role)
 }
 
@@ -574,9 +709,38 @@ enum ContactsCaller {
     Claude(String),
     /// Verified by its original native server, tool context and repository scope.
     OpenCode(String),
-    /// Verified Antigravity (Gemini) caller and its own `ANTIGRAVITY_CONVERSATION_ID`.
-    Gemini(String),
+    /// Verified Antigravity (Gemini) caller, its conversation UUID, and project ID.
+    Gemini {
+        session: String,
+        project_id: String,
+    },
     Other,
+}
+
+fn resolve_contacts_caller<E, O, G>(env: E, opencode_caller: O, gemini_caller: G) -> ContactsCaller
+where
+    E: Fn(&str) -> Option<String>,
+    O: FnOnce() -> Result<Option<String>, String>,
+    G: FnOnce() -> Result<Option<(String, String)>, String>,
+{
+    if opencode::claimed(&env) {
+        return opencode_caller()
+            .ok()
+            .flatten()
+            .map(ContactsCaller::OpenCode)
+            .unwrap_or(ContactsCaller::Other);
+    }
+    if gemini::claimed(&env) {
+        return gemini_caller()
+            .ok()
+            .flatten()
+            .map(|(session, project_id)| ContactsCaller::Gemini {
+                session,
+                project_id,
+            })
+            .unwrap_or(ContactsCaller::Other);
+    }
+    contacts_caller(&env)
 }
 
 fn contacts_caller(env: impl Fn(&str) -> Option<String>) -> ContactsCaller {
@@ -647,21 +811,14 @@ pub fn contacts(repo: &RepoRuntime) -> JsonValue {
                     member["host_status"] = status["host_status"].clone();
                 }
             }
-            let caller = if opencode::claimed(|key| std::env::var(key).ok()) {
-                opencode::system_caller(&repo.authoritative_repo_root())
-                    .ok()
-                    .flatten()
-                    .map(|caller| ContactsCaller::OpenCode(caller.session))
-                    .unwrap_or(ContactsCaller::Other)
-            } else if gemini::claimed(|key| std::env::var(key).ok()) {
-                gemini::system_caller(&repo.authoritative_repo_root())
-                    .ok()
-                    .flatten()
-                    .map(|caller| ContactsCaller::Gemini(caller.session))
-                    .unwrap_or(ContactsCaller::Other)
-            } else {
-                contacts_caller(|key| std::env::var(key).ok())
-            };
+            let caller = resolve_contacts_caller(
+                |key| std::env::var(key).ok(),
+                || Ok(opencode::system_contacts_caller()?.map(|caller| caller.session)),
+                || {
+                    Ok(gemini::system_contacts_caller()?
+                        .map(|caller| (caller.session, caller.project_id)))
+                },
+            );
             claude_desktop::project_contacts(
                 &repo,
                 members,

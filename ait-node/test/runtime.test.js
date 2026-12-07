@@ -15,6 +15,15 @@ import {
   cliAddonExports,
 } from "../src/index.js";
 import {
+  cliVersionCompletion,
+  loadCliMetadata,
+  resolveCliMetadata,
+  resolveCliVersionCompletion,
+  validateCliMetadata,
+} from "../src/cli-metadata.js";
+import { PACKAGE_VERSION } from "../src/contract.js";
+
+import {
   detectRuntimeLibc,
   selectPlatformPayload,
 } from "../src/runtime.js";
@@ -25,40 +34,55 @@ test("every affected Node CLI path and alias matches the addon vocabulary invent
   verifyVocabularyInventory(new NativeRuntime().cliCommandInventory());
 });
 
-test("the packaged addon reader resolves matching source IDs across stored and public spellings", async (context) => {
+test("installed readers accept historical bindings and reject wrong or conflicting new provenance", async (context) => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "ait-node-addon-source-")));
   context.after(() => rm(root, { recursive: true, force: true }));
   await mkdir(path.join(root, "src"));
   await mkdir(path.join(root, "lib"));
-  await writeFile(path.join(root, "package.json"), '{"type":"module"}');
+  await writeFile(path.join(root, "package.json"), JSON.stringify({ type: "module", version: PACKAGE_VERSION }));
   for (const name of ["runtime.js", "contract.js", "errors.js"]) {
     await copyFile(path.join(ROOT, "src", name), path.join(root, "src", name));
   }
-  const contract = JSON.parse(await readFile(path.join(ROOT, "lib", "npm-payload-contract.json"), "utf8"));
+  const contract = JSON.parse(await readFile(path.join(ROOT, "lib/npm-payload-contract.json"), "utf8"));
   const payload = selectPlatformPayload(contract);
-  const stored = payload.binding_snapshot;
-  payload.binding_snapshot = `CMT-${stored.slice(4)}`;
-  await writeFile(path.join(root, "lib", "npm-payload-contract.json"), JSON.stringify(contract));
+  const commit = payload.binding_commit;
+  const legacy = `SNP-${commit.slice(4)}`;
+  await writeFile(path.join(root, "lib/npm-payload-contract.json"), JSON.stringify(contract));
   const packageRoot = path.join(root, "node_modules", ...payload.package.split("/"));
   const manifestPath = path.join(packageRoot, "package.json");
+  const provenancePath = path.join(packageRoot, "provenance.json");
   const addon = path.join(packageRoot, ...payload.addon.split("/"));
   await mkdir(path.dirname(addon), { recursive: true });
   await writeFile(addon, "Path resolution fixture. The addon is never loaded.");
+  const metadata = {
+    schema: "ait.node.napi-platform-addon/v2", component: payload.component,
+    target: payload.target, libc: payload.libc, addon: payload.addon,
+    binding_repository: payload.binding_repository,
+  };
   const manifest = {
     name: payload.package, version: payload.version, license: payload.license, main: payload.addon,
     os: [payload.os], cpu: [payload.cpu], ...(payload.libc === null ? {} : { libc: [payload.libc] }),
-    aitNativeAddon: {
-      schema: "ait.node.napi-platform-addon/v2", component: payload.component,
-      target: payload.target, libc: payload.libc, addon: payload.addon,
-      binding_repository: payload.binding_repository, binding_snapshot: stored,
-    },
   };
-  await writeFile(manifestPath, JSON.stringify(manifest));
-  const { NativeRuntime: FixtureRuntime } = await import(pathToFileURL(path.join(root, "src", "runtime.js")).href);
-  assert.equal(new FixtureRuntime().resolveAddonPath(), addon);
-  manifest.aitNativeAddon.binding_snapshot = "CMT-000000000000";
-  await writeFile(manifestPath, JSON.stringify(manifest));
-  assert.throws(() => new FixtureRuntime().resolveAddonPath(), /binding package .* is invalid/);
+  const { NativeRuntime: FixtureRuntime } = await import(pathToFileURL(path.join(root, "src/runtime.js")).href);
+  const resolve = async (binding, provenance = { binding_commit: commit }) => {
+    await writeFile(manifestPath, JSON.stringify({ ...manifest, aitNativeAddon: { ...metadata, ...binding } }));
+    await writeFile(provenancePath, JSON.stringify(provenance));
+    return () => new FixtureRuntime().resolveAddonPath();
+  };
+  for (const binding of [
+    { binding_commit: commit }, { binding_snapshot: legacy }, { binding_snapshot: commit },
+    { binding_commit: commit, binding_snapshot: legacy },
+  ]) assert.equal((await resolve(binding))(), addon);
+  for (const binding of [
+    {}, { binding_commit: legacy }, { binding_commit: "CMT-000000000000" },
+    { binding_commit: commit, binding_snapshot: "SNP-000000000000" },
+  ]) assert.throws(await resolve(binding), /binding|commit/);
+  for (const provenance of [
+    {}, { binding_snapshot: legacy }, { binding_commit: legacy },
+    { binding_commit: "CMT-000000000000" },
+    { binding_commit: commit, binding_snapshot: "SNP-000000000000" },
+  ]) assert.throws(await resolve({ binding_commit: commit }, provenance), /provenance|commit/);
+  assert.equal((await resolve({ binding_snapshot: legacy }, { binding_snapshot: legacy }))(), addon);
 });
 
 test("binding info and version come from the real in-process addon", () => {
@@ -70,7 +94,7 @@ test("binding info and version come from the real in-process addon", () => {
   assert.equal(payload.runtime_authority, "rust");
   assert.equal(payload.node_binding, "napi");
   assert.equal(payload.process_transport_allowed, false);
-  assert.equal(payload.version, "1.2.1");
+  assert.equal(payload.version, PACKAGE_VERSION);
   assert.deepEqual(payload.supported_surfaces, ["ait-core"]);
   assert.equal(runtime.version(), payload.version);
 });
@@ -92,14 +116,39 @@ test("generic call resolves the installed N-API exports directly", () => {
 test("the native CLI inventory and packaged Core controls are from the same source", async () => {
   const runtime = new NativeRuntime();
   const metadata = runtime.decodeJson(await readFile(new URL("../lib/cli-control-metadata.json", import.meta.url), "utf8"));
-  assert.deepEqual(runtime.cliCommandInventory(), metadata);
+  assert.deepEqual(runtime.cliCommandInventory(), resolveCliMetadata(metadata, runtime.version()));
   const version = runtime.cliVersion();
-  assert.deepEqual(version.result, metadata.controls.version.result);
-  assert.equal(version.exitCode, metadata.controls.version.exit_code);
+  assert.deepEqual(version.result, cliVersionCompletion().result);
+  assert.equal(version.exitCode, cliVersionCompletion().exit_code);
   for (const [name, expected] of Object.entries(metadata.controls.help)) {
     const help = runtime.cliHelp(name ? name.split(".") : []);
     assert.deepEqual(help.result, expected.result, name);
     assert.equal(help.exitCode, expected.exit_code, name);
+  }
+});
+
+test("cliVersionCompletion dynamically overlays PACKAGE_VERSION over placeholder or omitted versions without mutating raw metadata", () => {
+  const raw = loadCliMetadata();
+  const rawBefore = structuredClone(raw);
+  for (const versionField of ["@AIT_VERSION@", undefined]) {
+    const candidate = structuredClone(raw);
+    if (versionField === undefined) {
+      delete candidate.controls.version.result.data.version;
+    } else {
+      candidate.controls.version.result.data.version = versionField;
+    }
+    const validated = validateCliMetadata(candidate);
+    const resolved = resolveCliVersionCompletion(validated.controls.version, PACKAGE_VERSION);
+    assert.equal(resolved.result.data.version, PACKAGE_VERSION);
+    assert.equal(candidate.controls.version.result.data.version, versionField);
+  }
+  assert.equal(cliVersionCompletion().result.data.version, PACKAGE_VERSION);
+  assert.deepEqual(loadCliMetadata(), rawBefore);
+
+  for (const invalidVersion of ["", 123, null]) {
+    const invalid = structuredClone(raw);
+    invalid.controls.version.result.data.version = invalidVersion;
+    assert.throws(() => validateCliMetadata(invalid), NativeResolutionError);
   }
 });
 
@@ -144,7 +193,7 @@ test("core metadata validation requires the supported Core surface", () => {
     runtime_authority: "rust",
     node_binding: "napi",
     process_transport_allowed: false,
-    version: "1.2.1",
+    version: PACKAGE_VERSION,
     supported_surfaces: ["ait-core"],
   };
   runtime.call = (name) => {

@@ -1,5 +1,8 @@
 //! Disposable native fixtures and process barriers for workflow acceptance.
 #![allow(dead_code)]
+#[path = "../../../../test_text.rs"]
+pub(crate) mod test_text;
+
 use crate::result_reader;
 use crate::{cli_binary, native_home};
 use serde_json::{json, Value};
@@ -470,7 +473,7 @@ fn read_peer_message(reader: impl BufRead) -> std::io::Result<Value> {
 fn workflow_peer_messages_are_bounded_and_preserve_frames() {
     use std::io::{Cursor, ErrorKind};
 
-    let request = json!({"operation": "write", "text": "first\n第二行", "append": false});
+    let request = json!({"operation": "write", "text": test_text::text("protocol_write_message"), "append": false});
     let mut frames = Cursor::new(format!("{request}\n\"run\"\n"));
     assert_eq!(read_peer_message(&mut frames).unwrap(), request);
     assert_eq!(read_peer_message(&mut frames).unwrap(), "run");

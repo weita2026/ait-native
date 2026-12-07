@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { PACKAGE_VERSION } from "./contract.js";
 import { NativeResolutionError } from "./errors.js";
 
 const METADATA_URL = new URL("../lib/cli-control-metadata.json", import.meta.url);
@@ -13,11 +14,19 @@ export function validateCliMetadata(value) {
     && record(completion.result) && completion.result.contract === "ait-cli-result/v2"
     && completion.result.command === command && completion.result.outcome === "ok" && record(completion.result.data);
   const usage = value?.controls?.usage;
+  const versionData = value?.controls?.version?.result?.data;
+  const validVersionData =
+    record(versionData) &&
+    typeof versionData.program === "string" &&
+    versionData.program.length > 0 &&
+    (versionData.version === undefined ||
+      (typeof versionData.version === "string" && versionData.version.length > 0));
   if (!record(value) || value.schema !== "ait.language-cli-inventory/v1" ||
       value.result_contract !== "ait-cli-result/v2" ||
       value.source_path !== "rust/crates/ait-cli/src/main_app/cli_args.rs" ||
       !/^[a-f0-9]{64}$/.test(value.source_sha256) || !Array.isArray(value.commands) ||
       !record(value.controls?.help) || !control(value.controls.version, "version") ||
+      !validVersionData ||
       !control(value.controls.help[""], "help") ||
       !Object.values(value.controls.help).every((completion) => control(completion, "help")) ||
       !record(usage) || usage.exit_code !== 2 || !record(usage.codes) || !Array.isArray(usage.kinds) ||
@@ -65,8 +74,37 @@ export function cliHelpCompletion(path = []) {
   return completion;
 }
 
+export function resolveCliVersionCompletion(
+  versionCompletion = loadCliMetadata().controls.version,
+  version = PACKAGE_VERSION,
+) {
+  return {
+    ...versionCompletion,
+    result: {
+      ...versionCompletion.result,
+      data: {
+        ...versionCompletion.result.data,
+        version,
+      },
+    },
+  };
+}
+
+export function resolveCliMetadata(
+  metadata = loadCliMetadata(),
+  version = PACKAGE_VERSION,
+) {
+  return {
+    ...metadata,
+    controls: {
+      ...metadata.controls,
+      version: resolveCliVersionCompletion(metadata.controls.version, version),
+    },
+  };
+}
+
 export function cliVersionCompletion() {
-  return loadCliMetadata().controls.version;
+  return resolveCliVersionCompletion(loadCliMetadata().controls.version, PACKAGE_VERSION);
 }
 
 export function redactCliInvocation(tokens) {

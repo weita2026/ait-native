@@ -18,6 +18,7 @@ import {
 } from "../src/index.js";
 
 const ENTRYPOINT = fileURLToPath(new URL("../bin/ait.mjs", import.meta.url));
+const UNICODE_FIXTURE = JSON.parse(await readFile(new URL("./fixtures/unicode.json", import.meta.url), "utf8"));
 
 async function repository(context) {
   const temporary = await realpath(await mkdtemp(path.join(os.tmpdir(), "ait-node-direct-core-")));
@@ -592,7 +593,10 @@ license = "Apache-2.0"
   const materialized = path.join(root, ".ait-external", "released-source", filename);
   const lock = path.join(root, "ait-external.lock");
   assert.equal(await readFile(materialized, "utf8"), "old contents\n");
-  assert.ok((await readFile(lock, "utf8")).includes(`snapshot = "${storedFirst}"`));
+  const initialLock = await readFile(lock, "utf8");
+  assert.ok(initialLock.includes(`commit = "${first}"`));
+  assert.ok(initialLock.includes('branch = "main"'));
+  assert.ok(!initialLock.includes(storedFirst));
 
   for (const [selector, from, to, stored, contents] of [
     [second, first, second, storedSecond, "new contents\n"],
@@ -604,8 +608,9 @@ license = "Apache-2.0"
     assert.equal(update.changed_pins[0].new_commit_id, to);
     assert.equal(await readFile(materialized, "utf8"), contents);
     const writtenLock = await readFile(lock, "utf8");
-    assert.ok(writtenLock.includes(`snapshot = "${stored}"`));
-    assert.ok(!writtenLock.includes(to));
+    assert.ok(writtenLock.includes(`commit = "${to}"`));
+    assert.ok(writtenLock.includes('branch = "main"'));
+    assert.ok(!writtenLock.includes(stored));
   }
 });
 
@@ -1074,7 +1079,7 @@ test("real filesystem helpers preserve binary and ZIP bytes, JSON integers and p
     await writeFile(statePath, "{");
     assert.throws(() => runtime[`repoStateRead${suffix}`](statePath), nativeFailure);
   }
-  for (const name of ["path/with spaces", "中文/branch", "percent%sign"]) {
+  for (const name of UNICODE_FIXTURE.reference_names) {
     assert.equal(runtime.decodeRefName(runtime.encodeRefName(name)), name);
   }
   assert.equal(runtime.resolveRuntimeDataRootWithSource(temporary)[0], runtime.resolveRuntimeDataRoot(temporary));
@@ -1173,7 +1178,7 @@ test("real Plan HTTP builders preserve retained SDK request objects and native v
   assert.equal(runtime.normalizeRemoteText("  native\n"), "native");
   assert.equal(runtime.normalizeRemoteText("  "), null);
   assert.equal(runtime.buildQueryString({}), null);
-  assert.equal(runtime.buildQueryString({ z: "中文", a: "space + slash/" }), "a=space+%2B+slash%2F&z=%E4%B8%AD%E6%96%87");
+  assert.equal(runtime.buildQueryString({ z: UNICODE_FIXTURE.query_value, a: "space + slash/" }), UNICODE_FIXTURE.encoded_query);
   assert.deepEqual(runtime.buildListPlansRequest(base, "fixture", "docs/a b.md"), {
     method: "GET", url: "http://127.0.0.1:1/base/v1/native/repositories/fixture/sprints?artifact_path=docs%2Fa+b.md", body: null,
   });
@@ -2911,17 +2916,32 @@ test("real Team synchronization reports 100 seats and keeps native index refusal
   assert.deepEqual(await readFile(payloadPath), payloadBefore);
   // Physical Agent keys are 0..99. Core owns the boundary and refuses keys
   // outside that pool before attempting to connect to a session host.
-  for (const index of [100, 101]) {
-    const native = runtime.cliTeamSessionEnsure(root, index);
-    const refused = cli(root, "team", "session", "ensure", "--agent", String(index));
-    assert.equal(refused.status, native.exitCode);
-    assert.notEqual(refused.status, 0);
-    assert.deepEqual(refused.document, native.result);
-    assert.equal(refused.document.data.agent_index, index);
-    assert.equal(refused.document.data.detail, "Unknown Agent");
-    assert.equal(refused.document.data.work_started, false);
-    assert.deepEqual(await readFile(agentsPath), before);
-    assert.deepEqual(await readFile(payloadPath), payloadBefore);
+  // Clear inherited host-provider session markers so caller verification does
+  // not reject the temporary fixture before reaching the pool boundary check.
+  const savedHostEnv = [];
+  for (const key of Object.keys(process.env)) {
+    if (/^(?:ANTIGRAVITY_|OPENCODE(?:$|_)|CLAUDE(?:_|CODE_)|CODEX_)/.test(key)) {
+      savedHostEnv.push([key, process.env[key]]);
+      delete process.env[key];
+    }
+  }
+  try {
+    for (const index of [100, 101]) {
+      const native = runtime.cliTeamSessionEnsure(root, index);
+      const refused = cli(root, "team", "session", "ensure", "--agent", String(index));
+      assert.equal(refused.status, native.exitCode);
+      assert.notEqual(refused.status, 0);
+      assert.deepEqual(refused.document, native.result);
+      assert.equal(refused.document.data.agent_index, index);
+      assert.equal(refused.document.data.detail, "Unknown Agent");
+      assert.equal(refused.document.data.work_started, false);
+      assert.deepEqual(await readFile(agentsPath), before);
+      assert.deepEqual(await readFile(payloadPath), payloadBefore);
+    }
+  } finally {
+    for (const [key, value] of savedHostEnv) {
+      process.env[key] = value;
+    }
   }
 });
 

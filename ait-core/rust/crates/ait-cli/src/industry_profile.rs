@@ -167,12 +167,17 @@ pub(crate) fn summary(repo: &RepoRuntime) -> Result<JsonValue, String> {
         _ if id == 0 => "existing_ait_workflow",
         _ => "profile_sync_required",
     };
-    let dispatch = body
-        .as_deref()
-        .map(|body| match body.split_once("## 派工與稽核\n") {
-            Some((_, section)) => section.split("\n## ").next().unwrap_or(section).trim(),
-            None => body.trim(),
-        });
+    const DISPATCH_HEADING: &str = "## Dispatch and Audit\n";
+    const LEGACY_DISPATCH_HEADING: &str =
+        include_str!("../resources/locales/industry-legacy-dispatch.txt");
+    let dispatch = body.as_deref().map(|body| {
+        let section = body
+            .split_once(DISPATCH_HEADING)
+            .or_else(|| body.split_once(LEGACY_DISPATCH_HEADING))
+            .map(|(_, section)| section.split("\n## ").next().unwrap_or(section))
+            .unwrap_or(body);
+        section.trim()
+    });
     let starter_roles = body
         .as_deref()
         .map(starter_roles)
@@ -192,7 +197,8 @@ pub(crate) fn summary(repo: &RepoRuntime) -> Result<JsonValue, String> {
 }
 
 fn starter_roles(body: &str) -> Result<Vec<JsonValue>, String> {
-    const MARKER: &str = "首次部署準備";
+    const MARKER: &str = "Initial deployment:";
+    const LEGACY_MARKER: &str = include_str!("../resources/locales/industry-legacy-starter.txt");
     let mut fence = None;
     let lines = body
         .lines()
@@ -211,16 +217,20 @@ fn starter_roles(body: &str) -> Result<Vec<JsonValue>, String> {
             fence.is_none()
         })
         .collect::<Vec<_>>();
-    let starts = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| line.contains(MARKER))
-        .map(|(index, _)| index)
-        .collect::<Vec<_>>();
+    let mut starts = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        for marker in [MARKER, LEGACY_MARKER] {
+            let mut offset = 0;
+            while let Some(pos) = line[offset..].find(marker) {
+                starts.push((index, offset + pos));
+                offset += pos + marker.len();
+            }
+        }
+    }
     let error = |detail: &str| {
         format!("Industry starter-role declaration is incomplete: {detail}; use one {MARKER} paragraph or section with direct inline links [name](../roles/<ID>_<title>.md)")
     };
-    let start = match starts.as_slice() {
+    let (start, start_offset) = match starts.as_slice() {
         [] => return Ok(Vec::new()),
         [start] => *start,
         _ => return Err(error("multiple declarations")),
@@ -237,7 +247,7 @@ fn starter_roles(body: &str) -> Result<Vec<JsonValue>, String> {
     };
     let mut separated = false;
     let mut in_list = false;
-    let mut section = vec![&lines[start][lines[start].find(MARKER).unwrap()..]];
+    let mut section = vec![&lines[start][start_offset..]];
     for line in &lines[start + 1..] {
         let trimmed = line.trim_start();
         if trimmed.starts_with('#') || trimmed.starts_with('|') {
@@ -463,16 +473,16 @@ mod tests {
             "[Process Engineer](../other.md)",
             "<../roles/55_Process%20Engineer.md>",
         ] {
-            let body = format!("## 首次部署準備\n\n- [Production Planner](../roles/56_Production%20Planner.md)\n- {declaration}\n\n## Notes\n\n[engineer]: ../roles/55_Process%20Engineer.md\n");
-            assert!(starter_roles(&body)
-                .unwrap_err()
-                .contains("direct inline links"));
+            let body = format!("## Initial deployment:\n\n- [Production Planner](../roles/56_Production%20Planner.md)\n- {declaration}\n\n## Notes\n\n[engineer]: ../roles/55_Process%20Engineer.md\n");
+            let error = starter_roles(&body).unwrap_err();
+            assert!(error.contains("direct inline links"));
+            assert!(error.contains("Initial deployment:"));
         }
     }
 
     #[test]
     fn optional_dispatcher_before_the_declaration_is_not_a_starter() {
-        let body = "[Newton](../roles/0_Project%20Manager.md) is optional. 首次部署準備\n\n- [Production Planner](../roles/56_Production%20Planner.md)\n- [Process Engineer](../roles/55_Process%20Engineer.md)\n";
+        let body = "[Newton](../roles/0_Project%20Manager.md) is optional. Initial deployment:\n\n- [Production Planner](../roles/56_Production%20Planner.md)\n- [Process Engineer](../roles/55_Process%20Engineer.md)\n";
         let roles = starter_roles(body).unwrap();
         assert_eq!(
             roles
@@ -485,7 +495,7 @@ mod tests {
 
     #[test]
     fn numbered_parenthesis_starters_after_an_inline_role_are_not_omitted() {
-        let body = "首次部署準備 [Production Planner](../roles/56_Production%20Planner.md)\n\n1) [Process Engineer](../roles/55_Process%20Engineer.md)\n";
+        let body = "Initial deployment: [Production Planner](../roles/56_Production%20Planner.md)\n\n1) [Process Engineer](../roles/55_Process%20Engineer.md)\n";
         let roles = starter_roles(body).unwrap();
         assert_eq!(
             roles
@@ -494,5 +504,23 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![56, 55]
         );
+    }
+
+    #[test]
+    fn legacy_chinese_starter_marker_and_cross_marker_conflicts_still_fail_closed_cleanly() {
+        let legacy = crate::test_text::text("industry_legacy_starters");
+        let roles = starter_roles(legacy).unwrap();
+        assert_eq!(
+            roles
+                .iter()
+                .map(|role| role["role_index"].as_u64().unwrap())
+                .collect::<Vec<_>>(),
+            vec![56, 55]
+        );
+
+        let mixed = crate::test_text::text("industry_conflicting_starters");
+        assert!(starter_roles(mixed)
+            .unwrap_err()
+            .contains("multiple declarations"));
     }
 }

@@ -1,23 +1,23 @@
-# 專業及技術服務業 [plan-ref: industries/professional-services]
+# Professional and Technical Services [plan-ref: industries/professional-services]
 
-常用說法包括顧問、專業服務、技術顧問。
+Common terms include consulting, professional services, and technical advisory.
 
-派工依下方專案配置，Newton（角色 0）為可選協調者。首次部署準備 [40 Account Manager](../roles/40_Account%20Manager.md) 與 [44 Delivery Manager](../roles/44_Delivery%20Manager.md)，用於釐清客戶委託並安排交付。
+Dispatch follows the project configuration below; Newton (role 0) is an optional coordinator. Initial deployment: [40 Account Manager](../roles/40_Account%20Manager.md) and [44 Delivery Manager](../roles/44_Delivery%20Manager.md) to clarify client engagements and coordinate delivery.
 
-| 有這項工作時 | 加入的職責 |
+| When This Work Occurs | Role to Add |
 |---|---|
-| 銷售目標與報價例外 | [63 Sales Director](../roles/63_Sales%20Director.md) |
-| 合約條款與授權簽署交接 | [64 Legal Counsel](../roles/64_Legal%20Counsel.md) |
-| 交付後開票與收款 | [66 Accounts Receivable Accountant](../roles/66_Accounts%20Receivable%20Accountant.md) |
-| 業務需求分析 | [10 Business Analyst](../roles/10_Business%20Analyst.md) |
-| 導入系統 | [43 Implementation Consultant](../roles/43_Implementation%20Consultant.md) |
-| 法律資料研究 | [52 Legal Researcher](../roles/52_Legal%20Researcher.md) |
+| Sales targets and pricing exceptions | [63 Sales Director](../roles/63_Sales%20Director.md) |
+| Contract terms and authorized signatory handoff | [64 Legal Counsel](../roles/64_Legal%20Counsel.md) |
+| Post-delivery billing and collections | [66 Accounts Receivable Accountant](../roles/66_Accounts%20Receivable%20Accountant.md) |
+| Business requirements analysis | [10 Business Analyst](../roles/10_Business%20Analyst.md) |
+| System implementation | [43 Implementation Consultant](../roles/43_Implementation%20Consultant.md) |
+| Legal research | [52 Legal Researcher](../roles/52_Legal%20Researcher.md) |
 
-## 派工與稽核
+## Dispatch and Audit
 
-| 工作類型 | 主責角色 ID | 稽核主管角色 ID | 派工責任 |
+| Work Type | Primary Owner Role ID | Audit Supervisor Role ID | Dispatch Responsibility |
 |---|---|---|---|
-| 客戶委託 | 40 Account Manager | 44 Delivery Manager | 直接派給主責，可選 0 協調 |
-| 交付安排 | 44 Delivery Manager | 工單指定的獨立業務主管（列明角色 ID） | 直接派給主責，可選 0 協調 |
+| Client engagement | 40 Account Manager | 44 Delivery Manager | Dispatch directly to owner; optional role 0 coordination |
+| Delivery scheduling | 44 Delivery Manager | Independent business supervisor named on work order (state role ID) | Dispatch directly to owner; optional role 0 coordination |
 
-業務主責自行本機結案，指定主管在結案後稽核原始結果。主管必須具有工單授權，稽核不代替付款、投產、品質放行或法定簽核。 詳見[公司工單規則](../company_roles/work-orders.md)。
+Business owners complete work orders locally on their own, and the designated supervisor audits raw results after closeout. The supervisor must hold work-order authority; auditing never substitutes for payment release, production launch, quality release, or statutory sign-off. See [company work-order rules](../company_roles/work-orders.md).

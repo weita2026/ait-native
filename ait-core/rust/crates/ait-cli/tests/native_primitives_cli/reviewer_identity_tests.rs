@@ -139,16 +139,41 @@ fn native_acting_reviewers_require_actor_registration_and_interleave_without_tea
 }
 
 #[test]
-fn native_acting_review_rejects_missing_conflicting_and_developer_callers_before_review_write() {
-    let (url, log, _state, handle) = spawn_reviewer_remote();
+fn native_acting_review_resolves_bound_roles_and_account_fallback_while_rejecting_spoofs() {
+    let (url, log, state, handle) = spawn_reviewer_remote();
     let temp = init_repo(&url);
     let root = temp.path();
-    let config = reviewer_config(root, false, true, false);
+
+    // Missing both bound Agent session/explicit --reviewer and configured user_name fails closed.
+    let no_user_config = reviewer_config(root, false, false, false);
     bind_fixture_reviewers(root);
+    let missing = command_output_with_env(
+        root,
+        &acting_review_args(),
+        &[
+            ("CODEX_THREAD_ID", "external-session"),
+            ("CODEX_SESSION_ID", "external-session"),
+        ],
+    );
+    assert!(!missing.status.success());
+    assert!(
+        cli_error_text(&missing).contains("user_name"),
+        "{}",
+        String::from_utf8_lossy(&missing.stderr)
+    );
+    assert_eq!(fs::read(root.join(".ait/config.json")).unwrap(), no_user_config);
+    assert!(log
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|request| request.method == "GET"));
+
+    // With configured user_name, conflicting overrides, impersonating another Agent,
+    // invalid explicit names, and unverified OpenCode/Gemini claims still fail closed before write.
+    let config = reviewer_config(root, false, true, false);
     for (session, requested, reason) in [
-        ("external-session", None, "--reviewer"),
         ("einstein-session", Some("Faraday"), "conflicts"),
-        ("developer-session", Some("Einstein"), "Reviewer role"),
+        ("developer-session", Some("Einstein"), "conflicts"),
         ("external-session", Some(""), "1 to 255"),
     ] {
         let mut args = acting_review_args();
@@ -168,24 +193,78 @@ fn native_acting_review_rejects_missing_conflicting_and_developer_callers_before
         );
     }
     for requested in [None, Some("Einstein")] {
-        let native_state=root.join("no-native-opencode-registration");
+        let native_state = root.join("no-native-opencode-registration");
         let mut args = acting_review_args();
-        if let Some(name) = requested { args.extend(["--reviewer", name]); }
-        let output = command_output_with_env(root, &args, &[
-            ("CODEX_THREAD_ID", "einstein-session"),
-            ("CODEX_SESSION_ID", "einstein-session"),
-            ("OPENCODE", "1"),
-            ("OPENCODE_SESSION_ID", "ses_child"),
-            ("XDG_STATE_HOME",native_state.to_str().unwrap()),
-        ]);
+        if let Some(name) = requested {
+            args.extend(["--reviewer", name]);
+        }
+        let output = command_output_with_env(
+            root,
+            &args,
+            &[
+                ("CODEX_THREAD_ID", "einstein-session"),
+                ("CODEX_SESSION_ID", "einstein-session"),
+                ("OPENCODE", "1"),
+                ("OPENCODE_SESSION_ID", "ses_child"),
+                ("XDG_STATE_HOME", native_state.to_str().unwrap()),
+            ],
+        );
         assert!(!output.status.success());
         assert!(cli_error_text(&output).contains("OpenCode"));
     }
+    let gemini_output = command_output_with_env(
+        root,
+        &acting_review_args(),
+        &[
+            ("CODEX_THREAD_ID", "einstein-session"),
+            ("CODEX_SESSION_ID", "einstein-session"),
+            ("ANTIGRAVITY_AGENT", "1"),
+            ("ANTIGRAVITY_CONVERSATION_ID", "bad-gemini-id"),
+        ],
+    );
+    assert!(!gemini_output.status.success());
+    assert!(cli_error_text(&gemini_output).contains("ANTIGRAVITY_CONVERSATION_ID"));
     assert!(log
         .lock()
         .unwrap()
         .iter()
         .all(|request| request.method == "GET"));
+
+    // A non-role-2 bound Agent (developer-session, seat 4) resolves its own name with bot kind,
+    // and an unbound session automatically falls back to configured user_name with bot kind.
+    let dev_expected = ait_core::agent_binary_db::single_team::read(
+        &RepoRuntime::discover_from_path(root)
+            .unwrap()
+            .binary_db_stores::<1>()
+            .local_db(),
+    )
+    .unwrap()[4]
+        .name
+        .clone();
+    let dev_result = json_output_with_env(
+        root,
+        &acting_review_args(),
+        &[
+            ("CODEX_THREAD_ID", "developer-session"),
+            ("CODEX_SESSION_ID", "developer-session"),
+        ],
+    );
+    assert_eq!(dev_result["reviewer"], dev_expected);
+    assert_eq!(dev_result["reviewer_kind"], "bot");
+
+    let fallback_result = json_output_with_env(
+        root,
+        &acting_review_args(),
+        &[
+            ("CODEX_THREAD_ID", "external-session"),
+            ("CODEX_SESSION_ID", "external-session"),
+        ],
+    );
+    assert_eq!(fallback_result["reviewer"], "Human Approver");
+    assert_eq!(fallback_result["reviewer_kind"], "bot");
+    assert_eq!(fallback_result["task_review"]["reviewer"], "Human Approver");
+    assert_eq!(fallback_result["task_review"]["result"]["reviewer_kind"], "bot");
+    assert!(state.lock().unwrap().recorded_actor_reviews.len() >= 2);
     assert_eq!(fs::read(root.join(".ait/config.json")).unwrap(), config);
     handle.join().unwrap();
 }

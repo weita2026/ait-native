@@ -16,14 +16,14 @@ pub(super) fn augment(defs: &mut JsonValue) {
         "kind:s name:s parent_path:s field:s? manifest_value:s? lock_value:s? message:s",
     );
     defs["ExternalDuplicateEntry"] = closed(
-        "parent_path materialize_to repo_name repository_index snapshot",
-        "parent_path:s materialize_to:s repo_name:s repository_index:i snapshot:s",
+        "parent_path materialize_to repo_name repository_index commit",
+        "parent_path:s materialize_to:s repo_name:s repository_index:i commit:s",
     );
     defs["ExternalDuplicate"] = closed(
         "name policy entries",
         "name:s policy:s entries:[ExternalDuplicateEntry]",
     );
-    defs["ExternalStatusRow"] = closed("name repo_name repository_index snapshot parent_path materialize_to state linked dirty outdated lock_drift link_path license bindings", "name:s repo_name:s repository_index:i snapshot:s parent_path:s materialize_to:s state:s linked:b dirty:b outdated:b lock_drift:b link_path:s? license:s bindings:[ExternalBinding]");
+    defs["ExternalStatusRow"] = closed("name repo_name repository_index commit parent_path materialize_to state linked dirty outdated lock_drift link_path license bindings", "name:s repo_name:s repository_index:i commit:s parent_path:s materialize_to:s state:s linked:b dirty:b outdated:b lock_drift:b link_path:s? license:s bindings:[ExternalBinding]");
     defs["ExternalArtifactState"] = closed("name role path state reason expected_profile metadata_sha256 actual_sha256 metadata_mtime_ns actual_mtime_ns", "name:s role:s path:s? state:s reason:s? expected_profile:s? metadata_sha256:s? actual_sha256:s? metadata_mtime_ns:i? actual_mtime_ns:i?");
     defs["ExternalCurrentSource"] = closed("repo_root metadata_path metadata_present core_repo_root core_source_fingerprint core_source_mtime_ns active_binary_path active_binary_role artifacts summary", "repo_root:s metadata_path:s metadata_present:b core_repo_root:s? core_source_fingerprint:s? core_source_mtime_ns:i? active_binary_path:s? active_binary_role:s artifacts:[ExternalArtifactState] summary:{i}");
     defs["ExternalStatusSummary"] = closed(
@@ -41,12 +41,12 @@ pub(super) fn augment(defs: &mut JsonValue) {
     );
     defs["ExternalDoctor"] = closed("command repo_name release_ready checked findings summary", "command:s repo_name:s release_ready:b checked:ExternalDoctorChecked findings:[ExternalDoctorFinding] summary:{i}");
     defs["ExternalPinChange"] = closed(
-        "name repo_name repository_index remote line previous_snapshot new_snapshot",
-        "name:s repo_name:s repository_index:i remote:s line:s previous_snapshot:s new_snapshot:s",
+        "name repo_name repository_index remote branch previous_commit new_commit",
+        "name:s repo_name:s repository_index:i remote:s branch:s previous_commit:s new_commit:s",
     );
     defs["ExternalMaterializationEntry"] = closed(
-        "name repo_name repository_index snapshot parent_path materialize_to state",
-        "name:s repo_name:s repository_index:i snapshot:s parent_path:s materialize_to:s state:s",
+        "name repo_name repository_index commit parent_path materialize_to state",
+        "name:s repo_name:s repository_index:i commit:s parent_path:s materialize_to:s state:s",
     );
     defs["ExternalMaterialization"] = closed(
         "entries summary",

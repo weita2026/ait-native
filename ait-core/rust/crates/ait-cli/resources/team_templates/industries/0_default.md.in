@@ -1,20 +1,20 @@
-# AIT 預設團隊 [plan-ref: industries/default]
+# AIT Default Team [plan-ref: industries/default]
 
-適用於沿用 AIT 現行軟體開發流程的專案。角色編號引用本 repo 的職責文件。
+Applies to projects following the existing AIT software development workflow. Role IDs reference the repository role documents.
 
-| 角色 | 工單責任 |
+| Role | Work-Order Responsibility |
 |---|---|
-| [0 專案經理](../roles/0_Project%20Manager.md) | 拆分工作、指定主責，追蹤依賴與交接。 |
-| [1 開發者](../roles/1_Developer.md) | 在工單工作區實作、驗證並交付候選 CMT。 |
-| [2 獨立審查者](../roles/2_Reviewer.md) | 審查指定候選 CMT，查證驗收結果並回報缺陷。 |
-| [3 產品經理](../roles/3_Product%20Manager.md) | 界定產品問題、優先順序與驗收範圍。 |
+| [0 Project Manager](../roles/0_Project%20Manager.md) | Break down work, assign owners, and track dependencies and handoffs. |
+| [1 Developer](../roles/1_Developer.md) | Implement, verify, and deliver candidate commits (`CMT`) in the Task worktree. |
+| [2 Reviewer](../roles/2_Reviewer.md) | Review assigned candidate commits, verify acceptance results, and report defects. |
+| [3 Product Manager](../roles/3_Product%20Manager.md) | Define product problems, priorities, and acceptance scope. |
 
-新 repo 的團隊初始化、既有 repo 的綁定保留，以及角色載入依 [Agent Teams](../rust/agent_teams.md) 的規則執行。PM 按工單需要從通訊錄選人；每個候選保留其既有審查與驗收要求。
+New-repository team initialization, existing-repository binding preservation, and role loading follow [Agent Teams](../rust/agent_teams.md). PM selects members from contacts as required by work orders; each candidate retains its existing review and acceptance gates.
 
-## 派工與稽核
+## Dispatch and Audit
 
-| 工作類型 | 主責角色 ID | 稽核主管角色 ID | 派工責任 |
+| Work Type | Primary Owner Role ID | Audit Supervisor Role ID | Dispatch Responsibility |
 |---|---|---|---|
-| 軟體變更 | 1 Developer | 2 Reviewer | 依現有 AIT 專案設定 |
+| Software changes | 1 Developer | 2 Reviewer | Per existing AIT project configuration |
 
-0 沿用專案已儲存的 AIT 工作流程；與另行選取的軟體產業 3 保持不同身分。 詳見[公司工單規則](../company_roles/work-orders.md)。
+Industry ID `0` retains the repository's saved AIT workflow and remains distinct from selecting software industry `3`. See [company work-order rules](../company_roles/work-orders.md).

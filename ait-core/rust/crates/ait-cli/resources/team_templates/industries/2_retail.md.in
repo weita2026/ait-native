@@ -1,25 +1,25 @@
-# 批發及零售業 [plan-ref: industries/retail]
+# Wholesale and Retail [plan-ref: industries/retail]
 
-常用說法包括零售、批發、電商。
+Common terms include retail, wholesale, and e-commerce.
 
-派工依下方專案配置，Newton（角色 0）為可選協調者。首次部署準備 [6 Operations Manager](../roles/6_Operations%20Manager.md) 與 [49 Buyer](../roles/49_Buyer.md)，用於安排商品營運與進貨。
+Dispatch follows the project configuration below; Newton (role 0) is an optional coordinator. Initial deployment: [6 Operations Manager](../roles/6_Operations%20Manager.md) and [49 Buyer](../roles/49_Buyer.md) to coordinate merchandising operations and purchasing.
 
-| 有這項工作時 | 加入的職責 |
+| When This Work Occurs | Role to Add |
 |---|---|
-| 商品上架與可售狀態 | [73 Merchandising Manager](../roles/73_Merchandising%20Manager.md) |
-| 訂單庫存保留 | [71 Inventory Control Specialist](../roles/71_Inventory%20Control%20Specialist.md) |
-| 訂單揀貨與交付 | [72 Order Fulfillment Specialist](../roles/72_Order%20Fulfillment%20Specialist.md) |
-| 退換貨及退款追蹤 | [74 Returns Coordinator](../roles/74_Returns%20Coordinator.md) |
-| 銷貨入款與沖帳 | [66 Accounts Receivable Accountant](../roles/66_Accounts%20Receivable%20Accountant.md) |
-| 進貨點收 | [57 Receiving Clerk](../roles/57_Receiving%20Clerk.md) |
-| 分析轉換及銷售表現 | [37 Growth Analyst](../roles/37_Growth%20Analyst.md) |
-| 供應商發票核對 | [48 Accounts Payable Accountant](../roles/48_Accounts%20Payable%20Accountant.md) |
+| Product listing and sellable availability | [73 Merchandising Manager](../roles/73_Merchandising%20Manager.md) |
+| Order inventory allocation | [71 Inventory Control Specialist](../roles/71_Inventory%20Control%20Specialist.md) |
+| Order picking and fulfillment | [72 Order Fulfillment Specialist](../roles/72_Order%20Fulfillment%20Specialist.md) |
+| Returns, exchanges, and refund tracking | [74 Returns Coordinator](../roles/74_Returns%20Coordinator.md) |
+| Sales cash application and reconciliation | [66 Accounts Receivable Accountant](../roles/66_Accounts%20Receivable%20Accountant.md) |
+| Inbound receiving inspection | [57 Receiving Clerk](../roles/57_Receiving%20Clerk.md) |
+| Conversion and sales performance analysis | [37 Growth Analyst](../roles/37_Growth%20Analyst.md) |
+| Supplier invoice matching | [48 Accounts Payable Accountant](../roles/48_Accounts%20Payable%20Accountant.md) |
 
-## 派工與稽核
+## Dispatch and Audit
 
-| 工作類型 | 主責角色 ID | 稽核主管角色 ID | 派工責任 |
+| Work Type | Primary Owner Role ID | Audit Supervisor Role ID | Dispatch Responsibility |
 |---|---|---|---|
-| 商品營運 | 6 Operations Manager | 工單指定的獨立業務主管（列明角色 ID） | 直接派給主責，可選 0 協調 |
-| 採購發單 | 49 Buyer | 6 Operations Manager | 直接派給主責，可選 0 協調 |
+| Merchandising operations | 6 Operations Manager | Independent business supervisor named on work order (state role ID) | Dispatch directly to owner; optional role 0 coordination |
+| Purchasing issuance | 49 Buyer | 6 Operations Manager | Dispatch directly to owner; optional role 0 coordination |
 
-業務主責自行本機結案，指定主管在結案後稽核原始結果。主管必須具有工單授權，稽核不代替付款、投產、品質放行或法定簽核。 詳見[公司工單規則](../company_roles/work-orders.md)。
+Business owners complete work orders locally on their own, and the designated supervisor audits raw results after closeout. The supervisor must hold work-order authority; auditing never substitutes for payment release, production launch, quality release, or statutory sign-off. See [company work-order rules](../company_roles/work-orders.md).

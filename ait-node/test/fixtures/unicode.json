@@ -1,0 +1,5 @@
+{
+  "reference_names": ["path/with spaces", "中文/branch", "percent%sign"],
+  "query_value": "中文",
+  "encoded_query": "a=space+%2B+slash%2F&z=%E4%B8%AD%E6%96%87"
+}

@@ -1,3 +1,6 @@
+#[path = "../../../test_text.rs"]
+mod test_text;
+
 use ait_core::environment_contract::{ENVIRONMENT_VARIABLES, REMOVED_ENVIRONMENT_NAMES};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
@@ -671,7 +674,7 @@ fn production_module_evidence_preserves_declared_roots_and_unknown_sources() {
 
 #[test]
 fn production_controls_preserve_adjacent_code_and_unicode_offsets() {
-    let source = "// 中文\n#[cfg(test)] fn child() { std::env::var(\"AIT_PRIVATE_CHILD\"); } fn runtime() { std::env::var(\"AIT_REAL_RUNTIME\"); }\n";
+    let source = crate::test_text::text("environment_contract_source");
     let production = scanned_production_source(Path::new("src/runtime.rs"), source);
     assert_eq!(
         unregistered_names(&production, &BTreeSet::new()),

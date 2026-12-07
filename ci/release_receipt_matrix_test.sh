@@ -312,7 +312,7 @@ extract_workflow_filter '--arg version "${AIT_FAMILY_VERSION}"' \
   '"${projection}" >/dev/null' "${projection_filter}"
 extract_workflow_filter '--argjson receipt_count "${AIT_RECEIPT_COUNT}"' \
   '"${check}" >/dev/null' "${check_filter}"
-extract_workflow_filter "--arg release_id \"\${release_id}\" '" \
+extract_workflow_filter '--arg release_id "${release_id}" --slurpfile check "${check}"' \
   '"${build}" >/dev/null' "${build_filter}"
 
 family_version=$(jq -r '.family.version' "${projection}")
@@ -346,21 +346,30 @@ expect_projection_rejection extra-component-count \
 expect_projection_rejection wrong-family-version '.family.version = "0.0.0"'
 expect_projection_rejection wrong-source-count '.expected_source_count = 4'
 expect_projection_rejection wrong-receipt-count '.expected_receipt_count = 30'
+expect_projection_rejection incomplete-projection '.builds.include |= .[0:30]'
 
 check_record=${temporary_root}/hosted-family-check.json
 build_record=${temporary_root}/hosted-family-build.json
-jq -S -n --arg release_id "${release_id}" --arg commit "${source_commit}" '
+receipt_evidence=${temporary_root}/receipt-evidence.jsonl
+jq -c --arg git "${source_commit}" --arg prior_git af275c842ffc2614cecb1cf64f8ff99c7e2ddea3 '
+  .builds.include[] |
+  {path: (.receipt_artifact + "/ait-release.receipt.json"), sha256: ("a" * 64), repo_name, version,
+   source_commit: (.source_commit // (.source_snapshot | sub("^SNP-"; "CMT-"))),
+   git_commit: (if .repo_name | IN("ait-server", "ait-runner") then $prior_git else $git end)}
+' "${projection}" >"${receipt_evidence}"
+jq -S -n --arg release_id "${release_id}" --slurpfile receipts "${receipt_evidence}" '
   {contract: "ait-cli-result/v2", command: "release.check", outcome: "ok", data: {
     release_id: $release_id, status: "checked",
     check_summary: {decision: "pass"},
-    component_receipts: [range(31) | {git_commit: $commit}],
+    component_receipts: $receipts,
     artifacts: [range(31) | {role: "component-artifact"}]
   }}
 ' >"${check_record}"
-jq -S -n --arg release_id "${release_id}" '
+jq -S -n --arg release_id "${release_id}" --slurpfile check "${check_record}" '
   {contract: "ait-cli-result/v2", command: "release.build", outcome: "ok", data: {
     release_id: $release_id, status: "built",
     check_summary: {decision: "pass"},
+    component_receipts: $check[0].data.component_receipts,
     artifacts: (
       [range(31) | {role: "component-artifact"}] +
       [range(10) | {role: "license-material"}] +
@@ -374,14 +383,24 @@ jq -e '.data | (.artifacts | length) == 43 and
   "${build_record}" >/dev/null
 
 matches_hosted_check() {
-  jq -se --arg contract ait-cli-result/v2 --arg release_id "${release_id}" --arg commit "${source_commit}" \
+  jq -se --arg contract ait-cli-result/v2 --arg release_id "${release_id}" \
+    --arg key "${2:-coordinator_commit}" --slurpfile receipts "${3:-${receipt_evidence}}" \
     --argjson receipt_count 31 -f "${check_filter}" "$1" >/dev/null
 }
 matches_hosted_build() {
-  jq -se --arg contract ait-cli-result/v2 --arg release_id "${release_id}" -f "${build_filter}" "$1" >/dev/null
+  jq -se --arg contract ait-cli-result/v2 --arg release_id "${release_id}" \
+    --slurpfile check "${check_record}" -f "${build_filter}" "$1" >/dev/null
 }
 matches_hosted_check "${check_record}"
 matches_hosted_build "${build_record}"
+legacy_evidence=${temporary_root}/historical-receipt-evidence.jsonl
+legacy_check=${temporary_root}/historical-family-check.json
+jq -c --arg git "${source_commit}" '.git_commit = $git' "${receipt_evidence}" >"${legacy_evidence}"
+jq --slurpfile receipts "${legacy_evidence}" '
+  .data.component_receipts = [$receipts[] |
+    .snapshot_id = (.source_commit | sub("^CMT-"; "SNP-")) | del(.source_commit)]
+' "${check_record}" >"${legacy_check}"
+matches_hosted_check "${legacy_check}" coordinator_snapshot "${legacy_evidence}"
 
 expect_check_rejection() {
   local label=$1
@@ -405,6 +424,10 @@ expect_check_rejection extra-check-receipt \
   '.component_receipts += [{git_commit: "extra"}]'
 expect_check_rejection wrong-check-commit \
   '.component_receipts[0].git_commit = $other'
+expect_check_rejection wrong-check-source-commit \
+  '.component_receipts[0].source_commit = "CMT-000000000000"'
+expect_check_rejection changed-check-receipt-digest \
+  '.component_receipts[0].sha256 = ("b" * 64)'
 expect_check_rejection wrong-check-release '.release_id = "other"'
 expect_check_rejection wrong-check-status '.status = "pending"'
 expect_check_rejection failed-check-decision '.check_summary.decision = "fail"'
@@ -430,6 +453,7 @@ expect_build_rejection extra-build-component \
 expect_build_rejection wrong-build-release '.release_id = "other"'
 expect_build_rejection wrong-build-status '.status = "checked"'
 expect_build_rejection failed-build-decision '.check_summary.decision = "fail"'
+expect_build_rejection replaced-build-receipt '.component_receipts[0].git_commit = ("c" * 40)'
 expect_build_rejection authorized-build '.promotion.authorized = true'
 expect_build_rejection performed-build '.promotion.performed = true'
 expect_build_rejection published-build '.promotion.registry_write = true'
@@ -515,8 +539,9 @@ jq '.public_publish = true' "${authorities}" \
 expect_failure public-publish project \
   "${family}" "${platforms}" "${temporary_root}/public-publish.json"
 
-jq '(.components[] | select(.id == "ait") | .source_snapshot) =
-  "unbound"' "${family}" >"${temporary_root}/snapshot-drift.json"
+jq '(.components[] | select(.id == "ait")) |=
+  (if has("source_commit") then .source_commit = "unbound" else .source_snapshot = "unbound" end)' \
+  "${family}" >"${temporary_root}/snapshot-drift.json"
 expect_failure snapshot-drift project \
   "${temporary_root}/snapshot-drift.json" "${platforms}" "${authorities}"
 

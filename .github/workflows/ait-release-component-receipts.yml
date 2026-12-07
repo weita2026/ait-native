@@ -3,9 +3,13 @@ name: ait release component receipts
 on:
   workflow_dispatch:
     inputs:
+      coordinator_commit:
+        description: Exact CMT coordinator recorded by the canonical public source mapping
+        required: false
+        type: string
       coordinator_snapshot:
-        description: Exact AIT coordinator Snapshot recorded by the public source mapping
-        required: true
+        description: Exact SNP coordinator of a historical public source mapping
+        required: false
         type: string
       source_commit:
         description: Exact immutable public source commit to build and archive
@@ -28,7 +32,7 @@ defaults:
     working-directory: source/ait-core
 
 concurrency:
-  group: ait-release-component-receipts-${{ github.sha }}-${{ inputs.source_commit }}-${{ inputs.coordinator_snapshot }}
+  group: ait-release-component-receipts-${{ github.sha }}-${{ inputs.source_commit }}-${{ inputs.coordinator_commit || inputs.coordinator_snapshot }}
   cancel-in-progress: false
 
 jobs:
@@ -40,11 +44,13 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     outputs:
-      coordinator_snapshot: ${{ steps.contract.outputs.coordinator_snapshot }}
+      coordinator_id: ${{ steps.contract.outputs.coordinator_id }}
+      coordinator_key: ${{ steps.contract.outputs.coordinator_key }}
       family_version: ${{ steps.contract.outputs.family_version }}
       rust_toolchain: ${{ steps.contract.outputs.rust_toolchain }}
       source_git_commit: ${{ steps.source.outputs.source_git_commit }}
       pre_tag_admission_sha256: ${{ steps.admission.outputs.pre_tag_admission_sha256 }}
+      prior_version: ${{ steps.admission.outputs.prior_version }}
     steps:
       - name: Check out the reviewed release-control commit
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -211,6 +217,8 @@ jobs:
           cp "${admission}" "${RUNNER_TEMP}/ait-release.pre-tag-admission.json"
           echo "pre_tag_admission_sha256=${PRE_TAG_ADMISSION_SHA256}" \
             >>"${GITHUB_OUTPUT}"
+          printf 'prior_version=%s\n' "$(jq -er '.qualified_version | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+(-rc\\.[0-9]+)?$"))' "${delta}")" \
+            >>"${GITHUB_OUTPUT}"
 
       - name: Validate static contracts and dispatch identity
         id: contract
@@ -219,14 +227,23 @@ jobs:
         env:
           AIT_CONTROL_GIT_COMMIT: ${{ github.sha }}
           AIT_CONTROL_ROOT: ${{ github.workspace }}/control
+          AIT_DISPATCH_COORDINATOR_COMMIT: ${{ inputs.coordinator_commit }}
           AIT_DISPATCH_COORDINATOR_SNAPSHOT: ${{ inputs.coordinator_snapshot }}
           AIT_PUBLIC_SOURCE_ROOT: ${{ github.workspace }}/source
           AIT_RELEASE_FAMILY_MANIFEST: ${{ github.workspace }}/source/ait-release-family.json
           AIT_SOURCE_GIT_COMMIT: ${{ steps.source.outputs.source_git_commit }}
         run: |
           set -euo pipefail
-          coordinator_snapshot="${AIT_DISPATCH_COORDINATOR_SNAPSHOT}"
-          [[ "${coordinator_snapshot}" =~ ^SNP-[0-9A-F]{12}$ ]]
+          mapping="${AIT_PUBLIC_SOURCE_ROOT}/ait-monorepo-source.json"
+          if jq -e 'has("coordinator_commit")' "${mapping}" >/dev/null; then
+            coordinator_key=coordinator_commit
+            coordinator_id="${AIT_DISPATCH_COORDINATOR_COMMIT}"
+            [[ "${coordinator_id}" =~ ^CMT-[0-9A-F]{12}$ && -z "${AIT_DISPATCH_COORDINATOR_SNAPSHOT}" ]] || exit 65
+          else
+            coordinator_key=coordinator_snapshot
+            coordinator_id="${AIT_DISPATCH_COORDINATOR_SNAPSHOT}"
+            [[ "${coordinator_id}" =~ ^SNP-[0-9A-F]{12}$ && -z "${AIT_DISPATCH_COORDINATOR_COMMIT}" ]] || exit 65
+          fi
           [[ "${AIT_CONTROL_GIT_COMMIT}" =~ ^[0-9a-f]{40}$ ]]
           [[ "${AIT_SOURCE_GIT_COMMIT}" =~ ^[0-9a-f]{40}$ ]] || exit 65
           test "$(git -C "${AIT_CONTROL_ROOT}" rev-parse HEAD)" = \
@@ -240,11 +257,12 @@ jobs:
             --validate-only \
             --git-commit "${AIT_SOURCE_GIT_COMMIT}"
           jq -e \
-            --arg snapshot "${coordinator_snapshot}" \
+            --arg coordinator_key "${coordinator_key}" \
+            --arg coordinator_id "${coordinator_id}" \
             --arg version "$(jq -r '.family.version' \
               "${AIT_RELEASE_FAMILY_MANIFEST}")" '
               .schema == "ait.release.monorepo-source/v1" and
-              .coordinator_snapshot == $snapshot and
+              .[$coordinator_key] == $coordinator_id and
               .family_version == $version and
               (.coordinator_manifest_hash | test("^[0-9a-f]{64}$")) and
               (.coordinator_created_at | test("^(0|[1-9][0-9]*)$")) and
@@ -254,7 +272,8 @@ jobs:
           jq -e -f "${AIT_CONTROL_ROOT}/ci/native_bootstrap_matrix.jq" \
             "${AIT_CONTROL_ROOT}/ci/native_bootstrap_matrix.json" >/dev/null
           {
-            echo "coordinator_snapshot=${coordinator_snapshot}"
+            echo "coordinator_id=${coordinator_id}"
+            echo "coordinator_key=${coordinator_key}"
             echo "family_version=$(jq -r '.family.version' \
               "${AIT_RELEASE_FAMILY_MANIFEST}")"
             echo "rust_toolchain=$(jq -r '.rust_toolchain' \
@@ -265,6 +284,9 @@ jobs:
   project:
     name: Project the exact family receipt matrix
     needs: contract
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     outputs:
@@ -274,6 +296,7 @@ jobs:
       receipt_count: ${{ steps.project.outputs.receipt_count }}
       receipt_retention_days: ${{ steps.project.outputs.receipt_retention_days }}
       source_retention_days: ${{ steps.project.outputs.source_retention_days }}
+      retained_count: ${{ steps.project.outputs.retained_count }}
     steps:
       - name: Check out the reviewed release-control commit
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -291,35 +314,88 @@ jobs:
           path: source
           persist-credentials: false
 
-      - name: Project the Snapshot-mapped build matrix
+      - name: Project the build matrix and verify any retained published receipts
         id: project
         shell: bash
         working-directory: control
         env:
-          AIT_COORDINATOR_SNAPSHOT: ${{ needs.contract.outputs.coordinator_snapshot }}
+          AIT_COORDINATOR_ID: ${{ needs.contract.outputs.coordinator_id }}
+          AIT_COORDINATOR_KEY: ${{ needs.contract.outputs.coordinator_key }}
           AIT_FAMILY_VERSION: ${{ needs.contract.outputs.family_version }}
           AIT_PUBLIC_SOURCE_ROOT: ${{ github.workspace }}/source
+          AIT_SOURCE_GIT_COMMIT: ${{ needs.contract.outputs.source_git_commit }}
+          AIT_PRIOR_VERSION: ${{ needs.contract.outputs.prior_version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           projection="${GITHUB_WORKSPACE}/release-receipt-matrix.json"
+          published=()
+          prior="${RUNNER_TEMP}/published-receipt-authority"
+          if [[ "${AIT_COORDINATOR_KEY}" == coordinator_commit ]] &&
+             jq -e --arg current "${AIT_FAMILY_VERSION}" '
+               any(.components[]; .version != $current and
+                 (.version | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and (.version_scheme | IN("component", "component_pep440")))
+             ' "${AIT_PUBLIC_SOURCE_ROOT}/ait-release-family.json" >/dev/null; then
+            [[ "${AIT_PRIOR_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+              printf 'retained receipts require the admitted prior stable version\n' >&2
+              exit 65
+            }
+            mkdir -p "${prior}/retained-archives"
+            tag="v${AIT_PRIOR_VERSION}"
+            repo="/repos/${GITHUB_REPOSITORY}"
+            gh api "${repo}/releases/tags/${tag}" >"${prior}/github-release.json"
+            gh api "${repo}/git/ref/tags/${tag}" >"${prior}/prior-tag-ref.json"
+            tag_object=$(jq -er --arg tag "${tag}" 'select(.ref == ("refs/tags/" + $tag)) |
+              .object | select(.type == "tag") | .sha | select(test("^[0-9a-f]{40}$"))' "${prior}/prior-tag-ref.json")
+            gh api "${repo}/git/tags/${tag_object}" >"${prior}/prior-tag.json"
+            prior_git=$(jq -er --arg tag "${tag}" 'select(.tag == $tag) |
+              .object | select(.type == "commit") | .sha | select(test("^[0-9a-f]{40}$"))' "${prior}/prior-tag.json")
+            gh release download "${tag}" --repo "${GITHUB_REPOSITORY}" --dir "${prior}" \
+              --pattern ait-release.pre-tag-candidate-authority.json \
+              --pattern ait-release-family.manifest.json \
+              --pattern ait-monorepo-source.json
+            prior_run=$(jq -er '.source_dossier.workflow_run_id | select(type == "number" and . > 0 and floor == .)' \
+              "${prior}/ait-release.pre-tag-candidate-authority.json")
+            gh api "${repo}/actions/runs/${prior_run}" >"${prior}/prior-run.json"
+            gh api --paginate "${repo}/actions/runs/${prior_run}/artifacts?per_page=100" | \
+              jq -s '{artifacts: [.[].artifacts[]]}' >"${prior}/prior-run-artifacts.json"
+            published=(--slurpfile published_family "${prior}/ait-release-family.manifest.json")
+          fi
           jq -n \
             --slurpfile family "${AIT_PUBLIC_SOURCE_ROOT}/ait-release-family.json" \
             --slurpfile platforms ci/native_bootstrap_matrix.json \
             --slurpfile authorities ci/release_repository_authorities.json \
+            ${published[@]+"${published[@]}"} \
             -f ci/release_receipt_matrix.jq >"${projection}"
           jq -e \
-            --arg snapshot "${AIT_COORDINATOR_SNAPSHOT}" \
             --arg version "${AIT_FAMILY_VERSION}" '
               .contract == "ait.release.receipt-matrix/v1" and
               .family.version == $version and
               .public_publish == false and
               .expected_source_count == 5 and
               .expected_receipt_count == 31 and
-              .expected_component_artifact_count == 31
+              .expected_component_artifact_count == 31 and
+              ((.builds.include | length) + (.retained.include | length)) == .expected_receipt_count
             ' "${projection}" >/dev/null
-          test "$(jq -r '.coordinator_snapshot' \
+          test "$(jq -er --arg key "${AIT_COORDINATOR_KEY}" '.[$key]' \
             "${AIT_PUBLIC_SOURCE_ROOT}/ait-monorepo-source.json")" = \
-            "${AIT_COORDINATOR_SNAPSHOT}"
+            "${AIT_COORDINATOR_ID}"
+          retained_count=$(jq -er '.retained.include | length' "${projection}")
+          if [[ "${retained_count}" != 0 ]]; then
+            test "$(git -C "${AIT_PUBLIC_SOURCE_ROOT}" rev-parse HEAD)" = "${AIT_SOURCE_GIT_COMMIT}"
+            test -z "$(git -C "${AIT_PUBLIC_SOURCE_ROOT}" status --porcelain --untracked-files=all)"
+            git -C "${AIT_PUBLIC_SOURCE_ROOT}" fetch --no-tags --depth=1 origin "${prior_git}"
+            jq -r '.retained.include[].receipt_artifact' "${projection}" >"${prior}/retained-names.txt"
+            while IFS= read -r artifact; do
+              artifact_id=$(jq -er --arg name "${artifact}" --argjson run "${prior_run}" '
+                [.artifacts[] | select(.name == $name and .expired == false and .workflow_run.id == $run)] |
+                select(length == 1) | .[0].id | select(type == "number" and . > 0 and floor == .)
+              ' "${prior}/prior-run-artifacts.json")
+              gh api "${repo}/actions/artifacts/${artifact_id}/zip" >"${prior}/retained-archives/${artifact_id}.zip"
+            done <"${prior}/retained-names.txt"
+            node ci/release_retained_receipts.mjs "${projection}" "${prior}" \
+              "${GITHUB_WORKSPACE}/retained-receipts" "${AIT_PUBLIC_SOURCE_ROOT}" "${AIT_PUBLIC_SOURCE_ROOT}"
+          fi
           {
             echo "build_matrix=$(jq -c '.builds' "${projection}")"
             echo "family_channel=$(jq -r '.family.channel' "${projection}")"
@@ -327,6 +403,7 @@ jobs:
             echo "receipt_count=$(jq -r '.expected_receipt_count' "${projection}")"
             echo "receipt_retention_days=$(jq -r '.receipt_retention_days' "${projection}")"
             echo "source_retention_days=$(jq -r '.source_cache_retention_days' "${projection}")"
+            echo "retained_count=${retained_count}"
           } >>"${GITHUB_OUTPUT}"
 
       - name: Upload the resolved matrix evidence
@@ -336,6 +413,16 @@ jobs:
           path: release-receipt-matrix.json
           if-no-files-found: error
           retention-days: 30
+
+      - name: Upload verified unchanged receipts and published authority
+        if: steps.project.outputs.retained_count != '0'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ait-release-retained-receipts
+          path: retained-receipts
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
 
   build:
     name: Receipt ${{ matrix.repo_name }} / ${{ matrix.target }}
@@ -451,7 +538,7 @@ jobs:
         env:
           AIT_COMPONENT_ARTIFACT_COUNT: ${{ matrix.expected_component_artifact_count }}
           AIT_COMPONENT_REPOSITORY_NAME: ${{ matrix.repo_name }}
-          AIT_COMPONENT_SNAPSHOT: ${{ matrix.source_snapshot }}
+          AIT_COMPONENT_SOURCE_ID: ${{ matrix.source_commit || matrix.source_snapshot }}
           AIT_COMPONENT_TARGET: ${{ matrix.target }}
           AIT_COMPONENT_VERSION: ${{ matrix.version }}
           AIT_PUBLIC_SOURCE_ROOT: ${{ github.workspace }}/source
@@ -474,13 +561,16 @@ jobs:
             >"${RUNNER_TEMP}/component-receipt.stdout.json"
           jq -e \
             --arg repo "${AIT_COMPONENT_REPOSITORY_NAME}" \
-            --arg snapshot "${AIT_COMPONENT_SNAPSHOT}" \
+            --arg source_id "${AIT_COMPONENT_SOURCE_ID}" \
             --arg target "${AIT_COMPONENT_TARGET}" \
             --arg commit "${AIT_SOURCE_GIT_COMMIT}" \
             --argjson count "${AIT_COMPONENT_ARTIFACT_COUNT}" '
               .contract == "ait.release.public-git.receipt/v1" and
               .repo_name == $repo and
-              .snapshot_id == $snapshot and
+              (if ($source_id | startswith("CMT-")) then
+                .source_commit == $source_id and .authority.source_commit == $source_id and
+                (has("snapshot_id") | not) and (.authority | has("source_snapshot") | not)
+              else .snapshot_id == $source_id and .authority.source_snapshot == $source_id end) and
               .authority.git_commit == $commit and
               .authority.source == "public_git_commit" and
               .status == "built" and
@@ -522,7 +612,8 @@ jobs:
         shell: bash
         env:
           AIT_CONTROL_GIT_COMMIT: ${{ github.sha }}
-          AIT_COORDINATOR_SNAPSHOT: ${{ needs.contract.outputs.coordinator_snapshot }}
+          AIT_COORDINATOR_ID: ${{ needs.contract.outputs.coordinator_id }}
+          AIT_COORDINATOR_KEY: ${{ needs.contract.outputs.coordinator_key }}
           AIT_PUBLIC_SOURCE_ROOT: ${{ github.workspace }}/source
           AIT_SOURCE_GIT_COMMIT: ${{ needs.contract.outputs.source_git_commit }}
         run: |
@@ -546,7 +637,8 @@ jobs:
             --arg contract 'ait.release.public-git-source/v1' \
             --arg identity 'weita2026/ait-native' \
             --arg control_commit "${AIT_CONTROL_GIT_COMMIT}" \
-            --arg coordinator_snapshot "${AIT_COORDINATOR_SNAPSHOT}" \
+            --arg coordinator_key "${AIT_COORDINATOR_KEY}" \
+            --arg coordinator_id "${AIT_COORDINATOR_ID}" \
             --arg git_commit "${AIT_SOURCE_GIT_COMMIT}" \
             --arg mapping_sha256 "${mapping_sha256}" \
             --arg content_sha256 "${content_sha256}" '
@@ -555,7 +647,7 @@ jobs:
                 status: "ready",
                 public_source_identity: $identity,
                 workflow_control_commit: $control_commit,
-                coordinator_snapshot: $coordinator_snapshot,
+                ($coordinator_key): $coordinator_id,
                 git_commit: $git_commit,
                 mapping_sha256: $mapping_sha256,
                 content_sha256: $content_sha256,
@@ -605,8 +697,21 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: ait-component-receipt-*
-          path: ${{ runner.temp }}/component-receipts
+          path: ${{ runner.temp }}/family-receipt-input/receipts
           merge-multiple: false
+
+      - name: Download the exact receipt matrix
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ait-release-receipt-matrix
+          path: ${{ runner.temp }}/family-receipt-matrix
+
+      - name: Download verified unchanged receipts and original authority
+        if: needs.project.outputs.retained_count != '0'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ait-release-retained-receipts
+          path: ${{ runner.temp }}/family-retained-receipts
 
       - name: Download the exact public monorepo source evidence
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -656,19 +761,62 @@ jobs:
         env:
           AIT_FAMILY_CHANNEL: ${{ needs.project.outputs.family_channel }}
           AIT_FAMILY_VERSION: ${{ needs.project.outputs.family_version }}
+          AIT_COORDINATOR_ID: ${{ needs.contract.outputs.coordinator_id }}
+          AIT_COORDINATOR_KEY: ${{ needs.contract.outputs.coordinator_key }}
           AIT_PUBLIC_SOURCE_ROOT: ${{ github.workspace }}/source
           AIT_RECEIPT_COUNT: ${{ needs.project.outputs.receipt_count }}
+          AIT_RETAINED_COUNT: ${{ needs.project.outputs.retained_count }}
           AIT_SOURCE_GIT_COMMIT: ${{ needs.contract.outputs.source_git_commit }}
           PRE_TAG_ADMISSION_B64: ${{ inputs.pre_tag_admission_b64 }}
           PRE_TAG_ADMISSION_SHA256: ${{ needs.contract.outputs.pre_tag_admission_sha256 }}
         run: |
           set -euo pipefail
-          receipt_count=$(find "${RUNNER_TEMP}/component-receipts" \
+          input_root="${RUNNER_TEMP}/family-receipt-input"
+          receipt_root="${input_root}/receipts"
+          retained_root="${RUNNER_TEMP}/family-retained-receipts"
+          projection="${RUNNER_TEMP}/family-receipt-matrix/release-receipt-matrix.json"
+          test "$(jq -er '.retained.include | length' "${projection}")" = "${AIT_RETAINED_COUNT}"
+          if [[ "${AIT_RETAINED_COUNT}" != 0 ]]; then
+            cp "${retained_root}/ait-release-family.manifest.json" "${retained_root}/ait-monorepo-source.json" "${input_root}/"
+          fi
+          jobs="${RUNNER_TEMP}/expected-receipt-jobs.jsonl"
+          jq -c '(.builds.include[], .retained.include[]?)' "${projection}" >"${jobs}"
+          receipt_evidence="${RUNNER_TEMP}/expected-receipt-evidence.jsonl"
+          : >"${receipt_evidence}"
+          while IFS= read -r job; do
+            artifact=$(jq -er '.receipt_artifact | select(test("^ait-component-receipt-[a-z0-9_-]+$"))' <<<"${job}")
+            relative="${artifact}/ait-release.receipt.json"
+            receipt="${receipt_root}/${relative}"
+            git="${AIT_SOURCE_GIT_COMMIT}"
+            if jq -e 'has("published_receipt")' <<<"${job}" >/dev/null; then
+              test ! -e "${receipt_root}/${artifact}"
+              test "$(jq -er '.published_receipt.receipt_path' <<<"${job}")" = "${relative}"
+              cp -R "${retained_root}/receipts/${artifact}" "${receipt_root}/"
+              git=$(jq -er '.published_receipt.git_commit' <<<"${job}")
+            fi
+            digest=$(sha256sum "${receipt}" | awk '{print $1}')
+            jq -ce --argjson job "${job}" --arg git "${git}" --arg digest "${digest}" \
+              --arg relative "${relative}" '
+                select(.contract == "ait.release.public-git.receipt/v1" and
+                  .repo_name == $job.repo_name and .version == $job.version and
+                  (.target // "portable") == $job.target and .authority.git_commit == $git and
+                  (if $job | has("published_receipt") then
+                     $job.published_receipt.receipt_sha256 == $digest and
+                     (if has("source_commit") then
+                        (has("snapshot_id") | not) and .source_commit == $job.source_commit
+                      else .snapshot_id == ($job.source_commit | sub("^CMT-"; "SNP-")) end)
+                   elif $job | has("source_commit") then
+                     (has("snapshot_id") | not) and .source_commit == $job.source_commit
+                   else
+                     (has("source_commit") | not) and .snapshot_id == $job.source_snapshot
+                   end)) |
+                {path: $relative, sha256: $digest, repo_name, version, git_commit: $git,
+                 source_commit: ($job.source_commit // ($job.source_snapshot | sub("^SNP-"; "CMT-")))}
+              ' "${receipt}" >>"${receipt_evidence}"
+          done <"${jobs}"
+          receipt_count=$(find "${receipt_root}" \
             -type f -name ait-release.receipt.json | wc -l | tr -d '[:space:]')
           test "${receipt_count}" = "${AIT_RECEIPT_COUNT}"
-          test "$(find "${RUNNER_TEMP}/component-receipts" \
-            -type f -name ait-release.receipt.json -exec jq -r \
-              '.authority.git_commit' {} \; | sort -u)" = "${AIT_SOURCE_GIT_COMMIT}"
           admission_parent="${RUNNER_TEMP}/ait-family-admission-repository"
           admission_root="${admission_parent}/ait-core"
           test ! -e "${admission_parent}"
@@ -685,39 +833,55 @@ jobs:
           build="${RUNNER_TEMP}/family-build.json"
           show="${RUNNER_TEMP}/family-show.json"
           promotion="${RUNNER_TEMP}/family-promotion.json"
+          branch_option=--line
+          if [[ "${AIT_COORDINATOR_KEY}" == coordinator_commit ]]; then branch_option=--branch; fi
           "${AIT_FAMILY_ADMISSION_BIN}" release candidate create \
             --version "${AIT_FAMILY_VERSION}" \
             --channel "${AIT_FAMILY_CHANNEL}" \
             --profile family \
             --public-source-root "${AIT_PUBLIC_SOURCE_ROOT}" \
-            --line main >"${candidate}"
-          release_id=$(jq -ser --arg contract "${cli_contract}" 'select(length == 1) | .[0] |
+            "${branch_option}" main >"${candidate}"
+          release_id=$(jq -ser --arg contract "${cli_contract}" \
+            --arg key "${AIT_COORDINATOR_KEY}" --arg coordinator "${AIT_COORDINATOR_ID}" 'select(length == 1) | .[0] |
             select(.contract == $contract and .command == "release.candidate.create" and .outcome == "ok") |
-            .data.release_id | select(type == "string" and length > 0)' "${candidate}")
+            .data | select(if $key == "coordinator_commit" then
+              .commit_id == $coordinator and .branch == "main" and
+              (has("snapshot_id") or has("line") or has("line_name") | not)
+            else true end) |
+            .release_id | select(type == "string" and length > 0)' "${candidate}")
           "${AIT_FAMILY_ADMISSION_BIN}" release check "${release_id}" \
-            --receipts "${RUNNER_TEMP}/component-receipts" \
+            --receipts "${receipt_root}" \
             --public-source-root "${AIT_PUBLIC_SOURCE_ROOT}" >"${check}"
           jq -se --arg contract "${cli_contract}" \
             --arg release_id "${release_id}" \
-            --arg commit "${AIT_SOURCE_GIT_COMMIT}" \
+            --arg key "${AIT_COORDINATOR_KEY}" \
+            --slurpfile receipts "${receipt_evidence}" \
             --argjson receipt_count "${AIT_RECEIPT_COUNT}" '
               length == 1 and (.[0] | .contract == $contract and .command == "release.check" and .outcome == "ok" and (.data |
               .release_id == $release_id and
               .status == "checked" and
               .check_summary.decision == "pass" and
-              ([.component_receipts[].git_commit] | unique) == [$commit] and
+              ([.component_receipts[] |
+                if $key == "coordinator_commit" then
+                  select(has("snapshot_id") or has("source_snapshot") or has("commit_id") | not)
+                else
+                  .source_commit = (.source_commit // .commit_id // (.snapshot_id | sub("^SNP-"; "CMT-")))
+                end |
+                {path, sha256, repo_name, version, git_commit, source_commit}] | sort_by(.path)) ==
+                ($receipts | sort_by(.path)) and
               (.component_receipts | length) == $receipt_count and
               (.artifacts | length) == 31))
             ' "${check}" >/dev/null
           "${AIT_FAMILY_ADMISSION_BIN}" release build "${release_id}" \
-            --receipts "${RUNNER_TEMP}/component-receipts" \
+            --receipts "${receipt_root}" \
             --public-source-root "${AIT_PUBLIC_SOURCE_ROOT}" >"${build}"
           jq -se --arg contract "${cli_contract}" \
-            --arg release_id "${release_id}" '
+            --arg release_id "${release_id}" --slurpfile check "${check}" '
               length == 1 and (.[0] | .contract == $contract and .command == "release.build" and .outcome == "ok" and (.data |
               .release_id == $release_id and
               .status == "built" and
               .check_summary.decision == "pass" and
+              .component_receipts == $check[0].data.component_receipts and
               ([.artifacts[] | select(.role == "component-artifact")] | length) == 31 and
               .promotion.authorized == false and
               .promotion.performed == false and
@@ -793,6 +957,14 @@ jobs:
             "${PRE_TAG_ADMISSION_SHA256}"
           cp -R "dist/${release_id}/frozen" "${dossier}/frozen"
           cp -R "dist/${release_id}/packages" "${dossier}/packages"
+          if [[ "${AIT_COORDINATOR_KEY}" == coordinator_commit ]]; then
+            jq -e --slurpfile check "${check}" --arg id "${release_id}" --arg coordinator "${AIT_COORDINATOR_ID}" '
+              .contract == "ait.release.family.frozen/v1" and .release_id == $id and
+              .commit_id == $coordinator and .branch == "main" and
+              (has("snapshot_id") or has("line") or has("line_name") | not) and
+              .component_receipts == $check[0].data.component_receipts
+            ' "${dossier}/frozen/ait-release-family.manifest.json" >/dev/null
+          fi
           {
             echo "release_id=${release_id}"
             echo "dossier=${dossier}"

@@ -98,7 +98,7 @@ function webDisposition(candidate) {
         plan.document.contract !== "ait.release.conductor-plan/v1" || plan.document.records_root !== recordsRoot ||
         candidate.document.contract !== "ait.release.operator.pre-tag-candidate-binding/v1" ||
         !["version", "channel", "tag", "prior_version"].every(key => plan.document.release[key] === candidate.document.release?.[key]) ||
-        plan.document.release.tag !== "v1.2.1" ||
+        plan.document.release.tag !== `v${plan.document.release.version}` ||
         state.contract !== "ait.release.conductor-state/v1" || state.plan_sha256 !== plan.sha256 ||
         !isDeepStrictEqual(state.release, plan.document.release) ||
         planWeb?.length !== 1 || !isDeepStrictEqual(planWeb[0].actions, []) ||
@@ -143,6 +143,15 @@ const discovery = readRecord("winget-discovery-cache/payload/winget-discovery.js
 const installation = readRecord("winget-discovery-cache/payload/winget-installation.json", "WinGet public-source installation");
 const latest = readRecord("latest-alias-cache/cache.json", "latest-alias cache");
 const releaseId = candidate.document.release?.id;
+const componentVersions =
+  endpoints.document.component_versions ??
+  candidate.document.component_versions ??
+  candidate.document.candidate_authority?.record?.component_versions ??
+  null;
+const expectedCommandVersion = (name) =>
+  componentVersions?.[name] ??
+  (name === "ait" ? componentVersions?.["ait-core"] : undefined) ??
+  version;
 if (
   candidate.document.status !== "ready_for_immutable_tag" || candidate.document.release?.version !== version ||
   tag.document.status !== "complete" || tag.document.kind !== "tag" ||
@@ -163,7 +172,7 @@ if (
   installation.document.source !== "winget" || installation.document.package_id !== "Weita.AitNative" ||
   installation.document.architecture !== "x64" || installation.document.fresh_host !== true || installation.document.scope !== "user" ||
   installation.document.commands?.length !== 3 ||
-  !["ait", "ait-server", "ait-runner"].every(name => installation.document.commands?.filter(row => row.name === name && row.reported_version === `${name} ${version}` && /^[a-f0-9]{64}$/.test(row.sha256)).length === 1) ||
+  !["ait", "ait-server", "ait-runner"].every(name => installation.document.commands?.filter(row => row.name === name && row.reported_version === `${name} ${expectedCommandVersion(name)}` && /^[a-f0-9]{64}$/.test(row.sha256)).length === 1) ||
   latest.document.contract !== "ait.release.artifact-cache/v1" || latest.document.status !== "complete"
 ) fail("release closeout evidence is incomplete or inconsistent");
 

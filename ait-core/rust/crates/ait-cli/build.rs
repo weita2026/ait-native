@@ -19,9 +19,11 @@ fn main() {
     if std::env::var_os("AIT_UPDATE_CLI_METADATA").as_deref() != Some(std::ffi::OsStr::new("1")) {
         assert_eq!(metadata["result_contract"], "ait-cli-result/v2");
         assert_eq!(metadata["source_sha256"],format!("{:x}",Sha256::digest(&parser)),"Regenerate the parser metadata with its existing focused producer test before building this candidate.");
-        assert_eq!(
-            metadata["controls"]["version"]["result"]["data"]["version"],
-            std::env::var("CARGO_PKG_VERSION").expect("build version")
+        let control_version = &metadata["controls"]["version"]["result"]["data"]["version"];
+        let pkg_version = std::env::var("CARGO_PKG_VERSION").expect("build version");
+        assert!(
+            control_version == "$CARGO_PKG_VERSION" || control_version == pkg_version.as_str(),
+            "unexpected CLI metadata control version: {control_version}"
         );
     }
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output directory"));

@@ -50,7 +50,8 @@ pub(super) fn pending(repo: &RepoRuntime) -> Result<Option<JsonValue>, String> {
 }
 
 pub(super) fn caller_session() -> Result<Option<String>, String> {
-    if super::opencode::claimed(|key| std::env::var(key).ok()) {
+    let env = |key: &str| std::env::var(key).ok();
+    if super::opencode::claimed(env) || super::gemini::claimed(env) {
         return Ok(None);
     }
     let Some(id) = std::env::var_os("CODEX_THREAD_ID") else {

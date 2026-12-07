@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+import gzip
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import inspect
 import json
@@ -19,10 +20,16 @@ import tomllib
 
 import pytest
 
-from ait_python import NativeRuntime, cli
+from ait_python import NativeRuntime, __version__, cli
 from ait_python import _cli_control
-from ait_python._cli_control import metadata
+from ait_python._cargo import source_metadata
+from ait_python._version import resolve_cargo_version
+from ait_python._cli_control import MetadataUnavailable, metadata
 from ait_python._cli_results import read_result_data
+
+
+def _expected_version() -> str:
+    return source_metadata(Path(__file__).parents[1] / "pyproject.toml")["python_version"]
 
 
 def run(root: Path, *arguments: str, status: int = 0,
@@ -306,8 +313,19 @@ def test_installed_retired_flag_precedes_repository_initialization(tmp_path: Pat
 
 def test_installed_version_and_help_read_packaged_metadata_without_loading_native(tmp_path: Path) -> None:
     (tmp_path / "ait_py.py").write_text("raise AssertionError('loaded PyO3')\n")
+    expected_version = _expected_version()
+    metadata_path = Path(_cli_control.__file__).with_name("_cli_metadata.json.gz")
+    with gzip.open(metadata_path, "rt", encoding="utf-8") as stream:
+        raw_text = stream.read()
+    assert expected_version not in raw_text
+    raw_json = json.loads(raw_text)
+    assert raw_json["controls"]["version"]["result"]["data"]["version"] == "$CARGO_PKG_VERSION"
+
     controls = metadata()["controls"]
+    assert controls["version"]["result"]["data"]["version"] == resolve_cargo_version()
+    assert __version__ == expected_version
     assert json.loads(run(tmp_path, "-V", block_native=True).stdout) == controls["version"]["result"]
+    assert json.loads(run(tmp_path, "--version", block_native=True).stdout)["data"]["version"] == resolve_cargo_version()
     root = json.loads(run(tmp_path, block_native=True).stdout)
     assert root == controls["help"][""]["result"]
     assert json.loads(run(tmp_path, "snapshot", "create", "--help", block_native=True).stdout) == (
@@ -316,6 +334,26 @@ def test_installed_version_and_help_read_packaged_metadata_without_loading_nativ
         assert name not in {child["name"] for child in root["data"]["children"]}
     aliases = v2_payload(tmp_path, "help", "worktree", "--help")
     assert "open" in next(item for item in aliases["children"] if item["name"] == "path")["aliases"]
+
+
+def test_packaged_metadata_rejects_mismatched_literal_version(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    metadata_path = Path(_cli_control.__file__).with_name("_cli_metadata.json.gz")
+    with gzip.open(metadata_path, "rt", encoding="utf-8") as stream:
+        payload = json.loads(stream.read())
+    payload["controls"]["version"]["result"]["data"]["version"] = "0.0.0"
+    stale_metadata = tmp_path / "_cli_metadata.json.gz"
+    with gzip.open(stale_metadata, "wt", encoding="utf-8") as stream:
+        json.dump(payload, stream)
+
+    _cli_control.metadata.cache_clear()
+    monkeypatch.setattr(_cli_control, "__file__", str(tmp_path / "_cli_control.py"))
+    try:
+        with pytest.raises(MetadataUnavailable, match="does not match package version"):
+            _cli_control.metadata()
+    finally:
+        _cli_control.metadata.cache_clear()
 
 
 @pytest.mark.parametrize("path,option,value_name", [
@@ -348,7 +386,7 @@ def test_installed_refuses_the_native_only_operation_without_running_child(tmp_p
 
 def test_installed_release_smoke_accepts_matching_core_and_metadata() -> None:
     adapter = runpy.run_path(str(Path(__file__).parents[1] / "release/release_adapter.py"))
-    exec(adapter["installed_smoke_code"]("1.2.1"), {})
+    exec(adapter["installed_smoke_code"](_expected_version()), {})
 
 
 def test_installed_industry_defaults_match_core_and_preserve_local_overrides(tmp_path: Path) -> None:
@@ -425,7 +463,7 @@ def test_installed_release_smoke_rejects_mismatched_core_or_metadata(
         monkeypatch.setattr(_cli_control, "metadata", lambda: inventory)
         message = "Packaged CLI metadata does not match installed Core inventory"
     with pytest.raises(AssertionError, match=message):
-        exec(adapter["installed_smoke_code"]("1.2.1"), {})
+        exec(adapter["installed_smoke_code"](_expected_version()), {})
 
 
 @pytest.mark.parametrize("optimization, reason", [
@@ -440,7 +478,7 @@ def test_installed_release_smoke_rejects_metadata_mismatch_in_fresh_process(
         "from ait_python import _cli_control\n"
         "inventory = _cli_control.metadata() | {'source_sha256': '0' * 64}\n"
         "_cli_control.metadata = lambda: inventory\n"
-        + adapter["installed_smoke_code"]("1.2.1")
+        + adapter["installed_smoke_code"](_expected_version())
     )
     environment = os.environ.copy()
     environment.pop("PYTHONPATH", None)
@@ -788,8 +826,11 @@ def test_installed_external_update_resolves_both_prefixes_and_writes_native_pin(
     change = updated["changed_pins"][0]
     assert change["previous_commit_id"] == old and change["new_commit_id"] == new
     assert materialized.read_text(encoding="utf-8") == "new snapshot line\n"
-    lock = (root / "ait-external.lock").read_text(encoding="utf-8")
-    assert tomllib.loads(lock)["node"][0]["snapshot"] == "SNP-" + new[4:]
+    lock = tomllib.loads((root / "ait-external.lock").read_text(encoding="utf-8"))
+    node = lock["node"][0]
+    assert node["commit"] == "CMT-" + new[4:]
+    assert node["branch"] == "main"
+    assert "snapshot" not in node and "line" not in node
 
 
 @pytest.mark.parametrize("topic,expected", [

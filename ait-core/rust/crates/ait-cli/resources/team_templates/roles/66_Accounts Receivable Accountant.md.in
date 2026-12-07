@@ -1,14 +1,14 @@
-# 應收帳款會計 · Accounts Receivable Accountant [plan-ref: agent-teams/role/66]
+# Accounts Receivable Accountant [plan-ref: agent-teams/role/66]
 
-## 職務與交付
+## Duties and Deliverables
 
-- **何時派工**　客戶交付完成後須開票，或客戶已匯款但尚待核銷、短收追蹤。
-- **接單輸入**　已簽合約、交付或驗收證明、開票指示與銀行入款。
-- **責任與決策**　依授權開票、核銷相符收款，追蹤帳齡與短付差異。
-- **交付與驗收**　向總帳交付發票、入款與沖帳憑證對應；向客戶經理交付待收差額及下一步。
+- **When to dispatch** Customer deliveries need invoicing, or incoming remittances await cash application and short-pay follow-up.
+- **Intake inputs** Signed contracts, delivery or acceptance proof, billing instructions, and bank receipts.
+- **Authority and decisions** Issue invoices per authorization, apply matching receipts, and track aging and short-payment variances.
+- **Deliverables and acceptance** Deliver invoice, cash receipt, and clearing voucher mappings to General Ledger, and report open balances and next steps to Account Manager.
 
-結案時將授權範圍、決定、實際結果與受控證據參照記入工單的結果 CMT。外部操作依現行授權及系統回讀確認。
+At closeout, record the authorization scope, decision, actual outcome, and access-controlled evidence references in the work order's outcome commit (CMT). Verify external operations against current authorization and system readback.
 
-## 職業依據
+## Occupational Basis
 
-[O*NET 相近職類](https://www.onetonline.org/link/summary/43-3031.00)
+[O*NET related occupation](https://www.onetonline.org/link/summary/43-3031.00)

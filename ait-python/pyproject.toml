@@ -1,10 +1,11 @@
 [build-system]
 requires = ["maturin==1.13.3"]
-build-backend = "maturin"
+build-backend = "build_backend"
+backend-path = ["release"]
 
 [project]
 name = "ait-python"
-version = "1.2.1"
+dynamic = ["version"]
 description = "In-process PyO3 bindings for the Rust-owned AIT runtime"
 readme = { text = "Direct Python bindings for the Rust-owned ait-core runtime.", content-type = "text/plain" }
 requires-python = ">=3.11"
@@ -18,6 +19,7 @@ ait = "ait_python.cli:main"
 [project.optional-dependencies]
 test = [
   "pytest>=8,<10",
+  "packaging>=24,<27",
 ]
 
 [tool.maturin]
@@ -27,7 +29,11 @@ manifest-path = "../ait-core/rust/crates/ait-py/Cargo.toml"
 module-name = "ait_py"
 python-source = "src"
 python-packages = ["ait_py", "ait_python"]
-include = [{ path = "src/ait_python/_cli_metadata.json.gz", format = "wheel" }]
+include = [
+  { path = "src/ait_python/_cli_metadata.json.gz", format = "wheel" },
+  { path = "src/ait_python/_cargo_metadata.json", format = "wheel" },
+  { path = "release/build_backend.py", format = "sdist" },
+]
 locked = true
 strip = true
 

@@ -179,6 +179,16 @@ impl RepoRuntime {
             .map(|reviewer| reviewer.name)
     }
 
+    #[cfg(test)]
+    pub(crate) fn ai_code_review_reviewer_identity_for_caller(
+        &self,
+        caller: Option<&crate::agent_teams::VerifiedCaller>,
+    ) -> Option<String> {
+        crate::reviewer_identity::ActingReviewer::resolve_for_caller(self, None, caller)
+            .ok()
+            .map(|reviewer| reviewer.name)
+    }
+
     pub fn sprint_enabled(&self) -> bool {
         if let Some(value) = self.config.get("sprint").and_then(JsonValue::as_str) {
             return value.trim().eq_ignore_ascii_case("on");

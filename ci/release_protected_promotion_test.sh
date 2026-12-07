@@ -299,7 +299,8 @@ const nativeIdentity = { snapshot_id: snapshot, line: 'main' };
 const compactIdentity = { commit_id: commit, branch: 'main' };
 const writeRecord = (file, record) => writeFileSync(file, JSON.stringify(record, null, 2) + '\n');
 const projectionFaults = ['mixed-family', 'wrong-family', 'wrong-component'];
-for (const fault of ['', 'v2', ...projectionFaults, 'promotion-blocked', 'old-frozen', 'wrong-built-version', 'wrong-init-command', 'two-init-results', 'partial-rename', 'partial-promotion', 'raw-diagnostic', 'domain-error', 'wrong-promote-command', 'different-promotion']) {
+const currentFaults = ['current-mixed-fields', 'current-wrong-branch', 'current-wrong-receipt'];
+for (const fault of ['', 'v2', ...projectionFaults, 'current', ...currentFaults, 'promotion-blocked', 'old-frozen', 'wrong-built-version', 'wrong-init-command', 'two-init-results', 'partial-rename', 'partial-promotion', 'raw-diagnostic', 'domain-error', 'wrong-promote-command', 'different-promotion']) {
   const run = path.join(temporary, 'typed-promotion-' + (fault || 'valid')); mkdirSync(run);
   const publicRoot = path.join(run, 'source'), familySource = path.join(publicRoot, 'ait-core/rust/crates/ait-cli/src/release_surface');
   mkdirSync(familySource, { recursive: true });
@@ -307,14 +308,19 @@ for (const fault of ['', 'v2', ...projectionFaults, 'promotion-blocked', 'old-fr
   writeFileSync(path.join(publicRoot, 'ait-core/rust/Cargo.lock'), 'owned lock\n');
   const platform = path.join(run, 'platform.json'); writeFileSync(platform, JSON.stringify({ rust_toolchain: '1.90.0' }));
   const compact = fault === 'v2' || projectionFaults.includes(fault);
-  const identity = compact ? compactIdentity : nativeIdentity;
+  const current = fault.startsWith('current');
+  const identity = compact || current ? compactIdentity : nativeIdentity;
+  const sourceMapping = path.join(run, 'ait-monorepo-source.json');
+  writeRecord(sourceMapping, current ? { coordinator_commit: commit } : { coordinator_snapshot: snapshot });
   const candidate = path.join(run, 'ait-release.candidate.json');
   const check = path.join(run, 'ait-release.check.json');
   const build = path.join(run, 'ait-release.build.json');
   const promotion = path.join(run, 'ait-release.promotion.json');
-  writeRecord(candidate, { ...identity, ...(compact ? { branch_name: 'main' } : { line_name: 'main' }),
-    ...(fault === 'mixed-family' ? { snapshot_id: snapshot } : {}) });
-  const component = compact ? { commit_id: fault === 'wrong-component' ? 'CMT-111111111111' : commit } : { snapshot_id: snapshot };
+  writeRecord(candidate, { ...identity, ...(current ? {} : compact ? { branch_name: 'main' } : { line_name: 'main' }),
+    ...(['mixed-family', 'current-mixed-fields'].includes(fault) ? { snapshot_id: snapshot } : {}),
+    ...(fault === 'current-wrong-branch' ? { branch: 'elsewhere' } : {}) });
+  const component = current ? { source_commit: fault === 'current-wrong-receipt' ? 'CMT-111111111111' : commit }
+    : compact ? { commit_id: fault === 'wrong-component' ? 'CMT-111111111111' : commit } : { snapshot_id: snapshot };
   writeRecord(check, { ...identity, component_receipts: [component] });
   writeRecord(build, { ...identity, component_receipts: [component],
     ...(fault === 'wrong-family' ? { commit_id: 'CMT-111111111111' } : {}) });
@@ -324,29 +330,33 @@ for (const fault of ['', 'v2', ...projectionFaults, 'promotion-blocked', 'old-fr
   const canonicalBuild = { component_receipts: [{ snapshot_id: snapshot }], line: 'main', snapshot_id: snapshot };
   const frozenBuild = path.join(frozen, 'ait-release.build.json');
   if (compact) writeRecord(frozenBuild, canonicalBuild);
+  else if (current) writeRecord(frozenBuild, { ...identity, component_receipts: [{ source_commit: commit }] });
   else writeFileSync(frozenBuild, readFileSync(build));
   const calls = path.join(run, 'calls.jsonl');
   writeFileSync(calls, '');
   const result = spawnSync('bash', [script], { encoding: 'utf8', env: { ...process.env,
     PATH: tools + path.delimiter + process.env.PATH, temporary_root: run, control_root: root, version: '1.2.1',
     frozen_ait: cli, frozen_root: frozen, public_source_root: publicRoot, platform_contract: platform,
-    candidate, check, build, promotion,
-    AIT_PROMOTION_TEST_CLI: cli, AIT_PROMOTION_TEST_CALLS: calls, AIT_PROMOTION_TEST_FAULT: fault, AIT_PROMOTION_TEST_EXPECTED: promotion } });
-  if (['', 'v2', 'promotion-blocked'].includes(fault)) {
+    candidate, check, build, promotion, source_mapping: sourceMapping,
+    AIT_RELEASE_COORDINATOR_SNAPSHOT: snapshot, AIT_PROMOTION_TEST_CLI: cli, AIT_PROMOTION_TEST_CALLS: calls,
+    AIT_PROMOTION_TEST_FAULT: fault, AIT_PROMOTION_TEST_EXPECTED: promotion } });
+  if (['', 'v2', 'current', 'promotion-blocked'].includes(fault)) {
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(JSON.parse(readFileSync(path.join(run, 'promotion-readback.json'))), JSON.parse(readFileSync(promotion)));
     assert.equal(JSON.parse(readFileSync(path.join(run, 'promotion-readback.stdout'))).command, 'release.promote');
     const admitted = path.join(run, 'ait-core', 'dist', process.env.AIT_RELEASE_ID);
     assert.deepEqual(JSON.parse(readFileSync(path.join(admitted, 'ait-release.candidate.json'))),
-      { ...nativeIdentity, line_name: 'main' });
-    assert.deepEqual(JSON.parse(readFileSync(path.join(admitted, 'ait-release.check.json'))), canonicalBuild);
+      current ? compactIdentity : { ...nativeIdentity, line_name: 'main' });
+    assert.deepEqual(JSON.parse(readFileSync(path.join(admitted, 'ait-release.check.json'))),
+      current ? { ...compactIdentity, component_receipts: [{ source_commit: commit }] } : canonicalBuild);
   } else assert.notEqual(result.status, 0, fault);
   if (fault === 'mixed-family') assert.match(result.stderr, /invalid compact family commit identity/);
-  if (fault === 'wrong-family' || fault === 'wrong-component') assert.match(result.stderr, /top-level and frozen family build receipts differ/);
+  if (['wrong-family', 'wrong-component', 'current-wrong-receipt'].includes(fault)) assert.match(result.stderr, /top-level and frozen family build receipts differ/);
+  if (['current-mixed-fields', 'current-wrong-branch'].includes(fault)) assert.match(result.stderr, /family record cannot be read in native form/);
   const invoked = readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
   assert(invoked.filter(a => a[0] === 'init').length <= 1, 'never retry initialization for another output format');
   const attemptedPromotion = invoked.filter(a => a[0] === 'release' && a[1] === 'promote');
-  assert.equal(attemptedPromotion.length, ['', 'v2', 'promotion-blocked', 'partial-promotion', 'domain-error', 'wrong-promote-command', 'different-promotion'].includes(fault) ? 1 : 0, 'no mutation retry or unvalidated next phase');
+  assert.equal(attemptedPromotion.length, ['', 'v2', 'current', 'promotion-blocked', 'partial-promotion', 'domain-error', 'wrong-promote-command', 'different-promotion'].includes(fault) ? 1 : 0, 'no mutation retry or unvalidated next phase');
   if (fault === 'partial-rename' || fault === 'domain-error') assert.equal(result.status, 2, 'preserve the native exit');
   if (fault === 'partial-promotion') {
     assert.equal(result.status, 1, 'preserve a distinct native partial exit');

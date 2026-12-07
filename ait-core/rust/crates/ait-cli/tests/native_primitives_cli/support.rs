@@ -1,9 +1,12 @@
 #[path = "../support/cli_binary.rs"]
 mod cli_binary;
-#[path = "../support/native_home.rs"]
-mod native_home;
 #[path = "../support/cli_result.rs"]
 mod cli_result_contract;
+#[path = "../support/native_home.rs"]
+mod native_home;
+#[path = "../../../../test_text.rs"]
+mod test_text;
+
 use ait_cli::init_surface::{init_repo as initialize_repo, InitRequest};
 use ait_cli::primitives::{
     task_land_apply, task_land_payload, workflow_land_apply, workflow_ready_payload,
@@ -808,7 +811,6 @@ fn init_cli_local_draft_worktree_repo(base_url: &str) -> (TempDir, PathBuf, Json
             "Native local task",
             "--intent",
             "exercise authoritative local workflow state",
-            
         ],
     );
     assert_eq!(started["task_id"].as_str(), Some("LT-0001"));
@@ -842,7 +844,7 @@ fn create_local_revision_fixture(worktree: &Path, task_id: &str, title: &str) ->
     write_file(&worktree.join("revision-candidate.txt"), title);
     let candidate = json_output(
         worktree,
-        &["snapshot", "create", task_id, "--message", title, ],
+        &["snapshot", "create", task_id, "--message", title],
     );
     json_output(
         worktree,
@@ -855,7 +857,6 @@ fn create_local_revision_fixture(worktree: &Path, task_id: &str, title: &str) ->
             title,
             "--fork-snapshot",
             candidate["commit_id"].as_str().unwrap(),
-            
         ],
     )
 }
@@ -960,7 +961,8 @@ fn cargo_bin() -> Command {
         Command::new(target_dir.join("ait-cli"))
     };
     if let Some(candidate) = std::env::var_os("AIT_TEST_CLI_BIN") {
-        let selected = cli_binary::select(Path::new(command.get_program()), Some(&candidate)).unwrap();
+        let selected =
+            cli_binary::select(Path::new(command.get_program()), Some(&candidate)).unwrap();
         command = Command::new(selected);
     }
     command

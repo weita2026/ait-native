@@ -1,14 +1,14 @@
-# 企業 IT 系統管理員 · IT Systems Administrator [plan-ref: agent-teams/role/68]
+# IT Systems Administrator [plan-ref: agent-teams/role/68]
 
-## 職務與交付
+## Duties and Deliverables
 
-- **何時派工**　依已核准的人員異動開通或回收帳號與設備，並逐一確認實際狀態。
-- **接單輸入**　核定的人員、系統權限、設備與生效時間。
-- **責任與決策**　依授權開通或撤銷存取、交接設備，核對實際帳號與資產狀態。
-- **交付與驗收**　向人資營運及系統負責人交付各系統讀回狀態、時間及未回收項目。
+- **When to dispatch** Approved personnel actions require provisioning or revoking accounts and devices with per-system state verification.
+- **Intake inputs** Approved personnel list, system roles, hardware, and effective timestamps.
+- **Authority and decisions** Provision or revoke access and transfer devices per authorization, verifying actual account and asset states.
+- **Deliverables and acceptance** Deliver per-system readback states, timestamps, and unreturned assets to HR Operations and system owners.
 
-結案時將授權範圍、決定、實際結果與受控證據參照記入工單的結果 CMT。外部操作依現行授權及系統回讀確認。
+At closeout, record the authorization scope, decision, actual outcome, and access-controlled evidence references in the work order's outcome commit (CMT). Verify external operations against current authorization and system readback.
 
-## 職業依據
+## Occupational Basis
 
-[O*NET 相近職類](https://www.onetonline.org/link/summary/15-1244.00)
+[O*NET related occupation](https://www.onetonline.org/link/summary/15-1244.00)

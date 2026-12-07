@@ -1502,16 +1502,19 @@ fn automatic_code_review_requires_acting_reviewer_before_remote_access() {
     let repo = RepoRuntime::discover_from_path(temp.path()).unwrap();
     let summary = "Reviewed files: src/lib.rs; Findings: none after inspection; Risks: low; Tests: cargo test; Recommendation: pass";
 
-    let error = review_code_submit(
+    let error = super::review::review_code_submit_for_caller(
         &repo,
         "RCC-0083",
         "RCP-0083-1",
         summary,
+        None,
         Some("missing-remote"),
+        None,
     )
     .expect_err("missing automatic reviewer must fail before remote access");
 
     assert!(error.contains("--reviewer"), "{error}");
+    assert!(error.contains("user_name"), "{error}");
     assert!(!error.contains("remote"), "{error}");
 }
 

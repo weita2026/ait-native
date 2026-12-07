@@ -356,3 +356,105 @@ fn disabling_agent_teams_preserves_machine_shared_gemini_sidecar_config() {
         original_sidecar
     );
 }
+
+#[test]
+fn reenable_from_bound_codex_caller_preserves_custom_roles_without_host_calls() {
+    let temp = fixture();
+    let repo = RepoRuntime::discover_from_path(temp.path()).unwrap();
+    let role_paths = [
+        (0, "docs/roles/0_Project Manager.md"),
+        (1, "docs/roles/1_Developer.md"),
+        (3, "docs/roles/3_Product Manager.md"),
+    ];
+    let mut custom_bodies = Vec::new();
+    for (role_index, relative) in role_paths {
+        let path = temp.path().join(relative);
+        let body = format!(
+            "# Custom Role {role_index} [plan-ref: agent-teams/role/{role_index}]\n\nRepository-specific instructions retained across disable/enable.\n",
+        );
+        std::fs::write(&path, &body).unwrap();
+        run(&temp, &["plan", "sync", relative, "--local"], true);
+        custom_bodies.push((relative, body));
+    }
+    // Deliver the updated custom role 0 revision to Agent 0 so Newton starts complete.
+    run(&temp, &["team", "session", "ensure", "--agent", "0"], true);
+    let provenance = temp
+        .path()
+        .join(".ait/team-session-bootstrap/role-defaults");
+    if provenance.exists() {
+        std::fs::remove_file(&provenance).unwrap();
+    }
+    let role_loaded_before = std::fs::read(
+        temp.path()
+            .join(".ait/team-session-bootstrap/agent-0.role-loaded"),
+    )
+    .unwrap();
+    let contacts_before = run(&temp, &["team", "contacts"], true);
+    let newton_before = contacts_before["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["agent_index"] == 0)
+        .unwrap()
+        .clone();
+    assert_eq!(newton_before["role_reload_status"], "complete");
+    let rpc_before = std::fs::read(temp.path().join("rpc.log")).unwrap();
+
+    for _ in 0..2 {
+        run(&temp, &["config", "set", "--agent-teams", "disabled"], true);
+        let output = command(&temp)
+            .env("CODEX_THREAD_ID", "fake-1")
+            .env("CODEX_SESSION_ID", "fake-1")
+            .args(["config", "set", "--agent-teams", "enabled"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let data = cli_result_contract::output_data(&output);
+        let boot = &data["team_bootstrap"];
+        assert_eq!(boot["status"], "preserved");
+        assert_eq!(boot["synchronization"]["status"], "ready");
+        assert_eq!(boot["synchronization"]["contacts"]["added_count"], 0);
+        assert_eq!(
+            boot["synchronization"]["roles"]["conflicts"],
+            ait_core::json_support::json!([])
+        );
+    }
+
+    assert_eq!(
+        std::fs::read(temp.path().join("rpc.log")).unwrap(),
+        rpc_before
+    );
+    for (relative, body) in &custom_bodies {
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join(relative)).unwrap(),
+            *body
+        );
+    }
+    assert_eq!(
+        std::fs::read(
+            temp.path()
+                .join(".ait/team-session-bootstrap/agent-0.role-loaded")
+        )
+        .unwrap(),
+        role_loaded_before
+    );
+    let contacts_after = run(&temp, &["team", "contacts"], true);
+    let newton_after = contacts_after["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["agent_index"] == 0)
+        .unwrap();
+    assert_eq!(newton_after["session_id"], "fake-1");
+    assert_eq!(newton_after["role_reload_status"], "complete");
+    assert_eq!(
+        newton_after["loaded_role_revision_index"],
+        newton_before["loaded_role_revision_index"]
+    );
+    let _ = repo;
+}

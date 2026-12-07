@@ -63,6 +63,43 @@ import pathlib
 import sys
 import tomllib
 
+def normalize_commit(value, *, canonical=False):
+    if (isinstance(value, str) and len(value) == 16
+            and value.startswith(("CMT-",) if canonical else ("CMT-", "SNP-"))
+            and all(ch in "0123456789ABCDEF" for ch in value[4:])):
+        return "CMT-" + value[4:]
+    return None
+
+def resolve_commit(mapping, label):
+    has_commit = "commit" in mapping
+    has_snapshot = "snapshot" in mapping
+    commit_id = normalize_commit(mapping.get("commit"), canonical=True) if has_commit else None
+    snapshot_id = normalize_commit(mapping.get("snapshot")) if has_snapshot else None
+    if has_commit and commit_id is None:
+        raise SystemExit(f"{label} has invalid 'commit'")
+    if has_snapshot and snapshot_id is None:
+        raise SystemExit(f"{label} has invalid 'snapshot'")
+    if has_commit and has_snapshot and commit_id != snapshot_id:
+        raise SystemExit(f"{label} has conflicting 'commit' and 'snapshot'")
+    if commit_id is not None:
+        return commit_id
+    if snapshot_id is not None:
+        return snapshot_id
+    raise SystemExit(f"{label} is missing 'commit' or 'snapshot'")
+
+def resolve_branch(mapping, label):
+    has_branch = "branch" in mapping
+    has_line = "line" in mapping
+    branch = mapping.get("branch") if has_branch else None
+    line = mapping.get("line") if has_line else None
+    if has_branch and (not isinstance(branch, str) or not branch.strip()):
+        raise SystemExit(f"{label} has invalid 'branch'")
+    if has_line and (not isinstance(line, str) or not line.strip()):
+        raise SystemExit(f"{label} has invalid 'line'")
+    if has_branch and has_line and branch != line:
+        raise SystemExit(f"{label} has conflicting 'branch' and 'line'")
+    return branch if has_branch else line
+
 lock_path = pathlib.Path(sys.argv[1])
 marker_path = pathlib.Path(sys.argv[2])
 lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
@@ -71,9 +108,15 @@ nodes = lock.get("node", [])
 if len(nodes) != 1:
     raise SystemExit("ait-external.lock must contain exactly one node")
 node = nodes[0]
-for field in ("name", "repo_name", "repository_index", "snapshot", "materialize_to"):
+for field in ("name", "repo_name", "repository_index", "materialize_to"):
     if marker.get(field) != node.get(field):
         raise SystemExit(f"external marker field {field!r} does not match lock")
+if resolve_commit(node, "ait-external.lock") != resolve_commit(marker, "external marker"):
+    raise SystemExit("external marker commit/snapshot does not match lock")
+node_branch = resolve_branch(node, "ait-external.lock")
+marker_branch = resolve_branch(marker, "external marker")
+if (node_branch is not None or marker_branch is not None) and node_branch != marker_branch:
+    raise SystemExit("external marker branch/line does not match lock")
 PY
 
 cd "$repo_root"

@@ -223,7 +223,9 @@ fn opencode_reviewer_resolves_the_verified_member_seat_and_rejects_borrowed_evid
     }
     let primary = sessions::current(&fixture.repo, 1).unwrap();
     let extra = sessions::current(&fixture.repo, 3).unwrap();
+    let dev = sessions::current(&fixture.repo, 2).unwrap();
     let extra_caller = caller(&fixture, &ids[1]);
+    let dev_caller = caller(&fixture, &ids[2]);
     assert_eq!(
         reviewer_name(&fixture.repo, &extra_caller, None).unwrap(),
         extra.name
@@ -232,10 +234,22 @@ fn opencode_reviewer_resolves_the_verified_member_seat_and_rejects_borrowed_evid
         reviewer_name(&fixture.repo, &extra_caller, Some(&extra.name)).unwrap(),
         extra.name
     );
+    assert_eq!(
+        reviewer_name(&fixture.repo, &dev_caller, None).unwrap(),
+        dev.name
+    );
     assert!(reviewer_name(&fixture.repo, &extra_caller, Some(&primary.name)).is_err());
     assert!(reviewer_name(&fixture.repo, &caller(&fixture, &ids[0]), Some(&extra.name)).is_err());
-    assert!(reviewer_name(&fixture.repo, &caller(&fixture, &ids[2]), Some(&extra.name)).is_err());
+    assert!(reviewer_name(&fixture.repo, &dev_caller, Some(&extra.name)).is_err());
     let root = fixture.repo.authoritative_repo_root();
+    fixture.state.lock().unwrap().sessions.insert(
+        "ses_unbound".into(),
+        json!({"id":"ses_unbound","title":"unbound","projectID":"native-project","location":{"directory":root},"time":{}}),
+    );
+    assert_eq!(
+        calling_actor_name(&fixture.repo, &caller(&fixture, "ses_unbound"), None, false).unwrap(),
+        None
+    );
     let valid = sessions::loaded_receipt(&root, 3).unwrap();
     let primary_receipt = sessions::loaded_receipt(&root, 1).unwrap();
     fs::write(sessions::loaded_path(&root, 3), primary_receipt.to_string()).unwrap();
@@ -1256,4 +1270,189 @@ fn production_retry_uses_original_id_beyond_recent_history_and_never_posts_again
         );
         assert_eq!(read(&root, 2).unwrap()["token"], saved["token"]);
     }
+}
+
+#[test]
+fn cross_repo_contacts_allows_verified_opencode_caller_while_keeping_mutations_repo_scoped() {
+    use crate::agent_teams::{claude_desktop, codex_delivery, gemini, ContactsCaller};
+
+    // Repo A holds the OpenCode caller session (`ses_original` in `fixture`) with an active shell and tool call.
+    let mut fixture = Fixture::new();
+    register_fixture(&mut fixture);
+    {
+        let mut state = fixture.state.lock().unwrap();
+        state.shells = vec![json!({
+            "id": "shl_a",
+            "pid": 200,
+            "status": "running",
+            "metadata": {"sessionID": "ses_original", "callID": "call_a"}
+        })];
+        state.history = vec![json!({
+            "type": "assistant",
+            "content": [{
+                "type": "tool",
+                "id": "call_a",
+                "name": "shell",
+                "state": {"status": "running", "metadata": {"shellID": "shl_a"}, "input": {"command": "ait team contacts"}}
+            }]
+        })];
+    }
+    let root_a = fixture.repo.authoritative_repo_root();
+
+    // Repo B is a separate sibling repository with its own bound peer roster.
+    let (_dir_b, repo_b) = crate::agent_teams::tests::fixture();
+    let root_b = repo_b.authoritative_repo_root();
+
+    // Repo B's OpenCode peer session lives on the OpenCode host in root_b.
+    let oc_peer = "ses_repo_b_peer";
+    let oc_peer_role = roles::load(&repo_b, 2).unwrap();
+    fixture.state.lock().unwrap().sessions.insert(
+        oc_peer.into(),
+        json!({
+            "id": oc_peer,
+            "title": "Repo B OpenCode Reviewer",
+            "projectID": "native-project",
+            "location": {"directory": root_b},
+            "time": {}
+        }),
+    );
+    let db_b = repo_b.binary_db_stores::<1>().local_db();
+    single_team::ensure_pool(&db_b).unwrap();
+    let agents_b = single_team::read(&db_b).unwrap();
+    single_team::assign_for_executable(
+        &db_b,
+        1,
+        &agents_b[1],
+        oc_peer_role.index,
+        oc_peer,
+        Path::new("opencode"),
+    )
+    .unwrap();
+    fs::create_dir_all(host_path(&root_b, 1).parent().unwrap()).unwrap();
+    fs::write(host_path(&root_b, 1), fixture.host().scope()).unwrap();
+    let mut receipt = sessions::loaded_record(&root_b, 1, oc_peer, &oc_peer_role);
+    receipt["delivery_method"] = json!(DELIVERY);
+    receipt["activation_token"] = json!("b".repeat(64));
+    fence(&sessions::loaded_path(&root_b, 1), &receipt.to_string()).unwrap();
+
+    // Repo B's Gemini peer has an active Antigravity host + healthy sidecar socket.
+    let gemini_data = tempfile::tempdir().unwrap();
+    let gemini_sock = gemini::sidecar::default_socket_path(gemini_data.path());
+    fs::create_dir_all(gemini_sock.parent().unwrap()).unwrap();
+    fs::write(
+        root_b.join(".ait/team-session-bootstrap/agent-4.host"),
+        format!("antigravity\n{}\nproj-b", gemini_data.path().display()),
+    )
+    .unwrap();
+
+    // Mutating / repo-scoped verification for ses_original (root_a) MUST reject Repo B.
+    assert!(OpenCodeHost::for_caller(&fixture.file, "ses_original", &root_b).is_err());
+
+    // Read-only contacts verification succeeds for ses_original regardless of target Repo B!
+    let (contacts_host, caller_dir) =
+        OpenCodeHost::for_contacts_caller(&fixture.file, "ses_original").unwrap();
+    assert_eq!(caller_dir, root_a);
+    let shells = contacts_host
+        .contacts_shells("ses_original", &caller_dir)
+        .unwrap();
+    let messages = contacts_host.messages("ses_original").unwrap();
+    let native_call_val = caller_call(&[201, 200], "ses_original", &messages, &shells).unwrap();
+    assert_eq!(native_call_val.call_id, "call_a");
+    assert!(!foreign_runtime(
+        &[201, 200],
+        native_call_val.pid,
+        |_| Some(SessionProvider::OpenCode)
+    ));
+    assert!(foreign_runtime(&[201, 200], native_call_val.pid, |pid| {
+        (pid == 201).then_some(SessionProvider::Codex)
+    }));
+
+    // Strict mutating ensure and acknowledge against Repo B using ses_original still FAIL.
+    let verified_caller_from_a = Caller {
+        session: "ses_original".into(),
+        executable: PathBuf::from("/native/opencode"),
+        host: contacts_host,
+        native_call: native_call_val,
+    };
+    assert!(ensure(&repo_b, &verified_caller_from_a, 2, Some(1)).is_err());
+    assert!(acknowledge(&repo_b, &verified_caller_from_a, &"a".repeat(64)).is_err());
+
+    // Cross-repo contacts projection emits full peer delivery routes for Repo B across all 4 providers.
+    let mut members = vec![
+        json!({
+            "agent_index": 1,
+            "name": agents_b[1].name,
+            "role_title": oc_peer_role.title,
+            "provider": "opencode",
+            "session_id": oc_peer,
+            "role_reload_status": "complete",
+            "availability": "unknown",
+            "host_status": "unknown"
+        }),
+        json!({
+            "agent_index": 2,
+            "name": "Curie",
+            "role_title": "Developer",
+            "provider": "codex",
+            "session_id": "123e4567-e89b-42d3-a456-426614174000",
+            "availability": "unknown",
+            "host_status": "unknown"
+        }),
+        json!({
+            "agent_index": 3,
+            "name": "Feynman",
+            "role_title": "Developer",
+            "provider": "claude",
+            "session_id": "local_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "availability": "unknown",
+            "host_status": "unknown"
+        }),
+        json!({
+            "agent_index": 4,
+            "name": "Maxwell",
+            "role_title": "Developer",
+            "provider": "gemini",
+            "session_id": "22222222-2222-4222-8222-222222222222",
+            "availability": "unknown",
+            "host_status": "unknown"
+        }),
+    ];
+
+    let contacts_caller_val = ContactsCaller::OpenCode("ses_original".into());
+    project_contacts_with_executable(&repo_b, &mut members, &contacts_caller_val, |_| {
+        Some(PathBuf::from("/native/opencode"))
+    });
+    codex_delivery::project_contacts(&mut members, &contacts_caller_val);
+    let claude_title = sessions::title_text(&repo_b, "Feynman", "Developer");
+    claude_desktop::project_contacts(&repo_b, &mut members, &contacts_caller_val, || {
+        Some(vec![json!({
+            "kind": "interactive",
+            "name": claude_title,
+            "cwd": root_b,
+            "status": "idle",
+            "sessionId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        })])
+    });
+    gemini::project_contacts_with_sidecar(
+        &repo_b,
+        &mut members,
+        &contacts_caller_val,
+        |_| {
+            Some(gemini::ConversationLookup::Found(json!({
+                "id": "22222222-2222-4222-8222-222222222222",
+                "annotations": {"archived": false},
+                "state": {"runState": "RUN_STATE_IDLE"}
+            })))
+        },
+        |_| true,
+    );
+
+    assert_eq!(members[0]["delivery"]["route"], "opencode_native_prompt");
+    assert_eq!(members[1]["delivery"]["route"], "codex_cli_queue");
+    assert_eq!(members[2]["delivery"]["route"], "claude_cli_bridge");
+    assert_eq!(members[3]["delivery"]["route"], "antigravity_sidecar_send");
+
+    // Archived OpenCode caller session is rejected even in contacts mode.
+    fixture.state.lock().unwrap().info["time"] = json!({"archived": 123});
+    assert!(OpenCodeHost::for_contacts_caller(&fixture.file, "ses_original").is_err());
 }

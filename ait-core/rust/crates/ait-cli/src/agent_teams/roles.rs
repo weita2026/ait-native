@@ -46,6 +46,51 @@ pub(super) fn paths(root: &Path) -> Result<BTreeMap<u32, (String, String)>, Stri
 pub(super) fn initialize(repo: &RepoRuntime) -> Result<JsonValue, String> {
     refresh::synchronize(repo)
 }
+pub(super) fn baseline_roles_configured(repo: &RepoRuntime) -> Result<bool, String> {
+    roles_configured(repo, &[0, 1, 2, 3])
+}
+pub(super) fn role_configured(repo: &RepoRuntime, index: u32) -> Result<bool, String> {
+    roles_configured(repo, &[index])
+}
+fn roles_configured(repo: &RepoRuntime, indices: &[u32]) -> Result<bool, String> {
+    let known = paths(&repo.authoritative_repo_root())?;
+    if !indices.iter().all(|index| known.contains_key(index)) {
+        return Ok(false);
+    }
+    let stores = repo.binary_db_stores::<1>();
+    let plans = stores.plans();
+    let read = plans.begin_read_txn();
+    let blobs = stores.content().blobs().clone();
+    let blob_read = blobs.begin_read_txn();
+    for index in indices {
+        let heads = plans
+            .list_plans(&read, None, Some(&known[index].0))
+            .map_err(|e| e.to_string())?;
+        if heads.len() > 1 {
+            return Err("Role Plan identity is ambiguous".into());
+        }
+        let Some(head_rev) = heads.first().and_then(|head| head.head_revision.as_ref()) else {
+            return Ok(false);
+        };
+        let (record, payload) = plans
+            .read_plan_revision(&read, head_rev.revision_index)
+            .map_err(|e| e.to_string())?;
+        if record.is_tombstone() {
+            return Ok(false);
+        }
+        let blob_id = payload.artifact_blob_id_text().map_err(|e| e.to_string())?;
+        let Some(bytes) = blobs
+            .read_blob_bytes_for_id(&blob_read, &blob_id)
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(false);
+        };
+        if std::str::from_utf8(&bytes).is_err() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 pub(super) fn load(repo: &RepoRuntime, index: u32) -> Result<Role, String> {
     let (path, title) = paths(&repo.authoritative_repo_root())?
         .remove(&index)

@@ -43,11 +43,11 @@ pub fn render_external_update_text(payload: &JsonValue) -> Result<String, String
             for pin in changed_pins {
                 let name = pin.get("name").and_then(JsonValue::as_str).unwrap_or("");
                 let previous = pin
-                    .get("previous_snapshot")
+                    .get("previous_commit")
                     .and_then(JsonValue::as_str)
                     .unwrap_or("");
                 let new = pin
-                    .get("new_snapshot")
+                    .get("new_commit")
                     .and_then(JsonValue::as_str)
                     .unwrap_or("");
                 lines.push(format!("- {name}: {previous} -> {new}"));
@@ -65,7 +65,7 @@ pub fn render_external_update_text(payload: &JsonValue) -> Result<String, String
                 let state = entry.get("state").and_then(JsonValue::as_str).unwrap_or("");
                 let name = entry.get("name").and_then(JsonValue::as_str).unwrap_or("");
                 let snapshot = entry
-                    .get("snapshot")
+                    .get("commit")
                     .and_then(JsonValue::as_str)
                     .unwrap_or("");
                 let path = entry
@@ -147,7 +147,7 @@ pub fn render_external_status_text(payload: &JsonValue) -> Result<String, String
                     .and_then(JsonValue::as_str)
                     .unwrap_or("");
                 let snapshot = external
-                    .get("snapshot")
+                    .get("commit")
                     .and_then(JsonValue::as_str)
                     .unwrap_or("");
                 let path = external
@@ -288,7 +288,7 @@ pub fn render_external_unlink_text(payload: &JsonValue) -> Result<String, String
                 let state = entry.get("state").and_then(JsonValue::as_str).unwrap_or("");
                 let name = entry.get("name").and_then(JsonValue::as_str).unwrap_or("");
                 let snapshot = entry
-                    .get("snapshot")
+                    .get("commit")
                     .and_then(JsonValue::as_str)
                     .unwrap_or("");
                 let path = entry

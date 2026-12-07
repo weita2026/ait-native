@@ -261,5 +261,115 @@ jq -e '.parents == ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]' \
   < <(awk -F '\t' '$1 == "POST" && $2 == "repos/owner/winget-pkgs/git/commits" {print $3}' "${temporary_root}/gh.log") \
   >/dev/null
 
+# Mixed-version BOM pre-review-dispatch and pre-review-bind coverage (family=1.2.2, ait=1.2.2, ait-server=1.2.1, ait-runner=1.2.1)
+bom_root=${temporary_root}/bom
+mkdir -p "${bom_root}/manifests" "${bom_root}/review"
+bom_version=1.2.2
+for f in Weita.AitNative.yaml Weita.AitNative.installer.yaml Weita.AitNative.locale.en-US.yaml; do
+  sed "s/${version}/${bom_version}/g" "${manifest_root}/${f}" >"${bom_root}/manifests/${f}"
+done
+cat >"${temporary_root}/bin/gh" <<'GH_BOM'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $1 == workflow && $2 == run ]]; then
+  printf '%s\n' "$*" >"${TEST_BOM_DISPATCH_LOG}"
+  exit 0
+fi
+[[ $1 == api ]]
+shift
+endpoint=${1:-}
+case "${endpoint}" in
+  "repos/owner/ait-native/git/ref/heads/main")
+    printf '%s\n' '{"object":{"sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}'
+    ;;
+  "repos/owner/ait-native/actions/runs/456")
+    printf '%s\n' '{"id":456,"status":"completed","conclusion":"success","event":"workflow_dispatch","path":".github/workflows/ait-release-winget-pre-review.yml","head_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","run_attempt":1}'
+    ;;
+  "repos/owner/ait-native/contents/"*)
+    relative=${endpoint#repos/owner/ait-native/contents/}
+    relative=${relative%%\?*}
+    jq -n --arg content "$(base64 <"${TEST_REPO_ROOT}/${relative}" | tr -d '\n')" '{content:$content}'
+    ;;
+  "repos/owner/ait-native/actions/runs/456/artifacts?per_page=100")
+    cat "${TEST_BOM_REVIEW_FIXTURES}/artifacts.json"
+    ;;
+  "repos/owner/ait-native/actions/artifacts/1/zip")
+    cat "${TEST_BOM_REVIEW_FIXTURES}/x64.zip"
+    ;;
+  "repos/owner/ait-native/actions/artifacts/2/zip")
+    cat "${TEST_BOM_REVIEW_FIXTURES}/arm64.zip"
+    ;;
+  *)
+    printf 'unexpected BOM fixture request: %s\n' "${endpoint}" >&2
+    exit 64
+    ;;
+esac
+GH_BOM
+chmod +x "${temporary_root}/bin/gh"
+export TEST_BOM_DISPATCH_LOG=${bom_root}/dispatch.log
+export TEST_BOM_REVIEW_FIXTURES=${bom_root}/review
+export TEST_BOM_MANIFEST_ROOT=${bom_root}/manifests
+python3 - <<'PYBOM'
+import os, json, hashlib, zipfile
+from pathlib import Path
+r = Path(os.environ['TEST_BOM_REVIEW_FIXTURES'])
+source = Path(os.environ['TEST_REPO_ROOT'])
+m = Path(os.environ['TEST_BOM_MANIFEST_ROOT'])
+sha = lambda b: hashlib.sha256(b).hexdigest()
+artifacts = []
+versions = {'ait': '1.2.2', 'ait-server': '1.2.1', 'ait-runner': '1.2.1'}
+for i, arch in enumerate(['x64', 'arm64'], 1):
+  receipt = {
+    'contract': 'ait.release.winget-pre-review/v1',
+    'status': 'installed_verified',
+    'version': '1.2.2',
+    'release_id': 'REL-FAM-0123456789ABCDEF',
+    'architecture': arch,
+    'control_commit': 'a' * 40,
+    'bootstrap_sha256': sha((source / 'ci/release_winget_bootstrap.ps1').read_bytes()),
+    'fresh_host': True,
+    'scope': 'user',
+    'manifests': {p.name: sha(p.read_bytes()) for p in m.glob('*.yaml')},
+    'commands': [{'name': n, 'reported_version': f'{n} {v}', 'sha256': 'd' * 64} for n, v in versions.items()],
+  }
+  with zipfile.ZipFile(r / (arch + '.zip'), 'w') as z:
+    z.writestr('winget-pre-review.json', json.dumps(receipt))
+  artifacts.append({'id': i, 'name': f'ait-winget-pre-review-1.2.2-{arch}', 'expired': False, 'digest': 'sha256:' + sha((r / (arch + '.zip')).read_bytes())})
+(r / 'artifacts.json').write_text(json.dumps({'artifacts': artifacts}))
+PYBOM
+cat >"${bom_root}/release-record.json" <<'JSON'
+{
+  "release": {"id": "REL-FAM-0123456789ABCDEF", "version": "1.2.2"},
+  "component_versions": {"ait": "1.2.2", "ait-server": "1.2.1", "ait-runner": "1.2.1"}
+}
+JSON
+bom_common=(--version "${bom_version}" --manifests "${bom_root}/manifests" \
+  --output "${bom_root}/binding.json" --release-repository owner/ait-native \
+  --fork owner/winget-pkgs --upstream microsoft/winget-pkgs)
+PATH="${temporary_root}/bin:${PATH}" node "${repo_root}/ci/release_winget_submit.mjs" pre-review-dispatch \
+  "${bom_common[@]}" --release-record "${bom_root}/release-record.json" \
+  --head-sha aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+grep -F 'component_versions_json={"ait":"1.2.2","ait-server":"1.2.1","ait-runner":"1.2.1"}' "${TEST_BOM_DISPATCH_LOG}" >/dev/null
+if PATH="${temporary_root}/bin:${PATH}" node "${repo_root}/ci/release_winget_submit.mjs" pre-review-dispatch \
+  "${bom_common[@]}" --release-id REL-FAM-0123456789ABCDEF \
+  --head-sha aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+  --component-versions-json '{"unknown":"1.2.1"}' >"${bom_root}/bad-bom.log" 2>&1; then
+  printf 'WinGet pre-review-dispatch accepted invalid component_versions key\n' >&2
+  exit 1
+fi
+PATH="${temporary_root}/bin:${PATH}" node "${repo_root}/ci/release_winget_submit.mjs" pre-review-bind \
+  "${bom_common[@]}" --release-record "${bom_root}/release-record.json" --pre-review-run-id 456
+jq -e '.contract == "ait.release.winget-pre-review-binding/v1" and .version == "1.2.2" and .status == "passed"' \
+  "${bom_root}/binding.json" >/dev/null
+if PATH="${temporary_root}/bin:${PATH}" node "${repo_root}/ci/release_winget_submit.mjs" pre-review-bind \
+  --version "${bom_version}" --manifests "${bom_root}/manifests" \
+  --output "${bom_root}/binding-bad.json" --release-repository owner/ait-native \
+  --fork owner/winget-pkgs --upstream microsoft/winget-pkgs \
+  --release-id REL-FAM-0123456789ABCDEF --pre-review-run-id 456 \
+  --component-versions-json '{"ait":"1.2.2","ait-server":"1.2.2","ait-runner":"1.2.1"}' >"${bom_root}/mismatch.log" 2>&1; then
+  printf 'WinGet pre-review-bind accepted mismatched BOM ait-server version\n' >&2
+  exit 1
+fi
+
 node "${repo_root}/ci/release_winget_pre_review_test.mjs"
 printf 'release WinGet submission tests passed\n'

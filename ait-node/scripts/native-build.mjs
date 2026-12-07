@@ -12,12 +12,18 @@ import {
 } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { CORE_BINDING_SNAPSHOT, sameSourceCommit } from "../src/contract.js";
+import {
+  readCoreBinding,
+  readPackageVersion,
+  parseTomlDocument,
+  resolveDualBranch,
+  resolveDualCommit,
+  sameSourceCommit,
+} from "../src/contract.js";
+import { readCargoPackageVersion } from "./cargo-version.mjs";
 import { validateCliMetadata } from "../src/cli-metadata.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const INTERNAL_CORE_ROOT = path.join(ROOT, ".ait-external", "ait-core");
-const PUBLIC_CORE_ROOT = path.resolve(ROOT, "..", "ait-core");
 const MANIFEST_RELATIVE = path.join("rust", "crates", "ait-napi", "Cargo.toml");
 const TARGET_ROOT = path.join(ROOT, ".ait-native-target");
 const INSTALLED_ADDON = path.join(ROOT, "native", "ait_napi.node");
@@ -66,28 +72,22 @@ async function readJson(filePath, label) {
 }
 
 function parseLockedNode(source) {
-  const sections = source.split(/^\[\[node\]\]\s*$/m);
-  if (sections.length !== 2) {
+  const doc = parseTomlDocument(source, "ait-external.lock");
+  if (!Array.isArray(doc.node) || doc.node.length !== 1) {
     fail("ait-external.lock must contain exactly one node");
   }
-  const nodeSource = sections[1].split(/^\[\[node\.binding\]\]\s*$/m);
-  if (nodeSource.length !== 2) {
+  const node = doc.node[0];
+  if (!Array.isArray(node.binding) || node.binding.length !== 1) {
     fail("ait-external.lock must contain exactly one node binding");
   }
-  const parseFields = (text) => {
-    const fields = {};
-    for (const line of text.split(/\r?\n/)) {
-      const match = line.match(/^([a-z_]+)\s*=\s*(?:"([^"]*)"|(\d+))\s*$/);
-      if (match !== null) {
-        fields[match[1]] = match[2] ?? Number(match[3]);
-      }
-    }
-    return fields;
-  };
-  return { node: parseFields(nodeSource[0]), binding: parseFields(nodeSource[1]) };
+  const [binding] = node.binding;
+  return { node, binding };
 }
 
-function assertLockedNode(lock) {
+function assertLockedNode(lock, coreBinding) {
+  if (Object.hasOwn(lock.node, "version")) {
+    fail("ait-external.lock node must not declare a version field");
+  }
   const expectedNode = {
     name: "ait-core",
     repo_name: "ait-core",
@@ -95,10 +95,18 @@ function assertLockedNode(lock) {
     parent_path: "",
     materialize_to: ".ait-external/ait-core",
     license: "Apache-2.0",
-    version: "1.2.1",
   };
-  if (!sameSourceCommit(lock.node.snapshot, CORE_BINDING_SNAPSHOT)) {
-    fail(`ait-external.lock node.snapshot must identify ${CORE_BINDING_SNAPSHOT}`);
+  const { snapshot: lockSnapshot } = resolveDualCommit(lock.node, {
+    label: "ait-external.lock node",
+  });
+  const lockBranch = resolveDualBranch(lock.node, {
+    label: "ait-external.lock node",
+  });
+  if (!sameSourceCommit(lockSnapshot, coreBinding.commit)) {
+    fail(`ait-external.lock node.snapshot must identify ${coreBinding.commit}`);
+  }
+  if (coreBinding.branch !== null && lockBranch !== coreBinding.branch) {
+    fail(`ait-external.lock node branch ${JSON.stringify(lockBranch)} differs from ${JSON.stringify(coreBinding.branch)}`);
   }
   const expectedBinding = {
     language: "rust",
@@ -116,19 +124,32 @@ function assertLockedNode(lock) {
       fail(`ait-external.lock binding.${field} must be ${JSON.stringify(expected)}`);
     }
   }
+  return { snapshot: lockSnapshot, branch: lockBranch };
 }
 
-async function validateInternalCore(manifestPath) {
+async function validateInternalCore(manifestPath, rootDir) {
+  const coreBinding = readCoreBinding(rootDir);
+  const internalCoreRoot = path.join(rootDir, ".ait-external", "ait-core");
   const lock = parseLockedNode(
-    await readFile(path.join(ROOT, "ait-external.lock"), "utf8"),
+    await readFile(path.join(rootDir, "ait-external.lock"), "utf8"),
   );
-  assertLockedNode(lock);
+  const lockMeta = assertLockedNode(lock, coreBinding);
   const marker = await readJson(
-    path.join(INTERNAL_CORE_ROOT, ".ait-external-marker.json"),
+    path.join(internalCoreRoot, ".ait-external-marker.json"),
     "external materialization marker",
   );
-  if (!sameSourceCommit(marker.snapshot, lock.node.snapshot)) {
+  const { snapshot: markerSnapshot } = resolveDualCommit(marker, {
+    label: "external materialization marker",
+  });
+  if (!sameSourceCommit(markerSnapshot, lockMeta.snapshot)) {
     fail("external marker field snapshot does not match ait-external.lock");
+  }
+  const markerBranch = resolveDualBranch(marker, {
+    required: false,
+    label: "external materialization marker",
+  });
+  if (markerBranch !== undefined && markerBranch !== lockMeta.branch) {
+    fail("external marker branch does not match ait-external.lock");
   }
   for (const [field, expected] of Object.entries({
     name: "ait-core",
@@ -140,7 +161,7 @@ async function validateInternalCore(manifestPath) {
       fail(`external marker field ${field} does not match ait-external.lock`);
     }
   }
-  const canonicalRoot = await realpath(INTERNAL_CORE_ROOT);
+  const canonicalRoot = await realpath(internalCoreRoot);
   const canonicalManifest = await realpath(manifestPath);
   if (!canonicalManifest.startsWith(`${canonicalRoot}${path.sep}`)) {
     fail("materialized ait-napi manifest escapes its ait-core root");
@@ -164,11 +185,12 @@ function mappedRows(mapping) {
   return rows;
 }
 
-async function validatePublicCore(manifestPath) {
-  if (path.basename(ROOT) !== "ait-node") {
+async function validatePublicCore(manifestPath, rootDir) {
+  const coreBinding = readCoreBinding(rootDir);
+  if (path.basename(rootDir) !== "ait-node") {
     fail("public Node.js source subtree name is invalid");
   }
-  const publicRoot = path.dirname(ROOT);
+  const publicRoot = path.dirname(rootDir);
   const mapping = await readJson(
     path.join(publicRoot, "ait-monorepo-source.json"),
     "public source mapping",
@@ -190,10 +212,20 @@ async function validatePublicCore(manifestPath) {
   const rows = mappedRows(mapping);
   const core = rows.get("ait-core");
   const node = rows.get("ait-node");
+  const corePin = resolveDualCommit(core, {
+    commitKey: "source_commit",
+    snapshotKey: "source_snapshot",
+    label: "public source mapping ait-core",
+  });
+  const nodePin = resolveDualCommit(node, {
+    commitKey: "source_commit",
+    snapshotKey: "source_snapshot",
+    label: "public source mapping ait-node",
+  });
   if (
     rows.size !== 5 ||
     core?.path !== "ait-core" ||
-    !sameSourceCommit(core?.source_snapshot, CORE_BINDING_SNAPSHOT) ||
+    !sameSourceCommit(corePin.snapshot, coreBinding.commit) ||
     core?.license !== "Apache-2.0" ||
     node?.path !== "ait-node" ||
     node?.license !== "Apache-2.0" ||
@@ -210,15 +242,29 @@ async function validatePublicCore(manifestPath) {
   if (
     nodeComponents?.length !== 1 ||
     nodeComponents[0].source_repository !== "ait-node" ||
-    !sameSourceCommit(nodeComponents[0].source_snapshot, node.source_snapshot) ||
     !Array.isArray(coreComponents) ||
     coreComponents.length !== 1 ||
     coreComponents[0].id !== "ait" ||
     JSON.stringify(core.components) !== JSON.stringify(["ait"]) ||
     family.components.some((component) =>
       component?.id === "ait-agent" || component?.id === "ait-agent-worker"
-    ) ||
-    !sameSourceCommit(coreComponents[0].source_snapshot, core.source_snapshot)
+    )
+  ) {
+    fail("public family Snapshots differ from the source mapping");
+  }
+  const familyNodePin = resolveDualCommit(nodeComponents[0], {
+    commitKey: "source_commit",
+    snapshotKey: "source_snapshot",
+    label: "public family ait-node",
+  });
+  const familyCorePin = resolveDualCommit(coreComponents[0], {
+    commitKey: "source_commit",
+    snapshotKey: "source_snapshot",
+    label: "public family ait-core",
+  });
+  if (
+    !sameSourceCommit(familyNodePin.snapshot, nodePin.snapshot) ||
+    !sameSourceCommit(familyCorePin.snapshot, corePin.snapshot)
   ) {
     fail("public family Snapshots differ from the source mapping");
   }
@@ -231,20 +277,20 @@ async function validatePublicCore(manifestPath) {
   }
 }
 
-export async function resolveNativeManifest() {
-  const internal = path.join(INTERNAL_CORE_ROOT, MANIFEST_RELATIVE);
+export async function resolveNativeManifest(rootDir = ROOT) {
+  const internal = path.join(rootDir, ".ait-external", "ait-core", MANIFEST_RELATIVE);
   try {
     await regularFile(internal, "materialized ait-napi manifest");
-    await validateInternalCore(internal);
+    await validateInternalCore(internal, rootDir);
     return { layout: "materialized-external", manifestPath: internal };
   } catch (error) {
     if (error?.code !== "ENOENT" && !String(error?.message).includes("is missing:")) {
       throw error;
     }
   }
-  const publicManifest = path.join(PUBLIC_CORE_ROOT, MANIFEST_RELATIVE);
+  const publicManifest = path.join(rootDir, "..", "ait-core", MANIFEST_RELATIVE);
   await regularFile(publicManifest, "public monorepo ait-napi manifest");
-  await validatePublicCore(publicManifest);
+  await validatePublicCore(publicManifest, rootDir);
   return { layout: "public-monorepo", manifestPath: publicManifest };
 }
 
@@ -319,6 +365,8 @@ export async function nativeBuild(action = "build", selectedTarget = hostTarget(
   const spec = requireNativeTarget(selectedTarget);
   const source = await resolveNativeManifest();
   const metadata = await selectedCliMetadata(source.manifestPath);
+  const cargoVersion = readCargoPackageVersion(source.manifestPath);
+  if (readPackageVersion(ROOT) !== cargoVersion) fail("package.json version differs from selected ait-napi Cargo version; run sync-manifests");
   const args = [
     action,
     "--release",

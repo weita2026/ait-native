@@ -137,7 +137,12 @@ fi
 release_id=$(jq -er '.release.id' "${endpoint_config}")
 release_version=$(jq -er '.release.version' "${endpoint_config}")
 release_channel=$(jq -er '.release.channel' "${endpoint_config}")
-python_version=$(jq -er '.release.python_version' "${endpoint_config}")
+python_version=$(jq -er '.component_versions["ait-python"] // .release.python_version' "${endpoint_config}")
+node_version=$(jq -er '.component_versions["ait-node"] // .release.version' "${endpoint_config}")
+server_version=$(jq -er '.component_versions["ait-server"] // .endpoints.oci.immutable_tag // .release.version' "${endpoint_config}")
+runner_version=$(jq -er '.component_versions["ait-runner"] // .endpoints.oci.immutable_tag // .release.version' "${endpoint_config}")
+prior_server_version=$(jq -r '.prior_component_versions["ait-server"] // .prior_release.version // empty' "${endpoint_config}")
+prior_runner_version=$(jq -r '.prior_component_versions["ait-runner"] // .prior_release.version // empty' "${endpoint_config}")
 release_tag=$(jq -er '.release.tag' "${endpoint_config}")
 source_commit=$(jq -er '.release.source_commit' "${endpoint_config}")
 github_repository=$(jq -er '.endpoints.github.repository' "${endpoint_config}")
@@ -394,6 +399,7 @@ validate_npm_remote_state() {
   local package_name package_version package_archive package_file_key metadata status
   local remote_integrity remote_shasum registry_package_path
   local configured_tag
+  local expected_node_version=${node_version:-${release_version}}
   configured_tag=$(jq -er '.endpoints.npm.dist_tag' "${endpoint_config}")
   jq -r '.endpoints.npm.packages[]' "${endpoint_config}" | LC_ALL=C sort >"${expected_names}"
   npm_package_rows | awk -F '\t' '{print $1}' | LC_ALL=C sort >"${actual_names}"
@@ -402,7 +408,7 @@ validate_npm_remote_state() {
     return 65
   fi
   while IFS=$'\t' read -r package_name package_version package_archive; do
-    if [[ ${package_version} != "${release_version}" ]]; then
+    if [[ ${package_version} != "${expected_node_version}" ]]; then
       printf 'npm staged package version drifted: %s\n' "${package_name}" >&2
       return 65
     fi
@@ -415,38 +421,38 @@ validate_npm_remote_state() {
       404)
         if [[ ${require_published} == true ]]; then
           printf 'npm package is still unpublished: %s@%s\n' \
-            "${package_name}" "${release_version}" >&2
+            "${package_name}" "${expected_node_version}" >&2
           return 75
         fi
         ;;
       200)
-        if jq -e --arg version "${release_version}" '.versions[$version] == null' \
+        if jq -e --arg version "${expected_node_version}" '.versions[$version] == null' \
           "${metadata}" >/dev/null; then
           if [[ ${require_published} == true ]]; then
             printf 'npm package version is still unpublished: %s@%s\n' \
-              "${package_name}" "${release_version}" >&2
+              "${package_name}" "${expected_node_version}" >&2
             return 75
           fi
         else
-          remote_integrity=$(jq -er --arg version "${release_version}" \
+          remote_integrity=$(jq -er --arg version "${expected_node_version}" \
             '.versions[$version].dist.integrity' "${metadata}")
-          remote_shasum=$(jq -er --arg version "${release_version}" \
+          remote_shasum=$(jq -er --arg version "${expected_node_version}" \
             '.versions[$version].dist.shasum' "${metadata}")
           if [[ ${remote_integrity} != "$(sha512_integrity "${package_archive}")" ||
             ${remote_shasum} != "$(sha1_file "${package_archive}")" ]]; then
             printf 'npm already contains conflicting bytes: %s@%s\n' \
-              "${package_name}" "${release_version}" >&2
+              "${package_name}" "${expected_node_version}" >&2
             return 65
           fi
           if ! validate_npm_registry_platform_readback "${metadata}" \
-            "${release_version}" "${package_archive}"; then
+            "${expected_node_version}" "${package_archive}"; then
             printf 'npm registry platform metadata differs from staged bytes: %s@%s\n' \
-              "${package_name}" "${release_version}" >&2
+              "${package_name}" "${expected_node_version}" >&2
             return 65
           fi
           if [[ ${require_published} == true ]]; then
             validate_npm_dist_tags "${metadata}" "${package_name}" \
-              "${release_version}" "${configured_tag}"
+              "${expected_node_version}" "${configured_tag}"
           fi
         fi
         ;;
@@ -831,18 +837,37 @@ verify_apt_repository_clone() {
     return 64
   fi
   if [[ ${require_candidate_assets} == true ]]; then
+    local runner_unchanged_verify=false
+    local expected_runner_version=${runner_version:-${release_version}}
+    local expected_prior_runner=${prior_runner_version:-}
+    if [[ -n ${expected_prior_runner} && ${expected_runner_version} == "${expected_prior_runner}" && ${expected_runner_version} != "${release_version}" ]]; then
+      runner_unchanged_verify=true
+    fi
     while IFS= read -r asset; do
       name=$(basename -- "${asset}")
       case "${name}" in
         ait-native_*) relative=pool/main/a/ait-native/${name} ;;
-        ait-runner_*) relative=pool/main/a/ait-runner/${name} ;;
+        ait-runner_*)
+          if [[ ${runner_unchanged_verify} == true ]]; then
+            local arch_suffix=${name##*_}
+            local existing_runner=${clone_root}/pool/main/a/ait-runner/ait-runner_${expected_runner_version}_${arch_suffix}
+            require_regular_file "${existing_runner}" 'existing unchanged apt runner package'
+            relative=pool/main/a/ait-runner/$(basename -- "${existing_runner}")
+            expected_sha=$(sha256_file "${existing_runner}")
+          else
+            relative=pool/main/a/ait-runner/${name}
+            expected_sha=$(sha256_file "${asset}")
+          fi
+          ;;
         *)
           printf 'unexpected apt package identity: %s\n' "${name}" >&2
           return 65
           ;;
       esac
+      if [[ ${name} == ait-native_* ]]; then
+        expected_sha=$(sha256_file "${asset}")
+      fi
       require_regular_file "${clone_root}/${relative}" 'apt repository package'
-      expected_sha=$(sha256_file "${asset}")
       if [[ $(sha256_file "${clone_root}/${relative}") != "${expected_sha}" ]]; then
         printf 'apt repository package digest drifted: %s\n' "${name}" >&2
         return 65
@@ -958,11 +983,19 @@ inspect_oci_image() {
   local image=$2
   local require_published=$3
   local context=${publication_stage}/oci/${component}
-  local immutable_tag
+  local immutable_tag component_version prior_comp_ver unchanged_comp=false
   local reference manifest digest platform_count architecture child_digest
   local container extract_root actual_binary image_record expected_license
   require_real_directory "${context}" "${component} OCI context"
-  immutable_tag=$(jq -er '.endpoints.oci.immutable_tag' "${endpoint_config}")
+  case "${component}" in
+    ait-server) component_version=${server_version:-${release_version}}; prior_comp_ver=${prior_server_version:-} ;;
+    ait-runner) component_version=${runner_version:-${release_version}}; prior_comp_ver=${prior_runner_version:-} ;;
+    *) component_version=$(jq -er '.endpoints.oci.immutable_tag' "${endpoint_config}"); prior_comp_ver= ;;
+  esac
+  if [[ -n ${prior_comp_ver} && ${component_version} == "${prior_comp_ver}" && ${component_version} != "${release_version}" ]]; then
+    unchanged_comp=true
+  fi
+  immutable_tag=${component_version}
   reference=${image}:${immutable_tag}
   if ! manifest=$(docker buildx imagetools inspect \
       --format '{{json .Manifest}}' "${reference}" 2>/dev/null); then
@@ -1012,9 +1045,9 @@ inspect_oci_image() {
       "${extract_root}/licenses"
     docker rm -f "${container}" >/dev/null
     actual_binary=${extract_root}/${component}
-    if ! cmp "${context}/bin/${architecture}/${component}" "${actual_binary}" ||
+    if [[ ${unchanged_comp} == false ]] && ( ! cmp "${context}/bin/${architecture}/${component}" "${actual_binary}" ||
       ! cmp "${context}/provenance.json" "${extract_root}/provenance.json" ||
-      ! diff -r "${context}/licenses" "${extract_root}/licenses" >/dev/null; then
+      ! diff -r "${context}/licenses" "${extract_root}/licenses" >/dev/null ); then
       printf 'OCI filesystem readback differs from the frozen context: %s/%s\n' \
         "${component}" "${architecture}" >&2
       return 65
@@ -1029,14 +1062,15 @@ inspect_oci_image() {
       --arg component "${component}" \
       --arg license "${expected_license}" \
       --arg source_commit "${source_commit}" \
-      --arg version "${release_version}" '
+      --arg version "${component_version}" \
+      --argjson unchanged "${unchanged_comp}" '
         length == 1 and
         .[0].Config.User == "65532:65532" and
         .[0].Config.Labels["org.opencontainers.image.source"] ==
           "https://github.com/weita2026/ait-native" and
         .[0].Config.Labels["org.opencontainers.image.title"] == $component and
         .[0].Config.Labels["org.opencontainers.image.licenses"] == $license and
-        .[0].Config.Labels["org.opencontainers.image.revision"] == $source_commit and
+        ($unchanged or .[0].Config.Labels["org.opencontainers.image.revision"] == $source_commit) and
         .[0].Config.Labels["org.opencontainers.image.version"] == $version and
         .[0].Config.Entrypoint == ["/usr/local/bin/" + $component] and
         ((.[0].Config.Cmd == null) or (.[0].Config.Cmd == [])) and
@@ -1218,8 +1252,8 @@ case "${mode}" in
       printf 'Shortest workflow after installation:\n\n'
       printf '```text\ncd <repository>\nait init\n```\n\n'
       printf 'Then ask an AIT-aware coding agent to make the change. The generated\n'
-      printf '`AGENTS.md` block directs Plan binding, Task worktree use, Snapshot creation,\n'
-      printf 'validation, and local land.\n\n'
+      printf '`AGENTS.md` block directs Plan binding, Task worktree use, commit checkpoints,\n'
+      printf 'validation, and Task finish.\n\n'
       if [[ -n ${benchmark_result} ]]; then
         printf '## AIT vs Git benchmark\n\n'
         printf 'On five frozen game-development workloads using GPT-5.6 Sol at max reasoning\n'
@@ -1365,7 +1399,7 @@ case "${mode}" in
         continue
       fi
       if ! curl --fail --silent --show-error \
-        "${npm_registry}/$(npm_registry_package_path "${package_name}")/${release_version}" \
+        "${npm_registry}/$(npm_registry_package_path "${package_name}")/${node_version}" \
         >/dev/null 2>&1; then
         npm_provenance_flag=$(npm_publish_provenance_flag \
           "${package_name}" "${package_archive}")
@@ -1383,7 +1417,7 @@ case "${mode}" in
         continue
       fi
       if ! curl --fail --silent --show-error \
-        "${npm_registry}/$(npm_registry_package_path "${package_name}")/${release_version}" \
+        "${npm_registry}/$(npm_registry_package_path "${package_name}")/${node_version}" \
         >/dev/null 2>&1; then
         npm_provenance_flag=$(npm_publish_provenance_flag \
           "${package_name}" "${package_archive}")
@@ -1411,7 +1445,7 @@ case "${mode}" in
       --arg contract 'ait.release.endpoint.npm/v1' \
       --arg status 'published_and_read_back' \
       --arg release_id "${release_id}" \
-      --arg version "${release_version}" \
+      --arg version "${node_version}" \
       --arg dist_tag "${publish_dist_tag}" \
       --argjson package_count "${package_count}" '
         {
@@ -1519,6 +1553,10 @@ case "${mode}" in
       git clone --quiet --depth 1 --branch "${branch}" \
         "git@github.com:${repository}.git" "${clone_root}"
     apt_update_required=true
+    runner_unchanged=false
+    if [[ -n ${prior_runner_version} && ${runner_version} == "${prior_runner_version}" && ${runner_version} != "${release_version}" ]]; then
+      runner_unchanged=true
+    fi
     if [[ -f ${clone_root}/dists/${suite}/InRelease ]]; then
       verify_apt_repository_clone "${clone_root}" "${suite}" "${component}" false
       candidate_complete=true
@@ -1526,7 +1564,12 @@ case "${mode}" in
         name=$(basename -- "${asset}")
         case "${name}" in
           ait-native_*) relative=pool/main/a/ait-native/${name} ;;
-          ait-runner_*) relative=pool/main/a/ait-runner/${name} ;;
+          ait-runner_*)
+            if [[ ${runner_unchanged} == true ]] && ls "${clone_root}/pool/main/a/ait-runner/ait-runner_${runner_version}_"*.deb >/dev/null 2>&1; then
+              continue
+            fi
+            relative=pool/main/a/ait-runner/${name}
+            ;;
           *)
             printf 'unexpected apt package identity: %s\n' "${name}" >&2
             exit 65
@@ -1581,7 +1624,12 @@ case "${mode}" in
         name=$(basename -- "${asset}")
         case "${name}" in
           ait-native_*) relative=pool/main/a/ait-native/${name} ;;
-          ait-runner_*) relative=pool/main/a/ait-runner/${name} ;;
+          ait-runner_*)
+            if [[ ${runner_unchanged} == true ]] && ls "${clone_root}/pool/main/a/ait-runner/ait-runner_${runner_version}_"*.deb >/dev/null 2>&1; then
+              continue
+            fi
+            relative=pool/main/a/ait-runner/${name}
+            ;;
           *)
             printf 'unexpected apt package identity: %s\n' "${name}" >&2
             exit 65
@@ -1756,7 +1804,7 @@ case "${mode}" in
     fi
     if ! jq -e \
       --arg release_id "${release_id}" \
-      --arg version "${release_version}" '
+      --arg version "${node_version}" '
         .contract == "ait.release.endpoint.npm/v1" and
         .status == "published_and_read_back" and
         .release_id == $release_id and

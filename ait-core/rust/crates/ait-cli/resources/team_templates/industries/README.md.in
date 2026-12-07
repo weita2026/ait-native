@@ -1,25 +1,25 @@
-# 產業組隊 [plan-ref: industries/catalog]
+# Industry Teams [plan-ref: industries/catalog]
 
-使用者可透過 `ait config set --industry <ID>` 選定產業；也可由可選的 Newton 接受自然語言指定產業，例如「我們做製造業，幫我部署」。依使用者的主要業務選取下表；若名稱同時符合兩種業務且會改變首批成員，詢問主要業務。使用者尚未選擇時沿用 [AIT 預設團隊](0_default.md)。
+Users select an industry with `ait config set --industry <ID>`, or ask optional Newton in natural language such as "We do manufacturing, deploy our team." Select from the table below based on the user's primary business; if a phrase matches two industries and would change the starter roles, ask which business is primary. When no selection has been made, keep [AIT Default Team](0_default.md).
 
-產業部署規格將隨套件提供的產業模板與職責模板用作初始內容。專案採用後，派工者依該 repo 的產業 Markdown 選人，各成員依該 repo 已同步的職責 Markdown 工作。重新部署與更新套件時，應保留兩種文件的專案修改。
+The industry deployment specification uses shipped industry profiles and role templates as initial content. After a repository adopts them, dispatchers select roles from the repository's industry Markdown, and each member works from its synced repository role Markdown. Re-deployment and package updates preserve repository customizations in both document sets.
 
-| ID | 產業 | 常見說法 |
+| ID | Industry | Common Terms |
 |---|---|---|
-| 0 | [AIT 預設團隊](0_default.md) | 原專案 AIT 模式 |
-| 1 | [製造業](1_manufacturing.md) | 製造、工廠、製造業 |
-| 2 | [批發及零售業](2_retail.md) | 零售、批發、電商 |
-| 3 | [軟體及資訊服務業](3_software.md) | 軟體、SaaS、資訊服務 |
-| 4 | [金融及保險業](4_finance.md) | 金融、保險、金融服務 |
-| 5 | [專業及技術服務業](5_professional-services.md) | 顧問、專業服務、技術顧問 |
-| 6 | [運輸及倉儲業](6_logistics.md) | 物流、倉儲、運輸 |
-| 7 | [媒體及出版業](7_media.md) | 媒體、出版、內容製作 |
-| 8 | [科學研究服務業](8_research.md) | 研發服務、研究機構、科研 |
+| 0 | [AIT Default Team](0_default.md) | existing AIT workflow |
+| 1 | [Manufacturing](1_manufacturing.md) | manufacturing, factory, industrial production |
+| 2 | [Wholesale and Retail](2_retail.md) | retail, wholesale, e-commerce |
+| 3 | [Software and Information Services](3_software.md) | software, SaaS, information services |
+| 4 | [Finance and Insurance](4_finance.md) | finance, insurance, financial services |
+| 5 | [Professional and Technical Services](5_professional-services.md) | consulting, professional services, technical advisory |
+| 6 | [Transportation and Warehousing](6_logistics.md) | logistics, warehousing, transportation |
+| 7 | [Media and Publishing](7_media.md) | media, publishing, content production |
+| 8 | [Scientific Research Services](8_research.md) | R&D services, research institutes, scientific research |
 
-在當前 repo 核對通訊錄，沿用已載入該職責的成員；其餘首批職責選空位準備 session。以原生角色載入及綁定結果逐席確認。重複指定同一產業只補缺席，部分完成時列出待處理席位及原因。按工單加人，既有任務沿用原負責人。部署本身只準備成員，業務操作另依工單及授權。
+Check the current repository's contacts and reuse any member already loaded with the required role; for remaining starter roles, pick vacant seats and prepare their sessions. Verify each seat by native role load and binding results. Repeating the same industry fills only missing seats, and partial completion reports pending seats with reasons. Add specialists per work order while keeping existing owners on active tasks. Deployment only prepares members; actual business actions require work orders and authorization.
 
-預算、銷售收款、人事、合約與跨專案工程決策可發生在任何產業。由 Newton 使用[公司職務目錄的主責與交接表](../company_roles/README.md)選配；具體業務情境優先於通用產業配置。
+Budget, revenue collection, HR, legal contracts, and cross-project engineering decisions can arise in any industry. Newton selects owners using [the Company Role Catalog ownership and handoff table](../company_roles/README.md); concrete business scenarios take priority over generic industry defaults.
 
-ID 是穩定身分，新增產業從現有最大編號往後延伸，不重編或填補既有缺號。`ait config show` 顯示生效文件、已同步版本與派工責任；`ait config unset industry` 回到 0 並保留 Teams 狀態。明確選取任何有效 ID 會啟用 Teams；只有原本停用時啟動一次團隊準備。切換產業保留既有 session 與進行中工單。
+Industry IDs are stable identities; new industries append after the highest existing ID without renumbering or filling gaps. `ait config show` reports the effective document, synced revision, and dispatch responsibility; `ait config unset industry` returns to `0` while keeping Teams enabled/disabled state. Selecting any valid ID enables Teams and triggers initial team bootstrap only if Teams was previously disabled. Switching industries preserves existing sessions and active work orders.
 
-升級會將既有未編號文件連同專案修改移至對應編號路徑，舊連結指向同一份文件；穩定 Plan ref 不變。若新舊路徑各有獨立文件，停止遷移並保留兩份，由專案明確整合後再選取。
+Upgrades move legacy unnumbered files along with their project customizations to the corresponding numbered paths so old links resolve to the same file and `[plan-ref]` stays unchanged. If both legacy and numbered paths hold distinct files, migration stops and preserves both until the repository merges them explicitly.

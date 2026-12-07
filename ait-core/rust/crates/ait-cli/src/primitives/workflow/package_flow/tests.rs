@@ -590,7 +590,7 @@ fn assert_mixed_main_package_noops(kind: u8) {
 fn projected_line_utf8_expansion_and_terminal_whole_batch_reject_before_replay() {
     use ait_core::change_store::ChangeStore;
     let fixture = fixture();
-    let long_base = "界".repeat(11000);
+    let long_base = crate::test_text::text("han_boundary_character").repeat(11000);
     let tasks = fixture.repo.task_store().unwrap();
     let task = TaskStore::create_task(
         &tasks,

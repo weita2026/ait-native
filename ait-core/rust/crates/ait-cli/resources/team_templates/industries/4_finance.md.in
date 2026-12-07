@@ -1,27 +1,27 @@
-# 金融及保險業 [plan-ref: industries/finance]
+# Finance and Insurance [plan-ref: industries/finance]
 
-常用說法包括金融、保險、金融服務。
+Common terms include finance, insurance, and financial services.
 
-派工依下方專案配置，Newton（角色 0）為可選協調者。只說「金融服務」時，首次部署準備 [7 Business Operations Analyst](../roles/7_Business%20Operations%20Analyst.md) 與 [53 Compliance and Privacy Specialist](../roles/53_Compliance%20and%20Privacy%20Specialist.md)，用於分析營運流程及法遵要求。
+Dispatch follows the project configuration below; Newton (role 0) is an optional coordinator. When only "financial services" is specified, Initial deployment: [7 Business Operations Analyst](../roles/7_Business%20Operations%20Analyst.md) and [53 Compliance and Privacy Specialist](../roles/53_Compliance%20and%20Privacy%20Specialist.md) to analyze operational processes and compliance requirements.
 
-如已指定業務，依工單準備主責：投保核保選 75、事故理賠選 76、貸款授信選 77。僅說「我們做保險」且未指明工作時由 Newton 詢問先做核保或理賠。
+When a specific business line is named, prepare its owner per work order: select 75 for underwriting, 76 for claims examination, or 77 for credit risk. If only "we do insurance" is stated without specifying the work, Newton asks whether to start with underwriting or claims.
 
-| 有這項工作時 | 加入的職責 |
+| When This Work Occurs | Role to Add |
 |---|---|
-| 財務預算核定與關帳差異處置 | [62 Finance Director](../roles/62_Finance%20Director.md) |
-| 重大法遵缺口及改善決定 | [65 Compliance Manager](../roles/65_Compliance%20Manager.md) |
-| 新保單承保條件 | [75 Insurance Underwriter](../roles/75_Insurance%20Underwriter.md) |
-| 既有保單出險索賠 | [76 Claims Examiner](../roles/76_Claims%20Examiner.md) |
-| 貸款額度與授信風險評估 | [77 Credit Risk Analyst](../roles/77_Credit%20Risk%20Analyst.md) |
-| 財務分析 | [47 Financial Analyst](../roles/47_Financial%20Analyst.md) |
-| 核對營運數據 | [26 Data Analyst](../roles/26_Data%20Analyst.md) |
-| 獨立品質稽核 | [30 Quality Auditor](../roles/30_Quality%20Auditor.md) |
+| Financial budget approval and period-close variance disposition | [62 Finance Director](../roles/62_Finance%20Director.md) |
+| Material compliance gaps and remediation decisions | [65 Compliance Manager](../roles/65_Compliance%20Manager.md) |
+| New policy underwriting terms | [75 Insurance Underwriter](../roles/75_Insurance%20Underwriter.md) |
+| Claims examination on existing policies | [76 Claims Examiner](../roles/76_Claims%20Examiner.md) |
+| Loan limit and credit risk assessment | [77 Credit Risk Analyst](../roles/77_Credit%20Risk%20Analyst.md) |
+| Financial analysis | [47 Financial Analyst](../roles/47_Financial%20Analyst.md) |
+| Operational data reconciliation | [26 Data Analyst](../roles/26_Data%20Analyst.md) |
+| Independent quality audit | [30 Quality Auditor](../roles/30_Quality%20Auditor.md) |
 
-## 派工與稽核
+## Dispatch and Audit
 
-| 工作類型 | 主責角色 ID | 稽核主管角色 ID | 派工責任 |
+| Work Type | Primary Owner Role ID | Audit Supervisor Role ID | Dispatch Responsibility |
 |---|---|---|---|
-| 營運分析 | 7 Business Operations Analyst | 6 Operations Manager | 直接派給主責，可選 0 協調 |
-| 法遵分析 | 53 Compliance and Privacy Specialist | 工單指定的獨立業務主管（列明角色 ID） | 直接派給主責，可選 0 協調 |
+| Operations analysis | 7 Business Operations Analyst | 6 Operations Manager | Dispatch directly to owner; optional role 0 coordination |
+| Compliance analysis | 53 Compliance and Privacy Specialist | Independent business supervisor named on work order (state role ID) | Dispatch directly to owner; optional role 0 coordination |
 
-業務主責自行本機結案，指定主管在結案後稽核原始結果。主管必須具有工單授權，稽核不代替付款、投產、品質放行或法定簽核。 詳見[公司工單規則](../company_roles/work-orders.md)。
+Business owners complete work orders locally on their own, and the designated supervisor audits raw results after closeout. The supervisor must hold work-order authority; auditing never substitutes for payment release, production launch, quality release, or statutory sign-off. See [company work-order rules](../company_roles/work-orders.md).

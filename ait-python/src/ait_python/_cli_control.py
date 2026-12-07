@@ -9,10 +9,12 @@ from pathlib import Path
 import re
 from typing import Any, Sequence
 
+from ._version import resolve_cargo_version
 from .errors import NativeProtocolError
 
 
 RESULT_CONTRACT = "ait-cli-result/v2"
+VERSION_PLACEHOLDER = "$CARGO_PKG_VERSION"
 REMOVED_OPTIONS = frozenset({"--json", "--full", "--include-text"})
 
 
@@ -27,8 +29,17 @@ def metadata() -> dict[str, Any]:
         with gzip.open(path, "rt", encoding="utf-8") as stream:
             value = json.load(stream)
         if value["schema"] == "ait.language-cli-inventory/v1" and value["result_contract"] == RESULT_CONTRACT:
+            version_data = value["controls"]["version"]["result"]["data"]
+            expected_version = resolve_cargo_version()
+            stored_version = version_data.get("version")
+            if stored_version == VERSION_PLACEHOLDER:
+                version_data["version"] = expected_version
+            elif stored_version != expected_version:
+                raise MetadataUnavailable("Packaged Core CLI metadata version does not match package version.")
             return value
-    except (OSError, EOFError, ValueError, KeyError, TypeError) as error:
+    except MetadataUnavailable:
+        raise
+    except (OSError, EOFError, ValueError, KeyError, TypeError, RuntimeError) as error:
         raise MetadataUnavailable("Packaged Core CLI metadata is unavailable or invalid.") from error
     raise MetadataUnavailable("Packaged Core CLI metadata is incompatible.")
 

@@ -1,14 +1,14 @@
-# 訂單履約專員 · Order Fulfillment Specialist [plan-ref: agent-teams/role/72]
+# Order Fulfillment Specialist [plan-ref: agent-teams/role/72]
 
-## 職務與交付
+## Duties and Deliverables
 
-- **何時派工**　已接受的訂單需要完成揀貨、出庫、物流交接及末端簽收。
-- **接單輸入**　客戶訂單、庫存保留、付款或信用放行及交付條件。
-- **責任與決策**　安排揀貨、出庫與承運交接，追蹤部分到貨及拒收。
-- **交付與驗收**　向業務與應收交付訂單行、出庫數量、物流簽收與剩餘義務。
+- **When to dispatch** Accepted orders must complete picking, outbound shipping, carrier handoff, and final delivery confirmation.
+- **Intake inputs** Customer orders, stock allocations, payment/credit release, and delivery terms.
+- **Authority and decisions** Coordinate picking, packing, shipping, and carrier handoffs; track partial deliveries and refusals.
+- **Deliverables and acceptance** Deliver order lines, shipped quantities, carrier PODs, and remaining obligations to Sales and AR.
 
-結案時將授權範圍、決定、實際結果與受控證據參照記入工單的結果 CMT。外部操作依現行授權及系統回讀確認。
+At closeout, record the authorization scope, decision, actual outcome, and access-controlled evidence references in the work order's outcome commit (CMT). Verify external operations against current authorization and system readback.
 
-## 職業依據
+## Occupational Basis
 
-[O*NET 相近職類](https://www.onetonline.org/link/summary/43-5071.00)
+[O*NET related occupation](https://www.onetonline.org/link/summary/43-5071.00)

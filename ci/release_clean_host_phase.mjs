@@ -2381,9 +2381,15 @@ async function configureApt(config, root, recorder, suite = config.endpoints.apt
   }
 }
 
-function aptContext(row, version, recorder, upgrade = false, candidateStage = null) {
+function aptContext(row, version, recorder, upgrade = false, candidateStage = null, componentVersions = null) {
   const packageName = row.lifecycle === "standalone-runner" ? "ait-runner" : "ait-native";
-  const expectedVersion = debianVersion(version);
+  const packageVersion = packageName === "ait-runner"
+    ? (typeof componentVersions?.["ait-runner"] === "string" && componentVersions["ait-runner"]
+      ? componentVersions["ait-runner"].replace(/rc([1-9]\d*)$/, "-rc.$1")
+      : version)
+    : version;
+  const expectedVersion = debianVersion(packageVersion);
+  const familyDebianVersion = debianVersion(version);
   const architecture = row.architecture === "arm64" ? "arm64" : "amd64";
   const selector = candidateStage
     ? localCandidateAsset(
@@ -2398,9 +2404,9 @@ function aptContext(row, version, recorder, upgrade = false, candidateStage = nu
         candidateStage
           ? localCandidateAsset(
               candidateStage,
-              `ait-native_${expectedVersion}_${architecture}.deb`,
+              `ait-native_${familyDebianVersion}_${architecture}.deb`,
             )
-          : `ait-native=${expectedVersion}`,
+          : `ait-native=${familyDebianVersion}`,
         selector,
       ]
     : [selector];
@@ -3044,19 +3050,32 @@ function assertInstalledOrigin(context, row) {
   }
 }
 
-function exactContextVersion(context, row, version, recorder) {
+export function expectedComponentVersion(component, fallbackVersion, componentVersions = null) {
+  if (!componentVersions || typeof componentVersions !== "object") return fallbackVersion;
+  const repo = component === "ait" ? "ait-core" : component;
+  const resolved = componentVersions[component] ?? componentVersions[repo];
+  if (typeof resolved !== "string" || !resolved) return fallbackVersion;
+  return resolved.replace(/rc([1-9]\d*)$/, "-rc.$1");
+}
+
+function exactContextVersion(context, row, version, recorder, componentVersions = null) {
   if (row.channel === "oci") {
     context.exactVersion();
     return;
   }
+  const aitExpected = row.channel === "pypi"
+    ? expectedComponentVersion("ait-python", version, componentVersions)
+    : row.channel === "npm"
+      ? expectedComponentVersion("ait-node", version, componentVersions)
+      : expectedComponentVersion("ait", version, componentVersions);
   if (context.ait) {
-    exactVersion(recorder, context.ait, "ait", version);
+    exactVersion(recorder, context.ait, "ait", aitExpected);
   }
   if (context.server) {
-    exactVersion(recorder, context.server, "ait-server", version);
+    exactVersion(recorder, context.server, "ait-server", expectedComponentVersion("ait-server", version, componentVersions));
   }
   if (context.runner) {
-    exactVersion(recorder, context.runner, "ait-runner", version);
+    exactVersion(recorder, context.runner, "ait-runner", expectedComponentVersion("ait-runner", version, componentVersions));
   }
 }
 
@@ -3102,12 +3121,17 @@ async function installChannel({
   row,
   version,
   pythonVersion,
+  componentVersions = null,
   root,
   recorder,
   upgrade,
   candidate,
 }) {
   const candidateStage = candidate ? candidateRoot(status) : null;
+  const effectivePythonVersion = componentVersions?.["ait-python"] ?? pythonVersion;
+  const effectiveNodeVersion = expectedComponentVersion("ait-node", version, componentVersions);
+  const ociComponent = row.lifecycle === "standalone-server" ? "ait-server" : "ait-runner";
+  const effectiveOciVersion = expectedComponentVersion(ociComponent, version, componentVersions);
   switch (row.channel) {
     case "github":
       return githubContext(config, row, version, root, recorder, candidateStage);
@@ -3115,7 +3139,7 @@ async function installChannel({
       return pythonContext(
         recorder,
         path.join(root, "pypi-venv"),
-        pythonVersion,
+        effectivePythonVersion,
         upgrade,
         candidateStage,
       );
@@ -3123,14 +3147,14 @@ async function installChannel({
       return nodeContext(
         recorder,
         path.join(root, "npm-prefix"),
-        version,
+        effectiveNodeVersion,
         row,
         candidateStage,
       );
     case "homebrew":
       return homebrewContext(config, row, version, root, recorder, upgrade, candidateStage);
     case "apt":
-      return aptContext(row, version, recorder, upgrade, candidateStage);
+      return aptContext(row, version, recorder, upgrade, candidateStage, componentVersions);
     case "winget":
       return wingetContext(config, row, version, root, recorder, upgrade, candidateStage);
     case "oci":
@@ -3138,7 +3162,7 @@ async function installChannel({
         config,
         status,
         row,
-        version,
+        effectiveOciVersion,
         recorder,
         candidate,
         candidateStage,
@@ -3178,6 +3202,7 @@ async function executeInstall({ config, status, row, checks, recorder, root }) {
     row,
     version: config.release.version,
     pythonVersion: config.release.python_version,
+    componentVersions: config.component_versions ?? null,
     root,
     recorder,
     upgrade: false,
@@ -3186,7 +3211,7 @@ async function executeInstall({ config, status, row, checks, recorder, root }) {
   mark(checks, "candidate_install");
   assertInstalledOrigin(context, row);
   mark(checks, "installed_origin");
-  exactContextVersion(context, row, config.release.version, recorder);
+  exactContextVersion(context, row, config.release.version, recorder, config.component_versions ?? null);
   mark(checks, "command_version");
   if (row.channel === "oci") {
     mark(checks, "immutable_image_digest");
@@ -3288,12 +3313,13 @@ async function executeUpgrade({ options, config, status, row, checks, recorder, 
     row: priorRow,
     version: options["prior-version"],
     pythonVersion: options["prior-python-version"],
+    componentVersions: config.prior_component_versions ?? null,
     root: priorRoot,
     recorder,
     upgrade: false,
     candidate: false,
   });
-  exactContextVersion(prior, priorRow, options["prior-version"], recorder);
+  exactContextVersion(prior, priorRow, options["prior-version"], recorder, config.prior_component_versions ?? null);
   const priorManualFiles = row.channel === "github" ? captureManualPackageFiles(prior.origin) : [];
   exerciseBinding(prior, priorRow);
   mark(checks, "prior_exact_install");
@@ -3321,6 +3347,7 @@ async function executeUpgrade({ options, config, status, row, checks, recorder, 
     row,
     version: config.release.version,
     pythonVersion: config.release.python_version,
+    componentVersions: config.component_versions ?? null,
     root: candidateRoot,
     recorder,
     upgrade: !["github", "oci"].includes(row.channel),
@@ -3332,7 +3359,7 @@ async function executeUpgrade({ options, config, status, row, checks, recorder, 
   }
   assertInstalledOrigin(candidate, row);
   mark(checks, "installed_origin");
-  exactContextVersion(candidate, row, config.release.version, recorder);
+  exactContextVersion(candidate, row, config.release.version, recorder, config.component_versions ?? null);
   mark(checks, "command_version");
   if (row.channel === "oci") {
     mark(checks, "immutable_image_digest");
@@ -3421,7 +3448,7 @@ async function main() {
   await runPhase(options);
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((error) => {
     process.stderr.write(`${error.message}\n`);
     process.exit(error.exitCode ?? 70);

@@ -123,6 +123,26 @@ release_channel=$(jq -er '.release.channel' "${endpoint_config}")
 release_version=$(jq -er '.release.version' "${endpoint_config}")
 release_tag=$(jq -er '.release.tag' "${endpoint_config}")
 release_id=$(jq -er '.release.id' "${endpoint_config}")
+node_version=$(jq -er '.component_versions["ait-node"] // .release.version' "${endpoint_config}")
+python_version=$(jq -er '.component_versions["ait-python"] // .release.python_version' "${endpoint_config}")
+server_version=$(jq -er '.component_versions["ait-server"] // .release.version' "${endpoint_config}")
+runner_version=$(jq -er '.component_versions["ait-runner"] // .release.version' "${endpoint_config}")
+core_version=$(jq -er '.component_versions["ait-core"] // .release.version' "${endpoint_config}")
+node_binding_commit=$(node --input-type=module - "${repo_root}/ci/release_runner_dependency.mjs" "${endpoint_config}" <<'NODE'
+import { readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+const [modulePath, configPath] = process.argv.slice(2);
+const { canonicalCommitId, isBomCutoverVersion } = await import(pathToFileURL(modulePath));
+const { release } = JSON.parse(readFileSync(configPath, 'utf8'));
+if (isBomCutoverVersion(release.version)) {
+  const commit = canonicalCommitId(release.coordinator_commit ?? release.coordinator_snapshot);
+  if (!commit) throw new Error('npm publication requires the exact Core commit');
+  process.stdout.write(commit);
+}
+NODE
+)
+node_binding_key=binding_snapshot
+if [[ -n ${node_binding_commit} ]]; then node_binding_key=binding_commit; fi
 
 if [[ ${authority_mode} == protected ]]; then
   expected_protected_sha=$(jq -er '.protected_authorization.evidence_sha256' "${endpoint_config}")
@@ -327,7 +347,9 @@ npm_addon_platform() {
 
 validate_npm_payload_contract() {
   local contract=$1
-  jq -e --arg version "${release_version}" '
+  local expected_node_version=${node_version:-${release_version}}
+  jq -e --arg version "${expected_node_version}" \
+    --arg binding_key "${node_binding_key}" --arg binding_commit "${node_binding_commit}" '
     def expected_platforms: [
       {target: "aarch64-apple-darwin", os: "darwin", cpu: "arm64", libc: null},
       {target: "x86_64-apple-darwin", os: "darwin", cpu: "x64", libc: null},
@@ -345,14 +367,15 @@ validate_npm_payload_contract() {
       (expected_platforms | sort_by(.target)) and
     all(.payloads[];
       (keys | sort) == ([
-        "addon", "binding_repository", "binding_snapshot", "component",
+        "addon", "binding_repository", $binding_key, "component",
         "cpu", "libc", "license", "os", "package", "target", "version"
       ] | sort) and
       .component == "ait-node" and
       .package == ("@wa120/ait-native-" + .os + "-" + .cpu) and
       .version == $version and
       .binding_repository == "ait-core" and
-      (.binding_snapshot | test("^SNP-[0-9A-F]{12}$")) and
+      (if $binding_commit == "" then (.[$binding_key] | test("^(?:SNP|CMT)-[0-9A-F]{12}$"))
+       else .[$binding_key] == $binding_commit end) and
       .license == "Apache-2.0" and
       .addon == "native/ait_napi.node")
   ' "${contract}" >/dev/null
@@ -361,9 +384,10 @@ validate_npm_payload_contract() {
 validate_npm_package_archive() {
   local archive=$1
   local package_manifest=$2
+  local expected_node_version=${node_version:-${release_version}}
   local package_name target os cpu libc provenance contract
   package_name=$(jq -er '.name' "${package_manifest}")
-  if ! jq -e --arg version "${release_version}" '
+  if ! jq -e --arg version "${expected_node_version}" '
     .version == $version and
     .repository == {
       type: "git",
@@ -374,7 +398,7 @@ validate_npm_package_archive() {
     return 1
   fi
   if [[ ${package_name} == @wa120/ait-native ]]; then
-    if ! jq -e --arg version "${release_version}" \
+    if ! jq -e --arg version "${expected_node_version}" \
       --slurpfile config "${endpoint_config}" '
         ((has("os") or has("cpu") or has("libc") or has("aitNativeAddon")) | not) and
         (.optionalDependencies | keys | sort) ==
@@ -394,11 +418,12 @@ validate_npm_package_archive() {
     return 1
   fi
   if ! jq -e \
-    --arg version "${release_version}" \
+    --arg version "${expected_node_version}" \
     --arg target "${target}" \
     --arg os "${os}" \
     --arg cpu "${cpu}" \
-    --arg libc "${libc}" '
+    --arg libc "${libc}" \
+    --arg binding_key "${node_binding_key}" --arg binding_commit "${node_binding_commit}" '
       .version == $version and
       .os == [$os] and
       .cpu == [$cpu] and
@@ -410,19 +435,21 @@ validate_npm_package_archive() {
       .aitNativeAddon.libc == (if $libc == "none" then null else $libc end) and
       .aitNativeAddon.addon == "native/ait_napi.node" and
       .aitNativeAddon.binding_repository == "ait-core" and
-      (.aitNativeAddon.binding_snapshot | test("^SNP-[0-9A-F]{12}$"))
+      (.aitNativeAddon | if $binding_commit == "" then (.[$binding_key] | test("^(?:SNP|CMT)-[0-9A-F]{12}$"))
+        else .[$binding_key] == $binding_commit and (has("binding_snapshot") | not) end)
     ' "${package_manifest}" >/dev/null; then
     return 1
   fi
   provenance=${temporary_root}/npm-provenance-${package_name//\//_}.json
   tar -xOf "${archive}" package/provenance.json >"${provenance}"
   jq -e \
-    --arg version "${release_version}" \
+    --arg version "${expected_node_version}" \
     --arg package "${package_name}" \
     --arg target "${target}" \
     --arg os "${os}" \
     --arg cpu "${cpu}" \
-    --arg libc "${libc}" '
+    --arg libc "${libc}" \
+    --arg binding_key "${node_binding_key}" --arg binding_commit "${node_binding_commit}" '
       .schema == "ait.node.napi-platform-addon-provenance/v2" and
       .family_version == $version and
       .package == $package and
@@ -433,7 +460,8 @@ validate_npm_package_archive() {
       .component == "ait-node" and
       .package_source_repository == "ait-node" and
       .binding_repository == "ait-core" and
-      (.binding_snapshot | test("^SNP-[0-9A-F]{12}$")) and
+      (if $binding_commit == "" then (.[$binding_key] | test("^(?:SNP|CMT)-[0-9A-F]{12}$"))
+       else .[$binding_key] == $binding_commit and (has("binding_snapshot") | not) end) and
       .installed_path == "native/ait_napi.node"
     ' "${provenance}" >/dev/null
 }
@@ -697,9 +725,11 @@ for component in ait-server ait-runner; do
   case "${component}" in
     ait-server)
       repository=ait-server
+      component_version=${server_version}
       ;;
     ait-runner)
       repository=ait-runner
+      component_version=${runner_version}
       ;;
   esac
   for target_arch in \
@@ -725,7 +755,8 @@ for component in ait-server ait-runner; do
     --arg contract 'ait.release.oci-context/v1' \
     --arg component "${component}" \
     --arg release_id "${release_id}" \
-    --arg version "${release_version}" \
+    --arg version "${component_version}" \
+    --arg family_version "${release_version}" \
     --arg source_commit "$(jq -er '.release.source_commit' "${endpoint_config}")" \
     --arg dockerfile_frontend "$(jq -er '.endpoints.oci.dockerfile_frontend' "${endpoint_config}")" \
     --arg base_image "$(jq -er '.endpoints.oci.base_image' "${endpoint_config}")" \
@@ -736,6 +767,7 @@ for component in ait-server ait-runner; do
         component: $component,
         release_id: $release_id,
         version: $version,
+        family_version: $family_version,
         source_commit: $source_commit,
         dockerfile_frontend: $dockerfile_frontend,
         base_image: $base_image,

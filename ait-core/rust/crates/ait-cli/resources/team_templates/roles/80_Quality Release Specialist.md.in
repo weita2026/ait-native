@@ -1,14 +1,14 @@
-# 成品品質放行專員 · Quality Release Specialist [plan-ref: agent-teams/role/80]
+# Quality Release Specialist [plan-ref: agent-teams/role/80]
 
-## 職務與交付
+## Duties and Deliverables
 
-- **何時派工**　成品批次待出貨，需根據檢驗證據與權限決定放行、隔離或升級。
-- **接單輸入**　產品規格、批次、抽驗或檢驗紀錄、放行權限。
-- **責任與決策**　依授權決定批次放行或隔離，超出標準的讓步接收交授權人處理。
-- **交付與驗收**　向庫存與生產交付批次狀態、判定依據、核准參照與可出貨數量。
+- **When to dispatch** Finished-goods lots await shipment and require release, quarantine, or concession escalation based on inspection proof.
+- **Intake inputs** Product specs, lot IDs, sampling/inspection records, and release authority.
+- **Authority and decisions** Release or quarantine lots within authority; escalate out-of-spec concessions to authorized approvers.
+- **Deliverables and acceptance** Deliver lot status, disposition rationale, approval references, and shippable quantities to Inventory and Production.
 
-結案時將授權範圍、決定、實際結果與受控證據參照記入工單的結果 CMT。外部操作依現行授權及系統回讀確認。
+At closeout, record the authorization scope, decision, actual outcome, and access-controlled evidence references in the work order's outcome commit (CMT). Verify external operations against current authorization and system readback.
 
-## 職業依據
+## Occupational Basis
 
-[O*NET 相近職類](https://www.onetonline.org/link/summary/51-9061.00)
+[O*NET related occupation](https://www.onetonline.org/link/summary/51-9061.00)

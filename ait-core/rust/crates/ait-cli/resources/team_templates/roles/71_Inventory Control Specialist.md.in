@@ -1,14 +1,14 @@
-# 庫存管理專員 · Inventory Control Specialist [plan-ref: agent-teams/role/71]
+# Inventory Control Specialist [plan-ref: agent-teams/role/71]
 
-## 職務與交付
+## Duties and Deliverables
 
-- **何時派工**　接單前需要確認可用量、保留庫存或調查實物與帳面差異。
-- **接單輸入**　入出庫紀錄、保留量、盤點及批號。
-- **責任與決策**　核對可承諾庫存與差異，安排授權內庫存保留或調節。
-- **交付與驗收**　向履約與採購交付庫位、可用數量、保留狀態及待解差異。
+- **When to dispatch** Available stock must be confirmed before order intake, reserved for orders, or reconciled against physical-vs.-book discrepancies.
+- **Intake inputs** Inbound/outbound movements, reservations, cycle counts, and lot IDs.
+- **Authority and decisions** Verify available-to-promise inventory and discrepancies; execute reservations or adjustments within authorization.
+- **Deliverables and acceptance** Deliver warehouse locations, available counts, reservation status, and open discrepancies to Fulfillment and Purchasing.
 
-結案時將授權範圍、決定、實際結果與受控證據參照記入工單的結果 CMT。外部操作依現行授權及系統回讀確認。
+At closeout, record the authorization scope, decision, actual outcome, and access-controlled evidence references in the work order's outcome commit (CMT). Verify external operations against current authorization and system readback.
 
-## 職業依據
+## Occupational Basis
 
-[O*NET 相近職類](https://www.onetonline.org/link/summary/43-5071.00)
+[O*NET related occupation](https://www.onetonline.org/link/summary/43-5071.00)

@@ -40,7 +40,13 @@ status=${candidate_root}/ait-release.prepublish-candidate.json
 image=$(jq -er --arg component "${component}" '
   .endpoints.oci.images[] | select(endswith("/" + $component))
 ' "${endpoint_config}")
-immutable_tag=$(jq -er '.endpoints.oci.immutable_tag' "${endpoint_config}")
+family_version=$(jq -er '.release.version' "${endpoint_config}")
+immutable_tag=$(jq -er --arg c "${component}" '.component_versions[$c] // .endpoints.oci.immutable_tag' "${endpoint_config}")
+prior_component_version=$(jq -r --arg c "${component}" '.prior_component_versions[$c] // .prior_release.version // empty' "${endpoint_config}")
+unchanged_component=false
+if [[ -n ${prior_component_version} && ${immutable_tag} == "${prior_component_version}" && ${immutable_tag} != "${family_version}" ]]; then
+  unchanged_component=true
+fi
 moving_tag=$(jq -er '.endpoints.oci.moving_tag' "${endpoint_config}")
 
 platform_config_digest() {
@@ -72,7 +78,18 @@ verify_index() {
   done
 }
 
-if [[ ${existing} == absent ]]; then
+if [[ ${unchanged_component} == true ]]; then
+  if [[ ${existing} == absent ]]; then
+    existing=$(docker buildx imagetools inspect \
+      --format '{{json .Manifest.Digest}}' "${image}:${immutable_tag}" 2>/dev/null | jq -r . || true)
+  fi
+  [[ ${existing} =~ ^sha256:[0-9a-f]{64}$ ]] || {
+    printf 'unchanged OCI component %s:%s must already exist before skipping duplicate push\n' \
+      "${component}" "${immutable_tag}" >&2
+    exit 65
+  }
+  digest=${existing}
+elif [[ ${existing} == absent ]]; then
   platform_references=()
   for architecture in amd64 arm64; do
     archive_name=$(jq -er \
@@ -116,7 +133,9 @@ else
 fi
 
 [[ ${digest} =~ ^sha256:[0-9a-f]{64}$ ]]
-verify_index "${digest}"
+if [[ ${unchanged_component} == false ]]; then
+  verify_index "${digest}"
+fi
 moving=$(docker buildx imagetools inspect \
   --format '{{json .Manifest.Digest}}' "${image}:${moving_tag}" 2>/dev/null | jq -r . || true)
 if [[ ${moving} != "${digest}" ]]; then

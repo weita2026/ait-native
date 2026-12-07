@@ -314,3 +314,74 @@ fn generic_release_adapter_emits_independent_target_receipts_for_matrix_ci() {
         "portable"
     );
 }
+
+#[test]
+fn generic_release_adapter_resolves_dynamic_and_omitted_package_versions() {
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
+    for declared_version in [Some("$AIT_RELEASE_VERSION"), None] {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        run_json(root, &["init"]);
+        let mut package = serde_json::Map::from_iter([("name".to_string(), json!("adapter-dyn"))]);
+        if let Some(version) = declared_version {
+            package.insert("version".to_string(), json!(version));
+        }
+        let manifest = json!({
+            "schema": "ait.release.adapter/v1",
+            "package": Value::Object(package),
+            "components": [{
+                "id": "component",
+                "ecosystem": "rust-fixture",
+                "working_directory": ".",
+                "dependency_files": ["component.rs"],
+                "commands": {
+                    "test": [[rustc, "--version"]],
+                    "build": [[rustc, "component.rs", "-o", "component-bin"]]
+                },
+                "artifacts": [{
+                    "path": "component-bin",
+                    "kind": "native-test-binary"
+                }]
+            }]
+        });
+        fs::write(
+            root.join("ait-release.json"),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        fs::write(root.join("component.rs"), "fn main() {}\n").unwrap();
+        seed_adapter_snapshot(root, "dynamic version fixture");
+
+        let checked = run_json(
+            root,
+            &[
+                "release",
+                "adapter",
+                "check",
+                "--version",
+                env!("CARGO_PKG_VERSION"),
+            ],
+        );
+        assert_eq!(checked["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(checked["package_version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            checked["metadata"]["package"]["version"],
+            env!("CARGO_PKG_VERSION")
+        );
+        let built = run_json(
+            root,
+            &[
+                "release",
+                "adapter",
+                "build",
+                "--version",
+                env!("CARGO_PKG_VERSION"),
+            ],
+        );
+        assert_eq!(built["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(
+            built["metadata"]["package"]["version"],
+            env!("CARGO_PKG_VERSION")
+        );
+    }
+}

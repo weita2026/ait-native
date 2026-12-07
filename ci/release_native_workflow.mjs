@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { gzipSync, gunzipSync, inflateRawSync } from "node:zlib";
-import { nativeCommitId } from "./release_runner_dependency.mjs";
+import { isBomCutoverVersion, nativeCommitId } from "./release_runner_dependency.mjs";
 
 const SNAPSHOT = /^SNP-[0-9A-F]{12}$/;
 const COMMIT = /^CMT-[0-9A-F]{12}$/;
@@ -20,6 +20,7 @@ export const CLI_INVENTORY_PATHS = Object.freeze({
   python: "src/ait_python/_cli_metadata.json.gz",
 });
 export const CORE_CLI_CONFORMANCE_PATH = "rust/crates/ait-cli/tests/fixtures/cli_result_conformance.json";
+export const CLI_INVENTORY_VERSION_MARKER = "$CARGO_PKG_VERSION";
 const MAX_CLI_INVENTORY_BYTES = 32 * 1024 * 1024;
 const CLI_INVENTORY_UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
@@ -48,6 +49,7 @@ export function projectCoreCliInventoryVersion(text, from, to) {
   const metadata = JSON.parse(text);
   const control = metadata?.controls?.version;
   const result = control?.result;
+  const version = projectCliVersionValue(result, from, to);
   if (metadata?.schema !== "ait.language-cli-inventory/v1" ||
       metadata.source_path !== "rust/crates/ait-cli/src/main_app/cli_args.rs" ||
       !/^[0-9a-f]{64}$/.test(metadata.source_sha256 ?? "") ||
@@ -55,10 +57,10 @@ export function projectCoreCliInventoryVersion(text, from, to) {
       control?.exit_code !== 0 || result?.contract !== metadata.result_contract ||
       !["ait-cli-result/v1", "ait-cli-result/v2"].includes(result?.contract) ||
       result.command !== "version" || result.outcome !== "ok" || result.data?.program !== "ait" ||
-      ![from, to].includes(result.data.version)) {
+      version === null) {
     throw new Error("Core CLI inventory version authority differs");
   }
-  return projectVersionResult(text, metadata, result, to, "Core CLI inventory");
+  return projectVersionResult(text, metadata, result, version, "Core CLI inventory");
 }
 
 export function projectCoreCliConformanceVersion(text, from, to) {
@@ -67,14 +69,23 @@ export function projectCoreCliConformanceVersion(text, from, to) {
     conformance.vectors.filter(vector => vector?.id === "version" || vector?.kind === "version") : [];
   const [version] = versions;
   const result = version?.completion?.result;
+  const projectedVersion = projectCliVersionValue(result, from, to);
   if (conformance?.schema !== "ait.cli-result-conformance/v1" ||
       conformance.event_contract !== "ait-cli-event/v1" || conformance.result_contract !== "ait-cli-result/v2" ||
       versions.length !== 1 || version.id !== "version" || version.kind !== "version" || version.completion?.exit_code !== 0 ||
       result?.contract !== conformance.result_contract || result.command !== "version" ||
-      result.outcome !== "ok" || result.data?.program !== "ait" || ![from, to].includes(result.data.version)) {
+      result.outcome !== "ok" || result.data?.program !== "ait" || projectedVersion === null) {
     throw new Error("Core CLI conformance version authority differs");
   }
-  return projectVersionResult(text, conformance, result, to, "Core CLI conformance");
+  return projectVersionResult(text, conformance, result, projectedVersion, "Core CLI conformance");
+}
+
+function projectCliVersionValue(result, from, to) {
+  const version = result?.data?.version;
+  if ([from, to].includes(version)) return to;
+  if (version === CLI_INVENTORY_VERSION_MARKER && result.contract === "ait-cli-result/v2" &&
+      (isBomCutoverVersion(from) || isBomCutoverVersion(to))) return version;
+  return null;
 }
 
 function projectVersionResult(text, document, result, to, authorityName) {

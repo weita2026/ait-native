@@ -78,7 +78,7 @@ pub fn build_external_readiness_report(status: &ExternalStatusReport) -> Externa
             )),
             ExternalStatusState::Outdated => Some((
                 "external_materialization_outdated",
-                "external materialization does not match the lockfile snapshot",
+                "external materialization does not match the lockfile commit",
             )),
             ExternalStatusState::Materialized => None,
         };

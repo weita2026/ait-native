@@ -854,4 +854,49 @@ expect_failure extra-inventory-member node "${delta}" --repository "${fixture}" 
   --qualified-commit "${inventory_qualified}" --release-commit "$(git -C "${fixture}" rev-parse HEAD)"
 grep -F 'extra gzip data' "${temporary_root}/extra-inventory-member.stderr" >/dev/null
 
+# Mixed-version 1.2.2 -> 1.2.3 BOM with source_commit CMT- IDs and unchanged ait-server/ait-runner at 1.2.1
+bom_repo=${temporary_root}/bom-delta-repo
+mkdir -p "${bom_repo}/ci" "${bom_repo}/ait-core/rust/crates/ait-cli/tests/fixtures" "${bom_repo}/ait-runner" "${bom_repo}/ait-server" "${bom_repo}/ait-python/src/ait_python" "${bom_repo}/ait-node"
+git -C "${bom_repo}" init -q
+git -C "${bom_repo}" config user.name 'AIT pre-RC test'
+git -C "${bom_repo}" config user.email 'pre-rc@localhost'
+write_bom_delta_commit() {
+  local fam=$1 core=$2 py=$3 node=$4
+  jq -S -n --arg f "$fam" --arg c "$core" --arg p "$py" --arg n "$node" '
+    {
+      schema: "ait.release.family/v3",
+      family: { name: "ait-native", version: $f, channel: "stable", tag: ("v" + $f) },
+      components: [
+        {id:"ait",source_repository:"ait-core",source_commit:"CMT-111111111111",version_scheme:"component",version:$c},
+        {id:"ait-python",source_repository:"ait-python",source_commit:"CMT-222222222222",version_scheme:"component_pep440",version:$p},
+        {id:"ait-node",source_repository:"ait-node",source_commit:"CMT-333333333333",version_scheme:"component",version:$n},
+        {id:"ait-server",source_repository:"ait-server",source_commit:"CMT-444444444444",version_scheme:"component",version:"1.2.1"},
+        {id:"ait-runner",source_repository:"ait-runner",source_commit:"CMT-555555555555",version_scheme:"component",version:"1.2.1"}
+      ]
+    }' >"${bom_repo}/ait-release-family.json"
+  jq -S -n --arg f "$fam" '{schema:"ait.release.monorepo-source/v1",family_version:$f,family_tag:("v"+$f),subtrees:[{source_repository:"ait-core",source_snapshot:"SNP-111111111111"},{source_repository:"ait-python",source_snapshot:"SNP-222222222222"},{source_repository:"ait-node",source_snapshot:"SNP-333333333333"},{source_repository:"ait-server",source_snapshot:"SNP-444444444444"},{source_repository:"ait-runner",source_snapshot:"SNP-555555555555"}]}' >"${bom_repo}/ait-monorepo-source.json"
+  jq -S -n --arg f "$fam" '{version:$f}' >"${bom_repo}/ci/native_bootstrap_matrix.json"
+  jq -S -n --arg f "$fam" '{family_version:$f}' >"${bom_repo}/ci/release_repository_authorities.json"
+  printf 'version = "%s"\n' "${core}" >"${bom_repo}/ait-core/Cargo.toml"
+  printf 'version = "%s"\n' "${node}" >"${bom_repo}/ait-node/package.json"
+  printf 'version = "1.2.1"\n' >"${bom_repo}/ait-server/Cargo.toml"
+  printf 'version = "1.2.1"\n' >"${bom_repo}/ait-runner/Cargo.toml"
+  jq -n --arg v "${core}" '{schema:"ait.language-cli-inventory/v1",source_path:"rust/crates/ait-cli/src/main_app/cli_args.rs",source_sha256:("ab"*32),result_contract:"ait-cli-result/v2",commands:[],controls:{version:{exit_code:0,result:{command:"version",contract:"ait-cli-result/v2",data:{program:"ait",version:$v},outcome:"ok"}}}}' >"${bom_repo}/ait-core/rust/crates/ait-cli/tests/fixtures/language_cli_inventory.json"
+  printf '{"controls":{"version":{"result":{"command":"version","contract":"ait-cli-result/v2","data":{"program":"ait","version":"1.2.1"},"outcome":"ok"},"exit_code":0}},"schema":"ait.language-cli-inventory/v1","source_path":"rust/crates/ait-cli/src/main_app/cli_args.rs","source_sha256":"%s","result_contract":"ait-cli-result/v2","commands":[]}' "$(printf 'ab%.0s' {1..32})" | gzip -n -c >"${bom_repo}/ait-python/src/ait_python/_cli_metadata.json.gz"
+}
+write_bom_delta_commit 1.2.2 1.2.2 1.2.1 1.2.2
+git -C "${bom_repo}" add -A && git -C "${bom_repo}" commit -qm 'bom 1.2.2'
+bom_q=$(git -C "${bom_repo}" rev-parse HEAD)
+write_bom_delta_commit 1.2.3 1.2.3 1.2.1 1.2.3
+git -C "${bom_repo}" add -A && git -C "${bom_repo}" commit -qm 'bom 1.2.3'
+bom_r=$(git -C "${bom_repo}" rev-parse HEAD)
+node "${delta}" --repository "${bom_repo}" --qualified-commit "${bom_q}" --release-commit "${bom_r}" >/dev/null
+git -C "${bom_repo}" checkout -q "${bom_q}" -- .
+write_bom_delta_commit 1.2.3 1.2.3 1.2.1 1.2.3
+jq '.components[0] |= (del(.source_commit) + {source_snapshot: "SNP-111111111111"})' "${bom_repo}/ait-release-family.json" >"${bom_repo}/fam.tmp"
+mv "${bom_repo}/fam.tmp" "${bom_repo}/ait-release-family.json"
+cp "${bom_repo}/ait-release-family.json" "${bom_repo}/ait-core/ait-release-family.json"
+git -C "${bom_repo}" add -A && git -C "${bom_repo}" commit -qm 'bom snp reject'
+expect_failure bom-delta-snp node "${delta}" --repository "${bom_repo}" --qualified-commit "${bom_q}" --release-commit "$(git -C "${bom_repo}" rev-parse HEAD)"
+
 printf 'pre-RC qualification contract: pass\n'

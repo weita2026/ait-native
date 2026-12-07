@@ -1,5 +1,6 @@
 """In-process Python bindings for the Rust-owned AIT runtime."""
 
+from ._version import resolve_version
 from .contract import LANGUAGE_BINDING_CONTRACT
 from .errors import NativeBridgeError, NativeProtocolError, NativeResolutionError
 from .runtime import NativeRuntime
@@ -12,4 +13,4 @@ __all__ = [
     "NativeRuntime",
 ]
 
-__version__ = "1.2.1"
+__version__ = resolve_version()

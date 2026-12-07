@@ -993,7 +993,7 @@ fn aggregate_correction_receipt_encoding_matches_server_digest_bytes() {
         "local_change_id": "C-01",
         "base_snapshot_id": "SNP-BASE",
         "revision_snapshot_id": "SNP-RECEIPT",
-        "summary": "修正\n\"review\"\\receipt",
+        "summary": crate::test_text::text("unicode_review_summary"),
         "snapshots": [{"snapshot_id":"SNP-RECEIPT","created_at_s":1792052112_i64}]
     }]);
     let cli_bytes = crate::json_support::encode_value_to_vec(&entries, "receipt").unwrap();

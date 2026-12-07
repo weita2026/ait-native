@@ -264,6 +264,20 @@ pub(super) fn ensure_with_host(
     {
         return Err("Pending candidate belongs to another native store; no session changed".into());
     }
+    if before.session.is_empty()
+        && candidate.as_deref() == Some("")
+        && loaded.is_null()
+        && !retired_path.exists()
+        && saved
+            == json!({"version":1,"expected_session":"","role_index":role_index,"revision":role.revision,"phase":"created"})
+        && receipt_write_interval([&host_path, &request_path, &pending]).is_some_and(|writes| {
+            host.confirms_pre_start_rejection(&root, index, role_index, writes)
+        })
+    {
+        // Keep the old evidence on disk until preflight passes. The existing
+        // start callback replaces it with this attempt's freshly written fence.
+        candidate = None;
+    }
     let archive_pending = !saved["archived_reviewer_name"].is_null()
         && saved["session_id"].as_str() != Some(before.session.as_str());
     let recovery = if before.session.is_empty() {
@@ -354,6 +368,7 @@ pub(super) fn ensure_with_host(
         }
 
         verify(repo, index, &before, &role)?;
+        host.verify_reuse_project(&before.session, &root)?;
         let completed_assignment = saved["phase"] == "loaded"
             && saved["session_id"] == before.session
             && saved["role_index"] == role_index
@@ -422,14 +437,17 @@ pub(super) fn ensure_with_host(
         }
         id
     } else {
-        verify(repo, index, &before, &role)?;
-        fence(&host_path, &host.recovery_scope()?)?;
-        fence(&request_path, &request.to_string())?;
-        fence(&pending, "")?;
+        let host_scope = host.recovery_scope()?;
+        let mut begin = || {
+            verify(repo, index, &before, &role)?;
+            fence(&host_path, &host_scope)?;
+            fence(&request_path, &request.to_string())?;
+            fence(&pending, "")
+        };
         if let Some(project) = &archived_project {
-            host.create_archived_reviewer(&root, project)?
+            host.create_archived_reviewer(&root, project, &mut begin)?
         } else {
-            host.create(&root, &title, "", &mut |id| fence(&pending, id))?
+            host.create(&root, &title, "", &mut begin, &mut |id| fence(&pending, id))?
         }
     };
     if id == before.session || fs::read_to_string(&retired_path).ok().as_deref() == Some(&id) {
@@ -508,6 +526,27 @@ pub(super) fn ensure_with_host(
     Ok(
         json!({"status":"ready","action":if recovering || retired.is_some(){"recovered"}else if prepared{"completed_pending"}else{"created"},"agent_index":index,"name":before.name,"title":title,"session_id":id,"role_index":role_index,"role_revision_index":role.revision,"binding_updated":true,"work_started":false}),
     )
+}
+
+fn receipt_write_interval(
+    paths: [&Path; 3],
+) -> Option<(std::time::SystemTime, std::time::SystemTime)> {
+    let writes = paths
+        .into_iter()
+        .map(|path| {
+            let entry = fs::symlink_metadata(path).ok()?;
+            if !entry.is_file() {
+                return None;
+            }
+            let created = entry.created().ok()?;
+            let modified = entry.modified().ok()?;
+            (created <= modified).then_some((created, modified))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((
+        writes.iter().map(|(created, _)| *created).min()?,
+        writes.iter().map(|(_, modified)| *modified).max()?,
+    ))
 }
 
 pub(super) fn reload_one(

@@ -2,6 +2,10 @@
 pub mod commit_identity;
 
 #[cfg(test)]
+#[path = "../../../test_text.rs"]
+pub(crate) mod test_text;
+
+#[cfg(test)]
 #[path = "../../../test_support.rs"]
 mod workspace_test_support;
 

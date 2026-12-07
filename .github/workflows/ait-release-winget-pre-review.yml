@@ -12,6 +12,11 @@ on:
         description: Base64 JSON mapping the three manifest filenames to their exact base64 bytes
         required: true
         type: string
+      component_versions_json:
+        description: Optional JSON mapping ait, ait-server, and ait-runner to expected component versions
+        required: false
+        default: ''
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -44,6 +49,7 @@ jobs:
           RELEASE_VERSION: ${{ inputs.version }}
           RELEASE_ID: ${{ inputs.release_id }}
           MANIFESTS_B64: ${{ inputs.manifests_b64 }}
+          COMPONENT_VERSIONS_JSON: ${{ inputs.component_versions_json }}
           INSTALL_ARCH: ${{ matrix.architecture }}
         run: ./ci/release_winget_pre_review.ps1
       - name: Preserve pre-review evidence and errors

@@ -1,14 +1,14 @@
-# 保險核保人員 · Insurance Underwriter [plan-ref: agent-teams/role/75]
+# Insurance Underwriter [plan-ref: agent-teams/role/75]
 
-## 職務與交付
+## Duties and Deliverables
 
-- **何時派工**　收到新投保申請，需要依商品政策提出承保條件或補件要求。
-- **接單輸入**　投保資料、適用商品、核保政策及授權層級。
-- **責任與決策**　依保單規則提出風險評估與承保條件，例外送獲授權人員審定。
-- **交付與驗收**　向保單作業交付條件、依據、待補件與授權決定參照。
+- **When to dispatch** New policy applications require risk assessment, underwriting terms, or supporting-document requests per product rules.
+- **Intake inputs** Application data, product terms, underwriting guidelines, and authority tiers.
+- **Authority and decisions** Evaluate risk and propose underwriting terms under policy rules; route exceptions to authorized approvers.
+- **Deliverables and acceptance** Deliver terms, rationale, missing items, and approval references to policy operations.
 
-結案時將授權範圍、決定、實際結果與受控證據參照記入工單的結果 CMT。外部操作依現行授權及系統回讀確認。
+At closeout, record the authorization scope, decision, actual outcome, and access-controlled evidence references in the work order's outcome commit (CMT). Verify external operations against current authorization and system readback.
 
-## 職業依據
+## Occupational Basis
 
-[O*NET 相近職類](https://www.onetonline.org/link/summary/13-2053.00)
+[O*NET related occupation](https://www.onetonline.org/link/summary/13-2053.00)

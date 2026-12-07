@@ -1,9 +1,12 @@
 # Agent Teams Compact Reference
 
-Status: **1.2.1 development target**; published stable is **1.2.0**.
+Catalog: [ait-core Rust Documentation Registry](../engineering_plan.md#canonical-rust-reference-registry).
+Status: published stable **1.2.1** (2026-12-04); per-channel availability follows [distribution.md](../distribution.md) and [product.md](../product.md#product-and-release-identity).
 Setup: run `ait init`, then use the Teams configuration commands below.
 
 See the [default team](../industries/0_default.md) for the existing software workflow. The [company role catalog](../company_roles/README.md) lists additional numbered repository roles.
+
+Constitution ([plan.md §6](../plan.md#6-product-layers), Multi-Agent Layer): Agent Teams governs PM-controlled cross-session communication with lightweight message transfer across two modes—work-order mode (tracked sprint/Task work orders) and non-work-order mode (basic task delivery)—while peer multi-agent mutual communication scenarios are defined by industry rules ([industries/](../industries/)).
 
 ## Enable and retain
 
@@ -21,8 +24,15 @@ ait config set --agent-teams disabled
 Initial setup without session bindings or unfinished preparation prepares
 repository roles and Newton through the native session host. If activation is
 offered, follow its app actions and acknowledgment in that same conversation.
-Existing init/enable, including re-enable after disabled, synchronizes assets
-and preserves every established binding without opening the session host.
+Already-configured repositories (with any bound session, or a non-empty pool and
+live local Plans for baseline roles `0..=3`) skip asset re-initialization on
+`init` and re-enable—preserving `agents.bin`, `docs/roles/*.md`, Plan revisions,
+`.role-loaded` receipts and existing bindings without opening another
+provider's host—while still running caller preservation and activation for the
+calling provider. When role synchronization runs, customized local roles win
+and never block initialization, industry deployment or acknowledgment; conflicting
+default upgrades keep the local Markdown untouched and advance
+`role-defaults` provenance.
 Archived, missing and unknown sessions remain bindings. Unfinished activation
 and creation state is also preserved; unbound baseline slots alone do not
 prevent initial setup.
@@ -36,6 +46,43 @@ work needs them; Reviewer preparation requires server registration.
 Disabling preserves sessions, bindings, role history and unfinished Tasks.
 Existing work keeps its ownership and gates until explicit handoff. Sprint
 binding and operation scope remain independent.
+
+## Contacts capacity, roles, and cross-provider scope
+
+- **Dispatchable contacts pool (`100` seats):** fresh repositories initialize **100 default reserve seats (`agent_index` `0..99`)** per [agent_pool_roster.md](../agent_pool_roster.md) (`0` Newton coordinator, `1` Einstein reviewer, and `98` reserve seats `2..99`). Initialization never pre-opens sessions; seats bind roles and native sessions strictly on demand, and multiple seats may share the same role for separate products, clients, or regions.
+- **Industry and role catalogs (`9` industry IDs, `82` roles):** ships **8 industry profiles (`1..8`) plus 1 AIT default team (`0`) = 9 stable industry IDs** ([industries/README.md](../industries/README.md)) and **82 numbered role templates (`0..81`)** ([roles/](../roles/)): 80 cross-industry business roles plus 2 dedicated software-workflow roles (`1 Developer`, `2 Reviewer`), indexed in [company_roles/README.md](../company_roles/README.md).
+- **Cross-provider interoperability (`4` native providers):** one repository contacts roster can mix seats across **4 native session providers** (`SessionProvider`, selected strictly by exact native executable name; see [provider_session_transport.md](./provider_session_transport.md)):
+  1. `codex` — Codex App / CLI native session and queue delivery
+  2. `claude` — Claude Desktop (`SendMessage`) / CLI bridge
+  3. `opencode` — OpenCode native session integration
+  4. `gemini` — Google Antigravity Desktop / `agy` (`agentapi` and Desktop sidecar bridge)
+  Each sender reads its own `ait team contacts` and follows the recipient's `delivery` action; the four-provider matrix spans 4×3 = 12 ordered cross-provider directions (with qualification boundaries documented under `## Gemini delivery`).
+- **Why `ait-native` adapts across these dimensions:** repository work, industry profiles, and role rules live as domain-neutral Markdown Plans in Binary DB; `--industry` parses starter roles straight from synced Markdown without schema or CLI changes; physical seats (`0..99`) stay decoupled from roles and idle processes with revision-tracked role delivery (`loaded_role_revision_index`); and cross-session routing uses each host's native interface directly without wrapper daemons or bundled models ([engineering_plan.md §4](../engineering_plan.md#why-ait-native-architecture-adapts-across-industries-roles-and-providers)).
+
+## Industry selection and per-industry role configuration
+
+```bash
+ait config set --industry <0..8>
+ait config unset industry
+```
+
+Selecting any valid industry ID (`0..8`) enables `agent_teams: true` (rejecting `--agent-teams disabled`), deploys and syncs `docs/industries/` and `docs/roles/` while preserving repository-local customizations, and parses the selected profile's starter-role declaration (see `industry_profile.rs`). For IDs `1..8`, `deploy_industry_sessions` automatically inspects `ait team contacts`, reuses any active bound seat already holding each starter role, allocates unbound seats from the 100-seat pool (`seat 1` for role `2 Reviewer`, seats `2..99` for other roles), prepares their native sessions, and delivers their synced role Plans (`work_started: false`).
+
+Re-running the same industry fills only missing starter seats. Switching industries retains existing sessions and active work orders. `ait config unset industry` returns to ID `0` while keeping Agent Teams enabled. Cross-industry finance, sales-to-cash, HR, legal, and engineering-capacity tasks can also pull any of the 82 roles via [company_roles/README.md](../company_roles/README.md).
+
+| ID | Industry profile | Auto-loaded starter roles (initial setup) | On-demand roles (added per work order) | Primary dispatch & audit / review |
+| ---: | --- | --- | --- | --- |
+| `0` | [AIT Default Team](../industries/0_default.md) (`0_default.md`) | Baseline 4 seats: `0 Project Manager`, `1 Developer`, `2 Reviewer`, `3 Product Manager` | Any role `4..81` from [company_roles/README.md](../company_roles/README.md) | `1 Developer` → `2 Reviewer` (existing AIT software workflow) |
+| `1` | [Manufacturing](../industries/1_manufacturing.md) (`1_manufacturing.md`) | `56 Production Planner`, `55 Process Engineer` (optional `0` Newton coordinator) | `78 Production Supervisor`, `79 Maintenance Planner`, `80 Quality Release Specialist`, `71 Inventory Control Specialist`, `54 Supplier Quality Engineer`, `49 Buyer`, `57 Receiving Clerk`, `48 Accounts Payable Accountant` | `56` / `55` → `78 Production Supervisor` |
+| `2` | [Wholesale & Retail](../industries/2_retail.md) (`2_retail.md`) | `6 Operations Manager`, `49 Buyer` (optional `0`) | `73 Merchandising Manager`, `71 Inventory Control Specialist`, `72 Order Fulfillment Specialist`, `74 Returns Coordinator`, `66 Accounts Receivable Accountant`, `57 Receiving Clerk`, `37 Growth Analyst`, `48 Accounts Payable Accountant` | `6` → designated independent supervisor; `49` → `6 Operations Manager` |
+| `3` | [Software & IT Services](../industries/3_software.md) (`3_software.md`) | `3 Product Manager`, `1 Developer` (optional `0`) | `69 Engineering Director`, `68 IT Systems Administrator`, `2 Reviewer`, `28 Site Reliability Engineer`, `32 Release Manager` | `1 Developer` → `2 Reviewer` (native software review) |
+| `4` | [Finance & Insurance](../industries/4_finance.md) (`4_finance.md`) | `7 Business Operations Analyst`, `53 Compliance and Privacy Specialist` (optional `0`; when specific insurance/credit work is stated, prepare `75`, `76`, or `77` directly) | `62 Finance Director`, `65 Compliance Manager`, `75 Insurance Underwriter`, `76 Claims Examiner`, `77 Credit Risk Analyst`, `47 Financial Analyst`, `26 Data Analyst`, `30 Quality Auditor` | `7` → `6 Operations Manager`; `53` → designated independent supervisor |
+| `5` | [Professional & Technical Services](../industries/5_professional-services.md) (`5_professional-services.md`) | `40 Account Manager`, `44 Delivery Manager` (optional `0`) | `63 Sales Director`, `64 Legal Counsel`, `66 Accounts Receivable Accountant`, `10 Business Analyst`, `43 Implementation Consultant`, `52 Legal Researcher` | `40` → `44 Delivery Manager`; `44` → designated independent supervisor |
+| `6` | [Transportation & Warehousing](../industries/6_logistics.md) (`6_logistics.md`) | `6 Operations Manager`, `57 Receiving Clerk` (optional `0`) | `71 Inventory Control Specialist`, `72 Order Fulfillment Specialist`, `70 Transportation Dispatcher`, `10 Business Analyst`, `45 Customer Success Manager`, `55 Process Engineer` | `6` → designated independent supervisor; `57` → `6 Operations Manager` |
+| `7` | [Media & Publishing](../industries/7_media.md) (`7_media.md`) | `36 Content Marketing Manager`, `38 Community Manager` (optional `0`) | `81 Managing Editor`, `20 Localization Editor`, `35 Brand Manager`, `18 Content Designer` | `36` / `38` → `60 Marketing Manager` |
+| `8` | [Scientific Research Services](../industries/8_research.md) (`8_research.md`) | `14 Research Scientist`, `15 Statistician` (optional `0`) | `25 Data Engineer`, `19 Technical Writer`, `30 Quality Auditor` | `14` / `15` → designated independent research supervisor |
+
+For business work orders (`1..8`), the primary role closes locally and the designated authorized supervisor audits the raw output (see [work-orders.md](../company_roles/work-orders.md)); audit never replaces payment, release, or statutory sign-off. Software changes (`0` and `3`) retain independent `1 Developer` / `2 Reviewer` candidate review.
 
 ## Read contacts
 
@@ -56,10 +103,15 @@ nonempty session bindings; none counts running work. Members expose `agent_index
 Unbound, archived, missing, mismatch and unknown observations are not usable
 session proof. Native `available` can include `notLoaded`.
 
-Contacts resolves the selected repository's local roster. It has no
-cross-repository query or external-contact registration. Use its generated
-`delivery` action for the actual sending provider; changing cwd does not move an
-OpenCode session out of its original native project/repository.
+Contacts resolves the selected repository's local roster; roster storage,
+bindings, activation, and acting-identity attribution remain strictly
+repository-local with no external contact registry or message bus. Verified local
+callers across all four providers (`codex`, `claude`, `opencode`, and `gemini`)
+can run read-only `ait team contacts` against another repository to obtain peer
+`delivery` actions, while cross-project Gemini → Gemini remains `unavailable`
+under Antigravity's project-isolation boundary (`rpc PermissionDenied`). Use each
+returned `delivery` action for the actual sending provider; changing cwd does not
+move an OpenCode session out of its original native project/repository.
 
 For desktop running/idle status, use the desktop `list_threads` tool and match
 the assigned session and host IDs. Contacts does not authoritatively describe
@@ -123,7 +175,10 @@ conversation. Follow any activation instructions in the same conversation.
 Run `ait team contacts` and verify the intended member has provider `gemini`
 and the expected session ID. Existing teams retain their bindings.
 A bound Gemini PM can prepare additional member conversations in the same
-project. Formal Gemini Reviewer identity is still deferred.
+project. Verified Gemini calling sessions (across any active bound role) resolve
+their bound Agent name automatically for workflow finish and code review
+submission, falling back to configured AIT `user_name` (`reviewer_kind: "bot"`)
+when unbound.
 
 Each sender reads its own `ait team contacts`, selects the recipient, and
 follows the returned `delivery.instructions` when present. Within

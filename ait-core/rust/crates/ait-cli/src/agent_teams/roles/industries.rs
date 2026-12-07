@@ -400,19 +400,26 @@ mod tests {
                 .join("docs/roles/61_Marketing Campaign Manager.md"),
         )
         .unwrap();
-        assert!(campaign.contains("## 專案業務範圍\n"));
+        assert!(campaign.contains("## Project Business Scope\n"));
         assert!(!campaign.contains("AIT Native"));
-        assert!(!campaign.contains("## 本專案指派"));
+        assert!(!campaign.contains("## Project Assignment"));
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs");
         if source.join("industries").is_dir() {
             for (name, body) in &crate::industry_templates::references().unwrap() {
                 assert_eq!(fs::read_to_string(source.join(name)).unwrap(), *body);
             }
             for (name, body) in &crate::industry_templates::catalog().unwrap() {
-                assert_eq!(
-                    fs::read_to_string(source.join("company_roles").join(name)).unwrap(),
-                    *body
-                );
+                let local = fs::read_to_string(source.join("company_roles").join(name)).unwrap();
+                if *name == "work-orders.md" {
+                    // Canonical ait-core retains its Constitution [plan.md §6] customization.
+                    let constitution_paragraph = "\n\nUnder Constitution [plan.md §6](../plan.md#6-product-layers) (Multi-Agent Layer), PM governs cross-session multi-agent communication across two modes: formal work-order mode (tracked sprint/Task work orders governed below) and non-work-order mode (basic task delivery without a formal work order). Peer multi-agent mutual communication scenarios follow the active industry rules ([industries/](../industries/)).";
+                    assert_eq!(local.lines().next(), body.lines().next());
+                    assert!(local.contains(constitution_paragraph));
+                    assert!(!body.contains("../plan.md"));
+                    assert_eq!(local.replacen(constitution_paragraph, "", 1), *body);
+                } else {
+                    assert_eq!(local, *body);
+                }
             }
             for (name, body) in &crate::industry_templates::profiles().unwrap() {
                 assert_eq!(
@@ -428,10 +435,10 @@ mod tests {
                     *body
                 );
                 for field in [
-                    "**何時派工**",
-                    "**接單輸入**",
-                    "**責任與決策**",
-                    "**交付與驗收**",
+                    "**When to dispatch**",
+                    "**Intake inputs**",
+                    "**Authority and decisions**",
+                    "**Deliverables and acceptance**",
                 ] {
                     assert!(
                         body.contains(field),
@@ -441,11 +448,25 @@ mod tests {
                 if *name == "61_Marketing Campaign Manager.md" {
                     // The canonical repository owns a local assignment, not a seed.
                     assert!(local.contains("AIT Native"));
-                    assert!(local.contains("## 本專案指派"));
-                    assert!(body.contains("## 專案業務範圍\n"));
+                    assert!(local.contains("## Project Assignment"));
+                    assert!(body.contains("## Project Business Scope\n"));
                     assert!(!body.contains("AIT Native"));
-                    assert!(!body.contains("## 本專案指派"));
+                    assert!(!body.contains("## Project Assignment"));
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn embedded_team_templates_contain_zero_cjk_characters() {
+        let documents = crate::team_template_resources::all_documents().unwrap();
+        assert_eq!(documents.len(), 96);
+        for (path, body) in documents {
+            if let Some(ch) = body
+                .chars()
+                .find(|ch| (0x4E00..=0x9FFF).contains(&u32::from(*ch)))
+            {
+                panic!("embedded template {path} still contains CJK character {ch:?}");
             }
         }
     }
@@ -479,14 +500,16 @@ mod tests {
             .unwrap();
         let starters = media
             .lines()
-            .find(|line| line.contains("首次部署準備"))
+            .find(|line| line.contains("Initial deployment:"))
             .unwrap();
         assert!(starters.contains("../roles/36_Content%20Marketing%20Manager.md"));
         assert!(starters.contains("../roles/38_Community%20Manager.md"));
         assert!(!starters.contains("../roles/18_Content%20Designer.md"));
-        assert!(media.contains("數位產品介面文字與錯誤提示"));
+        assert!(media.contains("digital product UI copy and error messages"));
         assert!(media.contains("../roles/18_Content%20Designer.md"));
-        assert!(media.contains("新聞採編、出版選題及定稿需要專案指定編輯主責"));
+        assert!(
+            media.contains("News reporting, editorial commissioning, and final publication require an assigned managing editor.")
+        );
     }
 
     #[test]

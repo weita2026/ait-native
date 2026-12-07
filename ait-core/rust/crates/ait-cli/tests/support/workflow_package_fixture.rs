@@ -121,6 +121,7 @@ pub struct RemoteState {
     pub reprepare_requests: Vec<usize>,
     pub lose_reprepare_response: bool,
     pub reprepare_response_override: Option<JsonValue>,
+    pub expected_reviewer: &'static str,
 }
 
 fn assert_package_request_identity(actual: &JsonValue, batch: &Batch) {
@@ -274,7 +275,7 @@ fn response(
             );
         } else {
             assert_eq!(operation, "review");
-            assert_eq!(payload["reviewer"], "Faraday");
+            assert_eq!(payload["reviewer"], state.expected_reviewer);
             assert_eq!(payload["reviewer_kind"], "bot");
             assert!(matches!(
                 payload["action"].as_str(),
@@ -607,6 +608,7 @@ impl Fixture {
             reprepare_requests: Vec::new(),
             lose_reprepare_response: false,
             reprepare_response_override: None,
+            expected_reviewer: "Faraday",
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let shared = state.clone();

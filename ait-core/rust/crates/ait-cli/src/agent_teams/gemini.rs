@@ -487,6 +487,17 @@ fn verify_project_placement(
 }
 
 pub(crate) fn caller(probe: &dyn GeminiProbe, root: &Path) -> Result<Option<Caller>, String> {
+    caller_with_repo_scope(probe, Some(root))
+}
+
+pub(crate) fn caller_for_contacts(probe: &dyn GeminiProbe) -> Result<Option<Caller>, String> {
+    caller_with_repo_scope(probe, None)
+}
+
+fn caller_with_repo_scope(
+    probe: &dyn GeminiProbe,
+    target_root: Option<&Path>,
+) -> Result<Option<Caller>, String> {
     if !claimed(|key| probe.env(key)) {
         return Ok(None);
     }
@@ -515,19 +526,26 @@ pub(crate) fn caller(probe: &dyn GeminiProbe, root: &Path) -> Result<Option<Call
         .env("ANTIGRAVITY_PROJECT_ID")
         .filter(|p| !p.is_empty())
         .ok_or_else(|| unsupported("ANTIGRAVITY_PROJECT_ID is missing"))?;
-
-    let cwd = probe
-        .current_dir()
-        .map_err(|e| unsupported(&format!("cannot inspect cwd: {e}")))?;
-    let cwd_matches = RepoRuntime::discover_from_path(&cwd)
-        .map(|discovered| same_dir(&discovered.authoritative_repo_root(), root))
-        .unwrap_or_else(|_| same_dir(&cwd, root));
-    if !cwd_matches {
+    if !safe_project_id(&project_id) {
         return Err(unsupported(
-            "the shell cwd is outside the assigned repository/worktree",
+            "ANTIGRAVITY_PROJECT_ID is not a valid project identifier",
         ));
     }
-    verify_project_placement(probe, &project_id, root)?;
+
+    if let Some(root) = target_root {
+        let cwd = probe
+            .current_dir()
+            .map_err(|e| unsupported(&format!("cannot inspect cwd: {e}")))?;
+        let cwd_matches = RepoRuntime::discover_from_path(&cwd)
+            .map(|discovered| same_dir(&discovered.authoritative_repo_root(), root))
+            .unwrap_or_else(|_| same_dir(&cwd, root));
+        if !cwd_matches {
+            return Err(unsupported(
+                "the shell cwd is outside the assigned repository/worktree",
+            ));
+        }
+        verify_project_placement(probe, &project_id, root)?;
+    }
 
     // Nearest provider ancestor must be Antigravity (`agy` / `Antigravity`).
     let mut executable = None;
@@ -590,6 +608,10 @@ pub(crate) fn caller(probe: &dyn GeminiProbe, root: &Path) -> Result<Option<Call
 
 pub(super) fn system_caller(root: &Path) -> Result<Option<Caller>, String> {
     caller(&SystemProbe, root)
+}
+
+pub(super) fn system_contacts_caller() -> Result<Option<Caller>, String> {
+    caller_for_contacts(&SystemProbe)
 }
 
 fn offer_path(root: &Path, index: u32) -> PathBuf {
@@ -1294,14 +1316,31 @@ pub(super) fn system_conversation_status(session_id: &str) -> Option<Conversatio
     http_get_conversation(&address, &csrf, session_id).ok()
 }
 
-fn host_app_data_dir(root: &Path, index: u64) -> Option<PathBuf> {
+struct HostScopeMetadata {
+    app_data_dir: PathBuf,
+    project_id: Option<String>,
+}
+
+fn host_metadata(root: &Path, index: u64) -> Option<HostScopeMetadata> {
     let text =
         fs::read_to_string(root.join(format!(".ait/team-session-bootstrap/agent-{index}.host")))
             .ok()?;
     let mut lines = text.lines().map(|line| line.trim_end_matches('\r'));
     let kind = lines.next()?;
     let app_data_dir = lines.next().filter(|dir| !dir.is_empty())?;
-    (kind == "antigravity").then(|| PathBuf::from(app_data_dir))
+    let project_id = lines
+        .next()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    (kind == "antigravity").then(|| HostScopeMetadata {
+        app_data_dir: PathBuf::from(app_data_dir),
+        project_id,
+    })
+}
+
+fn host_app_data_dir(root: &Path, index: u64) -> Option<PathBuf> {
+    host_metadata(root, index).map(|meta| meta.app_data_dir)
 }
 
 fn host_socket_path(root: &Path, index: u64) -> Option<PathBuf> {
@@ -1387,36 +1426,52 @@ pub(super) fn project_contacts_with_probes(
             member["host_status"] = json!("unknown");
         }
         let delivery = match caller {
-            ContactsCaller::Gemini(own) if *own == session => None,
+            ContactsCaller::Gemini { session: own, .. } if *own == session => None,
             ContactsCaller::Other => None,
             _ if target_unavailable => Some(json!({
                 "route": "unavailable",
                 "detail": "Target Antigravity conversation is archived or missing"
             })),
-            ContactsCaller::Gemini(_) => {
-                let agentapi = member["agent_index"]
+            ContactsCaller::Gemini {
+                project_id: caller_project_id,
+                ..
+            } => {
+                let host = member["agent_index"]
                     .as_u64()
-                    .and_then(|idx| host_app_data_dir(&root, idx))
-                    .or_else(|| fallback_app_data_dir.map(Path::to_path_buf))
-                    .map(|dir| dir.join("bin").join("agentapi"))
-                    .filter(|path| path.is_file());
-                if let Some(agentapi_path) = agentapi {
-                    Some(json!({
-                        "route": "antigravity_agentapi_send",
-                        "argv": [
-                            agentapi_path.to_string_lossy().as_ref(),
-                            "send-message",
-                            session,
-                            MESSAGE
-                        ],
-                        "placeholder": MESSAGE,
-                        "instructions": "Replace <message> in argv with your literal message argument and execute argv directly."
-                    }))
-                } else {
+                    .and_then(|idx| host_metadata(&root, idx));
+                let same_project = host
+                    .as_ref()
+                    .and_then(|meta| meta.project_id.as_deref())
+                    .is_some_and(|target_project_id| target_project_id == caller_project_id);
+                if !same_project {
                     Some(json!({
                         "route": "unavailable",
-                        "detail": "Antigravity agentapi executable is unavailable"
+                        "detail": "Target Antigravity conversation belongs to another project; native agentapi send-message enforces same-project isolation (rpc PermissionDenied)"
                     }))
+                } else {
+                    let agentapi = host
+                        .map(|meta| meta.app_data_dir)
+                        .or_else(|| fallback_app_data_dir.map(Path::to_path_buf))
+                        .map(|dir| dir.join("bin").join("agentapi"))
+                        .filter(|path| path.is_file());
+                    if let Some(agentapi_path) = agentapi {
+                        Some(json!({
+                            "route": "antigravity_agentapi_send",
+                            "argv": [
+                                agentapi_path.to_string_lossy().as_ref(),
+                                "send-message",
+                                session,
+                                MESSAGE
+                            ],
+                            "placeholder": MESSAGE,
+                            "instructions": "Replace <message> in argv with your literal message argument and execute argv directly."
+                        }))
+                    } else {
+                        Some(json!({
+                            "route": "unavailable",
+                            "detail": "Antigravity agentapi executable is unavailable"
+                        }))
+                    }
                 }
             }
             ContactsCaller::Codex(_) | ContactsCaller::Claude(_) | ContactsCaller::OpenCode(_) => {
@@ -1477,4 +1532,4 @@ pub(super) fn project_contacts_with_probes(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

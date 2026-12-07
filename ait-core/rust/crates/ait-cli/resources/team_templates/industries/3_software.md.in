@@ -1,23 +1,23 @@
-# 軟體及資訊服務業 [plan-ref: industries/software]
+# Software and Information Services [plan-ref: industries/software]
 
-常用說法包括軟體、SaaS、資訊服務。
+Common terms include software, SaaS, and information services.
 
-派工依下方專案配置，Newton（角色 0）為可選協調者。首次部署準備 [3 Product Manager](../roles/3_Product%20Manager.md) 與 [1 Developer](../roles/1_Developer.md)，用於定義產品需求並交付軟體變更。
+Dispatch follows the project configuration below; Newton (role 0) is an optional coordinator. Initial deployment: [3 Product Manager](../roles/3_Product%20Manager.md) and [1 Developer](../roles/1_Developer.md) to define product requirements and deliver software changes.
 
-| 有這項工作時 | 加入的職責 |
+| When This Work Occurs | Role to Add |
 |---|---|
-| 跨專案技術取捨與容量承諾 | [69 Engineering Director](../roles/69_Engineering%20Director.md) |
-| 到離職帳號與設備 | [68 IT Systems Administrator](../roles/68_IT%20Systems%20Administrator.md) |
-| 獨立審查候選變更 | [2 Reviewer](../roles/2_Reviewer.md) |
-| 服務可靠性事件 | [28 Site Reliability Engineer](../roles/28_Site%20Reliability%20Engineer.md) |
-| 版本發布 | [32 Release Manager](../roles/32_Release%20Manager.md) |
+| Cross-project technical trade-offs and capacity commitments | [69 Engineering Director](../roles/69_Engineering%20Director.md) |
+| Onboarding/offboarding accounts and devices | [68 IT Systems Administrator](../roles/68_IT%20Systems%20Administrator.md) |
+| Independent review of candidate changes | [2 Reviewer](../roles/2_Reviewer.md) |
+| Service reliability incidents | [28 Site Reliability Engineer](../roles/28_Site%20Reliability%20Engineer.md) |
+| Release publishing | [32 Release Manager](../roles/32_Release%20Manager.md) |
 
-候選審查依預設軟體流程交由獨立 Reviewer。
+Candidate review goes to an independent Reviewer under the default software workflow.
 
-## 派工與稽核
+## Dispatch and Audit
 
-| 工作類型 | 主責角色 ID | 稽核主管角色 ID | 派工責任 |
+| Work Type | Primary Owner Role ID | Audit Supervisor Role ID | Dispatch Responsibility |
 |---|---|---|---|
-| 軟體變更 | 1 Developer | 2 Reviewer | 0 Project Manager 或工單授權的直接指派 |
+| Software changes | 1 Developer | 2 Reviewer | 0 Project Manager or direct assignment authorized by work order |
 
-軟體 Developer 交付候選 CMT，獨立 Reviewer 執行審查及結案；保留既有原生審查規則。 詳見[公司工單規則](../company_roles/work-orders.md)。
+Software Developers deliver candidate commits (`CMT`), and independent Reviewers review and finish them; existing native review rules remain unchanged. See [company work-order rules](../company_roles/work-orders.md).

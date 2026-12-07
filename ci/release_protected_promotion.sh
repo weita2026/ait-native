@@ -140,6 +140,13 @@ require_regular_file() {
 
 write_native_family_record() {
   local source=$1 destination=$2
+  if [[ ${coordinator_key} == coordinator_commit ]]; then
+    jq -Se --arg commit "${coordinator_commit}" '
+      select(.commit_id == $commit and .branch == "main" and
+        (has("snapshot_id") or has("line") or has("line_name") | not))
+    ' "${source}" >"${destination}"
+    return
+  fi
   if ! jq -e 'has("commit_id") or has("branch") or has("branch_name")' "${source}" >/dev/null; then
     cp "${source}" "${destination}"
     return
@@ -247,13 +254,23 @@ if [[ ${actual_frozen_manifest_sha256} != "${AIT_RELEASE_FROZEN_MANIFEST_SHA256}
 fi
 native_records=${temporary_root}/native-family
 mkdir "${native_records}"
+coordinator_key=coordinator_snapshot
+coordinator_commit=CMT-${AIT_RELEASE_COORDINATOR_SNAPSHOT#SNP-}
+if jq -e 'has("coordinator_commit")' "${source_mapping}" >/dev/null; then
+  coordinator_key=coordinator_commit
+fi
 for record in "${candidate}" "${check}" "${build}" "${promotion}"; do
   if ! write_native_family_record "${record}" "${native_records}/$(basename -- "${record}")"; then
     printf 'family record cannot be read in native form: %s\n' "$(basename -- "${record}")" >&2
     exit 65
   fi
 done
-if ! cmp "${native_records}/ait-release.build.json" "${frozen_root}/ait-release.build.json"; then
+frozen_build=${frozen_root}/ait-release.build.json
+if [[ ${coordinator_key} == coordinator_commit ]]; then
+  write_native_family_record "${frozen_build}" "${native_records}/frozen-build.json"
+  frozen_build=${native_records}/frozen-build.json
+fi
+if ! cmp "${native_records}/ait-release.build.json" "${frozen_build}"; then
   printf 'top-level and frozen family build receipts differ\n' >&2
   exit 65
 fi
@@ -325,7 +342,8 @@ if ! jq -e \
   --arg repository "${AIT_RELEASE_REPOSITORY}" '
     .contract == "ait.release.family.candidate/v1" and
     .release_id == $release_id and .version == $version and
-    .channel == $channel and .tag == $tag and .snapshot_id == $snapshot and
+    .channel == $channel and .tag == $tag and
+    (if has("commit_id") then .commit_id == ($snapshot | sub("^SNP-"; "CMT-")) else .snapshot_id == $snapshot end) and
     .profile == "family" and .family_manifest_sha256 == $family_sha and
     .family.public_source.identity == $repository and
     .authority.local_release_authority == "not_activated" and
@@ -344,7 +362,8 @@ for record in "${native_records}"/ait-release.{check,build,promotion}.json; do
     --arg snapshot "${AIT_RELEASE_COORDINATOR_SNAPSHOT}" \
     --arg family_sha "${family_manifest_sha256}" '
       .release_id == $release_id and .version == $version and
-      .channel == $channel and .tag == $tag and .snapshot_id == $snapshot and
+      .channel == $channel and .tag == $tag and
+      (if has("commit_id") then .commit_id == ($snapshot | sub("^SNP-"; "CMT-")) else .snapshot_id == $snapshot end) and
       .profile == "family" and .family_manifest_sha256 == $family_sha
     ' "${record}" >/dev/null; then
     printf 'family record identity differs from the approved candidate: %s\n' \
@@ -352,8 +371,31 @@ for record in "${native_records}"/ait-release.{check,build,promotion}.json; do
     exit 65
   fi
 done
+if [[ ${coordinator_key} == coordinator_commit ]]; then
+  # The approved frozen digest pins each original receipt SHA and Git identity,
+  # including the published origin that Gate D verified for retained receipts.
+  jq -e --slurpfile matrix "${receipt_matrix}" --slurpfile build "${build}" --slurpfile frozen "${frozen_manifest}" '
+      .component_receipts as $rows |
+      $matrix[0].builds.include as $jobs |
+      ($rows | INDEX(.path)) as $receipts |
+      $rows == $build[0].component_receipts and $rows == $frozen[0].component_receipts and
+      ([$rows[].path] | length == (unique | length)) and
+      ($rows | length) == ($jobs | length) and
+      all($jobs[];
+        . as $job |
+        $receipts[$job.receipt_artifact + "/ait-release.receipt.json"] as $row |
+        $row.repo_name == $job.repo_name and $row.version == $job.version and
+        $row.source_commit == $job.source_commit and
+        ($row | has("snapshot_id") or has("source_snapshot") or has("commit_id") | not) and
+        ($row.git_commit | test("^[0-9a-f]{40}$")) and ($row.sha256 | test("^[0-9a-f]{64}$")))
+    ' "${check}" >/dev/null || {
+    printf 'mixed family receipt evidence differs from the exact current and published authorities\n' >&2
+    exit 65
+  }
+fi
 if ! jq -e \
   --arg source_commit "${AIT_RELEASE_GIT_COMMIT}" \
+  --arg coordinator_key "${coordinator_key}" \
   --argjson expected_receipt_count "${expected_receipt_count}" \
   --argjson expected_component_artifact_count \
     "${expected_component_artifact_count}" \
@@ -363,7 +405,7 @@ if ! jq -e \
   .status == "checked" and .check_summary.decision == "pass" and
   .check_summary.failed == 0 and .check_summary.blocking == 0 and
   (.component_receipts | length) == $expected_receipt_count and
-  ([.component_receipts[].git_commit] | unique) == [$source_commit] and
+  ($coordinator_key == "coordinator_commit" or ([.component_receipts[].git_commit] | unique) == [$source_commit]) and
   ([.artifacts[] | select(.role == "component-artifact")] | length) ==
     $expected_component_artifact_count and
   (.license_material | length) == $expected_license_material_count
@@ -373,6 +415,7 @@ if ! jq -e \
 fi
 if ! jq -e \
   --arg source_commit "${AIT_RELEASE_GIT_COMMIT}" \
+  --arg coordinator_key "${coordinator_key}" \
   --argjson expected_receipt_count "${expected_receipt_count}" \
   --argjson expected_component_artifact_count \
     "${expected_component_artifact_count}" \
@@ -383,7 +426,7 @@ if ! jq -e \
   .promotion.authorized == false and .promotion.performed == false and
   .promotion.registry_write == false and
   (.component_receipts | length) == $expected_receipt_count and
-  ([.component_receipts[].git_commit] | unique) == [$source_commit] and
+  ($coordinator_key == "coordinator_commit" or ([.component_receipts[].git_commit] | unique) == [$source_commit]) and
   ([.artifacts[] | select(.role == "component-artifact")] | length) ==
     $expected_component_artifact_count and
   ([.artifacts[] | select(.role == "license-material")] | length) ==
@@ -438,6 +481,7 @@ if ! jq -e \
   --arg channel "${AIT_RELEASE_CHANNEL}" \
   --arg tag "${AIT_RELEASE_TAG}" \
   --arg snapshot "${AIT_RELEASE_COORDINATOR_SNAPSHOT}" \
+  --arg coordinator_key "${coordinator_key}" --arg coordinator_commit "${coordinator_commit}" \
   --arg family_sha "${family_manifest_sha256}" \
   --arg npm_dist_tag "${npm_dist_tag}" \
   --arg oci_moving_tag "${oci_moving_tag}" \
@@ -450,7 +494,11 @@ if ! jq -e \
   --argjson winget_community_submission "${winget_community_submission}" '
     .contract == "ait.release.family.frozen/v1" and
     .release_id == $release_id and .version == $version and
-    .channel == $channel and .tag == $tag and .snapshot_id == $snapshot and
+    .channel == $channel and .tag == $tag and
+    (if $coordinator_key == "coordinator_commit" then
+      .commit_id == $coordinator_commit and .branch == "main" and
+      (has("snapshot_id") or has("line") or has("line_name") | not)
+    else .snapshot_id == $snapshot and (has("commit_id") | not) end) and
     .family_manifest_sha256 == $family_sha and
     .promotion.authorized == false and .promotion.performed == false and
     .promotion.registry_write == false and
@@ -486,11 +534,15 @@ if ! jq -e \
   --arg commit "${AIT_RELEASE_GIT_COMMIT}" \
   --arg control_commit "${AIT_RELEASE_SOURCE_CONTROL_SHA}" \
   --arg snapshot "${AIT_RELEASE_COORDINATOR_SNAPSHOT}" \
+  --arg coordinator_key "${coordinator_key}" --arg coordinator_commit "${coordinator_commit}" \
   --arg mapping_sha "${mapping_sha256}" '
     .contract == "ait.release.public-git-source/v1" and .status == "ready" and
     .public_source_identity == $repository and .git_commit == $commit and
     .workflow_control_commit == $control_commit and
-    .coordinator_snapshot == $snapshot and .mapping_sha256 == $mapping_sha and
+    (if $coordinator_key == "coordinator_commit" then
+      .coordinator_commit == $coordinator_commit and (has("coordinator_snapshot") | not)
+    else .coordinator_snapshot == $snapshot and (has("coordinator_commit") | not) end) and
+    .mapping_sha256 == $mapping_sha and
     .source_cache_count == 0 and .registry_write == false and
     .public_publish == false
   ' "${source_evidence}" >/dev/null; then
@@ -501,10 +553,13 @@ if ! jq -e \
   --arg repository "${AIT_RELEASE_REPOSITORY}" \
   --arg tag "${AIT_RELEASE_TAG}" \
   --arg snapshot "${AIT_RELEASE_COORDINATOR_SNAPSHOT}" \
+  --arg coordinator_key "${coordinator_key}" --arg coordinator_commit "${coordinator_commit}" \
   --arg family_sha "${family_manifest_sha256}" '
     .schema == "ait.release.monorepo-source/v1" and
     .public_source_identity == $repository and .family_tag == $tag and
-    .coordinator_snapshot == $snapshot and
+    (if $coordinator_key == "coordinator_commit" then
+      .coordinator_commit == $coordinator_commit and (has("coordinator_snapshot") | not)
+    else .coordinator_snapshot == $snapshot and (has("coordinator_commit") | not) end) and
     .family_manifest_sha256 == $family_sha and
     (.subtrees | length) == 5 and .git_commit_created == false and
     .public_publish == false
@@ -640,13 +695,16 @@ for channel in apt homebrew npm pypi winget; do
     --arg release_channel "${AIT_RELEASE_CHANNEL}" \
     --arg tag "${AIT_RELEASE_TAG}" \
     --arg snapshot "${AIT_RELEASE_COORDINATOR_SNAPSHOT}" \
+    --arg coordinator_key "${coordinator_key}" --arg coordinator_commit "${coordinator_commit}" \
     --arg channel "${channel}" \
     --arg frozen_manifest_sha "${AIT_RELEASE_FROZEN_MANIFEST_SHA256}" \
     --arg frozen_checksum_sha "${AIT_RELEASE_CHECKSUM_SHA256}" '
       .contract == "ait.release.family.package/v1" and
       .release_id == $release_id and .version == $version and
       .release_channel == $release_channel and .tag == $tag and
-      .snapshot_id == $snapshot and
+      (if $coordinator_key == "coordinator_commit" then
+        .commit_id == $coordinator_commit and (has("snapshot_id") | not)
+      else .snapshot_id == $snapshot and (has("commit_id") | not) end) and
       .channel == $channel and .status == "assembled" and
       .frozen_manifest_sha256 == $frozen_manifest_sha and
       .frozen_checksum_sha256 == $frozen_checksum_sha and

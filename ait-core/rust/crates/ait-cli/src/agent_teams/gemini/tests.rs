@@ -4,7 +4,7 @@ use ait_core::agent_binary_db::SessionProvider;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-const PM_CONV: &str = "11111111-1111-4111-8111-111111111111";
+pub(crate) const PM_CONV: &str = "11111111-1111-4111-8111-111111111111";
 const DEV_CONV: &str = "22222222-2222-4222-8222-222222222222";
 const OTHER_CONV: &str = "33333333-3333-4333-8333-333333333333";
 const PROJECT: &str = "ac25f7d6-7ab2-4cd7-8cae-2204139bf93d";
@@ -20,8 +20,8 @@ fn path_to_file_uri(path: &Path) -> String {
     }
 }
 
-struct FakeProbe {
-    env: BTreeMap<String, String>,
+pub(crate) struct FakeProbe {
+    pub(crate) env: BTreeMap<String, String>,
     _config_dir: tempfile::TempDir,
     config_root: PathBuf,
     cwd: PathBuf,
@@ -34,7 +34,7 @@ struct FakeProbe {
 }
 
 impl FakeProbe {
-    fn new(cwd: &Path, conv_id: &str, executable: &str) -> Self {
+    pub(crate) fn new(cwd: &Path, conv_id: &str, executable: &str) -> Self {
         let mut env = BTreeMap::new();
         env.insert("ANTIGRAVITY_AGENT".into(), "1".into());
         env.insert("ANTIGRAVITY_CONVERSATION_ID".into(), conv_id.into());
@@ -456,7 +456,10 @@ fn contacts_projection_maps_run_states_and_cross_provider_delivery_matrix() {
         }),
     ];
 
-    let caller = ContactsCaller::Gemini(PM_CONV.into());
+    let caller = ContactsCaller::Gemini {
+        session: PM_CONV.into(),
+        project_id: PROJECT.into(),
+    };
     project_contacts_with_probes(
         &repo,
         &mut members,
@@ -522,7 +525,10 @@ fn contacts_projection_maps_run_states_and_cross_provider_delivery_matrix() {
         ("missing", ConversationLookup::Missing),
     ] {
         for caller in [
-            ContactsCaller::Gemini(PM_CONV.into()),
+            ContactsCaller::Gemini {
+                session: PM_CONV.into(),
+                project_id: PROJECT.into(),
+            },
             ContactsCaller::Codex("123e4567-e89b-42d3-a456-426614174000".into()),
         ] {
             let mut target = vec![json!({
@@ -874,6 +880,60 @@ fn desktop_detection_and_native_result_projection_cover_all_gemini_flows() {
     let dev_caller = caller(&dev_probe, &root).unwrap().unwrap();
     acknowledge_with_probe(&repo, &dev_caller, &dev_probe, &member_token).unwrap();
 
+    // Verified bound Gemini PM (role 0) and Developer (role 1) resolve their own names,
+    // reject spoofing another member, and unbound Gemini sessions fall back to user_name.
+    let pm_resolved = crate::reviewer_identity::ActingReviewer::resolve_for_caller(
+        &repo,
+        None,
+        Some(&crate::agent_teams::VerifiedCaller::synthetic(
+            SessionProvider::Gemini,
+            caller_after.session.clone(),
+        )),
+    )
+    .unwrap();
+    assert_eq!(pm_resolved.name, sessions::current(&repo, 0).unwrap().name);
+    let dev_name = sessions::current(&repo, 2).unwrap().name;
+    let dev_session = crate::agent_teams::VerifiedCaller::synthetic(
+        SessionProvider::Gemini,
+        dev_caller.session.clone(),
+    );
+    assert_eq!(
+        crate::reviewer_identity::ActingReviewer::resolve_for_caller(
+            &repo,
+            None,
+            Some(&dev_session)
+        )
+        .unwrap()
+        .name,
+        dev_name
+    );
+    assert!(
+        crate::reviewer_identity::ActingReviewer::resolve_for_caller(
+            &repo,
+            Some("Newton"),
+            Some(&dev_session),
+        )
+        .unwrap_err()
+        .contains("conflicts")
+    );
+    let mut fallback_repo = RepoRuntime::discover_from_path(&root).unwrap();
+    fallback_repo
+        .config
+        .insert("user_name".into(), json!("Gemini Account Fallback"));
+    assert_eq!(
+        crate::reviewer_identity::ActingReviewer::resolve_for_caller(
+            &fallback_repo,
+            None,
+            Some(&crate::agent_teams::VerifiedCaller::synthetic(
+                SessionProvider::Gemini,
+                "99999999-9999-4999-8999-999999999999",
+            )),
+        )
+        .unwrap()
+        .name,
+        "Gemini Account Fallback"
+    );
+
     let reload = ensure_with_probe(&repo, &caller_after, &probe, 2, None).unwrap();
     let reload_projected =
         crate::cli_result::complete_native(Some("team.session.ensure"), Some(reload), 0, None);
@@ -898,4 +958,199 @@ fn desktop_detection_and_native_result_projection_cover_all_gemini_flows() {
         "{}",
         config_projected.result
     );
+}
+
+#[test]
+fn cross_repo_contacts_allows_verified_gemini_caller_and_blocks_cross_project_agentapi() {
+    let (_dir_a, repo_a) = temp_repo();
+    let root_a = repo_a.authoritative_repo_root();
+    let (_dir_b, repo_b) = temp_repo();
+    let root_b = repo_b.authoritative_repo_root();
+    let project_b = "proj-repo-b-id";
+
+    // Caller lives inside Antigravity Project A / Repo A with cwd also in Repo A.
+    let probe_a = FakeProbe::new(&root_a, PM_CONV, "/Users/test/.local/bin/agy");
+    probe_a.conversations.lock().unwrap().insert(
+        DEV_CONV.into(),
+        json!({
+            "id": DEV_CONV,
+            "metadata": {"projectId": PROJECT},
+            "annotations": {"title": "Dev in Project A", "archived": false}
+        }),
+    );
+
+    // Mutating/repo-scoped caller checks MUST still reject Repo B, blocking bootstrap/ensure/ack.
+    let err = caller(&probe_a, &root_b).unwrap_err();
+    assert!(
+        err.contains("outside") || err.contains("registered folder"),
+        "{err}"
+    );
+    assert!(verify_project_placement(&probe_a, PROJECT, &root_b).is_err());
+    let caller_in_a = caller_for_contacts(&probe_a).unwrap().unwrap();
+    assert_eq!(caller_in_a.session, PM_CONV);
+    assert_eq!(caller_in_a.project_id, PROJECT);
+    // Strict ensure and acknowledge against Repo B also fail when targeting Repo B.
+    assert!(ensure_with_probe(&repo_b, &caller_in_a, &probe_a, 2, Some(1)).is_err());
+    assert!(acknowledge_with_probe(&repo_b, &caller_in_a, &probe_a, &"a".repeat(64)).is_err());
+
+    // Prepare Repo B's local hosts:
+    // - Seat 0: own self conversation (if recorded in Repo B),
+    // - Seat 2: same-project Gemini peer (PROJECT, should get antigravity_agentapi_send),
+    // - Seat 5: cross-project Gemini peer (project_b, MUST get unavailable, never sidecar),
+    // - Seat 6: Gemini peer with missing project_id in .host (MUST get unavailable),
+    // - Seat 3: Codex peer, Seat 4: Claude peer.
+    let app_data = tempfile::tempdir().unwrap();
+    let bin = app_data.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let agentapi = bin.join("agentapi");
+    fs::write(&agentapi, "#!/bin/sh\n").unwrap();
+    fs::create_dir_all(host_path(&root_b, 2).parent().unwrap()).unwrap();
+    fs::write(
+        host_path(&root_b, 2),
+        format!("antigravity\n{}\n{PROJECT}", app_data.path().display()),
+    )
+    .unwrap();
+    fs::write(
+        host_path(&root_b, 5),
+        format!("antigravity\n{}\n{project_b}", app_data.path().display()),
+    )
+    .unwrap();
+    fs::write(
+        host_path(&root_b, 6),
+        format!("antigravity\n{}", app_data.path().display()),
+    )
+    .unwrap();
+
+    let conv_other_proj = "44444444-4444-4444-8444-444444444444";
+    let conv_no_host_proj = "55555555-5555-4555-8555-555555555555";
+    let mut members = vec![
+        json!({
+            "agent_index": 0,
+            "name": "Newton",
+            "role_title": "Project Manager",
+            "provider": "gemini",
+            "session_id": PM_CONV,
+            "availability": "unknown",
+            "host_status": "unknown"
+        }),
+        json!({
+            "agent_index": 2,
+            "name": "SameProjectPeer",
+            "role_title": "Developer",
+            "provider": "gemini",
+            "session_id": DEV_CONV,
+            "availability": "unknown",
+            "host_status": "unknown"
+        }),
+        json!({
+            "agent_index": 5,
+            "name": "OtherProjectPeer",
+            "role_title": "Reviewer",
+            "provider": "gemini",
+            "session_id": conv_other_proj,
+            "availability": "unknown",
+            "host_status": "unknown"
+        }),
+        json!({
+            "agent_index": 6,
+            "name": "UnverifiedHostPeer",
+            "role_title": "Developer",
+            "provider": "gemini",
+            "session_id": conv_no_host_proj,
+            "availability": "unknown",
+            "host_status": "unknown"
+        }),
+        json!({
+            "agent_index": 3,
+            "name": "Curie",
+            "role_title": "Developer",
+            "provider": "codex",
+            "session_id": "123e4567-e89b-42d3-a456-426614174000",
+            "availability": "unknown",
+            "host_status": "unknown"
+        }),
+        json!({
+            "agent_index": 4,
+            "name": "Feynman",
+            "role_title": "Developer",
+            "provider": "claude",
+            "session_id": "local_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "availability": "unknown",
+            "host_status": "unknown"
+        }),
+    ];
+
+    let contacts_caller_val = ContactsCaller::Gemini {
+        session: caller_in_a.session.clone(),
+        project_id: caller_in_a.project_id.clone(),
+    };
+    project_contacts_with_probes(
+        &repo_b,
+        &mut members,
+        &contacts_caller_val,
+        |id| match id {
+            PM_CONV => Some(ConversationLookup::Found(json!({
+                "id": PM_CONV,
+                "annotations": {"archived": false},
+                "state": {"runState": "RUN_STATE_RUNNING"}
+            }))),
+            DEV_CONV => Some(ConversationLookup::Found(json!({
+                "id": DEV_CONV,
+                "annotations": {"archived": false},
+                "state": {"runState": "RUN_STATE_IDLE"}
+            }))),
+            _ => Some(ConversationLookup::Found(json!({
+                "id": id,
+                "annotations": {"archived": false},
+                "state": {"runState": "RUN_STATE_IDLE"}
+            }))),
+        },
+        // Even if sidecar is healthy, Gemini callers must NEVER be routed via sidecar.
+        |_| true,
+        |_, _| None,
+        Some(app_data.path()),
+    );
+    codex_delivery::project_contacts(&mut members, &contacts_caller_val);
+    let claude_title = sessions::title_text(&repo_b, "Feynman", "Developer");
+    claude_desktop::project_contacts(&repo_b, &mut members, &contacts_caller_val, || {
+        Some(vec![json!({
+            "kind": "interactive",
+            "name": claude_title,
+            "cwd": root_b,
+            "status": "idle",
+            "sessionId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        })])
+    });
+
+    assert!(members[0].get("delivery").is_none());
+    assert_eq!(members[1]["delivery"]["route"], "antigravity_agentapi_send");
+    assert_eq!(members[2]["delivery"]["route"], "unavailable");
+    assert!(members[2]["delivery"]["detail"]
+        .as_str()
+        .unwrap()
+        .contains("PermissionDenied"));
+    assert_ne!(members[2]["delivery"]["route"], "antigravity_sidecar_send");
+    assert_eq!(members[3]["delivery"]["route"], "unavailable");
+    assert_eq!(members[4]["delivery"]["route"], "codex_cli_queue");
+    assert_eq!(members[5]["delivery"]["route"], "claude_cli_bridge");
+
+    // Unverified, archived, and foreign-runtime-nested Gemini callers fail closed in caller_for_contacts.
+    let mut foreign = FakeProbe::new(&root_a, PM_CONV, "/Users/test/.local/bin/agy");
+    foreign
+        .executables
+        .insert(50, PathBuf::from("/usr/local/bin/codex"));
+    assert!(caller_for_contacts(&foreign).is_err());
+
+    let archived = FakeProbe::new(&root_a, PM_CONV, "/Users/test/.local/bin/agy");
+    archived
+        .conversations
+        .lock()
+        .unwrap()
+        .get_mut(PM_CONV)
+        .unwrap()["annotations"]["archived"] = json!(true);
+    assert!(caller_for_contacts(&archived).is_err());
+
+    let mut bad_agent = FakeProbe::new(&root_a, PM_CONV, "/Users/test/.local/bin/agy");
+    bad_agent.env.remove("ANTIGRAVITY_AGENT");
+    assert!(caller_for_contacts(&bad_agent).is_err());
 }

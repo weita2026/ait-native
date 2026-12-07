@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import io
+import importlib.util
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -137,6 +138,38 @@ def read_project() -> dict[str, object]:
     return tomllib.loads(PYPROJECT_PATH.read_text(encoding="utf-8"))
 
 
+def cargo_release_metadata() -> dict[str, str]:
+    spec = importlib.util.spec_from_file_location("_ait_release_cargo", ROOT / "src/ait_python/_cargo.py")
+    if spec is None or spec.loader is None:
+        raise ReleaseAdapterError("Cargo metadata reader is unavailable")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    try:
+        return module.source_metadata(PYPROJECT_PATH)
+    except (OSError, RuntimeError, ValueError) as error:
+        raise ReleaseAdapterError(str(error)) from error
+
+
+def release_metadata() -> dict[str, object]:
+    """Resolve the adapter template from Cargo rather than a caller's version."""
+    version = cargo_release_metadata()["python_version"]
+    template = json.loads((ROOT / "ait-release.json").read_text(encoding="utf-8"))
+    template["package"]["version"] = version
+    for artifact in template["components"][0]["artifacts"]:
+        expected = "dist/wheels/" + expected_wheel_name(artifact["target"], version)
+        if artifact["path"].replace("$AIT_RELEASE_VERSION", version) != expected:
+            raise ReleaseAdapterError("Artifact label differs from Cargo-derived wheel identity")
+        artifact["path"] = expected
+    return template
+
+
+def resolve_release_version(requested: str) -> str:
+    metadata = cargo_release_metadata()
+    if requested not in {metadata["cargo_version"], metadata["python_version"]}:
+        raise ReleaseAdapterError(f"Release version drift: requested {requested!r}; Cargo requires {metadata['python_version']!r}")
+    return metadata["python_version"]
+
+
 def snapshot_id(value: object) -> str | None:
     """Return the native identity for a typed release or dependency reference."""
     if (
@@ -147,6 +180,51 @@ def snapshot_id(value: object) -> str | None:
     ):
         return "SNP-" + value[4:]
     return None
+
+
+def _canonical_commit_id(value: object) -> str | None:
+    if isinstance(value, str) and value.startswith("CMT-"):
+        return snapshot_id(value)
+    return None
+
+
+def _resolve_commit_field(
+    mapping: dict[str, object],
+    canonical_key: str,
+    legacy_key: str,
+    label: str,
+) -> tuple[str | None, str]:
+    has_canonical = canonical_key in mapping
+    has_legacy = legacy_key in mapping
+    canonical_val = _canonical_commit_id(mapping.get(canonical_key)) if has_canonical else None
+    legacy_val = snapshot_id(mapping.get(legacy_key)) if has_legacy else None
+    if has_canonical and has_legacy and (
+        canonical_val is None or legacy_val is None or canonical_val != legacy_val
+    ):
+        raise ReleaseAdapterError(
+            f"{label} has conflicting {canonical_key!r} and {legacy_key!r}"
+        )
+    if has_canonical:
+        return canonical_val, canonical_key
+    return legacy_val, legacy_key
+
+
+def _resolve_branch_field(mapping: dict[str, object], label: str) -> tuple[str | None, str]:
+    has_branch = "branch" in mapping
+    has_line = "line" in mapping
+    branch_val = mapping.get("branch") if has_branch else None
+    line_val = mapping.get("line") if has_line else None
+    if has_branch and (not isinstance(branch_val, str) or not branch_val.strip()):
+        raise ReleaseAdapterError(f"{label} has invalid 'branch'")
+    if has_line and (not isinstance(line_val, str) or not line_val.strip()):
+        raise ReleaseAdapterError(f"{label} has invalid 'line'")
+    if has_branch and has_line and branch_val != line_val:
+        raise ReleaseAdapterError(f"{label} has conflicting 'branch' and 'line'")
+    if has_branch:
+        return branch_val, "branch"
+    if has_line:
+        return line_val, "line"
+    return None, "line"
 
 
 def read_json_object(path: Path, label: str) -> dict[str, object]:
@@ -195,7 +273,12 @@ def component_snapshot(
         raise ReleaseAdapterError(
             f"public family component {component_id!r} has invalid source authority"
         )
-    selected = snapshot_id(matches[0].get("source_snapshot"))
+    selected, _ = _resolve_commit_field(
+        matches[0],
+        "source_commit",
+        "source_snapshot",
+        f"public family component {component_id!r}",
+    )
     if selected is None:
         raise ReleaseAdapterError(
             f"public family component {component_id!r} has invalid Snapshot authority"
@@ -206,11 +289,17 @@ def component_snapshot(
 def validate_public_monorepo_authority(
     mapping: dict[str, object], family: dict[str, object]
 ) -> None:
+    coordinator_commit, _ = _resolve_commit_field(
+        mapping,
+        "coordinator_commit",
+        "coordinator_snapshot",
+        "public source mapping",
+    )
     if (
         mapping.get("schema") != "ait.release.monorepo-source/v1"
         or mapping.get("public_source_identity") != "weita2026/ait-native"
         or mapping.get("public_publish") is not False
-        or snapshot_id(mapping.get("coordinator_snapshot")) is None
+        or coordinator_commit is None
         or family.get("schema") != "ait.release.family/v3"
     ):
         raise ReleaseAdapterError("public monorepo source identity is invalid")
@@ -243,8 +332,12 @@ def validate_public_monorepo_authority(
         for row in components
     ):
         raise ReleaseAdapterError("public family contains retired chat components")
-    core_snapshot = snapshot_id(core_row.get("source_snapshot"))
-    python_snapshot = snapshot_id(python_row.get("source_snapshot"))
+    core_snapshot, _ = _resolve_commit_field(
+        core_row, "source_commit", "source_snapshot", "public core subtree"
+    )
+    python_snapshot, _ = _resolve_commit_field(
+        python_row, "source_commit", "source_snapshot", "public python subtree"
+    )
     if core_snapshot is None or python_snapshot is None:
         raise ReleaseAdapterError("public Python/core Snapshot mapping is invalid")
     public_source = family.get("public_source")
@@ -300,9 +393,26 @@ def validate_external_materialization(root: Path, manifest_path: Path) -> None:
             raise ReleaseAdapterError(
                 f"external marker field {field!r} does not match ait-external.lock"
             )
-    locked_snapshot = snapshot_id(node.get("snapshot"))
-    if locked_snapshot is None or snapshot_id(marker.get("snapshot")) != locked_snapshot:
-        raise ReleaseAdapterError("external marker field 'snapshot' does not match ait-external.lock")
+    locked_commit, node_commit_key = _resolve_commit_field(
+        node, "commit", "snapshot", "ait-external.lock"
+    )
+    marker_commit, marker_commit_key = _resolve_commit_field(
+        marker, "commit", "snapshot", "external materialization marker"
+    )
+    commit_field = "commit" if "commit" in (node_commit_key, marker_commit_key) else "snapshot"
+    if locked_commit is None or marker_commit != locked_commit:
+        raise ReleaseAdapterError(
+            f"external marker field {commit_field!r} does not match ait-external.lock"
+        )
+    node_branch, node_branch_key = _resolve_branch_field(node, "ait-external.lock")
+    marker_branch, marker_branch_key = _resolve_branch_field(
+        marker, "external materialization marker"
+    )
+    if (node_branch is not None or marker_branch is not None) and node_branch != marker_branch:
+        branch_field = "branch" if "branch" in (node_branch_key, marker_branch_key) else "line"
+        raise ReleaseAdapterError(
+            f"external marker field {branch_field!r} does not match ait-external.lock"
+        )
     if not manifest_path.is_file() or manifest_path.is_symlink():
         raise ReleaseAdapterError("locked ait-py Cargo.toml is missing")
 
@@ -370,7 +480,6 @@ def validate_release_identity(target: str, version: str) -> ReleaseIdentity:
         raise ReleaseAdapterError("release adapter requires Python 3.11 or newer")
     expected_project = {
         "name": "ait-python",
-        "version": version,
         "license": "Apache-2.0",
         "requires-python": ">=3.11",
     }
@@ -380,6 +489,9 @@ def validate_release_identity(target: str, version: str) -> ReleaseIdentity:
                 f"pyproject project.{field} must be {expected!r}, "
                 f"got {project.get(field)!r}"
             )
+    resolve_release_version(version)
+    if build_system.get("build-backend") != "build_backend" or build_system.get("backend-path") != ["release"]:
+        raise ReleaseAdapterError("build-system must use the Cargo metadata delegating backend")
     if maturin.get("features") != [ABI3_FEATURE]:
         raise ReleaseAdapterError(
             f"tool.maturin.features must be exactly [{ABI3_FEATURE!r}]"
@@ -446,7 +558,8 @@ def maturin_build_command(
     identity: ReleaseIdentity, target: str
 ) -> list[str]:
     command = [
-        "maturin",
+        sys.executable,
+        "release/build_backend.py",
         "build",
         "--release",
         "--locked",
@@ -773,6 +886,7 @@ def normalize_wheel(wheel: Path, version: str, timestamp: datetime) -> None:
 
 
 def check_release(target: str, version: str) -> dict[str, object]:
+    version = resolve_release_version(version)
     identity = validate_release_identity(target, version)
     spec = identity.target
     require_tool("cargo")
@@ -805,6 +919,7 @@ def check_release(target: str, version: str) -> dict[str, object]:
 
 
 def build_release(target: str, version: str) -> dict[str, object]:
+    version = resolve_release_version(version)
     identity = validate_release_identity(target, version)
     spec = identity.target
     source_date_epoch, release_timestamp = require_source_date_epoch()
@@ -1302,6 +1417,8 @@ import sys
 import ait_py.ait_py as native
 import ait_python
 from ait_python._cli_control import metadata as cli_metadata
+from ait_python._cargo import python_version
+from ait_python._version import resolve_cargo_version
 
 assert version({distribution!r}) == {version!r}
 assert ait_python.__version__ == {version!r}
@@ -1311,7 +1428,8 @@ assert {{entry.name: entry.value for entry in distribution({distribution!r}).ent
         if entry.group == 'console_scripts'}} == {{'ait': 'ait_python.cli:main'}}
 runtime = ait_python.NativeRuntime()
 info = runtime.binding_info()
-assert info['version'] == {version!r}, 'Installed Core version does not match the release'
+assert python_version(info['version']) == {version!r}, 'Installed Core version does not match the release'
+assert resolve_cargo_version() == info['version'], 'Packaged Cargo metadata does not match installed Core'
 assert info['runtime_authority'] == 'rust'
 assert info['supported_surfaces'] == ['ait-core']
 assert info['process_transport_allowed'] is False
@@ -1323,6 +1441,7 @@ assert isinstance(runtime.call('worker_manifest_default_config'), dict)
 
 
 def smoke_release(target: str, version: str) -> dict[str, object]:
+    version = resolve_release_version(version)
     identity = validate_release_identity(target, version)
     spec = identity.target
     wheel = expected_wheel_path(target, version)
@@ -1376,6 +1495,13 @@ def sha256_file(path: Path) -> str:
 
 
 def main(argv: list[str]) -> int:
+    if argv[1:] == ["metadata"]:
+        try:
+            print(json.dumps(release_metadata(), sort_keys=True, separators=(",", ":")))
+        except (OSError, ValueError, ReleaseAdapterError) as error:
+            print(str(error), file=sys.stderr)
+            return 1
+        return 0
     if len(argv) != 4 or argv[1] not in {"check", "build", "smoke"}:
         print(
             "usage: release_adapter.py {check|build|smoke} <target> <version>",

@@ -6,3 +6,6 @@ build/
 dist/
 *.egg-info/
 .ait-external/
+
+# Cargo-derived packaging resource; staged by the build backend.
+src/ait_python/_cargo_metadata.json

@@ -16,17 +16,20 @@ if (process.argv[2] === undefined) {
 }
 const packageRoot = path.join(installRoot, "node_modules", "@wa120", "ait-native");
 await assertPackageFiles(packageRoot, ENVELOPE_FILES);
+const installedPackageJson = JSON.parse(
+  await readFile(path.join(packageRoot, "package.json"), "utf8"),
+);
 const entrypoint = pathToFileURL(
   path.join(
-    installRoot,
-    "node_modules",
-    "@wa120",
-    "ait-native",
+    packageRoot,
     "src",
     "index.js",
   ),
 );
 const { NativeRuntime, readCliCapture } = await import(entrypoint.href);
+const { cliVersionCompletion, resolveCliMetadata } = await import(
+  pathToFileURL(path.join(packageRoot, "src", "cli-metadata.js")).href
+);
 
 const runtime = new NativeRuntime();
 const info = runtime.bindingInfo();
@@ -34,12 +37,18 @@ assert.equal(info.contract, "ait.language.binding.v1");
 assert.equal(info.runtime_authority, "rust");
 assert.equal(info.node_binding, "napi");
 assert.equal(info.process_transport_allowed, false);
-assert.equal(info.version, "1.2.1");
+assert.equal(info.version, installedPackageJson.version);
 assert.match(runtime.resolveAddonPath(), /ait_napi\.node$/);
 await assertPackageFiles(path.dirname(path.dirname(runtime.resolveAddonPath())), ADDON_FILES);
 const expectedInventory = runtime.decodeJson(await readFile(new URL("../lib/cli-control-metadata.json", import.meta.url), "utf8"));
-assert.equal(isDeepStrictEqual(runtime.cliCommandInventory(), expectedInventory), true,
-  "installed addon CLI inventory does not match the selected Core metadata");
+assert.equal(
+  isDeepStrictEqual(
+    runtime.cliCommandInventory(),
+    resolveCliMetadata(expectedInventory, runtime.version()),
+  ),
+  true,
+  "installed addon CLI inventory does not match the selected Core metadata",
+);
 
 assert.deepEqual(info.supported_surfaces, ["ait-core"]);
 
@@ -114,6 +123,7 @@ try {
   const version = cli("--version");
   assert.equal(version.status, 0, version.stderr);
   assert.equal(version.stderr, "");
+  assert.deepEqual(version.document, cliVersionCompletion().result);
   assert.deepEqual(version.document, runtime.cliVersion().result);
   assert.equal(version.document.data.version, runtime.version());
   const group = cli("review", "team");

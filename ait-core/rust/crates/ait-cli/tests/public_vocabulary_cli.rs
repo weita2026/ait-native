@@ -431,10 +431,13 @@ license = "Apache-2.0"
         assert_eq!(fs::read_to_string(&materialized).unwrap(), "new contents\n");
         let written = fs::read_to_string(&lock).unwrap();
         assert!(
-            written.contains(&format!("snapshot = \"{new_native_id}\"")),
+            written.contains(&format!("commit = \"{new_public_id}\"")),
             "{written}"
         );
-        assert!(!written.contains(new_public_id));
+        assert!(written.contains("branch = \"main\""), "{written}");
+        assert!(!written.contains(&new_native_id));
+        assert!(!written.contains("snapshot ="));
+        assert!(!written.contains("line ="));
         assert_eq!(
             TomlExternalLockCodec
                 .parse_lockfile(written.as_bytes())

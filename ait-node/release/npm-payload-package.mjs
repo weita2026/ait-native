@@ -15,8 +15,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnNpmSync } from "../scripts/npm-command.mjs";
 import { ADDON_FILES, assertAddonImage, assertPackageFiles } from "../scripts/package-inventory.mjs";
-import { CORE_BINDING_SNAPSHOT, sameSourceCommit } from "../src/contract.js";
+import { CORE_BINDING_COMMIT, PACKAGE_VERSION, sameSourceCommit, readBindingCommit, bindingFieldKeys } from "../src/contract.js";
 import { cliAddonExports, detectRuntimeLibc, requiredAddonExports, requiredAddonConstants, requiredAddonStringConstants } from "../src/runtime.js";
+import { syncDerivedManifests } from "../scripts/sync-manifests.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CONTRACT_PATH = path.join(ROOT, "lib", "npm-payload-contract.json");
@@ -41,7 +42,6 @@ const CONTRACT_KEYS = [
 const PAYLOAD_KEYS = [
   "addon",
   "binding_repository",
-  "binding_snapshot",
   "component",
   "cpu",
   "libc",
@@ -100,7 +100,7 @@ export function validateContract(contract) {
   if (
     contract.schema !== "ait.node.napi-platform-packages/v2" ||
     contract.top_level_package !== "@wa120/ait-native" ||
-    contract.family_version !== "1.2.1" ||
+    contract.family_version !== PACKAGE_VERSION ||
     !Array.isArray(contract.payloads) ||
     contract.payloads.length !== 6
   ) {
@@ -110,7 +110,7 @@ export function validateContract(contract) {
   const targets = new Set();
   for (const [index, payload] of contract.payloads.entries()) {
     const label = `npm addon contract row ${index}`;
-    assertExactKeys(payload, PAYLOAD_KEYS, label);
+    assertExactKeys(payload, [...PAYLOAD_KEYS, ...bindingFieldKeys(payload)], label);
     const platform = TARGETS.get(payload.target);
     if (platform === undefined) {
       fail(`${label} has an unsupported target`);
@@ -124,7 +124,7 @@ export function validateContract(contract) {
       payload.package !== expectedPackage ||
       payload.version !== contract.family_version ||
       payload.binding_repository !== "ait-core" ||
-      !sameSourceCommit(payload.binding_snapshot, CORE_BINDING_SNAPSHOT) ||
+      !sameSourceCommit(readBindingCommit(payload), CORE_BINDING_COMMIT) ||
       payload.license !== "Apache-2.0" ||
       payload.addon !== "native/ait_napi.node"
     ) {
@@ -380,7 +380,7 @@ async function buildPackage(inputs, outDir) {
         libc: payload.libc,
         addon: payload.addon,
         binding_repository: payload.binding_repository,
-        binding_snapshot: CORE_BINDING_SNAPSHOT,
+        binding_commit: CORE_BINDING_COMMIT,
       },
     };
     await writeFile(
@@ -398,7 +398,7 @@ async function buildPackage(inputs, outDir) {
       component: payload.component,
       package_source_repository: "ait-node",
       binding_repository: payload.binding_repository,
-      binding_snapshot: CORE_BINDING_SNAPSHOT,
+      binding_commit: CORE_BINDING_COMMIT,
       license: payload.license,
       license_file: {
         path: "LICENSE",
@@ -471,7 +471,7 @@ async function buildPackage(inputs, outDir) {
       sha256: sha256(tarballBytes),
       size_bytes: tarballEntry.size,
       binding_repository: payload.binding_repository,
-      binding_snapshot: CORE_BINDING_SNAPSHOT,
+      binding_commit: CORE_BINDING_COMMIT,
       source_sha256: sha256(addonBytes),
       status: "pass",
     };
@@ -486,6 +486,7 @@ async function main() {
   validateContract(contract);
   const packageJson = await readJson(PACKAGE_PATH, "npm source package");
   validateSourcePackage(packageJson, contract);
+  await syncDerivedManifests(ROOT, { checkOnly: true });
   const inputs = await validateInputs(contract, packageJson, options);
   if (action === "check") {
     process.stdout.write(
@@ -495,7 +496,7 @@ async function main() {
         component: inputs.payload.component,
         target: inputs.payload.target,
         binding_repository: inputs.payload.binding_repository,
-        binding_snapshot: CORE_BINDING_SNAPSHOT,
+        binding_commit: CORE_BINDING_COMMIT,
         source_sha256: sha256(inputs.addonBytes),
         status: "pass",
       })}\n`,
