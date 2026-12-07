@@ -45,6 +45,17 @@ impl FakeProbe {
 
         let config_dir = tempfile::tempdir().unwrap();
         let config_root = config_dir.path().to_path_buf();
+        let bin_dir = config_root.join("bin");
+        fs::create_dir(&bin_dir).unwrap();
+        fs::write(bin_dir.join("ait"), "fixture ait").unwrap();
+        fs::write(
+            bin_dir.join(format!(
+                "ait-antigravity-sidecar{}",
+                std::env::consts::EXE_SUFFIX
+            )),
+            "fixture sidecar",
+        )
+        .unwrap();
         let projects_dir = config_root.join("projects");
         fs::create_dir_all(&projects_dir).unwrap();
         fs::write(
@@ -97,6 +108,12 @@ impl FakeProbe {
 impl GeminiProbe for FakeProbe {
     fn env(&self, key: &str) -> Option<String> {
         self.env.get(key).cloned()
+    }
+    fn current_exe(&self) -> Option<PathBuf> {
+        Some(self.config_root.join("bin/ait"))
+    }
+    fn path_env(&self) -> Option<std::ffi::OsString> {
+        self.env("PATH").map(std::ffi::OsString::from)
     }
     fn gemini_config_root(&self) -> Option<PathBuf> {
         Some(self.config_root.clone())

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, mkdirSync, writeFileSync, renameSync, openSync, closeSync, realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { prepareResultHandoff, readHostedRun, inspectHostedResult, deliverHostedResult, resolveActionBindings } from "./release_ci_result.mjs";
+import { PUBLIC_QUALIFICATION_ACTION, prepareResultHandoff, readHostedRun, inspectHostedResult, deliverHostedResult, resolveActionBindings } from "./release_ci_result.mjs";
 import { enterOperation } from "./release_operation_owner.mjs";
 
 function fail(message, code = 65) {
@@ -40,8 +40,14 @@ try { record = JSON.parse(readFileSync(recordPath, "utf8")); } catch { fail("rel
 const hash = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
 const encoded = (file) => readFileSync(file).toString("base64");
 let dispatch;
+const qualification = selector === "public_qualification";
 let repository = record?.release?.repository;
-if (selector === "endpoint_publication") {
+if (qualification) {
+  if (record?.contract !== "ait.release.public-source/v1" || record?.kind !== "qualification" ||
+      record?.status !== "complete" || record?.branch !== "main" || record?.remote !== "origin" ||
+      !/^[0-9a-f]{40}$/.test(record?.head_sha ?? "")) fail("qualification dispatch requires a completed untagged main source receipt");
+  dispatch = { workflow: "ait-release-pre-rc-qualification.yml", ref: record.branch, inputs: { source_commit: record.head_sha } };
+} else if (selector === "endpoint_publication") {
   repository = record?.publisher?.repository;
   dispatch = {
     workflow: record?.publisher?.workflow,
@@ -80,17 +86,17 @@ if (selector === "endpoint_publication") {
   dispatch = selector.split(".").reduce((current, part) => current?.[part], record);
 }
 if (
-  !/^[^/]+\/[^/]+$/.test(repository ?? "") ||
+  (!qualification && !/^[^/]+\/[^/]+$/.test(repository ?? "")) ||
   typeof dispatch?.workflow !== "string" || dispatch.workflow.length === 0 ||
   typeof dispatch?.ref !== "string" || dispatch.ref.length === 0 ||
   dispatch.inputs === null || typeof dispatch.inputs !== "object" || Array.isArray(dispatch.inputs)
 ) fail("release workflow dispatch contract is invalid");
-const command = ["workflow", "run", dispatch.workflow, "--repo", repository, "--ref", dispatch.ref];
+const inputs = [];
 for (const key of Object.keys(dispatch.inputs).sort()) {
   if (!/^[a-zA-Z0-9_-]+$/.test(key)) fail(`release workflow input name is invalid: ${key}`);
   const value = dispatch.inputs[key];
   if (!["string", "number", "boolean"].includes(typeof value)) fail(`release workflow input is not scalar: ${key}`);
-  command.push("-f", `${key}=${String(value)}`);
+  inputs.push("-f", `${key}=${String(value)}`);
 }
 const planPath = options["--plan"] ?? process.env.AIT_RELEASE_CI_PLAN;
 const statePath = options["--state"] ?? process.env.AIT_RELEASE_CI_STATE;
@@ -144,11 +150,20 @@ try {
     .filter(row => row.action.id === actionId);
   if (matches.length !== 1) throw new Error("dispatch needs one original workflow action");
   const { action, phaseIndex, actionIndex } = matches[0];
+  if (qualification) {
+    if (actionId !== PUBLIC_QUALIFICATION_ACTION || plan.phases[phaseIndex].id !== "public_qualification"
+        || !/^[^/]+\/[^/]+$/.test(action.repository ?? "")) throw new Error("qualification receipt requires the existing Q action");
+    repository = action.repository;
+  }
   if (action.type !== "github_workflow" || action.repository !== repository || action.workflow !== dispatch.workflow) {
     throw new Error("dispatch record differs from the original operation workflow");
   }
   const head = action.head_sha ?? readFileSync(action.head_sha_path, "utf8").trim();
   if (!/^[0-9a-f]{40}$/.test(head)) throw new Error("original dispatch head is unavailable");
+  if (qualification && (record.head_sha !== head || recordPath !== path.join(plan.records_root, "public-qualification/receipt.json"))) {
+    throw new Error("qualification receipt differs from the original planned head");
+  }
+  if (actionId === PUBLIC_QUALIFICATION_ACTION && !qualification) throw new Error("Q requires the qualification receipt handoff");
   verifyPlannedInputs(action, head);
   const state = existsSync(statePath) ? regularJson(statePath) : {
     contract: "ait.release.conductor-state/v1", plan_sha256: planSha, release: plan.release, status: "running",
@@ -159,6 +174,10 @@ try {
       JSON.stringify(state.release) !== JSON.stringify(plan.release)) throw new Error("dispatch state does not bind the original immutable operation");
   const current = state.phases[phaseIndex]?.actions[actionIndex];
   if (current?.id !== actionId || (current.head_sha && current.head_sha !== head)) throw new Error("original action binding differs");
+  if (qualification && !current.run_id && (state.phases.slice(0, phaseIndex).some(phase => phase.status !== "complete") ||
+      !state.phases[phaseIndex].actions.slice(0, actionIndex).some(row => row.id === "publish-qualification-source" && row.status === "complete"))) {
+    throw new Error("Q requires the completed Gate B and qualification source publication");
+  }
   const originalAttempt = current.run_attempt ?? state.ci_result_handoffs?.[actionId]?.dispatch?.attempt;
   if (current.run_id && (!Number.isSafeInteger(originalAttempt) || originalAttempt <= 0)) throw new Error("original recorded run attempt is unavailable; caller input cannot replace it");
   const owner = { reviewer_session: process.env.AIT_RELEASE_REVIEWER_SESSION ?? state.ci_result_owner?.reviewer_session,
@@ -193,7 +212,8 @@ try {
       save(); // Persist before the only external dispatch.
       const fd = openSync(log, "wx", 0o600);
       let result;
-      try { result = spawnSync("gh", command, { stdio: ["ignore", fd, "pipe"], encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }); }
+      try { result = spawnSync("gh", ["workflow", "run", dispatch.workflow, "--repo", repository, "--ref", dispatch.ref, ...inputs],
+        { cwd: action.cwd, stdio: ["ignore", fd, "pipe"], encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }); }
       finally { closeSync(fd); }
       if (result.stderr) process.stderr.write(result.stderr);
       dispatchedNow = true;
@@ -210,7 +230,7 @@ try {
       if (ids.size !== 1) throw new Error("original dispatch acknowledgement has no unique run; preserve the intent/log and do not dispatch again");
       runId = [...ids][0];
     }
-    const run = readHostedRun(action, runId, head, originalAttempt);
+    const run = readHostedRun(action, runId, head, originalAttempt ?? (qualification ? 1 : undefined));
     if (current.status !== "complete") Object.assign(current, { run_id: runId, run_attempt: run.run_attempt, head_sha: head });
     if (current.status !== "complete") current.status = "dispatched";
     recordState.dispatch ??= { identity };

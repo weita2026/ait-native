@@ -457,8 +457,13 @@ fetch_run_record() {
   local repository=$1
   local run_id=$2
   local output=$3
+  local attempt=${4:-}
+  local endpoint="repos/${repository}/actions/runs/${run_id}"
+  if [[ -n ${attempt} ]]; then
+    endpoint="${endpoint}/attempts/${attempt}"
+  fi
   require_gh
-  gh api "repos/${repository}/actions/runs/${run_id}" >"${output}"
+  gh api "${endpoint}" >"${output}"
 }
 
 fetch_artifact_record() {
@@ -466,13 +471,16 @@ fetch_artifact_record() {
   local run_id=$2
   local artifact_name=$3
   local output=$4
+  local unique=${5:-false}
   local listing=${temporary_root}/artifacts-${run_id}.json
   require_gh
   gh api --paginate "repos/${repository}/actions/runs/${run_id}/artifacts?per_page=100" |
-    jq -s '{artifacts: [.[].artifacts[]]}' >"${listing}"
-  jq -e --arg name "${artifact_name}" '
+    jq -s '{artifacts: [.[].artifacts[]]}' >"${listing}" || return $?
+  jq -e --arg name "${artifact_name}" --argjson unique "${unique}" '
     [.artifacts[] | select(.name == $name and .expired == false)] |
-    if length > 0 then max_by(.id) else error("artifact identity is unavailable") end
+    if length == 1 then .[0]
+    elif length > 1 and ($unique | not) then max_by(.id)
+    else error("artifact identity is unavailable or ambiguous") end
   ' "${listing}" >"${output}"
 }
 
@@ -493,22 +501,41 @@ fetch_single_prefixed_artifact_record() {
   ' "${listing}" >"${output}"
 }
 
-download_run_artifact() {
-  local repository=$1
-  local run_id=$2
-  local artifact_name=$3
-  local destination=$4
-  local artifact_record=${temporary_root}/download-artifact-${run_id}-$(printf '%s' "${artifact_name}" | cksum | awk '{print $1}').json
+download_recorded_artifact() {
+  local repository=$1 artifact_record=$2 destination=$3
+  local verify_digest=${4:-false}
   local artifact_archive=${artifact_record%.json}.zip
   local artifact_id
   require_gh
   command -v unzip >/dev/null 2>&1 || fail 69 'unzip is required for live workflow artifact binding'
-  fetch_artifact_record "${repository}" "${run_id}" "${artifact_name}" "${artifact_record}"
   artifact_id=$(jq -er '.id' "${artifact_record}")
   mkdir "${destination}"
   gh api -H 'Accept: application/vnd.github+json' \
     "repos/${repository}/actions/artifacts/${artifact_id}/zip" >"${artifact_archive}"
+  if [[ ${verify_digest} == true && "sha256:$(sha256_file "${artifact_archive}")" != "$(jq -er '.digest' "${artifact_record}")" ]]; then
+    fail 65 "workflow artifact ${artifact_id} bytes differ from the selected digest"
+  fi
   unzip -q "${artifact_archive}" -d "${destination}"
+}
+
+download_run_artifact() {
+  local repository=$1 run_id=$2 artifact_name=$3 destination=$4
+  local artifact_record=${temporary_root}/download-artifact-${run_id}-$(printf '%s' "${artifact_name}" | cksum | awk '{print $1}').json
+  fetch_artifact_record "${repository}" "${run_id}" "${artifact_name}" "${artifact_record}"
+  download_recorded_artifact "${repository}" "${artifact_record}" "${destination}"
+}
+
+require_original_qualification_attempt() {
+  local repository=$1 run_id=$2 attempt=$3 head=$4
+  local latest=${temporary_root}/qualification-latest.json
+  fetch_run_record "${repository}" "${run_id}" "${latest}" ||
+    fail 75 'latest run identity is unavailable; retain the original Q attempt'
+  # GitHub lists these legacy-named artifacts by run, with no attempt field.
+  jq -e --arg repository "${repository}" --argjson run "${run_id}" --argjson attempt "${attempt}" --arg head "${head}" '
+    .id == $run and .run_attempt == $attempt and $attempt == 1 and
+    .repository.full_name == $repository and .head_branch == "main" and .head_sha == $head
+  ' "${latest}" >/dev/null ||
+    fail 75 'Q artifact attempt is ambiguous; retain the original Q attempt'
 }
 
 validate_workflow_run() {
@@ -654,16 +681,31 @@ case "${mode}" in
     repository=$(jq -er '.public_source.identity | select(. == "weita2026/ait-native")' \
       "${source_root}/ait-release-family.json")
     artifact_name="ait-pre-rc-qualification-${source_commit}"
+    selected_attempt=${AIT_RELEASE_CI_ATTEMPT:-}
     if [[ -n ${run_id} ]]; then
       [[ ${run_id} =~ ^[1-9][0-9]*$ && -z ${run_record}${artifact_record}${evidence_root} ]] || usage
       run_record=${temporary_root}/qualification-run.json
       artifact_record=${temporary_root}/qualification-artifact.json
-      fetch_run_record "${repository}" "${run_id}" "${run_record}"
-      fetch_artifact_record "${repository}" "${run_id}" \
-        "${artifact_name}" "${artifact_record}"
       evidence_root=${temporary_root}/qualification-evidence
-      download_run_artifact "${repository}" "${run_id}" \
-        "${artifact_name}" "${evidence_root}"
+      if [[ -n ${selected_attempt} ]]; then
+        [[ ${selected_attempt} =~ ^[1-9][0-9]*$ && ${AIT_RELEASE_CI_HEAD:-} == "${source_commit}" ]] ||
+          fail 65 'qualification binder source differs from the verified run head/attempt'
+        fetch_run_record "${repository}" "${run_id}" "${run_record}" "${selected_attempt}" ||
+          fail 75 'original Q attempt readback is unavailable'
+        jq -e --argjson attempt "${selected_attempt}" --arg repository "${repository}" '
+          .run_attempt == $attempt and .repository.full_name == $repository and .head_branch == "main"
+        ' "${run_record}" >/dev/null || fail 65 'qualification binder received a different original Q attempt'
+        require_original_qualification_attempt "${repository}" "${run_id}" "${selected_attempt}" "${source_commit}"
+        fetch_artifact_record "${repository}" "${run_id}" "${artifact_name}" "${artifact_record}" true ||
+          fail 75 'original Q artifact identity is unavailable or ambiguous'
+        validate_artifact_record "${artifact_record}" "$(jq -er '.id' "${artifact_record}")" "${artifact_name}" "${run_id}"
+        download_recorded_artifact "${repository}" "${artifact_record}" "${evidence_root}" true
+        require_original_qualification_attempt "${repository}" "${run_id}" "${selected_attempt}" "${source_commit}"
+      else
+        fetch_run_record "${repository}" "${run_id}" "${run_record}"
+        fetch_artifact_record "${repository}" "${run_id}" "${artifact_name}" "${artifact_record}"
+        download_run_artifact "${repository}" "${run_id}" "${artifact_name}" "${evidence_root}"
+      fi
     else
       [[ -n ${run_record} && -n ${artifact_record} && -n ${evidence_root} ]] || usage
       run_id=$(jq -er '.id | select(type == "number" and . > 0 and floor == .)' \

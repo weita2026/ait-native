@@ -38,10 +38,6 @@ export function isCmtCommitId(ref) {
   return typeof ref === "string" && /^CMT-[0-9A-F]{12}$/.test(ref);
 }
 
-export function isSnpSnapshotId(ref) {
-  return typeof ref === "string" && /^SNP-[0-9A-F]{12}$/.test(ref);
-}
-
 export function parseSemverParts(version) {
   const match = SEMVER_RE.exec(version ?? "");
   if (!match) return null;

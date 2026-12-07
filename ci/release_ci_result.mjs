@@ -6,6 +6,7 @@ import { realpathSync, existsSync, lstatSync, readFileSync } from "node:fs";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const positive = value => Number.isSafeInteger(value) && value > 0;
+export const PUBLIC_QUALIFICATION_ACTION = "qualify-public-source";
 
 export function resolveActionBindings(action) {
   const replacements = {};
@@ -74,6 +75,7 @@ export function verifyResultIdentity(action, runId, head, run, attempt) {
   const workflow = action.workflow.replace(/^\.github\/workflows\//, "");
   if (!positive(runId) || run.id !== runId || run.repository?.full_name !== action.repository ||
       run.path?.split("@")[0] !== `.github/workflows/${workflow}` || run.head_sha !== head ||
+      (action.id === PUBLIC_QUALIFICATION_ACTION && run.head_branch !== "main") ||
       run.event !== "workflow_dispatch" || !positive(run.run_attempt) ||
       (attempt !== undefined && run.run_attempt !== attempt)) {
     throw new Error("hosted result repository/workflow/head/run/attempt mismatch; retain the original binding");
@@ -126,7 +128,8 @@ export function inspectHostedResult(action, runId, head, attempt, event) {
 }
 
 export function readHostedRun(action, runId, head, attempt) {
-  const run = ghJson(action, `repos/${action.repository}/actions/runs/${runId}`);
+  const selectedAttempt = action.id === PUBLIC_QUALIFICATION_ACTION && positive(attempt) ? `/attempts/${attempt}` : "";
+  const run = ghJson(action, `repos/${action.repository}/actions/runs/${runId}${selectedAttempt}`);
   verifyResultIdentity(action, runId, head, run, attempt);
   return run;
 }

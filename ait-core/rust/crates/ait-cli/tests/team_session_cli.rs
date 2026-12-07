@@ -174,7 +174,7 @@ fn lost_start_reply_keeps_empty_fence_and_blocks_duplicate_retry() {
 
 #[test]
 fn legacy_empty_fence_requires_the_original_bound_caller_and_correlated_rejection() {
-    use chrono::Utc;
+    use chrono::{DateTime, TimeDelta, Utc};
     use fixture::cli_result::output_data;
     use serde_json::json;
     use std::io::Write;
@@ -185,7 +185,6 @@ fn legacy_empty_fence_requires_the_original_bound_caller_and_correlated_rejectio
     let ops = root.join(".ait/team-session-bootstrap");
     let developer = run(&temp, &["team", "session", "ensure", "--agent", "2"], true);
     let role_revision = developer["role_revision_index"].as_u64().unwrap();
-    let started = Utc::now().to_rfc3339();
     fs::write(
         ops.join("agent-6.host"),
         fs::read(ops.join("agent-0.host")).unwrap(),
@@ -198,7 +197,28 @@ fn legacy_empty_fence_requires_the_original_bound_caller_and_correlated_rejectio
     )
     .unwrap();
     fs::write(ops.join("agent-6.pending"), "").unwrap();
-    let finished = Utc::now().to_rfc3339();
+    // Filesystem timestamp precision can differ from the wall clock. Build a
+    // valid causal interval from the exact fence files this fixture supplies.
+    let receipt_times = ["agent-6.host", "agent-6.assignment", "agent-6.pending"].map(|name| {
+        let metadata = fs::metadata(ops.join(name)).unwrap();
+        (metadata.created().unwrap(), metadata.modified().unwrap())
+    });
+    let started = (DateTime::<Utc>::from(
+        receipt_times
+            .iter()
+            .map(|(created, _)| *created)
+            .min()
+            .unwrap(),
+    ) - TimeDelta::seconds(1))
+    .to_rfc3339();
+    let finished = (DateTime::<Utc>::from(
+        receipt_times
+            .iter()
+            .map(|(_, modified)| *modified)
+            .max()
+            .unwrap(),
+    ) + TimeDelta::seconds(1))
+    .to_rfc3339();
 
     let sessions = root.join("native-home/sessions");
     fs::create_dir(&sessions).unwrap();
@@ -248,7 +268,8 @@ fn legacy_empty_fence_requires_the_original_bound_caller_and_correlated_rejectio
         let result = run_as_caller();
         assert!(
             result.status.success(),
-            "{}",
+            "{} {}",
+            String::from_utf8_lossy(&result.stdout),
             cli_result_contract::messages(&result)
         );
         let data = output_data(&result);

@@ -1,12 +1,12 @@
 # Agent Teams Compact Reference
 
-Catalog: [ait-core Rust Documentation Registry](../engineering_plan.md#canonical-rust-reference-registry).
-Status: published stable **1.2.1** (2026-12-04); per-channel availability follows [distribution.md](../distribution.md) and [product.md](../product.md#product-and-release-identity).
+Catalog: ait-core Rust Documentation Registry.
+Status: published stable **1.2.1** (2026-12-04); per-channel availability follows the distribution and product policies.
 Setup: run `ait init`, then use the Teams configuration commands below.
 
 See the [default team](../industries/0_default.md) for the existing software workflow. The [company role catalog](../company_roles/README.md) lists additional numbered repository roles.
 
-Constitution ([plan.md §6](../plan.md#6-product-layers), Multi-Agent Layer): Agent Teams governs PM-controlled cross-session communication with lightweight message transfer across two modes—work-order mode (tracked sprint/Task work orders) and non-work-order mode (basic task delivery)—while peer multi-agent mutual communication scenarios are defined by industry rules ([industries/](../industries/)).
+Constitution (Multi-Agent Layer): Agent Teams governs PM-controlled cross-session communication with lightweight message transfer across two modes—work-order mode (tracked sprint/Task work orders) and non-work-order mode (basic task delivery)—while peer multi-agent mutual communication scenarios are defined by industry rules ([industries/](../industries/)).
 
 ## Enable and retain
 
@@ -49,15 +49,15 @@ binding and operation scope remain independent.
 
 ## Contacts capacity, roles, and cross-provider scope
 
-- **Dispatchable contacts pool (`100` seats):** fresh repositories initialize **100 default reserve seats (`agent_index` `0..99`)** per [agent_pool_roster.md](../agent_pool_roster.md) (`0` Newton coordinator, `1` Einstein reviewer, and `98` reserve seats `2..99`). Initialization never pre-opens sessions; seats bind roles and native sessions strictly on demand, and multiple seats may share the same role for separate products, clients, or regions.
+- **Dispatchable contacts pool (`100` seats):** fresh repositories initialize **100 default reserve seats (`agent_index` `0..99`)** (`0` Newton coordinator, `1` Einstein reviewer, and `98` reserve seats `2..99`). Initialization never pre-opens sessions; seats bind roles and native sessions strictly on demand, and multiple seats may share the same role for separate products, clients, or regions.
 - **Industry and role catalogs (`9` industry IDs, `82` roles):** ships **8 industry profiles (`1..8`) plus 1 AIT default team (`0`) = 9 stable industry IDs** ([industries/README.md](../industries/README.md)) and **82 numbered role templates (`0..81`)** ([roles/](../roles/)): 80 cross-industry business roles plus 2 dedicated software-workflow roles (`1 Developer`, `2 Reviewer`), indexed in [company_roles/README.md](../company_roles/README.md).
-- **Cross-provider interoperability (`4` native providers):** one repository contacts roster can mix seats across **4 native session providers** (`SessionProvider`, selected strictly by exact native executable name; see [provider_session_transport.md](./provider_session_transport.md)):
+- **Cross-provider interoperability (`4` native providers):** one repository contacts roster can mix seats across **4 native session providers** (`SessionProvider`, selected strictly by exact native executable name):
   1. `codex` — Codex App / CLI native session and queue delivery
   2. `claude` — Claude Desktop (`SendMessage`) / CLI bridge
   3. `opencode` — OpenCode native session integration
   4. `gemini` — Google Antigravity Desktop / `agy` (`agentapi` and Desktop sidecar bridge)
   Each sender reads its own `ait team contacts` and follows the recipient's `delivery` action; the four-provider matrix spans 4×3 = 12 ordered cross-provider directions (with qualification boundaries documented under `## Gemini delivery`).
-- **Why `ait-native` adapts across these dimensions:** repository work, industry profiles, and role rules live as domain-neutral Markdown Plans in Binary DB; `--industry` parses starter roles straight from synced Markdown without schema or CLI changes; physical seats (`0..99`) stay decoupled from roles and idle processes with revision-tracked role delivery (`loaded_role_revision_index`); and cross-session routing uses each host's native interface directly without wrapper daemons or bundled models ([engineering_plan.md §4](../engineering_plan.md#why-ait-native-architecture-adapts-across-industries-roles-and-providers)).
+- **Why `ait-native` adapts across these dimensions:** repository work, industry profiles, and role rules live as domain-neutral Markdown Plans in Binary DB; `--industry` parses starter roles straight from synced Markdown without schema or CLI changes; physical seats (`0..99`) stay decoupled from roles and idle processes with revision-tracked role delivery (`loaded_role_revision_index`); and cross-session routing uses each host's native interface directly without wrapper daemons or bundled models.
 
 ## Industry selection and per-industry role configuration
 

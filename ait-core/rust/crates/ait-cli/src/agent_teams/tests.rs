@@ -1985,6 +1985,7 @@ fn gemini_reenable_with_legacy_pool_bound_codex_pm_and_custom_roles_succeeds_and
     assert_eq!(boot["synchronization"]["contacts"]["added_count"], 0);
     assert_eq!(boot["synchronization"]["roles"]["conflicts"], json!([]));
     assert_eq!(boot["sidecar"]["id"], "ait-contacts-bridge");
+    assert_eq!(boot["sidecar"]["status"], "configured_pending_load");
     assert!(sidecar_home
         .path()
         .join(".gemini/config/sidecars/ait-contacts-bridge/sidecar.json")

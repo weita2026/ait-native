@@ -2961,7 +2961,8 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
 
 #[test]
 fn family_bom_mixed_component_versions_and_canonical_commits_validate_end_to_end() {
-    let version = env!("CARGO_PKG_VERSION");
+    // This fixture tests the canonical family boundary, including historical-version builds.
+    let version = "1.2.2";
     let temp = TempDir::new().unwrap();
     let root = temp.path();
     run_json(root, &["init"]);

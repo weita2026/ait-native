@@ -296,7 +296,9 @@ fn run_gemini_bootstrap(
     result["session_readiness"] = result["status"].clone();
     result["synchronization"] = synchronization;
     let sidecar = match test_override {
-        Some((_, sidecar_home)) => gemini::sidecar::setup_for_caller_in_home(caller, sidecar_home),
+        Some((probe, sidecar_home)) => {
+            gemini::sidecar::setup_for_caller_in_home(caller, sidecar_home, probe)
+        }
         None => gemini::sidecar::setup_for_caller(caller),
     };
     if let Some(sidecar) = sidecar {

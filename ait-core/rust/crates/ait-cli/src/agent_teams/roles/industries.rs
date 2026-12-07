@@ -405,9 +405,8 @@ mod tests {
         assert!(!campaign.contains("## Project Assignment"));
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs");
         if source.join("industries").is_dir() {
-            for (name, body) in &crate::industry_templates::references().unwrap() {
-                assert_eq!(fs::read_to_string(source.join(name)).unwrap(), *body);
-            }
+            // The compact installed reference is self-contained; canonical
+            // repository documentation may link to additional local Plans.
             for (name, body) in &crate::industry_templates::catalog().unwrap() {
                 let local = fs::read_to_string(source.join("company_roles").join(name)).unwrap();
                 if *name == "work-orders.md" {

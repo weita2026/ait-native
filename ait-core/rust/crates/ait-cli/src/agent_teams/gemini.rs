@@ -29,6 +29,8 @@ pub(crate) enum ConversationLookup {
 /// Antigravity (Gemini) caller.
 pub(crate) trait GeminiProbe {
     fn env(&self, key: &str) -> Option<String>;
+    fn current_exe(&self) -> Option<PathBuf>;
+    fn path_env(&self) -> Option<std::ffi::OsString>;
     fn gemini_config_root(&self) -> Option<PathBuf>;
     fn current_dir(&self) -> Result<PathBuf, String>;
     fn ancestry(&self) -> Vec<u32>;
@@ -61,6 +63,12 @@ pub(crate) struct SystemProbe;
 impl GeminiProbe for SystemProbe {
     fn env(&self, key: &str) -> Option<String> {
         std::env::var(key).ok()
+    }
+    fn current_exe(&self) -> Option<PathBuf> {
+        std::env::current_exe().ok()
+    }
+    fn path_env(&self) -> Option<std::ffi::OsString> {
+        std::env::var_os("PATH")
     }
     fn gemini_config_root(&self) -> Option<PathBuf> {
         std::env::var_os("HOME")

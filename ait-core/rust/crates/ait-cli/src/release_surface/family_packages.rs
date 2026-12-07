@@ -4646,7 +4646,8 @@ at <https://github.com/weita2026/ait-native/blob/main/docs/distribution.md>.
     /// The first family after the published 1.2.1 boundary.
     fn npm_next_family_fixture() -> (FamilyPackageInput, PackageEntries) {
         let (mut input, mut entries) = npm_current_storefront_fixture();
-        input.version = env!("CARGO_PKG_VERSION").to_string();
+        // Exercise the canonical contract boundary even in a historical-version build.
+        input.version = "1.2.2".to_string();
         input.tag = format!("v{}", input.version);
         for component in input.components.values_mut() {
             component.version.clone_from(&input.version);

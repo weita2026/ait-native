@@ -72,7 +72,9 @@ fn shipped_links_resolve_to_manifest_keys_including_windows_separator_regression
     }
     let mut count = 0;
     for file in resource.files.iter().filter(|file| {
-        file.path.starts_with("company_roles/") || file.path.starts_with("industries/")
+        file.path.starts_with("company_roles/")
+            || file.path.starts_with("industries/")
+            || file.path == "rust/agent_teams.md"
     }) {
         for link in file.body.split("](").skip(1) {
             let target = link
@@ -86,9 +88,16 @@ fn shipped_links_resolve_to_manifest_keys_including_windows_separator_regression
             if target.is_empty() || target.starts_with("https:") {
                 continue;
             }
+            if file.path == "rust/agent_teams.md" && target == "../../AGENTS.md" {
+                continue;
+            }
             let key = resolve_packaged_link(&file.path, &target).unwrap();
             assert!(
-                paths.contains(key.as_str()),
+                paths.contains(key.as_str())
+                    || (target.ends_with('/')
+                        && paths
+                            .iter()
+                            .any(|path| path.starts_with(&format!("{key}/")))),
                 "{} -> {target} -> {key}",
                 file.path
             );
@@ -96,7 +105,44 @@ fn shipped_links_resolve_to_manifest_keys_including_windows_separator_regression
             count += 1;
         }
     }
-    assert_eq!(count, 173);
+    assert_eq!(count, 191);
+}
+
+#[test]
+fn compact_reference_decode_requires_shipped_targets_or_its_generated_workflow() {
+    for (target, expected_error) in [
+        ("../industries/0_default.md", None),
+        ("../industries/", None),
+        ("../roles/", None),
+        ("../../AGENTS.md", None),
+        ("../../AGENTS.md#workflow", None),
+        ("../engineering_plan.md", Some("Unresolved packaged link")),
+        (
+            "./provider_session_transport.md",
+            Some("Unresolved packaged link"),
+        ),
+        ("../missing/", Some("Unresolved packaged link")),
+        ("../../missing.md", Some("escapes documents")),
+        ("../../../AGENTS.md", Some("escapes documents")),
+        (r"..\..\AGENTS.md", Some("Invalid packaged document link")),
+    ] {
+        let mut value = raw_value();
+        let source = value["files"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|file| file["path"] == "rust/agent_teams.md")
+            .unwrap();
+        source["body"] = format!("# Compact Reference\n\n[target]({target})\n").into();
+        let (bytes, integrity) = encode(&value);
+        let result = decode(&bytes, integrity);
+        if let Some(expected) = expected_error {
+            let error = result.err().unwrap_or_else(|| panic!("accepted {target}"));
+            assert!(error.contains(expected), "{target}: {error}");
+        } else {
+            assert!(result.is_ok(), "rejected compact reference link {target}");
+        }
+    }
 }
 
 #[test]
@@ -106,6 +152,7 @@ fn complete_decode_accepts_relative_links_and_rejects_escape_invalid_or_missing_
         ("erp-evidence.md", None),
         ("../roles/55_Process%20Engineer.md", None),
         ("../../outside.md", Some("escapes documents")),
+        ("../../AGENTS.md", Some("escapes documents")),
         ("../industries/../../outside.md", Some("escapes documents")),
         (
             "/industries/0_default.md",

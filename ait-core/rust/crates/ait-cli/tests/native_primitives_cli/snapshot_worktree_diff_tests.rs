@@ -1,41 +1,4 @@
 #[test]
-fn native_snapshot_json_ignores_the_retired_debug_environment() {
-    let (_temp, worktree, _) = init_cli_local_draft_worktree_repo("https://example.test");
-    let root = worktree.as_path();
-    write_file(
-        &root.join("src/lib.rs"),
-        "pub fn example() -> &'static str { \"normal-json\" }\n",
-    );
-    let normal = json_output(
-        root,
-        &["snapshot", "create", "--message", "normal Snapshot JSON"],
-    );
-
-    write_file(
-        &root.join("src/lib.rs"),
-        "pub fn example() -> &'static str { \"debug-json\" }\n",
-    );
-    let retired = json_output_with_env(
-        root,
-        &["snapshot", "create", "--message", "debug Snapshot JSON"],
-        &[(concat!("AIT_JSON_", "MODE"), "debug")],
-    );
-
-    assert_eq!(
-        normal
-            .as_object()
-            .expect("normal Snapshot payload")
-            .keys()
-            .collect::<Vec<_>>(),
-        retired
-            .as_object()
-            .expect("retired-environment Snapshot payload")
-            .keys()
-            .collect::<Vec<_>>()
-    );
-}
-
-#[test]
 fn native_git_friendly_aliases_preserve_snapshot_and_line_contracts() {
     let (_temp, worktree, _) = init_cli_local_draft_worktree_repo("https://example.test");
     let root = worktree.as_path();

@@ -314,6 +314,74 @@ jq -e --arg commit "${qualified_commit}" '
   ([.mutation[]] | all(. == false))
 ' "${qualification}" >/dev/null
 
+q_provider=${temporary_root}/qualification-provider
+mkdir -p "${q_provider}/bin"
+jq '. + {head_branch: "main", repository: {full_name: "weita2026/ait-native"}}' \
+  "${qualification_run}" >"${q_provider}/original.json"
+jq '.run_attempt = 2' "${q_provider}/original.json" >"${q_provider}/newer.json"
+cp "${q_provider}/newer.json" "${q_provider}/latest.json"
+(cd "${qualification_evidence}" && zip -q "${q_provider}/artifact.zip" ait-release.pre-rc-qualification.json)
+jq --arg digest "sha256:$(sha256_file "${q_provider}/artifact.zip")" \
+  '{artifacts: [. + {digest: $digest}]}' "${qualification_artifact}" >"${q_provider}/listing.json"
+cat >"${q_provider}/bin/gh" <<'QUALIFICATION_GH'
+#!/usr/bin/env bash
+set -euo pipefail
+fixture=${AIT_QUALIFICATION_PROVIDER}
+if [[ $1 == auth && $2 == status ]]; then exit 0; fi
+[[ $1 == api ]] || exit 99
+endpoint=${!#}
+printf '%s\n' "${endpoint}" >>"${fixture}/calls"
+case "${endpoint}" in
+  */actions/runs/90/attempts/1)
+    if [[ -f ${fixture}/unavailable-once ]]; then rm "${fixture}/unavailable-once"; exit 7; fi
+    cat "${fixture}/original.json"
+    ;;
+  */actions/runs/90) cat "${fixture}/latest.json" ;;
+  */actions/runs/90/artifacts\?per_page=100) cat "${fixture}/listing.json" ;;
+  */actions/artifacts/190/zip)
+    if [[ -f ${fixture}/advance-on-download ]]; then cp "${fixture}/newer.json" "${fixture}/latest.json"; fi
+    cat "${fixture}/artifact.zip"
+    ;;
+  *) exit 99 ;;
+esac
+QUALIFICATION_GH
+chmod +x "${q_provider}/bin/gh"
+bind_original_qualification() {
+  PATH="${q_provider}/bin:${PATH}" AIT_QUALIFICATION_PROVIDER="${q_provider}" \
+    AIT_RELEASE_CI_ATTEMPT=1 AIT_RELEASE_CI_HEAD="${qualified_commit}" \
+    "${operator}" bind-qualification --source-root "${source_root}" --run-id 90 --output "$1"
+}
+
+q_recovered=${temporary_root}/original-qualification.json
+expect_failure newer-attempt bind_original_qualification "${q_recovered}"
+grep -F 'Q artifact attempt is ambiguous' "${temporary_root}/newer-attempt.stderr" >/dev/null
+expect_failure newer-attempt-readback bind_original_qualification "${q_recovered}"
+test ! -e "${q_recovered}"
+if grep -F '/artifacts' "${q_provider}/calls"; then
+  printf 'binding must hold before selecting a run-wide artifact after a newer attempt\n' >&2
+  exit 65
+fi
+
+cp "${q_provider}/original.json" "${q_provider}/latest.json"
+touch "${q_provider}/advance-on-download"
+expect_failure attempt-advanced-while-downloading bind_original_qualification "${q_recovered}"
+grep -F 'Q artifact attempt is ambiguous' "${temporary_root}/attempt-advanced-while-downloading.stderr" >/dev/null
+test ! -e "${q_recovered}"
+rm "${q_provider}/advance-on-download"
+
+# An unavailable original attempt can recover when its original artifact is unambiguous.
+cp "${q_provider}/original.json" "${q_provider}/latest.json"
+touch "${q_provider}/unavailable-once"
+expect_failure attempt-temporarily-unavailable bind_original_qualification "${q_recovered}"
+grep -F 'original Q attempt readback is unavailable' "${temporary_root}/attempt-temporarily-unavailable.stderr" >/dev/null
+test ! -e "${q_recovered}"
+bind_original_qualification "${q_recovered}" >/dev/null
+jq -e --arg head "${qualified_commit}" --arg digest "sha256:$(sha256_file "${q_provider}/artifact.zip")" '
+  .source.git_commit == $head and .workflow.control_commit == $head and
+  .workflow.run_id == 90 and .workflow.run_attempt == 1 and
+  .workflow.artifact_id == 190 and .workflow.artifact_digest == $digest
+' "${q_recovered}" >/dev/null
+
 expect_failure unadvanced-release "${operator}" admit \
   --source-root "${source_root}" \
   --qualification "${qualification}" \

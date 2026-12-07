@@ -1371,6 +1371,19 @@ fn internal_patchset_preflight_runner_passes() {
             "missing shipped {path}"
         );
     }
+    for path in [
+        "docs/engineering_plan.md",
+        "docs/distribution.md",
+        "docs/product.md",
+        "docs/plan.md",
+        "docs/agent_pool_roster.md",
+        "docs/rust/provider_session_transport.md",
+    ] {
+        assert!(
+            !root.join(path).exists(),
+            "preflight must pass without repository-only reference {path}"
+        );
+    }
 
     let payload = run_preflight(&repo).unwrap();
     assert_eq!(payload["status"].as_str(), Some("pass"));
@@ -1578,6 +1591,9 @@ impl CiControlFixture {
                 r#"
 #[cfg(test)]
 mod agent_teams {{
+    mod tests {{
+        #[test] fn gemini_reenable_with_legacy_pool_bound_codex_pm_and_custom_roles_succeeds_and_acknowledges() {{ panic!("excluded Gemini/Codex legacy-pool diagnostic ran"); }}
+    }}
     mod opencode {{ mod tests {{
         #[test] fn opencode_cannot_overwrite_another_providers_activation_offer() {{ panic!("excluded OpenCode diagnostic ran"); }}
     }} }}

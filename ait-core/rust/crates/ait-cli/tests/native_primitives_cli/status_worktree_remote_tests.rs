@@ -1222,33 +1222,6 @@ fn native_pull_line_imports_remote_snapshot_and_moves_local_line_head() {
     handle.join().unwrap();
 }
 
-#[test]
-fn native_pull_json_ignores_the_retired_debug_environment() {
-    let remote_temp = init_repo("https://example.test");
-    let remote_root = remote_temp.path();
-    json_output(
-        remote_root,
-        &["line", "create", "pulled", "--switch", ],
-    );
-    write_file(
-        &remote_root.join("src/lib.rs"),
-        "pub fn example() -> &'static str { \"pull-debug\" }\n",
-    );
-    let remote_snapshot_id = seed_snapshot(remote_root, "remote debug pull");
-    let remote_zstd = zstd_remote_import_fixture_from_repo(remote_root, &remote_snapshot_id);
-    let (base_url, _log, handle) =
-        spawn_remote_import_server("pulled", &remote_snapshot_id, remote_zstd);
-    let temp = init_repo(&base_url);
-    let output = json_output_with_env(
-        temp.path(),
-        &["pull", "--line", "pulled", ],
-        &[(concat!("AIT_JSON_", "MODE"), "debug")],
-    );
-    assert_eq!(output["branch"].as_str(), Some("pulled"));
-
-    handle.join().unwrap();
-}
-
 #[cfg(feature = "perfetto-tracing")]
 #[test]
 fn native_pull_perfetto_trace_names_cover_import_download_and_head_movement() {

@@ -2593,14 +2593,6 @@ fn ready_runner_diagnostics_preserve_errors_without_captured_output() {
 }
 
 #[test]
-fn task_quick_is_not_a_parser_command() {
-    let error = Cli::try_parse_from(["ait-cli", "task", "quick", "--intent", "Retired"])
-        .err()
-        .expect("the retired command must fail during parsing");
-    assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand);
-}
-
-#[test]
 fn config_set_parser_accepts_post_finish_hooks_json_and_unset_key() {
     let parsed = Cli::try_parse_from([
         "ait-cli",

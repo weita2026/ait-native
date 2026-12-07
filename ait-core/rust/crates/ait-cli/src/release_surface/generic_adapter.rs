@@ -2699,10 +2699,7 @@ mod tests {
             pinned_adapter.package.resolve_version("1.2.1").unwrap(),
             "1.2.1"
         );
-        assert!(pinned_adapter
-            .package
-            .resolve_version(env!("CARGO_PKG_VERSION"))
-            .is_err());
+        assert!(pinned_adapter.package.resolve_version("9.9.9").is_err());
         let metadata = &record["metadata"]["release_adapter"];
         assert_eq!(metadata["component_count"], 1);
         assert_eq!(metadata["declared_artifact_count"], 6);

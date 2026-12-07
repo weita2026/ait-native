@@ -213,7 +213,9 @@ fn validate(envelope: Envelope) -> Result<Templates, String> {
         return Err("Incomplete packaged document families".into());
     }
     for file in envelope.files.iter().filter(|file| {
-        file.path.starts_with("industries/") || file.path.starts_with("company_roles/")
+        file.path.starts_with("industries/")
+            || file.path.starts_with("company_roles/")
+            || file.path == "rust/agent_teams.md"
     }) {
         for link in file.body.split("](").skip(1) {
             let target = link
@@ -227,8 +229,16 @@ fn validate(envelope: Envelope) -> Result<Templates, String> {
             if target.is_empty() || target.starts_with("https:") {
                 continue;
             }
+            // Init generates this workflow entry point beside the shipped docs.
+            if file.path == "rust/agent_teams.md" && target == "../../AGENTS.md" {
+                continue;
+            }
             let resolved = resolve_packaged_link(&file.path, &target)?;
-            if !paths.contains(resolved.as_str()) {
+            let shipped_directory = target.ends_with('/')
+                && paths
+                    .iter()
+                    .any(|path| path.starts_with(&format!("{resolved}/")));
+            if !paths.contains(resolved.as_str()) && !shipped_directory {
                 return Err(format!("Unresolved packaged link: {}/{target}", file.path));
             }
         }

@@ -270,18 +270,19 @@ pub(crate) fn setup_for_caller(caller: &super::Caller) -> Option<JsonValue> {
     let home = std::env::var_os("HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
-    setup_for_caller_in_home(caller, home.as_deref())
+    setup_for_caller_in_home(caller, home.as_deref(), &super::SystemProbe)
 }
 
 pub(crate) fn setup_for_caller_in_home(
     caller: &super::Caller,
     home_root: Option<&Path>,
+    probe: &dyn super::GeminiProbe,
 ) -> Option<JsonValue> {
     if !is_antigravity_desktop(caller) {
         return None;
     }
-    let current_exe = std::env::current_exe().ok();
-    let path_env = std::env::var_os("PATH");
+    let current_exe = probe.current_exe();
+    let path_env = probe.path_env();
     Some(install_and_probe(
         &caller.app_data_dir,
         home_root,

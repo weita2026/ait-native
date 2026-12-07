@@ -414,7 +414,8 @@ mod tests {
         let publication = RetainedPublication::load(&root).unwrap().unwrap();
         validate_frozen_receipt_evidence(&publication.frozen, &publication.family).unwrap();
         let mut family = publication.family.clone();
-        family.family.version = env!("CARGO_PKG_VERSION").to_string();
+        // The first canonical family is independent of this test binary's build version.
+        family.family.version = "1.2.2".to_string();
         let mut frozen = publication.frozen.clone();
         for row in frozen["component_receipts"].as_array_mut().unwrap() {
             let object = row.as_object_mut().unwrap();
@@ -512,7 +513,7 @@ mod tests {
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/retained_1_2_1/receipts");
         let publication = RetainedPublication::load(&root).unwrap().unwrap();
         let mut family = publication.family.clone();
-        family.family.version = env!("CARGO_PKG_VERSION").to_string();
+        family.family.version = "1.2.2".to_string();
         let required = RetainedPublication::required_components(&family).unwrap();
         assert!(required.contains("ait-server") && required.contains("ait-runner"));
         let mut changed = family.clone();
@@ -529,7 +530,7 @@ mod tests {
             .iter_mut()
             .find(|component| component.id == "ait-server")
             .unwrap()
-            .version = env!("CARGO_PKG_VERSION").to_string();
+            .version = "9.9.9".to_string();
         assert!(RetainedPublication::required_components(&changed).is_err());
     }
 
