@@ -150,6 +150,8 @@ fs.copyFileSync(path.join(path.dirname(process.argv[2]), "../../ci/release_windo
   path.join(lifecycle, "source/ci/release_windows_retained_source.mjs"));
 fs.copyFileSync(path.join(path.dirname(process.argv[2]), "../../ci/release_core_installed_cases.mjs"),
   path.join(lifecycle, "source/ci/release_core_installed_cases.mjs"));
+fs.copyFileSync(path.join(path.dirname(process.argv[2]), "../../ci/release_runner_dependency.mjs"),
+  path.join(lifecycle, "source/ci/release_runner_dependency.mjs"));
 fs.writeFileSync(path.join(lifecycleBin, "cargo"), '#!/bin/sh\nexec "$QA_REAL_NODE" "$QA_CARGO_STUB" "$@"\n', { mode: 0o755 });
 fs.writeFileSync(stub, `
 const fs = require("node:fs"), args = process.argv.slice(2), name = args[args.indexOf("--") - 1];
@@ -171,8 +173,32 @@ function initialize(mode, code = script, cwd = lifecycle,
   const result = spawnSync(process.execPath, ["--input-type=module", "-e", code], { cwd, encoding: "utf8",
     env: { ...process.env, PATH: lifecycleBin + path.delimiter + process.env.PATH, QA_REAL_NODE: process.execPath,
       QA_CARGO_STUB: stub, QA_CARGO_CALLS: lifecycleCalls, QA_CASE_MODE: mode, QA_FAIL_CASE: failCase } });
+  assert(fs.existsSync(lifecycleCalls), [
+    "native lifecycle bootstrap did not reach Cargo",
+    `status=${result.status}, signal=${result.signal}`,
+    result.error?.stack ?? "",
+    `stdout:\n${result.stdout ?? ""}`,
+    `stderr:\n${result.stderr ?? ""}`,
+  ].join("\n"));
   return { ...result, calls: fs.readFileSync(lifecycleCalls, "utf8").trim().split("\n").map(line => JSON.parse(line)) };
 }
+const runnerDependency = path.join(lifecycle, "source/ci/release_runner_dependency.mjs");
+const runnerDependencyBytes = fs.readFileSync(runnerDependency);
+try {
+  fs.rmSync(runnerDependency);
+  assert.throws(() => initialize("pass"), error => {
+    assert.match(error.message, /native lifecycle bootstrap did not reach Cargo/);
+    assert.match(error.message, /status=1/);
+    assert.match(error.message, /ERR_MODULE_NOT_FOUND/);
+    assert.match(error.message, /release_runner_dependency\.mjs/);
+    assert.match(error.message, /release_core_installed_cases\.mjs/);
+    return true;
+  });
+  assert.equal(fs.existsSync(lifecycleCalls), false, "missing import must fail before Cargo");
+} finally {
+  fs.writeFileSync(runnerDependency, runnerDependencyBytes);
+}
+console.log("Missing imported dependency preserves original bootstrap diagnostics before Cargo: pass");
 const initialized = initialize("pass"); assert.equal(initialized.status, 0, initialized.stderr);
 assert.deepEqual(initialized.calls.map(args => args[args.indexOf("--") - 1]), [
   "init_cli_creates_then_reinitializes_the_agent_contract",
