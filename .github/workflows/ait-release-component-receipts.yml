@@ -76,6 +76,13 @@ jobs:
           admitted_commit=$(git rev-parse --verify "${AIT_SOURCE_GIT_COMMIT}^{commit}")
           test "${admitted_commit}" = "${AIT_SOURCE_GIT_COMMIT}"
           git merge-base --is-ancestor "${admitted_commit}" "${AIT_CONTROL_GIT_COMMIT}"
+          git diff --no-renames --name-only -z "${admitted_commit}" "${AIT_CONTROL_GIT_COMMIT}" |
+            while IFS= read -r -d '' changed; do
+              case "${changed}" in
+                README.md|README_CN.md|README_ZH.md|.github/workflows/ait-release-component-receipts.yml) ;;
+                *) printf 'unapproved Gate D control change: %s\n' "${changed}" >&2; exit 65 ;;
+              esac
+            done
           printf 'source_git_commit=%s\n' "${admitted_commit}" >>"${GITHUB_OUTPUT}"
 
       - name: Check out the exact public source commit
@@ -250,9 +257,6 @@ jobs:
             "${AIT_CONTROL_GIT_COMMIT}"
           test "$(git -C "${AIT_PUBLIC_SOURCE_ROOT}" rev-parse HEAD)" = \
             "${AIT_SOURCE_GIT_COMMIT}"
-          node "${AIT_CONTROL_ROOT}/build-release.mjs" \
-            --validate-only \
-            --git-commit "${AIT_CONTROL_GIT_COMMIT}"
           node "${AIT_PUBLIC_SOURCE_ROOT}/build-release.mjs" \
             --validate-only \
             --git-commit "${AIT_SOURCE_GIT_COMMIT}"
