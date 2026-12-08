@@ -82,10 +82,21 @@ fn fixture(
 
 #[test]
 fn effective_config_identity_trims_without_case_or_byte_folding() {
-    let identity = RemoteActorIdentity::new(" Alice 名 ", " Alice@EXAMPLE.test ").unwrap();
-    assert_eq!(identity.user_name(), "Alice 名");
+    let identity = RemoteActorIdentity::new(
+        crate::test_text::text("actor_registration_input"),
+        " Alice@EXAMPLE.test ",
+    )
+    .unwrap();
+    assert_eq!(
+        identity.user_name(),
+        crate::test_text::text("actor_registration_name")
+    );
     assert_eq!(identity.user_email(), "Alice@EXAMPLE.test");
-    assert!(RemoteActorIdentity::new(&"名".repeat(85), "e").is_ok());
+    assert!(RemoteActorIdentity::new(
+        &crate::test_text::text("han_name_character").repeat(85),
+        "e"
+    )
+    .is_ok());
     for (name, email) in [
         (" ", "e".to_string()),
         ("Alice", "\n".to_string()),
@@ -93,7 +104,11 @@ fn effective_config_identity_trims_without_case_or_byte_folding() {
     ] {
         assert!(RemoteActorIdentity::new(name, &email).is_err());
     }
-    assert!(RemoteActorIdentity::new(&"名".repeat(86), "e").is_err());
+    assert!(RemoteActorIdentity::new(
+        &crate::test_text::text("han_name_character").repeat(86),
+        "e"
+    )
+    .is_err());
 }
 
 #[test]

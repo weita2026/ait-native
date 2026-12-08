@@ -5,6 +5,7 @@ import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { OWNER_DEFERRED_WEB, ownerDeferredWeb } from "./release_product_acceptance.mjs";
+import { digest } from "./release_receipt_transaction.mjs";
 
 function fail(message, code = 65) {
   process.stderr.write(`${message}\n`);
@@ -45,17 +46,23 @@ function preparedDeferral(plan) {
   const source = plan.source ?? {};
   const message = "owner-deferred WT closeout must bind the exact prepared disposition";
   if (typeof source.recipe_path !== "string" || !path.isAbsolute(source.recipe_path)) fail(message);
+  const originalRoot = source.reviewed_control?.original_records_root ?? recordsRoot;
+  if (!path.isAbsolute(originalRoot)) fail(message);
+  const origin = name => path.relative(recordsRoot, path.join(originalRoot, name));
   const recipe = readRecord(path.relative(recordsRoot, source.recipe_path), "conductor recipe");
-  const spec = readRecord("release-spec.json", "compiled release spec");
-  const accepted = readRecord("accepted-input.json", "accepted release input");
-  const preparation = readRecord("preparation-state.json", "completed release preparation");
+  const spec = readRecord(origin("release-spec.json"), "compiled release spec");
+  const accepted = readRecord(origin("accepted-input.json"), "accepted release input");
+  const preparation = readRecord(origin("preparation-state.json"), "completed release preparation");
+  const original = source.reviewed_control ? readRecord(origin("conductor-plan.json"), "original conductor plan") : null;
   const compiled = preparation.document.steps?.compile_accepted_input;
   if (
     recipe.sha256 !== source.recipe_sha256 || recipe.document.contract !== "ait.release.conductor-recipe/v1" ||
-    !isDeepStrictEqual(recipe.document.phases?.map(phase => phase.id), plan.phases?.map(phase => phase.id)) ||
+    (original && (source.control_files?.[original.file] !== original.sha256 ||
+      original.document.source?.spec_sha256 !== spec.sha256 || !isDeepStrictEqual(original.document.release, plan.release))) ||
+    !isDeepStrictEqual(recipe.document.phases?.map(phase => phase.id), (original?.document ?? plan).phases?.map(phase => phase.id)) ||
     spec.sha256 !== source.spec_sha256 || spec.document.contract !== "ait.release.conductor-spec/v1" ||
     accepted.document.contract !== "ait.release.accepted-input/v1" ||
-    spec.document.records_root !== recordsRoot || accepted.document.records_root !== recordsRoot ||
+    spec.document.records_root !== originalRoot || accepted.document.records_root !== originalRoot ||
     spec.document.web_admission !== OWNER_DEFERRED_WEB || accepted.document.web_admission !== OWNER_DEFERRED_WEB ||
     !isDeepStrictEqual({ ...spec.document.release, tag: plan.release.tag }, plan.release) ||
     !isDeepStrictEqual(accepted.document.release, spec.document.release) ||
@@ -66,7 +73,8 @@ function preparedDeferral(plan) {
     preparation.document.accepted_input !== accepted.file || compiled?.status !== "pass" ||
     compiled.path !== accepted.file || compiled.sha256 !== accepted.sha256
   ) fail(message);
-  return { repository: accepted.document.github_repository, evidence: [spec, accepted, preparation] };
+  return { repository: accepted.document.github_repository,
+    evidence: original ? [spec, accepted, preparation, original] : [spec, accepted, preparation] };
 }
 
 function webDisposition(candidate) {
@@ -82,7 +90,10 @@ function webDisposition(candidate) {
       const qualification = "qualify-frozen-candidate";
       const checkpoint = readRecord(`conductor-checkpoints/${qualification}.json`, "candidate checkpoint");
       const receipt = readRecord(`conductor-receipts/${qualification}.json`, "candidate binding receipt");
-      const head = readEvidence("public-final/head.txt", "final source head");
+      const reviewed = plan.document.source?.reviewed_control;
+      const head = readEvidence(reviewed ? path.relative(recordsRoot, path.join(reviewed.original_records_root, "public-final/head.txt")) :
+        "public-final/head.txt", "final source head");
+      const sourceHead = head.bytes.toString("utf8").trim();
       const planWeb = plan.document.phases?.filter(phase => phase.id === "web_admission");
       const stateWeb = state.phases?.filter(phase => phase.id === "web_admission");
       const plannedQualification = plan.document.phases?.find(phase => phase.id === "clean_host_qualification")
@@ -94,6 +105,13 @@ function webDisposition(candidate) {
       const candidateCheckpointDigest = createHash("sha256")
         .update(`f\0.\0${lstatSync(candidate.file).mode & 0o777}\0`)
         .update(candidate.bytes).digest("hex");
+      const outputs = [candidate.file];
+      if (reviewed) outputs.push(path.join(recordsRoot, "candidate-cache"), path.join(recordsRoot, "aggregate-cache"));
+      const matchesOutput = (file, index) => {
+        const expected = index === 0 ? candidateCheckpointDigest : existsSync(file) && digest(file);
+        const recorded = receipt.document.outputs?.[index];
+        return expected && recorded?.path === file && recorded.sha256 === expected && action?.outputs?.[file] === expected;
+      };
       if (
         plan.document.contract !== "ait.release.conductor-plan/v1" || plan.document.records_root !== recordsRoot ||
         candidate.document.contract !== "ait.release.operator.pre-tag-candidate-binding/v1" ||
@@ -105,7 +123,9 @@ function webDisposition(candidate) {
         stateWeb?.length !== 1 || stateWeb[0].status !== OWNER_DEFERRED_WEB || !isDeepStrictEqual(stateWeb[0].actions, []) ||
         plannedQualification?.type !== "github_workflow" || plannedQualification.workflow !== "ait-release-pre-tag-qualification.yml" ||
         plannedQualification.repository !== prepared.repository || candidate.document.release?.repository !== prepared.repository ||
-        plannedQualification.head_sha_path !== head.file || !isDeepStrictEqual(plannedQualification.bind?.outputs, [candidate.file]) ||
+        (reviewed ? plannedQualification.head_sha !== reviewed.head || reviewed.source !== sourceHead ||
+          plan.document.source.control_files?.[head.file] !== head.sha256 : plannedQualification.head_sha_path !== head.file) ||
+        !isDeepStrictEqual(plannedQualification.bind?.outputs, outputs) ||
         cleanHost?.status !== "complete" || action?.status !== "complete" ||
         checkpoint.document.plan_sha256 !== plan.sha256 || !isDeepStrictEqual(checkpoint.document.action, action) ||
         action.outputs?.[candidate.file] !== candidateCheckpointDigest
@@ -115,12 +135,12 @@ function webDisposition(candidate) {
         !Number.isSafeInteger(workflow.workflow_run_attempt) || workflow.workflow_run_attempt <= 0 ||
         workflow.clean_host_rows !== 32 || workflow.tag_state_at_closeout !== "absent" ||
         !/^[0-9a-f]{40}$/.test(action.head_sha ?? "") || workflow.workflow_control_commit !== action.head_sha ||
-        action.head_sha !== candidate.document.release.source_commit || action.head_sha !== head.bytes.toString("utf8").trim() ||
+        candidate.document.release.source_commit !== sourceHead || action.head_sha !== (reviewed?.head ?? sourceHead) ||
+        (reviewed && action.run_attempt !== workflow.workflow_run_attempt) ||
         receipt.document.contract !== "ait.release.action-receipt/v1" || receipt.document.plan_sha256 !== plan.sha256 ||
         !isDeepStrictEqual(receipt.document.release, plan.document.release) ||
         receipt.document.bindings?.["{run_id}"] !== action.run_id || receipt.document.bindings?.["{head_sha}"] !== action.head_sha ||
-        receipt.document.outputs?.length !== 1 || receipt.document.outputs[0].path !== candidate.file ||
-        receipt.document.outputs[0].sha256 !== candidateCheckpointDigest
+        receipt.document.outputs?.length !== outputs.length || !outputs.every(matchesOutput)
       ) fail("owner-deferred WT closeout must bind the exact clean-host workflow run and head");
       return { status: OWNER_DEFERRED_WEB, evidence: [plan, checkpoint, ...prepared.evidence, receipt, head] };
     }
@@ -143,6 +163,19 @@ const discovery = readRecord("winget-discovery-cache/payload/winget-discovery.js
 const installation = readRecord("winget-discovery-cache/payload/winget-installation.json", "WinGet public-source installation");
 const latest = readRecord("latest-alias-cache/cache.json", "latest-alias cache");
 const releaseId = candidate.document.release?.id;
+const reviewedCloseout = web.evidence[0]?.document?.source?.reviewed_control;
+if (reviewedCloseout) {
+  const qualified = candidate.document.qualification;
+  const published = endpoints.document.pre_tag_qualification;
+  const artifactKeys = ["candidate_artifact_id", "aggregate_artifact_id"];
+  const digestKeys = ["candidate_artifact_digest", "aggregate_artifact_digest"];
+  if (tag.document.head_sha !== candidate.document.release.source_commit ||
+      !artifactKeys.every(key => Number.isSafeInteger(qualified[key]) && qualified[key] > 0 && published?.[key] === qualified[key]) ||
+      !digestKeys.every(key => /^sha256:[0-9a-f]{64}$/.test(qualified[key] ?? "") && published?.[key] === qualified[key]) ||
+      !["workflow_run_id", "workflow_run_attempt", "workflow_control_commit"].every(key => published?.[key] === qualified[key])) {
+    fail("reviewed release closeout must bind the exact tagged source and clean-host artifacts");
+  }
+}
 const componentVersions =
   endpoints.document.component_versions ??
   candidate.document.component_versions ??

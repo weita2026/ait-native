@@ -72,6 +72,7 @@ pub fn cli_commit_show(
         if let Some(delta) = inspection.get("delta") {
             payload["delta"] = delta.clone();
         }
+        crate::cli_result_projection::commit_inventory(&mut payload, request.files)?;
         value(payload)
     })
 }

@@ -108,10 +108,10 @@
             "completion": {
               "entries": [],
               "expected_identity": {
-                "base_snapshot_id": "SNP-B",
+                "base_commit_id": "SNP-B",
                 "package_hash": "sha256:seal",
                 "repository_index": 0,
-                "revision_snapshot_id": "SNP-R",
+                "revision_commit_id": "SNP-R",
                 "worker_job_index": 0
               },
               "outcome": "incomplete",
@@ -161,10 +161,10 @@
             "completion": {
               "entries": [],
               "expected_identity": {
-                "base_snapshot_id": "SNP-B",
+                "base_commit_id": "SNP-B",
                 "package_hash": "sha256:seal",
                 "repository_index": 0,
-                "revision_snapshot_id": "SNP-R",
+                "revision_commit_id": "SNP-R",
                 "worker_job_index": 0
               },
               "outcome": "confirmed",
@@ -998,7 +998,7 @@
           "contract": "ait-cli-result/v2",
           "data": {
             "program": "ait",
-            "version": "1.2.1"
+            "version": "$CARGO_PKG_VERSION"
           },
           "outcome": "ok"
         }
@@ -1516,7 +1516,7 @@
                   "message"
                 ],
                 "help": "Resume one exact remote capture already acknowledged by the server.",
-                "id": "resume_snapshot_id",
+                "id": "resume_commit_id",
                 "long": "resume",
                 "num_args": "1",
                 "value_hint": "Unknown",
@@ -1561,7 +1561,7 @@
                 "canonical_command": "commit.show",
                 "hidden": false,
                 "kind": "command",
-                "long_about": "Inspect one commit resolved from an exact commit ID or local AIT Tag. The result includes the complete tree inventory and primary-parent change evidence. --files remains accepted and returns the same inventory.",
+                "long_about": "Inspect one commit resolved from an exact commit ID or local AIT Tag. Return its identity, tree counts and primary-parent changes. Use --files to select the complete immutable tree inventory.",
                 "name": "show",
                 "path": [
                   "commit",
@@ -1703,7 +1703,7 @@
                 "args": [
                   "change_id",
                   "message",
-                  "resume_snapshot_id"
+                  "resume_commit_id"
                 ],
                 "id": "CommitArgs",
                 "required": false
@@ -1717,7 +1717,7 @@
               "parameters": [
                 "change_id",
                 "message",
-                "resume_snapshot_id",
+                "resume_commit_id",
                 "help"
               ],
               "program": "ait"

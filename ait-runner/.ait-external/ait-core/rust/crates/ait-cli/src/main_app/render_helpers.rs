@@ -154,11 +154,6 @@ pub(crate) fn compact_task_start_payload(payload: &JsonValue) -> JsonValue {
         "worktree_name": cloned_field(worktree, "name"),
         "edit_root": edit_root,
         "edit_root_source": edit_root_source,
-        "quick_card": payload
-            .get("quick_card")
-            .and_then(|card| card.get("artifact_path"))
-            .cloned()
-            .unwrap_or(JsonValue::Null),
         "next_action": next_action,
         "evidence": compact_evidence_for_id(
             "ait task show",

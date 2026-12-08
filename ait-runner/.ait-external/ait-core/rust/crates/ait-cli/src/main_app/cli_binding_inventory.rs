@@ -6,6 +6,46 @@ mod request_inventory {
 }
 
 #[test]
+fn executable_commit_resume_uses_public_identity_in_all_metadata() {
+    let inventory = super::cli_metadata::command_inventory();
+    for path in [["commit"].as_slice(), ["snapshot", "create"].as_slice()] {
+        let expected = std::iter::once("ait")
+            .chain(path.iter().copied())
+            .collect::<Vec<_>>();
+        let command = inventory["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["path"] == ait_core::json_support::json!(expected))
+            .unwrap();
+        let resume = command["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["long"] == "resume")
+            .unwrap();
+        assert_eq!(resume["id"], "resume_commit_id");
+        let help = &inventory["controls"]["help"][path.join(".")]["result"]["data"];
+        let encoded = crate::json_support::encode_value(help, "commit help").unwrap();
+        assert!(!encoded.contains("resume_snapshot_id"), "{encoded}");
+        assert!(help["usage"]["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == "resume_commit_id"));
+        assert!(help["constraints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|group| group["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|id| id == "resume_commit_id")));
+    }
+}
+
+#[test]
 fn language_cli_command_and_option_inventory_matches_frozen_source() {
     let native_requests = request_inventory::generate();
     let actual = super::cli_metadata::command_inventory_with_requests(&native_requests);
@@ -26,9 +66,12 @@ fn language_cli_command_and_option_inventory_matches_frozen_source() {
     );
     if std::env::var_os("AIT_UPDATE_CLI_METADATA").as_deref() == Some(std::ffi::OsStr::new("1")) {
         let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let mut frozen_inventory = actual.clone();
+        frozen_inventory["controls"]["version"]["result"]["data"]["version"] =
+            ait_core::json_support::json!(crate::cli_metadata_asset::CARGO_PKG_VERSION_PLACEHOLDER);
         for (name, inventory) in [
             ("native_cli_requests.json", &actual["native_requests"]),
-            ("language_cli_inventory.json", &actual),
+            ("language_cli_inventory.json", &frozen_inventory),
         ] {
             let text =
                 crate::json_support::encode_value_pretty_with_newline(inventory, name).unwrap();
@@ -41,14 +84,20 @@ fn language_cli_command_and_option_inventory_matches_frozen_source() {
         *crate::cli_registry::request_catalog(),
         "Packaged native requests must match the current typed binding declarations."
     );
-    let expected = JsonCodec::parse_slice_with_error_prefix(
+    let mut expected = JsonCodec::parse_slice_with_error_prefix(
         include_bytes!("../../tests/fixtures/language_cli_inventory.json"),
         "frozen CLI inventory",
     )
     .unwrap();
+    crate::cli_metadata_asset::resolve_version_placeholder(&mut expected);
     assert_eq!(
         actual, expected,
         "Regenerate and review Core and frontend metadata together."
+    );
+    assert_eq!(
+        crate::cli_metadata_asset::packaged_inventory().unwrap(),
+        actual,
+        "Packaged runtime inventory must resolve the current crate version."
     );
 }
 
@@ -101,25 +150,24 @@ fn commit_and_branch_value_names_match_packaged_controls() {
 
 #[test]
 fn task_target_request_metadata_matches_native_decoders() {
-    use crate::cli_result::requests::{TaskQuickRequest, TaskStartRequest};
+    use crate::cli_result::requests::TaskStartRequest;
     use ait_core::json_support::json;
 
     let packaged = crate::cli_metadata_asset::packaged_inventory_ref().unwrap();
+    let name = "cli_task_start";
     for language in ["napi", "python"] {
-        for name in ["cli_task_start", "cli_task_quick"] {
-            let schema = &packaged["native_requests"][language][name]["request_schema"]
-                ["properties"]["request"];
-            assert_eq!(
-                schema["properties"]["target_branch"],
-                json!({
-                    "anyOf": [{"type": "string", "default": null}, {"type": "null"}],
-                    "default": null
-                }),
-                "{language}.{name}"
-            );
-            assert_eq!(schema["required"], json!(["intent"]));
-            assert_eq!(schema["additionalProperties"], false);
-        }
+        let schema =
+            &packaged["native_requests"][language][name]["request_schema"]["properties"]["request"];
+        assert_eq!(
+            schema["properties"]["target_branch"],
+            json!({
+                "anyOf": [{"type": "string", "default": null}, {"type": "null"}],
+                "default": null
+            }),
+            "{language}.{name}"
+        );
+        assert_eq!(schema["required"], json!(["intent"]));
+        assert_eq!(schema["additionalProperties"], false);
     }
     for (value, target) in [
         (json!({"intent": "Task target parity"}), None),
@@ -133,14 +181,11 @@ fn task_target_request_metadata_matches_native_decoders() {
         ),
     ] {
         let start = TaskStartRequest::from_value(&value).unwrap();
-        let quick = TaskQuickRequest::from_value(&value).unwrap();
         assert_eq!(start.target_branch.as_deref(), target);
-        assert_eq!(quick.target_branch.as_deref(), target);
     }
     for target in [json!(false), json!(1), json!([]), json!({})] {
         let value = json!({"intent": "Task target parity", "target_branch": target});
         assert!(TaskStartRequest::from_value(&value).is_err());
-        assert!(TaskQuickRequest::from_value(&value).is_err());
     }
 }
 
@@ -224,7 +269,7 @@ fn inline_team_session_numbers_match_parser_and_packaged_controls() {
                 .to_value();
                 assert_eq!(completion["exit_code"], 2);
                 assert_eq!(completion["result"]["outcome"], "error");
-                assert_eq!(completion["result"]["error"]["code"], "USAGE_ERROR");
+                assert_eq!(completion["result"]["error"]["code"], "cli.invalid_usage");
                 assert_eq!(
                     completion["result"]["error"]["details"]["target_path"],
                     help["result"]["data"]["target_path"]

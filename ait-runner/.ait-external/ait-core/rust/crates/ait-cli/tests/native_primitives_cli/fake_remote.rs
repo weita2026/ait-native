@@ -2590,12 +2590,9 @@ fn response_for_closeout_recovery(
                         "open_changes": 1,
                     },
                     "changes": [{
-                        "change": {
-                            "change_id": "RC-1",
-                            "task_id": "RT-1",
-                            "status": "draft",
-                        },
-                        "target_state": "not_landed",
+                        "change_id": "RC-1",
+                        "task_id": "RT-1",
+                        "status": "draft",
                     }],
                 }),
             )

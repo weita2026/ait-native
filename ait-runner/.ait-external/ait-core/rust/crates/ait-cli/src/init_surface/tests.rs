@@ -516,7 +516,7 @@ fn symbolic_link_authority_paths_fail_closed() {
     fs::write(&outside_agents, "# Outside\n").unwrap();
     symlink(&outside_agents, third.path().join("AGENTS.md")).unwrap();
     let error = init_repo(&request(third.path())).unwrap_err();
-    assert!(error.contains("symbolic-link Agent contract"));
+    assert!(error.contains("symbolic-link Agent contract"), "{error}");
     assert_eq!(fs::read_to_string(&outside_agents).unwrap(), "# Outside\n");
 
     let fourth = TempDir::new().unwrap();
@@ -555,7 +555,10 @@ fn wrong_authority_path_kind_fails_without_replacement() {
     init_repo_for_remote_head_recovery(&request(agents_root.path())).unwrap();
     fs::create_dir(agents_root.path().join("AGENTS.md")).unwrap();
     let error = init_repo(&request(agents_root.path())).unwrap_err();
-    assert!(error.contains("Agent contract must be a regular file"));
+    assert!(
+        error.contains("Agent contract must be a regular file"),
+        "{error}"
+    );
     assert!(agents_root.path().join("AGENTS.md").is_dir());
 
     let claude_root = TempDir::new().unwrap();

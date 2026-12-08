@@ -72,6 +72,7 @@ for target in \
   write_fixture "${target}/release/build/build-script/output" "build intermediate"
   write_fixture "${target}/release/.fingerprint/fingerprint" "fingerprint"
   write_fixture "${target}/release/ait-cli" "final release binary"
+  write_fixture "${target}/release/ait-cli-metadata.json" "staged install input"
 done
 write_fixture "${TASK_TARGET}/debug/deps/intermediate.rlib" "Task debug intermediate"
 write_fixture "${TASK_TARGET}/release/deps/intermediate.rlib" "Task release intermediate"
@@ -130,6 +131,7 @@ for target in \
   assert_absent "${target}/release/build"
   assert_absent "${target}/release/.fingerprint"
   assert_present "${target}/release/ait-cli"
+  assert_present "${target}/release/ait-cli-metadata.json"
 done
 
 cmp "${TEMP_ROOT}/authority.expected" "${CANONICAL_FIXTURE}/.ait/binary-db/authority.bin"

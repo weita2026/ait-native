@@ -425,7 +425,7 @@ fn worktree_summary_from_metadata_with_retarget(
     let worktree_name = metadata_string(&metadata, "name")
         .ok_or_else(|| "Worktree metadata is missing name.".to_string())?;
     let worktree_path = metadata_string(&metadata, "path").map(PathBuf::from);
-    if refresh_status {
+    if refresh_status && persist_status_cache {
         if let Some(path) = worktree_path.as_deref() {
             ensure_worktree_runtime_layout(&repo.authoritative_repo_root(), path)?;
             materialize_worktree_cargo_config(&repo.authoritative_repo_root(), path)?;
@@ -458,8 +458,11 @@ fn worktree_summary_from_metadata_with_retarget(
             let verified_current_line = worktree_repo.current_line_name()?;
             let verified_head_snapshot =
                 local_line_head_snapshot_id(worktree_repo, verified_current_line.as_str())?;
-            let status =
-                workspace_delta_payload(worktree_repo, verified_head_snapshot.as_deref(), None)?;
+            let status = if persist_status_cache {
+                workspace_delta_payload(worktree_repo, verified_head_snapshot.as_deref(), None)?
+            } else {
+                workspace_delta_payload_read_only(worktree_repo, verified_head_snapshot.as_deref())?
+            };
             Ok((verified_current_line, verified_head_snapshot, status))
         })();
         match verified_status {

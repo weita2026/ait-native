@@ -17,47 +17,47 @@
       "classification": "concrete_binding"
     },
     {
-      "command": "line list",
+      "command": "branch list",
       "operation": "lineInventory",
       "classification": "concrete_binding"
     },
     {
-      "command": "line create",
+      "command": "branch create",
       "operation": "taskWorkflowLineCreate",
       "classification": "concrete_binding"
     },
     {
-      "command": "line switch",
+      "command": "branch switch",
       "operation": "taskWorkflowLineSwitch",
       "classification": "concrete_binding"
     },
     {
-      "command": "line show",
+      "command": "branch show",
       "operation": "lineShow",
       "classification": "concrete_binding"
     },
     {
-      "command": "line archive",
+      "command": "branch archive",
       "operation": "taskWorkflowLineArchive",
       "classification": "concrete_binding"
     },
     {
-      "command": "line rename",
+      "command": "branch rename",
       "operation": "taskWorkflowLineRename",
       "classification": "concrete_binding"
     },
     {
-      "command": "line delete",
+      "command": "branch delete",
       "operation": "taskWorkflowLineDelete",
       "classification": "concrete_binding"
     },
     {
-      "command": "line merge",
+      "command": "branch merge",
       "operation": "lineMerge",
       "classification": "concrete_binding"
     },
     {
-      "command": "line cleanup",
+      "command": "branch cleanup",
       "operation": "taskWorkflowLineCleanup",
       "classification": "concrete_binding"
     },
@@ -457,11 +457,6 @@
       "classification": "concrete_binding"
     },
     {
-      "command": "task quick",
-      "operation": "taskQuick",
-      "classification": "concrete_binding"
-    },
-    {
       "command": "task list",
       "operation": "taskWorkflowTaskList",
       "classification": "concrete_binding"
@@ -569,11 +564,6 @@
     {
       "command": "snapshot merge-base",
       "operation": "snapshotMergeBase",
-      "classification": "concrete_binding"
-    },
-    {
-      "command": "commit",
-      "operation": "snapshotCapture",
       "classification": "concrete_binding"
     },
     {
@@ -804,6 +794,51 @@
     {
       "command": "workflow finish",
       "operation": "workflowFinish",
+      "classification": "concrete_binding"
+    },
+    {
+      "command": "commit list",
+      "operation": "taskWorkflowSnapshotList",
+      "classification": "concrete_binding"
+    },
+    {
+      "command": "commit show",
+      "operation": "inspectSnapshot",
+      "classification": "concrete_binding"
+    },
+    {
+      "command": "commit diff",
+      "operation": "snapshotDiff",
+      "classification": "concrete_binding"
+    },
+    {
+      "command": "commit restore-lines",
+      "operation": "taskWorkflowSnapshotRestoreLines",
+      "classification": "concrete_binding"
+    },
+    {
+      "command": "commit revert",
+      "operation": "snapshotRevert",
+      "classification": "concrete_binding"
+    },
+    {
+      "command": "commit replay",
+      "operation": "snapshotReplay",
+      "classification": "concrete_binding"
+    },
+    {
+      "command": "commit ancestry",
+      "operation": "snapshotAncestry",
+      "classification": "concrete_binding"
+    },
+    {
+      "command": "commit is-ancestor",
+      "operation": "snapshotIsAncestor",
+      "classification": "concrete_binding"
+    },
+    {
+      "command": "commit merge-base",
+      "operation": "snapshotMergeBase",
       "classification": "concrete_binding"
     }
   ]

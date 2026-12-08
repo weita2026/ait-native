@@ -1717,6 +1717,58 @@ mod tests {
     }
 
     #[test]
+    fn sdk_external_locks_materialize_the_same_core_and_reject_conflicts() {
+        let python_lock = include_str!("../tests/fixtures/python-gate-f.lock");
+        let node_lock = include_str!("../tests/fixtures/node-gate-f.lock");
+        let legacy_lock = python_lock
+            .replace("branch =", "line =")
+            .replace("commit = \"CMT-", "snapshot = \"SNP-");
+        let packs = TempDir::new().unwrap();
+        let mut provider = executable_snapshot_fixture(&packs, "run.sh");
+        let mut manifest: serde_json::Value = serde_json::from_slice(&provider.manifest).unwrap();
+        manifest["repo_name"] = json!("ait-core");
+        manifest["snapshot_id"] = json!("SNP-162D9D438556");
+        manifest["snapshots"][0]["snapshot_id"] = manifest["snapshot_id"].clone();
+        provider.manifest = serde_json::to_vec(&manifest).unwrap();
+
+        for lock in [python_lock, node_lock, legacy_lock.as_str()] {
+            let workspace = TempDir::new().unwrap();
+            fs::write(workspace.path().join("ait-external.lock"), lock).unwrap();
+            let result = materialize_declared_externals(
+                &provider,
+                workspace.path(),
+                &workspace.path().join("packs"),
+                &mut MaterializationStats::default(),
+            )
+            .unwrap();
+            let core = workspace.path().join(".ait-external/ait-core");
+            assert_eq!(Path::new(&result["AIT_EXTERNAL_CORE_REPO_ROOT"]), core);
+            assert!(core.join("ci/run.sh").is_file());
+        }
+        assert_eq!(provider.calls.lock().unwrap().len(), 6);
+
+        for (replacement, expected) in [
+            ("line = \"different\"", "conflicting branch"),
+            ("snapshot = \"SNP-000000000001\"", "conflicting commit"),
+        ] {
+            let workspace = TempDir::new().unwrap();
+            let conflicting =
+                python_lock.replace("parent_path =", &format!("{replacement}\nparent_path ="));
+            fs::write(workspace.path().join("ait-external.lock"), conflicting).unwrap();
+            let error = materialize_declared_externals(
+                &provider,
+                workspace.path(),
+                &workspace.path().join("packs"),
+                &mut MaterializationStats::default(),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+            assert!(!workspace.path().join(".ait-external").exists());
+        }
+        assert_eq!(provider.calls.lock().unwrap().len(), 6);
+    }
+
+    #[test]
     fn external_environment_names_follow_the_ait_core_contract() {
         assert_eq!(
             external_environment_key("ait-core").unwrap(),

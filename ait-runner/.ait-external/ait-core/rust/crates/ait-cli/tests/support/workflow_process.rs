@@ -1,5 +1,8 @@
 //! Disposable native fixtures and process barriers for workflow acceptance.
 #![allow(dead_code)]
+#[path = "../../../../test_text.rs"]
+pub(crate) mod test_text;
+
 use crate::result_reader;
 use crate::{cli_binary, native_home};
 use serde_json::{json, Value};
@@ -295,6 +298,18 @@ fn cli_command(root: &Path, args: &[&str], search_path: Option<&Path>) -> Comman
     let mut command = Command::new(binary);
     command
         .env("CODEX_HOME", native_home::path())
+        .env_remove("CODEX_THREAD_ID")
+        .env_remove("CODEX_SESSION_ID")
+        .env_remove("CLAUDE_CODE_HOST_SESSION_ID")
+        .env_remove("OPENCODE_SESSION_ID")
+        .env_remove("OPENCODE")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_AGENT")
+        .env_remove("ANTIGRAVITY_LS_ADDRESS")
+        .env_remove("ANTIGRAVITY_CSRF_TOKEN")
+        .env_remove("ANTIGRAVITY_PROJECT_ID")
+        .env_remove("ANTIGRAVITY_APP_DATA_DIR")
+        .env_remove("ANTIGRAVITY_EXECUTABLE_DATA_DIR")
         .current_dir(root)
         .args(args);
     if let Some(path) = search_path {
@@ -369,11 +384,13 @@ fn bounded_output_with_limit(mut command: Command, limit: Duration) -> Output {
         // Poll completion; coordination uses acknowledged socket barriers.
         thread::sleep(Duration::from_millis(10));
     };
-    Output {
+    let output = Output {
         status,
         stdout: out.join().unwrap(),
         stderr: err.join().unwrap(),
-    }
+    };
+    cli_binary::capture(&command, &output);
+    output
 }
 
 pub fn parsed(output: &Output) -> Value {
@@ -456,7 +473,7 @@ fn read_peer_message(reader: impl BufRead) -> std::io::Result<Value> {
 fn workflow_peer_messages_are_bounded_and_preserve_frames() {
     use std::io::{Cursor, ErrorKind};
 
-    let request = json!({"operation": "write", "text": "first\n第二行", "append": false});
+    let request = json!({"operation": "write", "text": test_text::text("protocol_write_message"), "append": false});
     let mut frames = Cursor::new(format!("{request}\n\"run\"\n"));
     assert_eq!(read_peer_message(&mut frames).unwrap(), request);
     assert_eq!(read_peer_message(&mut frames).unwrap(), "run");
@@ -707,7 +724,6 @@ pub struct FinishContext<'a> {
 
 pub struct FinishIdentity {
     snapshot: Value,
-    native_snapshot: Value,
     receipt: Value,
 }
 
@@ -749,24 +765,16 @@ fn finish_common(
             ("/target_branch", json!("main")),
             ("/current_branch", json!("main")),
             ("/branch_name", json!("main")),
-            ("/change", Value::Null),
-            ("/change_id", Value::Null),
-            ("/change_ref", Value::Null),
-            ("/change_status", Value::Null),
             ("/result_commit_id", identity.snapshot.clone()),
             ("/local_finish", identity.receipt.clone()),
-            ("/task/local_finish", identity.receipt.clone()),
             ("/local_finish/status", json!("succeeded")),
             ("/local_finish/task_id", json!(context.task)),
-            ("/local_finish/target_line", json!("main")),
+            ("/local_finish/target_branch", json!("main")),
             ("/local_finish/change_ref", Value::Null),
+            ("/local_finish/result_commit_id", identity.snapshot.clone()),
             (
-                "/local_finish/landed_snapshot_id",
-                identity.native_snapshot.clone(),
-            ),
-            (
-                "/local_finish/pre_land_target_snapshot_id",
-                json!(result_reader::native_id(context.baseline.as_str().unwrap())),
+                "/local_finish/pre_finish_target_commit_id",
+                context.baseline.clone(),
             ),
             ("/previous_target_head_commit_id", context.baseline.clone()),
             ("/workspace_action", json!("restored")),
@@ -781,17 +789,22 @@ fn finish_common(
             ("/plan_checklist_closeout/status", json!("synced")),
             ("/plan_markdown_materialization/status", json!("in_sync")),
             ("/plan_markdown_materialization/drift", json!([])),
-            ("/task_land_contract/scope", json!("local")),
-            (
-                "/task_land_contract/version",
-                json!("task-land-plan-closeout/v1"),
-            ),
-            (
-                "/task_land_contract/recovery_policy",
-                json!("idempotent_phase_resume"),
-            ),
         ],
     )?;
+    for field in [
+        "change",
+        "change_id",
+        "change_ref",
+        "change_status",
+        "task_land_contract",
+    ] {
+        if value.get(field).is_some() {
+            return Err(format!("finish repeats inapplicable {field}"));
+        }
+    }
+    if value["task"].get("local_finish").is_some() {
+        return Err("finish repeats the local receipt inside Task metadata".into());
+    }
     if identity.receipt["land_ordinal"].as_u64().is_none() {
         return Err("finish receipt has no valid ordinal".into());
     }
@@ -876,11 +889,6 @@ fn finish_windows_partial(
                 json!("task_closeout_recovery_pending"),
             ),
             ("/main_seed_sync/branch_name", json!("main")),
-            ("/automatic_reconciliation/status", json!("skipped")),
-            (
-                "/automatic_reconciliation/reason",
-                json!("task_closeout_recovery_pending"),
-            ),
             (
                 "/closeout_recovery/code",
                 json!("resume_task_land_closeout"),
@@ -933,14 +941,13 @@ fn finish_complete(
                 identity.snapshot.clone(),
             ),
             (
-                "/bound_branch_closeout/local/line/status",
+                "/bound_branch_closeout/local/branch/status",
                 json!("archived"),
             ),
             (
-                "/bound_branch_closeout/local/line/head_snapshot_id",
-                identity.native_snapshot.clone(),
+                "/bound_branch_closeout/local/branch/head_commit_id",
+                identity.snapshot.clone(),
             ),
-            ("/automatic_reconciliation/status", json!("completed")),
         ],
     )?;
     if !value.get("closeout_recovery").is_none_or(Value::is_null)
@@ -965,7 +972,6 @@ fn finish_identity(context: &FinishContext<'_>, value: &Value) -> Result<FinishI
         return Err("finish did not select the exact Task Snapshot".into());
     }
     Ok(FinishIdentity {
-        native_snapshot: json!(result_reader::native_id(snapshot.as_str().unwrap())),
         snapshot,
         receipt: value["local_finish"].clone(),
     })
@@ -1145,9 +1151,6 @@ pub fn finish_guard_controls(
     partial["main_seed_sync"] = json!({
         "status":"pending", "reason":"task_closeout_recovery_pending", "branch_name":"main"
     });
-    partial["automatic_reconciliation"] = json!({
-        "status":"skipped", "reason":"task_closeout_recovery_pending"
-    });
     partial["closeout_recovery"] = json!({
         "code":"resume_task_land_closeout", "idempotent":true,
         "command":format!("ait task finish {} --local", context.task)
@@ -1194,7 +1197,7 @@ pub fn finish_guard_controls(
             "/local_finish/land_ordinal",
             json!(identity.receipt["land_ordinal"].as_u64().unwrap() + 1),
         ),
-        ("/task/local_finish/target_line", json!("other")),
+        ("/local_finish/target_branch", json!("other")),
         ("/target_branch", json!("other")),
         ("/apply_status", json!("failed")),
         ("/task_status", json!("active")),
@@ -1222,7 +1225,6 @@ pub fn finish_guard_controls(
         ),
         ("/bound_branch_closeout/reason", json!("unrelated")),
         ("/main_seed_sync/status", json!("failed")),
-        ("/automatic_reconciliation/reason", json!("unrelated")),
         ("/post_finish_hooks/status", json!("failed")),
         (
             "/closeout_recovery/command",
@@ -1253,10 +1255,9 @@ pub fn finish_guard_controls(
     recovered["bound_branch_closeout"] = json!({
         "status":"archived", "task_id":context.task, "task_status":"completed",
         "target_branch":"main", "expected_revision_commit_id":identity.snapshot,
-        "local":{"line":{"status":"archived", "head_snapshot_id":identity.native_snapshot}}
+        "local":{"branch":{"status":"archived", "head_commit_id":identity.snapshot}}
     });
     recovered["main_seed_sync"] = json!({"status":"refreshed"});
-    recovered["automatic_reconciliation"] = json!({"status":"completed"});
     recovered["repo_root_restore"]["plan"]["write_count"] = json!(0);
     recovered["repo_root_restore"]["plan"]["remove_count"] = json!(0);
     finish_recovered(context, identity, &recovered, Some(0)).unwrap();

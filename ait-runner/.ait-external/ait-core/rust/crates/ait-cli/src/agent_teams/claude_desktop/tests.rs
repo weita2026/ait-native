@@ -111,6 +111,61 @@ fn caller_identity_requires_complete_consistent_desktop_evidence() {
     );
     assert_eq!(found.scope, "claude-desktop:/Users/fixture");
 
+    // Bound Claude Desktop caller resolves its own bound name regardless of role index
+    // and rejects spoofing; unbound caller falls back to user_name.
+    let db = repo.binary_db_stores::<1>().local_db();
+    single_team::ensure_pool(&db).unwrap();
+    let agents = single_team::read(&db).unwrap();
+    single_team::assign_for_executable(
+        &db,
+        2,
+        &agents[2],
+        1,
+        &found.host_session,
+        &found.executable,
+    )
+    .unwrap();
+    let claude_caller = crate::agent_teams::VerifiedCaller::synthetic(
+        SessionProvider::Claude,
+        found.host_session.clone(),
+    );
+    assert_eq!(
+        crate::reviewer_identity::ActingReviewer::resolve_for_caller(
+            &repo,
+            None,
+            Some(&claude_caller),
+        )
+        .unwrap()
+        .name,
+        agents[2].name
+    );
+    assert!(
+        crate::reviewer_identity::ActingReviewer::resolve_for_caller(
+            &repo,
+            Some("Einstein"),
+            Some(&claude_caller),
+        )
+        .unwrap_err()
+        .contains("conflicts")
+    );
+    let mut claude_fallback_repo = RepoRuntime::discover_from_path(&root).unwrap();
+    claude_fallback_repo
+        .config
+        .insert("user_name".into(), json!("Claude Fallback User"));
+    assert_eq!(
+        crate::reviewer_identity::ActingReviewer::resolve_for_caller(
+            &claude_fallback_repo,
+            None,
+            Some(&crate::agent_teams::VerifiedCaller::synthetic(
+                SessionProvider::Claude,
+                DEV,
+            )),
+        )
+        .unwrap()
+        .name,
+        "Claude Fallback User"
+    );
+
     let mut codex = Probe::desktop(&root, "Existing");
     codex.env.insert("CODEX_THREAD_ID", "codex-thread".into());
     assert_eq!(caller(&codex, &root).unwrap(), None);
@@ -759,6 +814,13 @@ fn contacts_read_no_inventory_without_a_bound_claude_member() {
         });
         assert_eq!(members, before);
     }
+}
+
+#[cfg(not(unix))]
+#[test]
+#[ignore = "diagnostic requires Unix process scripts"]
+fn contacts_inventory_is_bounded_and_fails_closed() {
+    panic!("Unix process diagnostic is unavailable on this platform");
 }
 
 #[cfg(unix)]

@@ -20,11 +20,15 @@ pub(super) fn project_contacts(members: &mut [JsonValue], caller: &ContactsCalle
                 "arguments": {"threadId": thread, "prompt": MESSAGE},
                 "placeholder": MESSAGE,
             }),
-            ContactsCaller::Claude(_) | ContactsCaller::OpenCode(_) => json!({
-                "route": "codex_cli_queue",
-                "argv": ["codex", "queue", "--thread", thread, "--message", MESSAGE],
-                "placeholder": MESSAGE,
-            }),
+            ContactsCaller::Claude(_)
+            | ContactsCaller::OpenCode(_)
+            | ContactsCaller::Gemini { .. } => {
+                json!({
+                    "route": "codex_cli_queue",
+                    "argv": ["codex", "queue", "--thread", thread, "--message", MESSAGE],
+                    "placeholder": MESSAGE,
+                })
+            }
             ContactsCaller::Other => continue,
         };
         member["delivery"] = delivery;
@@ -125,14 +129,25 @@ mod tests {
             json!({"provider": "codex", "session_id": null}),
             member("unknown", RECIPIENT),
         ];
-        for caller in [
-            ContactsCaller::Claude(DESKTOP.into()),
-            ContactsCaller::Codex(OWN.into()),
-        ] {
-            let mut members = original.clone();
-            project_contacts(&mut members, &caller);
-            assert_eq!(members, original);
-        }
+        let mut members = original.clone();
+        project_contacts(&mut members, &ContactsCaller::Codex(OWN.into()));
+        assert_eq!(members, original);
+    }
+
+    #[test]
+    fn claude_unbound_malformed_and_unknown_contacts_get_no_delivery() {
+        let original = [
+            member("codex", ""),
+            member("codex", "Shared title"),
+            member("codex", DESKTOP),
+            member("codex", &format!(" {RECIPIENT}")),
+            member("codex", &RECIPIENT.replace('-', "")),
+            json!({"provider": "codex", "session_id": null}),
+            member("unknown", RECIPIENT),
+        ];
+        let mut members = original.clone();
+        project_contacts(&mut members, &ContactsCaller::Claude(DESKTOP.into()));
+        assert_eq!(members, original);
         let original = [member("codex", RECIPIENT)];
         let mut members = original.clone();
         let caller =

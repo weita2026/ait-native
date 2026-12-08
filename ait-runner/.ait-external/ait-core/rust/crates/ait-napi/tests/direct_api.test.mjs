@@ -8,11 +8,58 @@ import { once } from 'node:events';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 
+const localeText = JSON.parse(fs.readFileSync(new URL('../../../testdata/locale_text.json', import.meta.url), 'utf8'));
+
+const workflowFixtures = JSON.parse(fs.readFileSync(new URL('./fixtures/workflow_parity.json', import.meta.url), 'utf8'));
+
 const addonPath = process.env.AIT_NAPI_TEST_ADDON;
 assert.ok(addonPath && path.isAbsolute(addonPath), 'Set AIT_NAPI_TEST_ADDON to the actual compiled addon');
 const nativeModule = { exports: {} };
 process.dlopen(nativeModule, addonPath);
 const binding = nativeModule.exports;
+
+function startTaskFromCard(root, {title, ...request}) {
+  const card = "docs/sprints/addon.md";
+  fs.mkdirSync(path.dirname(path.join(root,card)), {recursive:true});
+  const taskTitle = title ?? request.intent;
+  fs.writeFileSync(path.join(root,card), `# ${taskTitle} [plan-ref: addon/root]\n\n- [ ] ${taskTitle} [ref: addon/task]\n`);
+  return binding.taskStart(root, {...request, source:card+"#addon/task"});
+}
+
+test('retired Task Quick exports are absent from the actual addon', () => {
+  for (const name of ["taskQuick", "cliTaskQuick", "formatTaskQuick"]) {
+    assert.equal(Object.hasOwn(binding, name), false, name);
+  }
+  for (const name of ["taskStart", "cliTaskStart", "formatTaskStart", "taskFinish"]) {
+    assert.equal(typeof binding[name], "function", name);
+  }
+});
+
+test('retired standalone SDK exports are absent from the actual addon', () => {
+  for (const name of [
+    "agentWorkerCapabilitiesJson",
+    "agentManagementJson",
+    "agentWorkerTransactionJson",
+    "workerManifestIrVersion",
+    "workerManifestSchema",
+    "workerManifestDefaultConfig",
+    "workerManifestNormalizeDocument",
+    "workerManifestSelectTelegramWorker",
+    "runtimeBindingStateIrVersion",
+    "runtimeBindingStateSchema",
+    "runtimeBindingStateDefaultPayload",
+    "runtimeBindingStateNormalizeDocument",
+    "transportEnvelopeIrVersion",
+    "transportEnvelopeSchema",
+    "transportEnvelopeBuildBindingMetadata",
+    "transportEnvelopeBuildEventEnvelope",
+    "transportEnvelopeBuildReplyEnvelope",
+    "transportEnvelopeCompactEventEnvelope",
+    "transportEnvelopeCompactReplyEnvelope"
+  ]) {
+    assert.equal(Object.hasOwn(binding, name), false, name);
+  }
+});
 
 test('native class methods reject forged or foreign receivers', () => {
   const config = new binding.PlanRemoteTransportConfig(1, 2);
@@ -251,7 +298,7 @@ test('actual addon preserves retained release SDK validation and authority guard
 });
 
 test('actual addon shares context-aware workflow projections with retained PyO3', () => {
-  const cases=[{"name":"project_workflow_landed_read_model","context":{},"args":[{"task":{"task_id":"RT-1","status":"active"},"change":{},"patchset":{"patchset_id":"RT-1/P-01","revision_snapshot_id":"SNP-REV"},"target_line":"main","base_line_name":"main"}],"result":{"attestation":null,"base_line":{"head_snapshot_id":null,"line_name":"main"},"change":null,"freshness":{"base_is_fresh":true,"patchset_base_snapshot_id":null,"patchset_revision_snapshot_id":"SNP-REV","preflight_state":"not_required","rebase_state":"idle","recovery_required":false,"remote_base_snapshot_id":null,"worktree_needs_retarget":false},"landing_summary":null,"next_action":{"code":"workflow_ready","command":"ait workflow ready RT-1 --apply","detail":"The workspace still has unsaved changes.","summary":"Run workflow ready before review or finish."},"patchset":{"patchset_id":"RT-1/P-01","revision_snapshot_id":"SNP-REV"},"patchset_source":null,"policy":{"checks":[],"decision":"pass","status_source":"landed_fast_path"},"review":{"approvals":1,"blocking":0,"current_patchset_id":"RT-1/P-01","reviews":[],"task_approvals":1,"team_approvals":0},"steps":[{"code":"snapshot","detail":"No additional authoring snapshot is required because the change is already applied.","label":"Snapshot","status":"done"},{"code":"patchset","detail":"Patchset `RT-1/P-01` is already part of the accepted history for this change.","label":"Patchset","status":"done"},{"code":"attestation","detail":"Finish already succeeded, so attestation gating has already cleared.","label":"Attestation","status":"done"},{"code":"review","detail":"Finish already succeeded, so review requirements were already satisfied.","label":"Review","status":"done"},{"code":"policy","detail":"Finish already succeeded, so policy has already cleared.","label":"Policy","status":"done"},{"code":"land","detail":"Task `RT-1` already has accepted work applied to `main`.","label":"Finish","status":"done"}],"suggested_commands":["ait workflow ready RT-1 --apply"],"task":{"status":"active","task_id":"RT-1"},"workspace":{"changed_count":0,"clean":false,"current_line":"unknown","head_snapshot_id":null,"workspace_matches_patchset":true,"workspace_status":"dirty"}}},{"name":"project_workflow_land_full_read_model","context":{},"args":[{"task":{"task_id":"RT-1","status":"active"},"change":{},"patchset":{"patchset_id":"RT-1/P-01","revision_snapshot_id":"SNP-REV"},"target_line":"main","base_line_name":"main"},false],"result":{"attestation":null,"base_line":{"head_snapshot_id":null,"line_name":"main"},"change":null,"freshness":{"base_is_fresh":false,"patchset_base_snapshot_id":null,"patchset_revision_snapshot_id":null,"preflight_state":"stale","rebase_state":"idle","recovery_required":true,"remote_base_snapshot_id":null,"worktree_needs_retarget":false},"landing_summary":null,"next_action":{"code":"workflow_ready","command":"ait workflow ready RT-1 --apply","detail":"The workspace still has unsaved changes.","summary":"Run workflow ready before review or finish."},"patchset":{"patchset_id":"RT-1/P-01","revision_snapshot_id":"SNP-REV"},"patchset_ci_status":null,"patchset_refresh":null,"patchset_source":null,"policy":null,"review":{"approvals":0,"blocking":0,"task_approvals":0,"team_approvals":0},"steps":[{"code":"snapshot","command":"ait snapshot create RT-1 --message \"reviewable snapshot\"","detail":"Workspace changes are still dirty, so publishable finish state needs a fresh snapshot first.","label":"Snapshot","status":"pending"},{"code":"patchset","command":"ait patchset publish RT-1 --summary \"review summary\"","detail":"The base line `main` moved to `` after patchset `RT-1/P-01` was published.","label":"Patchset","status":"stale"},{"code":"attestation","command":"ait attest put RT-1/P-01 --tests pass","detail":"No attestation is recorded yet for patchset `RT-1/P-01`. Run workflow ready so it completes Patchset CI and records the compact Attestation gate statement.","label":"Attestation","status":"pending"},{"code":"review","command":"ait config set --user-name \"<name>\"","detail":"Code review: not required; Task review: pending; Team review: unavailable while Agent Teams is disabled. Supply the acting Reviewer's own name with `--reviewer` when recording automatic approval.","label":"Review","status":"pending"},{"code":"policy","detail":"Policy is folded into `task finish` for Patchset `RT-1/P-01`; finish preflight will run the authoritative evaluation.","label":"Policy","status":"advisory"},{"code":"land","command":"ait task finish RT-1","detail":"Finish waits for review to clear first.","label":"Finish","status":"waiting"}],"suggested_commands":["ait workflow ready RT-1 --apply"],"task":{"status":"active","task_id":"RT-1"},"task_review":{"source":"built_in","value":false},"workspace":{"changed_count":0,"clean":false,"current_line":"unknown","head_snapshot_id":null,"workspace_matches_patchset":null,"workspace_status":"dirty"},"worktree_retarget":null}},{"name":"project_workflow_ready_read_model","context":{},"args":[{"task":{"task_id":"RT-1","status":"active"},"change":{},"patchset":{"patchset_id":"RT-1/P-01","revision_snapshot_id":"SNP-REV"},"target_line":"main","base_line_name":"main"},false,false,false],"result":{"base_line_name":"main","change":null,"next_action":{"code":"snapshot_create","command":"ait snapshot create RT-1 --message \"reviewable snapshot\"","detail":"The workspace still has unsaved changes.","summary":"Capture a fresh snapshot before publishing or refreshing the patchset."},"patchset":{"patchset_id":"RT-1/P-01","revision_snapshot_id":"SNP-REV"},"steps":[{"code":"snapshot","command":"ait snapshot create RT-1 --message \"reviewable snapshot\"","detail":"Workspace changes are still dirty, so ready state needs a fresh snapshot first.","label":"Snapshot","status":"pending"},{"code":"patchset","detail":"Patchset `RT-1/P-01` is published for Task `RT-1`.","label":"Patchset","status":"done"},{"code":"attestation","command":"ait workflow ready RT-1 --apply","detail":"No attestation is recorded yet for patchset `RT-1/P-01`. Workflow ready apply owns Patchset CI completion and then records the compact Attestation gate statement.","label":"Attestation","status":"pending"}],"suggested_commands":["ait snapshot create RT-1 --message \"reviewable snapshot\"","ait patchset publish RT-1 --summary \"review summary\"","ait attest put RT-1/P-01 --tests pass"],"target_line":"main","task":{"status":"active","task_id":"RT-1"},"workflow_phase":"ready"}},{"name":"project_workflow_landed_read_model","context":{"task_review":true},"args":[{"task":{"task_id":"RT-1","status":"active"},"change":{},"patchset":{"patchset_id":"RT-1/P-01","revision_snapshot_id":"SNP-REV"},"target_line":"main","base_line_name":"main"}],"result":{"attestation":null,"base_line":{"head_snapshot_id":null,"line_name":"main"},"change":null,"freshness":{"base_is_fresh":true,"patchset_base_snapshot_id":null,"patchset_revision_snapshot_id":"SNP-REV","preflight_state":"not_required","rebase_state":"idle","recovery_required":false,"remote_base_snapshot_id":null,"worktree_needs_retarget":false},"landing_summary":null,"next_action":{"code":"workflow_ready","command":"ait workflow ready RT-1 --apply","detail":"The workspace still has unsaved changes.","summary":"Run workflow ready before review or finish."},"patchset":{"patchset_id":"RT-1/P-01","revision_snapshot_id":"SNP-REV"},"patchset_source":null,"policy":{"checks":[],"decision":"pass","status_source":"landed_fast_path"},"review":{"approvals":1,"blocking":0,"current_patchset_id":"RT-1/P-01","reviews":[],"task_approvals":1,"team_approvals":0},"steps":[{"code":"snapshot","detail":"No additional authoring snapshot is required because the change is already applied.","label":"Snapshot","status":"done"},{"code":"patchset","detail":"Patchset `RT-1/P-01` is already part of the accepted history for this change.","label":"Patchset","status":"done"},{"code":"attestation","detail":"Finish already succeeded, so attestation gating has already cleared.","label":"Attestation","status":"done"},{"code":"review","detail":"Finish already succeeded, so review requirements were already satisfied.","label":"Review","status":"done"},{"code":"policy","detail":"Finish already succeeded, so policy has already cleared.","label":"Policy","status":"done"},{"code":"land","detail":"Task `RT-1` already has accepted work applied to `main`.","label":"Finish","status":"done"}],"suggested_commands":["ait workflow ready RT-1 --apply"],"task":{"status":"active","task_id":"RT-1"},"workspace":{"changed_count":0,"clean":false,"current_line":"unknown","head_snapshot_id":null,"workspace_matches_patchset":true,"workspace_status":"dirty"}}},{"name":"project_workflow_land_full_read_model","context":{"task_review":true},"args":[{"task":{"task_id":"RT-1","status":"active"},"change":{},"patchset":{"patchset_id":"RT-1/P-01","revision_snapshot_id":"SNP-REV"},"target_line":"main","base_line_name":"main"},false],"result":{"attestation":null,"base_line":{"head_snapshot_id":null,"line_name":"main"},"change":null,"freshness":{"base_is_fresh":false,"patchset_base_snapshot_id":null,"patchset_revision_snapshot_id":null,"preflight_state":"stale","rebase_state":"idle","recovery_required":true,"remote_base_snapshot_id":null,"worktree_needs_retarget":false},"landing_summary":null,"next_action":{"code":"workflow_ready","command":"ait workflow ready RT-1 --apply","detail":"The workspace still has unsaved changes.","summary":"Run workflow ready before review or finish."},"patchset":{"patchset_id":"RT-1/P-01","revision_snapshot_id":"SNP-REV"},"patchset_ci_status":null,"patchset_refresh":null,"patchset_source":null,"policy":null,"review":{"approvals":0,"blocking":0,"task_approvals":0,"team_approvals":0},"steps":[{"code":"snapshot","command":"ait snapshot create RT-1 --message \"reviewable snapshot\"","detail":"Workspace changes are still dirty, so publishable finish state needs a fresh snapshot first.","label":"Snapshot","status":"pending"},{"code":"patchset","command":"ait patchset publish RT-1 --summary \"review summary\"","detail":"The base line `main` moved to `` after patchset `RT-1/P-01` was published.","label":"Patchset","status":"stale"},{"code":"attestation","command":"ait attest put RT-1/P-01 --tests pass","detail":"No attestation is recorded yet for patchset `RT-1/P-01`. Run workflow ready so it completes Patchset CI and records the compact Attestation gate statement.","label":"Attestation","status":"pending"},{"code":"review","command":"ait review task approve RT-1 --patchset RT-1/P-01 --message \"<functional validation>\"","detail":"Code review: not required; Task review: pending; Team review: unavailable while Agent Teams is disabled.","label":"Review","status":"pending"},{"code":"policy","detail":"Policy is folded into `task finish` for Patchset `RT-1/P-01`; finish preflight will run the authoritative evaluation.","label":"Policy","status":"advisory"},{"code":"land","command":"ait task finish RT-1","detail":"Finish waits for review to clear first.","label":"Finish","status":"waiting"}],"suggested_commands":["ait workflow ready RT-1 --apply"],"task":{"status":"active","task_id":"RT-1"},"task_review":{"value":true},"workspace":{"changed_count":0,"clean":false,"current_line":"unknown","head_snapshot_id":null,"workspace_matches_patchset":null,"workspace_status":"dirty"},"worktree_retarget":null}},{"name":"project_workflow_ready_read_model","context":{"task_review":true},"args":[{"task":{"task_id":"RT-1","status":"active"},"change":{},"patchset":{"patchset_id":"RT-1/P-01","revision_snapshot_id":"SNP-REV"},"target_line":"main","base_line_name":"main"},false,false,false],"result":{"base_line_name":"main","change":null,"next_action":{"code":"snapshot_create","command":"ait snapshot create RT-1 --message \"reviewable snapshot\"","detail":"The workspace still has unsaved changes.","summary":"Capture a fresh snapshot before publishing or refreshing the patchset."},"patchset":{"patchset_id":"RT-1/P-01","revision_snapshot_id":"SNP-REV"},"steps":[{"code":"snapshot","command":"ait snapshot create RT-1 --message \"reviewable snapshot\"","detail":"Workspace changes are still dirty, so ready state needs a fresh snapshot first.","label":"Snapshot","status":"pending"},{"code":"patchset","detail":"Patchset `RT-1/P-01` is published for Task `RT-1`.","label":"Patchset","status":"done"},{"code":"attestation","command":"ait workflow ready RT-1 --apply","detail":"No attestation is recorded yet for patchset `RT-1/P-01`. Workflow ready apply owns Patchset CI completion and then records the compact Attestation gate statement.","label":"Attestation","status":"pending"}],"suggested_commands":["ait snapshot create RT-1 --message \"reviewable snapshot\"","ait patchset publish RT-1 --summary \"review summary\"","ait attest put RT-1/P-01 --tests pass"],"target_line":"main","task":{"status":"active","task_id":"RT-1"},"workflow_phase":"ready"}}];
+  const cases=workflowFixtures.projections;
   for(const fixture of cases) {
     const name=fixture.name.replace(/_([a-z])/g,(_,c)=>c.toUpperCase());
     const context=Object.fromEntries(Object.entries(fixture.context).map(([key,value])=>[key.replace(/_([a-z])/g,(_,c)=>c.toUpperCase()),value]));
@@ -262,7 +309,7 @@ test('actual addon shares context-aware workflow projections with retained PyO3'
 
 
 test('actual addon preserves workflow facts, tracking projections and native summaries', () => {
-  const cases=[{"name":"build_linked_task_lookup_payload","args":[null,null],"kwargs":{},"result":{"linked_task_count":0,"task_links_by_item":[],"tasks_by_plan":[]}},{"name":"build_linked_change_lookup_payload","args":[null],"kwargs":{},"result":{"change_links_by_task":[],"linked_change_count":0}},{"name":"build_task_tracking_title_payload","args":[{"task_id":"LT-0001","title":"SDK fixture","intent":"Exercise retained data helpers","status":"active"}],"kwargs":{},"result":{"title":"LT-0001: SDK fixture"}},{"name":"build_task_tracking_metadata_payload","args":[{"task_id":"LT-0001","title":"SDK fixture","intent":"Exercise retained data helpers","status":"active"},"ai_only_experimental","required"],"kwargs":{},"result":{"author_mode":"ai_only_experimental","objective":"Exercise retained data helpers","task_id":"LT-0001","tracking_policy":"required"}},{"name":"build_task_audit_verdict_payload","args":[{"task_id":"LT-0001","title":"SDK fixture","intent":"Exercise retained data helpers","status":"active"},[],"main"],"kwargs":{},"result":{"recommended_action":{"change_id":null,"code":"create_change","detail":"This task has no linked local changes yet.","label":"Create a change"},"summary":{"ambiguous_line_change_count":0,"change_count":0,"effective_on_target_change_count":0,"effectively_complete_on_target":false,"landed_change_count":0,"line_evidence_change_count":0,"missing_remote_change_count":0,"open_change_count":0,"open_on_target_change_count":0,"patchset_count":0,"ready_to_complete":false,"stale_workflow_change_count":0,"stale_workflow_records":false,"verdict":"no_changes"},"workflow":{"reason":"No linked local changes exist yet.","state":"planning"}}},{"name":"workflow_landed_facts","args":[{}],"kwargs":{},"result":{"change":{},"current_line_name":"unknown","ignore_workspace_authoring":false,"landed":false,"landing_summary":null,"patchset":null,"patchset_label":"","patchset_revision_snapshot_id":null,"patchset_source":null,"revision_snapshot_id":null,"target_line":"main","task":{},"workspace":{}}},{"name":"workflow_land_full_facts","args":[{}],"kwargs":{},"result":{"attestation":null,"base_is_fresh":false,"base_line_name":"main","change":{},"code_review_summary_count":0,"current_line_name":"unknown","ignore_workspace_authoring":false,"landing_blocker_class":"","landing_result":{},"landing_status":"","landing_submission_id":null,"landing_summary":null,"patchset":null,"patchset_base_snapshot_id":null,"patchset_ci_status":null,"patchset_is_authoritative":false,"patchset_refresh":null,"patchset_revision_snapshot_id":null,"patchset_source":null,"policy":null,"policy_decision":"pending","remote_base_snapshot_id":null,"requires_code_review_summary":false,"resolved_change_id":"","review_approvals":0,"review_blocking":0,"review_summary":{},"revision_snapshot_id":null,"stale_policy_blocker_cleared":false,"target_line":"main","task":{},"task_review_approvals":0,"team_review_approvals":0,"tests_state":"","workspace":{},"workspace_matches_patchset":null,"worktree_retarget":null}},{"name":"workflow_ready_facts","args":[{}],"kwargs":{},"result":{"attestation":null,"base_line":{},"base_line_name":"main","change":{},"code_review_summary_count":0,"external_readiness":null,"freshness":{},"patchset":null,"patchset_ci_status":null,"patchset_refresh":null,"payload_seed":{},"policy":null,"requires_code_review_summary":false,"review_blocking":0,"task":{},"task_review_approvals":0,"task_review_enabled":false,"tests_state":"","workspace":{},"worktree_retarget":null}},{"name":"workflow_land_phase_facts","args":[{},{}],"kwargs":{},"result":{"change":{},"change_id":"","full_steps":{},"payload_seed":{},"ready_command":"ait workflow ready --apply","ready_done":false,"ready_next_action":{},"state_next_action_command":"","task":{}}},{"name":"project_workflow_land_phase_read_model","args":[{},{}],"kwargs":{},"result":{"next_action":{"code":"workflow_ready","command":"ait workflow ready --apply","detail":"The change still needs a ready patchset and attestation before finish can continue.","summary":"Run workflow ready before review or finish."},"steps":[{"code":"ready","command":"ait workflow ready --apply","detail":"Run workflow ready before review or finish.","label":"Ready","status":"pending"},{"code":"review","detail":"Review starts after `workflow ready` prepares a selected patchset and attestation.","label":"Review","status":"waiting"},{"code":"policy","detail":"Finish preflight will evaluate policy after review clears on a ready patchset.","label":"Policy","status":"waiting"},{"code":"land","detail":"Finish starts after `workflow ready` and review are complete.","label":"Finish","status":"waiting"},{"code":"task","detail":"Task completion follows a successful finish.","label":"Task","status":"waiting"}],"suggested_commands":["ait workflow ready --apply"],"workflow_phase":"land"}},{"name":"workflow_remote_mutation_receipt","args":["record_review","workflow ready","direct_response",null,{"review_id":"RV-1"}],"kwargs":{},"result":{"action":"record_review","delivery":"direct_response","review_id":"RV-1","source_action":"workflow ready"}},{"name":"workflow_remote_action_mutation_receipts","args":["record_review",{"review_id":"RV-1","policy_refresh":{"decision":"pass"}}],"kwargs":{},"result":[{"action":"record_review","delivery":"direct_response","review_id":"RV-1","source_action":"record_review"},{"action":"evaluate_policy","decision":"pass","delivery":"direct_response","source_action":"record_review"}]},{"name":"workflow_apply_phase_payload","args":["publish","published"],"kwargs":{"detail":"Fixture detail"},"result":{"code":"published","detail":"Fixture detail","phase":"publish"}},{"name":"workflow_apply_phase_summary","args":[{"phase":"publish","code":"published","detail":"Fixture detail"}],"kwargs":{},"result":"Fixture detail"},{"name":"workflow_mutation_receipt_summary","args":[{"action":"record_review","source_action":"workflow ready","delivery":"direct_response","review_id":"RV-1"}],"kwargs":{},"result":"`record_review` accepted via direct response (review_id=RV-1)"},{"name":"workflow_applied_action_summary","args":[{"code":"record_review","action":"record_review","detail":"Fixture detail"}],"kwargs":{},"result":"recorded review `unknown`"}];
+  const cases=workflowFixtures.workflows;
   for(const fixture of cases) {
     const name=fixture.name.replace(/_([a-z])/g,(_,c)=>c.toUpperCase());
     let args=fixture.args;
@@ -321,7 +368,7 @@ test('actual addon preserves retained Task facts, file helpers and scoped apply 
     assert.equal(skipped.reason,'target_not_default_line');
     const seed=binding.taskWorkflowResolveMainSeedMirrorLocation(root,'fixture-seed');
     assert.ok(seed===null || seed.target_path.startsWith(fixture+path.sep));
-    const task=binding.taskQuick(root,{intent:'Exercise retained Task SDK',local:true,editRoot:path.join(fixture,'work')});
+    const task=startTaskFromCard(root,{intent:'Exercise retained Task SDK',local:true,editRoot:path.join(fixture,'work')});
     const location=binding.taskWorkflowResolveTaskWorktreeLocation(root,task.worktree.name);
     assert.ok(location.target_path.startsWith(fixture+path.sep));
     fs.writeFileSync(path.join(task.worktree.path,'sdk.txt'),'Retained SDK content\n');
@@ -350,26 +397,8 @@ test('actual addon preserves retained Task facts, file helpers and scoped apply 
 });
 
 
-test('actual addon preserves runtime/manifest/transport data helpers and usage extraction', () => {
-  const cases=[{"name":"runtime_binding_state_normalize_document","args":[{}],"kwargs":{},"result":{"ir_version":"ait.runtime_binding_state.v2","state":{"last_update_id":0,"surface_bindings":{},"telegram_bootstrap_auth":{},"version":4}}},{"name":"worker_manifest_normalize_document","args":[{}],"kwargs":{},"result":{"config":{"version":1,"workers":{}},"ir_version":"ait.worker_manifest.v1","issues":["Worker config at <memory> is missing or has invalid `workers` map."]}},{"name":"worker_manifest_select_telegram_worker","args":[],"kwargs":{"config":{"version":1,"workers":{}}},"result":null},{"name":"transport_envelope_build_binding_metadata","args":[],"kwargs":{"transport":"fixture","surface_id":"surface","conversation_key":"conversation","reply_target":{"id":42}},"result":{"conversation_key":"conversation","surface_id":"surface","transport":"fixture","transport_reply_target":{"id":42}}},{"name":"transport_envelope_build_event_envelope","args":[],"kwargs":{"transport":"fixture","actor_identity":"actor","channel_id":"channel","text":"Hello","occurred_at":"2026-10-26T00:00:00Z","event_id":"E-1","dedupe_key":"stable","message_id":42},"result":{"actor":{"actor_identity":"actor"},"channel":{"channel_id":"channel"},"dedupe_key":"stable","event_id":"E-1","event_kind":"message","message":{"logical_turn_message_count":1,"message_id":42,"message_ids":[42],"text":"Hello"},"occurred_at":"2026-10-26T00:00:00Z","schema_version":1,"transport":"fixture"}},{"name":"transport_envelope_build_reply_envelope","args":[],"kwargs":{"transport":"fixture","channel_id":"channel","text":"Reply","reply_to_event_id":"E-1","reply_to_message_id":42},"result":{"delivery_kind":"chat_reply","message":{"text":"Reply"},"reply_to":{"event_id":"E-1","logical_turn_message_count":1,"message_id":42,"message_ids":[42]},"schema_version":1,"target":{"channel_id":"channel"},"transport":"fixture"}}];
-  for(const fixture of cases) {
-    const name=fixture.name.replace(/_([a-z])/g,(_,c)=>c.toUpperCase());
-    const kwargs=Object.fromEntries(Object.entries(fixture.kwargs).map(([key,value])=>[key.replace(/_([a-z])/g,(_,c)=>c.toUpperCase()),value]));
-    const args=fixture.name==='worker_manifest_select_telegram_worker' ? [kwargs.config] :
-      fixture.name.startsWith('transport_envelope_build') ? [kwargs] : fixture.args;
-    assert.deepEqual(binding[name](...args),fixture.result,fixture.name);
-  }
-  const expected={"event":{"channel":{"channel_id":"channel"},"event_id":"E-1","event_kind":"message","message":{"logical_turn_message_count":1,"message_id":42,"message_ids":[42]},"transport":"fixture"},"reply":{"reply_to":{"event_id":"E-1","message_id":42,"message_ids":[42]},"target":{"channel_id":"channel"},"transport":"fixture"},"state":{"last_update_id":0,"surface_bindings":{},"telegram_bootstrap_auth":{},"version":4},"manifest":{"version":1,"workers":{}}};
-  assert.deepEqual(binding.runtimeBindingStateDefaultPayload(),expected.state);
-  assert.deepEqual(binding.workerManifestDefaultConfig(),expected.manifest);
-  assert.deepEqual(binding.transportEnvelopeCompactEventEnvelope(cases[4].result),expected.event);
-  assert.deepEqual(binding.transportEnvelopeCompactReplyEnvelope(cases[5].result),expected.reply);
+test('actual addon preserves binding metadata, repository validation and usage extraction', () => {
   assert.deepEqual(binding.languageBindingInfo(),JSON.parse(binding.bindingInfoJson()));
-  for(const prefix of ['transportEnvelope','runtimeBindingState','workerManifest']) {
-    assert.equal(binding[prefix+'Schema']().$id,'https://ait.dev/schema/'+binding[prefix+'IrVersion']()+'.schema.json');
-  }
-  const event=binding.transportEnvelopeBuildEventEnvelope({transport:'fixture',actorIdentity:'actor',channelId:'channel',text:'Message',messageId:9223372036854775807n});
-  assert.equal(event.message.message_id,9223372036854775807n);
   assert.deepEqual(binding.projectRepoRetireRuntimeBlockers({}),{});
   assert.throws(()=>binding.projectRepoRetireRuntimeBlockers([]),/must be an object/);
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'ait-usage-sdk-')));
@@ -543,7 +572,7 @@ test('actual addon executes retained Plan HTTP transport and native mutation gua
 });
 
 test('actual addon preserves retained Plan HTTP request-builder payloads', () => {
-  const cases=[{"name":"join_path","args":["https://example.test///","///a b"],"kwargs":{},"result":"https://example.test/a b"},{"name":"build_query_string","args":[{"z":"a b","a":"中/+"}],"kwargs":{},"result":"a=%E4%B8%AD%2F%2B&z=a+b"},{"name":"build_query_string","args":[{}],"kwargs":{},"result":null},{"name":"build_list_plans_request","args":["https://example.test///"," demo "," docs/a b.md "],"kwargs":{},"result":{"method":"GET","url":"https://example.test/v1/native/repositories/ demo /sprints?artifact_path=docs%2Fa+b.md","body":null}},{"name":"build_get_plan_request","args":["https://example.test///"," P/R "],"kwargs":{},"result":{"method":"GET","url":"https://example.test/v1/native/sprints/ P/R ","body":null}},{"name":"build_list_plan_revisions_request","args":["https://example.test///","P-1"],"kwargs":{},"result":{"method":"GET","url":"https://example.test/v1/native/sprints/P-1/revisions","body":null}},{"name":"build_get_plan_revision_request","args":["https://example.test///","P-1","R/1"],"kwargs":{},"result":{"method":"GET","url":"https://example.test/v1/native/sprints/P-1/revisions/R/1","body":null}},{"name":"build_create_plan_request","args":["https://example.test///","repo","Title","docs/a.md",null,"Heading",[{"n":18446744073709551615n}]],"kwargs":{"summary":"","artifact_body":"\ntext\n"},"result":{"method":"POST","url":"https://example.test/v1/native/repositories/repo/sprints","body":{"artifact_body":"\ntext\n","artifact_heading":"Heading","artifact_path":"docs/a.md","artifact_selector":null,"items":[{"n":18446744073709551615n}],"source_kind":"manual_edit","status":"draft","summary":"","title":"Title"}}},{"name":"build_revise_plan_request","args":["https://example.test///","P-1","docs/b.md","selector","Heading",[]],"kwargs":{"title":"","expected_head_revision_id":"R-1"},"result":{"method":"POST","url":"https://example.test/v1/native/sprints/P-1/revisions","body":{"artifact_heading":"Heading","artifact_path":"docs/b.md","artifact_selector":"selector","expected_head_revision_id":"R-1","items":[],"source_kind":"manual_edit","title":""}}},{"name":"build_update_plan_status_request","args":["https://example.test///","P-1"," draft "],"kwargs":{},"result":{"method":"PATCH","url":"https://example.test/v1/native/sprints/P-1","body":{"status":" draft "}}},{"name":"build_put_plan_revision_artifacts_request","args":["https://example.test///","P-1","R-1",[{"blob_id":"B-1"}]],"kwargs":{},"result":{"method":"PUT","url":"https://example.test/v1/native/sprints/P-1/revisions/R-1/artifacts","body":{"artifacts":[{"blob_id":"B-1"}]}}}];
+  const cases=[{"name":"join_path","args":["https://example.test///","///a b"],"kwargs":{},"result":"https://example.test/a b"},{"name":"build_query_string","args":[{"z":"a b","a":localeText.query_input}],"kwargs":{},"result":localeText.query_expected},{"name":"build_query_string","args":[{}],"kwargs":{},"result":null},{"name":"build_list_plans_request","args":["https://example.test///"," demo "," docs/a b.md "],"kwargs":{},"result":{"method":"GET","url":"https://example.test/v1/native/repositories/ demo /sprints?artifact_path=docs%2Fa+b.md","body":null}},{"name":"build_get_plan_request","args":["https://example.test///"," P/R "],"kwargs":{},"result":{"method":"GET","url":"https://example.test/v1/native/sprints/ P/R ","body":null}},{"name":"build_list_plan_revisions_request","args":["https://example.test///","P-1"],"kwargs":{},"result":{"method":"GET","url":"https://example.test/v1/native/sprints/P-1/revisions","body":null}},{"name":"build_get_plan_revision_request","args":["https://example.test///","P-1","R/1"],"kwargs":{},"result":{"method":"GET","url":"https://example.test/v1/native/sprints/P-1/revisions/R/1","body":null}},{"name":"build_create_plan_request","args":["https://example.test///","repo","Title","docs/a.md",null,"Heading",[{"n":18446744073709551615n}]],"kwargs":{"summary":"","artifact_body":"\ntext\n"},"result":{"method":"POST","url":"https://example.test/v1/native/repositories/repo/sprints","body":{"artifact_body":"\ntext\n","artifact_heading":"Heading","artifact_path":"docs/a.md","artifact_selector":null,"items":[{"n":18446744073709551615n}],"source_kind":"manual_edit","status":"draft","summary":"","title":"Title"}}},{"name":"build_revise_plan_request","args":["https://example.test///","P-1","docs/b.md","selector","Heading",[]],"kwargs":{"title":"","expected_head_revision_id":"R-1"},"result":{"method":"POST","url":"https://example.test/v1/native/sprints/P-1/revisions","body":{"artifact_heading":"Heading","artifact_path":"docs/b.md","artifact_selector":"selector","expected_head_revision_id":"R-1","items":[],"source_kind":"manual_edit","title":""}}},{"name":"build_update_plan_status_request","args":["https://example.test///","P-1"," draft "],"kwargs":{},"result":{"method":"PATCH","url":"https://example.test/v1/native/sprints/P-1","body":{"status":" draft "}}},{"name":"build_put_plan_revision_artifacts_request","args":["https://example.test///","P-1","R-1",[{"blob_id":"B-1"}]],"kwargs":{},"result":{"method":"PUT","url":"https://example.test/v1/native/sprints/P-1/revisions/R-1/artifacts","body":{"artifacts":[{"blob_id":"B-1"}]}}}];
   for (const fixture of cases) {
     const name=fixture.name.replace(/_([a-z])/g,(_,char)=>char.toUpperCase());
     let args=fixture.args;
@@ -740,11 +769,11 @@ test('actual addon shares Plan selection, Task start, closeout and native output
     assert.match(binding.formatQueueSummary(binding.queueSummary(root)), /^ait queue summary\n/);
     assert.ok(binding.formatDoctorPlanAuthority(binding.doctorPlanAuthority(root)).length > 0);
     binding.configureRepository(root, { task_worktree_alias_root: path.join(fixture, 'managed') });
-    const quick = binding.taskQuick(root, { intent: 'Exercise Snapshot query bindings', local: true });
-    const quickRoot = quick.worktree.path;
-    assert.match(binding.formatTaskQuick(quick), /\ncard: /);
-    const currentWorktree = binding.taskWorkflowWorktreeGet(quickRoot, {refreshStatus:false});
-    assert.equal(currentWorktree.path, quickRoot);
+    const taskFromCard = startTaskFromCard(root, { intent: 'Exercise Snapshot query bindings', local: true });
+    const taskRoot = taskFromCard.worktree.path;
+    assert.match(binding.formatTaskStart(taskFromCard), /^ait task start\n/);
+    const currentWorktree = binding.taskWorkflowWorktreeGet(taskRoot, {refreshStatus:false});
+    assert.equal(currentWorktree.path, taskRoot);
     assert.equal(typeof currentWorktree.name, 'string');
     assert.ok(binding.taskWorkflowWorktreeList(root, {refreshStatus:false}).some(row => row.name === currentWorktree.name));
     assert.equal(binding.taskWorkflowWorktreeDoctor(root, {refreshStatus:false}).status_mode, 'metadata');
@@ -775,76 +804,76 @@ test('actual addon shares Plan selection, Task start, closeout and native output
     assert.throws(() => binding.worktreeRebase(root,{continueRebase:true,dryRun:true}),/--dry-run cannot/);
     assert.equal(binding.worktreeSyncExitCode({ok:false},true),2);
     assert.equal(binding.worktreeSyncExitCode({ok:false},false),0);
-    binding.taskWorkflowWorktreeTouchUsage(quickRoot);
+    binding.taskWorkflowWorktreeTouchUsage(taskRoot);
     assert.ok(binding.taskWorkflowWorktreeCleanupCandidates(root, {olderThan:'7d',includeProtected:true}).inspected_count >= 1);
     assert.throws(() => binding.taskWorkflowWorktreeGet(root, {name:'absent'}), error => error.code === 'GenericFailure');
     assert.throws(() => binding.taskWorkflowWorktreeCleanup(root, {limit:1.5,dryRun:true}), /native-size integer/);
-    fs.writeFileSync(path.join(quickRoot, 'changed.txt'), 'actual addon capture\n');
-    const dirty = binding.workspaceDiff(quickRoot, ['changed.txt']);
-    const worktreeStatus = binding.taskWorkflowWorktreeStatus(quickRoot);
+    fs.writeFileSync(path.join(taskRoot, 'changed.txt'), 'actual addon capture\n');
+    const dirty = binding.workspaceDiff(taskRoot, ['changed.txt']);
+    const worktreeStatus = binding.taskWorkflowWorktreeStatus(taskRoot);
     assert.match(binding.formatWorktreeStatus(worktreeStatus,true),/changed: changed.txt/);
     assert.equal(binding.renderWorkspaceDiffNames(dirty), 'changed.txt\n');
     assert.match(binding.renderWorkspaceDiffStat(dirty), /changed.txt\t\+/);
     assert.match(binding.renderWorkspaceDiffText(dirty), /changed.txt/);
-    const captured = binding.snapshotCapture(quickRoot, quick.task_id, { message: 'direct capture' });
+    const captured = binding.snapshotCapture(taskRoot, taskFromCard.task_id, { message: 'direct capture' });
     assert.ok(captured.snapshot_id);
-    const storageStats = binding.gcStats(quickRoot);
+    const storageStats = binding.gcStats(taskRoot);
     assert.ok(storageStats.pack_count > 0);
     assert.match(binding.formatGcStats(storageStats),/^ait gc stats\n/);
-    const storageValidation = binding.gcValidate(quickRoot);
+    const storageValidation = binding.gcValidate(taskRoot);
     assert.equal(binding.gcValidateExitCode(storageValidation),0);
     assert.match(binding.formatGcValidate(storageValidation),/^ait gc validate\n/);
     assert.equal(binding.gcValidateExitCode({needs_attention:true}),1);
     assert.throws(() => binding.gcValidateExitCode({}),/boolean needs_attention/);
-    const prunePreview = binding.gcPrune(quickRoot);
+    const prunePreview = binding.gcPrune(taskRoot);
     assert.equal(prunePreview.applied,false);
     assert.match(binding.formatGcPrune(prunePreview),/^ait gc prune\n/);
-    const prunedStorage = binding.gcPrune(quickRoot,true);
+    const prunedStorage = binding.gcPrune(taskRoot,true);
     assert.equal(prunedStorage.applied,true);
-    assert.equal(binding.taskWorkflowSnapshotExists(quickRoot,captured.snapshot_id),true);
-    const restoredWorktree = binding.worktreeRestore(quickRoot,{snapshotId:captured.snapshot_id,dryRun:true});
+    assert.equal(binding.taskWorkflowSnapshotExists(taskRoot,captured.snapshot_id),true);
+    const restoredWorktree = binding.worktreeRestore(taskRoot,{snapshotId:captured.snapshot_id,dryRun:true});
     assert.equal(restoredWorktree.applied,false);
     assert.match(binding.formatWorktreeRestore(restoredWorktree),/^ait worktree restore\n/);
-    const synchronized = binding.worktreeSync(quickRoot,{dryRun:true});
+    const synchronized = binding.worktreeSync(taskRoot,{dryRun:true});
     assert.match(binding.formatWorktreeSync(synchronized),/^ait worktree sync\n/);
-    const rebased = binding.worktreeRebase(quickRoot,{ontoLine:'main',dryRun:true});
+    const rebased = binding.worktreeRebase(taskRoot,{ontoLine:'main',dryRun:true});
     assert.match(binding.formatWorktreeRebase(rebased),/^ait worktree rebase\n/);
-    assert.match(binding.formatSnapshotCapture(captured), /^ait snapshot create\n/);
-    const cleanDiff = binding.workspaceDiff(quickRoot);
+    assert.match(binding.formatSnapshotCapture(captured), /^ait commit\n/);
+    const cleanDiff = binding.workspaceDiff(taskRoot);
     assert.equal(binding.renderWorkspaceDiffNames(cleanDiff), '');
     assert.equal(binding.renderWorkspaceDiffStat(cleanDiff), '');
     assert.equal(binding.renderWorkspaceDiffText(cleanDiff), '');
-    const blame = binding.taskWorkflowBlame(quickRoot, 'changed.txt', {snapshotId:captured.snapshot_id,line:1n});
+    const blame = binding.taskWorkflowBlame(taskRoot, 'changed.txt', {snapshotId:captured.snapshot_id,line:1n});
     assert.equal(blame.resolved_snapshot_id, captured.snapshot_id);
-    assert.equal(blame.lines[0].task_id, quick.task_id);
+    assert.equal(blame.lines[0].task_id, taskFromCard.task_id);
     assert.match(binding.formatBlame(blame), /changed.txt/);
-    assert.throws(() => binding.taskWorkflowBlame(quickRoot,'changed.txt',{line:0}), /must be positive/);
-    assert.equal(binding.taskWorkflowSnapshotExists(quickRoot, captured.snapshot_id), true);
-    assert.equal(binding.taskWorkflowSnapshotExists(quickRoot, 'SNP-000000000000'), false);
-    assert.ok(binding.encodeJson(binding.taskWorkflowSnapshotChain(quickRoot, captured.snapshot_id)).includes(captured.snapshot_id));
+    assert.throws(() => binding.taskWorkflowBlame(taskRoot,'changed.txt',{line:0}), /must be positive/);
+    assert.equal(binding.taskWorkflowSnapshotExists(taskRoot, captured.snapshot_id), true);
+    assert.equal(binding.taskWorkflowSnapshotExists(taskRoot, 'SNP-000000000000'), false);
+    assert.ok(binding.encodeJson(binding.taskWorkflowSnapshotChain(taskRoot, captured.snapshot_id)).includes(captured.snapshot_id));
     const bytes = Buffer.from([0,255,10,13,128,42]);
-    const blob = binding.taskWorkflowBlobEnsureBytes(quickRoot, bytes, 'binary.fixture');
-    assert.deepEqual(binding.taskWorkflowBlobReadBytes(quickRoot, blob), bytes);
-    assert.throws(() => binding.taskWorkflowBlobReadBytes(quickRoot, 'BLB-00000000000000000000'), error => error.code === 'GenericFailure');
-    const lock = new binding.WorkspaceCommandLock(quickRoot, 'direct SDK lock fixture');
+    const blob = binding.taskWorkflowBlobEnsureBytes(taskRoot, bytes, 'binary.fixture');
+    assert.deepEqual(binding.taskWorkflowBlobReadBytes(taskRoot, blob), bytes);
+    assert.throws(() => binding.taskWorkflowBlobReadBytes(taskRoot, 'BLB-00000000000000000000'), error => error.code === 'GenericFailure');
+    const lock = new binding.WorkspaceCommandLock(taskRoot, 'direct SDK lock fixture');
     assert.equal(lock.isClosed(), false);
     assert.equal(lock.metadata().command, 'direct SDK lock fixture');
-    assert.equal(lock.metadata().lock_path, binding.workspaceCommandLockPath(quickRoot));
+    assert.equal(lock.metadata().lock_path, binding.workspaceCommandLockPath(taskRoot));
     lock.release(); lock.close(); assert.equal(lock.isClosed(), true);
-    const inspection = binding.inspectSnapshot(quickRoot, captured.snapshot_id, true);
+    const inspection = binding.inspectSnapshot(taskRoot, captured.snapshot_id, true);
     assert.equal(inspection.payload.snapshot_id, captured.snapshot_id);
     assert.match(binding.formatSnapshotShow(inspection), /changed paths/);
     assert.match(binding.formatSnapshotShow(inspection, true), /\nfiles\n/);
-    const snapshotRows = binding.taskWorkflowSnapshotList(quickRoot);
+    const snapshotRows = binding.taskWorkflowSnapshotList(taskRoot);
     assert.ok(binding.projectSnapshotList(snapshotRows).length > 0);
-    assert.match(binding.formatSnapshotList(snapshotRows), /^snapshot_id\t/);
+    assert.match(binding.formatSnapshotList(snapshotRows), /^commit_id\t/);
     const taskRows = binding.taskWorkflowTaskList(root, { local: true, all: true });
-    assert.ok(binding.projectTaskList(taskRows).some(task => task.task_id === quick.task_id));
+    assert.ok(binding.projectTaskList(taskRows).some(task => task.task_id === taskFromCard.task_id));
     assert.match(binding.formatTaskList(taskRows, { local: true }), /^task_id\t/);
-    assert.match(binding.formatTaskShow(binding.taskWorkflowTaskShow(root, quick.task_id, { local: true })), /^ait task show\n/);
+    assert.match(binding.formatTaskShow(binding.taskWorkflowTaskShow(root, taskFromCard.task_id, { local: true })), /^ait task show\n/);
     const parent = captured.parent_snapshot_id;
     assert.ok(parent);
-    const currentTag = binding.tagCreate(quickRoot, 'binding-current', 'Current captured source');
+    const currentTag = binding.tagCreate(taskRoot, 'binding-current', 'Current captured source');
     assert.equal(currentTag.snapshot_id, captured.snapshot_id);
     assert.match(binding.formatTagCreate(currentTag), /^ait tag create\n/);
     binding.tagCreate(root, 'binding-parent', 'Original baseline', parent);
@@ -853,77 +882,104 @@ test('actual addon shares Plan selection, Task start, closeout and native output
     assert.match(binding.formatTagShow(binding.tagShow(root, 'binding-parent')), /^ait tag show\n/);
     assert.match(binding.formatTagList(binding.tagList(root)), /binding-current/);
     assert.throws(() => binding.tagCreate(root, 'binding-parent', 'Duplicate', parent), error => error.code === 'GenericFailure');
-    assert.equal(binding.taskWorkflowWorkspaceDelta(quickRoot, captured.snapshot_id).clean, true);
+    assert.equal(binding.taskWorkflowWorkspaceDelta(taskRoot, captured.snapshot_id).clean, true);
     const restorePreview = {targetSnapshotId:parent,baselineSnapshotId:captured.snapshot_id,dryRun:true,force:true};
-    assert.equal(binding.taskWorkflowWorkspaceRestore(quickRoot, restorePreview).applied, false);
-    assert.equal(binding.taskWorkflowWorkspaceRestorePaths(quickRoot, ['changed.txt'], restorePreview).applied, false);
-    assert.equal(fs.readFileSync(path.join(quickRoot, 'changed.txt'),'utf8'), 'actual addon capture\n');
-    const nativeDiff = binding.snapshotDiff(quickRoot, parent, captured.snapshot_id, {includeText:true,maxBytes:65536n});
+    assert.equal(binding.taskWorkflowWorkspaceRestore(taskRoot, restorePreview).applied, false);
+    assert.equal(binding.taskWorkflowWorkspaceRestorePaths(taskRoot, ['changed.txt'], restorePreview).applied, false);
+    assert.equal(fs.readFileSync(path.join(taskRoot, 'changed.txt'),'utf8'), 'actual addon capture\n');
+    const nativeDiff = binding.snapshotDiff(taskRoot, parent, captured.snapshot_id, {includeText:true,maxBytes:65536n});
     assert.ok(nativeDiff.files.some(file => file.path === 'changed.txt'));
     assert.match(binding.formatSnapshotDiff(nativeDiff), /changed.txt/);
-    assert.deepEqual(binding.taskWorkflowSnapshotDiff(quickRoot, parent, captured.snapshot_id), binding.snapshotDiff(quickRoot, parent, captured.snapshot_id));
-    assert.deepEqual(binding.snapshotDiff(quickRoot, 'binding-parent', 'binding-current'), binding.snapshotDiff(quickRoot, parent, captured.snapshot_id));
-    assert.throws(() => binding.snapshotDiff(quickRoot, parent, captured.snapshot_id, {maxBytes:1.5}), /native-size integer/);
-    const reverted = binding.snapshotRevert(quickRoot, 'binding-current', {dryRun:true});
+    assert.deepEqual(binding.taskWorkflowSnapshotDiff(taskRoot, parent, captured.snapshot_id), binding.snapshotDiff(taskRoot, parent, captured.snapshot_id));
+    assert.deepEqual(binding.snapshotDiff(taskRoot, 'binding-parent', 'binding-current'), binding.snapshotDiff(taskRoot, parent, captured.snapshot_id));
+    assert.throws(() => binding.snapshotDiff(taskRoot, parent, captured.snapshot_id, {maxBytes:1.5}), /native-size integer/);
+    const reverted = binding.snapshotRevert(taskRoot, 'binding-current', {dryRun:true});
     assert.equal(reverted.applied, false);
-    assert.match(binding.formatSnapshotRevert(reverted), /^ait snapshot revert\n/);
-    const replayed = binding.snapshotReplay(quickRoot, 'binding-current', null, {dryRun:true,force:true});
+    assert.match(binding.formatSnapshotRevert(reverted), /^ait commit revert\n/);
+    const replayed = binding.snapshotReplay(taskRoot, 'binding-current', null, {dryRun:true,force:true});
     assert.equal(replayed.applied, false);
-    assert.match(binding.formatSnapshotReplay(replayed), /^ait snapshot replay\n/);
-    const selectedLines = binding.taskWorkflowSnapshotRestoreLines(quickRoot, captured.snapshot_id, 'changed.txt', {line:1n});
+    assert.match(binding.formatSnapshotReplay(replayed), /^ait commit replay\n/);
+    const selectedLines = binding.taskWorkflowSnapshotRestoreLines(taskRoot, captured.snapshot_id, 'changed.txt', {line:1n});
     assert.equal(selectedLines.applied, false);
-    assert.match(binding.formatSnapshotRestoreLines(selectedLines), /^ait snapshot restore-lines\n/);
+    assert.match(binding.formatSnapshotRestoreLines(selectedLines), /^ait commit restore-lines\n/);
     assert.match(binding.formatTagDelete(binding.tagDelete(root,'binding-current')), /^ait tag delete\n/);
     binding.tagDelete(root,'binding-parent');
     assert.deepEqual(binding.tagList(root), []);
-    const ancestor = binding.snapshotIsAncestor(quickRoot, parent, captured.snapshot_id);
+    const ancestor = binding.snapshotIsAncestor(taskRoot, parent, captured.snapshot_id);
     assert.equal(ancestor.exitCode, 0);
     assert.equal(binding.formatSnapshotIsAncestor(ancestor.payload), 'ancestor');
-    const reverse = binding.snapshotIsAncestor(quickRoot, captured.snapshot_id, parent);
+    const reverse = binding.snapshotIsAncestor(taskRoot, captured.snapshot_id, parent);
     assert.equal(reverse.exitCode, 1);
     assert.equal(binding.formatSnapshotIsAncestor(reverse.payload), 'not ancestor');
-    const base = binding.snapshotMergeBase(quickRoot, parent, captured.snapshot_id, true);
+    const base = binding.snapshotMergeBase(taskRoot, parent, captured.snapshot_id, true);
     assert.equal(base.exitCode, 0);
-    assert.equal(binding.formatSnapshotMergeBase(base.payload), parent);
-    const history = binding.snapshotAncestry(quickRoot, captured.snapshot_id, { maxDepth: 1n, limit: 2n });
-    assert.match(binding.formatSnapshotAncestry(history), /^ait snapshot ancestry\n/);
+    assert.equal(binding.formatSnapshotMergeBase(base.payload), parent.replace(/^SNP-/, 'CMT-'));
+    const history = binding.snapshotAncestry(taskRoot, captured.snapshot_id, { maxDepth: 1n, limit: 2n });
+    assert.match(binding.formatSnapshotAncestry(history), /^ait commit ancestry\n/);
     assert.equal(binding.snapshotQueryErrorExitCode(), 2);
     assert.equal(binding.formatSnapshotQueryError('lookup failed'), 'Error: lookup failed');
-    assert.throws(() => binding.snapshotIsAncestor(quickRoot, 'missing-snapshot', parent), error => error.code === 'GenericFailure');
-    assert.throws(() => binding.snapshotAncestry(quickRoot, parent, { limit: 0 }), error => error.code === 'GenericFailure');
-    assert.ok(binding.taskAudit(quickRoot, quick.task_id, { local: true }).task);
-    binding.taskWorkflowLineSetHead(quickRoot, binding.taskWorkflowStatus(quickRoot).current_line, captured.snapshot_id);
-    const abandoned = binding.taskAbandon(quickRoot, quick.task_id, { local: true });
+    assert.throws(() => binding.snapshotIsAncestor(taskRoot, 'missing-snapshot', parent), error => error.code === 'GenericFailure');
+    assert.throws(() => binding.snapshotAncestry(taskRoot, parent, { limit: 0 }), error => error.code === 'GenericFailure');
+    assert.ok(binding.taskAudit(taskRoot, taskFromCard.task_id, { local: true }).task);
+    binding.taskWorkflowLineSetHead(taskRoot, binding.taskWorkflowStatus(taskRoot).current_line, captured.snapshot_id);
+    const abandoned = binding.taskAbandon(taskRoot, taskFromCard.task_id, { local: true });
     assert.equal(abandoned.exitCode, 0);
-    assert.match(binding.formatTaskAbandon(abandoned.payload, quick.task_id), /^ait task abandon\n/);
-    assert.equal(fs.existsSync(quickRoot), false);
+    assert.match(binding.formatTaskAbandon(abandoned.payload, taskFromCard.task_id), /^ait task abandon\n/);
+    assert.equal(fs.existsSync(taskRoot), false);
     const line = binding.taskWorkflowLineCreate(root, 'binding/source', { fromSnapshot: parent });
-    assert.match(binding.formatLineCreate(line), /^ait line create\n/);
+    assert.match(binding.formatLineCreate(line), /^ait branch create\n/);
     const inventory = binding.lineInventory(root);
     assert.ok(inventory.payload.some(line => line.line_name === 'binding/source'));
-    assert.match(binding.formatLineList(inventory), /^line_name\t/);
+    assert.match(binding.formatLineList(inventory), /^branch_name\t/);
     assert.equal(binding.lineShow(root, 'binding/source').line_name, 'binding/source');
     assert.ok(binding.taskWorkflowLineList(root).some(line => line.line_name === 'binding/source'));
     assert.equal(binding.taskWorkflowLineShow(root, 'binding/source').line_name, 'binding/source');
-    assert.match(binding.formatLineShow(binding.lineShow(root, 'binding/source')), /^ait line show\n/);
+    assert.match(binding.formatLineShow(binding.lineShow(root, 'binding/source')), /^ait branch show\n/);
     assert.throws(() => binding.taskWorkflowLineSetHead(root, 'binding/source', parent), error =>
       error.code === 'GenericFailure' && error.message.includes('authoring workspace'));
     const renamed = binding.taskWorkflowLineRename(root, 'binding/source', 'binding/renamed');
-    assert.match(binding.formatLineRename(renamed), /^ait line rename\n/);
+    assert.match(binding.formatLineRename(renamed), /^ait branch rename\n/);
     const switched = binding.taskWorkflowLineSwitch(root, 'binding/renamed');
-    assert.match(binding.formatLineSwitch(switched), /^ait line switch\n/);
+    assert.match(binding.formatLineSwitch(switched), /^ait branch switch\n/);
     binding.taskWorkflowLineSwitch(root, 'main');
     const archived = binding.taskWorkflowLineArchive(root, 'binding/renamed');
-    assert.match(binding.formatLineArchive(archived), /^ait line archive\n/);
+    assert.match(binding.formatLineArchive(archived), /^ait branch archive\n/);
     assert.throws(() => binding.taskWorkflowLineDelete(root, 'binding/renamed'), error => error.code === 'GenericFailure');
     const deleted = binding.taskWorkflowLineDelete(root, 'binding/renamed', { confirm: true });
-    assert.match(binding.formatLineDelete(deleted), /^ait line delete\n/);
+    assert.match(binding.formatLineDelete(deleted), /^ait branch delete\n/);
     assert.throws(() => binding.lineMerge(root, { continueMerge: true, abortMerge: true }), error => error.code === 'GenericFailure');
     const cleanup = binding.taskWorkflowLineCleanup(root, { idleFor: '7d', limit: 2n, includeProtected: true });
-    assert.match(binding.formatLineCleanup(cleanup, '7d', { limit: 2n, includeProtected: true }), /^ait line cleanup\n/);
+    assert.match(binding.formatLineCleanup(cleanup, '7d', { limit: 2n, includeProtected: true }), /^ait branch cleanup\n/);
   } finally {
     fs.rmSync(fixture, { recursive: true, force: true });
   }
+});
+
+test('actual addon lifecycle operations leave reconciliation explicit', () => {
+  const fixture = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ait-direct-explicit-reconcile-')));
+  const root = path.join(fixture, 'repo');
+  const editRoot = path.join(fixture, 'work');
+  fs.mkdirSync(root);
+  try {
+    binding.taskWorkflowInit(root);
+    binding.configureRepository(root, {agent_teams:'disabled',sprint:'on',user_name:'binding fixture',task_worktree_alias_root:path.join(fixture,'managed')});
+    fs.writeFileSync(path.join(root, 'docs', 'lifecycle.md'), '# Lifecycle [plan-ref: binding/lifecycle]\n\n- [ ] Finish this Task. [ref: lifecycle/finish]\n');
+    const started = binding.taskStart(root, {source:'docs/lifecycle.md#lifecycle/finish',intent:'Keep reconciliation explicit',local:true,editRoot});
+    assert.equal(started.automatic_reconciliation, undefined);
+    fs.writeFileSync(path.join(editRoot, 'owned.rs'), 'fn owned() {}\n');
+    const finished = binding.taskFinish(editRoot, started.task_id, {local:true,message:'Finish only this Task'});
+    assert.equal(binding.taskFinishExitCode(finished), 0);
+    assert.equal(finished.automatic_reconciliation, undefined);
+    assert.equal(fs.existsSync(editRoot), false);
+    assert.match(fs.readFileSync(path.join(root, 'docs', 'lifecycle.md'), 'utf8'), /- \[x\] Finish this Task/);
+    const quick = startTaskFromCard(root, {intent:'Abandon only this Task',local:true});
+    assert.equal(quick.automatic_reconciliation, undefined);
+    const abandoned = binding.taskAbandon(root, quick.task_id, {local:true});
+    assert.equal(abandoned.exitCode, 0);
+    assert.equal(abandoned.payload.automatic_reconciliation, undefined);
+    assert.equal(fs.existsSync(quick.worktree.path), false);
+    assert.equal(fs.existsSync(path.join(root, '.ait', 'reconciliation')), false);
+  } finally { fs.rmSync(fixture, {recursive:true,force:true}); }
 });
 
 test('actual addon preserves Task-scoped Change operations and native text', () => {
@@ -932,7 +988,7 @@ test('actual addon preserves Task-scoped Change operations and native text', () 
   try {
     binding.taskWorkflowInit(root);
     binding.configureRepository(root, {agent_teams:'disabled',sprint:'on',user_name:'binding fixture',task_worktree_alias_root:path.join(fixture,'managed')});
-    const task = binding.taskQuick(root, {intent:'Exercise explicit revision operations',local:true});
+    const task = startTaskFromCard(root, {intent:'Exercise explicit revision operations',local:true});
     const work = task.worktree.path;
     fs.writeFileSync(path.join(work,'code.rs'), 'fn before_review() {}\n');
     const fork = binding.snapshotCapture(work, task.task_id, {message:'Snapshot to revise'});
@@ -958,7 +1014,7 @@ test('actual addon preserves Task-scoped Change operations and native text', () 
     assert.throws(() => binding.changeShow(root, 'LT-9999', {local:true}), error => error.code === 'GenericFailure');
     const closed = binding.changeClose(work, reference, {local:true});
     assert.equal(closed.status, 'archived');
-    assert.ok(closed.automatic_reconciliation);
+    assert.equal(closed.automatic_reconciliation, undefined);
     assert.match(binding.formatChangeClose(closed), /^ait change close\n/);
     binding.taskAbandon(root, task.task_id, {local:true});
   } finally { fs.rmSync(fixture, {recursive:true,force:true}); }
@@ -970,7 +1026,7 @@ test('actual addon preserves the Stash lifecycle, conflict errors and native tex
   try {
     binding.taskWorkflowInit(root);
     binding.configureRepository(root, {agent_teams:'disabled',sprint:'on',user_name:'binding fixture',task_worktree_alias_root:path.join(fixture,'managed')});
-    const task = binding.taskQuick(root, {intent:'Exercise direct Stash operations',local:true});
+    const task = startTaskFromCard(root, {intent:'Exercise direct Stash operations',local:true});
     const work = task.worktree.path; const file = path.join(work,'work.txt');
     fs.writeFileSync(file, 'base\n'); binding.snapshotCapture(work, task.task_id, {message:'Stash baseline'});
     assert.throws(() => binding.stashSave(work), /already clean/);
@@ -1201,7 +1257,7 @@ test('actual addon shares retained policy, provenance, runtime and ref-name SDK 
   assert.deepEqual(binding.resolveServerRuntimeRootWithSource(explicit),[explicit,'explicit']);
   const envName=binding.runtimeDataEnvName(); const envValue=binding.runtimeDataEnvValue();
   assert.ok(envName===null || typeof envName==='string'); assert.ok(envValue===null || typeof envValue==='string');
-  const ref='feature/SDK % 雪'; assert.equal(binding.decodeRefName(binding.encodeRefName(ref)),ref);
+  const ref=localeText.git_reference; assert.equal(binding.decodeRefName(binding.encodeRefName(ref)),ref);
 });
 
 test('actual addon manages native source caches without a repository or CLI relay', () => {
@@ -1257,7 +1313,7 @@ test('actual addon reports damaged content before returning the GC attention sta
   try {
     binding.taskWorkflowInit(root);
     binding.configureRepository(root,{agent_teams:'disabled',user_name:'binding fixture',task_worktree_alias_root:path.join(fixture,'managed')});
-    const task = binding.taskQuick(root,{intent:'Verify GC attention result',local:true});
+    const task = startTaskFromCard(root,{intent:'Verify GC attention result',local:true});
     fs.writeFileSync(path.join(task.worktree.path,'content.txt'),'content in an isolated pack\n');
     binding.snapshotCapture(task.worktree.path,task.task_id,{message:'GC corruption fixture'});
     const packs = path.join(root,'.ait','objects','packs');
@@ -1510,7 +1566,7 @@ test('actual addon preserves named remote Plan, repository and Patchset calls', 
     assert.equal(closeout.closeClient().closed,true);
     assert.throws(()=>closeout.getPatchset('RT-1/P-01'),/already closed/);
     binding.configureRepository(root, {task_worktree_alias_root:path.join(fixture,'managed')});
-    const localTask = binding.taskQuick(root, {intent:'Verify remote synchronization',local:true});
+    const localTask = startTaskFromCard(root, {intent:'Verify remote synchronization',local:true});
     fs.writeFileSync(path.join(localTask.worktree.path,'sync.txt'),'durable local content\n');
     const localSnapshot = binding.snapshotCapture(localTask.worktree.path,localTask.task_id,{message:'Remote sync fixture'});
     assert.equal(binding.taskFinishExitCode(binding.taskFinish(root,localTask.task_id,{local:true})),0);

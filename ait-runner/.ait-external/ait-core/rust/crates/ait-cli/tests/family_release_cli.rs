@@ -1,7 +1,8 @@
+#[path = "support/cli_binary.rs"]
+mod cli_binary;
 #[path = "support/cli_result.rs"]
 mod cli_result_contract;
 use ait_cli::init_surface::{init_repo, InitRequest};
-use assert_cmd::Command;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use flate2::read::GzDecoder;
@@ -12,6 +13,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
+use std::process::Command;
 use tar::{Archive, Builder as TarBuilder, Header as TarHeader};
 use tempfile::TempDir;
 use zip::write::SimpleFileOptions as FileOptions;
@@ -88,12 +90,11 @@ fn github_distribution(components: &[&str], targets: &[&str]) -> Value {
 }
 
 fn run(root: &Path, args: &[&str]) -> std::process::Output {
-    Command::cargo_bin("ait-cli")
-        .expect("ait-cli binary")
-        .current_dir(root)
-        .args(args)
-        .output()
-        .expect("ait-cli command executes")
+    let mut command = Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")));
+    command.current_dir(root).args(args);
+    let output = command.output().expect("ait-cli command executes");
+    cli_binary::capture(&command, &output);
+    output
 }
 
 fn run_json(root: &Path, args: &[&str]) -> Value {
@@ -433,6 +434,7 @@ fn fixture_npm_envelope() -> Vec<u8> {
             "addon": "native/ait_napi.node",
         }));
     }
+    // Families through 1.2.1 are published and keep their recorded description.
     let package_json = json!({
         "name": "@wa120/ait-native",
         "version": "1.0.0-rc.2",
@@ -2086,6 +2088,7 @@ fn family_package_assembles_registry_channels_without_endpoint_mutation() {
         String::from_utf8(wheel_members[&format!("{output_dist_info}/METADATA")].clone()).unwrap();
     assert!(metadata.contains("Name: ait-native\n"));
     assert!(metadata.contains("Version: 1.0.0rc2\n"));
+    // A family through 1.2.1 keeps its recorded Summary on repeat assembly.
     assert!(metadata.contains(
         "Summary: Agent-first, language-neutral workflow for verified repository changes\n"
     ));
@@ -2143,16 +2146,16 @@ fn family_package_assembles_registry_channels_without_endpoint_mutation() {
     assert_eq!(provenance["component_rebuild"], false);
     assert_eq!(provenance["registry_write"], false);
     assert_eq!(
-        provenance["component_content"][0]["source_snapshot"],
-        "SNP-333333333333"
+        provenance["component_content"][0]["source_commit"],
+        "CMT-333333333333"
     );
     assert_eq!(
-        provenance["component_content"][1]["source_snapshot"],
-        "SNP-111111111111"
+        provenance["component_content"][1]["source_commit"],
+        "CMT-111111111111"
     );
     assert_eq!(
-        provenance["component_content"][2]["source_snapshot"],
-        "SNP-222222222222"
+        provenance["component_content"][2]["source_commit"],
+        "CMT-222222222222"
     );
     let record_path = format!("{output_dist_info}/RECORD");
     let record_text = std::str::from_utf8(&wheel_members[&record_path]).unwrap();
@@ -2621,10 +2624,13 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
             public_root.to_str().unwrap(),
         ],
     );
-    assert_eq!(candidate["snapshot_id"], coordinator_snapshot);
+    assert_eq!(
+        candidate["commit_id"],
+        cli_result_contract::public_id(coordinator_snapshot)
+    );
     assert_eq!(candidate["manifest_hash"], coordinator_manifest_hash);
     assert_eq!(candidate["created_at"], "1700000000");
-    assert_eq!(candidate["authority"]["source"], "selected_snapshot");
+    assert_eq!(candidate["authority"]["source"], "selected_commit");
     let release_id = candidate["release_id"].as_str().unwrap().to_string();
 
     let adjacent_candidate = run_json(
@@ -2645,7 +2651,7 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
     );
     assert_eq!(adjacent_candidate, candidate);
 
-    let receipts = admission_root.join("component-receipts");
+    let receipts = public_root.join("component-receipts");
     write_component_receipts_for_targets(
         &receipts,
         "ait",
@@ -2804,9 +2810,8 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
         ],
     );
     assert!(!rejected.status.success());
-    assert!(
-        cli_result_contract::messages(&rejected).contains("differs from ait-monorepo-source.json")
-    );
+    assert!(cli_result_contract::messages(&rejected)
+        .contains("Retained receipts require both the prior frozen manifest and source map"));
 
     fs::write(&mapping_path, serde_json::to_vec_pretty(&mapping).unwrap()).unwrap();
     fs::write(&receipt_path, serde_json::to_vec_pretty(&receipt).unwrap()).unwrap();
@@ -2952,4 +2957,909 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
     assert!(cli_result_contract::messages(&drifted_show)
         .contains("does not match its immutable Snapshot manifest"));
     fs::write(&mapping_path, serde_json::to_vec_pretty(&mapping).unwrap()).unwrap();
+}
+
+#[test]
+fn family_bom_mixed_component_versions_and_canonical_commits_validate_end_to_end() {
+    // This fixture tests the canonical family boundary, including historical-version builds.
+    let version = "1.2.2";
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    run_json(root, &["init"]);
+
+    let linux_targets = ["aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu"];
+    let manifest = json!({
+        "schema": "ait.release.family/v3",
+        "family": {
+            "name": "ait-native",
+            "version": version,
+            "channel": "stable",
+            "tag": format!("v{version}")
+        },
+        "targets": TARGETS,
+        "public_source": public_source(&["ait-core", "ait-server", "ait-runner"]),
+        "components": [
+            {
+                "id": "ait",
+                "source_repository": "ait-core",
+                "source_commit": "CMT-111111111111",
+                "ecosystem": "native",
+                "license": "Apache-2.0",
+                "version_scheme": "component",
+                "version": version,
+                "artifacts": [{"kind": "native-executable", "targets": TARGETS}]
+            },
+            {
+                "id": "ait-server",
+                "source_repository": "ait-server",
+                "source_commit": "CMT-222222222222",
+                "ecosystem": "native",
+                "license": "AGPL-3.0-only",
+                "version_scheme": "component",
+                "version": "1.2.1",
+                "artifacts": [{"kind": "native-executable", "targets": TARGETS}]
+            },
+            {
+                "id": "ait-runner",
+                "source_repository": "ait-runner",
+                "source_commit": "CMT-333333333333",
+                "ecosystem": "native",
+                "license": "Apache-2.0",
+                "version_scheme": "component",
+                "version": "1.2.1",
+                "artifacts": [{"kind": "native-executable", "targets": TARGETS}]
+            }
+        ],
+        "distributions": [
+            {
+                "channel": "homebrew",
+                "role": "product",
+                "identity": "ait-native",
+                "components": ["ait", "ait-server", "ait-runner"],
+                "targets": [
+                    "aarch64-apple-darwin",
+                    "x86_64-apple-darwin",
+                    "aarch64-unknown-linux-gnu",
+                    "x86_64-unknown-linux-gnu"
+                ]
+            },
+            {
+                "channel": "apt",
+                "role": "product",
+                "identity": "ait-native",
+                "components": ["ait", "ait-server", "ait-runner"],
+                "targets": linux_targets
+            },
+            {
+                "channel": "winget",
+                "role": "product",
+                "identity": "Weita.AitNative",
+                "components": ["ait", "ait-server", "ait-runner"],
+                "targets": [
+                    "aarch64-pc-windows-msvc",
+                    "x86_64-pc-windows-msvc"
+                ]
+            },
+            github_distribution(&["ait", "ait-server", "ait-runner"], TARGETS)
+        ],
+        "compatibility": {"native_protocol": "ait-native/v1"}
+    });
+    fs::write(
+        root.join("ait-release-family.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    seed_release_snapshot(root, "bind current mixed BOM family");
+    let candidate = run_json(
+        root,
+        &[
+            "release",
+            "candidate",
+            "create",
+            "--version",
+            version,
+            "--channel",
+            "stable",
+        ],
+    );
+    assert_eq!(
+        candidate["family"]["components"][0]["source_commit"],
+        "CMT-111111111111"
+    );
+    assert!(candidate["family"]["components"][0]
+        .get("source_snapshot")
+        .is_none());
+    let release_id = candidate["release_id"].as_str().unwrap().to_string();
+
+    let receipts = root.join("component-receipts");
+    write_component_receipts(
+        &receipts,
+        "ait",
+        "ait-core",
+        "SNP-111111111111",
+        "native",
+        version,
+        "native-executable",
+    );
+    write_component_receipts(
+        &receipts,
+        "ait-server",
+        "ait-server",
+        "SNP-222222222222",
+        "native",
+        "1.2.1",
+        "native-executable",
+    );
+    write_component_receipts(
+        &receipts,
+        "ait-runner",
+        "ait-runner",
+        "SNP-333333333333",
+        "native",
+        "1.2.1",
+        "native-executable",
+    );
+    let receipt_arg = receipts.to_str().unwrap();
+    let checked = run_json(
+        root,
+        &["release", "check", &release_id, "--receipts", receipt_arg],
+    );
+    assert_eq!(checked["check_summary"]["decision"], "pass");
+    let check_path = root
+        .join("dist")
+        .join(&release_id)
+        .join("ait-release.check.json");
+    let original_check = fs::read(&check_path).unwrap();
+    assert_eq!(
+        run_json(root, &["release", "show", &release_id])["commit_id"],
+        candidate["commit_id"]
+    );
+    for changed in [
+        {
+            let mut value = checked.clone();
+            value["commit_id"] = json!("CMT-FFFFFFFFFFFF");
+            value
+        },
+        {
+            let mut value = checked.clone();
+            value["branch"] = json!("other");
+            value
+        },
+        {
+            let mut value = checked.clone();
+            value.as_object_mut().unwrap().remove("commit_id");
+            value
+        },
+        {
+            let mut value = checked.clone();
+            value.as_object_mut().unwrap().remove("branch");
+            value
+        },
+        {
+            let mut value = checked.clone();
+            value["snapshot_id"] = json!("SNP-FFFFFFFFFFFF");
+            value
+        },
+        {
+            let mut value = checked.clone();
+            value["line"] = json!("other");
+            value
+        },
+        {
+            let mut value = checked.clone();
+            value["version"] = json!("1.2.1");
+            value
+        },
+    ] {
+        fs::write(&check_path, serde_json::to_vec_pretty(&changed).unwrap()).unwrap();
+        let rejected = run(root, &["release", "show", &release_id]);
+        assert!(
+            !rejected.status.success(),
+            "mutated check identity was accepted"
+        );
+    }
+    fs::write(&check_path, &original_check).unwrap();
+    run_json(
+        root,
+        &["release", "build", &release_id, "--receipts", receipt_arg],
+    );
+
+    let promotion = run_json(
+        root,
+        &["release", "promote", &release_id, "--channel", "stable"],
+    );
+    assert_eq!(
+        run_json(root, &["release", "show", &release_id])["status"],
+        "ready_for_protected_ci"
+    );
+    let promotion_path = root
+        .join("dist")
+        .join(&release_id)
+        .join("ait-release.promotion.json");
+    let original_promotion = fs::read(&promotion_path).unwrap();
+    let mut legacy = promotion.clone();
+    let object = legacy.as_object_mut().unwrap();
+    let commit = object.remove("commit_id").unwrap();
+    object.insert(
+        "snapshot_id".to_string(),
+        json!(commit.as_str().unwrap().replacen("CMT-", "SNP-", 1)),
+    );
+    let branch = object.remove("branch").unwrap();
+    object.insert("line".to_string(), branch);
+    fs::write(&promotion_path, serde_json::to_vec_pretty(&legacy).unwrap()).unwrap();
+    assert!(!run(root, &["release", "show", &release_id])
+        .status
+        .success());
+    fs::write(&promotion_path, &original_promotion).unwrap();
+
+    let homebrew = run_json(
+        root,
+        &["release", "package", &release_id, "--channel", "homebrew"],
+    );
+    let apt = run_json(
+        root,
+        &["release", "package", &release_id, "--channel", "apt"],
+    );
+    let winget = run_json(
+        root,
+        &["release", "package", &release_id, "--channel", "winget"],
+    );
+    assert_eq!(homebrew["version"], version);
+    assert_eq!(apt["version"], version);
+    assert_eq!(winget["version"], version);
+
+    let package_root = root.join("dist").join(&release_id).join("packages");
+    let formula = fs::read_to_string(
+        package_root
+            .join("homebrew")
+            .join("Formula")
+            .join("ait-native.rb"),
+    )
+    .unwrap();
+    assert!(formula.contains(&format!("ait-native-{version}-aarch64-apple-darwin.tar.gz")));
+    assert!(formula.contains("assert_match version.to_s, shell_output(\"#{bin}/ait --version\")"));
+    assert!(
+        formula.contains("assert_match \"1.2.1\", shell_output(\"#{bin}/ait-server --version\")")
+    );
+    assert!(
+        formula.contains("assert_match \"1.2.1\", shell_output(\"#{bin}/ait-runner --version\")")
+    );
+
+    let homebrew_archive = fs::read(package_root.join("homebrew").join("archives").join(format!(
+        "ait-native-{version}-x86_64-unknown-linux-gnu.tar.gz"
+    )))
+    .unwrap();
+    let homebrew_members = tar_gz_members(&homebrew_archive);
+    let provenance: Value =
+        serde_json::from_slice(&homebrew_members["share/ait-native/ait-family-provenance.json"])
+            .unwrap();
+    assert_eq!(provenance["version"], version);
+    assert_eq!(
+        provenance["component_versions"],
+        json!({"ait": version, "ait-server": "1.2.1", "ait-runner": "1.2.1"})
+    );
+    assert_eq!(
+        provenance["component_content"][0]["component_version"],
+        version
+    );
+    assert_eq!(
+        provenance["component_content"][0]["source_commit"],
+        "CMT-111111111111"
+    );
+    assert_eq!(
+        provenance["component_content"][1]["component_version"],
+        "1.2.1"
+    );
+    assert_eq!(
+        provenance["component_content"][1]["source_commit"],
+        "CMT-222222222222"
+    );
+
+    assert!(package_root
+        .join("apt")
+        .join("packages")
+        .join(format!("ait-native_{version}_amd64.deb"))
+        .is_file());
+    assert!(package_root
+        .join("winget")
+        .join("installers")
+        .join(format!("ait-native-{version}-x86_64-pc-windows-msvc.zip"))
+        .is_file());
+
+    // Fail-closed: mismatched component receipt version must fail check.
+    let bad_receipts = root.join("mismatched-receipts");
+    write_component_receipts(
+        &bad_receipts,
+        "ait",
+        "ait-core",
+        "SNP-111111111111",
+        "native",
+        version,
+        "native-executable",
+    );
+    write_component_receipts(
+        &bad_receipts,
+        "ait-server",
+        "ait-server",
+        "SNP-222222222222",
+        "native",
+        version,
+        "native-executable",
+    );
+    write_component_receipts(
+        &bad_receipts,
+        "ait-runner",
+        "ait-runner",
+        "SNP-333333333333",
+        "native",
+        "1.2.1",
+        "native-executable",
+    );
+    let mismatched = run(
+        root,
+        &[
+            "release",
+            "check",
+            &release_id,
+            "--receipts",
+            bad_receipts.to_str().unwrap(),
+        ],
+    );
+    assert!(!mismatched.status.success());
+    assert!(cli_result_contract::messages(&mismatched)
+        .contains("source/version identity does not match the family manifest"));
+}
+
+#[test]
+#[ignore = "requires AIT_RETAINED_RECEIPTS_STAGE with the twelve verified published binaries"]
+fn mixed_origin_real_retained_receipts_and_fresh_fixture_freeze_without_rewriting() {
+    let selected =
+        std::env::var_os("AIT_RETAINED_RECEIPTS_STAGE").expect("verified Native receipt stage");
+    let temp = TempDir::new().unwrap();
+    let stage = temp.path().join("stage");
+    copy_tree(Path::new(&selected), &stage);
+    let receipts = stage.join("receipts");
+    let prior: Value =
+        serde_json::from_slice(&fs::read(stage.join("ait-release-family.manifest.json")).unwrap())
+            .unwrap();
+    let mut mapping: Value =
+        serde_json::from_slice(&fs::read(stage.join("ait-monorepo-source.json")).unwrap()).unwrap();
+    let original_receipts = prior["component_receipts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| matches!(r["repo_name"].as_str(), Some("ait-server" | "ait-runner")))
+        .map(|r| {
+            let p = receipts.join(r["path"].as_str().unwrap());
+            let b = fs::read(&p).unwrap();
+            (p, b)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(original_receipts.len(), 12);
+    let version = env!("CARGO_PKG_VERSION");
+    let mut family = prior["family"].clone();
+    family["family"]["version"] = json!(version);
+    family["family"]["tag"] = json!(format!("v{version}"));
+    let repositories = ["ait-core", "ait-server", "ait-runner"];
+    family["components"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|c| repositories.contains(&c["source_repository"].as_str().unwrap()));
+    for component in family["components"].as_array_mut().unwrap() {
+        component["version_scheme"] = json!("component");
+        if component["id"] == "ait" {
+            component.as_object_mut().unwrap().remove("source_snapshot");
+            component["source_commit"] = json!("CMT-111111111111");
+            component["version"] = json!(version);
+        }
+    }
+    family["public_source"] = public_source(&repositories);
+    family["distributions"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|row| {
+            row["role"] == "product"
+                && matches!(
+                    row["channel"].as_str(),
+                    Some("homebrew" | "apt" | "winget" | "github")
+                )
+        });
+    for row in family["distributions"].as_array_mut().unwrap() {
+        row["components"] = json!(["ait", "ait-server", "ait-runner"]);
+    }
+    let family_bytes = serde_json::to_vec_pretty(&family).unwrap();
+    let public_root = temp.path().join("public-source");
+    fs::create_dir_all(public_root.join("ait-core")).unwrap();
+    fs::write(public_root.join("ait-release-family.json"), &family_bytes).unwrap();
+    mapping
+        .as_object_mut()
+        .unwrap()
+        .remove("coordinator_snapshot");
+    mapping["coordinator_commit"] = json!("CMT-AAAAAAAAAAAA");
+    mapping["coordinator_manifest_hash"] = json!("a".repeat(64));
+    mapping["coordinator_created_at"] = json!("1700000000");
+    mapping["family_version"] = json!(version);
+    mapping["family_tag"] = json!(format!("v{version}"));
+    mapping["family_manifest_sha256"] = json!(digest(&family_bytes));
+    mapping["subtrees"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|r| repositories.contains(&r["source_repository"].as_str().unwrap()));
+    for subtree in mapping["subtrees"].as_array_mut().unwrap() {
+        if subtree["source_repository"] == "ait-core" {
+            subtree.as_object_mut().unwrap().remove("source_snapshot");
+            subtree["source_commit"] = json!("CMT-111111111111");
+            subtree["source_manifest_hash"] = json!("d".repeat(64));
+            subtree["source_snapshot_created_at"] = json!("1700000000");
+            subtree["exported_content_sha256"] = json!("e".repeat(64));
+        }
+    }
+    let map_bytes = serde_json::to_vec_pretty(&mapping).unwrap();
+    fs::write(public_root.join("ait-monorepo-source.json"), &map_bytes).unwrap();
+    write_component_receipts(
+        &receipts,
+        "ait",
+        "ait-core",
+        "SNP-111111111111",
+        "native",
+        version,
+        "native-executable",
+    );
+    let git = "1".repeat(40);
+    for target in TARGETS {
+        let path = receipts
+            .join("ait")
+            .join(target)
+            .join("ait-release.receipt.json");
+        let mut receipt: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        receipt["contract"] = json!("ait.release.public-git.receipt/v1");
+        receipt["manifest_hash"] = json!("d".repeat(64));
+        receipt["created_at"] = json!("1700000000");
+        receipt["updated_at"] = json!("1700000000");
+        receipt["metadata"]["source_snapshot_created_at"] = json!("1700000000");
+        receipt["metadata"]["build"]["built_at"] = json!("1700000000");
+        receipt["metadata"]["build"]["source_date_epoch"] = json!("1700000000");
+        receipt["metadata"]["build"]["builder"] = json!("ait_public_git_adapter_v1");
+        receipt["public_publish"] = json!(false);
+        receipt["publishable"] = json!(false);
+        receipt["authority"] = json!({
+            "source":"public_git_commit", "public_source_identity":"weita2026/ait-native", "git_commit":git,
+            "coordinator_commit":"CMT-AAAAAAAAAAAA", "source_commit":"CMT-111111111111",
+            "source_manifest_hash":"d".repeat(64), "source_mapping_path":"ait-monorepo-source.json",
+            "source_mapping_sha256":digest(&map_bytes), "source_content_sha256":mapping["content_sha256"],
+            "subtree_path":"ait-core", "subtree_exported_content_sha256":"e".repeat(64),
+            "persistence":"ci_artifact_bundle", "local_release_authority":"not_activated", "remote_publish_supported":false
+        });
+        fs::write(path, serde_json::to_vec_pretty(&receipt).unwrap()).unwrap();
+    }
+    let root = temp.path().join("admission");
+    fs::create_dir(&root).unwrap();
+    initialize_internal_repo(&root, "ait-core", "main");
+    let candidate = run_json(
+        &root,
+        &[
+            "release",
+            "candidate",
+            "create",
+            "--version",
+            version,
+            "--channel",
+            "stable",
+            "--profile",
+            "family",
+            "--public-source-root",
+            public_root.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(candidate["commit_id"], "CMT-AAAAAAAAAAAA");
+    assert_eq!(candidate["branch"], "main");
+    let id = candidate["release_id"].as_str().unwrap();
+    let (retained_path, retained_bytes) = &original_receipts[0];
+    let original_manifest = fs::read(stage.join("ait-release-family.manifest.json")).unwrap();
+    let relative = retained_path
+        .strip_prefix(&receipts)
+        .unwrap()
+        .to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    let mut counterfeit: Value = serde_json::from_slice(retained_bytes).unwrap();
+    counterfeit["authority"]["git_commit"] = json!("2".repeat(40));
+    let counterfeit_bytes = serde_json::to_vec_pretty(&counterfeit).unwrap();
+    let mut consistent_ledger = prior.clone();
+    let row = consistent_ledger["component_receipts"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["path"] == relative)
+        .unwrap();
+    row["git_commit"] = json!("2".repeat(40));
+    row["sha256"] = json!(digest(&counterfeit_bytes));
+    fs::write(retained_path, &counterfeit_bytes).unwrap();
+    fs::write(
+        stage.join("ait-release-family.manifest.json"),
+        serde_json::to_vec_pretty(&consistent_ledger).unwrap(),
+    )
+    .unwrap();
+    for command in ["check", "build"] {
+        let rejected = run(
+            &root,
+            &[
+                "release",
+                command,
+                id,
+                "--receipts",
+                receipts.to_str().unwrap(),
+                "--public-source-root",
+                public_root.to_str().unwrap(),
+            ],
+        );
+        assert!(!rejected.status.success());
+        assert!(cli_result_contract::messages(&rejected)
+            .contains("independently pinned published digest"));
+    }
+    fs::write(
+        stage.join("ait-release-family.manifest.json"),
+        &original_manifest,
+    )
+    .unwrap();
+
+    let mut current_claim: Value = serde_json::from_slice(retained_bytes).unwrap();
+    current_claim["authority"]
+        .as_object_mut()
+        .unwrap()
+        .remove("coordinator_snapshot");
+    current_claim["authority"]["coordinator_commit"] = json!("CMT-AAAAAAAAAAAA");
+    current_claim["authority"]["source_mapping_sha256"] = json!(digest(&map_bytes));
+    current_claim["authority"]["source_content_sha256"] = mapping["content_sha256"].clone();
+    current_claim["authority"]["git_commit"] = json!(git);
+    fs::write(
+        retained_path,
+        serde_json::to_vec_pretty(&current_claim).unwrap(),
+    )
+    .unwrap();
+    for command in ["check", "build"] {
+        let rejected = run(
+            &root,
+            &[
+                "release",
+                command,
+                id,
+                "--receipts",
+                receipts.to_str().unwrap(),
+                "--public-source-root",
+                public_root.to_str().unwrap(),
+            ],
+        );
+        assert!(
+            !rejected.status.success(),
+            "published bytes cannot be relabeled as fresh"
+        );
+        assert!(cli_result_contract::messages(&rejected).contains("authority"));
+    }
+    fs::write(retained_path, retained_bytes).unwrap();
+    let checked = run_json(
+        &root,
+        &[
+            "release",
+            "check",
+            id,
+            "--receipts",
+            receipts.to_str().unwrap(),
+            "--public-source-root",
+            public_root.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(checked["component_receipts"].as_array().unwrap().len(), 18);
+    for row in checked["component_receipts"].as_array().unwrap() {
+        assert!(row["source_commit"].as_str().unwrap().starts_with("CMT-"));
+        assert!(row.get("snapshot_id").is_none());
+        assert_eq!(
+            row["git_commit"],
+            if row["repo_name"] == "ait-core" {
+                json!(git)
+            } else {
+                json!("af275c842ffc2614cecb1cf64f8ff99c7e2ddea3")
+            }
+        );
+    }
+    let build = run_json(
+        &root,
+        &[
+            "release",
+            "build",
+            id,
+            "--receipts",
+            receipts.to_str().unwrap(),
+            "--public-source-root",
+            public_root.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(build["status"], "built");
+    assert_eq!(
+        build["promotion"]["source_publication"]["coordinator_commit"],
+        "CMT-AAAAAAAAAAAA"
+    );
+    for (path, bytes) in &original_receipts {
+        assert_eq!(&fs::read(path).unwrap(), bytes);
+    }
+    let (path, bytes) = &original_receipts[0];
+    let mut changed = bytes.clone();
+    changed.push(b'\n');
+    fs::write(path, changed).unwrap();
+    let rejected = run(
+        &root,
+        &[
+            "release",
+            "check",
+            id,
+            "--receipts",
+            receipts.to_str().unwrap(),
+            "--public-source-root",
+            public_root.to_str().unwrap(),
+        ],
+    );
+    assert!(!rejected.status.success());
+    assert!(cli_result_contract::messages(&rejected).contains("published receipt identity"));
+    fs::write(path, bytes).unwrap();
+    let raw: Value = serde_json::from_slice(bytes).unwrap();
+    let artifact = raw["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["role"] == "component-artifact")
+        .unwrap();
+    let artifact_path = path
+        .parent()
+        .unwrap()
+        .join(artifact["path"].as_str().unwrap());
+    let binary = fs::read(&artifact_path).unwrap();
+    let mut corrupted = binary.clone();
+    corrupted[0] ^= 1;
+    fs::write(&artifact_path, corrupted).unwrap();
+    let rejected = run(
+        &root,
+        &[
+            "release",
+            "check",
+            id,
+            "--receipts",
+            receipts.to_str().unwrap(),
+            "--public-source-root",
+            public_root.to_str().unwrap(),
+        ],
+    );
+    assert!(!rejected.status.success());
+    assert!(cli_result_contract::messages(&rejected).contains("SHA-256 differs"));
+}
+
+#[test]
+#[ignore = "requires AIT_RETAINED_EXCLUSION_EXPORT and AIT_RETAINED_RECEIPTS_STAGE"]
+fn exact_mixed_export_keeps_independent_source_authorities_and_rejects_artifact_drift() {
+    let public_root = std::path::PathBuf::from(
+        std::env::var_os("AIT_RETAINED_EXCLUSION_EXPORT").expect("exact Native export"),
+    );
+    let selected =
+        std::env::var_os("AIT_RETAINED_RECEIPTS_STAGE").expect("original retained stage");
+    let temp = TempDir::new().unwrap();
+    let stage = temp.path().join("stage");
+    copy_tree(Path::new(&selected), &stage);
+    let receipts = stage.join("receipts");
+    let map_bytes = fs::read(public_root.join("ait-monorepo-source.json")).unwrap();
+    let map: Value = serde_json::from_slice(&map_bytes).unwrap();
+    let family: Value =
+        serde_json::from_slice(&fs::read(public_root.join("ait-release-family.json")).unwrap())
+            .unwrap();
+    let mut retained_bytes = BTreeMap::new();
+    for entry in fs::read_dir(&receipts).unwrap() {
+        let path = entry.unwrap().path().join("ait-release.receipt.json");
+        if path.is_file() {
+            retained_bytes.insert(path.clone(), fs::read(path).unwrap());
+        }
+    }
+    assert_eq!(retained_bytes.len(), 12);
+    for component in family["components"].as_array().unwrap() {
+        let id = component["id"].as_str().unwrap();
+        if ["ait-server", "ait-runner"].contains(&id) {
+            continue;
+        }
+        let repo = component["source_repository"].as_str().unwrap();
+        let commit = component["source_commit"].as_str().unwrap();
+        let version = component["version"].as_str().unwrap();
+        for artifact in component["artifacts"].as_array().unwrap() {
+            let kind = artifact["kind"].as_str().unwrap();
+            if let Some(targets) = artifact
+                .get("targets")
+                .and_then(Value::as_array)
+                .filter(|targets| !targets.is_empty())
+            {
+                let targets = targets
+                    .iter()
+                    .map(|target| target.as_str().unwrap())
+                    .collect::<Vec<_>>();
+                write_component_receipts_for_targets(
+                    &receipts,
+                    id,
+                    repo,
+                    &commit.replacen("CMT-", "SNP-", 1),
+                    component["ecosystem"].as_str().unwrap(),
+                    version,
+                    kind,
+                    &targets,
+                );
+            } else {
+                write_custom_component_receipts(
+                    &receipts,
+                    id,
+                    repo,
+                    &commit.replacen("CMT-", "SNP-", 1),
+                    component["ecosystem"].as_str().unwrap(),
+                    version,
+                    kind,
+                    &[ReceiptArtifactFixture {
+                        target: None,
+                        declared_path: "out/fresh-fixture".to_string(),
+                        bytes: b"explicit fresh test fixture\n".to_vec(),
+                    }],
+                );
+            }
+        }
+        let subtree = map["subtrees"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["source_repository"] == repo)
+            .unwrap();
+        for entry in fs::read_dir(receipts.join(id)).unwrap() {
+            let path = entry.unwrap().path().join("ait-release.receipt.json");
+            let mut receipt: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            receipt["contract"] = json!("ait.release.public-git.receipt/v1");
+            receipt.as_object_mut().unwrap().remove("snapshot_id");
+            receipt["source_commit"] = json!(commit);
+            receipt["manifest_hash"] = subtree["source_manifest_hash"].clone();
+            for key in ["created_at", "updated_at"] {
+                receipt[key] = subtree["source_snapshot_created_at"].clone();
+            }
+            receipt["metadata"]["source_snapshot_created_at"] =
+                subtree["source_snapshot_created_at"].clone();
+            receipt["metadata"]["build"]["builder"] = json!("ait_public_git_adapter_v1");
+            for key in ["built_at", "source_date_epoch"] {
+                receipt["metadata"]["build"][key] = subtree["source_snapshot_created_at"].clone();
+            }
+            receipt["public_publish"] = json!(false);
+            receipt["publishable"] = json!(false);
+            receipt["authority"] = json!({
+                "source":"public_git_commit","public_source_identity":"weita2026/ait-native","git_commit":"1".repeat(40),
+                "coordinator_commit":map["coordinator_commit"],"source_commit":commit,
+                "source_manifest_hash":subtree["source_manifest_hash"],"source_mapping_path":"ait-monorepo-source.json",
+                "source_mapping_sha256":digest(&map_bytes),"source_content_sha256":map["content_sha256"],
+                "subtree_path":subtree["path"],"subtree_exported_content_sha256":subtree["exported_content_sha256"],
+                "persistence":"ci_artifact_bundle","local_release_authority":"not_activated","remote_publish_supported":false
+            });
+            fs::write(path, serde_json::to_vec_pretty(&receipt).unwrap()).unwrap();
+        }
+    }
+    let root = temp.path().join("admission");
+    fs::create_dir(&root).unwrap();
+    initialize_internal_repo(&root, "ait-core", "main");
+    let candidate = run_json(
+        &root,
+        &[
+            "release",
+            "candidate",
+            "create",
+            "--version",
+            family["family"]["version"].as_str().unwrap(),
+            "--profile",
+            "family",
+            "--channel",
+            "stable",
+            "--public-source-root",
+            public_root.to_str().unwrap(),
+        ],
+    );
+    let id = candidate["release_id"].as_str().unwrap();
+    let check = run_json(
+        &root,
+        &[
+            "release",
+            "check",
+            id,
+            "--receipts",
+            receipts.to_str().unwrap(),
+            "--public-source-root",
+            public_root.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(check["component_receipts"].as_array().unwrap().len(), 31);
+    let build = run_json(
+        &root,
+        &[
+            "release",
+            "build",
+            id,
+            "--receipts",
+            receipts.to_str().unwrap(),
+            "--public-source-root",
+            public_root.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(build["status"], "built");
+    let promotion = run_json(
+        &root,
+        &[
+            "release",
+            "promote",
+            id,
+            "--channel",
+            "stable",
+            "--public-source-root",
+            public_root.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(promotion["status"], "ready_for_protected_ci");
+    assert_eq!(promotion["authorization"]["granted"], false);
+    assert_eq!(promotion["mutation"]["registry_write"], false);
+    for (path, bytes) in &retained_bytes {
+        assert_eq!(&fs::read(path).unwrap(), bytes);
+    }
+    for name in [
+        "ait-release-family.manifest.json",
+        "ait-monorepo-source.json",
+    ] {
+        assert_eq!(
+            fs::read(stage.join(name)).unwrap(),
+            fs::read(Path::new(&selected).join(name)).unwrap()
+        );
+    }
+
+    let first = retained_bytes.keys().next().unwrap();
+    let original: Value = serde_json::from_slice(&retained_bytes[first]).unwrap();
+    let artifact = original["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|artifact| artifact["role"] == "component-artifact")
+        .unwrap();
+    let changed_path = first
+        .parent()
+        .unwrap()
+        .join(artifact["path"].as_str().unwrap());
+    let mut changed = fs::read(&changed_path).unwrap();
+    changed[0] ^= 1;
+    fs::write(&changed_path, changed).unwrap();
+    let negative = temp.path().join("negative-admission");
+    fs::create_dir(&negative).unwrap();
+    initialize_internal_repo(&negative, "ait-core", "main");
+    let candidate = run_json(
+        &negative,
+        &[
+            "release",
+            "candidate",
+            "create",
+            "--version",
+            family["family"]["version"].as_str().unwrap(),
+            "--profile",
+            "family",
+            "--channel",
+            "stable",
+            "--public-source-root",
+            public_root.to_str().unwrap(),
+        ],
+    );
+    let id = candidate["release_id"].as_str().unwrap();
+    for command in ["check", "build"] {
+        let rejected = run(
+            &negative,
+            &[
+                "release",
+                command,
+                id,
+                "--receipts",
+                receipts.to_str().unwrap(),
+                "--public-source-root",
+                public_root.to_str().unwrap(),
+            ],
+        );
+        assert!(!rejected.status.success());
+        assert!(cli_result_contract::messages(&rejected).contains("SHA-256 differs"));
+    }
 }

@@ -76,6 +76,29 @@ pub fn data(value: Value) -> Value {
     value
 }
 
+pub fn public_local_finish(native: &Value) -> Value {
+    let mut public = native.clone();
+    let Some(object) = public.as_object_mut() else {
+        return public;
+    };
+    for (old, new) in [
+        ("landed_snapshot_id", "result_commit_id"),
+        ("pre_land_target_snapshot_id", "pre_finish_target_commit_id"),
+        ("target_line", "target_branch"),
+        ("target_line_id", "target_branch_id"),
+    ] {
+        if let Some(mut value) = object.remove(old) {
+            if new.ends_with("commit_id") {
+                if let Some(id) = value.as_str() {
+                    value = Value::String(public_id(id));
+                }
+            }
+            assert!(object.insert(new.into(), value).is_none());
+        }
+    }
+    public
+}
+
 pub fn messages(output: &Output) -> String {
     let result = result(output);
     let mut messages = Vec::new();

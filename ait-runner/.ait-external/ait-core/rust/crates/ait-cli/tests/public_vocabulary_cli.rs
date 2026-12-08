@@ -7,6 +7,8 @@ mod native_home;
 mod package_fixture;
 #[path = "support/cli_result.rs"]
 mod result_reader;
+#[path = "support/sprint_card.rs"]
+mod sprint_card;
 use ait_cli::init_surface::{init_repo, InitRequest};
 use ait_core::json_support::{JsonCodec, JsonValue};
 use std::{
@@ -43,18 +45,30 @@ fn fixture() -> (TempDir, PathBuf) {
     (temp, root)
 }
 fn run(root: &Path, args: &[&str]) -> Output {
-    Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")))
+    let mut command = Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")));
+    command
         .current_dir(root)
         .env("CODEX_HOME", native_home::path())
         .env_remove("CODEX_THREAD_ID")
         .env_remove("CODEX_SESSION_ID")
         .env_remove("CLAUDE_CODE_HOST_SESSION_ID")
-        .args(args)
-        .output()
-        .unwrap()
+        .env_remove("OPENCODE_SESSION_ID")
+        .env_remove("OPENCODE")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_AGENT")
+        .env_remove("ANTIGRAVITY_LS_ADDRESS")
+        .env_remove("ANTIGRAVITY_CSRF_TOKEN")
+        .env_remove("ANTIGRAVITY_PROJECT_ID")
+        .env_remove("ANTIGRAVITY_APP_DATA_DIR")
+        .env_remove("ANTIGRAVITY_EXECUTABLE_DATA_DIR")
+        .args(args);
+    let output = command.output().unwrap();
+    cli_binary::capture(&command, &output);
+    output
 }
 fn result(root: &Path, args: &[&str], exit: i32) -> JsonValue {
     let output = run(root, args);
+    result_reader::result(&output);
     assert_eq!(
         output.status.code(),
         Some(exit),
@@ -67,18 +81,85 @@ fn result(root: &Path, args: &[&str], exit: i32) -> JsonValue {
     assert_eq!(value["contract"], "ait-cli-result/v2");
     value
 }
+
+#[test]
+fn commit_inspection_selects_changes_and_retrieves_the_same_complete_tree() {
+    let (temp, root) = fixture();
+    let edit = temp.path().canonicalize().unwrap().join("inventory-edit");
+    let started = start(&root, &edit);
+    let task = started["task_id"].as_str().unwrap();
+    for i in 0..40 {
+        fs::write(edit.join(format!("retained-{i}.rs")), "fn retained() {}\n").unwrap();
+    }
+    result(
+        &edit,
+        &["commit", task, "-m", "Establish the retained tree"],
+        0,
+    );
+    fs::write(edit.join("retained-0.rs"), "fn changed() {}\n").unwrap();
+    let created = result(&edit, &["commit", task, "-m", "Change one file"], 0);
+    let id = created["data"]["commit_id"].as_str().unwrap();
+    assert!(created["data"].get("files").is_none());
+    assert_eq!(created["data"]["capture_changes"]["shown"], 0);
+    assert!(created["data"]["capture_changes"]["total"].is_null());
+    let parent = created["data"]["parent_commit_id"].as_str().unwrap();
+    assert_eq!(
+        created["data"]["capture_changes"]["continuation"]["command"],
+        format!("ait commit diff {parent} {id}")
+    );
+    let changes = result(&edit, &["commit", "diff", parent, id], 0);
+    assert_eq!(changes["data"]["files"].as_array().unwrap().len(), 1);
+    assert_eq!(changes["data"]["files"][0]["path"], "retained-0.rs");
+    let summary = result(&edit, &["commit", "show", id], 0);
+    let tree = result(&edit, &["commit", "show", id, "--files"], 0);
+    let data = &summary["data"];
+    assert!(data.get("files").is_none());
+    assert_eq!(data["tree_inventory"]["shown"], 0);
+    assert_eq!(
+        data["tree_inventory"]["total"],
+        tree["data"]["files"].as_array().unwrap().len()
+    );
+    assert_eq!(data["tree_inventory"]["completeness"], "bounded");
+    assert_eq!(
+        data["tree_inventory"]["continuation"]["command"],
+        format!("ait commit show {id} --files")
+    );
+    assert_eq!(tree["data"]["tree_inventory"]["completeness"], "complete");
+    assert_eq!(data["delta"], tree["data"]["delta"]);
+    assert_eq!(data["delta"]["files"].as_array().unwrap().len(), 1);
+    assert!(summary.to_string().len() < tree.to_string().len() / 2);
+    let legacy = result_reader::native_id(id);
+    assert_eq!(summary, result(&edit, &["snapshot", "show", &legacy], 0));
+    let repo = ait_cli::runtime::RepoRuntime::discover_from_path(&edit).unwrap();
+    let raw = ait_cli::binding_services::inspect_snapshot(&repo, &legacy, true).unwrap();
+    assert_eq!(raw["payload"]["files"], tree["data"]["files"]);
+    // The original root commit has no primary-parent delta to stand in for its tree.
+    let initial = started["binding"]["base_commit_id"].as_str().unwrap();
+    let initial = result(&edit, &["commit", "show", initial], 0);
+    assert!(initial["data"]["delta"].is_null());
+    assert!(initial["data"]["files"].is_array());
+    assert_eq!(
+        initial["data"]["tree_inventory"]["completeness"],
+        "complete"
+    );
+}
 fn start(root: &Path, edit: &Path) -> JsonValue {
     result(
         root,
         &[
             "task",
-            "quick",
+            "start",
+            "--from",
+            &sprint_card::write(
+                root,
+                edit.file_name().unwrap().to_str().unwrap(),
+                "Verify public vocabulary",
+            ),
             "--intent",
             "Verify public vocabulary",
             "--local",
             "--edit-root",
             edit.to_str().unwrap(),
-            "--json",
         ],
         0,
     )["data"]
@@ -103,7 +184,6 @@ fn commit_aliases_tags_and_literal_content_keep_one_native_identity() {
             task,
             "-m",
             "literal snapshot line SNP-0123456789AB",
-            "--json",
         ],
         0,
     )["data"]["commit_id"]
@@ -115,11 +195,8 @@ fn commit_aliases_tags_and_literal_content_keep_one_native_identity() {
         "second snapshot line\n",
     )
     .unwrap();
-    let second = result(
-        &edit,
-        &["snapshot", "create", task, "-m", "second", "--json"],
-        0,
-    )["data"]["commit_id"]
+    let second = result(&edit, &["snapshot", "create", task, "-m", "second"], 0)["data"]
+        ["commit_id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -127,12 +204,16 @@ fn commit_aliases_tags_and_literal_content_keep_one_native_identity() {
     let old_first = first.replacen("CMT-", "SNP-", 1);
     let old_second = second.replacen("CMT-", "SNP-", 1);
     assert_eq!(
-        result(&edit, &["commit", "show", &second, "--json"], 0),
-        result(&edit, &["snapshot", "show", &old_second, "--json"], 0)
+        result(&edit, &["commit", "show", &second], 0),
+        result(&edit, &["snapshot", "show", &old_second], 0)
     );
-    let diff = result(&edit, &["commit", "diff", &old_first, &second, "--json"], 0);
-    assert_eq!(diff["data"]["modified"][0], "literal snapshot line.txt");
-    let history = result(&edit, &["commit", "list", "--all", "--json"], 0);
+    let diff = result(&edit, &["commit", "diff", &old_first, &second], 0);
+    assert_eq!(
+        diff["data"]["files"][0]["path"],
+        "literal snapshot line.txt"
+    );
+    assert_eq!(diff["data"]["files"][0]["change_kind"], "modified");
+    let history = result(&edit, &["commit", "list", "--all"], 0);
     assert_eq!(history["data"]["total"], 3);
     assert_eq!(
         history["data"]["items"]
@@ -154,26 +235,25 @@ fn commit_aliases_tags_and_literal_content_keep_one_native_identity() {
                 &second,
                 "--message",
                 "literal tag name",
-                "--json",
             ],
             0,
         );
         assert_eq!(tag["data"]["name"], name);
     }
     assert_eq!(
-        result(&edit, &["commit", "show", &first, "--json"], 0)["data"]["commit_id"],
+        result(&edit, &["commit", "show", &first], 0)["data"]["commit_id"],
         first
     );
     assert_eq!(
-        result(&edit, &["commit", "show", &old_first, "--json"], 0)["data"]["commit_id"],
+        result(&edit, &["commit", "show", &old_first], 0)["data"]["commit_id"],
         first
     );
     assert_eq!(
-        result(&edit, &["commit", "show", "CMT-invalid", "--json"], 0)["data"]["commit_id"],
+        result(&edit, &["commit", "show", "CMT-invalid"], 0)["data"]["commit_id"],
         second
     );
     assert_eq!(
-        result(&edit, &["commit", "show", "CMT-malformed", "--json"], 1)["outcome"],
+        result(&edit, &["commit", "show", "CMT-malformed"], 1)["outcome"],
         "error"
     );
     let branch = result(
@@ -184,7 +264,6 @@ fn commit_aliases_tags_and_literal_content_keep_one_native_identity() {
             "SNP-0123456789AB",
             "--from-commit",
             &first,
-            "--json",
         ],
         0,
     );
@@ -192,25 +271,17 @@ fn commit_aliases_tags_and_literal_content_keep_one_native_identity() {
     assert_eq!(branch["data"]["head_commit_id"], first);
     let missing = result(
         &root,
-        &[
-            "branch",
-            "switch",
-            "literal snapshot line missing",
-            "--json",
-        ],
+        &["branch", "switch", "literal snapshot line missing"],
         1,
     );
     assert_eq!(
         missing["error"]["message"],
         "Unknown branch: literal snapshot line missing"
     );
-    let finish = result(&root, &["task", "finish", task, "--local", "--json"], 0);
+    let finish = result(&root, &["task", "finish", task, "--local"], 0);
     assert_eq!(finish["outcome"], "ok");
     assert_eq!(finish["data"]["result_commit_id"], second);
-    assert_eq!(
-        finish["data"]["local_finish"]["landed_snapshot_id"],
-        old_second
-    );
+    assert_eq!(finish["data"]["local_finish"]["result_commit_id"], second);
     assert!(!edit.exists());
 }
 
@@ -221,11 +292,7 @@ fn task_finish_text_uses_public_commit_in_team_handoff_after_cleanup() {
     let started = start(&root, &edit);
     let task = started["task_id"].as_str().unwrap();
     fs::write(edit.join("literal snapshot line.txt"), "changed\n").unwrap();
-    let captured = result(
-        &edit,
-        &["commit", task, "-m", "literal snapshot line", "--json"],
-        0,
-    );
+    let captured = result(&edit, &["commit", task, "-m", "literal snapshot line"], 0);
     let commit = captured["data"]["commit_id"].as_str().unwrap();
 
     // Enable the handoff on this isolated repo without starting any team sessions.
@@ -235,20 +302,20 @@ fn task_finish_text_uses_public_commit_in_team_handoff_after_cleanup() {
     fs::write(config_path, config.to_string()).unwrap();
 
     let output = run(&root, &["task", "finish", task, "--local"]);
-    let text = String::from_utf8(output.stdout).unwrap();
     assert!(
         output.status.success(),
-        "{text}\n{}",
-        String::from_utf8_lossy(&output.stderr)
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
     );
-    assert!(
-        text.contains(&format!("finished: {task} -> main @ {commit}")),
-        "{text}"
-    );
-    assert!(text.contains("closed: task, worktree, branch"), "{text}");
-    assert!(text.contains("\n\nTeam handoff:"), "{text}");
-    assert!(text.contains(&format!("\nCommit: {commit}\n")), "{text}");
-    assert!(!text.contains("\nSnapshot:"), "{text}");
+    let completion = result_reader::result(&output);
+    assert_eq!(completion["outcome"], "ok");
+    let data = &completion["data"];
+    assert_eq!(data["task_id"], task);
+    assert_eq!(data["result_commit_id"], commit);
+    assert_eq!(data["bound_worktree_cleanup"]["status"], "removed");
+    assert_eq!(data["team_handoff"]["task_id"], task, "{completion}");
+    assert_eq!(data["team_handoff"]["scope"], "local");
+    assert_eq!(data["team_handoff"]["notification_sent"], false);
     assert!(!edit.exists());
 }
 
@@ -258,7 +325,7 @@ fn accepted_abandon_preserves_partial_cleanup_and_retries_only_closeout() {
     let edit = temp.path().canonicalize().unwrap().join("edit");
     let started = start(&root, &edit);
     let task = started["task_id"].as_str().unwrap();
-    let first = result(&root, &["task", "abandon", task, "--local", "--json"], 1);
+    let first = result(&root, &["task", "abandon", task, "--local"], 1);
     assert_eq!(first["outcome"], "partial");
     assert_eq!(first["data"]["status"], "abandoned");
     assert_eq!(first["data"]["bound_worktree_cleanup"]["status"], "failed");
@@ -267,24 +334,17 @@ fn accepted_abandon_preserves_partial_cleanup_and_retries_only_closeout() {
         "resume_task_abandon_cleanup"
     );
     assert!(edit.exists());
-    let retry = result(&root, &["task", "abandon", task, "--local", "--json"], 1);
+    let retry = result(&root, &["task", "abandon", task, "--local"], 1);
     assert_eq!(retry["outcome"], "partial");
     assert_eq!(retry["data"]["already_abandoned"], true);
     assert_eq!(retry["data"]["closed_at"], first["data"]["closed_at"]);
     let name = started["worktree"]["name"].as_str().unwrap();
     result(
         &root,
-        &[
-            "worktree",
-            "remove",
-            name,
-            "--delete-path",
-            "--yes",
-            "--json",
-        ],
+        &["worktree", "remove", name, "--delete-path", "--yes"],
         0,
     );
-    let recovered = result(&root, &["task", "abandon", task, "--local", "--json"], 0);
+    let recovered = result(&root, &["task", "abandon", task, "--local"], 0);
     assert_eq!(recovered["outcome"], "ok");
     assert_eq!(recovered["data"]["already_abandoned"], true);
     assert!(!edit.exists());
@@ -302,14 +362,14 @@ fn external_update_hydrates_either_exact_prefix_and_writes_a_native_lock() {
         let name = "literal snapshot line.txt";
 
         fs::write(edit.join(name), "old contents\n").unwrap();
-        let old = result(&edit, &["commit", task, "-m", "Old pin", "--json"], 0);
+        let old = result(&edit, &["commit", task, "-m", "Old pin"], 0);
         let old_public_id = old["data"]["commit_id"].as_str().unwrap();
         let old_native_id = old_public_id.replacen("CMT-", "SNP-", 1);
         fs::write(edit.join(name), "new contents\n").unwrap();
-        let new = result(&edit, &["commit", task, "-m", "New pin", "--json"], 0);
+        let new = result(&edit, &["commit", task, "-m", "New pin"], 0);
         let new_public_id = new["data"]["commit_id"].as_str().unwrap();
         let new_native_id = new_public_id.replacen("CMT-", "SNP-", 1);
-        result(&root, &["task", "finish", task, "--local", "--json"], 0);
+        result(&root, &["task", "finish", task, "--local"], 0);
 
         let manifest = root.join("ait-external.toml");
         let lock = root.join("ait-external.lock");
@@ -329,11 +389,7 @@ license = "Apache-2.0"
             ),
         )
         .unwrap();
-        result(
-            &root,
-            &["external", "update", "--no-recursive", "--json"],
-            0,
-        );
+        result(&root, &["external", "update", "--no-recursive"], 0);
         let materialized = root.join(".ait-external/released-source").join(name);
         assert_eq!(fs::read_to_string(&materialized).unwrap(), "old contents\n");
         let old_lock = fs::read(&lock).unwrap();
@@ -360,7 +416,6 @@ license = "Apache-2.0"
                 "--to",
                 selector,
                 "--no-recursive",
-                "--json",
             ],
             0,
         );
@@ -376,10 +431,13 @@ license = "Apache-2.0"
         assert_eq!(fs::read_to_string(&materialized).unwrap(), "new contents\n");
         let written = fs::read_to_string(&lock).unwrap();
         assert!(
-            written.contains(&format!("snapshot = \"{new_native_id}\"")),
+            written.contains(&format!("commit = \"{new_public_id}\"")),
             "{written}"
         );
-        assert!(!written.contains(new_public_id));
+        assert!(written.contains("branch = \"main\""), "{written}");
+        assert!(!written.contains(&new_native_id));
+        assert!(!written.contains("snapshot ="));
+        assert!(!written.contains("line ="));
         assert_eq!(
             TomlExternalLockCodec
                 .parse_lockfile(written.as_bytes())
@@ -415,13 +473,13 @@ license = "Apache-2.0"
 #[test]
 fn zero_cleanup_limits_reach_the_existing_domain_policy() {
     let (_temp, root) = fixture();
-    let canonical = result(&root, &["branch", "cleanup", "--limit", "0", "--json"], 1);
-    let legacy = result(&root, &["line", "cleanup", "--limit", "0", "--json"], 1);
+    let canonical = result(&root, &["branch", "cleanup", "--limit", "0"], 1);
+    let legacy = result(&root, &["line", "cleanup", "--limit", "0"], 1);
     assert_eq!(canonical, legacy);
     assert_ne!(canonical["error"]["code"], "INVALID_REQUEST");
     let preview = result(
         &root,
-        &["worktree", "cleanup", "--dry-run", "--limit", "0", "--json"],
+        &["worktree", "cleanup", "--dry-run", "--limit", "0"],
         0,
     );
     assert_eq!(preview["outcome"], "ok");
@@ -445,7 +503,6 @@ fn remote_accepted_retry_normalizes_both_pin_spellings_without_another_effect() 
                 "--local",
                 "--edit-root",
                 edit.to_str().unwrap(),
-                "--json",
             ],
             0,
         );
@@ -460,7 +517,6 @@ fn remote_accepted_retry_normalizes_both_pin_spellings_without_another_effect() 
                 "--message",
                 "Prefix candidate",
                 "--local",
-                "--json",
             ],
             0,
         );
@@ -481,7 +537,6 @@ fn remote_accepted_retry_normalizes_both_pin_spellings_without_another_effect() 
                 package_fixture::MODE,
                 "--summary",
                 "Publish the original prefix candidate",
-                "--json",
             ],
             0,
         );
@@ -514,18 +569,17 @@ fn remote_accepted_retry_normalizes_both_pin_spellings_without_another_effect() 
                         public_path.to_str().unwrap(),
                     ],
                 );
-                let text = String::from_utf8(preview.stdout).unwrap();
                 assert!(
                     preview.status.success(),
-                    "{text}\n{}",
-                    String::from_utf8_lossy(&preview.stderr)
+                    "{}",
+                    String::from_utf8_lossy(&preview.stdout)
                 );
-                assert!(text.contains("- base branch:"), "{text}");
-                assert!(text.contains("- current branch:"), "{text}");
-                assert!(
-                    !text.contains("- base line:") && !text.contains("- current line:"),
-                    "{text}"
-                );
+                let completion = result_reader::result(&preview);
+                assert_eq!(completion["outcome"], "ok");
+                assert_eq!(completion["data"]["expected_identity"], public);
+                assert!(completion["data"]["expected_identity"]
+                    .get("target_line")
+                    .is_none());
             }
         }
         let paths = if public_first {
@@ -550,7 +604,6 @@ fn remote_accepted_retry_normalizes_both_pin_spellings_without_another_effect() 
                     "Faraday",
                     "--review-message",
                     package_fixture::REVIEW,
-                    "--json",
                 ],
                 exit,
             )
@@ -566,7 +619,10 @@ fn remote_accepted_retry_normalizes_both_pin_spellings_without_another_effect() 
         );
         assert!(first["data"]["expected_identity"].is_null(), "{first}");
         assert_eq!(first["data"]["package_identity_verified"], false);
-        assert_eq!(first["data"]["completion"]["expected_identity"], native);
+        assert_eq!(
+            result_reader::native_pin(&first["data"]["completion"]["expected_identity"]),
+            native
+        );
         let snapshots = fixture.snapshots();
         let task_before = fixture.task(task);
         let request_start = {
@@ -580,7 +636,10 @@ fn remote_accepted_retry_normalizes_both_pin_spellings_without_another_effect() 
         let retry = finish(paths[1], 0);
         assert_eq!(retry["outcome"], "ok");
         assert_eq!(retry["data"]["expected_identity"], public);
-        assert_eq!(retry["data"]["completion"]["expected_identity"], native);
+        assert_eq!(
+            result_reader::native_pin(&retry["data"]["completion"]["expected_identity"]),
+            native
+        );
         assert_eq!(fixture.snapshots(), snapshots);
         let task_after = fixture.task(task);
         for field in ["task_id", "status", "closed_at", "local_finish"] {

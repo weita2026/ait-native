@@ -146,38 +146,6 @@ fn task_start_operation_py(
     render_task_workflow_primitive_result(py, result)
 }
 
-#[pyfunction(name = "task_quick_operation")]
-#[pyo3(signature = (repo_root, intent, *, title=None, local=false, remote_name=None, edit_root=None, human_progress=false))]
-#[allow(clippy::too_many_arguments)]
-fn task_quick_operation_py(
-    py: Python<'_>,
-    repo_root: &str,
-    intent: &str,
-    title: Option<&str>,
-    local: bool,
-    remote_name: Option<&str>,
-    edit_root: Option<&str>,
-    human_progress: bool,
-) -> PyResult<Py<PyDict>> {
-    let repo = discover_task_workflow_repo(repo_root)?;
-    let request = ait_cli::binding_services::TaskQuickRequest {
-        title: title.map(str::to_string),
-        intent: intent.to_string(),
-        local,
-        remote_name: remote_name.map(str::to_string),
-        edit_root: edit_root.map(PathBuf::from),
-    };
-    let mut progress = ait_cli::binding_services::emit_task_start_progress;
-    let result = py.detach(|| {
-        ait_cli::binding_services::quick_task(
-            &repo,
-            &request,
-            human_progress.then_some(&mut progress),
-        )
-    });
-    render_task_workflow_primitive_result(py, result)
-}
-
 #[pyfunction(name = "task_finish_operation")]
 #[pyo3(signature = (repo_root, task_id, *, local=false, remote_name=None, message=None, sync_plan_markdown=false))]
 fn task_finish_operation_py(
@@ -240,7 +208,6 @@ fn register_binding_operations(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(configure_repository_py, module)?)?;
     module.add_function(wrap_pyfunction!(configuration_error_py, module)?)?;
     module.add_function(wrap_pyfunction!(task_start_operation_py, module)?)?;
-    module.add_function(wrap_pyfunction!(task_quick_operation_py, module)?)?;
     module.add_function(wrap_pyfunction!(task_finish_operation_py, module)?)?;
     module.add_function(wrap_pyfunction!(task_finish_exit_code_py, module)?)?;
     module.add_function(wrap_pyfunction!(snapshot_capture_py, module)?)?;

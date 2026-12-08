@@ -1,10 +1,12 @@
-#[cfg(unix)]
 #[path = "../support/cli_binary.rs"]
 mod cli_binary;
-#[path = "../support/native_home.rs"]
-mod native_home;
 #[path = "../support/cli_result.rs"]
 mod cli_result_contract;
+#[path = "../support/native_home.rs"]
+mod native_home;
+#[path = "../../../../test_text.rs"]
+mod test_text;
+
 use ait_cli::init_surface::{init_repo as initialize_repo, InitRequest};
 use ait_cli::primitives::{
     task_land_apply, task_land_payload, workflow_land_apply, workflow_ready_payload,
@@ -92,6 +94,10 @@ fn parse_cli_json_bytes(bytes: &[u8]) -> JsonValue {
     let value = parse_json_bytes(bytes);
     match value["contract"].as_str() {
         Some("ait-cli-result/v2") => {
+            assert_ne!(
+                value["error"]["code"], "RESULT_PROJECTION_FAILED",
+                "Native completion failed its governed result contract: {value}"
+            );
             assert!(ait_cli::cli_result::CliCommandId::from_canonical(
                 value["command"].as_str().unwrap()
             )
@@ -805,7 +811,6 @@ fn init_cli_local_draft_worktree_repo(base_url: &str) -> (TempDir, PathBuf, Json
             "Native local task",
             "--intent",
             "exercise authoritative local workflow state",
-            
         ],
     );
     assert_eq!(started["task_id"].as_str(), Some("LT-0001"));
@@ -839,7 +844,7 @@ fn create_local_revision_fixture(worktree: &Path, task_id: &str, title: &str) ->
     write_file(&worktree.join("revision-candidate.txt"), title);
     let candidate = json_output(
         worktree,
-        &["snapshot", "create", task_id, "--message", title, ],
+        &["snapshot", "create", task_id, "--message", title],
     );
     json_output(
         worktree,
@@ -852,7 +857,6 @@ fn create_local_revision_fixture(worktree: &Path, task_id: &str, title: &str) ->
             title,
             "--fork-snapshot",
             candidate["commit_id"].as_str().unwrap(),
-            
         ],
     )
 }
@@ -934,19 +938,47 @@ fn snapshot_blob_size(workspace_root: &Path, snapshot_id: &str, path: &str) -> i
 }
 
 fn cargo_bin() -> Command {
-    if let Some(path) = option_env!("CARGO_BIN_EXE_ait-cli") {
+    let mut command = if let Some(path) = option_env!("CARGO_BIN_EXE_ait-cli") {
         let candidate = PathBuf::from(path);
         if candidate.exists() {
-            return Command::new(candidate);
+            Command::new(candidate)
+        } else {
+            let current_exe = std::env::current_exe().unwrap();
+            let target_dir = current_exe
+                .parent()
+                .and_then(Path::parent)
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."));
+            Command::new(target_dir.join("ait-cli"))
         }
+    } else {
+        let current_exe = std::env::current_exe().unwrap();
+        let target_dir = current_exe
+            .parent()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        Command::new(target_dir.join("ait-cli"))
+    };
+    if let Some(candidate) = std::env::var_os("AIT_TEST_CLI_BIN") {
+        let selected =
+            cli_binary::select(Path::new(command.get_program()), Some(&candidate)).unwrap();
+        command = Command::new(selected);
     }
-    let current_exe = std::env::current_exe().unwrap();
-    let target_dir = current_exe
-        .parent()
-        .and_then(Path::parent)
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
-    Command::new(target_dir.join("ait-cli"))
+    command
+        .env_remove("CODEX_THREAD_ID")
+        .env_remove("CODEX_SESSION_ID")
+        .env_remove("CLAUDE_CODE_HOST_SESSION_ID")
+        .env_remove("OPENCODE_SESSION_ID")
+        .env_remove("OPENCODE")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_AGENT")
+        .env_remove("ANTIGRAVITY_LS_ADDRESS")
+        .env_remove("ANTIGRAVITY_CSRF_TOKEN")
+        .env_remove("ANTIGRAVITY_PROJECT_ID")
+        .env_remove("ANTIGRAVITY_APP_DATA_DIR")
+        .env_remove("ANTIGRAVITY_EXECUTABLE_DATA_DIR");
+    command
 }
 
 fn command_output_with_env(root: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
@@ -958,7 +990,9 @@ fn command_output_with_env(root: &Path, args: &[&str], envs: &[(&str, &str)]) ->
     for (key, value) in envs {
         command.env(key, value);
     }
-    command.output().unwrap()
+    let output = command.output().unwrap();
+    cli_binary::capture(&command, &output);
+    output
 }
 
 fn json_output_with_env(root: &Path, args: &[&str], envs: &[(&str, &str)]) -> JsonValue {

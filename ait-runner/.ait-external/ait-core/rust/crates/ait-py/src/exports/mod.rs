@@ -12,9 +12,7 @@ use ait_cli::doctor_surface::{
     doctor_runtime_root as rust_task_workflow_doctor_runtime_root,
 };
 use ait_cli::init_surface::{init_repo as rust_task_workflow_init, InitRequest};
-use ait_cli::language_binding_info::{
-    language_binding_info_json, CHAT_INTEGRATIONS_RETIRED_MESSAGE,
-};
+use ait_cli::language_binding_info::language_binding_info_json;
 use ait_cli::primitives as task_workflow_primitives;
 use ait_cli::release_surface as task_workflow_release_surface;
 use ait_cli::remote_surface::{
@@ -285,6 +283,97 @@ include!("binding_cli_completions.rs");
 
 #[cfg(test)]
 mod callback_boundary_tests {
+    use super::*;
+
+    #[test]
+    fn retired_task_quick_exports_are_absent_and_task_start_remains() {
+        Python::initialize();
+        Python::attach(|py| -> PyResult<()> {
+            let module = PyModule::new(py, "ait_py")?;
+            super::register_binding_operations(&module)?;
+            super::register_binding_output(&module)?;
+            super::register_cli_vocabulary(&module)?;
+            for name in [
+                "task_quick_operation",
+                "cli_task_quick",
+                "format_task_quick",
+            ] {
+                assert!(!module.hasattr(name)?, "retired export {name}");
+            }
+            for name in [
+                "task_start_operation",
+                "cli_task_start",
+                "format_task_start",
+                "task_finish_operation",
+            ] {
+                assert!(
+                    module.getattr(name)?.is_callable(),
+                    "supported export {name}"
+                );
+            }
+            Ok(())
+        })
+        .expect("registered Task binding contract");
+    }
+
+    #[test]
+    fn retired_standalone_exports_are_absent_and_supported_bindings_remain() {
+        Python::initialize();
+        Python::attach(|py| -> PyResult<()> {
+            let module = PyModule::new(py, "ait_py")?;
+            super::register_agent_runtime(py, &module)?;
+            super::register_binding_team(&module)?;
+            super::register_task_workflow(py, &module)?;
+            for name in [
+                "ait_agent_worker_capabilities",
+                "ait_agent_management",
+                "ait_agent_worker_transaction",
+                "ait_agent_web_runtime_execute",
+                "ait_agent_env_file_load",
+                "ait_agent_telegram_workflow_notification_format",
+                "ait_agent_telegram_turn_input_plan",
+                "ait_agent_telegram_message_delivery_execute",
+                "ait_agent_telegram_workflow_query_plan",
+            ] {
+                assert!(!module.hasattr(name)?, "retired export {name}");
+            }
+            for name in [
+                "language_binding_info",
+                "extract_codex_usage_jsonl",
+                "extract_codex_usage_bundle_jsonl",
+                "project_repo_retire_runtime_blockers",
+                "transport_envelope_ir_version",
+                "transport_envelope_schema",
+                "transport_envelope_build_binding_metadata",
+                "transport_envelope_build_event_envelope",
+                "transport_envelope_build_reply_envelope",
+                "transport_envelope_compact_event_envelope",
+                "transport_envelope_compact_reply_envelope",
+                "runtime_binding_state_ir_version",
+                "runtime_binding_state_schema",
+                "runtime_binding_state_default_payload",
+                "runtime_binding_state_normalize_document",
+                "worker_manifest_ir_version",
+                "worker_manifest_schema",
+                "worker_manifest_default_config",
+                "worker_manifest_normalize_document",
+                "worker_manifest_select_telegram_worker",
+                "task_workflow_init",
+                "task_workflow_status",
+                "team_contacts_operation",
+                "team_session_ensure_operation",
+                "team_session_acknowledge_operation",
+            ] {
+                assert!(
+                    module.getattr(name)?.is_callable(),
+                    "supported export {name}"
+                );
+            }
+            Ok(())
+        })
+        .expect("registered PyO3 export contract");
+    }
+
     const EXPORT_SOURCES: &[(&str, &str)] = &[
         ("binding_recovery.rs", include_str!("binding_recovery.rs")),
         ("binding_binary_db.rs", include_str!("binding_binary_db.rs")),

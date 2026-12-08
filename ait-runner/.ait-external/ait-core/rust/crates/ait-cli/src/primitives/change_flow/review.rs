@@ -13,12 +13,13 @@ pub fn review_team_approve(
             "`ait review team ...` is only available when Agent Teams is enabled.".to_string(),
         );
     }
-    let resolved_reviewer = crate::agent_teams::opencode_reviewer_name(repo, reviewer)?
-        .or_else(|| repo.reviewer_identity(reviewer))
-        .ok_or_else(|| {
-            "No reviewer identity available. Pass --reviewer or configure user_name/user_email."
-                .to_string()
-        })?;
+    let resolved_reviewer =
+        crate::reviewer_identity::ActingReviewer::resolve_bound_only(repo, reviewer)?
+            .or_else(|| repo.reviewer_identity(reviewer))
+            .ok_or_else(|| {
+                "No reviewer identity available. Pass --reviewer or configure user_name/user_email."
+                    .to_string()
+            })?;
     record_review(
         repo,
         change_id,
@@ -238,7 +239,7 @@ pub fn review_record(
                 .to_string()
         })?
     } else {
-        crate::agent_teams::opencode_reviewer_name(repo, reviewer)?
+        crate::reviewer_identity::ActingReviewer::resolve_bound_only(repo, reviewer)?
             .or_else(|| repo.reviewer_identity(reviewer))
             .ok_or_else(|| {
                 "No reviewer identity available. Pass --reviewer or configure user_name/user_email."
@@ -275,6 +276,42 @@ pub fn review_code_submit_with_reviewer(
     reviewer: Option<&str>,
     remote_name: Option<&str>,
 ) -> Result<JsonValue, String> {
+    let patchset_id = validate_code_review_inputs(patchset_id, message)?;
+    let code_reviewer = crate::reviewer_identity::ActingReviewer::resolve(repo, reviewer)?;
+    review_code_submit_with_actor(
+        repo,
+        change_id,
+        &patchset_id,
+        message,
+        code_reviewer,
+        remote_name,
+    )
+}
+
+#[cfg(test)]
+pub(super) fn review_code_submit_for_caller(
+    repo: &RepoRuntime,
+    change_id: &str,
+    patchset_id: &str,
+    message: &str,
+    reviewer: Option<&str>,
+    remote_name: Option<&str>,
+    caller: Option<&crate::agent_teams::VerifiedCaller>,
+) -> Result<JsonValue, String> {
+    let patchset_id = validate_code_review_inputs(patchset_id, message)?;
+    let code_reviewer =
+        crate::reviewer_identity::ActingReviewer::resolve_for_caller(repo, reviewer, caller)?;
+    review_code_submit_with_actor(
+        repo,
+        change_id,
+        &patchset_id,
+        message,
+        code_reviewer,
+        remote_name,
+    )
+}
+
+fn validate_code_review_inputs(patchset_id: &str, message: &str) -> Result<String, String> {
     let patchset_id = super::patchset::exact_patchset_id(patchset_id)?;
     let missing = missing_code_review_summary_sections(message);
     if !missing.is_empty() {
@@ -283,7 +320,17 @@ pub fn review_code_submit_with_reviewer(
             missing.join(", ")
         ));
     }
-    let code_reviewer = crate::reviewer_identity::ActingReviewer::resolve(repo, reviewer)?;
+    Ok(patchset_id)
+}
+
+fn review_code_submit_with_actor(
+    repo: &RepoRuntime,
+    change_id: &str,
+    patchset_id: &str,
+    message: &str,
+    code_reviewer: crate::reviewer_identity::ActingReviewer,
+    remote_name: Option<&str>,
+) -> Result<JsonValue, String> {
     let task_review_required = super::super::workflow::workflow_task_review_required(repo);
     let automatic_task_reviewer = if task_review_required {
         None
@@ -295,7 +342,7 @@ pub fn review_code_submit_with_reviewer(
     review_code_submit_with_closeout_remote(
         &mut closeout_remote,
         change_id,
-        &patchset_id,
+        patchset_id,
         &code_reviewer.name,
         automatic_task_reviewer,
         message,
@@ -428,12 +475,12 @@ fn record_review(
     blocking: bool,
     remote_name: Option<&str>,
 ) -> Result<JsonValue, String> {
-    // OpenCode team governance uses the same verified native Reviewer as code
-    // submission. Human Task-review attribution and other providers stay intact.
+    // Bound team members use their verified native Agent name across providers.
+    // Human Task-review attribution and unbound callers remain intact.
     let native_reviewer = if action.starts_with("task_") {
         None
     } else {
-        crate::agent_teams::opencode_reviewer_name(repo, Some(reviewer))?
+        crate::reviewer_identity::ActingReviewer::resolve_bound_only(repo, Some(reviewer))?
     };
     let (remote_row, repo_name) = remote_context(repo, remote_name, None)?;
     let mut closeout_remote = http_closeout_remote(repo, &remote_row)?;

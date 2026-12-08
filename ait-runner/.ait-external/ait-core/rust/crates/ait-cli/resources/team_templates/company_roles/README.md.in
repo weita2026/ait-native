@@ -1,0 +1,169 @@
+# Company Positions and Agent Role Catalog [plan-ref: company-roles/catalog]
+
+Used by the Project Manager to assemble teams for business needs. The 80 business roles cover management, R&D, commercial, finance, HR, and industry operations, alongside the dedicated Developer and Reviewer roles for software workflows. Each role states intake inputs, decisions within authority, handoff recipients, acceptance criteria, and occupational basis. O*NET links indicate related occupations; company role pages clarify division of labor, while seniority and approval limits are set by each organization.
+
+## Role Selection and Dispatch
+
+1. Choose the owner based on the business state the work order needs to achieve. For software defects, assign the Developer owning that component; the Project Manager coordinates cross-team dependencies; the Product Manager defines product acceptance scope. Multiple members can hold the same role across distinct clients, products, or regions.
+2. Designate one primary owner and one handoff recipient. Name an authorizer and an independent Reviewer where required by risk or existing workflow. Software projects continue to use Project Manager, Developer, Reviewer, and Product Manager as defaults; Quality Auditor is a specialist business role, whereas independent Reviewer is a work-order responsibility.
+3. Match members in contacts by member identity, role, repository, and native session. The provider is determined by the runtime environment. Seat counts and role types are managed independently; creating a role document never creates a session or grants ERP permissions.
+
+### Selecting Marketing Owners by Deliverable
+
+| Outcome Requested on the Work Order | Primary Owner |
+|---|---|
+| Prioritize markets, allocate channels, and size campaign budgets | 60 Marketing Manager |
+| Define product buyer segments, core messaging, and public product evidence | 34 Product Marketing Manager |
+| Plan, produce, and launch an approved campaign under authorization and report placement and conversion | 61 Marketing Campaign Manager |
+| Gather verified competitor comparisons to inform the decisions above | 13 Competitive Intelligence Analyst |
+
+Titles for roles `60` and `61` vary by company. Newton selects owners from this repository's role documents and deliverables. One member may hold multiple roles; when divided, the Marketing Manager delivers channel and budget allocation, while the Marketing Campaign Manager owns campaign execution. If the catalog lacks an owner for a needed business outcome, flag the gap and confirm project ownership before dispatch.
+
+## Selecting Numbered Roles
+
+Repository role files live under `docs/roles/`. The sections below link directly to each numbered role. Project Manager and Product Manager retain roles `0` and `3`. Select members per the [default industry setup](../industries/0_default.md) and work-order authorization, then load the assigned role in their native session.
+
+[Agent Teams Guide](../rust/agent_teams.md) · [ERP Work-Order Example for Purchasing, Receiving, Accounting, and Payment](erp-evidence.md)
+
+## Management and Strategy
+
+- [General Manager](../roles/4_General%20Manager.md)
+- [Strategy Manager](../roles/5_Strategy%20Manager.md)
+- [Operations Manager](../roles/6_Operations%20Manager.md)
+- [Business Operations Analyst](../roles/7_Business%20Operations%20Analyst.md)
+
+## Product and Program
+
+- [Product Manager](../roles/3_Product%20Manager.md)
+- [Product Planner](../roles/8_Product%20Planner.md)
+- [Project Manager](../roles/0_Project%20Manager.md)
+- [Program Manager](../roles/9_Program%20Manager.md)
+- [Business Analyst](../roles/10_Business%20Analyst.md)
+
+## Research and Intelligence
+
+- [Market Research Analyst](../roles/11_Market%20Research%20Analyst.md)
+- [UX Researcher](../roles/12_UX%20Researcher.md)
+- [Competitive Intelligence Analyst](../roles/13_Competitive%20Intelligence%20Analyst.md)
+- [Research Scientist](../roles/14_Research%20Scientist.md)
+- [Statistician](../roles/15_Statistician.md)
+
+## Design and Content
+
+- [Product Designer](../roles/16_Product%20Designer.md)
+- [Service Designer](../roles/17_Service%20Designer.md)
+- [Content Designer](../roles/18_Content%20Designer.md)
+- [Technical Writer](../roles/19_Technical%20Writer.md)
+- [Localization Editor](../roles/20_Localization%20Editor.md)
+
+## Engineering and Data
+
+- [Software Architect](../roles/21_Software%20Architect.md)
+- [Software Engineer](../roles/22_Software%20Engineer.md)
+- [Systems Integration Engineer](../roles/23_Systems%20Integration%20Engineer.md)
+- [Platform Engineer](../roles/24_Platform%20Engineer.md)
+- [Data Engineer](../roles/25_Data%20Engineer.md)
+- [Data Analyst](../roles/26_Data%20Analyst.md)
+- [Machine Learning Engineer](../roles/27_Machine%20Learning%20Engineer.md)
+- [Site Reliability Engineer](../roles/28_Site%20Reliability%20Engineer.md)
+
+## Quality, Security, and Release
+
+- [Quality Assurance Engineer](../roles/29_Quality%20Assurance%20Engineer.md)
+- [Quality Auditor](../roles/30_Quality%20Auditor.md)
+- [Application Security Engineer](../roles/31_Application%20Security%20Engineer.md)
+- [Release Manager](../roles/32_Release%20Manager.md)
+- [IT Incident Manager](../roles/33_IT%20Incident%20Manager.md)
+
+## Marketing and Growth
+
+- [Marketing Manager](../roles/60_Marketing%20Manager.md)
+- [Marketing Campaign Manager](../roles/61_Marketing%20Campaign%20Manager.md)
+- [Product Marketing Manager](../roles/34_Product%20Marketing%20Manager.md)
+- [Brand Manager](../roles/35_Brand%20Manager.md)
+- [Content Marketing Manager](../roles/36_Content%20Marketing%20Manager.md)
+- [Growth Analyst](../roles/37_Growth%20Analyst.md)
+- [Community Manager](../roles/38_Community%20Manager.md)
+
+## Sales and Partnerships
+
+- [Business Development Representative](../roles/39_Business%20Development%20Representative.md)
+- [Account Manager](../roles/40_Account%20Manager.md)
+- [Solutions Consultant](../roles/41_Solutions%20Consultant.md)
+- [Partner Manager](../roles/42_Partner%20Manager.md)
+
+## Delivery and Customer Support
+
+- [Implementation Consultant](../roles/43_Implementation%20Consultant.md)
+- [Delivery Manager](../roles/44_Delivery%20Manager.md)
+- [Customer Success Manager](../roles/45_Customer%20Success%20Manager.md)
+- [Technical Support Engineer](../roles/46_Technical%20Support%20Engineer.md)
+
+## Corporate Operations and Governance
+
+- [Financial Analyst](../roles/47_Financial%20Analyst.md)
+- [Accounts Payable Accountant](../roles/48_Accounts%20Payable%20Accountant.md)
+- [Buyer](../roles/49_Buyer.md)
+- [HR Business Partner](../roles/50_HR%20Business%20Partner.md)
+- [Recruiter](../roles/51_Recruiter.md)
+- [Legal Researcher](../roles/52_Legal%20Researcher.md)
+- [Compliance and Privacy Specialist](../roles/53_Compliance%20and%20Privacy%20Specialist.md)
+
+## Manufacturing, Supply Chain, and Finance
+
+- [Supplier Quality Engineer](../roles/54_Supplier%20Quality%20Engineer.md)
+- [Process Engineer](../roles/55_Process%20Engineer.md)
+- [Production Planner](../roles/56_Production%20Planner.md)
+- [Receiving Clerk](../roles/57_Receiving%20Clerk.md)
+- [General Ledger Accountant](../roles/58_General%20Ledger%20Accountant.md)
+- [Treasury Analyst](../roles/59_Treasury%20Analyst.md)
+
+## Executive Decisions and Cross-Department Handoffs
+
+### Governance and Finance
+
+- [62 Finance Director](../roles/62_Finance%20Director.md)
+- [63 Sales Director](../roles/63_Sales%20Director.md)
+- [64 Legal Counsel](../roles/64_Legal%20Counsel.md)
+- [65 Compliance Manager](../roles/65_Compliance%20Manager.md)
+- [66 Accounts Receivable Accountant](../roles/66_Accounts%20Receivable%20Accountant.md)
+
+### People, IT, and Engineering Management
+
+- [67 HR Operations Specialist](../roles/67_HR%20Operations%20Specialist.md)
+- [68 IT Systems Administrator](../roles/68_IT%20Systems%20Administrator.md)
+- [69 Engineering Director](../roles/69_Engineering%20Director.md)
+
+### Logistics and Retail
+
+- [70 Transportation Dispatcher](../roles/70_Transportation%20Dispatcher.md)
+- [71 Inventory Control Specialist](../roles/71_Inventory%20Control%20Specialist.md)
+- [72 Order Fulfillment Specialist](../roles/72_Order%20Fulfillment%20Specialist.md)
+- [73 Merchandising Manager](../roles/73_Merchandising%20Manager.md)
+- [74 Returns Coordinator](../roles/74_Returns%20Coordinator.md)
+
+### Insurance and Credit
+
+- [75 Insurance Underwriter](../roles/75_Insurance%20Underwriter.md)
+- [76 Claims Examiner](../roles/76_Claims%20Examiner.md)
+- [77 Credit Risk Analyst](../roles/77_Credit%20Risk%20Analyst.md)
+
+### Plant Operations and Publishing
+
+- [78 Production Supervisor](../roles/78_Production%20Supervisor.md)
+- [79 Maintenance Planner](../roles/79_Maintenance%20Planner.md)
+- [80 Quality Release Specialist](../roles/80_Quality%20Release%20Specialist.md)
+- [81 Managing Editor](../roles/81_Managing%20Editor.md)
+
+| Company Scenario | Ownership and Handoff | Acceptance Outcome |
+|---|---|---|
+| Financial forecasting, annual budget, and period close | 47 / 58 -> 62 Finance Director; cross-department budgets decided by 4 General Manager within authority | Approved budget, close variance disposition, or over-limit board proposal |
+| Opportunity to cash | 39 -> 40; 63 approves discounts within authority. After contract sign-off and delivery, 66 applies receipts and hands off to 58 | Aging and vouchers for collected, short-paid, or open receivables |
+| Employee onboarding and offboarding | 50 / 51 -> 67; 67 gives effective provisioning time to 68 and delivers payroll changes to finance | Reconciled payroll changes and actual account states across systems |
+| Engineering capacity and product commitments | 21 supplies architecture options; 69 decides technical feasibility and capacity; 3 sets product scope; cross-department trade-offs go to 4; 0 dispatches approved scope | Approved capacity, scope, owners, and target dates |
+| Contract exceptions and execution | 52 submits research to 64; 53 escalates compliance gaps to 65; 64 sends final text to authorized signatory | Final contract version, signature status, fulfillment owner, and compliance disposition |
+| Combined department leadership | Projects may assign executive, operations, or marketing leadership to 4, 6, or 60 with explicit scope, budget limits, and escalation path | One clear authorized owner for each decision |
+
+Newton selects from this table per work-order context. When a decision exceeds company authority or requires external sign-off, record the true recipient and pending approval on the work order; role numbers identify duties only.
+
+Owner closeout, supervisor audit, revisions, and delivery for business work orders follow [Company Work-Order Rules](work-orders.md); software changes continue to use the independent Developer/Reviewer workflow.

@@ -131,6 +131,19 @@ cat >"$temporary_root/bin/cargo" <<'CARGO'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s|%s|%s|%s\n' "$CARGO_BUILD_BUILD_DIR" "$CARGO_TARGET_DIR" "$*" "${AIT_CARGO_BUILD_MAX_BYTES:-unset}" >>"$TEST_CARGO_LOG"
+cargo_command="$1"
+# A successful fixture build leaves intermediates and, like build.rs, the CLI
+# metadata sidecar in the build dir.
+succeed() {
+  if [[ "$cargo_command" == build ]]; then
+    mkdir -p "$CARGO_BUILD_BUILD_DIR/release/deps"
+    if [[ -n "${TEST_CARGO_METADATA:-}" ]]; then
+      cp "$TEST_CARGO_METADATA" "$CARGO_BUILD_BUILD_DIR/release/ait-cli-metadata.json"
+    fi
+    dd if=/dev/zero of="$CARGO_BUILD_BUILD_DIR/release/deps/bulk.rlib" bs=1024 count="${TEST_CARGO_BULK_KIB:-0}" 2>/dev/null
+  fi
+  exit 0
+}
 darwin_space_diagnostic() {
   printf 'cargo:warning=write64() failed, returned -1 expected 919616, errno=28\n' >&2
   printf 'ranlib: failed to write archive libzstd.a\n' >&2
@@ -151,15 +164,15 @@ case "$TEST_CARGO_CASE" in
   darwin_both_space) darwin_space_failure ;;
   darwin_space_then_success)
     case "$CARGO_BUILD_BUILD_DIR" in
-      *cargo-build-ssd*) exit 0 ;;
+      *cargo-build-ssd*) succeed ;;
       *) darwin_space_failure ;;
     esac ;;
   space_then_success)
     case "$CARGO_BUILD_BUILD_DIR" in
-      *cargo-build-ssd*) exit 0 ;;
+      *cargo-build-ssd*) succeed ;;
       *) printf 'error: failed to build archive: No space left on device (os error 28)\n' >&2; exit 28 ;;
     esac ;;
-  *) exit 0 ;;
+  *) succeed ;;
 esac
 CARGO
 chmod +x "$temporary_root/bin/cargo"
@@ -221,6 +234,159 @@ done
   test "$(wc -l <"$TEST_CARGO_LOG" | tr -d ' ')" = 1
   test "$(cut -d '|' -f 4 "$TEST_CARGO_LOG")" = unset
 )
+# Install fixtures: an executable embedding framed CLI metadata and its sidecar.
+metadata_fixture="$temporary_root/ait-cli-metadata.json"
+printf '{"schema":"ait.language-cli-inventory/v1","result_contract":"ait-cli-result/v2","source_path":"rust/crates/ait-cli/src/main_app/cli_args.rs","source_sha256":"%s","commands":[],"controls":{"help":{},"version":{},"usage":{}}}' \
+  "$(printf '%064d' 0)" >"$metadata_fixture"
+executable_fixture="$temporary_root/ait-cli"
+{
+  printf 'fixture executable\0AIT_CLI_METADATA_V1_BEGIN\0'
+  cat "$metadata_fixture"
+  printf '\0AIT_CLI_METADATA_V1_END'
+} >"$executable_fixture"
+write_native_artifacts() {
+  mkdir -p "$1/release"
+  cp "$executable_fixture" "$1/release/ait-cli"
+  printf aitk >"$1/release/aitk"
+  printf sidecar >"$1/release/ait-antigravity-sidecar"
+}
+(
+  # Canonical GC after a build must not remove what install --skip-build reads.
+  # The default canonical cap is lowered so a small fixture exceeds it.
+  unset AIT_CARGO_BUILD_MAX_BYTES
+  DEFAULT_CANONICAL_CARGO_BUILD_MAX_BYTES=1048576
+  export TEST_CARGO_CASE=success TEST_CARGO_METADATA="$metadata_fixture" TEST_CARGO_BULK_KIB=2048
+  write_native_artifacts "$ROOT_DIR/.ait/cargo-target"
+  : >"$TEST_CARGO_LOG"
+  build_native_core >"$temporary_root/build.out"
+  grep -F "Cargo build-dir exceeds 1048576 bytes; reclaiming idle intermediates: $primary/canonical" \
+    "$temporary_root/build.out" >/dev/null
+  test ! -e "$primary/canonical/release/ait-cli-metadata.json"
+  test ! -e "$primary/canonical/release/deps/bulk.rlib"
+  cmp "$metadata_fixture" "$ROOT_DIR/.ait/cargo-target/release/ait-cli-metadata.json"
+  install_native_core_commands --skip-build --bin-dir "$temporary_root/installed" >/dev/null
+  cmp "$executable_fixture" "$temporary_root/installed/ait"
+  cmp "$metadata_fixture" "$temporary_root/installed/ait-cli-metadata.json"
+  # A stale staged sidecar falls back to a matching build-dir sidecar.
+  printf stale >"$ROOT_DIR/.ait/cargo-target/release/ait-cli-metadata.json"
+  mkdir -p "$primary/canonical/release"
+  cp "$metadata_fixture" "$primary/canonical/release/ait-cli-metadata.json"
+  install_native_core_commands --skip-build --bin-dir "$temporary_root/fallback-installed" >/dev/null
+  cmp "$metadata_fixture" "$temporary_root/fallback-installed/ait-cli-metadata.json"
+  rm "$primary/canonical/release/ait-cli-metadata.json"
+  if install_native_core_commands --skip-build --bin-dir "$temporary_root/rejected" 2>"$temporary_root/rejected.err"; then
+    exit 65
+  fi
+  grep -F 'CLI metadata is missing or differs from the selected executable' "$temporary_root/rejected.err" >/dev/null
+  test ! -e "$temporary_root/rejected/ait"
+)
+(
+  # Two repositories share one RAM volume. Free space follows actual usage.
+  unset AIT_CARGO_BUILD_MAX_BYTES
+  export TEST_CARGO_CASE=success TEST_CARGO_BULK_KIB=0
+  shared_ram="$temporary_root/shared-ram"
+  mib=1048576
+  headroom="$(cargo_ram_headroom)"
+  test "$headroom" = 4294967296
+  shared_capacity=$((headroom + 7 * mib / 2))
+  cargo_volume_bytes() { printf '%s\n' "$shared_capacity"; }
+  cargo_available_bytes() {
+    printf '%s\n' $((shared_capacity - $(du -sk "$shared_ram" | awk '{print $1}') * 1024))
+  }
+  shared_free() { cargo_available_bytes "$shared_ram"; }
+  make_repository() {
+    mkdir -p "$temporary_root/$1/.ait" "$temporary_root/$1/.cargo" "$shared_ram/ait-runtime/cargo-build/$1"
+    printf '{"repo_name":"%s","task_worktree":{"memory_root":{"root":"%s"}}}\n' "$1" "$shared_ram" \
+      >"$temporary_root/$1/.ait/config.json"
+    cp "$ROOT_DIR/.cargo/config.toml" "$temporary_root/$1/.cargo/config.toml"
+    ln -s "$shared_ram/ait-runtime/cargo-build/$1" "$temporary_root/$1/.ait/cargo-build"
+  }
+  make_leaf() {
+    mkdir -p "$shared_ram/ait-runtime/cargo-build/$1"
+    dd if=/dev/zero of="$shared_ram/ait-runtime/cargo-build/$1/cache" bs=1024 count="$2" 2>/dev/null
+    touch -t "$3" "$shared_ram/ait-runtime/cargo-build/$1/cache"
+  }
+  leaf_has_cache() { test -e "$shared_ram/ait-runtime/cargo-build/$1/cache"; }
+  leaf_is_cleared() { test ! -e "$shared_ram/ait-runtime/cargo-build/$1/cache"; }
+  age_leaf() {
+    local entry
+    for entry in "$shared_ram/ait-runtime/cargo-build/$1"/* "$shared_ram/ait-runtime/cargo-build/$1"/*/*; do
+      [[ ! -e "$entry" ]] || touch -t "$2" "$entry"
+    done
+  }
+  build_in() {
+    ROOT_DIR="$temporary_root/$1"
+    : >"$TEST_CARGO_LOG"
+    run_cargo build --profile release >"$temporary_root/shared.out" 2>"$temporary_root/shared.err"
+    cut -d '|' -f 1 "$TEST_CARGO_LOG"
+  }
+  make_repository alpha
+  make_repository beta
+  shared_ram="$(cd "$shared_ram" && pwd -P)"
+
+  # alpha is admitted after beta's oldest idle leaf yields; alpha's own leaf
+  # stays even though it is older.
+  make_leaf alpha/canonical 1024 201901010000
+  make_leaf beta/task-workspaces/old 2048 202001010000
+  make_leaf beta/canonical 1024 202101010000
+  test "$(shared_free)" -lt "$headroom"
+  test "$(build_in alpha)" = "$shared_ram/ait-runtime/cargo-build/alpha/canonical"
+  grep -F "Reclaiming idle shared RAM Cargo leaf: $shared_ram/ait-runtime/cargo-build/beta/task-workspaces/old" \
+    "$temporary_root/shared.out" >/dev/null
+  leaf_is_cleared beta/task-workspaces/old
+  leaf_has_cache beta/canonical
+  leaf_has_cache alpha/canonical
+  test "$(shared_free)" -ge "$headroom"
+
+  # beta's build reclaims alpha's oldest idle leaf; alpha's just-used one stays.
+  make_leaf alpha/task-workspaces/idle 2048 202201010000
+  test "$(shared_free)" -lt "$headroom"
+  test "$(build_in beta)" = "$shared_ram/ait-runtime/cargo-build/beta/canonical"
+  leaf_is_cleared alpha/task-workspaces/idle
+  leaf_has_cache alpha/canonical
+  leaf_has_cache beta/canonical
+  test "$(shared_free)" -ge "$headroom"
+
+  # Active leaves are kept, and nothing is cleared when idle leaves cannot
+  # restore the headroom; the build then uses alpha's SSD fallback.
+  make_leaf alpha/task-workspaces/idle 2048 202201010000
+  shared_capacity=$((headroom + 3 * mib / 2))
+  (
+    cargo_cache_in_use() { [[ "$1" == */alpha/task-workspaces/idle ]]; }
+    test "$(build_in alpha)" = "$temporary_root/alpha/.ait/cargo-build-ssd/canonical"
+    grep -F 'idle leaves of all repositories cannot restore 4294967296 bytes' "$temporary_root/shared.err" >/dev/null
+  )
+  leaf_has_cache alpha/task-workspaces/idle
+  leaf_has_cache beta/canonical
+  # AIT_CARGO_BUILD_MAX_BYTES=0 still disables all cache GC, even when idle
+  # leaves could restore the headroom.
+  test "$(AIT_CARGO_BUILD_MAX_BYTES=0 build_in alpha)" = "$temporary_root/alpha/.ait/cargo-build-ssd/canonical"
+  leaf_has_cache alpha/task-workspaces/idle
+  leaf_has_cache beta/canonical
+  # Headroom larger than the whole volume clears nothing.
+  if AIT_CARGO_BUILD_MAX_BYTES=$((shared_capacity + mib)) \
+    reclaim_shared_cargo_ram "$shared_ram" "$((shared_capacity + mib))" "" 2>"$temporary_root/shared.err"; then
+    exit 65
+  fi
+  grep -F 'cannot fit the shared RAM volume' "$temporary_root/shared.err" >/dev/null
+  leaf_has_cache alpha/task-workspaces/idle
+  leaf_has_cache beta/canonical
+
+  # After a RAM build grows its own leaf, idle caches of both repositories
+  # yield, oldest first, until the headroom is free again; the leaf just
+  # built and newer idle leaves stay.
+  shared_capacity=$((headroom + 6 * mib))
+  age_leaf beta/canonical 201801010000
+  printf '{"worktree_name":"task-one"}\n' >"$temporary_root/alpha/.ait-worktree.json"
+  test "$(shared_free)" -ge "$headroom"
+  test "$(TEST_CARGO_BULK_KIB=4096 build_in alpha)" = "$shared_ram/ait-runtime/cargo-build/alpha/task-workspaces/task-one"
+  test -s "$shared_ram/ait-runtime/cargo-build/alpha/task-workspaces/task-one/release/deps/bulk.rlib"
+  leaf_is_cleared beta/canonical
+  leaf_is_cleared alpha/task-workspaces/idle
+  leaf_has_cache alpha/canonical
+  test "$(shared_free)" -ge "$headroom"
+  rm "$temporary_root/alpha/.ait-worktree.json"
+)
 # Exercise the actual launcher in a separate process without filling a volume.
 cp "$repo_root/ait.sh" "$ROOT_DIR/ait.sh"
 cat >"$temporary_root/bin/df" <<'DF'
@@ -228,12 +394,23 @@ cat >"$temporary_root/bin/df" <<'DF'
 printf 'Filesystem 1024-blocks Used Available Capacity Mounted\nfixture 16777216 0 8388608 0%% /\n'
 DF
 chmod +x "$temporary_root/bin/df"
-mkdir -p "$ROOT_DIR/.ait/cargo-target/release"
-printf original >"$ROOT_DIR/.ait/cargo-target/release/ait-cli"
+write_native_artifacts "$ROOT_DIR/.ait/cargo-target"
+rm -f "$ROOT_DIR/.ait/cargo-target/release/ait-cli-metadata.json"
 : >"$TEST_CARGO_LOG"
-TEST_CARGO_CASE=darwin_space_then_success CARGO_HOME="$temporary_root" AIT_CARGO_BUILD_MAX_BYTES=0 \
-  bash "$ROOT_DIR/ait.sh" core build
+TEST_CARGO_CASE=darwin_space_then_success TEST_CARGO_METADATA="$metadata_fixture" CARGO_HOME="$temporary_root" \
+  AIT_CARGO_BUILD_MAX_BYTES=0 bash "$ROOT_DIR/ait.sh" core build
 test "$(wc -l <"$TEST_CARGO_LOG" | tr -d ' ')" = 2
-test "$(cat "$ROOT_DIR/.ait/cargo-target/release/ait-cli")" = original
+cmp "$executable_fixture" "$ROOT_DIR/.ait/cargo-target/release/ait-cli"
+cmp "$metadata_fixture" "$ROOT_DIR/.ait/cargo-target/release/ait-cli-metadata.json"
 test "$(readlink "$ROOT_DIR/.ait/cargo-build")" = "$primary"
+CARGO_HOME="$temporary_root" bash "$ROOT_DIR/ait.sh" core install --skip-build --bin-dir "$temporary_root/launcher-bin" >/dev/null
+cmp "$metadata_fixture" "$temporary_root/launcher-bin/ait-cli-metadata.json"
+# A build whose sidecar does not match its executable fails and keeps the staged one.
+printf mismatch >"$temporary_root/mismatch.json"
+status=0
+TEST_CARGO_CASE=success TEST_CARGO_METADATA="$temporary_root/mismatch.json" CARGO_HOME="$temporary_root" \
+  AIT_CARGO_BUILD_MAX_BYTES=0 bash "$ROOT_DIR/ait.sh" core build >/dev/null 2>"$temporary_root/mismatch.err" || status=$?
+test "$status" = 2
+grep -F 'CLI metadata is missing or differs from the built executable' "$temporary_root/mismatch.err" >/dev/null
+cmp "$metadata_fixture" "$ROOT_DIR/.ait/cargo-target/release/ait-cli-metadata.json"
 printf 'ait.sh RAM/SSD Cargo fallback: pass\n'

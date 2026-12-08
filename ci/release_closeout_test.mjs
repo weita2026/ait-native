@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { digest } from './release_receipt_transaction.mjs';
 // Exercise the expression used by the PowerShell workflow, including its
 // case-sensitive operator and strict end-of-input behavior.
 const workflow=readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../.github/workflows/ait-release-winget-discovery.yml'), 'utf8');
@@ -111,7 +112,7 @@ try{
        actions:actions.map(row=>row.id===qualification?completed:{id:row.id,status:'complete'})}))});
    write(checkpointFile,{plan_sha256:planSha,action:completed});
    write(receiptFile,{contract:'ait.release.action-receipt/v1',plan_sha256:planSha,release:plan.release,
-     bindings:{'{run_id}':completed.run_id,'{head_sha}':completed.head_sha},outputs:[{path:candidatePath,sha256:checkpointDigest}]});
+     bindings:{'{run_id}':completed.run_id,'{head_sha}':completed.head_sha},outputs:Object.entries(completed.outputs).map(([path,sha256])=>({path,sha256}))});
  }
  writePrepared(accepted);writeExecution(action,'complete');
  assert.match(run(selected.version).stderr,/exact conductor plan and qualified candidate/);
@@ -190,5 +191,44 @@ try{
  const bomCloseout=run(nextSelected.version);
  assert.equal(bomCloseout.status,0,bomCloseout.stderr);
  assert.equal(JSON.parse(readFileSync(output)).status,'published');
+
+ rmSync(output);
+ const originalPath=path.join(root,'original-proof');
+ const originalSpec=`original-proof/${specFile}`;
+ const originalAccepted=`original-proof/${acceptedFile}`;
+ const originalPreparation=`original-proof/${preparationFile}`;
+ const originalPlan=`original-proof/${planFile}`;
+ const originalHead='original-proof/public-final/head.txt';
+ mkdirSync(path.dirname(path.join(root,originalHead)),{recursive:true});
+ writeFileSync(path.join(root,originalHead),head+'\n');
+ const originalAcceptedPath=path.join(root,originalAccepted);
+ write(originalAccepted,{...accepted,records_root:originalPath});
+ write(originalSpec,{...spec,records_root:originalPath,values:{...spec.values,accepted_input_path:originalAcceptedPath,accepted_input_sha256:sha(originalAccepted)}});
+ write(originalPreparation,{...preparation,accepted_input:originalAcceptedPath,steps:{compile_accepted_input:{status:'pass',path:originalAcceptedPath,sha256:sha(originalAccepted)}}});
+ write(originalPlan,{...plan,records_root:originalPath,source:{...plan.source,spec_sha256:sha(originalSpec)}});
+ const hostedHead='c'.repeat(40);
+ const reviewedQualification={...nextCandidate.qualification,workflow_control_commit:hostedHead,
+   candidate_artifact_id:810,aggregate_artifact_id:811,candidate_artifact_digest:'sha256:'+'1'.repeat(64),aggregate_artifact_digest:'sha256:'+'2'.repeat(64)};
+ plan.source={...plan.source,spec_sha256:sha(originalSpec),preparation_sha256:sha(originalPreparation),
+   control_files:{[path.join(root,originalPlan)]:sha(originalPlan),[path.join(root,originalHead)]:sha(originalHead)},
+   reviewed_control:{head:hostedHead,source:head,original_records_root:originalPath}};
+ const caches=['candidate-cache','aggregate-cache'];
+ for(const cache of caches) write(`${cache}/cache.json`,{status:'complete'});
+ const cachePaths=caches.map(cache=>path.join(root,cache));
+ plan.phases=[{id:'clean_host_qualification',actions:[{...planned,head_sha_path:undefined,head_sha:hostedHead,bind:{outputs:[candidatePath,...cachePaths]}}]},
+   {id:'web_admission',actions:[]},{id:'protected_promotion',actions:[{id:'run-protected-promotion'}]}];
+ write('candidate.json',{...nextCandidate,qualification:reviewedQualification});
+ const reviewedDigest=createHash('sha256').update(`f\0.\0${0o600}\0`).update(readFileSync(candidatePath)).digest('hex');
+ const reviewedAction={...nextAction,head_sha:hostedHead,run_attempt:1,outputs:{[candidatePath]:reviewedDigest,
+   ...Object.fromEntries(cachePaths.map(file=>[file,digest(file)]))}};
+ writeExecution({...reviewedAction,run_attempt:2});
+ assert.match(run(nextSelected.version).stderr,/exact clean-host workflow run and head/);
+ writeExecution(reviewedAction);
+ write('public-tag/receipt.json',{kind:'tag',status:'complete',head_sha:head});
+ write('endpoints.json',{release:nextSelected,component_versions:bomComponentVersions,pre_tag_qualification:{...reviewedQualification,aggregate_artifact_id:812}});
+ assert.match(run(nextSelected.version).stderr,/exact tagged source and clean-host artifacts/);
+ write('endpoints.json',{release:nextSelected,component_versions:bomComponentVersions,pre_tag_qualification:reviewedQualification});
+ const reviewedCloseout=run(nextSelected.version);
+ assert.equal(reviewedCloseout.status,0,reviewedCloseout.stderr);
  console.log('closeout pending, discovery and owner-deferred WT checks passed');
 }finally{rmSync(root,{recursive:true,force:true});}

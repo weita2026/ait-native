@@ -1578,6 +1578,7 @@ impl ConfigTaskReviewArg {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum ConfigUnsetKeyArg {
+    Industry,
     #[value(name = "plan-language")]
     PlanLanguage,
     #[value(name = "plan-style")]
@@ -1605,6 +1606,7 @@ enum ConfigUnsetKeyArg {
 impl ConfigUnsetKeyArg {
     fn into_config_key(self) -> ConfigUnsetKey {
         match self {
+            Self::Industry => ConfigUnsetKey::Industry,
             Self::PlanLanguage => ConfigUnsetKey::PlanLanguage,
             Self::PlanStyle => ConfigUnsetKey::PlanStyle,
             Self::DefaultAuthorMode => ConfigUnsetKey::DefaultAuthorMode,
@@ -1624,6 +1626,8 @@ impl ConfigUnsetKeyArg {
 
 #[derive(Args, Clone)]
 struct ConfigSetArgs {
+    #[arg(long, help = "Select a stable repository industry ID (0 uses the existing AIT workflow) and enable Agent Teams.")]
+    industry: Option<i64>,
     #[arg(long, value_parser=["enabled","disabled"])]
     agent_teams: Option<String>,
     #[arg(skip)]
@@ -1747,11 +1751,6 @@ enum TaskCommand {
         override_usage = "ait task start --intent <INTENT> (--from <MARKDOWN_PATH#ITEM_REF> | --title <TITLE>) [--edit-root <ABSOLUTE_PATH>] [--local | --remote <REMOTE>]"
     )]
     Start(TaskStartArgs),
-    #[command(
-        about = "Start a Task from a generated minimal sprint card; sprint mode only",
-        override_usage = "ait task quick --intent <INTENT> [--title <TITLE>] [--edit-root <ABSOLUTE_PATH>] [--local | --remote <REMOTE>]"
-    )]
-    Quick(TaskQuickArgs),
     #[command(about = "List open Tasks or complete Task history locally or on a remote")]
     List(TaskListArgs),
     #[command(about = "Show one local or remote Task")]
@@ -1820,7 +1819,7 @@ struct CommitArgs {
         conflicts_with = "message",
         help = "Resume one exact remote capture already acknowledged by the server."
     )]
-    resume_snapshot_id: Option<String>,
+    resume_commit_id: Option<String>,
     #[arg(skip = true)]
     json: bool,
     #[arg(skip = true)]
@@ -1836,7 +1835,7 @@ enum CommitHistoryCommand {
     List(SnapshotListArgs),
     #[command(
         about = "Inspect one immutable local commit.",
-        long_about = "Inspect one commit resolved from an exact commit ID or local AIT Tag. The result includes the complete tree inventory and primary-parent change evidence. --files remains accepted and returns the same inventory."
+        long_about = "Inspect one commit resolved from an exact commit ID or local AIT Tag. Return its identity, tree counts and primary-parent changes. Use --files to select the complete immutable tree inventory."
     )]
     Show(SnapshotShowArgs),
     #[command(
@@ -1893,7 +1892,7 @@ enum SnapshotCommand {
     List(SnapshotListArgs),
     #[command(
         about = "Inspect one immutable local commit.",
-        long_about = "Inspect one commit resolved from an exact commit ID or local AIT Tag. The result includes the complete tree inventory and primary-parent change evidence. --files remains accepted and returns the same inventory."
+        long_about = "Inspect one commit resolved from an exact commit ID or local AIT Tag. Return its identity, tree counts and primary-parent changes. Use --files to select the complete immutable tree inventory."
     )]
     Show(SnapshotShowArgs),
     #[command(
@@ -2368,49 +2367,6 @@ struct TaskStartArgs {
 }
 
 #[derive(Args, Clone)]
-struct TaskQuickArgs {
-    #[arg(
-        long,
-        alias = "target-line",
-        value_name = "BRANCH",
-        help = "Bind the Task to this existing branch; defaults to main. Direct remote Tasks use main."
-    )]
-    target_branch: Option<String>,
-    #[arg(
-        long,
-        help = "Required Task intent; it becomes the generated card summary and, without --title, the Task title"
-    )]
-    intent: String,
-    #[arg(
-        long,
-        help = "Task title for the generated sprint card and Task; defaults to the intent"
-    )]
-    title: Option<String>,
-    #[arg(
-        long,
-        value_name = "ABSOLUTE_PATH",
-        help = "Use this safe absolute path as the Task worktree; omit it to keep automatic managed worktree allocation"
-    )]
-    edit_root: Option<PathBuf>,
-    #[arg(
-        long,
-        conflicts_with = "remote",
-        help = "Start the Task locally by default"
-    )]
-    local: bool,
-    #[arg(
-        long,
-        conflicts_with = "local",
-        help = "Start the Task on the named remote explicitly"
-    )]
-    remote: Option<String>,
-    #[arg(skip = true)]
-    json: bool,
-    #[arg(skip = true)]
-    full: bool,
-}
-
-#[derive(Args, Clone)]
 struct TaskListArgs {
     #[arg(long, conflicts_with = "remote", help = "List local Tasks by default")]
     local: bool,
@@ -2726,7 +2682,7 @@ struct SnapshotCreateArgs {
         conflicts_with = "message",
         help = "Resume one exact remote capture already acknowledged by the server; never backfill ownership."
     )]
-    resume_snapshot_id: Option<String>,
+    resume_commit_id: Option<String>,
     #[arg(
         value_name = "TASK_ID",
         value_parser = crate::primitives::parse_snapshot_authoring_reference,
@@ -2766,7 +2722,7 @@ struct SnapshotShowArgs {
     snapshot_id: String,
     #[arg(
         long,
-        help = "Show the complete commit tree inventory in text output; JSON is always complete."
+        help = "Select the complete immutable commit tree inventory in addition to primary-parent changes."
     )]
     files: bool,
     #[arg(skip = true)]

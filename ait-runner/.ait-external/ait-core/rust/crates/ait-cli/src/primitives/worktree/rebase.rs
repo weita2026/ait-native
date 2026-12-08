@@ -197,31 +197,25 @@ pub fn worktree_preview_rebase(
     onto_line_name: Option<&str>,
 ) -> Result<JsonValue, String> {
     let prepared = prepare_worktree_rebase(repo, name, onto_line_name, false)?;
-    let mut summary = worktree_get(repo, Some(&prepared.worktree_name), true)?;
-    summary
-        .as_object_mut()
-        .expect("worktree rebase preview summary")
-        .insert(
-            "rebase".to_string(),
-            json!({
-                "worktree_name": prepared.worktree_name,
-                "path": prepared.worktree_path.to_string_lossy().to_string(),
-                "dry_run": true,
-                "line_name": prepared.line_name,
-                "onto_line_name": prepared.onto_line_name,
-                "old_base_snapshot_id": prepared.old_base_snapshot_id,
-                "old_head_snapshot_id": prepared.old_head_snapshot_id,
-                "new_base_snapshot_id": prepared.new_base_snapshot_id,
-                "rewrites_ancestry": prepared.rewrites_ancestry,
-                "feature_delta_count": prepared.plan.feature_delta_count,
-                "conflict_count": prepared.plan.conflict_paths.len(),
-                "conflict_paths": prepared.plan.conflict_paths,
-                "apply_write_paths": prepared.plan.apply_write_paths,
-                "apply_remove_paths": prepared.plan.apply_remove_paths,
-                "files": prepared.plan.files,
-                "would_fast_forward": prepared.plan.would_fast_forward,
-            }),
-        );
+    let mut extras = json!({"dry_run": true});
+    let action = if let Some(freeze) = plan_rebased_local_change(repo, &prepared)? {
+        extras["change_ref"] = json!(freeze.reference);
+        if let Some(id) = freeze.already_captured {
+            extras["new_head_snapshot_id"] = json!(id);
+            "resume_change_freeze"
+        } else {
+            "freeze_change"
+        }
+    } else if prepared.old_base_snapshot_id == prepared.new_base_snapshot_id
+        && !prepared.rewrites_ancestry
+    {
+        "noop"
+    } else {
+        "rebase"
+    };
+    extras["action"] = json!(action);
+    let mut summary = worktree_summary_from_metadata(repo, &prepared.metadata, true, false)?;
+    summary["rebase"] = rebase_plan_payload(&prepared, extras);
     Ok(summary)
 }
 
@@ -231,7 +225,206 @@ pub fn worktree_rebase(
     onto_line_name: Option<&str>,
 ) -> Result<JsonValue, String> {
     let prepared = prepare_worktree_rebase(repo, name, onto_line_name, false)?;
+    if let Some(freeze) = plan_rebased_local_change(repo, &prepared)? {
+        let head = apply_rebased_local_change_freeze(&prepared, &freeze)?;
+        let mut summary = worktree_get(repo, Some(&prepared.worktree_name), true)?;
+        summary["rebase"] = rebase_plan_payload(
+            &prepared,
+            json!({"status":"applied","new_head_snapshot_id":head}),
+        );
+        return Ok(summary);
+    }
     apply_prepared_worktree_rebase(repo, prepared)
+}
+
+struct RebasedLocalChangeFreeze {
+    reference: String,
+    binding: ait_core::workflow_binary_db::SnapshotWorkflowBinding,
+    already_captured: Option<String>,
+}
+
+/// A first, unchanged revision requires an exact immutable rebase replay.
+/// Preview and apply use the same read-only eligibility checks.
+fn plan_rebased_local_change(
+    caller: &RepoRuntime,
+    prepared: &PreparedWorktreeRebase,
+) -> Result<Option<RebasedLocalChangeFreeze>, String> {
+    // The repository-root command may name another worktree without holding
+    // that worktree's writer lock. Freeze only from the exact bound worktree.
+    if !caller.is_worktree()
+        || caller.root != prepared.worktree_repo.root
+        || prepared.old_base_snapshot_id != prepared.new_base_snapshot_id
+        || prepared.rewrites_ancestry
+    {
+        return Ok(None);
+    }
+    let repo = &prepared.worktree_repo;
+    let Some(task) = metadata_string(&prepared.metadata, "bound_task_id") else {
+        return Ok(None);
+    };
+    let namespace = repo.id_namespace_prefix();
+    let scope =
+        ait_core::workflow_primitives::workflow_origin_namespace_prefix("L", Some(&namespace))?;
+    if !task.starts_with(&format!("{scope}T-")) || prepared.line_name == prepared.onto_line_name {
+        return Ok(None);
+    }
+    let store = repo.task_store()?;
+    let changes = store.changes_for_task(&task).map_err(|e| e.to_string())?;
+    let mut writable = changes
+        .iter()
+        .filter(|row| matches!(row["status"].as_str(), Some("draft" | "active" | "review")));
+    let Some(change) = writable.next() else {
+        return Ok(None);
+    };
+    if writable.next().is_some()
+        || change["publication_state"] != "local_draft"
+        || change["forked_from_line"] != prepared.line_name
+    {
+        return Ok(None);
+    }
+    let fork = required_string_field(change, "fork_snapshot_id")?;
+    let head = &prepared.old_head_snapshot_id;
+    let base = &prepared.new_base_snapshot_id;
+    if &fork == head || head == base || prepared.metadata["fork_snapshot_id"].as_str() != Some(base)
+    {
+        return Ok(None);
+    }
+    let reference = required_string_field(change, "change_ref")?;
+    let change_id = required_string_field(change, "change_id")?;
+    let latest_change = store
+        .latest_change_snapshot_id(&reference)
+        .map_err(|e| e.to_string())?;
+    if latest_change.as_ref() == Some(head) {
+        return Ok(None);
+    }
+    let history_count = store
+        .change_snapshot_history_count(&reference)
+        .map_err(|e| e.to_string())?;
+    if history_count != u16::from(latest_change.is_some())
+        || store
+            .latest_task_snapshot_id(&task)
+            .map_err(|e| e.to_string())?
+            .as_ref()
+            != Some(latest_change.as_ref().unwrap_or(head))
+    {
+        return Ok(None);
+    }
+    let snapshots = snapshot_store(repo)?;
+    let current = snapshots
+        .snapshot_by_id(head)?
+        .ok_or("Rebased candidate is missing")?;
+    if current.line_name != prepared.line_name
+        || current.parent_snapshot_ids.as_slice() != [base.as_str()]
+    {
+        return Ok(None);
+    }
+    let common = snapshot_merge_bases(&snapshots, &fork, base, SnapshotDagLimits::default())?;
+    let [common] = common.as_slice() else {
+        return Ok(None);
+    };
+    if common == base || common == &fork {
+        return Ok(None);
+    }
+    let mut owned = local_snapshot_chain_segment(repo, common, &fork, "worktree rebase")?;
+    owned.push(head.clone());
+    let owners = store
+        .snapshot_ownership_rows(&owned)
+        .map_err(|e| e.to_string())?;
+    if owners.len() != owned.len()
+        || owned.iter().any(|id| {
+            owners
+                .iter()
+                .filter(|row| row["snapshot_id"].as_str() == Some(id))
+                .count()
+                != 1
+        })
+        || owners.iter().any(|row| {
+            row["task_id"] != task
+                || row["line_name"] != prepared.line_name
+                || row["ownership_source"] != "durable_snapshot_binding"
+                || (row["snapshot_id"].as_str() == Some(head) && !row["change_id"].is_null())
+        })
+    {
+        return Ok(None);
+    }
+    let tree = |id: &str| -> Result<BTreeMap<String, SnapshotFileRow>, String> {
+        let content = repo
+            .binary_db_stores::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>()
+            .content_for_root(repo.workspace_root());
+        Ok(content
+            .snapshot_tree_file_rows(Some(id))?
+            .into_iter()
+            .map(|row| (row.path.clone(), row))
+            .collect())
+    };
+    let head_files = tree(head)?;
+    let replay = rebase_snapshot_files(&tree(common)?, &tree(&fork)?, &tree(base)?);
+    if replay.merged_files.as_ref() != Some(&head_files) {
+        return Ok(None);
+    }
+    let (binding, local) = validated_snapshot_binding(repo, &task, &reference)?;
+    if !local || binding.line_name != prepared.line_name || binding.change_id != change_id {
+        return Err("Rebased Change does not own this worktree Line".into());
+    }
+    guard_no_planning_only_artifact_drift(repo, "ait worktree rebase")?;
+    if local_line_head_snapshot_id(repo, &prepared.onto_line_name)?.as_ref() != Some(base)
+        || local_line_head_snapshot_id(repo, &prepared.line_name)?.as_ref() != Some(head)
+        || workspace_delta_payload_read_only(repo, Some(head))?["clean"] != true
+    {
+        return Err("Rebased candidate, target, or workspace changed before freezing".into());
+    }
+    if let Some(id) = latest_change.as_deref() {
+        // The capture may have committed before its Line update. Recover only
+        // the one exact owned, unchanged child of the same verified candidate.
+        let snapshot = snapshots
+            .snapshot_by_id(id)?
+            .ok_or("Frozen Change candidate is missing")?;
+        if snapshot.line_name != prepared.line_name
+            || snapshot.parent_snapshot_ids.as_slice() != [head.as_str()]
+            || tree(id)? != head_files
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some(RebasedLocalChangeFreeze {
+        reference,
+        binding,
+        already_captured: latest_change,
+    }))
+}
+
+fn apply_rebased_local_change_freeze(
+    prepared: &PreparedWorktreeRebase,
+    freeze: &RebasedLocalChangeFreeze,
+) -> Result<String, String> {
+    let repo = &prepared.worktree_repo;
+    let head = &prepared.old_head_snapshot_id;
+    let frozen = if let Some(id) = &freeze.already_captured {
+        id.clone()
+    } else {
+        let capture = repo
+            .binary_db_stores::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>()
+            .content_for_root(repo.workspace_root())
+            .freeze_unchanged_workflow_snapshot(
+                &repo.repo_name(),
+                head,
+                &format!("Freeze rebased revision {}", freeze.reference),
+                &freeze.binding,
+                &repo.id_namespace_prefix(),
+            )?;
+        required_string_field(&capture, "snapshot_id")?
+    };
+    let snapshot = snapshot_store(repo)?
+        .snapshot_by_id(&frozen)?
+        .ok_or("Frozen Change candidate is missing")?;
+    repo.line_store()?.compare_and_swap_line_head(
+        &prepared.line_name,
+        Some(head),
+        Some(&frozen),
+        &snapshot.created_at,
+    )?;
+    repo.set_worktree_materialized_snapshot(Some(&frozen))?;
+    Ok(frozen)
 }
 
 pub(in crate::primitives) fn apply_prepared_worktree_rebase(

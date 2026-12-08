@@ -25,6 +25,7 @@ const WORKFLOW_ID_FAMILIES: &[&str] = &[
 const RESERVED_WORKFLOW_TOKENS: &[&str] = &["AT", "LAND", "W"];
 #[derive(Clone, Debug, Default)]
 pub struct ConfigSetRequest {
+    pub industry: Option<i64>,
     pub plan_language: Option<String>,
     pub plan_style: Option<String>,
     pub default_author_mode: Option<String>,
@@ -44,6 +45,9 @@ pub struct ConfigSetRequest {
 impl ConfigSetRequest {
     pub fn updated_keys(&self) -> Vec<&'static str> {
         let mut keys = Vec::new();
+        if self.industry.is_some() {
+            keys.push("industry");
+        }
         if self.agent_teams.is_some() {
             keys.push("agent-teams");
         }
@@ -92,6 +96,7 @@ impl ConfigSetRequest {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConfigUnsetKey {
+    Industry,
     AgentTeamSize,
     PlanLanguage,
     PlanStyle,
@@ -109,6 +114,7 @@ pub enum ConfigUnsetKey {
 impl ConfigUnsetKey {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Industry => "industry",
             Self::AgentTeamSize => "agent-team-size",
             Self::PlanLanguage => "plan-language",
             Self::PlanStyle => "plan-style",
@@ -169,6 +175,7 @@ pub fn config_show(repo: &RepoRuntime) -> Result<JsonValue, String> {
         "task_review": task_review_summary(repo),
         "id_namespace_prefix": id_namespace_prefix_summary(repo),
         "agent_teams": crate::agent_teams::enabled(repo),
+        "industry": crate::industry_profile::summary(repo)?,
         "workflow_default_scope": workflow_default_scope,
         "agent_runtime": agent_runtime_summary(repo),
         "task_worktree": config_task_worktree_summary(repo),
@@ -248,9 +255,30 @@ fn parse_post_finish_hooks_text(text: &str) -> Result<Vec<PostFinishHook>, Strin
 }
 
 pub fn config_set(repo: &RepoRuntime, request: &ConfigSetRequest) -> Result<JsonValue, String> {
+    config_set_inner(repo, request).map(|(payload, _)| payload)
+}
+
+fn config_set_inner(
+    repo: &RepoRuntime,
+    request: &ConfigSetRequest,
+) -> Result<(JsonValue, bool), String> {
     validate_config_set_request(request)?;
-    update_root_config(repo, |config| apply_config_set_updates(config, request))?;
-    complete_config_mutation(repo)
+    let mut enable_transition = false;
+    update_root_config(repo, |config| {
+        let was_enabled = config.get("agent_teams").and_then(JsonValue::as_bool) == Some(true);
+        // Validate every requested setting before deploying assets or enabling sessions.
+        let mut next = config.clone();
+        apply_config_set_updates(&mut next, request)?;
+        PlanPreferences::from_config(&next)?;
+        if let Some(id) = request.industry {
+            crate::industry_profile::prepare(repo, id)?;
+        }
+        enable_transition =
+            !was_enabled && next.get("agent_teams").and_then(JsonValue::as_bool) == Some(true);
+        *config = next;
+        Ok(())
+    })?;
+    Ok((complete_config_mutation(repo)?, enable_transition))
 }
 
 /// The native configure operation, including initial enabled-Team preparation.
@@ -258,10 +286,30 @@ pub fn config_set_with_team_bootstrap(
     repo: &RepoRuntime,
     request: &ConfigSetRequest,
 ) -> Result<JsonValue, String> {
-    let mut payload = config_set(repo, request)?;
-    if request.agent_teams.as_deref() == Some("enabled") {
+    config_set_with_deployers(
+        repo,
+        request,
+        crate::agent_teams::bootstrap,
+        crate::agent_teams::deploy_industry_sessions,
+    )
+}
+
+pub(crate) fn config_set_with_deployers(
+    repo: &RepoRuntime,
+    request: &ConfigSetRequest,
+    mut bootstrap: impl FnMut(&RepoRuntime) -> JsonValue,
+    mut deploy: impl FnMut(&RepoRuntime, &JsonValue) -> JsonValue,
+) -> Result<JsonValue, String> {
+    let (mut payload, enable_transition) = config_set_inner(repo, request)?;
+    if enable_transition
+        || (request.industry.is_none() && request.agent_teams.as_deref() == Some("enabled"))
+    {
         let root_repo = RepoRuntime::discover_from_path(&repo.authoritative_repo_root())?;
-        payload["team_bootstrap"] = crate::agent_teams::bootstrap(&root_repo);
+        payload["team_bootstrap"] = bootstrap(&root_repo);
+    }
+    if request.industry.is_some() {
+        let root_repo = RepoRuntime::discover_from_path(&repo.authoritative_repo_root())?;
+        payload["industry_deployment"] = deploy(&root_repo, &payload["industry"]["starter_roles"]);
     }
     Ok(payload)
 }
@@ -275,6 +323,12 @@ pub fn config_set_from_payload_with_team_bootstrap(
 
 /// Report the existing post-save failure after the caller has rendered the payload.
 pub fn team_setup_error(payload: &JsonValue) -> Option<String> {
+    if payload
+        .get("industry_deployment")
+        .is_some_and(|value| value["status"] == "pending")
+    {
+        return Some("Configuration saved, but industry seats are pending; see industry_deployment for recovery details.".into());
+    }
     let deployment = payload.get("team_bootstrap")?;
     (!matches!(deployment["status"].as_str(), Some("ready" | "activation_required" | "preserved")))
         .then(|| "Configuration saved, but team sessions are not ready; see team_bootstrap for recovery details.".to_string())
@@ -311,6 +365,7 @@ fn parse_config_set_request(payload: &JsonValue) -> Result<ConfigSetRequest, Str
     reject_unknown_config_set_fields(
         object,
         &[
+            "industry",
             "plan_language",
             "plan_style",
             "default_author_mode",
@@ -327,6 +382,7 @@ fn parse_config_set_request(payload: &JsonValue) -> Result<ConfigSetRequest, Str
         ],
     )?;
     Ok(ConfigSetRequest {
+        industry: option_i64_field(object, "industry")?,
         plan_language: option_string_field(object, "plan_language")?,
         plan_style: option_string_field(object, "plan_style")?,
         default_author_mode: option_string_field(object, "default_author_mode")?,
@@ -361,6 +417,7 @@ pub fn config_unset_from_key(repo: &RepoRuntime, key: &str) -> Result<JsonValue,
 
 pub fn config_unset_key(key: &str) -> Result<ConfigUnsetKey, String> {
     match key {
+        "industry" => Ok(ConfigUnsetKey::Industry),
         "plan-language" => Ok(ConfigUnsetKey::PlanLanguage),
         "plan-style" => Ok(ConfigUnsetKey::PlanStyle),
         "default-author-mode" => Ok(ConfigUnsetKey::DefaultAuthorMode),
@@ -379,6 +436,15 @@ pub fn config_unset_key(key: &str) -> Result<ConfigUnsetKey, String> {
 }
 
 fn validate_config_set_request(request: &ConfigSetRequest) -> Result<(), String> {
+    if let Some(id) = request.industry {
+        crate::industry_profile::profile(id)?;
+        if request.agent_teams.as_deref() == Some("disabled") {
+            return Err(
+                "An explicit industry selection enables Agent Teams; omit --agent-teams disabled"
+                    .into(),
+            );
+        }
+    }
     if request.agent_team_size.is_some() {
         return Err("Team size settings are retired; use --agent-teams enabled|disabled".into());
     }
@@ -439,7 +505,8 @@ fn validate_config_set_request(request: &ConfigSetRequest) -> Result<(), String>
 }
 
 fn request_has_updates(request: &ConfigSetRequest) -> bool {
-    request.agent_teams.is_some()
+    request.industry.is_some()
+        || request.agent_teams.is_some()
         || request.plan_language.is_some()
         || request.plan_style.is_some()
         || request.default_author_mode.is_some()
@@ -487,6 +554,10 @@ fn apply_config_set_updates(
     config: &mut JsonMap<String, JsonValue>,
     request: &ConfigSetRequest,
 ) -> Result<(), String> {
+    if let Some(id) = request.industry {
+        config.insert("industry".into(), json!(id));
+        config.insert("agent_teams".into(), json!(true));
+    }
     if let Some(value) = request.agent_teams.as_deref() {
         config.insert("agent_teams".into(), json!(value == "enabled"));
         config.remove("agent_team_size");
@@ -607,6 +678,9 @@ fn apply_config_unset(
     key: ConfigUnsetKey,
 ) -> Result<(), String> {
     match key {
+        ConfigUnsetKey::Industry => {
+            config.remove("industry");
+        }
         ConfigUnsetKey::AgentTeamSize => {
             config.remove("agent_team_size");
         }

@@ -1,18 +1,31 @@
 #![cfg(unix)]
 #![allow(dead_code)]
+#[path = "cli_binary.rs"]
+pub(super) mod cli_binary;
 #[path = "cli_result.rs"]
 pub mod cli_result;
 use ait_core::json_support::JsonValue;
-use assert_cmd::prelude::*;
 pub use cli_result::output_data;
 use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 use tempfile::TempDir;
+pub fn capture(command: &Command, output: &std::process::Output) {
+    cli_binary::capture(command, output);
+}
 pub fn command(temp: &TempDir) -> Command {
-    let mut c = Command::cargo_bin("ait-cli").unwrap();
+    let mut c = Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")));
     c.current_dir(temp.path())
         .env_remove("CODEX_THREAD_ID")
         .env_remove("CODEX_SESSION_ID")
         .env_remove("CLAUDE_CODE_HOST_SESSION_ID")
+        .env_remove("OPENCODE_SESSION_ID")
+        .env_remove("OPENCODE")
+        .env_remove("ANTIGRAVITY_CONVERSATION_ID")
+        .env_remove("ANTIGRAVITY_AGENT")
+        .env_remove("ANTIGRAVITY_LS_ADDRESS")
+        .env_remove("ANTIGRAVITY_CSRF_TOKEN")
+        .env_remove("ANTIGRAVITY_PROJECT_ID")
+        .env_remove("ANTIGRAVITY_APP_DATA_DIR")
+        .env_remove("ANTIGRAVITY_EXECUTABLE_DATA_DIR")
         .env("CODEX_HOME", temp.path().join("native-home"))
         .env(
             "PATH",
@@ -21,7 +34,10 @@ pub fn command(temp: &TempDir) -> Command {
     c
 }
 pub fn run(temp: &TempDir, args: &[&str], success: bool) -> JsonValue {
-    let o = command(temp).args(args).output().unwrap();
+    let mut command = command(temp);
+    command.args(args);
+    let o = command.output().unwrap();
+    cli_binary::capture(&command, &o);
     assert_eq!(
         o.status.success(),
         success,
@@ -55,6 +71,9 @@ while IFS= read -r req; do
       if test -f '@ROOT@/project.name'; then
         read -r pname < '@ROOT@/project.name'
         result="{\"data\":[{\"id\":\"fixture-project\",\"name\":\"$pname\",\"roots\":[{\"path\":\"@ROOT@\"}]}],\"nextCursor\":null}"
+        if test -f '@ROOT@/ambiguous-projects'; then
+          result="{\"data\":[{\"id\":\"other-project\",\"name\":\"$pname\",\"roots\":[{\"path\":\"@ROOT@\"}]},{\"id\":\"fixture-project\",\"name\":\"$pname\",\"roots\":[{\"path\":\"@ROOT@\"}]}],\"nextCursor\":null}"
+        fi
       fi;;
     *'"method":"project/create"'*|*'"method":"project/update"'*)
       printf '%s' "$req" | sed -E 's/.*"name":"([^"]+)".*/\1/' > '@ROOT@/project.name'
@@ -75,13 +94,27 @@ while IFS= read -r req; do
       fi
       n=0; test ! -f '@ROOT@/count' || read -r n < '@ROOT@/count'
       n=$((n+1)); echo "$n" > '@ROOT@/count'; sid="fake-$n"
-      result="{\"thread\":{\"id\":\"$sid\",\"cwd\":\"@ROOT@\"}}";;
+      test ! -f '@ROOT@/drop-start-reply' || exit 76
+      options=''
+      printf '%s\n' "$req" | sed -E 's/.*"projectId":"([^"]+)".*/\1/' > "@ROOT@/$sid.project"
+      read -r started_project < "@ROOT@/$sid.project"
+      thread_options=",\"projectId\":\"$started_project\""
+      case "$req" in *'"model":"gpt-6.2-astra"'*)
+        case "$req" in *'"model_reasoning_effort":"medium"'*) ;; *) exit 75;; esac
+        options=',"model":"gpt-6.2-astra","reasoningEffort":"medium"'
+        touch "@ROOT@/$sid.reviewer-preset"
+      esac
+      result="{\"thread\":{\"id\":\"$sid\",\"cwd\":\"@ROOT@\"$thread_options}$options}";;
     *'"method":"thread/name/set"'*)
       sid=$(printf '%s' "$req" | sed -E 's/.*"threadId":"([^"]+)".*/\1/')
       printf '%s' "$req" | sed -E 's/.*"name":"([^"]+)".*/\1/' > "@ROOT@/$sid.name"
       result='{}';;
     *'"method":"thread/read"'*)
       sid=$(printf '%s' "$req" | sed -E 's/.*"threadId":"([^"]+)".*/\1/')
+      if test -f "@ROOT@/$sid.archived" && test -f '@ROOT@/drop-after-reviewer-create' &&
+         test -f '@ROOT@/fake-3.persisted'; then
+        rm '@ROOT@/drop-after-reviewer-create'; exit 76
+      fi
       if test -f "@ROOT@/$sid.missing" || test -f "@ROOT@/$sid.denied"; then
         message="thread not loaded: $sid"
         test ! -f "@ROOT@/$sid.denied" || message='permission denied'
@@ -121,7 +154,16 @@ while IFS= read -r req; do
       if test -f '@ROOT@/active-role'; then status=active; turns='[{"id":"active-turn","status":"inProgress"}]'; fi
       test ! -f "@ROOT@/$sid.system-error" || status=systemError
       test ! -f "@ROOT@/$sid.not-loaded" || status=notLoaded
-      result="{\"thread\":{\"id\":\"$sid\",\"cwd\":\"@ROOT@\",\"name\":\"$name\",\"projectId\":\"$project\",\"status\":{\"type\":\"$status\"},\"turns\":$turns}}";;
+      options=''
+      if test -f "@ROOT@/$sid.reviewer-preset"; then
+        options=',"model":"gpt-6.2-astra","reasoningEffort":"medium"'
+        if test -f "@ROOT@/$sid.persisted"; then
+          options="$options,\"path\":\"@ROOT@/$sid.persisted\""
+        fi
+      fi
+      rollout="@ROOT@/native-home/sessions/rollout-test-$sid.jsonl"
+      if test -f "$rollout"; then options="$options,\"path\":\"$rollout\""; fi
+      result="{\"thread\":{\"id\":\"$sid\",\"cwd\":\"@ROOT@\",\"name\":\"$name\",\"projectId\":\"$project\",\"status\":{\"type\":\"$status\"},\"turns\":$turns$options}}";;
     *'"method":"turn/interrupt"'*) rm '@ROOT@/active-role'; result='{}';;
     *'"method":"thread/resume"'*)
       if test -f '@ROOT@/writer-busy'; then
@@ -160,7 +202,18 @@ while IFS= read -r req; do
       if test -f '@ROOT@/bad-cursor'; then result='{"data":[],"nextCursor":"repeat"}'; fi;;
     *'"method":"thread/inject_items"'*)
       sid=$(printf '%s' "$req" | sed -E 's/.*"threadId":"([^"]+)".*/\1/')
+      case "$req" in *'AIT provisioning checkpoint.'*)
+        if test -f '@ROOT@/drop-before-reviewer-checkpoint'; then
+          rm '@ROOT@/drop-before-reviewer-checkpoint'; exit 76
+        fi
+        touch "@ROOT@/$sid.persisted"
+        printf '{"id":%s,"result":{}}\n' "$id"
+        continue;;
+      esac
       touch "@ROOT@/$sid.persisted"
+      if test -f '@ROOT@/restore-reviewer-on-inject' && test -f "@ROOT@/$sid.reviewer-preset"; then
+        rm '@ROOT@/restore-reviewer-on-inject' '@ROOT@/fake-2.archived'
+      fi
       if test -f '@ROOT@/fail-prepare'; then
         rm '@ROOT@/fail-prepare'
         printf '{"id":%s,"error":{"code":-32600,"message":"test prepare interruption"}}\n' "$id"

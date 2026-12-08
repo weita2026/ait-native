@@ -1,0 +1,23 @@
+# Professional and Technical Services [plan-ref: industries/professional-services]
+
+Common terms include consulting, professional services, and technical advisory.
+
+Dispatch follows the project configuration below; Newton (role 0) is an optional coordinator. Initial deployment: [40 Account Manager](../roles/40_Account%20Manager.md) and [44 Delivery Manager](../roles/44_Delivery%20Manager.md) to clarify client engagements and coordinate delivery.
+
+| When This Work Occurs | Role to Add |
+|---|---|
+| Sales targets and pricing exceptions | [63 Sales Director](../roles/63_Sales%20Director.md) |
+| Contract terms and authorized signatory handoff | [64 Legal Counsel](../roles/64_Legal%20Counsel.md) |
+| Post-delivery billing and collections | [66 Accounts Receivable Accountant](../roles/66_Accounts%20Receivable%20Accountant.md) |
+| Business requirements analysis | [10 Business Analyst](../roles/10_Business%20Analyst.md) |
+| System implementation | [43 Implementation Consultant](../roles/43_Implementation%20Consultant.md) |
+| Legal research | [52 Legal Researcher](../roles/52_Legal%20Researcher.md) |
+
+## Dispatch and Audit
+
+| Work Type | Primary Owner Role ID | Audit Supervisor Role ID | Dispatch Responsibility |
+|---|---|---|---|
+| Client engagement | 40 Account Manager | 44 Delivery Manager | Dispatch directly to owner; optional role 0 coordination |
+| Delivery scheduling | 44 Delivery Manager | Independent business supervisor named on work order (state role ID) | Dispatch directly to owner; optional role 0 coordination |
+
+Business owners complete work orders locally on their own, and the designated supervisor audits raw results after closeout. The supervisor must hold work-order authority; auditing never substitutes for payment release, production launch, quality release, or statutory sign-off. See [company work-order rules](../company_roles/work-orders.md).

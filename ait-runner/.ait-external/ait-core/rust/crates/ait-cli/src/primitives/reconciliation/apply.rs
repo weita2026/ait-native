@@ -32,42 +32,24 @@ impl AutomaticReconciliationScope {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AutomaticReconciliationTrigger {
-    PreTaskStart,
-    TaskTerminal,
-    ChangeTerminal,
-    LandTerminal,
-    LandRecovery,
     ScheduledRemote,
 }
 
 impl AutomaticReconciliationTrigger {
     pub fn label(self) -> &'static str {
         match self {
-            Self::PreTaskStart => "pre_task_start",
-            Self::TaskTerminal => "task_terminal",
-            Self::ChangeTerminal => "change_terminal",
-            Self::LandTerminal => "land_terminal",
-            Self::LandRecovery => "land_recovery",
             Self::ScheduledRemote => "scheduled_remote",
         }
     }
 
     fn default_action_limit(self) -> usize {
         match self {
-            Self::PreTaskStart => 4,
-            Self::TaskTerminal | Self::ChangeTerminal | Self::LandTerminal => 8,
-            Self::LandRecovery => 12,
             Self::ScheduledRemote => 100,
         }
     }
 
     fn cooperative_time_budget(self) -> Duration {
         match self {
-            Self::PreTaskStart => Duration::from_millis(1_500),
-            Self::TaskTerminal | Self::ChangeTerminal | Self::LandTerminal => {
-                Duration::from_millis(3_000)
-            }
-            Self::LandRecovery => Duration::from_millis(5_000),
             Self::ScheduledRemote => Duration::from_millis(30_000),
         }
     }
@@ -933,19 +915,17 @@ pub fn workflow_reconcile_automatic(
     trigger: AutomaticReconciliationTrigger,
     limit: Option<usize>,
 ) -> Result<JsonValue, String> {
-    if trigger == AutomaticReconciliationTrigger::ScheduledRemote {
-        if scope == AutomaticReconciliationScope::Local {
-            return Err("Scheduled repair requires a remote.".to_string());
-        }
-        let (requested_remote, use_default_remote) = scope.selection();
-        if normalized_text(requested_remote).is_none()
-            && (!use_default_remote || repo.default_remote_name().is_none())
-        {
-            return Err(
-                "Scheduled reconciliation requires `--remote <name>` or a configured default remote."
-                    .to_string(),
-            );
-        }
+    if scope == AutomaticReconciliationScope::Local {
+        return Err("Scheduled repair requires a remote.".to_string());
+    }
+    let (requested_remote, use_default_remote) = scope.selection();
+    if normalized_text(requested_remote).is_none()
+        && (!use_default_remote || repo.default_remote_name().is_none())
+    {
+        return Err(
+            "Scheduled reconciliation requires `--remote <name>` or a configured default remote."
+                .to_string(),
+        );
     }
     let action_limit = limit.unwrap_or_else(|| trigger.default_action_limit());
     let time_budget = trigger.cooperative_time_budget();
@@ -980,29 +960,4 @@ pub fn workflow_reconcile_automatic(
         }),
     );
     Ok(output)
-}
-
-pub fn workflow_reconcile_automatic_best_effort(
-    repo: &RepoRuntime,
-    scope: AutomaticReconciliationScope,
-    task_filter: Option<&str>,
-    trigger: AutomaticReconciliationTrigger,
-    limit: Option<usize>,
-) -> JsonValue {
-    let scope_label = scope.label();
-    match workflow_reconcile_automatic(repo, scope, task_filter, trigger, limit) {
-        Ok(output) => output,
-        Err(error) => json!({
-            "contract": AUTOMATIC_RECONCILIATION_CONTRACT,
-            "automatic": true,
-            "status": "failed_non_blocking",
-            "trigger": trigger.label(),
-            "scope": scope_label,
-            "task_filter": task_filter,
-            "safe_only": true,
-            "mutated": false,
-            "error": error,
-            "next_command": reconcile_command(repo.default_remote_name().as_deref(), task_filter),
-        }),
-    }
 }

@@ -1,0 +1,23 @@
+# Software and Information Services [plan-ref: industries/software]
+
+Common terms include software, SaaS, and information services.
+
+Dispatch follows the project configuration below; Newton (role 0) is an optional coordinator. Initial deployment: [3 Product Manager](../roles/3_Product%20Manager.md) and [1 Developer](../roles/1_Developer.md) to define product requirements and deliver software changes.
+
+| When This Work Occurs | Role to Add |
+|---|---|
+| Cross-project technical trade-offs and capacity commitments | [69 Engineering Director](../roles/69_Engineering%20Director.md) |
+| Onboarding/offboarding accounts and devices | [68 IT Systems Administrator](../roles/68_IT%20Systems%20Administrator.md) |
+| Independent review of candidate changes | [2 Reviewer](../roles/2_Reviewer.md) |
+| Service reliability incidents | [28 Site Reliability Engineer](../roles/28_Site%20Reliability%20Engineer.md) |
+| Release publishing | [32 Release Manager](../roles/32_Release%20Manager.md) |
+
+Candidate review goes to an independent Reviewer under the default software workflow.
+
+## Dispatch and Audit
+
+| Work Type | Primary Owner Role ID | Audit Supervisor Role ID | Dispatch Responsibility |
+|---|---|---|---|
+| Software changes | 1 Developer | 2 Reviewer | 0 Project Manager or direct assignment authorized by work order |
+
+Software Developers deliver candidate commits (`CMT`), and independent Reviewers review and finish them; existing native review rules remain unchanged. See [company work-order rules](../company_roles/work-orders.md).

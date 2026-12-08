@@ -72,7 +72,10 @@ fn malformed_hash_snapshot_and_numeric_fields_fail_closed_without_panics() {
         ("repository_index", json!("0")),
         ("base_snapshot_id", json!("SNP-other")),
         ("base_snapshot_id", json!("SNP-000000000001 ")),
-        ("revision_snapshot_id", json!("例例例例")),
+        (
+            "revision_snapshot_id",
+            json!(crate::test_text::text("invalid_package_identity")),
+        ),
     ] {
         let mut invalid = value();
         invalid[field] = malformed;

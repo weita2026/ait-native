@@ -48,6 +48,14 @@ pub(super) struct NativeCall {
     pub pid: u32,
 }
 pub(super) fn system_caller(root: &Path) -> Result<Option<Caller>, String> {
+    system_caller_with_scope(Some(root))
+}
+
+pub(super) fn system_contacts_caller() -> Result<Option<Caller>, String> {
+    system_caller_with_scope(None)
+}
+
+fn system_caller_with_scope(target_root: Option<&Path>) -> Result<Option<Caller>, String> {
     if !claimed(|key| std::env::var(key).ok()) {
         return Ok(None);
     }
@@ -56,21 +64,27 @@ pub(super) fn system_caller(root: &Path) -> Result<Option<Caller>, String> {
     if std::env::var("OPENCODE").as_deref() != Ok("1") {
         return Err("OpenCode caller requires its native tool context, not a session claim".into());
     }
-    let actual = std::env::current_dir().map_err(|e| e.to_string())?;
-    if RepoRuntime::discover_from_path(&actual)?.authoritative_repo_root() != root {
-        return Err("OpenCode tool cwd is outside the assigned repository/worktree".into());
-    }
-    let host = OpenCodeHost::for_caller(
-        &OpenCodeHost::registration().map_err(native_error)?,
-        &session,
-        root,
-    )
-    .map_err(native_error)?;
+    let registration = OpenCodeHost::registration().map_err(native_error)?;
+    let (host, shells) = if let Some(root) = target_root {
+        let actual = std::env::current_dir().map_err(|e| e.to_string())?;
+        if RepoRuntime::discover_from_path(&actual)?.authoritative_repo_root() != root {
+            return Err("OpenCode tool cwd is outside the assigned repository/worktree".into());
+        }
+        let host = OpenCodeHost::for_caller(&registration, &session, root).map_err(native_error)?;
+        let shells = host.shells(&session, root).map_err(native_error)?;
+        (host, shells)
+    } else {
+        let (host, caller_dir) =
+            OpenCodeHost::for_contacts_caller(&registration, &session).map_err(native_error)?;
+        let shells = host
+            .contacts_shells(&session, &caller_dir)
+            .map_err(native_error)?;
+        (host, shells)
+    };
     let native_executable = executable(host.pid())
         .filter(|path| provider_for_executable(path) == Some(SessionProvider::OpenCode))
         .ok_or("Original native OpenCode executable is unknown")?;
     let ancestors = ancestry();
-    let shells = host.shells(&session, root).map_err(native_error)?;
     let messages = host.messages(&session).map_err(native_error)?;
     let native_call = caller_call(&ancestors, &session, &messages, &shells)?;
     if foreign_runtime(&ancestors, native_call.pid, |pid| {
@@ -365,6 +379,7 @@ pub(super) fn ensure(
     }
     if before.session.is_empty()
         && (claude_desktop::held(repo, &agents, index)?
+            || gemini::held(repo, &agents, index)?
             || (members::has_preparation(&root, index)
                 && !members::is_original_candidate(repo, caller, index, &before)?))
     {
@@ -446,6 +461,20 @@ fn install_role_instructions(
         session_id: session.into(),
         cwd: root.clone(),
     };
+    let model = host
+        .configured_role_model(&root, role.index)
+        .map_err(native_error)?;
+    if model.is_some() {
+        let prior = read(&root, index)?;
+        let assignment = sessions::read_json(&root.join(format!(
+            ".ait/team-session-bootstrap/agent-{index}.assignment"
+        )))?;
+        let may_change = prior.is_null()
+            || prior["phase"] == "complete"
+            || (assignment["session_id"] == session && assignment["phase"] == "created");
+        host.ensure_role_model(session, &root, model.as_ref(), may_change)
+            .map_err(native_error)?;
+    }
     let body = sessions::context(repo, index, role)?;
     if let Err(error) = host.ensure_role_instructions(&target, &body) {
         let detail = native_error(error);
@@ -694,11 +723,48 @@ pub(super) fn acknowledge(
         json!({"status":"ready","action":"activated","provider":"opencode","agent_index":index,"session_id":caller.session,"role_index":role.index,"role_revision_index":role.revision,"role_reload_status":"complete","delivery_method":DELIVERY,"work_started":false}),
     )
 }
-pub(super) fn reviewer_name(
+pub(super) fn verify_bound_caller(
+    repo: &RepoRuntime,
+    caller: &Caller,
+    index: u32,
+    agent: &Agent,
+) -> Result<(), String> {
+    if agent.role == Some(2) && !registered(repo)? {
+        return Err("Reviewer is pending ait-server registration".into());
+    }
+    let root = repo.authoritative_repo_root();
+    if fs::read_to_string(host_path(&root, index)).ok().as_deref() != Some(&caller.host.scope()) {
+        return Err("Original OpenCode caller host evidence is missing or stale".into());
+    }
+    if let Some(role_index) = agent.role {
+        let role = roles::load(repo, role_index)?;
+        if !sessions::receipt_matches(
+            &sessions::loaded_receipt(&root, index)?,
+            agent,
+            index,
+            &role,
+        ) || fs::read_to_string(root.join(&role.path)).map_err(|e| e.to_string())? != role.body
+        {
+            return Err("Original OpenCode caller host/role evidence is missing or stale".into());
+        }
+    }
+    if caller
+        .host
+        .session(&caller.session, &root)
+        .map_err(native_error)?
+        .is_none()
+    {
+        return Err("Original OpenCode caller session is unavailable on its host".into());
+    }
+    Ok(())
+}
+
+pub(super) fn calling_actor_name(
     repo: &RepoRuntime,
     caller: &Caller,
     requested: Option<&str>,
-) -> Result<String, String> {
+    require_reviewer_role: bool,
+) -> Result<Option<String>, String> {
     let agents =
         single_team::read(&repo.binary_db_stores::<1>().local_db()).map_err(|e| e.to_string())?;
     let candidates = agents
@@ -708,56 +774,55 @@ pub(super) fn reviewer_name(
             agent.provider == SessionProvider::OpenCode && agent.session == caller.session
         })
         .collect::<Vec<_>>();
+    if candidates.is_empty() {
+        return Ok(None);
+    }
     let [(index, agent)] = candidates.as_slice() else {
         return Err(
-            "Original OpenCode Reviewer does not resolve one unique native Agent binding".into(),
+            "Original OpenCode caller does not resolve one unique native Agent binding".into(),
         );
     };
-    let index = u32::try_from(*index).map_err(|_| "Native Reviewer Agent index is invalid")?;
-    if agent.archived
-        || agent.provider != SessionProvider::OpenCode
-        || agent.role != Some(2)
-        || agent.session != caller.session
-    {
+    let index = u32::try_from(*index).map_err(|_| "Native Agent index is invalid")?;
+    if agent.archived {
+        return Err("The calling Agent is archived; native review identity is unavailable".into());
+    }
+    if agent.provider != SessionProvider::OpenCode || agent.session != caller.session {
+        return Err("The original OpenCode caller does not match the native binding".into());
+    }
+    if require_reviewer_role && agent.role != Some(2) {
         return Err("The original OpenCode caller is not the assigned Reviewer; Developer self-review and borrowed identities are refused".into());
     }
-    if !registered(repo)? {
-        return Err("Reviewer is pending ait-server registration".into());
-    }
-    let root = repo.authoritative_repo_root();
-    let role = roles::load(repo, 2)?;
-    if fs::read_to_string(host_path(&root, index)).ok().as_deref() != Some(&caller.host.scope())
-        || !sessions::receipt_matches(
-            &sessions::loaded_receipt(&root, index)?,
-            agent,
-            index,
-            &role,
-        )
-        || fs::read_to_string(root.join(&role.path)).map_err(|e| e.to_string())? != role.body
-        || caller
-            .host
-            .session(&caller.session, &root)
-            .map_err(native_error)?
-            .is_none()
-    {
-        return Err("Original OpenCode Reviewer host/role evidence is missing or stale".into());
-    }
+    verify_bound_caller(repo, caller, index, agent)?;
     if agent.name.trim() != agent.name
         || agent.name.is_empty()
         || agent.name.len() > usize::from(u8::MAX)
         || agent.name.chars().any(char::is_control)
-        || requested.is_some_and(|name| name.trim() != agent.name)
     {
         return Err(
-            "Supplied Reviewer identity conflicts with the original native Reviewer binding".into(),
+            "The bound Agent name requires normalization; reconcile the binding before review"
+                .into(),
         );
     }
     if agents.iter().enumerate().any(|(other_index, other)| {
         other_index != index as usize && !other.session.is_empty() && other.name == agent.name
     }) {
-        return Err("Reviewer display identity is ambiguous across native bindings".into());
+        return Err("Calling Agent display identity is ambiguous across native bindings".into());
     }
-    Ok(agent.name.clone())
+    if requested.is_some_and(|name| name.trim() != agent.name) {
+        return Err("Supplied Reviewer identity conflicts with the calling Agent binding".into());
+    }
+    Ok(Some(agent.name.clone()))
+}
+
+#[cfg(test)]
+pub(super) fn reviewer_name(
+    repo: &RepoRuntime,
+    caller: &Caller,
+    requested: Option<&str>,
+) -> Result<String, String> {
+    calling_actor_name(repo, caller, requested, false)?.ok_or_else(|| {
+        "Original OpenCode caller does not resolve one unique native Agent binding".into()
+    })
 }
 fn role_handled(messages: &[JsonValue], token: &str, role: &str, native: &NativeCall) -> bool {
     if !tools(messages).any(|tool| current_call(tool, native)) {
@@ -792,6 +857,15 @@ pub(super) fn project_contacts(
     members: &mut [JsonValue],
     caller: &ContactsCaller,
 ) {
+    project_contacts_with_executable(repo, members, caller, executable);
+}
+
+fn project_contacts_with_executable(
+    repo: &RepoRuntime,
+    members: &mut [JsonValue],
+    caller: &ContactsCaller,
+    executable_for_pid: impl Fn(u32) -> Option<PathBuf>,
+) {
     for member in members {
         if member["provider"] != "opencode" {
             continue;
@@ -825,7 +899,7 @@ pub(super) fn project_contacts(
                 && !matches!(caller, ContactsCaller::Other)
                 && !matches!(caller,ContactsCaller::OpenCode(own) if own == &agent.session)
             {
-                let native_executable = executable(host.pid())
+                let native_executable = executable_for_pid(host.pid())
                     .filter(|path| provider_for_executable(path) == Some(SessionProvider::OpenCode))
                     .ok_or("Original OpenCode executable is unknown")?;
                 let role =
@@ -836,11 +910,15 @@ pub(super) fn project_contacts(
                 {
                     return Err("OpenCode role Markdown differs from its current Plan head".into());
                 }
+                let model = host
+                    .configured_role_model(&repo.authoritative_repo_root(), role.index)
+                    .map_err(native_error)?;
                 member["delivery"] = host
                     .delivery(
                         &session,
                         &crate::team_remote::opencode_host::message_id(),
                         &native_executable,
+                        model.as_ref(),
                     )
                     .map_err(native_error)?;
             }

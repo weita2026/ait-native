@@ -1,6 +1,9 @@
 use super::*;
 use std::io::Read;
 
+mod retained_receipts;
+use retained_receipts::RetainedPublication;
+
 pub const FAMILY_RELEASE_PROFILE: &str = "family";
 pub(super) const FAMILY_RELEASE_MANIFEST_PATH: &str = "ait-release-family.json";
 pub(super) const FAMILY_RELEASE_MANIFEST_CONTRACT: &str = "ait.release.family/v3";
@@ -172,10 +175,11 @@ impl FamilyArtifactRequirement {
 
 impl FamilyComponentRequirement {
     fn to_json(&self) -> JsonValue {
+        let source_commit = crate::commit_identity::public_commit_id(&self.source_snapshot);
         json!({
             "id": self.id,
             "source_repository": self.source_repository,
-            "source_snapshot": self.source_snapshot,
+            "source_commit": source_commit.as_ref(),
             "ecosystem": self.ecosystem,
             "license": self.license,
             "version_scheme": self.version_scheme,
@@ -333,8 +337,25 @@ fn family_distribution_identity(
     Ok(text)
 }
 
-fn family_snapshot_id(value: Option<&JsonValue>, context: &str) -> Result<String, String> {
+fn family_snapshot_id_with_mode(
+    value: Option<&JsonValue>,
+    context: &str,
+    canonical_cmt_only: bool,
+) -> Result<String, String> {
     let text = family_text(value, context)?;
+    if canonical_cmt_only {
+        let valid_cmt = text.strip_prefix("CMT-").is_some_and(|suffix| {
+            suffix.len() == 12
+                && suffix
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'A'..=b'F'))
+        });
+        if !valid_cmt {
+            return Err(format!(
+                "{context} must use canonical CMT-[0-9A-F]{{12}} commit identity, got {text:?}."
+            ));
+        }
+    }
     let text = crate::commit_identity::native_commit_id(&text)?;
     let suffix = text.strip_prefix("SNP-").unwrap_or_default();
     if suffix.len() < 12
@@ -346,6 +367,185 @@ fn family_snapshot_id(value: Option<&JsonValue>, context: &str) -> Result<String
         ));
     }
     Ok(text)
+}
+
+pub(super) fn family_commit_field(
+    object: &JsonMap<String, JsonValue>,
+    context: &str,
+    canonical_key: &str,
+    legacy_key: &str,
+) -> Result<String, String> {
+    let canonical = match object.get(canonical_key) {
+        Some(value) => Some(family_snapshot_id_with_mode(
+            Some(value),
+            &format!("{context}.{canonical_key}"),
+            true,
+        )?),
+        None => None,
+    };
+    let legacy = match object.get(legacy_key) {
+        Some(value) => Some(family_snapshot_id_with_mode(
+            Some(value),
+            &format!("{context}.{legacy_key}"),
+            false,
+        )?),
+        None => None,
+    };
+    ait_core::commit_identity::resolve_commit_fields(
+        context,
+        canonical,
+        legacy,
+        canonical_key,
+        legacy_key,
+    )
+}
+
+pub(super) fn family_record_commit(record: &JsonValue) -> Result<String, String> {
+    family_commit_field(
+        family_object(record, "Family record")?,
+        "Family record",
+        "commit_id",
+        "snapshot_id",
+    )
+}
+
+fn family_record_branch(record: &JsonValue) -> Result<String, String> {
+    let mut branch = None;
+    for field in ["branch", "line", "line_name"] {
+        if let Some(value) = record.get(field) {
+            let value = family_text(Some(value), &format!("Family record.{field}"))?;
+            if branch.as_ref().is_some_and(|expected| expected != &value) {
+                return Err("Family record has conflicting branch/line fields.".to_string());
+            }
+            branch = Some(value);
+        }
+    }
+    branch.ok_or_else(|| "Family record is missing branch.".to_string())
+}
+
+fn canonical_family_provenance(value: &JsonValue) -> Result<JsonValue, String> {
+    match value {
+        JsonValue::Array(values) => values
+            .iter()
+            .map(canonical_family_provenance)
+            .collect::<Result<Vec<_>, _>>()
+            .map(JsonValue::Array),
+        JsonValue::Object(object) => {
+            let mut result = object.clone();
+            for (canonical, legacy) in [
+                ("source_commit", "source_snapshot"),
+                ("coordinator_commit", "coordinator_snapshot"),
+            ] {
+                if object.contains_key(canonical) || object.contains_key(legacy) {
+                    let commit =
+                        family_commit_field(object, "Family provenance", canonical, legacy)?;
+                    result.remove(legacy);
+                    result.insert(
+                        canonical.to_string(),
+                        json!(crate::commit_identity::public_commit_id(&commit).as_ref()),
+                    );
+                }
+            }
+            for value in result.values_mut() {
+                *value = canonical_family_provenance(value)?;
+            }
+            Ok(JsonValue::Object(result))
+        }
+        _ => Ok(value.clone()),
+    }
+}
+
+fn canonical_family_record(record: &JsonValue) -> Result<JsonValue, String> {
+    let commit = family_record_commit(record)?;
+    let branch = family_record_branch(record)?;
+    let mut value = canonical_family_provenance(record)?;
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| "Family record must be an object.".to_string())?;
+    object.remove("snapshot_id");
+    object.remove("line");
+    object.remove("line_name");
+    object.insert(
+        "commit_id".to_string(),
+        json!(crate::commit_identity::public_commit_id(&commit).as_ref()),
+    );
+    object.insert("branch".to_string(), json!(branch));
+    if let Some(authority) = object
+        .get_mut("authority")
+        .and_then(JsonValue::as_object_mut)
+    {
+        if authority.get("source").and_then(JsonValue::as_str) == Some("selected_snapshot") {
+            authority.insert("source".to_string(), json!("selected_commit"));
+        }
+    }
+    Ok(value)
+}
+
+fn require_current_family_identity(record: &JsonValue) -> Result<(), String> {
+    let version = required_string_field(record, "version")?;
+    if current_package_description_required(&version)?
+        && (record.get("commit_id").is_none()
+            || record.get("branch").is_none()
+            || record.get("snapshot_id").is_some()
+            || record.get("line").is_some()
+            || record.get("line_name").is_some())
+    {
+        return Err(
+            "Current family records require canonical commit_id and branch fields.".to_string(),
+        );
+    }
+    family_record_commit(record)?;
+    family_record_branch(record)?;
+    Ok(())
+}
+
+fn validate_family_check_identity(
+    candidate: &JsonValue,
+    check: &JsonValue,
+    release_id: &str,
+) -> Result<(), String> {
+    require_current_family_identity(check)?;
+    let current =
+        current_package_description_required(&required_string_field(candidate, "version")?)?;
+    let family_matches = if current {
+        check.get("family") == candidate.get("family")
+    } else {
+        canonical_family_provenance(&check["family"])?
+            == canonical_family_provenance(&candidate["family"])?
+    };
+    if string_field(check, "contract").as_deref() != Some(FAMILY_RELEASE_CHECK_CONTRACT)
+        || string_field(check, "command").as_deref() != Some("release check")
+        || string_field(check, "status").as_deref() != Some("checked")
+        || check
+            .get("check_summary")
+            .and_then(|summary| string_field(summary, "decision"))
+            .as_deref()
+            != Some("pass")
+        || string_field(check, "release_id").as_deref() != Some(release_id)
+        || family_record_commit(check)? != family_record_commit(candidate)?
+        || family_record_branch(check)? != family_record_branch(candidate)?
+        || !family_matches
+        || [
+            "repo_name",
+            "version",
+            "channel",
+            "tag",
+            "manifest_hash",
+            "profile",
+            "family_manifest_sha256",
+        ]
+        .iter()
+        .any(|field| {
+            string_field(check, field).is_none()
+                || string_field(check, field) != string_field(candidate, field)
+        })
+    {
+        return Err(
+            "Family release check receipt does not match its immutable candidate identity."
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 fn family_relative_path(value: &str, context: &str) -> Result<String, String> {
@@ -475,6 +675,22 @@ pub(super) fn language_cli_bindings_required(version: &str) -> Result<bool, Stri
     Ok(major > 1 || (major == 1 && minor >= 2))
 }
 
+/// Families through 1.2.1, release candidates included, are published with
+/// frozen package descriptions; later families use the current description.
+pub(super) fn current_package_description_required(version: &str) -> Result<bool, String> {
+    let base = version
+        .rsplit_once("-rc.")
+        .map(|(base, _)| base)
+        .unwrap_or(version);
+    let numeric = |part: &str| part.parse::<u64>().ok();
+    let parts = stable_version_parts(base).and_then(|(major, minor, patch)| {
+        Some((numeric(major)?, numeric(minor)?, numeric(patch)?))
+    });
+    parts
+        .map(|parts| parts > (1, 2, 1))
+        .ok_or_else(|| format!("Family version {version:?} cannot select the package description."))
+}
+
 pub(super) fn is_exact_published_legacy_native_bundle_source(
     version: &str,
     channel: &str,
@@ -555,6 +771,34 @@ fn validate_native_product_bundle_contract(
         ));
     }
     Ok(())
+}
+
+fn validate_component_pep440_version(version: &str, channel: &str) -> Result<(), String> {
+    match channel {
+        "stable" if stable_version_parts(version).is_some() => Ok(()),
+        "stable" => Err(format!(
+            "Stable PEP 440 component version {version:?} must use canonical MAJOR.MINOR.PATCH syntax."
+        )),
+        "rc" => {
+            let Some((base, ordinal)) = version.rsplit_once("rc") else {
+                return Err(format!(
+                    "RC PEP 440 component version {version:?} must use canonical MAJOR.MINOR.PATCHrcN syntax."
+                ));
+            };
+            if base.ends_with('-')
+                || stable_version_parts(base).is_none()
+                || !canonical_numeric_identifier(ordinal)
+            {
+                return Err(format!(
+                    "RC PEP 440 component version {version:?} must use canonical MAJOR.MINOR.PATCHrcN syntax."
+                ));
+            }
+            Ok(())
+        }
+        _ => Err(format!(
+            "Release channel must be either \"rc\" or \"stable\", got {channel:?}."
+        )),
+    }
 }
 
 fn expected_pep440_version(family_version: &str, channel: &str) -> Result<String, String> {
@@ -1089,6 +1333,7 @@ fn parse_family_release_manifest(value: &JsonValue) -> Result<FamilyReleaseManif
             &[
                 "id",
                 "source_repository",
+                "source_commit",
                 "source_snapshot",
                 "ecosystem",
                 "license",
@@ -1109,20 +1354,31 @@ fn parse_family_release_manifest(value: &JsonValue) -> Result<FamilyReleaseManif
             &format!("{context}.version_scheme"),
         )?;
         let version = family_text(object.get("version"), &format!("{context}.version"))?;
-        let expected_version = match version_scheme.as_str() {
-            "family" => family.version.clone(),
-            "pep440" => expected_pep440_version(&family.version, &family.channel)?,
+        match version_scheme.as_str() {
+            "family" => {
+                if version != family.version {
+                    return Err(format!(
+                        "{context}.version {version:?} does not match the family mapping {:?} for family version {:?}.",
+                        family.version, family.version
+                    ));
+                }
+            }
+            "pep440" => {
+                let expected_version = expected_pep440_version(&family.version, &family.channel)?;
+                if version != expected_version {
+                    return Err(format!(
+                        "{context}.version {version:?} does not match the pep440 mapping {expected_version:?} for family version {:?}.",
+                        family.version
+                    ));
+                }
+            }
+            "component" => validate_family_version(&version, &family.channel)?,
+            "component_pep440" => validate_component_pep440_version(&version, &family.channel)?,
             _ => {
                 return Err(format!(
-                    "{context}.version_scheme must be either \"family\" or \"pep440\", got {version_scheme:?}."
+                    "{context}.version_scheme must be \"family\", \"pep440\", \"component\", or \"component_pep440\", got {version_scheme:?}."
                 ))
             }
-        };
-        if version != expected_version {
-            return Err(format!(
-                "{context}.version {version:?} does not match the {version_scheme} mapping {expected_version:?} for family version {:?}.",
-                family.version
-            ));
         }
         components.push(FamilyComponentRequirement {
             id,
@@ -1130,9 +1386,11 @@ fn parse_family_release_manifest(value: &JsonValue) -> Result<FamilyReleaseManif
                 object.get("source_repository"),
                 &format!("{context}.source_repository"),
             )?,
-            source_snapshot: family_snapshot_id(
-                object.get("source_snapshot"),
-                &format!("{context}.source_snapshot"),
+            source_snapshot: family_commit_field(
+                object,
+                &context,
+                "source_commit",
+                "source_snapshot",
             )?,
             ecosystem: family_identifier(object.get("ecosystem"), &format!("{context}.ecosystem"))?,
             license: family_spdx_expression(object.get("license"), &format!("{context}.license"))?,
@@ -1312,9 +1570,8 @@ fn family_candidate_record(
         "version": manifest.family.version,
         "channel": manifest.family.channel,
         "tag": manifest.family.tag,
-        "line": line_name.trim(),
-        "line_name": line_name.trim(),
-        "snapshot_id": snapshot_id,
+        "branch": line_name.trim(),
+        "commit_id": crate::commit_identity::public_commit_id(&snapshot_id).as_ref(),
         "manifest_hash": source_manifest_hash,
         "profile": FAMILY_RELEASE_PROFILE,
         "status": "candidate",
@@ -1328,7 +1585,7 @@ fn family_candidate_record(
         "artifacts": [],
         "dossier_path": format!("{release_dir}/{FAMILY_CANDIDATE_FILENAME}"),
         "authority": {
-            "source": "selected_snapshot",
+            "source": "selected_commit",
             "persistence": "portable_dist_dossier",
             "local_release_authority": "not_activated",
             "remote_release_authority": "not_activated",
@@ -1397,9 +1654,8 @@ fn family_candidate_record_from_public_source(
         "version": manifest.family.version,
         "channel": manifest.family.channel,
         "tag": manifest.family.tag,
-        "line": line_name.trim(),
-        "line_name": line_name.trim(),
-        "snapshot_id": authority.coordinator_snapshot,
+        "branch": line_name.trim(),
+        "commit_id": crate::commit_identity::public_commit_id(&authority.coordinator_snapshot).as_ref(),
         "manifest_hash": authority.coordinator_manifest_hash,
         "profile": FAMILY_RELEASE_PROFILE,
         "status": "candidate",
@@ -1413,7 +1669,7 @@ fn family_candidate_record_from_public_source(
         "artifacts": [],
         "dossier_path": format!("{release_dir}/{FAMILY_CANDIDATE_FILENAME}"),
         "authority": {
-            "source": "selected_snapshot",
+            "source": "selected_commit",
             "persistence": "portable_dist_dossier",
             "local_release_authority": "not_activated",
             "remote_release_authority": "not_activated",
@@ -1618,12 +1874,42 @@ fn public_git_source_authority(
         &mapping_bytes,
         "Public Git source mapping must contain valid JSON",
     )?;
+    let family_bytes = read_bounded_file(
+        &root.join(FAMILY_RELEASE_MANIFEST_PATH),
+        MAX_FAMILY_MANIFEST_BYTES,
+        "Public Git family manifest",
+    )?;
+    if string_field(&mapping, "family_manifest_sha256").as_deref()
+        != Some(sha256_hex(&family_bytes).as_str())
+    {
+        return Err(
+            "Public Git family manifest differs from ait-monorepo-source.json.".to_string(),
+        );
+    }
+    let family = parse_family_release_manifest(&parse_slice_value(
+        &family_bytes,
+        "Public Git family manifest must contain valid JSON",
+    )?)?;
+    let authority = public_git_mapping_authority(root, &mapping_bytes, &family)?;
+    Ok(Some((authority, family)))
+}
+
+fn public_git_mapping_authority(
+    root: PathBuf,
+    mapping_bytes: &[u8],
+    family: &FamilyReleaseManifest,
+) -> Result<PublicGitSourceAuthority, String> {
+    let mapping = parse_slice_value(
+        mapping_bytes,
+        "Public Git source mapping must contain valid JSON",
+    )?;
     let mapping_object = family_object(&mapping, "ait-monorepo-source.json")?;
     family_known_fields(
         mapping_object,
         &[
             "schema",
             "public_source_identity",
+            "coordinator_commit",
             "coordinator_snapshot",
             "coordinator_manifest_hash",
             "coordinator_created_at",
@@ -1666,25 +1952,15 @@ fn public_git_source_authority(
         return Err("Public Git source mapping contains an invalid lowercase SHA-256.".to_string());
     }
 
-    let family_path = root.join(FAMILY_RELEASE_MANIFEST_PATH);
-    let family_bytes = read_bounded_file(
-        &family_path,
-        MAX_FAMILY_MANIFEST_BYTES,
-        "Public Git family manifest",
+    let coordinator_snapshot = family_commit_field(
+        mapping_object,
+        "ait-monorepo-source.json",
+        "coordinator_commit",
+        "coordinator_snapshot",
     )?;
-    if sha256_hex(&family_bytes) != family_manifest_sha256 {
-        return Err(
-            "Public Git family manifest differs from ait-monorepo-source.json.".to_string(),
-        );
-    }
-    let family_value = parse_slice_value(
-        &family_bytes,
-        "Public Git family manifest must contain valid JSON",
-    )?;
-    let family = parse_family_release_manifest(&family_value)?;
     validate_native_product_bundle_contract(
-        &family,
-        &required_string_field(&mapping, "coordinator_snapshot")?,
+        family,
+        &coordinator_snapshot,
         &family_manifest_sha256,
     )?;
     if string_field(&mapping, "family_version").as_deref() != Some(family.family.version.as_str())
@@ -1747,6 +2023,7 @@ fn public_git_source_authority(
             object,
             &[
                 "source_repository",
+                "source_commit",
                 "source_snapshot",
                 "source_manifest_hash",
                 "source_snapshot_created_at",
@@ -1767,10 +2044,8 @@ fn public_git_source_authority(
         let (expected_snapshot, expected_license, expected_components) = expected_by_repository
             .get(&repository)
             .ok_or_else(|| format!("{context} names undeclared repository {repository:?}."))?;
-        let source_snapshot = family_snapshot_id(
-            row.get("source_snapshot"),
-            &format!("{context}.source_snapshot"),
-        )?;
+        let source_snapshot =
+            family_commit_field(object, &context, "source_commit", "source_snapshot")?;
         let source_manifest_hash = required_string_field(row, "source_manifest_hash")?;
         let source_snapshot_created_at = required_string_field(row, "source_snapshot_created_at")?;
         let path = family_relative_path(
@@ -1833,10 +2108,6 @@ fn public_git_source_authority(
         );
     }
 
-    let coordinator_snapshot = family_snapshot_id(
-        mapping.get("coordinator_snapshot"),
-        "ait-monorepo-source.json.coordinator_snapshot",
-    )?;
     let coordinator_manifest_hash = required_string_field(&mapping, "coordinator_manifest_hash")?;
     let coordinator_created_at = required_string_field(&mapping, "coordinator_created_at")?;
     let _core = subtrees.get("ait-core").ok_or_else(|| {
@@ -1848,18 +2119,15 @@ fn public_git_source_authority(
         return Err("Public Git coordinator evidence is invalid.".to_string());
     }
 
-    Ok(Some((
-        PublicGitSourceAuthority {
-            root,
-            mapping_sha256: sha256_hex(&mapping_bytes),
-            content_sha256,
-            coordinator_snapshot,
-            coordinator_manifest_hash,
-            coordinator_created_at,
-            subtrees,
-        },
-        family,
-    )))
+    Ok(PublicGitSourceAuthority {
+        root,
+        mapping_sha256: sha256_hex(mapping_bytes),
+        content_sha256,
+        coordinator_snapshot,
+        coordinator_manifest_hash,
+        coordinator_created_at,
+        subtrees,
+    })
 }
 
 fn write_json_once(path: &Path, payload: &JsonValue, context: &str) -> Result<(), String> {
@@ -1935,7 +2203,8 @@ fn load_family_candidate(
         ));
     }
     let version = required_string_field(&candidate, "version")?;
-    let line = required_string_field(&candidate, "line")?;
+    require_current_family_identity(&candidate)?;
+    let line = family_record_branch(&candidate)?;
     let channel = required_string_field(&candidate, "channel")?;
     let public_source = public_git_source_authority(repo, public_source_root)?;
     let expected = if let Some((authority, _)) = public_source {
@@ -1949,7 +2218,7 @@ fn load_family_candidate(
     } else {
         family_candidate_record(repo, &version, &line, Some(&channel))?
     };
-    if candidate != expected {
+    if canonical_family_record(&candidate)? != canonical_family_record(&expected)? {
         return Err(format!(
             "Family release candidate dossier {release_id} does not match its immutable Snapshot manifest."
         ));
@@ -2170,7 +2439,9 @@ fn validate_public_git_receipt_authority(
             "source",
             "public_source_identity",
             "git_commit",
+            "coordinator_commit",
             "coordinator_snapshot",
+            "source_commit",
             "source_snapshot",
             "source_manifest_hash",
             "source_mapping_path",
@@ -2189,13 +2460,23 @@ fn validate_public_git_receipt_authority(
         .get(receipt_repo)
         .ok_or_else(|| format!("Public Git receipt names unmapped repository {receipt_repo:?}."))?;
     let git_commit = required_string_field(source, "git_commit")?;
+    let receipt_coordinator = family_commit_field(
+        object,
+        "Public Git receipt authority",
+        "coordinator_commit",
+        "coordinator_snapshot",
+    )?;
+    let receipt_source_snapshot = family_commit_field(
+        object,
+        "Public Git receipt authority",
+        "source_commit",
+        "source_snapshot",
+    )?;
     if !valid_git_commit(&git_commit)
         || string_field(source, "source").as_deref() != Some("public_git_commit")
         || string_field(source, "public_source_identity").as_deref() != Some(PUBLIC_SOURCE_IDENTITY)
-        || string_field(source, "coordinator_snapshot").as_deref()
-            != Some(authority.coordinator_snapshot.as_str())
-        || string_field(source, "source_snapshot").as_deref()
-            != Some(subtree.source_snapshot.as_str())
+        || receipt_coordinator != authority.coordinator_snapshot
+        || receipt_source_snapshot != subtree.source_snapshot
         || string_field(source, "source_manifest_hash").as_deref()
             != Some(subtree.source_manifest_hash.as_str())
         || string_field(receipt, "manifest_hash").as_deref()
@@ -2282,6 +2563,12 @@ fn inspect_family_receipts(
         }
     }
     let (canonical_root, receipt_paths) = component_receipt_paths(receipts_root)?;
+    let retained_components = if public_authority.is_some() {
+        RetainedPublication::required_components(&manifest)?
+    } else {
+        BTreeSet::new()
+    };
+    let mut retained: Option<RetainedPublication> = None;
     let mut actual_keys = BTreeMap::<String, BTreeSet<(String, Option<String>)>>::new();
     let mut component_receipts = BTreeMap::<String, BTreeSet<String>>::new();
     let mut sources = Vec::new();
@@ -2334,21 +2621,54 @@ fn inspect_family_receipts(
         }
         let receipt_relative = receipt_relative_path(&canonical_root, &receipt_path)?;
         let receipt_repo = required_string_field(&receipt, "repo_name")?;
-        let receipt_snapshot = required_string_field(&receipt, "snapshot_id")?;
+        let receipt_snapshot = family_commit_field(
+            family_object(&receipt, "Component receipt")?,
+            &format!("Component receipt {receipt_relative}"),
+            "source_commit",
+            "snapshot_id",
+        )?;
         let receipt_version = required_string_field(&receipt, "version")?;
         let receipt_git_commit = match (&public_authority, contract.as_str()) {
             (Some(authority), PUBLIC_GIT_RELEASE_RECEIPT_CONTRACT) => {
-                let commit =
-                    validate_public_git_receipt_authority(&receipt, &receipt_repo, authority)?;
-                if let Some(expected) = &public_git_commit {
-                    if expected != &commit {
-                        return Err(
-                            "Public Git component receipts were built from different commits."
-                                .to_string(),
-                        );
+                let current_mapping = receipt
+                    .get("authority")
+                    .and_then(|a| string_field(a, "source_mapping_sha256"));
+                let published_component = receipt.get("artifacts").and_then(JsonValue::as_array)
+                    .is_some_and(|artifacts| artifacts.iter().any(|artifact| {
+                        string_field(artifact, "role").as_deref() == Some("component-artifact")
+                            && string_field(artifact, "component").is_some_and(|id| retained_components.contains(&id))
+                    }));
+                let retained_origin = published_component
+                    || current_mapping.as_deref() != Some(authority.mapping_sha256.as_str());
+                let commit = if retained_origin {
+                    if retained.is_none() {
+                        retained = RetainedPublication::load(&canonical_root)?;
                     }
+                    retained
+                        .as_ref()
+                        .ok_or("Receipt from another source requires its prior frozen manifest and source map beside receipts/.")?
+                        .validate(
+                            &receipt,
+                            &receipt_bytes,
+                            &receipt_relative,
+                            &receipt_repo,
+                            &manifest,
+                            authority,
+                        )?
                 } else {
-                    public_git_commit = Some(commit.clone());
+                    validate_public_git_receipt_authority(&receipt, &receipt_repo, authority)?
+                };
+                if !retained_origin {
+                    if let Some(expected) = &public_git_commit {
+                        if expected != &commit {
+                            return Err(
+                                "Public Git component receipts were built from different commits."
+                                    .to_string(),
+                            );
+                        }
+                    } else {
+                        public_git_commit = Some(commit.clone());
+                    }
                 }
                 Some(commit)
             }
@@ -2643,7 +2963,7 @@ fn inspect_family_receipts(
             "sha256": sha256_hex(&receipt_bytes),
             "contract": contract,
             "repo_name": receipt_repo,
-            "snapshot_id": receipt_snapshot,
+            "source_commit": crate::commit_identity::public_commit_id(&receipt_snapshot).as_ref(),
             "version": receipt_version,
             "components": receipt_components,
             "git_commit": receipt_git_commit,
@@ -2723,7 +3043,7 @@ fn inspect_family_receipts(
             json!({
                 "role": "license-material",
                 "source_repository": material.source_repository,
-                "source_snapshot": material.source_snapshot,
+                "source_commit": crate::commit_identity::public_commit_id(&material.source_snapshot),
                 "material_role": material.role,
                 "declared_path": material.declared_path,
                 "sha256": material.sha256,
@@ -2800,7 +3120,7 @@ fn inspect_family_receipts(
     if let (Some(authority), Some(git_commit)) = (&public_authority, &public_git_commit) {
         checks.push(check_result(
             "public_git_source_authority",
-            "Every component receipt binds the same validated public Git source commit",
+            "Every component receipt binds current or unchanged published source authority",
             "pass",
             format!(
                 "Verified commit {git_commit}, mapping SHA-256 {}, and coordinator Snapshot {}.",
@@ -2818,8 +3138,8 @@ fn inspect_family_receipts(
         "version": manifest.family.version,
         "channel": manifest.family.channel,
         "tag": manifest.family.tag,
-        "line": required_string_field(candidate, "line")?,
-        "snapshot_id": required_string_field(candidate, "snapshot_id")?,
+        "branch": family_record_branch(candidate)?,
+        "commit_id": crate::commit_identity::public_commit_id(&family_record_commit(candidate)?).as_ref(),
         "manifest_hash": required_string_field(candidate, "manifest_hash")?,
         "profile": FAMILY_RELEASE_PROFILE,
         "status": "checked",
@@ -3027,9 +3347,17 @@ fn family_source_publication_requirements(candidate: &JsonValue) -> Result<JsonV
         .ok_or_else(|| "Family candidate is missing components.".to_string())?;
     let mut repositories = BTreeMap::<String, (String, String, BTreeSet<String>)>::new();
     for component in components {
+        let component_obj = component
+            .as_object()
+            .ok_or_else(|| "Family candidate component must be an object.".to_string())?;
         let component_id = required_string_field(component, "id")?;
         let repository = required_string_field(component, "source_repository")?;
-        let snapshot = required_string_field(component, "source_snapshot")?;
+        let snapshot = family_commit_field(
+            component_obj,
+            "Family candidate component",
+            "source_commit",
+            "source_snapshot",
+        )?;
         let license = required_string_field(component, "license")?;
         match repositories.get_mut(&repository) {
             Some((bound_snapshot, bound_license, component_ids)) => {
@@ -3060,9 +3388,10 @@ fn family_source_publication_requirements(candidate: &JsonValue) -> Result<JsonV
             let (path, transforms) = subtree_by_repository.remove(&repository).ok_or_else(|| {
                 format!("Family public source contract is missing subtree {repository:?}.")
             })?;
+            let source_commit = crate::commit_identity::public_commit_id(&snapshot);
             Ok(json!({
                 "source_repository": repository,
-                "source_snapshot": snapshot,
+                "source_commit": source_commit.as_ref(),
                 "path": path,
                 "license": license,
                 "components": components,
@@ -3075,7 +3404,7 @@ fn family_source_publication_requirements(candidate: &JsonValue) -> Result<JsonV
         })
         .collect::<Result<Vec<_>, String>>()?;
     let public_source_url = format!("https://github.com/{github_identity}/tree/{tag}");
-    Ok(json!({
+    let mut publication = json!({
         "status": "required_unverified",
         "publication_order": "all_source_before_any_binary_endpoint",
         "binary_publication_allowed": false,
@@ -3100,7 +3429,14 @@ fn family_source_publication_requirements(candidate: &JsonValue) -> Result<JsonV
             ],
             "status": "required_unverified",
         }],
-    }))
+    });
+    if candidate.get("commit_id").is_some() {
+        publication["coordinator_commit"] = json!(crate::commit_identity::public_commit_id(
+            &family_record_commit(candidate)?
+        )
+        .as_ref());
+    }
+    Ok(publication)
 }
 
 fn reject_symlink_components(root: &Path, relative: &str, context: &str) -> Result<(), String> {
@@ -3194,6 +3530,101 @@ fn unpromoted_family_state(candidate: &JsonValue) -> Result<JsonValue, String> {
     }))
 }
 
+fn validate_frozen_receipt_evidence(
+    manifest: &JsonValue,
+    family: &FamilyReleaseManifest,
+) -> Result<(), String> {
+    let rows = manifest["component_receipts"]
+        .as_array()
+        .ok_or("Frozen family lacks receipt evidence")?;
+    if rows.is_empty() || rows.len() > MAX_RECEIPTS {
+        return Err("Frozen receipt evidence count is invalid.".to_string());
+    }
+    let current = current_package_description_required(&family.family.version)?;
+    let mut receipts = BTreeMap::new();
+    for row in rows {
+        let object = family_object(row, "Frozen receipt evidence")?;
+        family_known_fields(
+            object,
+            &[
+                "path",
+                "sha256",
+                "contract",
+                "repo_name",
+                "source_commit",
+                "snapshot_id",
+                "version",
+                "components",
+                "git_commit",
+            ],
+            "Frozen receipt evidence",
+        )?;
+        let path =
+            family_relative_path(&required_string_field(row, "path")?, "Frozen receipt path")?;
+        let commit = family_commit_field(
+            object,
+            "Frozen receipt evidence",
+            "source_commit",
+            "snapshot_id",
+        )?;
+        if current && (row.get("source_commit").is_none() || row.get("snapshot_id").is_some()) {
+            return Err("Current frozen receipt evidence requires source_commit.".to_string());
+        }
+        let components = family_string_array(
+            row.get("components"),
+            "Frozen receipt components",
+            MAX_FAMILY_COMPONENTS,
+            false,
+        )?;
+        let repo = required_string_field(row, "repo_name")?;
+        let version = required_string_field(row, "version")?;
+        let contract = required_string_field(row, "contract")?;
+        if !valid_sha256_lower(&required_string_field(row, "sha256")?)
+            || !matches!(
+                contract.as_str(),
+                GENERIC_RELEASE_RECEIPT_CONTRACT | PUBLIC_GIT_RELEASE_RECEIPT_CONTRACT
+            )
+            || (contract == PUBLIC_GIT_RELEASE_RECEIPT_CONTRACT
+                && !string_field(row, "git_commit").is_some_and(|git| valid_git_commit(&git)))
+        {
+            return Err("Frozen receipt digest or build identity is invalid.".to_string());
+        }
+        for id in &components {
+            let component = family
+                .components
+                .iter()
+                .find(|c| c.id == *id)
+                .ok_or("Frozen receipt names an undeclared component")?;
+            if component.source_repository != repo
+                || component.source_snapshot != commit
+                || component.version != version
+            {
+                return Err(
+                    "Frozen receipt CMT, repository or version differs from the family BOM."
+                        .to_string(),
+                );
+            }
+        }
+        if receipts.insert(path, components).is_some() {
+            return Err("Frozen receipt evidence contains duplicate paths.".to_string());
+        }
+    }
+    let artifacts = manifest["artifacts"]
+        .as_array()
+        .ok_or("Frozen family lacks artifacts")?;
+    for artifact in artifacts {
+        let receipt = required_string_field(artifact, "source_receipt")?;
+        let component = required_string_field(artifact, "component")?;
+        if !receipts
+            .get(&receipt)
+            .is_some_and(|ids| ids.contains(&component))
+        {
+            return Err("Frozen artifact differs from its component receipt evidence.".to_string());
+        }
+    }
+    Ok(())
+}
+
 fn validate_frozen_family_manifest(
     candidate: &JsonValue,
     release_id: &str,
@@ -3202,6 +3633,7 @@ fn validate_frozen_family_manifest(
     manifest_bytes: &[u8],
     checksums: &BTreeMap<String, String>,
 ) -> Result<(Vec<JsonValue>, Vec<JsonValue>), String> {
+    require_current_family_identity(manifest)?;
     if string_field(manifest, "contract").as_deref()
         != Some(FAMILY_RELEASE_FROZEN_MANIFEST_CONTRACT)
         || string_field(manifest, "release_id").as_deref() != Some(release_id)
@@ -3209,15 +3641,17 @@ fn validate_frozen_family_manifest(
         || string_field(manifest, "version") != string_field(candidate, "version")
         || string_field(manifest, "channel") != string_field(candidate, "channel")
         || string_field(manifest, "tag") != string_field(candidate, "tag")
-        || string_field(manifest, "line") != string_field(candidate, "line")
-        || string_field(manifest, "snapshot_id") != string_field(candidate, "snapshot_id")
+        || family_record_branch(manifest)? != family_record_branch(candidate)?
+        || family_record_commit(manifest)? != family_record_commit(candidate)?
         || string_field(manifest, "source_manifest_hash")
             != string_field(candidate, "manifest_hash")
         || string_field(manifest, "family_manifest_sha256")
             != string_field(candidate, "family_manifest_sha256")
-        || manifest.get("family") != candidate.get("family")
+        || canonical_family_provenance(&manifest["family"])?
+            != canonical_family_provenance(&candidate["family"])?
         || string_field(manifest, "built_at") != string_field(candidate, "created_at")
-        || manifest.get("promotion") != Some(&unpromoted_family_state(candidate)?)
+        || canonical_family_provenance(&manifest["promotion"])?
+            != unpromoted_family_state(candidate)?
     {
         return Err("Frozen family manifest does not match its immutable candidate.".to_string());
     }
@@ -3226,6 +3660,7 @@ fn validate_frozen_family_manifest(
         .get("family")
         .ok_or_else(|| "Family candidate is missing its manifest definition.".to_string())?;
     let family = parse_family_release_manifest(definition)?;
+    validate_frozen_receipt_evidence(manifest, &family)?;
     let expected_components = family
         .components
         .iter()
@@ -3397,6 +3832,7 @@ fn validate_frozen_family_manifest(
             &[
                 "role",
                 "source_repository",
+                "source_commit",
                 "source_snapshot",
                 "material_role",
                 "declared_path",
@@ -3418,10 +3854,8 @@ fn validate_frozen_family_manifest(
         let expected_snapshot = expected_repositories
             .get(&source_repository)
             .ok_or_else(|| format!("{context} names an undeclared source repository."))?;
-        let source_snapshot = family_snapshot_id(
-            material.get("source_snapshot"),
-            &format!("{context}.source_snapshot"),
-        )?;
+        let source_snapshot =
+            family_commit_field(object, &context, "source_commit", "source_snapshot")?;
         if &source_snapshot != expected_snapshot {
             return Err(format!(
                 "{context} source Snapshot differs from the family component authority."
@@ -3651,18 +4085,8 @@ fn validate_family_build(
         &check_bytes,
         "Family release check receipt must contain valid JSON",
     )?;
-    if string_field(&check, "contract").as_deref() != Some(FAMILY_RELEASE_CHECK_CONTRACT)
-        || string_field(&check, "release_id").as_deref() != Some(release_id)
-        || check
-            .get("check_summary")
-            .and_then(|summary| summary.get("decision"))
-            .and_then(JsonValue::as_str)
-            != Some("pass")
-    {
-        return Err(
-            "Family release check receipt is not passing or has an invalid identity.".to_string(),
-        );
-    }
+    validate_family_check_identity(&candidate, &check, release_id)?;
+    require_current_family_identity(&build)?;
     let expected_manifest_path = format!("{final_prefix}/{FAMILY_FROZEN_MANIFEST_FILENAME}");
     let expected_checksum_path = format!("{final_prefix}/{FAMILY_CHECKSUM_FILENAME}");
     if string_field(&build, "contract").as_deref() != Some(FAMILY_RELEASE_BUILD_CONTRACT)
@@ -3672,14 +4096,15 @@ fn validate_family_build(
         || string_field(&build, "version") != string_field(&candidate, "version")
         || string_field(&build, "channel") != string_field(&candidate, "channel")
         || string_field(&build, "tag") != string_field(&candidate, "tag")
-        || string_field(&build, "line") != string_field(&candidate, "line")
-        || string_field(&build, "snapshot_id") != string_field(&candidate, "snapshot_id")
+        || family_record_branch(&build)? != family_record_branch(&candidate)?
+        || family_record_commit(&build)? != family_record_commit(&candidate)?
         || string_field(&build, "manifest_hash") != string_field(&candidate, "manifest_hash")
         || string_field(&build, "profile").as_deref() != Some(FAMILY_RELEASE_PROFILE)
         || string_field(&build, "status").as_deref() != Some("built")
         || string_field(&build, "family_manifest_sha256")
             != string_field(&candidate, "family_manifest_sha256")
-        || build.get("family") != candidate.get("family")
+        || canonical_family_provenance(&build["family"])?
+            != canonical_family_provenance(&candidate["family"])?
         || build.get("checks") != check.get("checks")
         || build.get("check_summary") != check.get("check_summary")
         || build.get("component_receipts") != manifest.get("component_receipts")
@@ -3688,7 +4113,7 @@ fn validate_family_build(
         || string_field(&build, "frozen_manifest_path").as_deref()
             != Some(expected_manifest_path.as_str())
         || string_field(&build, "checksum_path").as_deref() != Some(expected_checksum_path.as_str())
-        || build.get("promotion") != Some(&unpromoted_family_state(&candidate)?)
+        || canonical_family_provenance(&build["promotion"])? != unpromoted_family_state(&candidate)?
         || build.get("authority") != candidate.get("authority")
         || string_field(&build, "created_at") != string_field(&candidate, "created_at")
         || string_field(&build, "updated_at") != string_field(&candidate, "created_at")
@@ -3763,9 +4188,17 @@ fn validate_family_build(
                 string_field(artifact, "role").as_deref() == Some("license-material")
             })
             .map(|material| {
+                let material_obj = material.as_object().ok_or_else(|| {
+                    "Built family license material must be an object.".to_string()
+                })?;
                 Ok((
                     required_string_field(material, "source_repository")?,
-                    required_string_field(material, "source_snapshot")?,
+                    family_commit_field(
+                        material_obj,
+                        "Built family license material",
+                        "source_commit",
+                        "source_snapshot",
+                    )?,
                     required_string_field(material, "material_role")?,
                     required_string_field(material, "declared_path")?,
                     required_string_field(material, "sha256")?,
@@ -3885,7 +4318,7 @@ pub fn family_release_build(
         frozen_license_material.push(json!({
             "role": "license-material",
             "source_repository": source.source_repository,
-            "source_snapshot": source.source_snapshot,
+            "source_commit": crate::commit_identity::public_commit_id(&source.source_snapshot),
             "material_role": source.role,
             "declared_path": source.declared_path,
             "path": frozen_relative_path(&destination, staging_root)?,
@@ -3913,8 +4346,8 @@ pub fn family_release_build(
         "version": required_string_field(&candidate, "version")?,
         "channel": required_string_field(&candidate, "channel")?,
         "tag": required_string_field(&candidate, "tag")?,
-        "line": required_string_field(&candidate, "line")?,
-        "snapshot_id": required_string_field(&candidate, "snapshot_id")?,
+        "branch": family_record_branch(&candidate)?,
+        "commit_id": crate::commit_identity::public_commit_id(&family_record_commit(&candidate)?).as_ref(),
         "source_manifest_hash": required_string_field(&candidate, "manifest_hash")?,
         "family_manifest_sha256": required_string_field(&candidate, "family_manifest_sha256")?,
         "family": family,
@@ -4033,8 +4466,8 @@ pub fn family_release_build(
         "version": required_string_field(&candidate, "version")?,
         "channel": required_string_field(&candidate, "channel")?,
         "tag": required_string_field(&candidate, "tag")?,
-        "line": required_string_field(&candidate, "line")?,
-        "snapshot_id": required_string_field(&candidate, "snapshot_id")?,
+        "branch": family_record_branch(&candidate)?,
+        "commit_id": crate::commit_identity::public_commit_id(&family_record_commit(&candidate)?).as_ref(),
         "manifest_hash": required_string_field(&candidate, "manifest_hash")?,
         "profile": FAMILY_RELEASE_PROFILE,
         "status": "built",
@@ -4085,8 +4518,8 @@ fn family_promotion_record(
         "version": version,
         "channel": channel,
         "tag": tag,
-        "line": required_string_field(candidate, "line")?,
-        "snapshot_id": required_string_field(candidate, "snapshot_id")?,
+        "branch": family_record_branch(candidate)?,
+        "commit_id": crate::commit_identity::public_commit_id(&family_record_commit(candidate)?).as_ref(),
         "manifest_hash": required_string_field(candidate, "manifest_hash")?,
         "profile": FAMILY_RELEASE_PROFILE,
         "status": "ready_for_protected_ci",
@@ -4124,6 +4557,29 @@ fn family_promotion_record(
     }))
 }
 
+fn validate_family_promotion_identity(
+    candidate: &JsonValue,
+    build: &JsonValue,
+    release_id: &str,
+    promotion: &JsonValue,
+) -> Result<(), String> {
+    require_current_family_identity(promotion)?;
+    let expected = family_promotion_record(candidate, build, release_id)?;
+    let current =
+        current_package_description_required(&required_string_field(candidate, "version")?)?;
+    let matches = if current {
+        promotion == &expected
+    } else {
+        canonical_family_record(promotion)? == canonical_family_record(&expected)?
+    };
+    if !matches {
+        return Err(
+            "Family promotion handoff does not match its verified frozen build.".to_string(),
+        );
+    }
+    Ok(())
+}
+
 pub fn family_release_show(
     repo: &RepoRuntime,
     release_id: &str,
@@ -4141,11 +4597,7 @@ pub fn family_release_show(
         let promotion =
             parse_slice_value(&bytes, "Family promotion handoff must contain valid JSON")?;
         let build = validate_family_build(repo, release_id, None, public_source_root)?;
-        if promotion != family_promotion_record(&candidate, &build, release_id)? {
-            return Err(
-                "Family promotion handoff does not match its verified frozen build.".to_string(),
-            );
-        }
+        validate_family_promotion_identity(&candidate, &build, release_id, &promotion)?;
         return Ok(promotion);
     }
     let frozen_root = release_dir.join(FAMILY_FROZEN_DIRNAME);
@@ -4163,11 +4615,7 @@ pub fn family_release_show(
             &bytes,
             "Family release check receipt must contain valid JSON",
         )?;
-        if string_field(&check, "contract").as_deref() != Some(FAMILY_RELEASE_CHECK_CONTRACT)
-            || string_field(&check, "release_id").as_deref() != Some(release_id)
-        {
-            return Err("Family release check receipt has an invalid identity.".to_string());
-        }
+        validate_family_check_identity(&candidate, &check, release_id)?;
         return Ok(check);
     }
     Ok(candidate)
@@ -4203,6 +4651,92 @@ pub fn family_release_publish_error(release_id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn historical_dossier(name: &str) -> JsonValue {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/historical_1_2_1_dossier")
+            .join(format!("{name}.json"));
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn historical_promoted_dossier_keeps_identity_aliases_and_other_fields_exact() {
+        let candidate = historical_dossier("candidate");
+        let build = historical_dossier("build");
+        let promotion = historical_dossier("promotion");
+        let id = required_string_field(&candidate, "release_id").unwrap();
+        validate_family_promotion_identity(&candidate, &build, &id, &promotion).unwrap();
+        for changed in [
+            {
+                let mut value = promotion.clone();
+                value["snapshot_id"] = json!("SNP-FFFFFFFFFFFF");
+                value
+            },
+            {
+                let mut value = promotion.clone();
+                value["line"] = json!("other");
+                value
+            },
+            {
+                let mut value = promotion.clone();
+                value["source_publication"]["requirements"][0]["subtrees"][0]["source_snapshot"] =
+                    json!("SNP-FFFFFFFFFFFF");
+                value
+            },
+            {
+                let mut value = promotion.clone();
+                value["mutation"]["registry_write"] = json!(true);
+                value
+            },
+            {
+                let mut value = promotion.clone();
+                value["artifacts"][0]["sha256"] = json!("0".repeat(64));
+                value
+            },
+        ] {
+            assert!(validate_family_promotion_identity(&candidate, &build, &id, &changed).is_err());
+        }
+    }
+
+    #[test]
+    fn historical_check_identity_uses_the_same_candidate_validation() {
+        let candidate = historical_dossier("candidate");
+        let check = historical_dossier("check");
+        let id = required_string_field(&candidate, "release_id").unwrap();
+        validate_family_check_identity(&candidate, &check, &id).unwrap();
+        for (field, value) in [
+            ("snapshot_id", "SNP-FFFFFFFFFFFF"),
+            ("line", "other"),
+            ("version", "9.9.9"),
+        ] {
+            let mut changed = check.clone();
+            changed[field] = json!(value);
+            assert!(validate_family_check_identity(&candidate, &changed, &id).is_err());
+        }
+        for field in ["snapshot_id", "line"] {
+            let mut changed = check.clone();
+            changed.as_object_mut().unwrap().remove(field);
+            assert!(validate_family_check_identity(&candidate, &changed, &id).is_err());
+        }
+    }
+
+    #[test]
+    fn canonical_family_identity_rejects_conflicts_and_keeps_historical_reads() {
+        let legacy = json!({"version": "1.2.1", "line": "main", "line_name": "main", "snapshot_id": "SNP-111111111111"});
+        require_current_family_identity(&legacy).unwrap();
+        let canonical = canonical_family_record(&legacy).unwrap();
+        assert_eq!(canonical["commit_id"], "CMT-111111111111");
+        assert_eq!(canonical["branch"], "main");
+        let mut current = canonical.clone();
+        current["version"] = json!(env!("CARGO_PKG_VERSION"));
+        require_current_family_identity(&current).unwrap();
+        current["snapshot_id"] = json!("SNP-FFFFFFFFFFFF");
+        assert!(family_record_commit(&current).is_err());
+        assert!(require_current_family_identity(&current).is_err());
+        let mut conflict = legacy.clone();
+        conflict["branch"] = json!("other");
+        assert!(family_record_branch(&conflict).is_err());
+    }
 
     fn fixture_public_source() -> JsonValue {
         json!({
@@ -4613,5 +5147,79 @@ mod tests {
             routes["winget"]["community_manifest_submission"],
             json!(true)
         );
+    }
+
+    #[test]
+    fn family_manifest_accepts_component_bom_versions_and_canonical_source_commit_rejecting_conflicts(
+    ) {
+        let version = env!("CARGO_PKG_VERSION").split('-').next().unwrap();
+        let rc = format!("{version}-rc.1");
+        let pep_rc = format!("{version}rc1");
+        let mut mixed = manifest(version, "stable", "1.2.1");
+        mixed["components"][0]["source_commit"] = json!("CMT-0123456789AB");
+        mixed["components"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("source_snapshot");
+        mixed["components"][0]["version_scheme"] = json!("component");
+        mixed["components"][0]["version"] = json!(version);
+        mixed["components"][1]["source_commit"] = json!("CMT-ABCDEF012345");
+        mixed["components"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("source_snapshot");
+        mixed["components"][1]["version_scheme"] = json!("component_pep440");
+        mixed["components"][1]["version"] = json!("1.2.1");
+        let parsed = parse_family_release_manifest(&mixed).unwrap();
+        assert_eq!(parsed.components[0].version, version);
+        assert_eq!(parsed.components[1].version, "1.2.1");
+        let rendered = parsed.to_json();
+        assert_eq!(
+            rendered["components"][0]["source_commit"],
+            json!("CMT-0123456789AB")
+        );
+        assert!(rendered["components"][0].get("source_snapshot").is_none());
+
+        let mut mixed_rc = manifest(&rc, "rc", "1.2.1rc1");
+        mixed_rc["components"][0]["version_scheme"] = json!("component");
+        mixed_rc["components"][0]["version"] = json!("1.2.1-rc.2");
+        mixed_rc["components"][1]["version_scheme"] = json!("component_pep440");
+        mixed_rc["components"][1]["version"] = json!("1.2.1rc1");
+        assert!(parse_family_release_manifest(&mixed_rc).is_ok());
+
+        for (scheme, bad_version, channel) in [
+            ("component", "1.2", "stable"),
+            ("component", "1.2.1-rc.1", "stable"),
+            ("component", "1.2.1", "rc"),
+            ("component_pep440", "1.2.1-rc.1", "rc"),
+            ("component_pep440", "1.2.1rc1", "stable"),
+            ("component_pep440", "1.2.1-rc1", "rc"),
+        ] {
+            let family_ver = if channel == "rc" { &rc } else { version };
+            let mut invalid = manifest(
+                family_ver,
+                channel,
+                if channel == "rc" { &pep_rc } else { version },
+            );
+            invalid["components"][1]["version_scheme"] = json!(scheme);
+            invalid["components"][1]["version"] = json!(bad_version);
+            assert!(
+                parse_family_release_manifest(&invalid).is_err(),
+                "{scheme} {bad_version} {channel}"
+            );
+        }
+
+        let mut conflicting_source = manifest(version, "stable", version);
+        conflicting_source["components"][0]["source_commit"] = json!("CMT-0123456789AB");
+        conflicting_source["components"][0]["source_snapshot"] = json!("SNP-AAAAAAAAAAAA");
+        assert!(parse_family_release_manifest(&conflicting_source).is_err());
+
+        let mut bad_cmt = manifest(version, "stable", version);
+        bad_cmt["components"][0]["source_commit"] = json!("SNP-0123456789AB");
+        bad_cmt["components"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("source_snapshot");
+        assert!(parse_family_release_manifest(&bad_cmt).is_err());
     }
 }

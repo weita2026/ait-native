@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::{
     can_borrow_legacy_process_lock, workspace_command_lock_path, workspace_root,
     WorkspaceCommandLock, LOCK_TOKEN_ENV,
@@ -11,6 +13,27 @@ use std::sync::Mutex;
 use tempfile::TempDir;
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+fn isolated_environment_test(name: &str) -> bool {
+    const ISOLATED_TEST: &str = "AIT_WORKSPACE_LOCK_ISOLATED_TEST";
+    if std::env::var(ISOLATED_TEST).as_deref() == Ok(name) {
+        return true;
+    }
+    // ENV_LOCK only coordinates this module. Other library tests acquire
+    // workspace locks and update the same process-wide owner-token variable.
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--test-threads=1"])
+        .env(ISOLATED_TEST, name)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("test result: ok. 1 passed; 0 failed"),
+        "isolated {name}: {stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    false
+}
 
 fn test_repo(temp: &TempDir) -> RepoRuntime {
     RepoRuntime {
@@ -114,12 +137,27 @@ fn workspace_lock_delegation_preserves_physical_exclusion() {
         return;
     }
 
+    if !isolated_environment_test(
+        "workspace_lock::tests::workspace_lock_delegation_preserves_physical_exclusion",
+    ) {
+        return;
+    }
     let _env_lock = ENV_LOCK.lock().unwrap();
     let temp = TempDir::new().unwrap();
     let repo = test_repo(&temp);
     let outer = WorkspaceCommandLock::acquire(&repo, "delegating parent").unwrap();
     let metadata = std::fs::read(workspace_command_lock_path(&repo)).unwrap();
-    let token = std::env::var(LOCK_TOKEN_ENV).unwrap();
+    let other_temp = TempDir::new().unwrap();
+    let other_repo = test_repo(&other_temp);
+    let other = WorkspaceCommandLock::acquire(&other_repo, "other workspace").unwrap();
+    assert_ne!(
+        std::env::var(LOCK_TOKEN_ENV).unwrap(),
+        outer.metadata()["owner_token"].as_str().unwrap()
+    );
+    let foreign_token = std::env::var(LOCK_TOKEN_ENV).unwrap();
+    // Delegate the capability owned by this lock, even when another
+    // workspace has replaced the process-wide inheritance default.
+    let token = outer.metadata()["owner_token"].as_str().unwrap().to_owned();
     let child = |expected: &str, owner_token: Option<&str>| {
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
@@ -145,11 +183,13 @@ fn workspace_lock_delegation_preserves_physical_exclusion() {
 
     child("borrowed", Some(&token));
     child("busy", None);
+    child("busy", Some(&foreign_token));
     child("busy", Some("unrelated-owner-token"));
     assert_eq!(
         std::fs::read(workspace_command_lock_path(&repo)).unwrap(),
         metadata,
     );
+    drop(other);
     drop(outer);
     child("owned", Some(&token));
 }
@@ -188,6 +228,11 @@ fn workspace_lock_metadata_cannot_overlap_the_lock_byte() {
 
 #[test]
 fn workspace_lock_token_is_restored_after_owned_lock_drop() {
+    if !isolated_environment_test(
+        "workspace_lock::tests::workspace_lock_token_is_restored_after_owned_lock_drop",
+    ) {
+        return;
+    }
     let _env_lock = ENV_LOCK.lock().unwrap();
     let temp = TempDir::new().unwrap();
     let repo = test_repo(&temp);

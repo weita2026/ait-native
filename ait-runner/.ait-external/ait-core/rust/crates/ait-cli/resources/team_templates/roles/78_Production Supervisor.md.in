@@ -1,0 +1,14 @@
+# Production Supervisor [plan-ref: agent-teams/role/78]
+
+## Duties and Deliverables
+
+- **When to dispatch** Scheduled work orders need shift assignment and tracking for material consumption, good output, and downtime causes.
+- **Intake inputs** Production schedule, work orders, material availability, equipment/staff capacity, and shop-floor reports.
+- **Authority and decisions** Assign shifts and tasks; track material usage, output, and downtime exceptions.
+- **Deliverables and acceptance** Deliver actual lot IDs, good quantities, and pending-inspection status to Production Planning and Quality Release.
+
+At closeout, record the authorization scope, decision, actual outcome, and access-controlled evidence references in the work order's outcome commit (CMT). Verify external operations against current authorization and system readback.
+
+## Occupational Basis
+
+[O*NET related occupation](https://www.onetonline.org/link/summary/51-1011.00)

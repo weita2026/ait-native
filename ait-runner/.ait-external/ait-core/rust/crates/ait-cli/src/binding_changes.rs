@@ -1,5 +1,4 @@
 //! Concrete Change and Patchset operations shared by terminal frontends.
-use crate::binding_services::{attach_automatic_reconciliation, workflow_payload_task_id};
 use crate::primitives::*;
 use crate::runtime::RepoRuntime;
 use crate::workspace_lock::run_locked_workspace_command;
@@ -137,25 +136,8 @@ pub fn close_change(
         scope.local,
         scope.remote_name.as_deref(),
     )?;
-    let automatic_scope = if repo.change_uses_local_scope(scope.local, scope.remote_name.as_deref())
-    {
-        AutomaticReconciliationScope::Local
-    } else {
-        AutomaticReconciliationScope::Remote(scope.remote_name.clone())
-    };
     run_locked_workspace_command(repo, "ait-cli change close", || {
-        let mut payload =
-            change_close(repo, &reference, scope.local, scope.remote_name.as_deref())?;
-        let task = workflow_payload_task_id(&payload);
-        let reconciliation = workflow_reconcile_automatic_best_effort(
-            repo,
-            automatic_scope,
-            task.as_deref(),
-            AutomaticReconciliationTrigger::ChangeTerminal,
-            None,
-        );
-        attach_automatic_reconciliation(&mut payload, reconciliation);
-        Ok(payload)
+        change_close(repo, &reference, scope.local, scope.remote_name.as_deref())
     })
 }
 

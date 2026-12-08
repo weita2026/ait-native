@@ -65,7 +65,7 @@ mod tests {
             "Review {owner} and [source] references",
             "{not a JSON value}",
             "\"quoted\" description",
-            "原始描述",
+            crate::test_text::text("patchset_summary"),
         ] {
             assert!(validate_patchset_summary(value).is_ok(), "{value}");
         }
@@ -73,6 +73,9 @@ mod tests {
         assert!(validate_patchset_summary(" \n\t").is_err());
         assert!(validate_patchset_summary(&"x".repeat(65535)).is_ok());
         assert!(validate_patchset_summary(&"x".repeat(65536)).is_err());
-        assert!(validate_patchset_summary(&"界".repeat(21846)).is_err());
+        assert!(validate_patchset_summary(
+            &crate::test_text::text("han_boundary_character").repeat(21846)
+        )
+        .is_err());
     }
 }

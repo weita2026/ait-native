@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 
 pub const METADATA_BEGIN: &[u8] = b"AIT_CLI_METADATA_V1_BEGIN\0";
 pub const METADATA_END: &[u8] = b"\0AIT_CLI_METADATA_V1_END";
+pub(crate) const CARGO_PKG_VERSION_PLACEHOLDER: &str = "$CARGO_PKG_VERSION";
 
 static EMBEDDED_METADATA: &str = concat!(
     "AIT_CLI_METADATA_V1_BEGIN\0",
@@ -37,6 +38,20 @@ fn validate(bytes: &[u8]) -> Result<JsonValue, String> {
     Ok(value)
 }
 
+pub(crate) fn resolve_version_placeholder(inventory: &mut JsonValue) {
+    if let Some(version) = inventory
+        .get_mut("controls")
+        .and_then(|controls| controls.get_mut("version"))
+        .and_then(|control| control.get_mut("result"))
+        .and_then(|result| result.get_mut("data"))
+        .and_then(|data| data.get_mut("version"))
+    {
+        if version.as_str() == Some(CARGO_PKG_VERSION_PLACEHOLDER) {
+            *version = ait_core::json_support::json!(env!("CARGO_PKG_VERSION"));
+        }
+    }
+}
+
 pub fn packaged_inventory() -> Result<JsonValue, String> {
     packaged_inventory_ref().cloned()
 }
@@ -45,7 +60,7 @@ pub(crate) fn packaged_inventory_ref() -> Result<&'static JsonValue, String> {
     static INVENTORY: std::sync::OnceLock<Result<JsonValue, String>> = std::sync::OnceLock::new();
     INVENTORY
         .get_or_init(|| {
-            let value = validate(embedded_metadata_bytes())?;
+            let mut value = validate(embedded_metadata_bytes())?;
             let expected = format!(
                 "{:x}",
                 Sha256::digest(include_bytes!("main_app/cli_args.rs"))
@@ -55,6 +70,7 @@ pub(crate) fn packaged_inventory_ref() -> Result<&'static JsonValue, String> {
                     "Packaged CLI metadata differs from the executable's parser source.".into(),
                 );
             }
+            resolve_version_placeholder(&mut value);
             Ok(value)
         })
         .as_ref()

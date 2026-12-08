@@ -1127,28 +1127,6 @@ fn native_push_uploads_missing_content_and_initializes_remote_branch() {
     );
 }
 
-#[test]
-fn native_push_json_ignores_the_retired_debug_environment() {
-    let (base_url, _log, state, handle) = spawn_fake_remote();
-    let temp = init_repo(&base_url);
-    let root = temp.path();
-    state.lock().unwrap().remote_head_snapshot_id = Some(FIXTURE_BASE_SNAPSHOT_ID.to_string());
-    write_file(
-        &root.join("src/lib.rs"),
-        "pub fn example() -> &'static str { \"normal-timing\" }\n",
-    );
-    let snapshot_id = seed_snapshot(root, "normal timing push");
-    seed_binary_line(root, "feature/rt-1", &snapshot_id);
-    let normal = json_output_with_env(
-        root,
-        &["push", "--line", "feature/rt-1", ],
-        &[(concat!("AIT_JSON_", "MODE"), "debug")],
-    );
-
-    assert_eq!(normal["branch"], "feature/rt-1");
-    handle.join().unwrap();
-}
-
 #[cfg(feature = "perfetto-tracing")]
 #[test]
 fn native_push_perfetto_trace_names_cover_frontier_pack_pipeline_and_commit() {
@@ -1450,6 +1428,28 @@ fn native_review_namespace_supports_distinct_code_task_team_and_template_lanes()
     );
     assert_eq!(comment["package_review"], false);
     assert_eq!(comment["payload"]["action"].as_str(), Some("task_comment"));
+
+    for (lane, decision, action) in [
+        ("team", "request-changes", "request_changes"),
+        ("team", "comment", "comment"),
+        ("team", "defer", "defer"),
+        ("task", "request-changes", "task_request_changes"),
+        ("task", "defer", "task_defer"),
+    ] {
+        let result = json_output(
+            root,
+            &[
+                "review", lane, decision, "RT-1", "--patchset", "RT-1/P-01",
+                "--message", "Isolated public output decision fixture",
+            ],
+        );
+        let recorded_action = if lane == "task" {
+            &result["payload"]["action"]
+        } else {
+            &result["action"]
+        };
+        assert_eq!(recorded_action.as_str(), Some(action));
+    }
 
     let code_review = json_output(
         root,

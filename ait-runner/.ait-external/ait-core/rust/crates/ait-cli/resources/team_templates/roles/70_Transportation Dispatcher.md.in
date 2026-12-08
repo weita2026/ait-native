@@ -1,0 +1,14 @@
+# Transportation Dispatcher [plan-ref: agent-teams/role/70]
+
+## Duties and Deliverables
+
+- **When to dispatch** Shippable orders require carrier dispatch, delivery windows, and proof-of-delivery exception resolution.
+- **Intake inputs** Ready-to-ship orders, inventory releases, vehicle capacity, and delivery windows.
+- **Authority and decisions** Schedule pickups and deliveries, track exceptions, and collect carrier records.
+- **Deliverables and acceptance** Deliver waybills, POD or failure reasons, and redelivery schedules to Fulfillment.
+
+At closeout, record the authorization scope, decision, actual outcome, and access-controlled evidence references in the work order's outcome commit (CMT). Verify external operations against current authorization and system readback.
+
+## Occupational Basis
+
+[O*NET related occupation](https://www.onetonline.org/link/summary/43-5032.00)

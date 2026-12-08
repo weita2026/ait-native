@@ -592,10 +592,9 @@ fn legacy_migration_rejects_unrepresentable_input_and_keeps_authority() {
 }
 
 #[test]
+#[ignore = "child process launched by the SIGKILL migration test"]
 fn legacy_migration_process_child() {
-    let Some(temp) = std::env::var_os("AIT_GIT_LEGACY_TEST_ROOT") else {
-        return;
-    };
+    let temp = std::env::var_os("AIT_GIT_LEGACY_TEST_ROOT").expect("migration fixture root");
     let temp = PathBuf::from(temp);
     let repo = RepoRuntime::discover_from_path(&temp.join("ait")).unwrap();
     migrate(&repo, &temp.join("generation"), true).unwrap();
@@ -624,7 +623,7 @@ fn legacy_migration_sigkill_replays_mapping_and_tag_archive_publication() {
         ("AIT_GIT_LEGACY_ARCHIVE_TEST_PAUSE", "archive-paused"),
     ] {
         let marker = temp.path().join(name);
-        let mut child = Child(Command::new(std::env::current_exe().unwrap()).args(["--exact","primitives::git_interop::native::migration::tests::legacy_migration_process_child","--nocapture"]).env("AIT_GIT_LEGACY_TEST_ROOT",temp.path()).env(env,&marker).stdin(Stdio::null()).spawn().unwrap());
+        let mut child = Child(Command::new(std::env::current_exe().unwrap()).args(["--ignored","--exact","primitives::git_interop::native::migration::tests::legacy_migration_process_child","--nocapture"]).env("AIT_GIT_LEGACY_TEST_ROOT",temp.path()).env(env,&marker).stdin(Stdio::null()).spawn().unwrap());
         for _ in 0..400 {
             if marker.exists() || child.0.try_wait().unwrap().is_some() {
                 break;

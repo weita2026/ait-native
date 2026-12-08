@@ -229,7 +229,7 @@ pub fn connect(executable: &Path) -> Result<Box<dyn NativeSessionHost>, SessionE
         Provider::OpenCode => crate::agent_teams::opencode_host_for_caller()
             .map(|host| Box::new(host) as Box<dyn NativeSessionHost>)
             .map_err(SessionError::Unknown),
-        Provider::Claude => Err(SessionError::Unsupported {
+        Provider::Claude | Provider::Gemini => Err(SessionError::Unsupported {
             provider,
             operation: Operation::Connect,
         }),

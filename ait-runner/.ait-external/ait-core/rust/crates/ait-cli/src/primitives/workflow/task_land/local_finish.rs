@@ -167,10 +167,7 @@ fn apply_locked(
                 // Presentation only: an unverified caller keeps the original
                 // diagnostic, and --message retains its existing semantics.
                 let reviewer = crate::agent_teams::enabled(repo)
-                    && crate::agent_teams::opencode_reviewer_name(repo, None)
-                        .ok()
-                        .flatten()
-                        .is_some();
+                    && crate::agent_teams::opencode_reviewer_role_present(repo);
                 dirty_finish_guidance(&task_id, reviewer)
             })?;
             automatic = Some(snapshot_create_for_reference(

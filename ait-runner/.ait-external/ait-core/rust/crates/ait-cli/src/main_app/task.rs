@@ -22,28 +22,6 @@ fn run_task(repo: RepoRuntime, command: TaskCommand) -> Result<ExitCode, String>
             emit_task_start_result(&payload, args.json, args.full)?;
             Ok(ExitCode::SUCCESS)
         }
-        TaskCommand::Quick(args) => {
-            let emit_human_progress = !args.json && std::io::stdout().is_terminal();
-            let mut emit_progress = crate::binding_services::emit_task_start_progress;
-            let payload = crate::binding_services::quick_task_with_target(
-                &repo,
-                &crate::binding_services::TaskQuickRequest {
-                    title: args.title.clone(),
-                    intent: args.intent.clone(),
-                    local: args.local,
-                    remote_name: args.remote.clone(),
-                    edit_root: args.edit_root.clone(),
-                },
-                args.target_branch.as_deref(),
-                emit_human_progress.then_some(&mut emit_progress),
-            )?;
-            if args.json {
-                emit_task_start_result(&payload, true, args.full)?;
-            } else {
-                println!("{}", crate::binding_output::format_task_quick(&payload)?);
-            }
-            Ok(ExitCode::SUCCESS)
-        }
         TaskCommand::List(args) => {
             let payload = task_list(&repo, args.local, args.remote.as_deref())?;
             if args.json {
@@ -173,11 +151,6 @@ pub(crate) fn task_abandon_service(
         return Ok(crate::binding_services::WorkflowOperationResult { payload, exit_code });
     }
     let use_local_scope = repo.task_uses_local_scope(scope.local, scope.remote_name.as_deref())?;
-    let automatic_scope = if use_local_scope {
-        AutomaticReconciliationScope::Local
-    } else {
-        AutomaticReconciliationScope::Remote(scope.remote_name.clone())
-    };
     let operation_repo = if use_local_scope {
         RepoRuntime::discover_from_path(&repo.authoritative_repo_root())?
     } else {
@@ -191,22 +164,7 @@ pub(crate) fn task_abandon_service(
         } else {
             crate::primitives::task_abandon
         };
-        let mut payload = abandon(repo, task_id, scope.local, scope.remote_name.as_deref())?;
-        let reconciliation = if use_local_scope && payload["closeout_status"] == "partial" {
-            json!({"status":"skipped","reason":"abandon_cleanup_incomplete","mutated":false})
-        } else if use_local_scope && payload["already_abandoned"] == true {
-            json!({"status":"skipped","reason":"already_abandoned_cleanup_only","mutated":false})
-        } else {
-            workflow_reconcile_automatic_best_effort(
-                &operation_repo,
-                automatic_scope,
-                Some(task_id),
-                AutomaticReconciliationTrigger::TaskTerminal,
-                None,
-            )
-        };
-        attach_automatic_reconciliation(&mut payload, reconciliation);
-        Ok(payload)
+        abandon(repo, task_id, scope.local, scope.remote_name.as_deref())
     };
     let payload = if use_local_scope {
         let _writer = crate::workspace_lock::WorkspaceCommandLock::try_acquire(

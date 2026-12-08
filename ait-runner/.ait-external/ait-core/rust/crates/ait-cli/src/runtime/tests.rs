@@ -2508,18 +2508,53 @@ fn change_scope_resolution_uses_change_default_and_explicit_solo_overrides() {
 }
 
 #[test]
-fn ai_code_review_identity_requires_native_binding_without_app_or_human_fallback() {
+fn ai_code_review_identity_uses_native_binding_or_user_name_fallback() {
+    use crate::agent_teams::VerifiedCaller;
+    use ait_core::agent_binary_db::{single_team, SessionProvider};
+
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     fs::create_dir_all(root.join(".ait")).unwrap();
+    fs::write(root.join(".ait/config.json"), r#"{"repo_name":"fixture"}"#).unwrap();
+    let unset = RepoRuntime::discover_from(root).unwrap();
+    assert_eq!(
+        unset.ai_code_review_reviewer_identity_for_caller(None),
+        None
+    );
+
     fs::write(
         root.join(".ait/config.json"),
         r#"{"repo_name":"fixture","user_name":"Alice Example","user_email":"alice@example.com"}"#,
     )
     .unwrap();
     let ctx = RepoRuntime::discover_from(root).unwrap();
-    let identity = ctx.ai_code_review_reviewer_identity();
-    assert_eq!(identity, None);
+    assert_eq!(
+        ctx.ai_code_review_reviewer_identity_for_caller(None)
+            .as_deref(),
+        Some("Alice Example")
+    );
+
+    let db = ctx.binary_db_stores::<1>().local_db();
+    single_team::ensure_pool(&db).unwrap();
+    let agents = single_team::read(&db).unwrap();
+    single_team::assign_for_executable(
+        &db,
+        2,
+        &agents[2],
+        1,
+        "22222222-2222-4222-8222-222222222222",
+        Path::new("agy"),
+    )
+    .unwrap();
+    let bound_caller = VerifiedCaller::synthetic(
+        SessionProvider::Gemini,
+        "22222222-2222-4222-8222-222222222222",
+    );
+    assert_eq!(
+        ctx.ai_code_review_reviewer_identity_for_caller(Some(&bound_caller))
+            .as_deref(),
+        Some(agents[2].name.as_str())
+    );
 }
 
 #[test]
@@ -2549,7 +2584,10 @@ fn remote_actor_identity_uses_only_the_effective_config_pair() {
     )
     .unwrap();
     let mut config = JsonMap::new();
-    config.insert("user_name".into(), json!(" Alice 名 "));
+    config.insert(
+        "user_name".into(),
+        json!(crate::test_text::text("actor_registration_input")),
+    );
     config.insert("user_email".into(), json!(" A@Example.test "));
     let mut runtime = RepoRuntime {
         root: temp.path().into(),
@@ -2558,7 +2596,10 @@ fn remote_actor_identity_uses_only_the_effective_config_pair() {
         worktree_config_path: None,
     };
     let identity = runtime.remote_actor_identity().unwrap();
-    assert_eq!(identity.user_name(), "Alice 名");
+    assert_eq!(
+        identity.user_name(),
+        crate::test_text::text("actor_registration_name")
+    );
     assert_eq!(identity.user_email(), "A@Example.test");
     runtime.config.remove("user_email");
     assert!(runtime

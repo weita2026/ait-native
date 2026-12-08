@@ -1,7 +1,4 @@
-use crate::binding_services::{
-    attach_automatic_reconciliation, run_automatic_reconciliation_locked,
-    task_land_automatic_trigger, validate_scope, workflow_payload_task_id,
-};
+use crate::binding_services::{validate_scope, workflow_payload_task_id};
 use ait_cli::auth_surface::{
     auth_bindings as auth_bindings_cmd, auth_grant as auth_grant_cmd,
     auth_whoami as auth_whoami_cmd, AuthGrantRequest, AuthRemoteRequest,
@@ -42,9 +39,8 @@ use ait_cli::primitives::{
     validate_workflow_expected_identity, workflow_finish_apply_guarded_with_reviewer,
     workflow_identity_payload, workflow_land_payload,
     workflow_ready_apply_guarded_with_ci_wait_hook, workflow_ready_payload,
-    workflow_reconcile_automatic_best_effort, workspace_dirty_diff, worktree_cleanup_candidates,
-    worktree_doctor, worktree_list, worktree_status, AutomaticReconciliationScope,
-    AutomaticReconciliationTrigger, DEFAULT_PUBLIC_SNAPSHOT_ANCESTRY_LIMIT,
+    workspace_dirty_diff, worktree_cleanup_candidates,
+    worktree_doctor, worktree_list, worktree_status, DEFAULT_PUBLIC_SNAPSHOT_ANCESTRY_LIMIT,
     DEFAULT_PUBLIC_SNAPSHOT_ANCESTRY_MAX_DEPTH,
 };
 

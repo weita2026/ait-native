@@ -302,12 +302,13 @@ pub struct ExternalDuplicateEntry {
 
 impl ExternalDuplicateEntry {
     pub fn to_json_value(&self) -> JsonValue {
+        let commit = crate::commit_identity::public_commit_id(&self.snapshot);
         json!({
             "parent_path": self.parent_path,
             "materialize_to": self.materialize_to,
             "repo_name": self.repo_name,
             "repository_index": self.repository_index,
-            "snapshot": self.snapshot,
+            "commit": commit.as_ref(),
         })
     }
 }
@@ -345,11 +346,12 @@ pub struct ExternalStatusEntry {
 
 impl ExternalStatusEntry {
     pub fn to_json_value(&self) -> JsonValue {
+        let commit = crate::commit_identity::public_commit_id(&self.snapshot);
         json!({
             "name": self.name,
             "repo_name": self.repo_name,
             "repository_index": self.repository_index,
-            "snapshot": self.snapshot,
+            "commit": commit.as_ref(),
             "parent_path": self.parent_path,
             "materialize_to": self.materialize_to,
             "state": self.state.as_str(),
@@ -625,7 +627,7 @@ fn missing_lock_drift(node: &ExternalLockNode) -> ExternalLockDrift {
         name: node.name.clone(),
         parent_path: node.parent_path.clone(),
         field: None,
-        manifest_value: Some(node.snapshot.clone()),
+        manifest_value: Some(crate::commit_identity::public_commit_id(&node.snapshot).into_owned()),
         lock_value: None,
         message: format!(
             "ait-external.lock is missing direct external {:?}",

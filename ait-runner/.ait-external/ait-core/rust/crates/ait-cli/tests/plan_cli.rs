@@ -1,3 +1,5 @@
+#[path = "support/cli_binary.rs"]
+mod cli_binary;
 #[path = "support/native_home.rs"]
 mod native_home;
 #[path = "support/cli_result.rs"]
@@ -79,7 +81,7 @@ fn init_repo() -> TempDir {
 
 fn cargo_bin() -> Command {
     // Discovery runs harnesses directly without Cargo's runtime binary variable.
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ait-cli"));
+    let mut command = Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")));
     command.env("CODEX_HOME", native_home::path());
     command
 }
@@ -101,7 +103,10 @@ fn workspace_lock_path(root: &Path) -> std::path::PathBuf {
 }
 
 fn json_output(root: &Path, args: &[&str]) -> JsonValue {
-    let output = cargo_bin().current_dir(root).args(args).output().unwrap();
+    let mut command = cargo_bin();
+    command.current_dir(root).args(args);
+    let output = command.output().unwrap();
+    cli_binary::capture(&command, &output);
     assert!(
         output.status.success(),
         "stdout:\n{}\n\nstderr:\n{}",

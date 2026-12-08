@@ -65,7 +65,10 @@ fn fixture_local_finish_closes_the_worktree_with_one_apply_receipt() {
         let repeated = cli(&fixture.root, &["task", "finish", &task, "--local"]);
         fixture_phase("finish_once.repeat_returned");
 
-        assert_eq!(repeated["local_finish"], receipt);
+        assert_eq!(
+            repeated["local_finish"],
+            result_reader::public_local_finish(&receipt)
+        );
         assert_eq!(
             repeated["result_commit_id"],
             result_reader::public_id(&snapshot)
@@ -118,7 +121,10 @@ fn fixture_local_finish_preserves_nonempty_failed_cleanup() {
         fixture_phase("nonempty_cleanup.retry_returned");
         assert!(!retry.status.success());
         let retry = output_json(&retry);
-        assert_eq!(retry["local_finish"], receipt);
+        assert_eq!(
+            retry["local_finish"],
+            result_reader::public_local_finish(&receipt)
+        );
         assert_eq!(retry["closeout_status"], "partial");
         assert_eq!(fixture.snapshots(), snapshots);
         fixture_phase("nonempty_cleanup.final_snapshot_read");
@@ -138,6 +144,12 @@ fn reviewed_routed_server_preserves_sealed_mode_across_real_cli_processes() {
 #[ignore = "requires reviewed retained-source Server and pinned native Runner artifacts"]
 fn reviewed_routed_server_restart_reprepares_the_original_sealed_candidate() {
     routed_resume::run_reset_pair();
+}
+
+#[test]
+#[ignore = "requires the exact reviewed Server artifact and an isolated CI RAM root"]
+fn reviewed_server_retained_public_recovery_retirement_and_restore_use_real_cli() {
+    routed_resume::run_retained_public_operations();
 }
 
 fn defaults(fixture: &Fixture, teams: bool, mode: &str) {
@@ -182,7 +194,7 @@ fn accepted(output: &Output, identity: &JsonValue) -> JsonValue {
     assert!(value["expected_identity"].is_null(), "{value}");
     assert_eq!(value["package_identity_verified"], false, "{value}");
     assert_eq!(
-        value["completion"]["expected_identity"],
+        result_reader::native_pin(&value["completion"]["expected_identity"]),
         result_reader::native_pin(identity),
         "{value}"
     );
@@ -194,6 +206,14 @@ fn accepted(output: &Output, identity: &JsonValue) -> JsonValue {
     assert_eq!(value["closeout_status"], "partial");
     assert_eq!(value["next_action"]["code"], "restore_publication_mappings");
     value
+}
+
+fn native_completion(public: &JsonValue) -> JsonValue {
+    let mut native = public.clone();
+    if public["expected_identity"].is_object() {
+        native["expected_identity"] = result_reader::native_pin(&public["expected_identity"]);
+    }
+    native
 }
 
 fn accepted_without_pin(output: &Output, identity: &JsonValue) -> JsonValue {
@@ -293,7 +313,10 @@ fn explicit_accepted_finish_reconciles_only_the_original_mappings() {
         );
         let result = output_json(&result);
         assert_eq!(result["expected_identity"], identity);
-        assert_eq!(result["completion"], *batch.accepted.as_ref().unwrap());
+        assert_eq!(
+            native_completion(&result["completion"]),
+            *batch.accepted.as_ref().unwrap()
+        );
         assert_eq!(result["closeout_status"], "complete");
         let current = fixture.task(&task);
         assert_eq!(current["local_finish"], original["local_finish"]);
@@ -447,7 +470,7 @@ fn accepted_reconciliation_requires_the_exact_full_result_and_cleanup() {
         "{}",
         String::from_utf8_lossy(&result.stdout)
     );
-    assert_eq!(output_json(&result)["completion"], full);
+    assert_eq!(native_completion(&output_json(&result)["completion"]), full);
     assert!(tasks
         .iter()
         .all(|task| fixture.task(task)["published_task_id"].is_string()));
@@ -960,12 +983,21 @@ fn fresh_team_default_uses_independent_review_and_real_policy_still_blocks_human
     let selected = tasks.last().unwrap();
     defaults(&fixture, true, "ai_with_human_review");
     let (identity, pin) = seal(&fixture, selected);
-    let config: JsonValue =
-        serde_json::from_slice(&fs::read(fixture.root.join(".ait/config.json")).unwrap()).unwrap();
+    let config_path = fixture.root.join(".ait/config.json");
+    let mut config: JsonValue = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
     assert_eq!(config["default_author_mode"], "ai_with_human_review");
+
+    // Without user_name or a bound Agent session, unnamed workflow finish fails before mutation.
+    let saved_user_name = config["user_name"].clone();
+    config["user_name"] = JsonValue::Null;
+    fs::write(&config_path, config.to_string()).unwrap();
     let missing = finish(&fixture, selected, Some(&pin));
     assert!(!missing.status.success());
-    assert!(result_reader::error_text(&missing).contains("independent Reviewer assignment"));
+    let missing_err = result_reader::error_text(&missing);
+    assert!(
+        missing_err.contains("user_name") || missing_err.contains("--reviewer"),
+        "{missing_err}"
+    );
     {
         let state = fixture.state.lock().unwrap();
         assert_eq!(state.batches[0].manifest["author_mode"], MODE);
@@ -975,8 +1007,30 @@ fn fresh_team_default_uses_independent_review_and_real_policy_still_blocks_human
             .values()
             .all(|row| row["operation"] == "attestation"));
     }
-    fixture.state.lock().unwrap().policy_requires_human = true;
-    let blocked = fixture.finish_output(selected, &pin);
+
+    // Restoring configured user_name allows unnamed caller fallback with reviewer_kind: "bot",
+    // while PACKAGE_HUMAN_REVIEW_REQUIRED still blocks finish until an explicit user approval.
+    config["user_name"] = saved_user_name.clone();
+    fs::write(&config_path, config.to_string()).unwrap();
+    {
+        let mut state = fixture.state.lock().unwrap();
+        state.expected_reviewer = "Fixture initiator";
+        state.policy_requires_human = true;
+    }
+    let mut args = vec![
+        "workflow",
+        "finish",
+        selected,
+        "--apply",
+        "--remote",
+        "origin",
+        "--expected-identity",
+        pin.to_str().unwrap(),
+        "--review-message",
+        REVIEW,
+    ];
+    let blocked = run(&fixture.root, &args);
+    args.clear();
     let value = output_json(&blocked);
     assert_eq!(value["next_action"]["code"], "finish_incomplete", "{value}");
     assert_eq!(value["expected_identity"], identity);
@@ -986,10 +1040,15 @@ fn fresh_team_default_uses_independent_review_and_real_policy_still_blocks_human
     assert_eq!(state.finishes.len(), 1);
     assert!(state.batches[0].accepted.is_none());
     assert!(state.mappings.is_empty());
-    assert!(state.batches[0]
+    let review_rows: Vec<&JsonValue> = state.batches[0]
         .evidence
         .values()
-        .all(|row| row["operation"] == "attestation" || row["payload"]["reviewer_kind"] == "bot"));
+        .filter(|row| row["operation"] != "attestation")
+        .collect();
+    assert!(!review_rows.is_empty());
+    assert!(review_rows.iter().all(|row| {
+        row["payload"]["reviewer"] == saved_user_name && row["payload"]["reviewer_kind"] == "bot"
+    }));
 }
 
 #[test]

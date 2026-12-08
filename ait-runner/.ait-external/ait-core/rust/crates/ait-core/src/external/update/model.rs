@@ -249,14 +249,16 @@ pub struct ExternalUpdatePinChange {
 
 impl ExternalUpdatePinChange {
     pub fn to_json_value(&self) -> JsonValue {
+        let previous_commit = crate::commit_identity::public_commit_id(&self.previous_snapshot);
+        let new_commit = crate::commit_identity::public_commit_id(&self.new_snapshot);
         json!({
             "name": self.name,
             "repo_name": self.repo_name,
             "repository_index": self.repository_index,
             "remote": self.remote,
-            "line": self.line,
-            "previous_snapshot": self.previous_snapshot,
-            "new_snapshot": self.new_snapshot,
+            "branch": self.line,
+            "previous_commit": previous_commit.as_ref(),
+            "new_commit": new_commit.as_ref(),
         })
     }
 }

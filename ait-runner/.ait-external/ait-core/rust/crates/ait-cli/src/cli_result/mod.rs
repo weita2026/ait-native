@@ -4,6 +4,7 @@ use crate::runtime::RepoRuntime;
 use ait_core::json_support::{json, JsonValue};
 
 mod changes;
+mod diagnostics;
 mod lifecycle;
 mod operations;
 mod process_pin;
@@ -43,7 +44,7 @@ macro_rules! commands {
         pub enum CliCommandId { $($variant,)* $($additional),* }
         impl CliCommandId {
             pub const ALL: &'static [Self] = &[$(Self::$variant,)* $(Self::$additional),*];
-            pub(super) const VOCABULARY: &'static [Self] = &[$(Self::$variant),*];
+            pub(crate) const NATIVE_CONTRACT_COMMANDS: &'static [Self] = &[$(Self::$variant,)*];
             pub fn as_str(self) -> &'static str { match self { $(Self::$variant => $name,)* $(Self::$additional => $other),* } }
             pub fn from_canonical(value: &str) -> Option<Self> { match value { $($name => Some(Self::$variant),)* $($other => Some(Self::$additional),)* _ => None } }
             pub fn query_error_exit(self) -> u8 {
@@ -61,7 +62,7 @@ commands! {
     BranchShow => "branch.show", BranchCreate => "branch.create", BranchSwitch => "branch.switch",
     BranchArchive => "branch.archive", BranchRename => "branch.rename", BranchDelete => "branch.delete",
     BranchMerge => "branch.merge", BranchCleanup => "branch.cleanup",
-    TaskStart => "task.start", TaskQuick => "task.quick", TaskList => "task.list",
+    TaskStart => "task.start", TaskList => "task.list",
     TaskShow => "task.show", TaskAudit => "task.audit", TaskFinish => "task.finish",
     TaskAbandon => "task.abandon", WorkflowReady => "workflow.ready", WorkflowFinish => "workflow.finish",
     Status => "status", Diff => "diff", Blame => "blame", Pull => "pull", Push => "push",
@@ -235,7 +236,10 @@ pub fn cli_format_result_with_options(
     }
     if result.get("command").is_some_and(JsonValue::is_null)
         && result["outcome"] == "error"
-        && result["error"]["code"] == "USAGE_ERROR"
+        && matches!(
+            result["error"]["code"].as_str(),
+            Some("USAGE_ERROR" | "cli.invalid_usage")
+        )
         && result["data"].is_object()
     {
         return result["error"]["message"]
@@ -292,7 +296,6 @@ pub fn cli_format_result_with_options(
             options.limit,
         ),
         TaskStart => output::format_task_start(&native),
-        TaskQuick => output::format_task_quick(&native),
         TaskList => output::format_task_list(
             &native["items"],
             options.all,
@@ -418,6 +421,46 @@ fn inventory_text_counts(
 #[cfg(test)]
 mod formatting_tests {
     use super::*;
+    #[test]
+    fn handled_usage_text_round_trips_from_the_native_producer() {
+        let completion = cli_usage_error(CliUsageFailure {
+            kind: "unknown_command".into(),
+            target_path: Vec::new(),
+            message: "error: unrecognized subcommand\nUsage: ait <COMMAND>".into(),
+            argument: None,
+            value: None,
+            constraints: None,
+            corrected_invocation: None,
+        });
+        assert_eq!(completion.exit_code, 2);
+        assert!(completion.result["command"].is_null());
+        assert_eq!(completion.result["error"]["code"], "cli.invalid_usage");
+        assert_eq!(
+            cli_format_result(&completion.result).unwrap(),
+            completion.result["error"]["message"].as_str().unwrap()
+        );
+    }
+
+    #[test]
+    fn unrelated_null_command_results_are_not_formatted_as_usage() {
+        let unrelated = CliCompletion::failure(None, "NATIVE_OPERATION_FAILED", "failed".into(), 2);
+        assert!(cli_format_result(&unrelated.result).is_err());
+
+        let valid = CliCompletion::usage_error("parser message".into(), 2).result;
+        let mut unknown_command = valid.clone();
+        unknown_command["command"] = json!("unknown.command");
+        assert!(cli_format_result(&unknown_command).is_err());
+        let mut wrong_outcome = valid.clone();
+        wrong_outcome["outcome"] = json!("ok");
+        assert!(cli_format_result(&wrong_outcome).is_err());
+        let mut wrong_data = valid.clone();
+        wrong_data["data"] = json!([]);
+        assert!(cli_format_result(&wrong_data).is_err());
+        let mut missing_message = valid;
+        missing_message["error"]["message"] = JsonValue::Null;
+        assert!(cli_format_result(&missing_message).is_err());
+    }
+
     #[test]
     fn unresolved_usage_text_is_formatted_without_an_operation_or_execution() {
         let completion = CliCompletion::usage_error(

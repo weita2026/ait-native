@@ -30,7 +30,7 @@ const MAX_COMMAND_OUTPUT_BYTES: usize = 8192;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct GenericReleasePackage {
     name: String,
-    version: String,
+    version: Option<String>,
     description: Option<String>,
     license_files: Vec<GenericReleaseLicenseFile>,
 }
@@ -74,17 +74,31 @@ struct GenericCommandFailure {
 }
 
 impl GenericReleasePackage {
+    fn resolve_version(&self, requested_version: &str) -> Result<String, String> {
+        let requested = requested_version.trim();
+        if requested.is_empty() {
+            return Err("Release version must not be empty.".to_string());
+        }
+        match self.version.as_deref() {
+            None | Some("$AIT_RELEASE_VERSION") => Ok(requested.to_string()),
+            Some(pinned) if pinned == requested => Ok(pinned.to_string()),
+            Some(pinned) => Err(format!(
+                "Release version {requested:?} does not match ait-release.json package version {pinned:?}."
+            )),
+        }
+    }
+
     fn to_manifest_json(&self) -> JsonValue {
         let mut value = json!({
             "name": self.name,
-            "version": self.version,
             "description": self.description,
         });
-        if !self.license_files.is_empty() {
-            value
-                .as_object_mut()
-                .expect("generic package manifest must be an object")
-                .insert(
+        if let Some(object) = value.as_object_mut() {
+            if let Some(version) = &self.version {
+                object.insert("version".to_string(), json!(version));
+            }
+            if !self.license_files.is_empty() {
+                object.insert(
                     "license_files".to_string(),
                     json!(self
                         .license_files
@@ -92,14 +106,15 @@ impl GenericReleasePackage {
                         .map(GenericReleaseLicenseFile::to_json)
                         .collect::<Vec<_>>()),
                 );
+            }
         }
         value
     }
 
-    fn to_package_json(&self) -> JsonValue {
+    fn to_package_json(&self, resolved_version: &str) -> JsonValue {
         json!({
             "name": self.name,
-            "version": self.version,
+            "version": resolved_version,
             "description": self.description,
             "requires_python": JsonValue::Null,
             "license_files": self.license_files.iter().map(GenericReleaseLicenseFile::to_json).collect::<Vec<_>>(),
@@ -157,6 +172,29 @@ impl GenericReleaseAdapter {
             "package": self.package.to_manifest_json(),
             "components": self.components.iter().map(GenericReleaseComponent::to_json).collect::<Vec<_>>(),
         })
+    }
+
+    fn resolved_for_version(&self, version: &str) -> Result<Self, String> {
+        let version = self.package.resolve_version(version)?;
+        let mut resolved = self.clone();
+        resolved.package.version = Some(version.clone());
+        for component in &mut resolved.components {
+            let mut paths = BTreeSet::new();
+            for artifact in &mut component.artifacts {
+                let path = artifact.path.replace("$AIT_RELEASE_VERSION", &version);
+                artifact.path = require_relative_path(
+                    Some(&json!(path)),
+                    "Resolved generic release artifact path",
+                    false,
+                )?;
+                if !paths.insert(artifact.path.clone()) {
+                    return Err(
+                        "Resolved generic release artifact paths must be unique.".to_string()
+                    );
+                }
+            }
+        }
+        Ok(resolved)
     }
 
     fn declared_artifact_count(&self) -> usize {
@@ -554,7 +592,7 @@ pub(super) fn parse_generic_release_adapter(
     )?;
     let package = GenericReleasePackage {
         name: require_text(package_object.get("name"), "ait-release.json.package.name")?,
-        version: require_text(
+        version: optional_text(
             package_object.get("version"),
             "ait-release.json.package.version",
         )?,
@@ -760,12 +798,7 @@ fn validate_generic_release_identity(
         return Err("Release candidate does not use the generic-command profile.".to_string());
     }
     let version = required_string_field(record, "version")?;
-    if version != adapter.package.version {
-        return Err(format!(
-            "Release version {version:?} does not match ait-release.json package version {:?}.",
-            adapter.package.version
-        ));
-    }
+    let expected_definition = adapter.resolved_for_version(&version)?.to_json();
     if let Some(value) = record.get("target") {
         if !value.is_null() && value.as_str().is_none() {
             return Err("Generic release receipt has an invalid target selector.".to_string());
@@ -783,7 +816,13 @@ fn validate_generic_release_identity(
         || string_field(metadata, "manifest_path").as_deref() != Some(GENERIC_RELEASE_MANIFEST_PATH)
         || string_field(metadata, "manifest_sha256").as_deref()
             != Some(generic_manifest_sha256(bundle)?.as_str())
-        || metadata.get("definition") != Some(&adapter.to_json())
+        || metadata
+            .get("definition")
+            .and_then(|definition| parse_generic_release_adapter(definition).ok())
+            .and_then(|definition| definition.resolved_for_version(&version).ok())
+            .map(|definition| definition.to_json())
+            .as_ref()
+            != Some(&expected_definition)
     {
         return Err(
             "Generic release adapter identity no longer matches the candidate-bound Snapshot manifest."
@@ -804,12 +843,8 @@ fn generic_release_adapter_record(
         .ok_or_else(|| format!("Line {line_name} does not have a head snapshot yet."))?;
     let bundle = release_snapshot_bundle(repo, &snapshot_id)?;
     let adapter = generic_release_adapter_from_bundle(&bundle)?;
-    if version.trim() != adapter.package.version {
-        return Err(format!(
-            "Requested release version {version:?} does not match ait-release.json package version {:?}.",
-            adapter.package.version
-        ));
-    }
+    let adapter = adapter.resolved_for_version(version)?;
+    let resolved_version = adapter.package.resolve_version(version)?;
     let target = normalize_generic_target(requested_target)?;
     require_generic_target_selection(&adapter, target.as_deref())?;
     let manifest_hash = required_string_field(&bundle.raw, "manifest_hash")?;
@@ -836,7 +871,7 @@ fn generic_release_adapter_record(
         .and_then(JsonValue::as_str)
         .map(str::to_string)
         .unwrap_or_else(current_timestamp);
-    let package = adapter.package.to_package_json();
+    let package = adapter.package.to_package_json(&resolved_version);
     let mut metadata = json!({
         "package": package.clone(),
         "profile": GENERIC_RELEASE_PROFILE,
@@ -872,7 +907,7 @@ fn generic_release_adapter_record(
         "manifest_hash": manifest_hash,
         "profile": GENERIC_RELEASE_PROFILE,
         "package_name": adapter.package.name,
-        "package_version": adapter.package.version,
+        "package_version": resolved_version,
         "package_requires_python": JsonValue::Null,
         "package": package,
         "status": "candidate",
@@ -1317,6 +1352,7 @@ fn generic_release_check_record(
     let bundle = release_snapshot_bundle(repo, &snapshot_id)?;
     let adapter = generic_release_adapter_from_bundle(&bundle)?;
     validate_generic_release_identity(record, &adapter, &bundle)?;
+    let adapter = adapter.resolved_for_version(&required_string_field(record, "version")?)?;
     let target = generic_record_selection(record)?;
     let selected_components = adapter.selected_components(target.as_deref());
     let selected_artifact_count = adapter.selected_artifact_count(target.as_deref());
@@ -1419,7 +1455,12 @@ fn generic_release_check_record(
         .and_then(JsonValue::as_object)
         .cloned()
         .unwrap_or_default();
-    metadata.insert("package".to_string(), adapter.package.to_package_json());
+    metadata.insert(
+        "package".to_string(),
+        adapter
+            .package
+            .to_package_json(&required_string_field(record, "version")?),
+    );
     let checked_at = current_timestamp();
     metadata.insert(
         "check_summary".to_string(),
@@ -1850,18 +1891,19 @@ fn generic_build_projection(
         .collect::<Vec<_>>();
     let built_at = required_string_field(&bundle.raw, "created_at")?;
     let manifest_path = dist_dir.join("ait-release.manifest.json");
+    let resolved_version = required_string_field(record, "version")?;
     let mut manifest = json!({
         "contract": GENERIC_RELEASE_ADAPTER_CONTRACT,
         "builder": GENERIC_RELEASE_BUILDER,
         "release_id": release_id,
         "repo_name": required_string_field(record, "repo_name")?,
-        "version": required_string_field(record, "version")?,
+        "version": resolved_version,
         "line": required_string_field(record, "line")?,
         "snapshot_id": required_string_field(record, "snapshot_id")?,
         "source_manifest_hash": required_string_field(record, "manifest_hash")?,
         "adapter_manifest_path": GENERIC_RELEASE_MANIFEST_PATH,
         "adapter_manifest_sha256": generic_manifest_sha256(bundle)?,
-        "package": adapter.package.to_package_json(),
+        "package": adapter.package.to_package_json(&resolved_version),
         "components": manifest_components,
         "artifacts": manifest_artifacts,
         "license_material": manifest_license_material,
@@ -2012,6 +2054,7 @@ pub fn release_adapter_build_for_target(
     let bundle = release_snapshot_bundle(repo, &snapshot_id)?;
     let adapter = generic_release_adapter_from_bundle(&bundle)?;
     validate_generic_release_identity(&record, &adapter, &bundle)?;
+    let adapter = adapter.resolved_for_version(&required_string_field(&record, "version")?)?;
     let (artifacts, build) = generic_build_projection(repo, &record, &bundle, &adapter)?;
     assert_release_artifact_paths_are_publishable(
         &required_string_field(&record, "release_id")?,
@@ -2022,7 +2065,12 @@ pub fn release_adapter_build_for_target(
         .and_then(JsonValue::as_object)
         .cloned()
         .unwrap_or_default();
-    metadata.insert("package".to_string(), adapter.package.to_package_json());
+    metadata.insert(
+        "package".to_string(),
+        adapter
+            .package
+            .to_package_json(&required_string_field(&record, "version")?),
+    );
     metadata.insert("build".to_string(), build);
     let built_at = current_timestamp();
     let object = record
@@ -2077,7 +2125,12 @@ pub(super) fn assert_generic_release_artifacts_complete(
         format!("Generic release {release_id} is missing its adapter definition.")
     })?;
     let adapter = parse_generic_release_adapter(definition)?;
-    if adapter.package.version != required_string_field(record, "version")? {
+    let adapter = adapter.resolved_for_version(&required_string_field(record, "version")?)?;
+    if adapter
+        .package
+        .resolve_version(&required_string_field(record, "version")?)
+        .is_err()
+    {
         return Err(format!(
             "Generic release {release_id} adapter version no longer matches the candidate."
         ));
@@ -2532,6 +2585,63 @@ mod tests {
     }
 
     #[test]
+    fn cargo_resolved_python_metadata_matches_template_and_rejects_drift() {
+        let template_bytes =
+            include_bytes!("../../tests/fixtures/python_cargo_metadata/template.json");
+        let template: JsonValue = serde_json::from_slice(template_bytes).unwrap();
+        let resolved: JsonValue = serde_json::from_slice(include_bytes!(
+            "../../tests/fixtures/python_cargo_metadata/resolved.json"
+        ))
+        .unwrap();
+        let adapter = parse_generic_release_adapter(&template).unwrap();
+        let version = required_string_field(&resolved["package"], "version").unwrap();
+        let mut bundle = bundle_for_manifest(&template, &[]);
+        bundle
+            .files
+            .get_mut(GENERIC_RELEASE_MANIFEST_PATH)
+            .unwrap()
+            .data = template_bytes.to_vec();
+        let mut record = executable_record(&adapter, &bundle);
+        record["version"] = json!(version);
+        record["metadata"]["release_adapter"]["definition"] = resolved.clone();
+        validate_generic_release_identity(&record, &adapter, &bundle).unwrap();
+        let executable = adapter.resolved_for_version(&version).unwrap();
+        assert_eq!(
+            executable.to_json(),
+            parse_generic_release_adapter(&resolved).unwrap().to_json()
+        );
+        assert_eq!(executable.declared_artifact_count(), 6);
+        for artifact in &executable.components[0].artifacts {
+            assert!(!artifact.path.contains('$'));
+            assert!(artifact.path.contains(&version));
+        }
+        for definition in [
+            {
+                let mut v = resolved.clone();
+                v["package"]["version"] = json!("9.9.9");
+                v
+            },
+            {
+                let mut v = resolved.clone();
+                v["components"][0]["artifacts"][0]["path"] = json!("dist/wheels/wrong.whl");
+                v
+            },
+            {
+                let mut v = resolved.clone();
+                v["components"][0]["commands"]["build"][0][0] = json!("wrong-producer");
+                v
+            },
+        ] {
+            let mut changed = record.clone();
+            changed["metadata"]["release_adapter"]["definition"] = definition;
+            assert!(validate_generic_release_identity(&changed, &adapter, &bundle).is_err());
+        }
+        record["metadata"]["release_adapter"]["manifest_sha256"] = json!("0".repeat(64));
+        assert!(validate_generic_release_identity(&record, &adapter, &bundle).is_err());
+        assert!(adapter.resolved_for_version("../../escape").is_err());
+    }
+
+    #[test]
     fn core_release_profile_binds_one_active_component_and_six_target_declarations() {
         let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../..")
@@ -2563,7 +2673,33 @@ mod tests {
             .unwrap()
             .data = manifest_bytes.clone();
         let mut record = executable_record(&adapter, &bundle);
-        record["version"] = json!(adapter.package.version);
+        record["version"] = json!(env!("CARGO_PKG_VERSION"));
+        assert!(adapter
+            .package
+            .resolve_version(env!("CARGO_PKG_VERSION"))
+            .is_ok());
+        assert!(adapter.package.resolve_version("9.9.9").is_ok());
+        let mut omitted = manifest.clone();
+        omitted["package"]
+            .as_object_mut()
+            .unwrap()
+            .remove("version");
+        let omitted_adapter = parse_generic_release_adapter(&omitted).unwrap();
+        assert_eq!(
+            omitted_adapter
+                .package
+                .resolve_version(env!("CARGO_PKG_VERSION"))
+                .unwrap(),
+            env!("CARGO_PKG_VERSION")
+        );
+        let mut pinned = manifest.clone();
+        pinned["package"]["version"] = json!("1.2.1");
+        let pinned_adapter = parse_generic_release_adapter(&pinned).unwrap();
+        assert_eq!(
+            pinned_adapter.package.resolve_version("1.2.1").unwrap(),
+            "1.2.1"
+        );
+        assert!(pinned_adapter.package.resolve_version("9.9.9").is_err());
         let metadata = &record["metadata"]["release_adapter"];
         assert_eq!(metadata["component_count"], 1);
         assert_eq!(metadata["declared_artifact_count"], 6);

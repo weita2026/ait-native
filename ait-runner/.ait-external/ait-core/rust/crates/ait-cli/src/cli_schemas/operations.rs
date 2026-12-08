@@ -6,11 +6,7 @@ use ait_core::json_support::JsonValue;
 pub(super) fn augment(defs: &mut JsonValue) {
     defs["AuthBinding"] = object("", "binding_id:s repository_index:i repo_name:s actor_identity:s identity:s role:s role_name:s roles:[s] profile_index:i granted:b created_at:s created_at_s:i");
     defs["TaskPlanSource"] = closed("from artifact_path artifact_selector plan_item_ref scope remote plan_id plan_revision_id local_plan_id local_plan_revision_id sync_action", "from:s artifact_path:s artifact_selector:s plan_item_ref:s scope:s remote:s? plan_id:s plan_revision_id:s local_plan_id:s local_plan_revision_id:s sync_action:s transport_contract:s");
-    defs["QuickCard"] = closed(
-        "artifact_path plan_ref item_ref source reused_existing_card",
-        "artifact_path:s plan_ref:s item_ref:s source:s reused_existing_card:b",
-    );
-    fields(defs, "Lifecycle", "plan_source:TaskPlanSource quick_card:QuickCard title_source:s cd_command:s plan_id:s? origin_plan_revision_id:s? plan_item_ref:s?");
+    fields(defs, "Lifecycle", "plan_source:TaskPlanSource title_source:s cd_command:s plan_id:s? origin_plan_revision_id:s? plan_item_ref:s?");
     fields(
         defs,
         "Worktree",

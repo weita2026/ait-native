@@ -57,7 +57,6 @@ fn public_vocabulary_json_command(command: &Commands) -> Option<crate::cli_resul
         }),
         Commands::Task { command } if task_json_requested(command) => Some(match command {
             TaskCommand::Start(_) => Id::TaskStart,
-            TaskCommand::Quick(_) => Id::TaskQuick,
             TaskCommand::List(_) => Id::TaskList,
             TaskCommand::Show(_) => Id::TaskShow,
             TaskCommand::Audit(_) => Id::TaskAudit,
@@ -100,7 +99,7 @@ fn run_commit_json(repo: &RepoRuntime, command: SnapshotCommand) -> Result<ExitC
             CommitCreateRequest {
                 task_ref: args.change_id,
                 message: args.message,
-                resume_commit_id: args.resume_snapshot_id,
+                resume_commit_id: args.resume_commit_id,
             },
         ),
         SnapshotCommand::List(args) => {
@@ -472,7 +471,6 @@ fn run_other_vocabulary_json(
 fn task_json_requested(command: &TaskCommand) -> bool {
     match command {
         TaskCommand::Start(args) => args.json,
-        TaskCommand::Quick(args) => args.json,
         TaskCommand::List(args) => args.json,
         TaskCommand::Show(args) => args.json,
         TaskCommand::Audit(args) => args.json,
@@ -490,18 +488,6 @@ fn run_task_json(repo: &RepoRuntime, command: TaskCommand) -> Result<ExitCode, S
             TaskStartRequest {
                 title: args.title,
                 source: args.source,
-                intent: args.intent,
-                local: args.local,
-                remote_name: args.remote,
-                edit_root: args.edit_root,
-                human_progress: false,
-                target_branch: args.target_branch,
-            },
-        ),
-        TaskCommand::Quick(args) => service::cli_task_quick(
-            &root,
-            TaskQuickRequest {
-                title: args.title,
                 intent: args.intent,
                 local: args.local,
                 remote_name: args.remote,

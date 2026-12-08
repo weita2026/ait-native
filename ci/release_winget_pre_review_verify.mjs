@@ -24,7 +24,7 @@ export function validatePreReviewReceipt(receipt, expected) {
     requireThat(rows.length === 1 && rows[0].reported_version === `${name} ${expectedCommandVersion(name)}` && /^[a-f0-9]{64}$/.test(rows[0].sha256), `installed command differs: ${name}`);
   }
 }
-export function verifyPreReview({runId, releaseId, repository, version, files, componentVersions = null}) {
+export function verifyPreReview({runId, releaseId, repository, version, files, componentVersions = null, expectedAttempt, expectedHead}) {
   requireThat(/^[1-9][0-9]*$/.test(runId ?? ''), 'a successful --pre-review-run-id is required before submission');
   requireThat(/^REL-FAM-[0-9A-F]{16}$(?![\s\S])/.test(releaseId ?? ''), '--release-id is required before submission');
   const api = endpoint => {
@@ -33,8 +33,13 @@ export function verifyPreReview({runId, releaseId, repository, version, files, c
     return result.stdout;
   };
   const json = endpoint => JSON.parse(api(endpoint));
-  const run = json(`repos/${repository}/actions/runs/${runId}`);
+  const runEndpoint = `repos/${repository}/actions/runs/${runId}`;
+  const run = json(runEndpoint);
   requireThat(String(run.id) === runId && run.status === 'completed' && run.conclusion === 'success' && run.event === 'workflow_dispatch' && run.path === '.github/workflows/ait-release-winget-pre-review.yml' && /^[a-f0-9]{40}$/.test(run.head_sha), 'exact pre-review workflow must succeed');
+  if (expectedAttempt !== undefined || expectedHead !== undefined) {
+    requireThat(Number.isSafeInteger(expectedAttempt) && expectedAttempt > 0 && run.run_attempt === expectedAttempt &&
+      run.head_sha === expectedHead && run.head_branch === 'main', 'the original pre-review run/attempt differs');
+  }
   for (const file of controlFiles) {
     const remote = json(`repos/${repository}/contents/${file}?ref=${run.head_sha}`);
     requireThat(Buffer.from(remote.content ?? '', 'base64').equals(readFileSync(path.join(root,file))), `tested control differs: ${file}`);
@@ -57,5 +62,10 @@ export function verifyPreReview({runId, releaseId, repository, version, files, c
       records.push({architecture,artifact_id:artifact.id,artifact_digest:artifact.digest,receipt_sha256:sha(Buffer.from(result.stdout))});
     }
   } finally { rmSync(temp,{recursive:true,force:true}); }
+  if (expectedAttempt !== undefined) {
+    const observed = json(runEndpoint);
+    requireThat(observed.id === run.id && observed.head_sha === run.head_sha && observed.run_attempt === run.run_attempt &&
+      observed.conclusion === 'success', 'the original pre-review attempt changed during artifact download');
+  }
   return {workflow_run_id:run.id,workflow_run_attempt:run.run_attempt,control_commit:run.head_sha,release_id:releaseId,status:'passed',artifacts:records};
 }

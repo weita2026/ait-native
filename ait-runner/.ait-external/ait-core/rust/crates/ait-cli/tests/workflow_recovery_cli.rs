@@ -5,8 +5,12 @@ mod cli_binary;
 mod native_home;
 #[path = "support/cli_result.rs"]
 mod result_reader;
+#[path = "support/sprint_card.rs"]
+mod sprint_card;
 #[path = "support/workflow_process.rs"]
 mod workflow_process;
+#[path = "support/workflow_repository.rs"]
+mod workflow_repository;
 
 use ait_core::json_support::{JsonCodec, JsonValue};
 use std::fs;
@@ -44,7 +48,11 @@ fn initialized() -> (TempDir, PathBuf) {
     let temp = TempDir::new().unwrap();
     let root = temp.path().canonicalize().unwrap().join("repo");
     fs::create_dir(&root).unwrap();
-    json(&root, &["init"]);
+    if workflow_repository::has_cli_override() {
+        json(&root, &["init"]);
+    } else {
+        workflow_repository::initialize(&root).unwrap();
+    }
     json(
         &root,
         &["config", "set", "--user-name", "recovery-regression"],
@@ -58,14 +66,15 @@ fn initialized() -> (TempDir, PathBuf) {
 }
 
 fn start(root: &Path, edit: &Path, title: &str) -> String {
+    let source = sprint_card::write(root, edit.file_name().unwrap().to_str().unwrap(), title);
     json(
         root,
         &[
             "task",
-            "quick",
+            "start",
+            "--from",
+            &source,
             "--local",
-            "--title",
-            title,
             "--intent",
             title,
             "--edit-root",
@@ -254,6 +263,183 @@ fn integrated_clean_rebase_fixture(
 }
 
 #[test]
+fn rebased_task_freezes_an_unchanged_first_change_and_finishes_once() {
+    let (temp, root) = initialized();
+    let edit = temp.path().canonicalize().unwrap().join("revision");
+    let sibling = temp.path().canonicalize().unwrap().join("sibling");
+    let task = start(&root, &edit, "Reviewed revision");
+    let sibling_task = start(&root, &sibling, "Independent target advance");
+    fs::write(edit.join("reviewed.txt"), b"reviewed bytes\n").unwrap();
+    let reviewed = json(&edit, &["commit", &task, "--message", "Reviewed work"]);
+    let reviewed_id = reviewed["commit_id"].as_str().unwrap();
+    let unchanged = run(
+        &edit,
+        &["commit", &task, "--message", "Ordinary empty commit"],
+    );
+    assert!(!unchanged.status.success());
+    assert!(text(&unchanged).contains("workspace tree is unchanged"));
+    fs::write(sibling.join("unrelated.txt"), b"independent work\n").unwrap();
+    assert!(finish(&sibling, &sibling_task, Some("Advance target"))
+        .status
+        .success());
+    let target_before_freeze = json(&root, &["status"])["head_commit_id"].clone();
+    let create = [
+        "change",
+        "create",
+        &task,
+        "--title",
+        "Rebase only",
+        "--fork-commit",
+        reviewed_id,
+        "--local",
+    ];
+    let stale = run(&edit, &create);
+    assert!(!stale.status.success());
+    assert!(text(&stale).contains("worktree rebase"));
+    json(&edit, &["worktree", "rebase", "--onto", "main"]);
+    let rebased = json(&edit, &["status"])["head_commit_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(rebased, reviewed_id);
+    let foreign = run(
+        &edit,
+        &[
+            "change",
+            "create",
+            &task,
+            "--title",
+            "Wrong owner",
+            "--fork-commit",
+            target_before_freeze.as_str().unwrap(),
+            "--local",
+        ],
+    );
+    assert!(!foreign.status.success());
+    let change = json(&edit, &create);
+    let reference = format!("{task}/{}", change["change_id"].as_str().unwrap());
+
+    let unfrozen = finish(&edit, &task, None);
+    assert!(
+        !unfrozen.status.success(),
+        "finish must require the Change's own candidate"
+    );
+    let ordinary = run(
+        &edit,
+        &["commit", &reference, "--message", "Ordinary empty commit"],
+    );
+    assert!(!ordinary.status.success());
+    assert!(text(&ordinary).contains("workspace tree is unchanged"));
+
+    fs::write(edit.join("reviewed.txt"), b"unexpected edit\n").unwrap();
+    let dirty = run(&edit, &["worktree", "rebase", "--onto", "main"]);
+    assert!(!dirty.status.success());
+    assert_eq!(json(&edit, &["status"])["head_commit_id"], rebased);
+    fs::write(edit.join("reviewed.txt"), b"reviewed bytes\n").unwrap();
+    let preview_args = ["worktree", "rebase", "--onto", "main", "--dry-run"];
+    let history_before = json(&root, &["commit", "list", "--all"]);
+    let preview = json(&edit, &preview_args);
+    assert_eq!(preview["rebase"]["action"], "freeze_change");
+    assert_eq!(preview["rebase"]["change_ref"], reference);
+    assert_eq!(preview["rebase"]["old_head_commit_id"], rebased);
+    assert!(preview["rebase"]["new_head_commit_id"].is_null());
+    assert_eq!(json(&edit, &["status"])["head_commit_id"], rebased);
+    assert_eq!(json(&root, &["commit", "list", "--all"]), history_before);
+    json(&edit, &["worktree", "rebase", "--onto", "main"]);
+    let frozen = json(&edit, &["status"])["head_commit_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(frozen, rebased);
+    let before_tree = json(&root, &["commit", "show", &rebased]);
+    let frozen_tree = json(&root, &["commit", "show", &frozen]);
+    assert_eq!(frozen_tree["parent_commit_id"], rebased);
+    assert_eq!(
+        frozen_tree["root_tree_pack_id"],
+        before_tree["root_tree_pack_id"]
+    );
+    assert_eq!(
+        frozen_tree["root_entry_ordinal"],
+        before_tree["root_entry_ordinal"]
+    );
+    assert_eq!(
+        json(&root, &["status"])["head_commit_id"],
+        target_before_freeze
+    );
+    assert_eq!(
+        fs::read(edit.join("reviewed.txt")).unwrap(),
+        b"reviewed bytes\n"
+    );
+    assert_eq!(
+        fs::read(edit.join("unrelated.txt")).unwrap(),
+        b"independent work\n"
+    );
+    json(&edit, &["worktree", "rebase", "--onto", "main"]);
+    assert_eq!(json(&edit, &["status"])["head_commit_id"], frozen);
+    let history_after = json(&root, &["commit", "list", "--all"]);
+    let preview = json(&edit, &preview_args);
+    assert_eq!(preview["rebase"]["action"], "noop");
+    assert_eq!(preview["rebase"]["old_head_commit_id"], frozen);
+    assert!(preview["rebase"]["change_ref"].is_null());
+    assert_eq!(json(&edit, &["status"])["head_commit_id"], frozen);
+    assert_eq!(json(&root, &["commit", "list", "--all"]), history_after);
+
+    let finished = json(&edit, &["task", "finish", &task, "--local"]);
+    assert_eq!(finished["result_commit_id"], frozen);
+    assert!(!edit.exists());
+    assert_eq!(
+        fs::read(root.join("reviewed.txt")).unwrap(),
+        b"reviewed bytes\n"
+    );
+    assert_eq!(
+        fs::read(root.join("unrelated.txt")).unwrap(),
+        b"independent work\n"
+    );
+    assert!(finish(&root, &task, None).status.success());
+    assert_eq!(json(&root, &["status"])["head_commit_id"], frozen);
+}
+
+#[test]
+fn aligned_rebase_does_not_freeze_a_different_reviewed_tree() {
+    let (temp, root) = initialized();
+    let tmp = temp.path().canonicalize().unwrap();
+    let edit = tmp.join("revision");
+    let sibling = tmp.join("sibling");
+    let task = start(&root, &edit, "Reviewed revision");
+    let sibling_task = start(&root, &sibling, "Independent target advance");
+    fs::write(edit.join("reviewed.txt"), b"reviewed bytes\n").unwrap();
+    let reviewed = json(&edit, &["commit", &task, "--message", "Reviewed work"]);
+    fs::write(edit.join("reviewed.txt"), b"different bytes\n").unwrap();
+    json(&edit, &["commit", &task, "--message", "Different work"]);
+    fs::write(sibling.join("unrelated.txt"), b"independent work\n").unwrap();
+    assert!(finish(&sibling, &sibling_task, Some("Advance target"))
+        .status
+        .success());
+    json(&edit, &["worktree", "rebase", "--onto", "main"]);
+    let rebased = json(&edit, &["status"])["head_commit_id"].clone();
+    json(
+        &edit,
+        &[
+            "change",
+            "create",
+            &task,
+            "--title",
+            "Old reviewed fork",
+            "--fork-commit",
+            reviewed["commit_id"].as_str().unwrap(),
+            "--local",
+        ],
+    );
+    json(&edit, &["worktree", "rebase", "--onto", "main"]);
+    assert_eq!(json(&edit, &["status"])["head_commit_id"], rebased);
+    assert_eq!(
+        fs::read(edit.join("reviewed.txt")).unwrap(),
+        b"different bytes\n"
+    );
+    assert!(!finish(&edit, &task, None).status.success());
+}
+
+#[test]
 fn integrated_clean_rebase_finishes_once_without_reintegrating_or_losing_edits() {
     let (_temp, root, b, task, old, target) = integrated_clean_rebase_fixture(true);
     let receipt = json(&b, &["status"])["head_commit_id"]
@@ -389,10 +575,10 @@ fn native_lifecycle_preserves_content_history_and_cleanup_without_git() {
         root,
         &[
             "task",
-            "quick",
+            "start",
+            "--from",
+            &sprint_card::write(root, "native-only", "Git-free native lifecycle"),
             "--local",
-            "--title",
-            "Git-free native lifecycle",
             "--intent",
             "Verify native content and history",
             "--edit-root",
@@ -400,7 +586,7 @@ fn native_lifecycle_preserves_content_history_and_cleanup_without_git() {
         ],
     );
     let task = started["task_id"].as_str().unwrap();
-    let card = started["quick_card"]["artifact_path"].as_str().unwrap();
+    let card = started["plan_source"]["artifact_path"].as_str().unwrap();
     assert_no_git(&edit);
     fs::write(edit.join("native.txt"), "first checkpoint\n").unwrap();
     let checkpoint = fixture.json(
@@ -509,10 +695,10 @@ fn four_process_tasks_preserve_ownership_through_overlapping_finish_and_retry() 
                 root,
                 &[
                     "task",
-                    "quick",
+                    "start",
+                    "--from",
+                    &sprint_card::write(root, &format!("author-{i}"), &title),
                     "--local",
-                    "--title",
-                    &title,
                     "--intent",
                     &title,
                     "--edit-root",

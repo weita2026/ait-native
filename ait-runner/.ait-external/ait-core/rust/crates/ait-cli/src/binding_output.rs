@@ -172,7 +172,7 @@ pub fn format_initialize_repository(payload: &JsonValue) -> String {
         } else if team["status"] == "preserved" {
             "Agent Teams assets synchronized; existing session state preserved. Host readiness was not checked.".into()
         } else if let Some(id) = team["session_id"].as_str() {
-            format!("有專案需求或問題，請找 Newton\nSession ID: {id}\nResume: codex resume {id}")
+            format!("For project requests or questions, contact Newton\nSession ID: {id}\nResume: codex resume {id}")
         } else {
             format!("Newton session setup pending: {}", team["detail"])
         };
@@ -211,7 +211,7 @@ pub(crate) fn format_configuration_with_keys(
             text.push_str(&format!("\n{activation}"));
         } else if let Some(id) = deployment["session_id"].as_str() {
             text.push_str(&format!(
-                "\n有專案需求或問題，請找 Newton\nSession ID: {id}\nResume: codex resume {id}"
+                "\nFor project requests or questions, contact Newton\nSession ID: {id}\nResume: codex resume {id}"
             ));
         }
         if let Some(detail) = deployment["detail"].as_str() {
@@ -403,18 +403,6 @@ pub fn format_line_cleanup(
         cleanup_kind,
         limit,
     )
-}
-
-pub fn format_task_quick(payload: &JsonValue) -> Result<String, String> {
-    let mut text = format_task_start(payload)?;
-    if let Some(card) = payload
-        .get("quick_card")
-        .and_then(|card| card.get("artifact_path"))
-        .and_then(JsonValue::as_str)
-    {
-        text.push_str(&format!("\ncard: {card}"));
-    }
-    Ok(text)
 }
 
 pub fn format_task_audit(payload: &JsonValue, task_id: &str) -> Result<String, String> {
@@ -1075,4 +1063,46 @@ fixed_result_text! {
 "reachable_snapshot_count", "object_pack_count", "tree_pack_count", "downloaded_object_packs", "downloaded_tree_packs",
 "captured_file_count", "content_fingerprint", "authority_root", "pack_root", "activation_strategy", "single_syscall_atomic",
 "activation_lock_protected", "staging_removed"]),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_configuration_with_keys, format_initialize_repository};
+    use ait_core::json_support::json;
+
+    #[test]
+    fn newton_contact_messages_are_pure_english() {
+        let init_payload = json!({
+            "repo_root": "/tmp/example",
+            "repo_name": "example",
+            "default_line": "main",
+            "policy_profile": "prototype",
+            "default_author_mode": "ai_with_human_review",
+            "mutated": true,
+            "already_initialized": false,
+            "agent_team_bootstrap": {
+                "status": "ready",
+                "session_id": "ses-123"
+            }
+        });
+        let init_text = format_initialize_repository(&init_payload);
+        assert!(init_text.contains(
+            "For project requests or questions, contact Newton\nSession ID: ses-123\nResume: codex resume ses-123"
+        ));
+
+        let config_payload = json!({
+            "repo_name": "example",
+            "repo_root": "/tmp/example",
+            "agent_teams": true,
+            "team_bootstrap": {
+                "status": "ready",
+                "session_id": "ses-456"
+            }
+        });
+        let config_text =
+            format_configuration_with_keys(&config_payload, &["agent_teams"]).unwrap();
+        assert!(config_text.contains(
+            "\nFor project requests or questions, contact Newton\nSession ID: ses-456\nResume: codex resume ses-456"
+        ));
+    }
 }

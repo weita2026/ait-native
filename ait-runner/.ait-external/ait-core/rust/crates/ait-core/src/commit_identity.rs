@@ -22,18 +22,65 @@ pub fn public_commit_id(value: &str) -> Cow<'_, str> {
         .unwrap_or(Cow::Borrowed(value))
 }
 
-pub(crate) fn deserialize_native_commit_id<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<String, D::Error> {
-    use serde::Deserialize;
-    let value = String::deserialize(deserializer)?;
-    native_commit_id(&value).map_err(serde::de::Error::custom)
+/// Normalize canonical/legacy commit key pairs into internal `SNP-*` identity,
+/// failing closed if both keys are supplied with conflicting values or both are missing.
+pub fn resolve_commit_fields(
+    context: &str,
+    canonical: Option<String>,
+    legacy: Option<String>,
+    canonical_name: &str,
+    legacy_name: &str,
+) -> Result<String, String> {
+    match (canonical, legacy) {
+        (Some(commit), Some(snapshot)) => {
+            let normalized_commit = native_commit_id(&commit)?;
+            let normalized_snapshot = native_commit_id(&snapshot)?;
+            if normalized_commit != normalized_snapshot {
+                Err(format!(
+                    "{context} must not specify conflicting {canonical_name} ({commit:?}) and {legacy_name} ({snapshot:?})"
+                ))
+            } else {
+                Ok(normalized_commit)
+            }
+        }
+        (Some(commit), None) => native_commit_id(&commit),
+        (None, Some(snapshot)) => native_commit_id(&snapshot),
+        (None, None) => Err(format!(
+            "{context} is missing required field `{canonical_name}` (or legacy `{legacy_name}`)"
+        )),
+    }
 }
-pub(crate) fn serialize_native_commit_id<S: serde::Serializer>(
+
+/// Resolve canonical/legacy branch key pairs, failing closed if both keys are
+/// supplied with conflicting values or both are absent.
+pub fn resolve_branch_fields(
+    context: &str,
+    canonical: Option<String>,
+    legacy: Option<String>,
+) -> Result<String, String> {
+    match (canonical, legacy) {
+        (Some(branch), Some(line)) => {
+            if branch != line {
+                Err(format!(
+                    "{context} must not specify conflicting branch ({branch:?}) and line ({line:?})"
+                ))
+            } else {
+                Ok(branch)
+            }
+        }
+        (Some(branch), None) => Ok(branch),
+        (None, Some(line)) => Ok(line),
+        (None, None) => Err(format!(
+            "{context} is missing required field `branch` (or legacy `line`)"
+        )),
+    }
+}
+
+pub(crate) fn serialize_public_commit_id<S: serde::Serializer>(
     value: &str,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
-    let value = native_commit_id(value).map_err(serde::ser::Error::custom)?;
+    let value = public_commit_id(value);
     serializer.serialize_str(&value)
 }
 
@@ -62,20 +109,32 @@ mod tests {
         );
     }
     #[test]
-    fn existing_external_lock_is_readable_and_shared_writers_keep_native_spelling() {
+    fn existing_external_lock_is_readable_and_writers_emit_canonical_cmt_and_branch() {
         use crate::external::lockfile::{ExternalLockCodec, TomlExternalLockCodec};
         use crate::external::manifest::{ExternalManifestCodec, TomlExternalManifestCodec};
         let prior = include_str!("external/tests/fixtures/direct/ait-external.lock")
             .replace("SNP-DB-DIRECT", "SNP-0123456789AB");
-        let current = prior.replace("SNP-0123456789AB", "CMT-0123456789AB");
+        let current = prior
+            .replace("SNP-0123456789AB", "CMT-0123456789AB")
+            .replace("line = \"main\"", "branch = \"main\"")
+            .replace(
+                "snapshot = \"CMT-0123456789AB\"",
+                "commit = \"CMT-0123456789AB\"",
+            );
         let codec = TomlExternalLockCodec;
         let old = codec.parse_lockfile(prior.as_bytes()).unwrap();
         let mut new = codec.parse_lockfile(current.as_bytes()).unwrap();
         assert_eq!(old, new);
-        new.nodes[0].snapshot = "CMT-0123456789AB".into();
+        new.nodes[0].snapshot = "SNP-0123456789AB".into();
         let rendered = String::from_utf8(codec.render_lockfile(&new).unwrap()).unwrap();
-        assert!(rendered.contains("SNP-0123456789AB"));
-        assert!(!rendered.contains("CMT-"));
+        assert!(
+            rendered.contains("commit = \"CMT-0123456789AB\""),
+            "{rendered}"
+        );
+        assert!(rendered.contains("branch = \"main\""), "{rendered}");
+        assert!(!rendered.contains("snapshot ="), "{rendered}");
+        assert!(!rendered.contains("line ="), "{rendered}");
+        assert!(!rendered.contains("SNP-0123456789AB"), "{rendered}");
         assert!(codec
             .parse_lockfile(
                 current
@@ -83,18 +142,25 @@ mod tests {
                     .as_bytes()
             )
             .is_err());
-        let manifest = include_str!("external/tests/fixtures/direct/ait-external.toml")
-            .replace("SNP-DB-DIRECT", "CMT-0123456789AB");
+        let manifest_text = include_str!("external/tests/fixtures/direct/ait-external.toml")
+            .replace("SNP-DB-DIRECT", "CMT-0123456789AB")
+            .replace("line = \"main\"", "branch = \"main\"")
+            .replace(
+                "snapshot = \"CMT-0123456789AB\"",
+                "commit = \"CMT-0123456789AB\"",
+            );
         let manifest = TomlExternalManifestCodec
-            .parse_manifest(manifest.as_bytes())
+            .parse_manifest(manifest_text.as_bytes())
             .unwrap();
         assert_eq!(manifest.externals[0].snapshot, "SNP-0123456789AB");
-        assert!(String::from_utf8(
+        let rendered_manifest = String::from_utf8(
             TomlExternalManifestCodec
                 .render_manifest(&manifest)
-                .unwrap()
+                .unwrap(),
         )
-        .unwrap()
-        .contains("SNP-0123456789AB"));
+        .unwrap();
+        assert!(rendered_manifest.contains("commit = \"CMT-0123456789AB\""));
+        assert!(rendered_manifest.contains("branch = \"main\""));
+        assert!(!rendered_manifest.contains("SNP-0123456789AB"));
     }
 }

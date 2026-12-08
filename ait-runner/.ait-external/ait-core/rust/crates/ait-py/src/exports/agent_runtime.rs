@@ -42,27 +42,6 @@ fn language_binding_info_py(py: Python<'_>) -> PyResult<Py<PyDict>> {
     render_json_dict(py, language_binding_info_json())
 }
 
-#[pyfunction(name = "ait_agent_worker_capabilities")]
-fn ait_agent_worker_capabilities_py(py: Python<'_>) -> PyResult<Py<PyDict>> {
-    let _ = py;
-    Err(PyRuntimeError::new_err(CHAT_INTEGRATIONS_RETIRED_MESSAGE))
-}
-
-#[pyfunction(name = "ait_agent_management")]
-fn ait_agent_management_py(py: Python<'_>, request: Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-    let _ = (py, request);
-    Err(PyRuntimeError::new_err(CHAT_INTEGRATIONS_RETIRED_MESSAGE))
-}
-
-#[pyfunction(name = "ait_agent_worker_transaction")]
-fn ait_agent_worker_transaction_py(
-    py: Python<'_>,
-    request: Bound<'_, PyAny>,
-) -> PyResult<Py<PyAny>> {
-    let _ = (py, request);
-    Err(PyRuntimeError::new_err(CHAT_INTEGRATIONS_RETIRED_MESSAGE))
-}
-
 #[pyfunction(name = "transport_envelope_ir_version")]
 fn transport_envelope_ir_version_py() -> &'static str {
     transport_envelope_ir_version()
@@ -99,16 +78,6 @@ fn runtime_binding_state_normalize_document_py(
         py,
         normalize_runtime_binding_state_document_json(&payload_value),
     )
-}
-
-#[pyfunction(name = "ait_agent_web_runtime_execute")]
-#[pyo3(signature = (request))]
-fn ait_agent_web_runtime_execute_py(
-    py: Python<'_>,
-    request: Bound<'_, PyAny>,
-) -> PyResult<Py<PyAny>> {
-    let _ = (py, request);
-    Err(PyValueError::new_err(CHAT_INTEGRATIONS_RETIRED_MESSAGE))
 }
 
 #[pyfunction(name = "worker_manifest_ir_version")]
@@ -152,48 +121,6 @@ fn worker_manifest_select_telegram_worker_py(
         py,
         select_telegram_worker_json(&config_value, requested_name),
     )
-}
-
-#[pyfunction(name = "ait_agent_env_file_load")]
-fn ait_agent_env_file_load_py(py: Python<'_>, request: Bound<'_, PyAny>) -> PyResult<Py<PyDict>> {
-    let _ = (py, request);
-    Err(PyValueError::new_err(CHAT_INTEGRATIONS_RETIRED_MESSAGE))
-}
-
-#[pyfunction(name = "ait_agent_telegram_workflow_notification_format")]
-fn ait_agent_telegram_workflow_notification_format_py(
-    py: Python<'_>,
-    request: Bound<'_, PyAny>,
-) -> PyResult<Py<PyDict>> {
-    let _ = (py, request);
-    Err(PyValueError::new_err(CHAT_INTEGRATIONS_RETIRED_MESSAGE))
-}
-
-#[pyfunction(name = "ait_agent_telegram_turn_input_plan")]
-fn ait_agent_telegram_turn_input_plan_py(
-    py: Python<'_>,
-    request: Bound<'_, PyAny>,
-) -> PyResult<Py<PyDict>> {
-    let _ = (py, request);
-    Err(PyValueError::new_err(CHAT_INTEGRATIONS_RETIRED_MESSAGE))
-}
-
-#[pyfunction(name = "ait_agent_telegram_message_delivery_execute")]
-fn ait_agent_telegram_message_delivery_execute_py(
-    py: Python<'_>,
-    request: Bound<'_, PyAny>,
-) -> PyResult<Py<PyDict>> {
-    let _ = (py, request);
-    Err(PyValueError::new_err(CHAT_INTEGRATIONS_RETIRED_MESSAGE))
-}
-
-#[pyfunction(name = "ait_agent_telegram_workflow_query_plan")]
-fn ait_agent_telegram_workflow_query_plan_py(
-    py: Python<'_>,
-    request: Bound<'_, PyAny>,
-) -> PyResult<Py<PyDict>> {
-    let _ = (py, request);
-    Err(PyValueError::new_err(CHAT_INTEGRATIONS_RETIRED_MESSAGE))
 }
 
 #[pyfunction(name = "transport_envelope_build_binding_metadata")]
@@ -371,9 +298,6 @@ fn transport_envelope_compact_reply_envelope_py(
 
 fn register_agent_runtime(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(language_binding_info_py, module)?)?;
-    module.add_function(wrap_pyfunction!(ait_agent_worker_capabilities_py, module)?)?;
-    module.add_function(wrap_pyfunction!(ait_agent_management_py, module)?)?;
-    module.add_function(wrap_pyfunction!(ait_agent_worker_transaction_py, module)?)?;
     module.add_function(wrap_pyfunction!(transport_envelope_ir_version_py, module)?)?;
     module.add_function(wrap_pyfunction!(transport_envelope_schema_py, module)?)?;
     module.add_function(wrap_pyfunction!(
@@ -389,7 +313,6 @@ fn register_agent_runtime(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyRe
         runtime_binding_state_normalize_document_py,
         module
     )?)?;
-    module.add_function(wrap_pyfunction!(ait_agent_web_runtime_execute_py, module)?)?;
     module.add_function(wrap_pyfunction!(worker_manifest_ir_version_py, module)?)?;
     module.add_function(wrap_pyfunction!(worker_manifest_schema_py, module)?)?;
     module.add_function(wrap_pyfunction!(worker_manifest_default_config_py, module)?)?;
@@ -399,23 +322,6 @@ fn register_agent_runtime(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyRe
     )?)?;
     module.add_function(wrap_pyfunction!(
         worker_manifest_select_telegram_worker_py,
-        module
-    )?)?;
-    module.add_function(wrap_pyfunction!(ait_agent_env_file_load_py, module)?)?;
-    module.add_function(wrap_pyfunction!(
-        ait_agent_telegram_workflow_notification_format_py,
-        module
-    )?)?;
-    module.add_function(wrap_pyfunction!(
-        ait_agent_telegram_turn_input_plan_py,
-        module
-    )?)?;
-    module.add_function(wrap_pyfunction!(
-        ait_agent_telegram_message_delivery_execute_py,
-        module
-    )?)?;
-    module.add_function(wrap_pyfunction!(
-        ait_agent_telegram_workflow_query_plan_py,
         module
     )?)?;
     module.add_function(wrap_pyfunction!(

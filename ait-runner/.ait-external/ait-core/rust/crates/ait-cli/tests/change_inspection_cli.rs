@@ -1,4 +1,6 @@
 //! Read-only inspection must preserve publication identity after Task closeout.
+#[path = "support/cli_binary.rs"]
+mod cli_binary;
 #[path = "support/native_home.rs"]
 mod native_home;
 #[path = "support/cli_result.rs"]
@@ -95,12 +97,14 @@ impl Drop for InspectionRemote {
 }
 
 fn run(root: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_ait-cli"))
+    let mut command = Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")));
+    command
         .env("CODEX_HOME", native_home::path())
         .current_dir(root)
-        .args(args)
-        .output()
-        .unwrap()
+        .args(args);
+    let output = command.output().unwrap();
+    cli_binary::capture(&command, &output);
+    output
 }
 
 fn fixture(remote: &InspectionRemote, status: &str) -> TempDir {
@@ -216,7 +220,14 @@ fn terminal_published_task_inspection_preserves_exact_remote_mapping_and_workflo
         let ready = run(
             temp.path(),
             &[
-                "workflow", "ready", "LCT-0001", "--apply", "--remote", "origin",
+                "workflow",
+                "ready",
+                "LCT-0001",
+                "--apply",
+                "--remote",
+                "origin",
+                "--summary",
+                "Preserve terminal Task lifecycle guards without mutation",
             ],
         );
         let observed_after = remote.observed();

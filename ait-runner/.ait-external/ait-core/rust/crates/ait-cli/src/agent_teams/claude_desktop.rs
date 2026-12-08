@@ -302,13 +302,17 @@ pub(super) fn project_contacts(
             ContactsCaller::Claude(own) if *own == session => None,
             ContactsCaller::Claude(_) => Some(json!({"route":"desktop_send_message",
                 "tool":"SendMessage","to":session})),
-            ContactsCaller::Codex(_) | ContactsCaller::OpenCode(_) if observed => {
+            ContactsCaller::Codex(_)
+            | ContactsCaller::OpenCode(_)
+            | ContactsCaller::Gemini { .. }
+                if observed =>
+            {
                 Some(bridge_delivery(&title))
             }
-            ContactsCaller::Codex(_) | ContactsCaller::OpenCode(_) => {
-                Some(json!({"route":"unavailable",
-                "detail":"No single live Claude session in this repository has this title"}))
-            }
+            ContactsCaller::Codex(_)
+            | ContactsCaller::OpenCode(_)
+            | ContactsCaller::Gemini { .. } => Some(json!({"route":"unavailable",
+                "detail":"No single live Claude session in this repository has this title"})),
             ContactsCaller::Other => None,
         };
         if let Some(delivery) = delivery {
@@ -385,6 +389,7 @@ pub(super) fn provider_name(agent: &Agent) -> JsonValue {
             SessionProvider::Codex => json!("codex"),
             SessionProvider::Claude => json!("claude"),
             SessionProvider::OpenCode => json!("opencode"),
+            SessionProvider::Gemini => json!("gemini"),
         }
     }
 }
@@ -490,6 +495,7 @@ pub(super) fn next_unused(repo: &RepoRuntime, agents: &[Agent]) -> Result<Option
             && !agent.archived
             && !codex_preparation(repo, i)?
             && !super::opencode::held(repo, i)?
+            && !super::gemini::held(repo, agents, i)?
             && !live_offer(repo, agents, i, &read_offer(&root, i)?)?
         {
             return Ok(Some(i));
@@ -565,8 +571,14 @@ pub(super) fn ensure(
     }
     let mine = bound_index(&agents, caller);
     if !target.session.is_empty() && target.provider != SessionProvider::Claude {
+        let owner = match target.provider {
+            SessionProvider::Codex => "Codex",
+            SessionProvider::Claude => "Claude",
+            SessionProvider::OpenCode => "OpenCode",
+            SessionProvider::Gemini => "Gemini",
+        };
         return Err(format!(
-            "Agent {index} ({}) belongs to Codex; Claude manages only Claude Agents",
+            "Agent {index} ({}) belongs to {owner}; Claude manages only Claude Agents",
             target.name
         ));
     }
@@ -590,6 +602,9 @@ pub(super) fn ensure(
     }
     if super::opencode::held(repo, index)? {
         return Err("An original OpenCode activation holds this Agent".into());
+    }
+    if super::gemini::held(repo, &agents, index)? {
+        return Err("A Gemini activation holds this Agent".into());
     }
     let role_index = requested
         .or_else(|| {

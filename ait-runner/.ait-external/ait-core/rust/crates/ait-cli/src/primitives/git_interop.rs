@@ -3247,8 +3247,8 @@ mod import_object_reader_tests {
     fn git_path_arguments_preserve_drive_unc_and_unicode_names() {
         for (input, expected) in [
             (
-                r"\\?\C:\work space\資料\objects.git",
-                r"C:\work space\資料\objects.git",
+                crate::test_text::text("windows_extended_unicode_path"),
+                crate::test_text::text("windows_unicode_path"),
             ),
             (
                 r"\\?\UNC\server\share\objects.git",

@@ -1,0 +1,14 @@
+# Quality Release Specialist [plan-ref: agent-teams/role/80]
+
+## Duties and Deliverables
+
+- **When to dispatch** Finished-goods lots await shipment and require release, quarantine, or concession escalation based on inspection proof.
+- **Intake inputs** Product specs, lot IDs, sampling/inspection records, and release authority.
+- **Authority and decisions** Release or quarantine lots within authority; escalate out-of-spec concessions to authorized approvers.
+- **Deliverables and acceptance** Deliver lot status, disposition rationale, approval references, and shippable quantities to Inventory and Production.
+
+At closeout, record the authorization scope, decision, actual outcome, and access-controlled evidence references in the work order's outcome commit (CMT). Verify external operations against current authorization and system readback.
+
+## Occupational Basis
+
+[O*NET related occupation](https://www.onetonline.org/link/summary/51-9061.00)

@@ -1,5 +1,5 @@
 //! End-to-end coverage for the workflow friction repairs: `hooks.post_finish`,
-//! `ait task quick`, Plan-backed Markdown materialization after a local
+//! explicit sprint-bound Task start, Plan-backed Markdown materialization after a local
 //! finish, and exact repair commands for deleted Plan-backed Markdown.
 
 #[path = "support/cli_binary.rs"]
@@ -10,6 +10,8 @@ mod native_home;
 mod result_reader;
 #[path = "support/workflow_process.rs"]
 mod workflow_process;
+#[path = "support/workflow_repository.rs"]
+mod workflow_repository;
 use ait_core::json_support::{JsonCodec, JsonValue};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,12 +19,14 @@ use std::process::{Command, Output};
 use tempfile::TempDir;
 
 fn run(root: &Path, args: &[&str]) -> Output {
-    Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")))
+    let mut command = Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")));
+    command
         .env("CODEX_HOME", native_home::path())
         .current_dir(root)
-        .args(args)
-        .output()
-        .unwrap()
+        .args(args);
+    let output = command.output().unwrap();
+    cli_binary::capture(&command, &output);
+    output
 }
 
 fn text(output: &Output) -> String {
@@ -50,7 +54,11 @@ fn initialized() -> (TempDir, PathBuf) {
     let temp = TempDir::new().unwrap();
     let root = temp.path().canonicalize().unwrap().join("repo");
     fs::create_dir(&root).unwrap();
-    json(&root, &["init"]);
+    if workflow_repository::has_cli_override() {
+        json(&root, &["init"]);
+    } else {
+        workflow_repository::initialize(&root).unwrap();
+    }
     json(
         &root,
         &["config", "set", "--user-name", "friction-regression"],
@@ -58,15 +66,23 @@ fn initialized() -> (TempDir, PathBuf) {
     (temp, root)
 }
 
-fn quick_start(root: &Path, edit_root: &Path, title: &str, intent: &str) -> (String, JsonValue) {
+fn write_task_card(root: &Path, title: &str, intent: &str) -> String {
+    let card = "docs/sprints/lifecycle.md";
+    fs::create_dir_all(root.join("docs/sprints")).unwrap();
+    fs::write(root.join(card), format!("# {title} [plan-ref: lifecycle/root]\n\nScope: {intent}\n\n- [ ] {title} [ref: lifecycle/task]\n")).unwrap();
+    format!("{card}#lifecycle/task")
+}
+
+fn start_task(root: &Path, edit_root: &Path, title: &str, intent: &str) -> (String, JsonValue) {
+    let source = write_task_card(root, title, intent);
     let started = json(
         root,
         &[
             "task",
-            "quick",
+            "start",
+            "--from",
+            &source,
             "--local",
-            "--title",
-            title,
             "--intent",
             intent,
             "--edit-root",
@@ -103,6 +119,100 @@ fn abandon_explicit_root(root: &Path, task_id: &str, edit_root: &Path) {
     assert!(edit_root.is_dir(), "explicit roots remain caller-owned");
     let shown = json(root, &["task", "show", task_id, "--local"]);
     assert_eq!(shown["status"], "abandoned");
+}
+
+#[test]
+fn retired_task_quick_is_rejected_without_workspace_changes() {
+    fn contents(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = std::collections::BTreeMap::new();
+        for entry in fs::read_dir(root).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                files.insert(entry.path(), Vec::new());
+                files.extend(contents(&entry.path()));
+            } else if kind.is_symlink() {
+                files.insert(
+                    entry.path(),
+                    fs::read_link(entry.path())
+                        .unwrap()
+                        .as_os_str()
+                        .as_encoded_bytes()
+                        .to_vec(),
+                );
+            } else {
+                files.insert(entry.path(), fs::read(entry.path()).unwrap());
+            }
+        }
+        files
+    }
+    for sprint in ["on", "off"] {
+        let (temp, root) = initialized();
+        json(&root, &["config", "set", "--sprint", sprint]);
+        let help = json(&root, &["task", "--help"]);
+        assert!(
+            !help["children"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|child| child["name"] == "quick"),
+            "{help}"
+        );
+        let before = contents(&root);
+        let edit = scratch(&temp).join("never");
+        let output = run(
+            &root,
+            &[
+                "task",
+                "quick",
+                "--intent",
+                "Retired",
+                "--local",
+                "--edit-root",
+                edit.to_str().unwrap(),
+            ],
+        );
+        assert!(!output.status.success());
+        assert!(
+            text(&output).contains("unrecognized subcommand 'quick'"),
+            "{}",
+            text(&output)
+        );
+        assert_eq!(
+            contents(&root),
+            before,
+            "rejected commands must leave all repository files unchanged"
+        );
+        assert!(!edit.exists());
+    }
+}
+
+#[test]
+fn task_start_reuses_an_authored_card_after_explicit_worktree_removal() {
+    let (temp, root) = initialized();
+    let edit_root = scratch(&temp).join("first-authored-card");
+    let title = "Reuse the authored sprint card";
+    let (task_id, started) = start_task(&root, &edit_root, title, title);
+    let card = started["plan_source"]["artifact_path"].as_str().unwrap();
+    let original = fs::read(root.join(card)).unwrap();
+    abandon_explicit_root(&root, &task_id, &edit_root);
+    // Caller-owned roots require explicit removal before their Plan item is reused.
+    json(
+        &root,
+        &[
+            "worktree",
+            "remove",
+            started["worktree"]["name"].as_str().unwrap(),
+            "--delete-path",
+            "--yes",
+        ],
+    );
+    let second_root = scratch(&temp).join("second-authored-card");
+    let (_, restarted) = start_task(&root, &second_root, title, title);
+    assert_eq!(restarted["plan_source"]["artifact_path"], card);
+    assert_eq!(restarted["plan_source"]["plan_item_ref"], "lifecycle/task");
+    assert_eq!(fs::read(root.join(card)).unwrap(), original);
+    assert!(restarted.get("automatic_reconciliation").is_none());
 }
 
 #[cfg(unix)]
@@ -189,8 +299,8 @@ fn abandon_removes_owned_roots_from_target_cwd_and_retries_without_workflow_muta
                 repeated["bound_worktree_cleanup"]["status"],
                 "already_removed"
             );
-            assert_eq!(repeated["automatic_reconciliation"]["status"], "skipped");
-            assert_eq!(repeated["automatic_reconciliation"]["mutated"], false);
+            assert!(abandoned.get("automatic_reconciliation").is_none());
+            assert!(repeated.get("automatic_reconciliation").is_none());
             assert_eq!(before_receipts, receipt_names());
             assert_eq!(before, json(&root, &["task", "show", task, "--local",]));
         }
@@ -257,6 +367,7 @@ fn dirty_and_clean_finish_close_the_bound_plan_once_and_preserve_siblings() {
             &args,
         );
         assert_eq!(finished["closeout_status"], "complete", "{finished}");
+        assert!(finished.get("automatic_reconciliation").is_none());
         assert_eq!(finished["plan_checklist_closeout"]["status"], "synced");
         assert_eq!(
             fs::read_to_string(root.join(artifact)).unwrap(),
@@ -275,6 +386,7 @@ fn dirty_and_clean_finish_close_the_bound_plan_once_and_preserve_siblings() {
         let snapshots = json(&root, &["snapshot", "list", "--all"])["items"].clone();
         let retry = json(&root, &["task", "finish", task, "--local"]);
         assert_eq!(retry["execution_status"], "already_landed");
+        assert!(retry.get("automatic_reconciliation").is_none());
         assert_eq!(
             retry["result_commit_id"].as_str(),
             finished["result_commit_id"].as_str()
@@ -288,43 +400,20 @@ fn dirty_and_clean_finish_close_the_bound_plan_once_and_preserve_siblings() {
 }
 
 #[test]
-fn task_quick_generates_a_bound_card_and_finishes_through_the_normal_path() {
+fn task_start_binds_an_explicit_card_and_finishes_through_the_normal_path() {
     let (temp, root) = initialized();
-    let edit_root = scratch(&temp).join("quick-edit");
-    let (task_id, started) = quick_start(
+    let edit_root = scratch(&temp).join("task-edit");
+    let (task_id, started) = start_task(
         &root,
         &edit_root,
         "Refresh the release badge",
         "Point the README badge at the current release",
     );
     assert_eq!(
-        started["quick_card"]["artifact_path"].as_str(),
-        Some("docs/sprints/quick-refresh-the-release-badge.md")
+        started["plan_source"]["artifact_path"],
+        "docs/sprints/lifecycle.md"
     );
-    assert_eq!(
-        started["quick_card"]["item_ref"].as_str(),
-        Some("quick-refresh-the-release-badge/task")
-    );
-    assert_eq!(
-        started["quick_card"]["reused_existing_card"],
-        JsonValue::Bool(false)
-    );
-    let card =
-        fs::read_to_string(root.join("docs/sprints/quick-refresh-the-release-badge.md")).unwrap();
-    assert!(
-        card.contains("[plan-ref: quick-refresh-the-release-badge/root]"),
-        "{card}"
-    );
-    assert!(
-        card.contains(
-            "- [ ] Refresh the release badge [ref: quick-refresh-the-release-badge/task]"
-        ),
-        "{card}"
-    );
-    assert!(
-        card.contains("Scope: Point the README badge at the current release"),
-        "{card}"
-    );
+    assert_eq!(started["plan_source"]["plan_item_ref"], "lifecycle/task");
     assert_eq!(started["worktree"]["path"].as_str(), edit_root.to_str());
 
     let compact = json(&root, &["task", "show", &task_id, "--local"]);
@@ -341,8 +430,7 @@ fn task_quick_generates_a_bound_card_and_finishes_through_the_normal_path() {
         "{}",
         payload["plan_checklist_closeout"]
     );
-    let card =
-        fs::read_to_string(root.join("docs/sprints/quick-refresh-the-release-badge.md")).unwrap();
+    let card = fs::read_to_string(root.join("docs/sprints/lifecycle.md")).unwrap();
     assert!(card.contains("- [x] Refresh the release badge"), "{card}");
     assert_eq!(
         payload["post_finish_hooks"]["status"].as_str(),
@@ -353,78 +441,6 @@ fn task_quick_generates_a_bound_card_and_finishes_through_the_normal_path() {
         Some("in_sync"),
         "{}",
         payload["plan_markdown_materialization"]
-    );
-}
-
-#[test]
-fn task_quick_text_output_names_the_generated_card_and_reuses_it_on_rerun() {
-    let (temp, root) = initialized();
-    let edit_root = scratch(&temp).join("quick-text");
-    let output = run(
-        &root,
-        &[
-            "task",
-            "quick",
-            "--local",
-            "--intent",
-            "Tighten the doctor output wording",
-            "--edit-root",
-            edit_root.to_str().unwrap(),
-        ],
-    );
-    assert!(output.status.success(), "{}", text(&output));
-    let started = result_reader::output_data(&output);
-    assert_eq!(
-        started["quick_card"]["artifact_path"],
-        "docs/sprints/quick-tighten-the-doctor-output-wording.md"
-    );
-    assert_eq!(started["title"], "Tighten the doctor output wording");
-    let task_id = started["task_id"].as_str().unwrap().to_string();
-    abandon_explicit_root(&root, &task_id, &edit_root);
-    // The card is Plan-tracked and byte-identical, so a rerun reuses it.
-    let second_root = scratch(&temp).join("quick-text-2");
-    let (_, started) = quick_start(
-        &root,
-        &second_root,
-        "Tighten the doctor output wording",
-        "Tighten the doctor output wording",
-    );
-    assert_eq!(
-        started["quick_card"]["reused_existing_card"],
-        JsonValue::Bool(true)
-    );
-}
-
-#[test]
-fn task_quick_requires_sprint_mode() {
-    let (temp, root) = initialized();
-    json(&root, &["config", "set", "--sprint", "off"]);
-    let output = run(
-        &root,
-        &[
-            "task",
-            "quick",
-            "--intent",
-            "Anything",
-            "--edit-root",
-            scratch(&temp).join("never").to_str().unwrap(),
-        ],
-    );
-    assert!(!output.status.success());
-    let rendered = text(&output);
-    assert!(rendered.contains("requires sprint mode"), "{rendered}");
-    assert!(rendered.contains("ait task start --title"), "{rendered}");
-    let generated = fs::read_dir(root.join("docs/sprints"))
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter(|entry| entry.file_name().to_string_lossy().starts_with("quick-"))
-                .count()
-        })
-        .unwrap_or(0);
-    assert_eq!(
-        generated, 0,
-        "no card may be generated when sprint mode is off"
     );
 }
 
@@ -451,7 +467,7 @@ fn post_finish_hooks_run_in_the_repository_root_after_a_local_finish() {
     );
 
     let edit_root = scratch(&temp).join("hook-edit");
-    let (task_id, _) = quick_start(&root, &edit_root, "Exercise post finish hooks", "hooks");
+    let (task_id, _) = start_task(&root, &edit_root, "Exercise post finish hooks", "hooks");
     fs::write(edit_root.join("hooked.txt"), "yes\n").unwrap();
     let finished = finish_local(&edit_root, &task_id, "Hooked finish");
     assert!(finished.status.success(), "{}", text(&finished));
@@ -504,7 +520,7 @@ fn post_finish_hook_fail_policy_keeps_the_finish_but_changes_the_exit_code() {
         ],
     );
     let edit_root = scratch(&temp).join("fail-edit");
-    let (task_id, _) = quick_start(&root, &edit_root, "Exercise failing hook", "fail hook");
+    let (task_id, _) = start_task(&root, &edit_root, "Exercise failing hook", "fail hook");
     fs::write(edit_root.join("failing.txt"), "yes\n").unwrap();
     let finished = run(
         &edit_root,
@@ -588,7 +604,7 @@ fn local_finish_materializes_plan_markdown_synced_from_the_worktree() {
     json(&root, &["plan", "sync", "notes/guide.md", "--local"]);
 
     let edit_root = scratch(&temp).join("notes-edit");
-    let (task_id, _) = quick_start(&root, &edit_root, "Update operator notes", "notes");
+    let (task_id, _) = start_task(&root, &edit_root, "Update operator notes", "notes");
     fs::write(edit_root.join("src.rs"), "fn notes() {}\n").unwrap();
     let edited = "# Operator notes [plan-ref: notes/root]\n\nSecond version written in the worktree.\n\n- [ ] Keep the notes current [ref: notes/root/keep]\n";
     fs::create_dir_all(edit_root.join("notes")).unwrap();
@@ -637,7 +653,7 @@ fn local_finish_reports_root_markdown_drift_instead_of_overwriting_it() {
     .unwrap();
     json(&root, &["plan", "sync", "notes/guarded.md", "--local"]);
     let edit_root = scratch(&temp).join("guarded-edit");
-    let (task_id, _) = quick_start(&root, &edit_root, "Guard root drift", "guard");
+    let (task_id, _) = start_task(&root, &edit_root, "Guard root drift", "guard");
     fs::write(edit_root.join("src.rs"), "fn guard() {}\n").unwrap();
     fs::create_dir_all(edit_root.join("notes")).unwrap();
     fs::write(
@@ -698,7 +714,9 @@ fn deleted_plan_backed_markdown_reports_the_exact_prune_command() {
         &root,
         &[
             "task",
-            "quick",
+            "start",
+            "--from",
+            &write_task_card(&root, "Blocked admission", "Blocked by deleted markdown"),
             "--local",
             "--intent",
             "Blocked by deleted markdown",
@@ -723,7 +741,7 @@ fn deleted_plan_backed_markdown_reports_the_exact_prune_command() {
         &["plan", "sync", "docs/retired.md", "--prune", "--local"],
     );
     let edit_root = scratch(&temp).join("unblocked");
-    let (task_id, _) = quick_start(&root, &edit_root, "Unblocked after prune", "prune");
+    let (task_id, _) = start_task(&root, &edit_root, "Unblocked after prune", "prune");
     abandon_explicit_root(&root, &task_id, &edit_root);
 }
 
@@ -747,7 +765,9 @@ fn modified_plan_backed_markdown_reports_a_plain_sync_command() {
         &root,
         &[
             "task",
-            "quick",
+            "start",
+            "--from",
+            &write_task_card(&root, "Blocked admission", "Blocked by edited markdown"),
             "--local",
             "--intent",
             "Blocked by edited markdown",
@@ -768,8 +788,8 @@ fn modified_plan_backed_markdown_reports_a_plain_sync_command() {
 fn plan_sync_from_a_worktree_accepts_the_shared_docs_link() {
     let (temp, root) = initialized();
     let edit_root = scratch(&temp).join("docs-sync-edit");
-    let (task_id, started) = quick_start(&root, &edit_root, "Sync docs from worktree", "docs sync");
-    let card = started["quick_card"]["artifact_path"]
+    let (task_id, started) = start_task(&root, &edit_root, "Sync docs from worktree", "docs sync");
+    let card = started["plan_source"]["artifact_path"]
         .as_str()
         .unwrap()
         .to_string();
@@ -1086,7 +1106,7 @@ fn concurrent_plan_items_reject_contention_and_preserve_shared_docs_closeout() {
 }
 
 #[test]
-fn task_quick_names_plan_backed_markdown_and_plan_list_reports_head_match() {
+fn task_start_names_plan_backed_markdown_and_plan_list_reports_head_match() {
     let (temp, root) = initialized();
     fs::create_dir_all(root.join("notes")).unwrap();
     fs::write(
@@ -1100,7 +1120,13 @@ fn task_quick_names_plan_backed_markdown_and_plan_list_reports_head_match() {
         &root,
         &[
             "task",
-            "quick",
+            "start",
+            "--from",
+            &write_task_card(
+                &root,
+                "Disclose plan-backed markdown at start",
+                "Disclose plan-backed markdown at start",
+            ),
             "--local",
             "--intent",
             "Disclose plan-backed markdown at start",
@@ -1120,8 +1146,8 @@ fn task_quick_names_plan_backed_markdown_and_plan_list_reports_head_match() {
         "ait plan sync <path> --local"
     );
     assert_eq!(
-        payload["quick_card"]["artifact_path"],
-        "docs/sprints/quick-disclose-plan-backed-markdown-at-start.md"
+        payload["plan_source"]["artifact_path"],
+        "docs/sprints/lifecycle.md"
     );
     let task_id = payload["task_id"].as_str().unwrap().to_string();
     let started = json(&root, &["task", "show", &task_id, "--local"]);
@@ -1170,7 +1196,7 @@ fn task_quick_names_plan_backed_markdown_and_plan_list_reports_head_match() {
 fn full_flag_keeps_the_current_result_contract_and_complete_facts() {
     let (temp, root) = initialized();
     let edit = scratch(&temp).join("full-result-edit");
-    let (task, _) = quick_start(&root, &edit, "Full result", "Verify complete current JSON");
+    let (task, _) = start_task(&root, &edit, "Full result", "Verify complete current JSON");
     fs::write(edit.join("evidence.txt"), "snapshot line\n").unwrap();
     let commit = json(
         &edit,
@@ -1196,10 +1222,7 @@ fn full_flag_keeps_the_current_result_contract_and_complete_facts() {
     assert!(finished.status.success(), "{}", text(&finished));
     let finished = finished_payload(&finished);
     assert_eq!(finished["result_commit_id"], id);
-    assert_eq!(
-        finished["local_finish"]["landed_snapshot_id"],
-        result_reader::native_id(id)
-    );
+    assert_eq!(finished["local_finish"]["result_commit_id"], id);
 }
 
 #[test]
@@ -1223,8 +1246,8 @@ fn finish_sync_plan_markdown_syncs_reachable_drift_and_reports_it() {
     .unwrap();
     json(&root, &["plan", "sync", "notes/presync.md", "--local"]);
     let edit_root = scratch(&temp).join("presync-edit");
-    let (task_id, started) = quick_start(&root, &edit_root, "Presync plan markdown", "presync");
-    let card = started["quick_card"]["artifact_path"]
+    let (task_id, started) = start_task(&root, &edit_root, "Presync plan markdown", "presync");
+    let card = started["plan_source"]["artifact_path"]
         .as_str()
         .unwrap()
         .to_string();
@@ -1385,7 +1408,7 @@ fn tracked_pre_finish_hooks_gate_local_finish() {
     );
 
     let edit_root = scratch(&temp).join("gate-edit");
-    let (task_id, _) = quick_start(&root, &edit_root, "Exercise pre finish gate", "gate");
+    let (task_id, _) = start_task(&root, &edit_root, "Exercise pre finish gate", "gate");
     assert!(
         edit_root.join(".ait-hooks.json").is_file(),
         "the tracked hooks file travels into the worktree"

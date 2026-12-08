@@ -1051,6 +1051,7 @@ fn config_parser_exposes_only_the_admitted_set_and_unset_surface() {
     assert_eq!(args.user_email.as_deref(), Some("reviewer@example.test"));
 
     let request = ConfigSetRequest {
+        industry: args.industry,
         agent_teams: args.agent_teams,
         agent_team_size: args.agent_team_size,
         plan_language: args.plan_language,
@@ -1563,14 +1564,6 @@ fn workflow_expected_identity_remains_explicit_with_single_output() {
         }
         assert!(Cli::try_parse_from(["ait", "workflow", phase, "RCT-1"]).is_ok());
     }
-}
-
-#[test]
-fn workflow_guarded_finish_never_runs_unguarded_automatic_reconciliation() {
-    assert!(workflow_finish_should_reconcile(true, false));
-    assert!(!workflow_finish_should_reconcile(true, true));
-    assert!(!workflow_finish_should_reconcile(false, false));
-    assert!(!workflow_finish_should_reconcile(false, true));
 }
 
 #[test]
@@ -2121,7 +2114,7 @@ fn snapshot_help_explains_public_behavior_and_hides_compatibility_inputs() {
 
     let show = help(Some("show"));
     assert!(show.contains("<COMMIT_OR_TAG>"), "{show}");
-    assert!(show.contains("complete tree inventory"), "{show}");
+    assert!(show.contains("complete immutable tree inventory"), "{show}");
 
     let diff = help(Some("diff"));
     assert!(diff.contains("<OLD_COMMIT_OR_TAG>"), "{diff}");
@@ -2597,59 +2590,6 @@ fn ready_runner_diagnostics_preserve_errors_without_captured_output() {
     assert!(error.contains("hint_missing_server_url"));
     assert!(!error.contains("stdout_tail"));
     assert!(!error.contains("stderr_tail"));
-}
-
-#[test]
-fn task_quick_parser_accepts_intent_only_and_optional_title() {
-    let parsed = Cli::try_parse_from([
-        "ait-cli",
-        "task",
-        "quick",
-        "--intent",
-        "Refresh the release badge",
-        "--edit-root",
-        "/tmp/quick-task-root",
-    ])
-    .expect("task quick needs only --intent");
-    let Commands::Task {
-        command: TaskCommand::Quick(args),
-    } = parsed.command
-    else {
-        panic!("expected task quick command");
-    };
-    assert_eq!(args.intent, "Refresh the release badge");
-    assert!(args.title.is_none());
-    assert_eq!(
-        args.edit_root.as_deref(),
-        Some(Path::new("/tmp/quick-task-root"))
-    );
-
-    let parsed = Cli::try_parse_from([
-        "ait-cli",
-        "task",
-        "quick",
-        "--title",
-        "Badge refresh",
-        "--intent",
-        "Refresh the release badge",
-        "--local",
-    ])
-    .unwrap();
-    let Commands::Task {
-        command: TaskCommand::Quick(args),
-    } = parsed.command
-    else {
-        panic!("expected task quick command");
-    };
-    assert_eq!(args.title.as_deref(), Some("Badge refresh"));
-    assert!(args.local);
-
-    assert!(Cli::try_parse_from(["ait-cli", "task", "quick", "--title", "x"]).is_err());
-    assert!(Cli::try_parse_from([
-        "ait-cli", "task", "quick", "--intent", "x", "--local", "--remote", "origin"
-    ])
-    .is_err());
-    assert!(Cli::try_parse_from(["ait-cli", "task", "quick", "--intent", "x", "--full"]).is_err());
 }
 
 #[test]

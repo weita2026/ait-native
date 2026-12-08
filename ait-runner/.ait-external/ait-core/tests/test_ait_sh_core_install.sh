@@ -4,7 +4,6 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TARGET_DIR="$(bash -c 'source "$1"; cargo_target_dir' _ "${ROOT_DIR}/ait.sh")"
-BUILD_DIR="$(bash -c 'source "$1"; cargo_build_dir' _ "${ROOT_DIR}/ait.sh")"
 PROFILE="${AIT_CORE_BUILD_PROFILE:-release}"
 ARTIFACT_DIR="${TARGET_DIR}/${PROFILE}"
 TEMP_ROOT="$(mktemp -d)"
@@ -23,9 +22,13 @@ artifact_path() {
 
 cmp "$(artifact_path ait-cli)" "${TEMP_ROOT}/bin/ait"
 cmp "$(artifact_path aitk)" "${TEMP_ROOT}/bin/aitk"
-cmp "${BUILD_DIR}/${PROFILE}/ait-cli-metadata.json" "${TEMP_ROOT}/bin/ait-cli-metadata.json"
+cmp "$(artifact_path ait-antigravity-sidecar)" "${TEMP_ROOT}/bin/ait-antigravity-sidecar"
+# The launcher build staged the sidecar beside the executables; cache GC may
+# already have emptied the build dir.
+cmp "${ARTIFACT_DIR}/ait-cli-metadata.json" "${TEMP_ROOT}/bin/ait-cli-metadata.json"
 test -x "${TEMP_ROOT}/bin/ait"
 test -x "${TEMP_ROOT}/bin/aitk"
+test -x "${TEMP_ROOT}/bin/ait-antigravity-sidecar"
 SEMVER_PATTERN='[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'
 version_output="$("${TEMP_ROOT}/bin/ait" --version)"
 test "$(printf '%s\n' "${version_output}" | wc -l | tr -d ' ')" = 1
@@ -34,10 +37,16 @@ printf '%s\n' "${version_output}" | grep -F '"command":"version"' >/dev/null
 printf '%s\n' "${version_output}" | grep -Eq "\"program\":\"ait\",\"version\":\"${SEMVER_PATTERN}\""
 printf '%s\n' "${version_output}" | grep -F '"outcome":"ok"' >/dev/null
 "${TEMP_ROOT}/bin/aitk" --version | grep -Eq "^aitk ${SEMVER_PATTERN}$"
+"${TEMP_ROOT}/bin/ait-antigravity-sidecar" --version | grep -Eq "^ait-antigravity-sidecar ${SEMVER_PATTERN}$"
+
+# Without a staged sidecar, install falls back to the build-dir sidecar.
+source_metadata="${ARTIFACT_DIR}/ait-cli-metadata.json"
+SOURCE_BUILD_DIR="${TEMP_ROOT}/source-build"
+mkdir -p "${SOURCE_BUILD_DIR}/${PROFILE}"
+cp -- "${source_metadata}" "${SOURCE_BUILD_DIR}/${PROFILE}/ait-cli-metadata.json"
 
 WRONG_BUILD_DIR="${TEMP_ROOT}/wrong-build"
 mkdir -p "${WRONG_BUILD_DIR}/${PROFILE}"
-source_metadata="${BUILD_DIR}/${PROFILE}/ait-cli-metadata.json"
 wrong_metadata="${WRONG_BUILD_DIR}/${PROFILE}/ait-cli-metadata.json"
 sed 's|"ait-cli-result/v2"|"ait-cli-result/v9"|g' "${source_metadata}" > "${wrong_metadata}"
 test "$(wc -c < "${source_metadata}")" = "$(wc -c < "${wrong_metadata}")"
@@ -45,10 +54,17 @@ if cmp -s "${source_metadata}" "${wrong_metadata}"; then
   printf 'The mismatched sidecar fixture must differ from the embedded metadata.\n' >&2
   exit 1
 fi
+WRONG_TARGET="${TEMP_ROOT}/wrong-target"
+mkdir -p "${WRONG_TARGET}/${PROFILE}"
+for name in ait-cli aitk ait-antigravity-sidecar; do
+  artifact="$(artifact_path "${name}")"
+  cp -- "${artifact}" "${WRONG_TARGET}/${PROFILE}/${artifact##*/}"
+done
+cp -- "${wrong_metadata}" "${WRONG_TARGET}/${PROFILE}/ait-cli-metadata.json"
 mkdir "${TEMP_ROOT}/unchanged-bin"
 printf 'previous executable\n' > "${TEMP_ROOT}/unchanged-bin/ait"
 printf 'previous metadata\n' > "${TEMP_ROOT}/unchanged-bin/ait-cli-metadata.json"
-if CARGO_TARGET_DIR="${TARGET_DIR}" CARGO_BUILD_BUILD_DIR="${WRONG_BUILD_DIR}" \
+if CARGO_TARGET_DIR="${WRONG_TARGET}" CARGO_BUILD_BUILD_DIR="${WRONG_BUILD_DIR}" \
   "${ROOT_DIR}/ait.sh" core install --skip-build --bin-dir "${TEMP_ROOT}/unchanged-bin" \
   >"${TEMP_ROOT}/rejected.stdout" 2>"${TEMP_ROOT}/rejected.stderr"; then
   printf 'Mismatched metadata must fail before any installed file changes.\n' >&2
@@ -66,7 +82,7 @@ framed_metadata() {
 
 FRAME_TARGET="${TEMP_ROOT}/frame-target"
 mkdir -p "${FRAME_TARGET}/${PROFILE}"
-for name in aitk; do
+for name in aitk ait-antigravity-sidecar; do
   artifact="$(artifact_path "${name}")"
   cp -- "${artifact}" "${FRAME_TARGET}/${PROFILE}/${artifact##*/}"
 done
@@ -79,10 +95,12 @@ EXE_TARGET="${TEMP_ROOT}/exe-target"
 mkdir -p "${EXE_TARGET}/${PROFILE}"
 cp "${cli_artifact}" "${EXE_TARGET}/${PROFILE}/ait-cli.exe"
 cp "$(artifact_path aitk)" "${EXE_TARGET}/${PROFILE}/aitk.exe"
-CARGO_TARGET_DIR="${EXE_TARGET}" CARGO_BUILD_BUILD_DIR="${BUILD_DIR}" \
+cp "$(artifact_path ait-antigravity-sidecar)" "${EXE_TARGET}/${PROFILE}/ait-antigravity-sidecar.exe"
+CARGO_TARGET_DIR="${EXE_TARGET}" CARGO_BUILD_BUILD_DIR="${SOURCE_BUILD_DIR}" \
   "${ROOT_DIR}/ait.sh" core install --skip-build --bin-dir "${TEMP_ROOT}/exe-bin"
 cmp "${cli_artifact}" "${TEMP_ROOT}/exe-bin/ait.exe"
 cmp "$(artifact_path aitk)" "${TEMP_ROOT}/exe-bin/aitk.exe"
+cmp "$(artifact_path ait-antigravity-sidecar)" "${TEMP_ROOT}/exe-bin/ait-antigravity-sidecar.exe"
 cmp "${source_metadata}" "${TEMP_ROOT}/exe-bin/ait-cli-metadata.json"
 
 conflicting_metadata="${TEMP_ROOT}/conflicting-metadata.json"
@@ -108,13 +126,13 @@ sed 's/"commands": \[\]/"commands": {}/' "${conflicting_metadata}" > "${invalid_
   framed_metadata "${source_metadata}"
   printf 'AIT_CLI_METADATA_V1_BEGIN\0{"truncated":'
 } >> "${frame_binary}"
-CARGO_TARGET_DIR="${FRAME_TARGET}" CARGO_BUILD_BUILD_DIR="${BUILD_DIR}" \
+CARGO_TARGET_DIR="${FRAME_TARGET}" CARGO_BUILD_BUILD_DIR="${SOURCE_BUILD_DIR}" \
   "${ROOT_DIR}/ait.sh" core install --skip-build --bin-dir "${TEMP_ROOT}/duplicate-bin"
 cmp "${frame_binary}" "${TEMP_ROOT}/duplicate-bin/ait"
 cmp "${source_metadata}" "${TEMP_ROOT}/duplicate-bin/ait-cli-metadata.json"
 
 framed_metadata "${conflicting_metadata}" >> "${frame_binary}"
-if CARGO_TARGET_DIR="${FRAME_TARGET}" CARGO_BUILD_BUILD_DIR="${BUILD_DIR}" \
+if CARGO_TARGET_DIR="${FRAME_TARGET}" CARGO_BUILD_BUILD_DIR="${SOURCE_BUILD_DIR}" \
   "${ROOT_DIR}/ait.sh" core install --skip-build --bin-dir "${TEMP_ROOT}/unchanged-bin" \
   >"${TEMP_ROOT}/conflict.stdout" 2>"${TEMP_ROOT}/conflict.stderr"; then
   printf 'Conflicting valid frames must fail before any installed file changes.\n' >&2

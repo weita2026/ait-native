@@ -6,6 +6,31 @@ use std::fs;
 use std::path::Path;
 use tempfile::TempDir;
 
+fn successful_data(repo: &TempDir, args: &[&str]) -> serde_json::Value {
+    let output = Command::cargo_bin("ait-cli")
+        .unwrap()
+        .current_dir(repo.path())
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let completion = result_reader::result(&output);
+    assert_eq!(completion["outcome"], "ok");
+    completion["data"].clone()
+}
+
+fn help_argument<'a>(help: &'a serde_json::Value, long: &str) -> Option<&'a serde_json::Value> {
+    help["arguments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|argument| argument["long"] == long)
+}
+
 fn write_file(path: &Path, content: &str) {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).unwrap();
@@ -36,122 +61,122 @@ fn task_namespace_unknown_subcommand_fails_closed() {
 #[test]
 fn workflow_ready_help_is_consumed_by_clap_without_delegate() {
     let repo = make_repo();
-
-    let mut cmd = Command::cargo_bin("ait-cli").unwrap();
-    cmd.current_dir(repo.path())
-        .args(["workflow", "ready", "--help"]);
-    cmd.assert()
-        .success()
-        .stdout(predicate::str::contains("preparation requires --apply"))
-        .stdout(predicate::str::contains("<TASK_ID>"))
-        .stdout(predicate::str::contains("--commit-message"))
-        .stdout(predicate::str::contains("--author-mode"))
-        .stdout(predicate::str::contains("--remote"))
-        .stdout(predicate::str::contains("--json"));
+    let help = successful_data(&repo, &["workflow", "ready", "--help"]);
+    assert_eq!(
+        help["target_path"],
+        serde_json::json!(["workflow", "ready"])
+    );
+    assert!(help.to_string().contains("preparation requires --apply"));
+    assert!(help["arguments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|argument| argument["value_names"] == serde_json::json!(["TASK_ID"])));
+    for name in [
+        "commit-message",
+        "author-mode",
+        "remote",
+        "expected-identity",
+    ] {
+        assert!(help_argument(&help, name).is_some(), "{name}: {help}");
+    }
+    assert!(help_argument(&help, "json").is_none());
 }
 
 #[test]
 fn workflow_json_flags_parse_and_mistyped_values_fail_before_runtime() {
     let repo = make_repo();
     for subcommand in ["ready", "finish"] {
-        Command::cargo_bin("ait-cli")
-            .unwrap()
-            .current_dir(repo.path())
-            .args(["workflow", subcommand, "RCC-1", "--help"])
-            .assert()
-            .success();
-        Command::cargo_bin("ait-cli")
-            .unwrap()
-            .current_dir(repo.path())
-            .args(["workflow", subcommand, "RCC-1", "--json=true"])
-            .assert()
-            .failure()
-            .stdout(predicate::str::contains(
-                "unexpected value 'true' for '--json'",
-            ));
+        successful_data(&repo, &["workflow", subcommand, "RCC-1", "--help"]);
+        for option in ["--json", "--json=true"] {
+            let output = Command::cargo_bin("ait-cli")
+                .unwrap()
+                .current_dir(repo.path())
+                .args(["workflow", subcommand, "RCC-1", option])
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(2));
+            let completion = result_reader::result(&output);
+            assert_eq!(completion["error"]["code"], "cli.removed_output_option");
+            assert_eq!(completion["data"]["operation_started"], false);
+            assert_eq!(
+                completion["error"]["details"]["corrected_invocation"],
+                serde_json::json!(["ait", "workflow", subcommand, "RCC-1"])
+            );
+        }
     }
 }
 
 #[test]
 fn workflow_finish_help_replaces_land_without_top_level_land_or_task_complete() {
     let repo = make_repo();
-
-    let mut workflow_help = Command::cargo_bin("ait-cli").unwrap();
-    workflow_help
-        .current_dir(repo.path())
-        .args(["workflow", "--help"]);
-    workflow_help
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\n  finish "))
-        .stdout(predicate::str::contains("\n  land ").not())
-        .stdout(predicate::str::contains("\n  land-local").not());
-
-    let mut removed_workflow_land = Command::cargo_bin("ait-cli").unwrap();
-    removed_workflow_land
-        .current_dir(repo.path())
-        .args(["workflow", "land", "RCC-1"]);
-    removed_workflow_land
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("unrecognized subcommand 'land'"));
-
-    let mut removed_land_local = Command::cargo_bin("ait-cli").unwrap();
-    removed_land_local
-        .current_dir(repo.path())
-        .args(["workflow", "land-local", "--help"]);
-    removed_land_local
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains(
-            "unrecognized subcommand 'land-local'",
-        ));
-
-    let mut workflow_finish_help = Command::cargo_bin("ait-cli").unwrap();
-    workflow_finish_help
-        .current_dir(repo.path())
-        .args(["workflow", "finish", "--help"]);
-    workflow_finish_help
-        .assert()
-        .success()
-        .stdout(predicate::str::contains(
-            "Task's current candidate, then safely finish the ready work",
-        ))
-        .stdout(predicate::str::contains("--apply"))
-        .stdout(predicate::str::contains("--review-message"))
-        .stdout(predicate::str::contains("--remote"))
-        .stdout(predicate::str::contains("--commit-message").not())
-        .stdout(predicate::str::contains("--summary").not())
-        .stdout(predicate::str::contains("--tests").not())
-        .stdout(predicate::str::contains("--lint").not())
-        .stdout(predicate::str::contains("--security").not())
-        .stdout(predicate::str::contains("--license").not())
-        .stdout(predicate::str::contains("--author-mode").not())
-        .stdout(predicate::str::contains("--model").not())
-        .stdout(predicate::str::contains("--reviewer <REVIEWER>"))
-        .stdout(predicate::str::contains("--target").not())
-        .stdout(predicate::str::contains("--mode").not())
-        .stdout(predicate::str::contains("--local").not())
-        .stdout(predicate::str::contains("--all-completed-local").not())
-        .stdout(predicate::str::contains("--json"));
-
-    let mut top_level_land_help = Command::cargo_bin("ait-cli").unwrap();
-    top_level_land_help
-        .current_dir(repo.path())
-        .args(["land", "--help"]);
-    top_level_land_help
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("unrecognized subcommand 'land'"));
-
-    let mut task_help = Command::cargo_bin("ait-cli").unwrap();
-    task_help.current_dir(repo.path()).args(["task", "--help"]);
-    task_help
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("\n  complete ").not())
-        .stdout(predicate::str::contains("\n  finish "))
-        .stdout(predicate::str::contains("\n  land ").not());
+    for namespace in ["workflow", "task"] {
+        let help = successful_data(&repo, &[namespace, "--help"]);
+        let children = help["children"].as_array().unwrap();
+        assert!(
+            children.iter().any(|child| child["name"] == "finish"),
+            "{help}"
+        );
+        for removed in ["land", "land-local", "complete"] {
+            assert!(
+                !children.iter().any(|child| child["name"] == removed),
+                "{help}"
+            );
+        }
+    }
+    for args in [
+        &["workflow", "land", "RCC-1"][..],
+        &["workflow", "land-local", "--help"][..],
+        &["land", "--help"][..],
+    ] {
+        let output = Command::cargo_bin("ait-cli")
+            .unwrap()
+            .current_dir(repo.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let completion = result_reader::result(&output);
+        assert_eq!(completion["error"]["code"], "cli.invalid_usage");
+        assert!(completion["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unrecognized subcommand"));
+    }
+    let help = successful_data(&repo, &["workflow", "finish", "--help"]);
+    assert!(help
+        .to_string()
+        .contains("Task's current candidate, then safely finish the ready work"));
+    for name in [
+        "apply",
+        "review-message",
+        "remote",
+        "reviewer",
+        "expected-identity",
+    ] {
+        assert!(help_argument(&help, name).is_some(), "{name}: {help}");
+    }
+    assert_eq!(
+        help_argument(&help, "reviewer").unwrap()["value_names"],
+        serde_json::json!(["REVIEWER"])
+    );
+    for name in [
+        "commit-message",
+        "summary",
+        "tests",
+        "lint",
+        "security",
+        "license",
+        "author-mode",
+        "model",
+        "target",
+        "mode",
+        "local",
+        "all-completed-local",
+        "json",
+    ] {
+        assert!(help_argument(&help, name).is_none(), "{name}: {help}");
+    }
 }
 
 #[test]
@@ -193,26 +218,31 @@ fn task_finish_and_plan_sync_help_publish_the_same_scope_contract() {
 #[test]
 fn workflow_guide_is_native_and_not_delegated() {
     let repo = make_repo();
-
-    let mut cmd = Command::cargo_bin("ait-cli").unwrap();
-    cmd.current_dir(repo.path())
-        .args(["workflow", "guide", "finish"]);
-    cmd.assert()
-        .success()
-        .stdout(predicate::str::contains("ait workflow guide · finish"))
-        .stdout(predicate::str::contains(
-            "Use `workflow ready` then `workflow finish`",
-        ))
-        .stdout(predicate::str::contains(
-            "record any required Task approval",
-        ))
-        .stdout(predicate::str::contains(
-            "remote finish consumes an already-ready selected Patchset",
-        ))
-        .stdout(predicate::str::contains("It creates no Review evidence"))
-        .stdout(predicate::str::contains(
-            "Plan closeout follows the configured scope",
-        ));
+    let guide = successful_data(&repo, &["workflow", "guide", "finish"]);
+    assert_eq!(guide["topic"], "finish");
+    let summary = guide["summary"].as_str().unwrap();
+    assert!(summary.contains("workflow ready") && summary.contains("workflow finish"));
+    let commands = guide["commands"].as_array().unwrap();
+    let finish = commands
+        .iter()
+        .find(|row| row["label"] == "Workflow finish apply")
+        .unwrap();
+    assert_eq!(finish["command"], "ait workflow finish <task-id> --apply");
+    assert!(finish["detail"]
+        .as_str()
+        .unwrap()
+        .contains("record any required Task approval"));
+    let direct = commands
+        .iter()
+        .find(|row| row["label"] == "Task finish direct")
+        .unwrap();
+    for text in [
+        "remote finish consumes an already-ready selected Patchset",
+        "It creates no Review evidence",
+        "Plan closeout follows the configured scope",
+    ] {
+        assert!(direct["detail"].as_str().unwrap().contains(text));
+    }
 }
 
 fn assert_unknown_subcommand_fails_closed(repo: &TempDir, args: &[&str], expected_error: &str) {
@@ -250,16 +280,19 @@ fn unsupported_change_subcommand_fails_closed() {
 #[test]
 fn standalone_change_create_help_is_native_and_not_delegated() {
     let repo = make_repo();
-    let mut cmd = Command::cargo_bin("ait-cli").unwrap();
-    cmd.current_dir(repo.path())
-        .args(["change", "create", "--help"]);
-    cmd.assert()
-        .success()
-        .stdout(predicate::str::contains("--title <TITLE>"))
-        .stdout(predicate::str::contains("--base-branch <BRANCH>"))
-        .stdout(predicate::str::contains(
-            "local revisions default to the current Task branch",
-        ));
+    let help = successful_data(&repo, &["change", "create", "--help"]);
+    assert_eq!(help["target_path"], serde_json::json!(["change", "create"]));
+    assert_eq!(
+        help_argument(&help, "title").unwrap()["value_names"],
+        serde_json::json!(["TITLE"])
+    );
+    assert_eq!(
+        help_argument(&help, "base-branch").unwrap()["value_names"],
+        serde_json::json!(["BRANCH"])
+    );
+    assert!(help
+        .to_string()
+        .contains("local revisions default to the current Task branch"));
 }
 
 #[test]

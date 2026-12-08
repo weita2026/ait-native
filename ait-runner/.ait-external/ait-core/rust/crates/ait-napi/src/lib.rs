@@ -1,6 +1,4 @@
-use ait_cli::language_binding_info::{
-    language_binding_info_json, CHAT_INTEGRATIONS_RETIRED_MESSAGE,
-};
+use ait_cli::language_binding_info::language_binding_info_json;
 use ait_core::json_support::{JsonCodec, JsonEncodeOptions, JsonValue};
 use napi::{Error, Result};
 use napi_derive::napi;
@@ -55,23 +53,6 @@ pub mod worktrees;
 #[napi(js_name = "bindingInfoJson")]
 pub fn binding_info_json() -> Result<String> {
     encode(language_binding_info_json())
-}
-
-#[napi(js_name = "agentWorkerCapabilitiesJson")]
-pub fn agent_worker_capabilities_json() -> Result<String> {
-    Err(Error::from_reason(CHAT_INTEGRATIONS_RETIRED_MESSAGE))
-}
-
-#[napi(js_name = "agentManagementJson")]
-pub fn agent_management_json(request_json: String) -> Result<String> {
-    let _ = request_json;
-    Err(Error::from_reason(CHAT_INTEGRATIONS_RETIRED_MESSAGE))
-}
-
-#[napi(js_name = "agentWorkerTransactionJson")]
-pub fn agent_worker_transaction_json(request_json: String) -> Result<String> {
-    let _ = request_json;
-    Err(Error::from_reason(CHAT_INTEGRATIONS_RETIRED_MESSAGE))
 }
 
 fn encode(value: JsonValue) -> Result<String> {
@@ -197,7 +178,7 @@ mod tests {
                 constraints: None,
                 corrected_invocation: None,
             });
-        assert_eq!(rejected["result"]["error"]["code"], "USAGE_ERROR");
+        assert_eq!(rejected["result"]["error"]["code"], "cli.invalid_usage");
         assert_eq!(rejected["exitCode"], 2);
     }
 }

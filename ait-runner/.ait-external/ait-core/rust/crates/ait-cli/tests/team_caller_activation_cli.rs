@@ -28,12 +28,13 @@ fn named_fixture(name: Option<&str>) -> TempDir {
     temp
 }
 fn caller(temp: &TempDir, id: &str, args: &[&str], success: bool) -> JsonValue {
-    let output = fixture::command(temp)
+    let mut command = fixture::command(temp);
+    command
         .env("CODEX_THREAD_ID", id)
         .env("CODEX_SESSION_ID", id)
-        .args(args)
-        .output()
-        .unwrap();
+        .args(args);
+    let output = command.output().unwrap();
+    fixture::capture(&command, &output);
     assert_eq!(
         output.status.success(),
         success,
@@ -228,6 +229,7 @@ fn pending_initial_offer_refresh_requires_explicit_ensure_from_its_original_call
         .as_str()
         .unwrap()
         .contains("Role changed"));
+    sync_role(&temp);
     let refreshed = ensure_owner(&temp, "caller", true);
     assert_eq!(refreshed["status"], "activation_required");
     assert_ne!(refreshed["activation_token"], offer["activation_token"]);
@@ -395,10 +397,24 @@ fn two_repository_entrypoints_refresh_defaults_and_local_drift_without_crossing_
         fs::read_to_string(&path).unwrap() + "\nRepository-specific responsibility.\n",
     )
     .unwrap();
-    assert_eq!(enable(&first, "caller", true)["status"], "preserved");
+    let reenabled = enable(&first, "caller", true);
+    assert_eq!(reenabled["status"], "preserved");
+    assert_eq!(reenabled["synchronization"]["contacts"]["added_count"], 0);
+    assert_eq!(
+        reenabled["synchronization"]["roles"]["conflicts"],
+        serde_json::json!([])
+    );
     fs::write(first.path().join("caller.persisted"), "existing caller").unwrap();
     fs::remove_file(first.path().join("active-role")).unwrap();
     fs::remove_file(first.path().join("writer-busy")).unwrap();
+    // Re-enable skips implicit plan sync on already-configured teams; explicit
+    // ensure before plan sync retains the existing loaded role revision.
+    let preserved_before_sync = ensure_owner(&first, "caller", true);
+    assert_eq!(
+        preserved_before_sync["role_revision_index"],
+        offer["role_revision_index"]
+    );
+    sync_role(&first);
     let refreshed = ensure_owner(&first, "caller", true);
     assert_ne!(
         refreshed["role_revision_index"],
@@ -506,7 +522,7 @@ fn reviewer_default_refresh_preserves_custom_text_without_false_delivery() {
 }
 
 #[test]
-fn customized_upgrade_conflict_preserves_and_syncs_local_role_without_false_delivery() {
+fn customized_upgrade_conflict_preserves_and_syncs_local_role_without_blocking_activation() {
     let temp = fixture();
     let path = temp.path().join("docs/roles/0_Project Manager.md");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -517,14 +533,25 @@ fn customized_upgrade_conflict_preserves_and_syncs_local_role_without_false_deli
         "This repository assigns its coordinator differently.",
     );
     fs::write(&path, &custom).unwrap();
-    let result = enable(&temp, "caller", false);
-    assert_eq!(result["synchronization"]["status"], "pending");
+    let result = enable(&temp, "caller", true);
+    assert_eq!(result["synchronization"]["status"], "ready");
     assert_eq!(
-        result["synchronization"]["roles"]["conflicts"][0]["reason"],
-        "customized_default_upgrade_conflict"
+        result["synchronization"]["roles"]["conflicts"],
+        serde_json::json!([])
+    );
+    assert_eq!(
+        result["synchronization"]["roles"]["roles"][0]["default_state"],
+        "customized"
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), custom);
-    assert!(result["role_instructions"].is_null());
+    assert!(result["role_instructions"]
+        .as_str()
+        .unwrap()
+        .contains("This repository assigns its coordinator differently."));
+    assert!(!result["role_instructions"]
+        .as_str()
+        .unwrap()
+        .contains("You are Newton, the team's sole coordination entrance."));
     assert!(!temp.path().join("count").exists());
     let plans = fixture::run(&temp, &["plan", "list", "--local"], true);
     let role = plans["items"]
@@ -537,10 +564,18 @@ fn customized_upgrade_conflict_preserves_and_syncs_local_role_without_false_deli
         role["head_match"], "yes",
         "custom local Markdown was not synced"
     );
+    title_action(&temp, &result);
+    assert_eq!(acknowledge(&temp, &result, true)["status"], "ready");
+    fixture::run(&temp, &["config", "set", "--agent-teams", "disabled"], true);
+    let reenabled = enable(&temp, "caller", true);
+    assert_eq!(reenabled["status"], "preserved");
+    assert_eq!(reenabled["synchronization"]["status"], "ready");
     assert_eq!(
-        enable(&temp, "caller", false)["synchronization"]["status"],
-        "pending"
+        reenabled["synchronization"]["roles"]["conflicts"],
+        serde_json::json!([])
     );
+    assert_eq!(fs::read_to_string(&path).unwrap(), custom);
+    assert!(!temp.path().join("count").exists());
 }
 
 #[test]
@@ -560,6 +595,7 @@ fn acknowledgment_rejects_unsynced_drift_and_host_failure_preserves_sync_outcome
         .unwrap()
         .contains("Role changed after delivery"));
     assert_eq!(enable(&temp, "caller", true)["status"], "preserved");
+    sync_role(&temp);
     let current = ensure_owner(&temp, "caller", true);
     assert!(current["role_instructions"]
         .as_str()

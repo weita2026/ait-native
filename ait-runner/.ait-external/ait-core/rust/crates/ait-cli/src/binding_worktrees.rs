@@ -207,21 +207,15 @@ pub fn rebase_worktree(
         run_locked_workspace_command(repo, "ait-cli worktree rebase --abort", || {
             primitives::worktree_abort_rebase(repo, request.name.as_deref())
         })
+    } else if request.dry_run {
+        primitives::worktree_preview_rebase(
+            repo,
+            request.name.as_deref(),
+            request.onto_line.as_deref(),
+        )
     } else {
         run_locked_workspace_command(repo, "ait-cli worktree rebase", || {
-            if request.dry_run {
-                primitives::worktree_preview_rebase(
-                    repo,
-                    request.name.as_deref(),
-                    request.onto_line.as_deref(),
-                )
-            } else {
-                primitives::worktree_rebase(
-                    repo,
-                    request.name.as_deref(),
-                    request.onto_line.as_deref(),
-                )
-            }
+            primitives::worktree_rebase(repo, request.name.as_deref(), request.onto_line.as_deref())
         })
     }
 }

@@ -898,7 +898,7 @@ mod tests {
     #[test]
     fn tsv_transport_is_base64_safe_and_contains_read_only_rows() {
         let payload = build_history_payload_from_records(
-            "repo\t名",
+            crate::test_text::text("repository_with_tab"),
             Path::new("/tmp/repo with spaces"),
             "main",
             "main",
@@ -915,7 +915,7 @@ mod tests {
         .unwrap();
         let encoded = ui_tsv(&payload, None).unwrap();
         assert!(encoded.starts_with("aitk-tsv-v1\nmeta\t"));
-        assert!(!encoded.contains("repo\t名"));
+        assert!(!encoded.contains(crate::test_text::text("repository_with_tab")));
         assert!(encoded.lines().any(|line| line.starts_with("snapshot\t")));
         assert!(AITK_TK_SCRIPT.contains("--ui-diff-tsv"));
         for mutation in [" task ", " change ", " snapshot create", " land "] {

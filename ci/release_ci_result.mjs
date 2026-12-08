@@ -76,6 +76,7 @@ export function verifyResultIdentity(action, runId, head, run, attempt) {
   if (!positive(runId) || run.id !== runId || run.repository?.full_name !== action.repository ||
       run.path?.split("@")[0] !== `.github/workflows/${workflow}` || run.head_sha !== head ||
       (action.id === PUBLIC_QUALIFICATION_ACTION && run.head_branch !== "main") ||
+      (action.head_branch !== undefined && run.head_branch !== action.head_branch) ||
       run.event !== "workflow_dispatch" || !positive(run.run_attempt) ||
       (attempt !== undefined && run.run_attempt !== attempt)) {
     throw new Error("hosted result repository/workflow/head/run/attempt mismatch; retain the original binding");

@@ -6,7 +6,9 @@ use super::{CliCommandId, CliCompletion, CONTRACT_V2};
 use crate::cli_registry::ExitPolicy;
 use ait_core::json_support::{json, JsonMap, JsonValue};
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::io::Write;
+use std::sync::{Arc, Mutex};
 
 pub const RESULT_CONTRACT: &str = CONTRACT_V2;
 pub const EVENT_CONTRACT: &str = "ait-cli-event/v1";
@@ -175,7 +177,7 @@ pub fn cli_usage_error(failure: CliUsageFailure) -> CliCompletion {
             Some(failure.target_path.join(".")),
             "cli.unavailable_frontend_operation",
         ),
-        _ => (None, "USAGE_ERROR"),
+        _ => (None, "cli.invalid_usage"),
     };
     let mut completion = CliCompletion::failure(command.as_deref(), code, failure.message, 2);
     completion.result["data"]["operation_started"] = json!(false);
@@ -319,6 +321,7 @@ pub(crate) struct Invocation {
     pub native_exit_code: Option<u8>,
     pub requested_apply: Option<bool>,
     pub context: JsonMap<String, JsonValue>,
+    diagnostics: Arc<Mutex<BTreeSet<String>>>,
 }
 
 thread_local! {
@@ -337,13 +340,18 @@ impl Drop for InvocationGuard {
 pub(crate) fn with_invocation<T>(operation: impl FnOnce() -> T) -> (T, Invocation) {
     INVOCATIONS.with(|stack| stack.borrow_mut().push(Invocation::default()));
     let guard = InvocationGuard;
+    let diagnostics = INVOCATIONS.with(|stack| stack.borrow().last().unwrap().diagnostics.clone());
     let value = ait_core::diagnostics::with_sink(
-        std::sync::Arc::new(|event| {
-            diagnostic(
+        Arc::new(move |event| {
+            let command =
+                INVOCATIONS.with(|stack| stack.borrow().last().and_then(|i| i.command.clone()));
+            emit_diagnostic(
+                command.as_deref(),
                 event.level,
                 &event.phase,
                 &event.message,
                 event.details.clone(),
+                Some(&diagnostics),
             )
         }),
         operation,
@@ -354,25 +362,26 @@ pub(crate) fn with_invocation<T>(operation: impl FnOnce() -> T) -> (T, Invocatio
 }
 
 pub(crate) fn set_command(command: &str) {
-    let active = INVOCATIONS.with(|stack| {
+    let diagnostics = INVOCATIONS.with(|stack| {
         if let Some(invocation) = stack.borrow_mut().last_mut() {
             invocation.command = Some(command.to_string());
-            true
+            Some(invocation.diagnostics.clone())
         } else {
-            false
+            None
         }
     });
-    if !active {
+    let Some(diagnostics) = diagnostics else {
         return;
-    }
+    };
     let command = command.to_string();
-    ait_core::diagnostics::replace_current_sink(std::sync::Arc::new(move |event| {
-        diagnostic_for(
+    ait_core::diagnostics::replace_current_sink(Arc::new(move |event| {
+        emit_diagnostic(
             Some(&command),
             event.level,
             &event.phase,
             &event.message,
             event.details.clone(),
+            Some(&diagnostics),
         )
     }));
 }
@@ -700,7 +709,7 @@ fn complete_native_with_intent(
             }
         }
     }
-    let data = if let Some(operation) = command
+    let mut data = if let Some(operation) = command
         .and_then(CliCommandId::from_canonical)
         .filter(|_| !data.as_object().is_some_and(|object| object.is_empty()))
     {
@@ -717,6 +726,7 @@ fn complete_native_with_intent(
     } else {
         data
     };
+    crate::cli_result_projection::compact_public(command, &mut data);
     let mut completion = CliCompletion::new(command, outcome, data, exit_code);
     let result = &mut completion.result;
     let action = &result["data"]["next_action"];
@@ -734,6 +744,10 @@ fn complete_native_with_intent(
         result["next_action"] = next;
     }
     if let Some(message) = error {
+        let message = super::diagnostics::public_error_message(
+            command.and_then(CliCommandId::from_canonical),
+            message,
+        );
         let native_error = result["data"]
             .get("error")
             .filter(|error| error.is_object());
@@ -1065,6 +1079,51 @@ pub(crate) fn diagnostic_for(
     message: &str,
     details: Option<JsonValue>,
 ) -> Result<(), String> {
+    let scope = INVOCATIONS.with(|stack| stack.borrow().last().map(|i| i.diagnostics.clone()));
+    emit_diagnostic(command, level, phase, message, details, scope.as_ref())
+}
+
+fn first_diagnostic(
+    scope: Option<&Mutex<BTreeSet<String>>>,
+    level: &str,
+    phase: &str,
+    message: &str,
+    details: Option<&JsonValue>,
+) -> bool {
+    // Repeated Cargo projection checks and build/install children report the
+    // same resolved fallback. Deduplicate that fact only, within one invocation.
+    // Heartbeats, other child output and incomplete excerpts remain untouched.
+    if !matches!(phase, "cargo_projection" | "post_finish_hook")
+        || !message.starts_with("Cargo RAM-to-SSD fallback: ")
+        || details.is_some_and(|d| d["line_complete"] != true || d["excerpt_truncated"] == true)
+    {
+        return true;
+    }
+    scope.is_none_or(|scope| {
+        scope
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(format!("{phase}\n{level}\n{message}"))
+    })
+}
+
+fn emit_diagnostic(
+    command: Option<&str>,
+    level: &str,
+    phase: &str,
+    message: &str,
+    details: Option<JsonValue>,
+    scope: Option<&Arc<Mutex<BTreeSet<String>>>>,
+) -> Result<(), String> {
+    if !first_diagnostic(
+        scope.map(AsRef::as_ref),
+        level,
+        phase,
+        message,
+        details.as_ref(),
+    ) {
+        return Ok(());
+    }
     let value = diagnostic_value(command, level, phase, message, details);
     let text = crate::json_support::encode_value(&value, "Failed to encode CLI diagnostic")?;
     writeln!(std::io::stderr().lock(), "{text}").map_err(|error| error.to_string())
@@ -1091,6 +1150,385 @@ fn diagnostic_value(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fallback_diagnostics_deduplicate_only_complete_facts_in_one_invocation() {
+        let message = "Cargo RAM-to-SSD fallback: low RAM; /fixture/ssd";
+        let (_, first) = with_invocation(|| ());
+        let scope = first.diagnostics.clone();
+        assert!(first_diagnostic(
+            Some(&scope),
+            "warning",
+            "cargo_projection",
+            message,
+            None
+        ));
+        let child = scope.clone();
+        assert!(!std::thread::spawn(move || first_diagnostic(
+            Some(&child),
+            "warning",
+            "cargo_projection",
+            message,
+            None
+        ))
+        .join()
+        .unwrap());
+        let complete = json!({"line_complete":true,"excerpt_truncated":false,"stream":"stderr"});
+        assert!(first_diagnostic(
+            Some(&scope),
+            "info",
+            "post_finish_hook",
+            message,
+            Some(&complete)
+        ));
+        assert!(!first_diagnostic(
+            Some(&scope),
+            "info",
+            "post_finish_hook",
+            message,
+            Some(&complete)
+        ));
+        let partial = json!({"line_complete":false});
+        for _ in 0..2 {
+            assert!(first_diagnostic(
+                Some(&scope),
+                "info",
+                "post_finish_hook",
+                message,
+                Some(&partial)
+            ));
+            assert!(first_diagnostic(
+                Some(&scope),
+                "info",
+                "progress",
+                "still running",
+                None
+            ));
+        }
+        let (_, next) = with_invocation(|| ());
+        assert!(first_diagnostic(
+            Some(&next.diagnostics),
+            "warning",
+            "cargo_projection",
+            message,
+            None
+        ));
+    }
+
+    #[test]
+    fn public_finish_keeps_apply_identity_and_failed_hook_recovery() {
+        let receipt = json!({"task_id":"LCT-1","status":"succeeded","target_line":"main",
+            "target_line_id":"LNE-00000000","land_ordinal":0,
+            "landed_snapshot_id":"SNP-000000000002","pre_land_target_snapshot_id":null});
+        let native = json!({"task_id":"LCT-1","task_status":"completed","mode":"local",
+        "apply_status":"done","closeout_status":"done","local_finish":receipt,
+        "task":{"task_id":"LCT-1","status":"completed","title":"Task title","local_finish":receipt},
+        "result_snapshot_id":"SNP-000000000002",
+        "repo_root_restore":{"status":"restored","applied":true,"plan":{"internal":"request"}},
+        "automatic_reconciliation":{"status":"completed","mutated":false,
+            "findings":[],"actions":[],"summary":{"remaining_count":0},
+            "lease":{"path":"/private/lease"},"sources":{"local":{"task_count":1000}}},
+        "post_finish_hooks":{"status":"failed","configured_count":2,"failed_count":1,
+            "fail_policy_failure_count":1,"hooks":[
+            {"index":0,"status":"succeeded","run":["build"],"stdout_tail":"success log"},
+            {"index":1,"status":"failed","run":["install"],"exit_code":17,"stderr_tail":"permission denied"}
+        ]}});
+        let original = native.clone();
+        let completion = complete_native(Some("task.finish"), Some(native.clone()), 0, None);
+        let data = &completion.result["data"];
+        assert_eq!(completion.result["outcome"], "partial");
+        assert_eq!(completion.exit_code, 3);
+        assert_eq!(data["local_finish"]["result_commit_id"], "CMT-000000000002");
+        assert_eq!(
+            data["local_finish"]["pre_finish_target_commit_id"],
+            JsonValue::Null
+        );
+        assert_eq!(data["local_finish"]["target_branch_id"], "LNE-00000000");
+        assert_eq!(data["local_finish"]["land_ordinal"], 0);
+        assert!(data["task"].get("local_finish").is_none());
+        assert_eq!(data["automatic_reconciliation"]["mutated"], false);
+        assert!(data["automatic_reconciliation"].get("lease").is_none());
+        assert!(data["post_finish_hooks"]["hooks"][0]
+            .get("stdout_tail")
+            .is_none());
+        assert_eq!(
+            data["post_finish_hooks"]["hooks"][1],
+            original["post_finish_hooks"]["hooks"][1]
+        );
+        assert_eq!(
+            native, original,
+            "the stored/native receipt must remain unchanged"
+        );
+    }
+
+    #[test]
+    fn public_package_summaries_keep_the_original_guard_and_unconfirmed_runner_logs() {
+        let pin = json!({"repository_index":0,"worker_job_index":0,"package_hash":"a".repeat(64),
+            "base_snapshot_id":"SNP-000000000001","revision_snapshot_id":"SNP-000000000002"});
+        let native = json!({"task_id":"LCT-1","mode":"package","apply_status":"ready",
+            "expected_identity":pin,"next_action":{"code":"done"},
+            "package_execution":{"expected_identity":pin,"ci_state":"passed",
+                "availability":"available","recoverable":false,"author_mode":"ai_only_experimental"},
+            "source_history":[{"local_task_id":"LCT-1","snapshots":[{"snapshot_id":"SNP-000000000002"}]}],
+            "ci_runner_once":{"status":"succeeded","exit_code":0,"worker_id":"fixture-worker",
+                "attempt_root":"/fixture/attempt","duration_ms":0,"command":"runner serve --once",
+                "stdout_tail":"the repeated runner result","stderr_tail":""}});
+        let original = native.clone();
+        let completed = complete_native(Some("workflow.ready"), Some(native.clone()), 0, None);
+        assert_eq!(completed.result["outcome"], "ok", "{}", completed.result);
+        let data = &completed.result["data"];
+        assert_eq!(
+            data["source_history"][0]["commits"][0]["commit_id"],
+            "CMT-000000000002"
+        );
+        assert_eq!(data["package_execution"]["recoverable"], false);
+        assert_eq!(data["ci_runner_once"]["duration_ms"], 0);
+        assert!(data["ci_runner_once"].get("stdout_tail").is_none());
+        let encode = |value: &JsonValue| {
+            crate::json_support::encode_value(value, "guard")
+                .unwrap()
+                .into_bytes()
+        };
+        assert_eq!(
+            super::super::read_process_identity(&encode(
+                &data["package_execution"]["expected_identity"]
+            ))
+            .unwrap(),
+            super::super::read_process_identity(&encode(&pin)).unwrap()
+        );
+        let mut unconfirmed = native.clone();
+        unconfirmed["package_execution"]["ci_state"] = json!("queued");
+        let unconfirmed = complete_native(Some("workflow.ready"), Some(unconfirmed), 0, None);
+        assert_eq!(
+            unconfirmed.result["data"]["ci_runner_once"],
+            native["ci_runner_once"]
+        );
+        assert_eq!(native, original);
+    }
+
+    #[test]
+    #[ignore = "requires owner-supplied original LNAT-0104 captures; never reruns a workflow"]
+    fn historical_native_ready_and_finish_keep_acceptance_guards_and_source_warnings() {
+        let input = std::path::PathBuf::from(
+            std::env::var_os("AIT_TEST_NATIVE_OUTPUT_CAPTURE_DIR").unwrap(),
+        );
+        for (name, command) in [
+            ("ready.json", CliCommandId::WorkflowReady),
+            ("finish.json", CliCommandId::WorkflowFinish),
+        ] {
+            let path = input.join(name);
+            let bytes = std::fs::read(&path).unwrap();
+            let old = ait_core::json_support::JsonCodec::parse_slice_with_error_prefix(
+                &bytes,
+                "original Native result",
+            )
+            .unwrap();
+            let native = super::super::projection::native_text_view(command, &old["data"]).unwrap();
+            let completed = complete_native(Some(command.as_str()), Some(native), 0, None);
+            assert_eq!(completed.exit_code, 0, "{}", completed.result);
+            assert_eq!(completed.result["outcome"], old["outcome"]);
+            let data = &completed.result["data"];
+            for field in [
+                "task_id",
+                "apply_status",
+                "closeout_status",
+                "patchset_id",
+                "submission_id",
+                "remote_task_id",
+                "source_history_error",
+                "expected_identity_path",
+                "package_identity_verified",
+            ] {
+                assert_eq!(data.get(field), old["data"].get(field), "{name}:{field}");
+            }
+            for field in ["outcome", "entries"] {
+                assert_eq!(
+                    data["completion"].get(field),
+                    old["data"]["completion"].get(field)
+                );
+            }
+            let encode = |value: &JsonValue| {
+                crate::json_support::encode_value(value, "original guard")
+                    .unwrap()
+                    .into_bytes()
+            };
+            for pointer in [
+                "/expected_identity",
+                "/completion/expected_identity",
+                "/package_execution/expected_identity",
+            ] {
+                if let Some(pin) = old["data"].pointer(pointer).filter(|pin| pin.is_object()) {
+                    assert_eq!(
+                        super::super::read_process_identity(&encode(
+                            data.pointer(pointer).unwrap()
+                        ))
+                        .unwrap(),
+                        super::super::read_process_identity(&encode(pin)).unwrap(),
+                        "{name}:{pointer}"
+                    );
+                }
+            }
+            let projected =
+                crate::json_support::encode_value(&completed.result, "projected Native capture")
+                    .unwrap();
+            eprintln!("historical_native_projection file={name} original_json_bytes={} projected_json_bytes={}",
+                bytes.len(), projected.len()+1);
+            if let Some(output) = std::env::var_os("AIT_TEST_NATIVE_OUTPUT_PROJECTED_DIR") {
+                std::fs::create_dir_all(&output).unwrap();
+                std::fs::write(
+                    std::path::PathBuf::from(output).join(name),
+                    format!("{projected}\n"),
+                )
+                .unwrap();
+            }
+            assert_eq!(std::fs::read(path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the exact isolated CLI capture matrix; projection only, no domain execution"]
+    fn recorded_public_results_preserve_outcomes_and_validate_current_projection() {
+        let input =
+            std::path::PathBuf::from(std::env::var_os("AIT_TEST_CLI_CAPTURE_MATRIX").unwrap());
+        let observations = ait_core::json_support::JsonCodec::parse_slice_with_error_prefix(
+            &std::fs::read(input).unwrap(),
+            "CLI observations",
+        )
+        .unwrap();
+        let output = std::path::PathBuf::from(
+            std::env::var_os("AIT_TEST_CLI_PROJECTED_CAPTURE_DIR").unwrap(),
+        );
+        std::fs::create_dir_all(&output).unwrap();
+        let mut count = 0;
+        let mut validation_errors = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for (index, observation) in observations.as_array().unwrap().iter().enumerate() {
+            if observation["category"] != "functional" {
+                continue;
+            }
+            let Some(command) = observation["command"]
+                .as_str()
+                .and_then(CliCommandId::from_canonical)
+            else {
+                continue;
+            };
+            let path = std::path::Path::new(observation["reference"].as_str().unwrap())
+                .parent()
+                .unwrap()
+                .join(observation["stdout"].as_str().unwrap());
+            let bytes = std::fs::read(&path).unwrap();
+            let mut result = ait_core::json_support::JsonCodec::parse_slice_with_error_prefix(
+                &bytes,
+                "recorded result",
+            )
+            .unwrap();
+            let original = result.clone();
+            let native = super::super::projection::native_text_view(command, &result["data"])
+                .unwrap_or_else(|error| panic!("{path:?}: {error}"));
+            let mut public = super::super::project_owned_data(command, &native)
+                .unwrap_or_else(|error| panic!("{path:?}: {error}"));
+            crate::cli_result_projection::compact_public(Some(command.as_str()), &mut public);
+            if original["outcome"] != "error"
+                || public.as_object().is_some_and(|data| !data.is_empty())
+            {
+                if let Err(error) = crate::cli_schemas::validate_public(command.as_str(), &public) {
+                    validation_errors
+                        .entry(format!("{}: {error}", command.as_str()))
+                        .or_default()
+                        .push(path.display().to_string());
+                }
+            }
+            result["data"] = public;
+            assert_eq!(result["outcome"], original["outcome"]);
+            assert_eq!(result["error"], original["error"]);
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            let projected = crate::json_support::encode_value(&result, "projected result").unwrap();
+            std::fs::write(
+                output.join(format!("{index}.result.json")),
+                format!("{projected}\n"),
+            )
+            .unwrap();
+            count += 1;
+        }
+        eprintln!("recorded_public_projection checked={count}");
+        assert!(
+            validation_errors.is_empty(),
+            "{}",
+            validation_errors
+                .iter()
+                .map(|(error, paths)| format!(
+                    "{error} ({} cases; first {})",
+                    paths.len(),
+                    paths[0]
+                ))
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+        assert!(count > 0);
+    }
+
+    #[test]
+    #[ignore = "requires the owner-supplied original Task finish result; never replays finish"]
+    fn historical_finish_capture_keeps_all_terminal_phases_in_public_summary() {
+        let input = std::env::var_os("AIT_TEST_FINISH_CAPTURE").expect("original result path");
+        let bytes = std::fs::read(&input).unwrap();
+        let original = ait_core::json_support::JsonCodec::parse_slice_with_error_prefix(
+            &bytes,
+            "original public Task finish",
+        )
+        .unwrap();
+        assert_eq!(original["command"], "task.finish");
+        assert_eq!(original["outcome"], "ok");
+        let native =
+            super::super::projection::native_text_view(CliCommandId::TaskFinish, &original["data"])
+                .unwrap();
+        let completion = complete_native(Some("task.finish"), Some(native), 0, None);
+        assert_eq!(completion.exit_code, 0, "{}", completion.result);
+        assert_eq!(completion.result["outcome"], original["outcome"]);
+        for field in [
+            "task_id",
+            "apply_status",
+            "closeout_status",
+            "task_status",
+            "result_commit_id",
+            "binding",
+        ] {
+            assert_eq!(
+                completion.result["data"][field], original["data"][field],
+                "{field}"
+            );
+        }
+        for phase in [
+            "pre_finish_hooks",
+            "post_finish_hooks",
+            "repo_root_restore",
+            "main_seed_sync",
+            "plan_checklist_closeout",
+            "plan_markdown_materialization",
+            "bound_branch_closeout",
+            "bound_worktree_cleanup",
+            "automatic_reconciliation",
+        ] {
+            assert_eq!(
+                completion.result["data"][phase]["status"], original["data"][phase]["status"],
+                "{phase}"
+            );
+        }
+        let projected =
+            crate::json_support::encode_value(&completion.result, "projected capture").unwrap();
+        eprintln!(
+            "historical_reprojection original_json_bytes={} projected_json_bytes={}",
+            bytes.len(),
+            projected.len() + 1
+        );
+        if let Some(output) = std::env::var_os("AIT_TEST_FINISH_PROJECTED_OUTPUT") {
+            std::fs::write(output, format!("{projected}\n")).unwrap();
+        }
+        assert_eq!(
+            std::fs::read(input).unwrap(),
+            bytes,
+            "historical evidence is immutable"
+        );
+    }
 
     #[test]
     fn completion_keeps_process_control_outside_the_envelope() {
@@ -1474,18 +1912,38 @@ mod tests {
         if std::env::var_os("AIT_UPDATE_CLI_CONFORMANCE").as_deref()
             == Some(std::ffi::OsStr::new("1"))
         {
+            let mut frozen = actual.clone();
+            if let Some(items) = frozen["vectors"].as_array_mut() {
+                for vector in items {
+                    if vector["id"] == "version" {
+                        vector["completion"]["result"]["data"]["version"] =
+                            json!(crate::cli_metadata_asset::CARGO_PKG_VERSION_PLACEHOLDER);
+                    }
+                }
+            }
             std::fs::write(
                 path,
-                crate::json_support::encode_value_pretty_with_newline(&actual, "CLI conformance")
+                crate::json_support::encode_value_pretty_with_newline(&frozen, "CLI conformance")
                     .unwrap(),
             )
             .unwrap();
         } else {
-            let expected = ait_core::json_support::JsonCodec::parse_slice_with_error_prefix(
+            let mut expected = ait_core::json_support::JsonCodec::parse_slice_with_error_prefix(
                 &std::fs::read(path).unwrap(),
                 "CLI conformance",
             )
             .unwrap();
+            if let Some(items) = expected["vectors"].as_array_mut() {
+                for vector in items {
+                    if vector["id"] == "version"
+                        && vector["completion"]["result"]["data"]["version"].as_str()
+                            == Some(crate::cli_metadata_asset::CARGO_PKG_VERSION_PLACEHOLDER)
+                    {
+                        vector["completion"]["result"]["data"]["version"] =
+                            json!(env!("CARGO_PKG_VERSION"));
+                    }
+                }
+            }
             assert_eq!(
                 actual, expected,
                 "Review and regenerate the shared frontend vectors."

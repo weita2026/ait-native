@@ -1686,11 +1686,19 @@ fn canonical_core_build_refreshes_every_consumer_artifact_after_cargo_succeeds()
         );
     }
 
-    let cargo_build = script
-        .rfind("run_cargo build --profile")
+    let build_function = script
+        .split_once("build_native_core() {\n")
+        .and_then(|(_, body)| body.split_once("\n}\n"))
+        .map(|(body, _)| body)
+        .expect("canonical core build function");
+    let build_commands = build_function.lines().map(str::trim).collect::<Vec<_>>();
+    let cargo_build = build_commands
+        .iter()
+        .position(|line| line.starts_with("run_cargo build --profile "))
         .expect("canonical cargo build command");
-    let refresh_call = script
-        .rfind("    refresh_build_artifact_mtimes")
+    let refresh_call = build_commands
+        .iter()
+        .position(|line| *line == "refresh_build_artifact_mtimes")
         .expect("post-build artifact refresh call");
     assert!(
         refresh_call > cargo_build,

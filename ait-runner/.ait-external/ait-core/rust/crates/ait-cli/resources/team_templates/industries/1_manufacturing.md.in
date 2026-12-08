@@ -1,0 +1,25 @@
+# Manufacturing [plan-ref: industries/manufacturing]
+
+Common terms include manufacturing, factory, and industrial production.
+
+Dispatch follows the project configuration below; Newton (role 0) is an optional coordinator. Initial deployment: [56 Production Planner](../roles/56_Production%20Planner.md) and [55 Process Engineer](../roles/55_Process%20Engineer.md) to coordinate production scheduling and process exceptions.
+
+| When This Work Occurs | Role to Add |
+|---|---|
+| Shift scheduling, production launch, and completion reporting | [78 Production Supervisor](../roles/78_Production%20Supervisor.md) |
+| Equipment inspection, maintenance scheduling, and return-to-service | [79 Maintenance Planner](../roles/79_Maintenance%20Planner.md) |
+| Finished-goods lot inspection, release, or quarantine | [80 Quality Release Specialist](../roles/80_Quality%20Release%20Specialist.md) |
+| Putaway and available inventory of released goods | [71 Inventory Control Specialist](../roles/71_Inventory%20Control%20Specialist.md) |
+| Incoming material quality or supplier nonconformance | [54 Supplier Quality Engineer](../roles/54_Supplier%20Quality%20Engineer.md) |
+| Purchase order issuance | [49 Buyer](../roles/49_Buyer.md) |
+| Physical receipt verification | [57 Receiving Clerk](../roles/57_Receiving%20Clerk.md) |
+| Invoice matching and variance disposition | [48 Accounts Payable Accountant](../roles/48_Accounts%20Payable%20Accountant.md) |
+
+## Dispatch and Audit
+
+| Work Type | Primary Owner Role ID | Audit Supervisor Role ID | Dispatch Responsibility |
+|---|---|---|---|
+| Production scheduling | 56 Production Planner | 78 Production Supervisor | Dispatch directly to owner; optional role 0 for cross-work coordination |
+| Process and completion evidence | 55 Process Engineer | 78 Production Supervisor | Dispatch directly to owner; optional role 0 for cross-work coordination |
+
+Business owners complete work orders locally on their own, and the designated supervisor audits raw results after closeout. The supervisor must hold work-order authority; auditing never substitutes for payment release, production launch, quality release, or statutory sign-off. See [company work-order rules](../company_roles/work-orders.md).

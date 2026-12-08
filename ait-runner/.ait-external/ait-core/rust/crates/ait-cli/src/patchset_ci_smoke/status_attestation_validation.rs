@@ -247,7 +247,28 @@ pub(super) fn normalize_local_target(destination: &str) -> Option<String> {
     if path.is_empty() {
         return None;
     }
-    Some(path.to_string())
+    // Markdown destinations use URL escapes; decode once, after removing the
+    // fragment, so encoded spaces and '#' name the actual filesystem entry.
+    let mut decoded = Vec::with_capacity(path.len());
+    let mut bytes = path.as_bytes().iter().copied();
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let mut next = bytes.clone();
+            if let (Some(high), Some(low)) = (next.next(), next.next()) {
+                if let (Some(high), Some(low)) =
+                    ((high as char).to_digit(16), (low as char).to_digit(16))
+                {
+                    decoded.push((high * 16 + low) as u8);
+                    bytes = next;
+                    continue;
+                }
+            }
+        }
+        decoded.push(byte);
+    }
+    // Invalid UTF-8 and malformed escapes remain checkable literal paths;
+    // neither should silently exempt a destination from broken-link checks.
+    Some(String::from_utf8(decoded).unwrap_or_else(|_| path.to_string()))
 }
 
 pub(super) fn has_scheme_prefix(value: &str) -> bool {
@@ -591,7 +612,7 @@ pub(super) fn assert_plan_sync_stays_lineage_only() -> Result<(), String> {
     )
     .map_err(|err| err.to_string())?;
 
-    json_output(&repo, &["init"])?;
+    init_plan_sync_fixture(&repo)?;
     seed_snapshot_head(&repo, "main", FIXTURE_BASE_SNAPSHOT_ID)?;
     let line_before = json_output(&repo, &["line", "show", "main"])?;
     let sync_help = command_output(&repo, &["plan", "sync", "--help"])?;
@@ -630,7 +651,7 @@ pub(super) fn assert_plan_sync_bypasses_root_worktree_guard() -> Result<(), Stri
     )
     .map_err(|err| err.to_string())?;
 
-    json_output(&repo, &["init"])?;
+    init_plan_sync_fixture(&repo)?;
     seed_snapshot_head(&repo, "main", FIXTURE_BASE_SNAPSHOT_ID)?;
     json_output(&repo, &["config", "set", "--sprint", "off"])?;
     let task_id = "RT-ROOT-GUARD";

@@ -144,6 +144,11 @@ fn definitions() -> JsonValue {
         "path blob_id size_bytes mode",
         "path:s blob_id:s size_bytes:i mode:s sha256:s",
     );
+    fields(
+        &mut defs,
+        "Snapshot",
+        "tree_inventory:Collection capture_changes:Collection",
+    );
     defs["Task"]=object("task_id","task_id:s task_seq:i? repo_name:s title:s intent:s status:s identity_source:s planning_state:s publication_state:s plan_id:s? origin_plan_revision_id:s? plan_item_ref:s? plan_linked_at:s? published_task_id:s? published_remote_name:s? created_at:s updated_at:s changes:[Change] local_finish:LocalFinishReceipt? binding:Binding?");
     defs["Change"]=object("change_id","change_id:s change_ref:s task_id:s repo_name:s title:s status:s base_line:s fork_snapshot_id:s? forked_from_line:s? revision_snapshot_id:s? head_snapshot_id:s? landed_snapshot_id:s? pre_land_target_snapshot_id:s? target_line:s? publication_state:s published_change_id:s? published_change_ref:s? published_task_id:s? selected_patchset_id:s? patchset_id:s? created_at:s updated_at:s");
     defs["Line"]=object("line_name","line_id:s line_name:s status:s archived_at:s? created_at:s updated_at:s head_snapshot_id:s? remote:s remote_repo_name:s scope:s current:b is_current:b");
@@ -161,7 +166,7 @@ fn definitions() -> JsonValue {
     defs["CiJobId"] = json!({"anyOf":[typed("s"),typed("i")]});
     defs["CiJob"]=object("","worker_job_index:i repository_index:i patchset_index:i? state:s retry_pending:b patchset_ci:JsonObject job_id:CiJobId job_type:s attempt:i log_path:s error:s");
     defs["CiStatus"]=object("","available:b repository_index:i patchset_id:s patchset_index:i task_id:s change_id:s? change_ref:s? ci_run_seq:i ci_completed_at_s:i tests_status:s overall_status:s blocking_failure_count:i has_runnable_evidence:b latest_job:CiJob? suites:[JsonObject] failures:[JsonObject] logs:[JsonValue]");
-    defs["Lifecycle"]=object("","contract:s task_id:s task:Task change:Change? patchset:Patchset? scope:s remote_name:s? mode:s apply_status:s apply_stopped_reason:s? closeout_status:s task_status:s task_status_before:s change_status:s? change_id:s? change_ref:s? target_line:s target_line_id:s base_snapshot_id:s? fork_snapshot_id:s? revision_snapshot_id:s? result_snapshot_id:s? landed_snapshot_id:s? land_id:s? submission_id:s? previous_target_head_snapshot_id:s? local_finish:LocalFinishReceipt? task_land_contract:TaskFinishContract auto_snapshot:Snapshot? snapshot_created:b binding:Binding expected_identity:ExpectedIdentity? package_identity_verified:b package_identity_error:s native_expected_identity:FormalIdentity native_receipt:JsonObject identity:WorkflowIdentity source_history:[SourceHistoryMember]? source_history_error:s completion:PackageCompletion package_execution:PackageExecution next_action:NextAction recommended_action:NextAction applied_actions:[AppliedAction] steps:[JsonObject] workflow:JsonObject workspace:JsonObject freshness:JsonObject attestation:JsonObject? review:JsonObject? policy:JsonObject? patchset_ci_status:CiStatus? closeout_recovery:NextAction bound_worktree_cleanup:Phase bound_line_closeout:Phase repo_root_restore:Phase local_line_sync:Phase main_seed_sync:Phase plan_checklist_closeout:Phase automatic_reconciliation:JsonObject post_finish_hooks:Hooks pre_finish_hooks:Hooks phase_timings_ms:PhaseTimings expected_identity_path:s");
+    defs["Lifecycle"]=object("","contract:s task_id:s task:Task change:Change? patchset:Patchset? scope:s remote_name:s? mode:s apply_status:s apply_stopped_reason:s? closeout_status:s task_status:s task_status_before:s change_status:s? change_id:s? change_ref:s? target_line:s target_line_id:s? base_snapshot_id:s? fork_snapshot_id:s? revision_snapshot_id:s? result_snapshot_id:s? landed_snapshot_id:s? land_id:s? submission_id:s? previous_target_head_snapshot_id:s? local_finish:LocalFinishReceipt? task_land_contract:TaskFinishContract auto_snapshot:Snapshot? snapshot_created:b binding:Binding? expected_identity:ExpectedIdentity? package_identity_verified:b package_identity_error:s native_expected_identity:FormalIdentity native_receipt:JsonObject identity:WorkflowIdentity source_history:[SourceHistoryMember]? source_history_error:s completion:PackageCompletion package_execution:PackageExecution next_action:NextAction recommended_action:NextAction applied_actions:[AppliedAction] steps:[JsonObject] workflow:JsonObject workspace:JsonObject freshness:JsonObject attestation:JsonObject? review:JsonObject? policy:JsonObject? patchset_ci_status:CiStatus? closeout_recovery:NextAction bound_worktree_cleanup:Phase bound_line_closeout:Phase repo_root_restore:Phase local_line_sync:Phase main_seed_sync:Phase plan_checklist_closeout:Phase automatic_reconciliation:JsonObject post_finish_hooks:Hooks pre_finish_hooks:Hooks phase_timings_ms:PhaseTimings expected_identity_path:s");
     defs["AppliedAction"] = object("code", "code:s result:JsonObject status:s error:s");
     defs["DiffText"] = closed(
         "status",
@@ -228,7 +233,7 @@ fn operation_schema(command: &str) -> Option<JsonValue> {
     let schema=match command {
         "task.list"=>inventory("Task"),"change.list"=>inventory("Change"),"commit.list"=>inventory("Snapshot"),"branch.list"=>inventory("Line"),"remote.list"=>inventory("Remote"),"tag.list"=>inventory("Tag"),"stash.list"=>inventory("Stash"),"worktree.list"=>inventory("Worktree"),"patchset.list"=>inventory("Patchset"),"auth.bindings"=>inventory("AuthBinding"),
         "task.show"=>reference("Task"),"change.show"|"change.create"|"change.close"|"change.publish"=>reference("Change"),
-        "task.start"|"task.quick"=>json!({"allOf":[reference("Lifecycle"),object("task_id","worktree:Worktree? edit_root:s? root_source:s head_snapshot_id:s? title:s intent:s plan:Plan? plan_binding:JsonObject")]}),
+        "task.start"=>json!({"allOf":[reference("Lifecycle"),object("task_id","worktree:Worktree? edit_root:s? root_source:s head_snapshot_id:s? title:s intent:s plan:Plan? plan_binding:JsonObject")]}),
         "task.audit"=>json!({"allOf":[reference("Lifecycle"),reference("TaskAudit")]}),
         "task.finish"|"task.abandon"|"workflow.ready"|"workflow.finish"=>reference("Lifecycle"),
         "workflow.reconcile"=>reference("ReconcileResult"),
@@ -270,7 +275,8 @@ fn operation_schema(command: &str) -> Option<JsonValue> {
         "worktree.status"=>reference("WorkspaceState"),
         "worktree.restore"=>reference("WorkspaceMutation"),
         "worktree.remove"=>json!({"anyOf":[reference("WorktreeRemovalBatch"),reference("WorktreePrune")]}),
-        "worktree.show"|"worktree.path"|"worktree.recreate"|"worktree.recover-task"|"worktree.restore-owned-head"|"worktree.rebase"=>reference("Worktree"),
+        "worktree.show"|"worktree.path"|"worktree.recreate"|"worktree.restore-owned-head"|"worktree.rebase"=>reference("Worktree"),
+        "worktree.recover-task"=>json!({"anyOf":[reference("Worktree"),reference("RegisteredTaskRecovery")]}),
         "worktree.sync"=>json!({"anyOf":[reference("Worktree"),reference("WorktreeSyncAll")]}),
         "worktree.doctor"|"worktree.cleanup-candidates"|"worktree.cleanup"|"worktree.prune-stale"=>object("","dry_run:b yes:b applied:b summary:JsonObject rows:[Worktree] worktrees:[Worktree] candidates:[Worktree] protected:[Worktree] results:[JsonObject] removed_count:i"),
         "doctor.memory-root"|"doctor.runtime-root"|"doctor.plan-authority"=>reference("Doctor"),
@@ -333,6 +339,25 @@ pub fn catalog() -> &'static JsonValue {
         for descriptor in crate::cli_result::command_descriptors().as_array().unwrap() {
             let command = descriptor["operation"].as_str().unwrap();
             let schema = &mut catalog["operations"][command];
+            let mut additional = descriptor["owned_additional_groups"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|group| {
+                    group["paths"].as_array().unwrap().iter().map(move |path| {
+                        (path.as_str().unwrap(), group["fields"].as_array().unwrap())
+                    })
+                })
+                .collect::<Vec<_>>();
+            additional.sort_by_key(|(path, _)| std::cmp::Reverse(path.matches('/').count()));
+            for (path, fields) in additional {
+                rename_schema_at(
+                    schema,
+                    &path.trim_start_matches('/').split('/').collect::<Vec<_>>(),
+                    fields,
+                    definitions,
+                );
+            }
             for (paths, fields) in [
                 ("owned_row_paths", "owned_row_fields"),
                 ("owned_delta_paths", "owned_delta_fields"),
@@ -438,6 +463,12 @@ pub fn validate(command: &str, data: &JsonValue) -> Result<(), String> {
         .get(command)
         .ok_or_else(|| format!("No registered data schema for {command}."))?;
     validate_at(schema, data, catalog, "data", 0)
+}
+
+#[cfg(test)]
+pub(crate) fn validate_public(command: &str, data: &JsonValue) -> Result<(), String> {
+    let public = catalog();
+    validate_at(&public["operations"][command], data, public, "data", 0)
 }
 
 fn validate_at(
@@ -961,7 +992,6 @@ mod tests {
         for command in [
             "task.show",
             "task.start",
-            "task.quick",
             "task.audit",
             "task.finish",
             "task.abandon",
@@ -991,7 +1021,10 @@ mod tests {
                 assert_eq!(completion.exit_code, 0, "{}", completion.result);
                 assert_eq!(completion.result["outcome"], "ok", "{}", completion.result);
                 let data = &completion.result["data"];
-                assert_eq!(data["local_finish"], receipt);
+                assert_eq!(data["local_finish"]["task_id"], receipt["task_id"]);
+                assert_eq!(data["local_finish"]["target_branch"], "main");
+                assert_eq!(data["local_finish"]["result_commit_id"], "CMT-000000000001");
+                assert_eq!(native["local_finish"], receipt);
                 assert_eq!(native["binding"]["result_snapshot_id"], result);
                 assert_eq!(
                     data["binding"]["result_commit_id"],
@@ -1076,4 +1109,209 @@ mod tests {
         data["expected_identity"] = json!({"repository_index":0,"patchset_id":"RCT-1/P-01","base_snapshot_id":"SNP-B","revision_snapshot_id":"SNP-R"});
         assert!(validate("workflow.finish", &data).is_err());
     }
+
+    #[test]
+    fn team_contacts_actions_and_sidecar_project_and_validate_variants() {
+        let send_message_action = json!({
+            "tool": "send_message",
+            "arguments": {"Recipient": "22222222-2222-4222-8222-222222222222", "Message": "Refresh role"}
+        });
+        let ensure_reload = crate::cli_result::complete_native(
+            Some("team.session.ensure"),
+            Some(json!({
+                "status": "activation_required",
+                "action": "member_reload",
+                "provider": "gemini",
+                "app_actions": [send_message_action]
+            })),
+            0,
+            None,
+        );
+        assert_eq!(
+            ensure_reload.result["outcome"], "blocked",
+            "{}",
+            ensure_reload.result
+        );
+
+        let ack_ready = crate::cli_result::complete_native(
+            Some("team.session.acknowledge"),
+            Some(json!({
+                "status": "ready",
+                "action": "activated",
+                "provider": "gemini",
+                "delivery_method": "antigravity_acknowledged",
+                "work_started": false
+            })),
+            0,
+            None,
+        );
+        assert_eq!(ack_ready.result["outcome"], "ok", "{}", ack_ready.result);
+
+        let contacts_ok = crate::cli_result::complete_native(
+            Some("team.contacts"),
+            Some(json!({
+                "status": "ok",
+                "team_enabled": true,
+                "members": [
+                    {
+                        "agent_index": 0,
+                        "name": "Newton",
+                        "role_index": 0,
+                        "role_title": "Project Manager",
+                        "role_artifact_path": "docs/roles/0_Project Manager.md",
+                        "role_revision_index": 1,
+                        "session_id": "11111111-1111-4111-8111-111111111111",
+                        "loaded_role_revision_index": 1,
+                        "role_reload_status": "complete",
+                        "role_state": "active",
+                        "availability": "idle",
+                        "host_status": "idle",
+                        "delivery": {
+                            "route": "codex_app_send_message",
+                            "tool": "mcp__codex_app__send_message_to_thread",
+                            "arguments": {"threadId": "11111111-1111-4111-8111-111111111111", "prompt": "<message>"},
+                            "placeholder": "<message>"
+                        }
+                    },
+                    {
+                        "agent_index": 1,
+                        "name": "Curie",
+                        "role_index": 1,
+                        "role_title": "Developer",
+                        "role_artifact_path": "docs/roles/1_Developer.md",
+                        "role_revision_index": 1,
+                        "session_id": "22222222-2222-4222-8222-222222222222",
+                        "loaded_role_revision_index": 1,
+                        "role_reload_status": "complete",
+                        "role_state": "active",
+                        "availability": "idle",
+                        "host_status": "idle",
+                        "delivery": {
+                            "route": "antigravity_agentapi_send",
+                            "argv": ["/tmp/agy/bin/agentapi", "send-message", "22222222-2222-4222-8222-222222222222", "<message>"],
+                            "placeholder": "<message>",
+                            "instructions": "Replace <message> in argv with your literal message argument and execute argv directly."
+                        }
+                    },
+                    {
+                        "agent_index": 2,
+                        "name": "Maxwell",
+                        "role_index": 1,
+                        "role_title": "Developer",
+                        "role_artifact_path": "docs/roles/1_Developer.md",
+                        "role_revision_index": 1,
+                        "session_id": "33333333-3333-4333-8333-333333333333",
+                        "loaded_role_revision_index": 1,
+                        "role_reload_status": "complete",
+                        "role_state": "active",
+                        "availability": "unknown",
+                        "host_status": "unknown",
+                        "delivery": {
+                            "route": "antigravity_sidecar_send",
+                            "socket_path": "/tmp/agy/bridge.sock",
+                            "method": "POST",
+                            "url": "http://localhost/send",
+                            "body": {"conversation_id": "33333333-3333-4333-8333-333333333333", "message": "<message>"},
+                            "argv": ["curl", "-sS", "--fail-with-body", "--unix-socket", "/tmp/agy/bridge.sock", "-X", "POST", "http://localhost/send", "-H", "Content-Type: application/json", "--data-binary", "@-"],
+                            "placeholder": "<message>",
+                            "instructions": "Replace <message> in body with your literal message text, serialize body as JSON, and pipe it to stdin of argv."
+                        }
+                    },
+                    {
+                        "agent_index": 3,
+                        "name": "Bohr",
+                        "role_index": 2,
+                        "role_title": "Reviewer",
+                        "role_artifact_path": "docs/roles/2_Reviewer.md",
+                        "role_revision_index": 1,
+                        "session_id": "44444444-4444-4444-8444-444444444444",
+                        "loaded_role_revision_index": 1,
+                        "role_reload_status": "complete",
+                        "role_state": "active",
+                        "availability": "unknown",
+                        "host_status": "unknown",
+                        "delivery": {
+                            "route": "unavailable",
+                            "detail": "Antigravity sidecar bridge socket is unavailable"
+                        }
+                    }
+                ],
+                "mutated": false
+            })),
+            0,
+            None,
+        );
+        assert_eq!(
+            contacts_ok.result["outcome"], "ok",
+            "{}",
+            contacts_ok.result
+        );
+
+        let config_ok = crate::cli_result::complete_native(
+            Some("config.set"),
+            Some(json!({
+                "repo_name": "fixture",
+                "repo_root": "/tmp/fixture",
+                "team_bootstrap": {
+                    "status": "activation_required",
+                    "sidecar": {
+                        "id": "ait-contacts-bridge",
+                        "socket_path": "/tmp/agy/bridge.sock",
+                        "status": "ready"
+                    }
+                }
+            })),
+            0,
+            None,
+        );
+        assert_eq!(config_ok.result["outcome"], "ok", "{}", config_ok.result);
+
+        // Malformed deliveries must fail schema validation.
+        for bad_delivery in [
+            json!({"route": "antigravity_send_message", "tool": "send_message", "arguments": {"threadId": "x", "prompt": "y"}, "placeholder": "<message>"}),
+            json!({"route": "antigravity_agentapi_send", "argv": ["agentapi"], "placeholder": "<message>"}),
+            json!({"route": "antigravity_sidecar_send", "method": "POST"}),
+            json!({"route": "unavailable"}),
+        ] {
+            assert_projection_failure(
+                "team.contacts",
+                json!({
+                    "status": "ok",
+                    "members": [{
+                        "agent_index": 0,
+                        "name": "Newton",
+                        "role_index": 0,
+                        "role_title": "Project Manager",
+                        "role_artifact_path": "docs/roles/0_Project Manager.md",
+                        "role_revision_index": 1,
+                        "session_id": "11111111-1111-4111-8111-111111111111",
+                        "loaded_role_revision_index": 1,
+                        "role_reload_status": "complete",
+                        "role_state": "active",
+                        "availability": "unknown",
+                        "host_status": "unknown",
+                        "delivery": bad_delivery
+                    }]
+                }),
+            );
+        }
+    }
+}
+#[test]
+fn registered_task_recovery_keeps_the_native_nested_location_and_exit() {
+    let native = json!({"status":"already_registered","task_id":"RT-1","change_id":null,
+            "remote_name":"origin","repo_name":"fixture","dry_run":false,
+            "worktree":{"name":"rt-1","path":"/owned/task"}});
+    let completion = crate::cli_result::complete_native(
+        Some("worktree.recover-task"),
+        Some(native.clone()),
+        0,
+        None,
+    );
+    assert_eq!(completion.exit_code, 0, "{}", completion.result);
+    assert_eq!(completion.result["outcome"], "ok");
+    assert_eq!(completion.result["data"], native);
+    let mut invalid = native;
+    invalid["worktree"]["path"] = json!(0);
+    assert!(validate("worktree.recover-task", &invalid).is_err());
 }

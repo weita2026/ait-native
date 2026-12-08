@@ -579,6 +579,20 @@ impl<B: BinaryDb, const L: u32> BinaryDbWorkflowStore<B, L> {
             .map_err(storage_error)
     }
 
+    /// Count every link in the exact Change, including tombstones.
+    pub fn change_snapshot_history_count(&self, change_ref: &str) -> PlanStoreResult<u16> {
+        let read = BinaryDbReadTxn::new(&self.db);
+        let rows = self.read_rows_with_access(&read).map_err(storage_error)?;
+        let change = self.change_index_for_id(&rows, change_ref)?;
+        let (_, _, changes) = self
+            .snapshot_links(&read, &rows, true)
+            .map_err(storage_error)?;
+        changes
+            .get(change as usize)
+            .map(|index| index.count)
+            .ok_or_else(|| storage_error("Missing Change Snapshot owner index"))
+    }
+
     pub fn snapshot_ownership_rows(
         &self,
         snapshot_ids: &[String],

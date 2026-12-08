@@ -11,7 +11,9 @@ use std::{
     time::Duration,
 };
 mod instructions;
+mod models;
 mod reconciliation;
+pub(crate) use models::RoleModel;
 pub(crate) use reconciliation::InputState;
 
 fn unknown(detail: impl Into<String>) -> SessionError {
@@ -212,6 +214,7 @@ impl OpenCodeHost {
         id: &str,
         title: &str,
         root: &Path,
+        model: Option<&RoleModel>,
     ) -> Result<(), SessionError> {
         session_path(id)?;
         if title.trim().is_empty() {
@@ -219,11 +222,11 @@ impl OpenCodeHost {
         }
         // No parentID: these are independent role conversations, not native
         // background children that automatically wake their parent on completion.
-        let result = self.service.request(
-            "POST",
-            "/api/session",
-            Some(&json!({"id":id,"title":title,"location":{"directory":root}})),
-        )?;
+        let mut body = json!({"id":id,"title":title,"location":{"directory":root}});
+        if let Some(model) = model {
+            body["model"] = json!(model);
+        }
+        let result = self.service.request("POST", "/api/session", Some(&body))?;
         verify_placement(&result["data"], id, root)?;
         if result["data"]["projectID"] != self.project.as_str()
             || result["data"]["title"] != title
@@ -231,6 +234,7 @@ impl OpenCodeHost {
         {
             return Err(SessionError::IdentityMismatch);
         }
+        self.verify_role_model(id, root, model)?;
         Ok(())
     }
     pub(crate) fn set_title(&self, id: &str, title: &str, root: &Path) -> Result<(), SessionError> {
@@ -271,6 +275,17 @@ impl OpenCodeHost {
         verify_placement(&value["data"], session, root)?;
         let project = text(&value["data"], "projectID")?.to_owned();
         Ok(Self { service, project })
+    }
+    /// Verified read-only contacts caller without asserting target repository placement.
+    pub(crate) fn for_contacts_caller(
+        file: &Path,
+        session: &str,
+    ) -> Result<(Self, PathBuf), SessionError> {
+        let service = Service::read(file)?;
+        let value = service.request("GET", &session_path(session)?, None)?;
+        let caller_dir = verify_session_identity(&value["data"], session)?;
+        let project = text(&value["data"], "projectID")?.to_owned();
+        Ok((Self { service, project }, caller_dir))
     }
     pub(crate) fn from_scope(scope: &str) -> Result<Self, SessionError> {
         let fields: Vec<_> = scope.split('\n').collect();
@@ -318,12 +333,35 @@ impl OpenCodeHost {
         session: &str,
         root: &Path,
     ) -> Result<Vec<JsonValue>, SessionError> {
+        self.shells_with_scope(session, Some(root), None)
+    }
+    pub(crate) fn contacts_shells(
+        &self,
+        session: &str,
+        caller_dir: &Path,
+    ) -> Result<Vec<JsonValue>, SessionError> {
+        self.shells_with_scope(session, None, Some(caller_dir))
+    }
+    fn shells_with_scope(
+        &self,
+        session: &str,
+        target_root: Option<&Path>,
+        expected_dir: Option<&Path>,
+    ) -> Result<Vec<JsonValue>, SessionError> {
         let info = self.service.request("GET", &session_path(session)?, None)?;
-        verify_placement(&info["data"], session, root)?;
+        let caller_dir = if let Some(root) = target_root {
+            verify_placement(&info["data"], session, root)?;
+            PathBuf::from(text(&info["data"]["location"], "directory")?)
+        } else {
+            verify_session_identity(&info["data"], session)?
+        };
+        if expected_dir.is_some_and(|dir| caller_dir != dir) {
+            return Err(SessionError::IdentityMismatch);
+        }
         if info["data"]["projectID"] != self.project.as_str() {
             return Err(SessionError::IdentityMismatch);
         }
-        let directory = text(&info["data"]["location"], "directory")?;
+        let directory = caller_dir.to_str().ok_or(SessionError::IdentityMismatch)?;
         let mut url = self
             .service
             .url
@@ -418,14 +456,22 @@ impl OpenCodeHost {
         target: &SessionIdentity,
         id: &str,
         executable: &Path,
+        model: Option<&RoleModel>,
     ) -> Result<JsonValue, SessionError> {
-        Ok(
-            json!({"route":"opencode_native_prompt","argv":[executable,"api","--server",self.service.url.as_str(),"POST",format!("{}/prompt",session_path(&target.session_id)?),"--data",json!({"id":id,"text":"<message>","delivery":"queue"}).to_string()],
+        self.verify_role_model(&target.session_id, &target.cwd, model)?;
+        let mut action = json!({"route":"opencode_native_prompt","argv":[executable,"api","--server",self.service.url.as_str(),"POST",format!("{}/prompt",session_path(&target.session_id)?),"--data",json!({"id":id,"text":"<message>","delivery":"queue"}).to_string()],
             "placeholder":"<message>","native_message_id":id,
             "credential_source":self.service.file,
             "preflight":{"argv":[executable,"api","--server",self.service.url.as_str(),"GET",session_path(&target.session_id)?],"session_id":target.session_id,"project_id":self.project,"repository":target.cwd},
-            "instructions":"Use the original native registration password as OPENCODE_PASSWORD without displaying it. Run preflight immediately before sending; refuse missing, archived, changed project or unknown repository/worktree placement. Replace only the native JSON text value with the literal message. This precheck is an observation, not atomic. ACK proves queued only. Retain the native message ID; never blindly repeat an uncertain send."}),
-        )
+            "instructions":"Use the original native registration password as OPENCODE_PASSWORD without displaying it. Run preflight immediately before sending; refuse missing, archived, changed project or unknown repository/worktree placement. Replace only the native JSON text value with the literal message. This precheck is an observation, not atomic. ACK proves queued only. Retain the native message ID; never blindly repeat an uncertain send."});
+        if let Some(model) = model {
+            action["preflight"]["model"] = json!(model);
+            action["instructions"] = json!(format!(
+                "{} Also require preflight data.model to equal the supplied preflight model before sending.",
+                action["instructions"].as_str().unwrap()
+            ));
+        }
+        Ok(action)
     }
 }
 
@@ -435,19 +481,22 @@ fn session_path(id: &str) -> Result<String, SessionError> {
     }
     Ok(format!("/api/session/{id}"))
 }
-fn verify_placement(info: &JsonValue, session: &str, root: &Path) -> Result<(), SessionError> {
+fn verify_session_identity(info: &JsonValue, session: &str) -> Result<PathBuf, SessionError> {
     if info["id"] != session || !info["time"].is_object() || !info["time"]["archived"].is_null() {
         return Err(SessionError::Rejected(
             "Native OpenCode session is missing, archived or differs".into(),
         ));
     }
-    let directory = text(&info["location"], "directory")?;
-    let observed = crate::runtime::RepoRuntime::discover_from_path(Path::new(directory))
+    text(info, "projectID")?;
+    Ok(PathBuf::from(text(&info["location"], "directory")?))
+}
+fn verify_placement(info: &JsonValue, session: &str, root: &Path) -> Result<(), SessionError> {
+    let directory = verify_session_identity(info, session)?;
+    let observed = crate::runtime::RepoRuntime::discover_from_path(&directory)
         .map_err(|_| SessionError::IdentityMismatch)?;
     if observed.authoritative_repo_root() != root {
         return Err(SessionError::IdentityMismatch);
     }
-    text(info, "projectID")?;
     Ok(())
 }
 

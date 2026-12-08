@@ -1,6 +1,6 @@
 use super::{
-    config_set, config_set_from_payload, config_show, config_unset,
-    normalize_id_namespace_prefix_value, ConfigSetRequest, ConfigUnsetKey,
+    config_set, config_set_from_payload, config_set_with_deployers, config_show, config_unset,
+    normalize_id_namespace_prefix_value, team_setup_error, ConfigSetRequest, ConfigUnsetKey,
     DEFAULT_ID_NAMESPACE_PREFIX,
 };
 use crate::init_surface::{init_repo, InitRequest};
@@ -8,6 +8,394 @@ use crate::json_support::{encode_value_pretty_with_newline_error_string, parse_o
 use crate::runtime::RepoRuntime;
 use ait_core::json_support::{json, JsonValue};
 use tempfile::TempDir;
+
+#[test]
+fn mixed_reference_starters_fail_before_config_or_session_deployment() {
+    for enabled in [false, true] {
+        let (temp, repo) = initialized_repo();
+        crate::agent_teams::deploy_industry_assets(&repo).unwrap();
+        if enabled {
+            config_set_from_payload(&repo, &json!({"agent_teams":"enabled"})).unwrap();
+        }
+        let path = "docs/industries/1_manufacturing.md";
+        std::fs::write(temp.path().join(path),
+            "# Factory [plan-ref: industries/manufacturing]\n\n## Initial deployment:\n\n- [Production Planner](../roles/56_Production%20Planner.md)\n- [Process Engineer][engineer]\n\n## Notes\n\n[engineer]: ../roles/55_Process%20Engineer.md\n").unwrap();
+        let request = crate::agent_harness::agent_harness_plan_sync_request(&repo, path).unwrap();
+        let synced = ait_core::plan_sync_execution::execute_plan_sync_command_request_json(
+            &request.to_string(),
+        )
+        .unwrap();
+        assert_eq!(synced["status"], "ok");
+        let files = [".ait/config.json", "AGENTS.md", "CLAUDE.md"];
+        let before = files.map(|path| std::fs::read(temp.path().join(path)).unwrap());
+        let error = config_set_with_deployers(
+            &repo,
+            &ConfigSetRequest {
+                industry: Some(1),
+                ..Default::default()
+            },
+            |_| panic!("incomplete declarations must not bootstrap"),
+            |_, _| panic!("incomplete declarations must not deploy sessions"),
+        )
+        .unwrap_err();
+        assert!(error.contains("reference-style"));
+        assert!(error.contains("direct inline links"));
+        assert_eq!(
+            files.map(|path| std::fs::read(temp.path().join(path)).unwrap()),
+            before
+        );
+    }
+}
+
+#[test]
+fn previous_pristine_industry_upgrades_without_rebinding_its_plan_or_custom_catalogs() {
+    for legacy in [false, true] {
+        let (temp, repo) = initialized_repo();
+        crate::agent_teams::deploy_industry_assets(&repo).unwrap();
+        let numbered = "docs/industries/1_manufacturing.md";
+        let old_path = if legacy {
+            "docs/industries/manufacturing.md"
+        } else {
+            numbered
+        };
+        if legacy {
+            std::fs::remove_file(temp.path().join(numbered)).unwrap();
+        }
+        std::fs::write(
+            temp.path().join(old_path),
+            include_str!("../../tests/fixtures/industry_manufacturing_previous.txt"),
+        )
+        .unwrap();
+        let sync = |path| {
+            let request =
+                crate::agent_harness::agent_harness_plan_sync_request(&repo, path).unwrap();
+            ait_core::plan_sync_execution::execute_plan_sync_command_request_json(
+                &request.to_string(),
+            )
+            .unwrap()
+        };
+        let original = sync(old_path);
+        assert_eq!(original["status"], "ok");
+        let custom_catalogs = [
+            (
+                "docs/industries/README.md",
+                "# Factory catalog [plan-ref: industries/catalog]\n\nCUSTOM-CATALOG\n",
+            ),
+            (
+                "docs/company_roles/README.md",
+                "# Factory roles [plan-ref: company-roles/catalog]\n\nCUSTOM-HANDOFF\n",
+            ),
+        ];
+        for (path, body) in custom_catalogs {
+            std::fs::write(temp.path().join(path), body).unwrap();
+        }
+        let updated = config_set_from_payload(&repo, &json!({"industry":1})).unwrap();
+        let dispatch = updated["industry"]["dispatch"].as_str().unwrap();
+        assert!(dispatch.contains("56 Production Planner"));
+        assert!(dispatch.contains("78 Production Supervisor"));
+        assert!(std::fs::read_to_string(temp.path().join(numbered))
+            .unwrap()
+            .contains("Newton (role 0) is an optional coordinator."));
+        assert_eq!(
+            sync(numbered)["results"][0]["plan_id"],
+            original["results"][0]["plan_id"]
+        );
+        let repeat = config_set_from_payload(&repo, &json!({"industry":1})).unwrap();
+        assert_eq!(
+            repeat["industry"]["revision"],
+            updated["industry"]["revision"]
+        );
+        for (path, body) in custom_catalogs {
+            assert_eq!(
+                std::fs::read_to_string(temp.path().join(path)).unwrap(),
+                body
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupted_industry_migration_recovers_staging_and_hard_links_with_the_same_plan() {
+    for after_hard_link in [false, true] {
+        let (temp, repo) = initialized_repo();
+        crate::agent_teams::deploy_industry_assets(&repo).unwrap();
+        let numbered = "docs/industries/1_manufacturing.md";
+        let legacy = "docs/industries/manufacturing.md";
+        let staged = "docs/industries/.ait-legacy-1_manufacturing.md";
+        std::fs::remove_file(temp.path().join(numbered)).unwrap();
+        let body = "# Factory [plan-ref: industries/manufacturing]\n\nCUSTOM-MIGRATION-BYTES\n";
+        std::fs::write(temp.path().join(legacy), body).unwrap();
+        let sync = |path| {
+            let request =
+                crate::agent_harness::agent_harness_plan_sync_request(&repo, path).unwrap();
+            ait_core::plan_sync_execution::execute_plan_sync_command_request_json(
+                &request.to_string(),
+            )
+            .unwrap()
+        };
+        let original = sync(legacy);
+        std::os::unix::fs::symlink("1_manufacturing.md", temp.path().join(staged)).unwrap();
+        if after_hard_link {
+            std::fs::hard_link(temp.path().join(legacy), temp.path().join(numbered)).unwrap();
+        }
+        config_set_from_payload(&repo, &json!({"industry":1})).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join(numbered)).unwrap(),
+            body
+        );
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join(legacy)).unwrap(),
+            body
+        );
+        assert!(std::fs::symlink_metadata(temp.path().join(legacy))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(!temp.path().join(staged).exists());
+        assert_eq!(
+            sync(numbered)["results"][0]["plan_id"],
+            original["results"][0]["plan_id"]
+        );
+        config_set_from_payload(&repo, &json!({"industry":1})).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join(legacy)).unwrap(),
+            body
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn equal_but_independent_industry_documents_are_not_a_recoverable_hard_link() {
+    let (temp, repo) = initialized_repo();
+    crate::agent_teams::deploy_industry_assets(&repo).unwrap();
+    let numbered = temp.path().join("docs/industries/1_manufacturing.md");
+    let legacy = temp.path().join("docs/industries/manufacturing.md");
+    let body = std::fs::read(&numbered).unwrap();
+    std::fs::write(&legacy, &body).unwrap();
+    std::os::unix::fs::symlink(
+        "1_manufacturing.md",
+        temp.path()
+            .join("docs/industries/.ait-legacy-1_manufacturing.md"),
+    )
+    .unwrap();
+    assert!(config_set_from_payload(&repo, &json!({"industry":1}))
+        .unwrap_err()
+        .contains("Conflicting legacy and numbered"));
+    assert_eq!(std::fs::read(numbered).unwrap(), body);
+    assert_eq!(std::fs::read(legacy).unwrap(), body);
+}
+
+#[test]
+fn unresolved_declared_starters_fail_before_enabling_teams() {
+    let (temp, repo) = initialized_repo();
+    crate::agent_teams::deploy_industry_assets(&repo).unwrap();
+    std::fs::write(
+        temp.path().join("docs/industries/1_manufacturing.md"),
+        "# Factory [plan-ref: industries/manufacturing]\n\nInitial deployment: role 56 and role 55.\n",
+    )
+    .unwrap();
+    let before = std::fs::read(temp.path().join(".ait/config.json")).unwrap();
+    let error = config_set_from_payload(&repo, &json!({"industry":1})).unwrap_err();
+    assert!(error.contains("starter-role declaration is incomplete"));
+    assert_eq!(
+        std::fs::read(temp.path().join(".ait/config.json")).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn legacy_industry_migration_retains_custom_content_and_stable_plan_identity() {
+    let (temp, repo) = initialized_repo();
+    crate::agent_teams::deploy_industry_assets(&repo).unwrap();
+    let numbered = temp.path().join("docs/industries/1_manufacturing.md");
+    std::fs::remove_file(&numbered).unwrap();
+    let body = crate::test_text::text("industry_legacy_dispatch_profile");
+    let path = "docs/industries/manufacturing.md";
+    std::fs::write(temp.path().join(path), body).unwrap();
+    let request = crate::agent_harness::agent_harness_plan_sync_request(&repo, path).unwrap();
+    let result =
+        ait_core::plan_sync_execution::execute_plan_sync_command_request_json(&request.to_string())
+            .unwrap();
+    assert_eq!(result["status"], "ok");
+    let selected = config_set_from_payload(&repo, &json!({"industry":1})).unwrap();
+    assert_eq!(std::fs::read_to_string(&numbered).unwrap(), body);
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join(path)).unwrap(),
+        body
+    );
+    assert_eq!(
+        std::fs::canonicalize(&numbered).unwrap(),
+        std::fs::canonicalize(temp.path().join(path)).unwrap()
+    );
+    assert_eq!(selected["industry"]["status"], "synced");
+    assert_eq!(
+        selected["industry"]["dispatch"],
+        "Direct to role 56; authorized supervisor 78."
+    );
+    let again = config_set_from_payload(&repo, &json!({"industry":1})).unwrap();
+    assert_eq!(
+        again["industry"]["revision"],
+        selected["industry"]["revision"]
+    );
+    assert_eq!(again["agent_harness"]["refresh"]["changed"], false);
+}
+
+#[test]
+fn industry_round_trip_restores_both_routes_and_preserves_saved_settings() {
+    let (temp, repo) = initialized_repo();
+    config_set_from_payload(
+        &repo,
+        &json!({"agent_teams":"enabled","sprint":"off","plan_language":"ja-JP"}),
+    )
+    .unwrap();
+    for path in ["AGENTS.md", "CLAUDE.md"] {
+        let file = temp.path().join(path);
+        let body = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(file, format!("{body}\nHANDWRITTEN {path}\n")).unwrap();
+    }
+    let before =
+        ["AGENTS.md", "CLAUDE.md"].map(|path| std::fs::read(temp.path().join(path)).unwrap());
+    let selected = config_set_from_payload(&repo, &json!({"industry":1})).unwrap();
+    assert_eq!(selected["industry"]["id"], 1);
+    assert_eq!(selected["industry"]["status"], "synced");
+    assert_eq!(
+        selected["industry"]["profile_path"],
+        "docs/industries/1_manufacturing.md"
+    );
+    assert!(selected["industry"]["dispatch"]
+        .as_str()
+        .unwrap()
+        .contains("78 Production Supervisor"));
+    assert_eq!(selected["industry"]["starter_roles"][0]["role_index"], 56);
+    assert_eq!(selected["agent_teams"], true);
+    for path in ["AGENTS.md", "CLAUDE.md"] {
+        let body = std::fs::read_to_string(temp.path().join(path)).unwrap();
+        assert!(body.contains("Industry 1."));
+        assert!(body.contains("assigned owner captures the result CMT"));
+        assert!(body.contains(&format!("HANDWRITTEN {path}")));
+    }
+    let same = config_set_from_payload(&repo, &json!({"industry":1})).unwrap();
+    assert_eq!(same["agent_harness"]["refresh"]["changed"], false);
+    config_set_from_payload(&repo, &json!({"industry":0})).unwrap();
+    assert_eq!(
+        ["AGENTS.md", "CLAUDE.md"].map(|path| std::fs::read(temp.path().join(path)).unwrap()),
+        before
+    );
+    config_set_from_payload(&repo, &json!({"industry":3})).unwrap();
+    let unset = config_unset(&repo, ConfigUnsetKey::Industry).unwrap();
+    assert_eq!(unset["industry"]["id"], 0);
+    assert_eq!(unset["industry"]["source"], "built_in");
+    assert_eq!(unset["agent_teams"], true);
+    assert_eq!(unset["sprint"]["enabled"], false);
+    assert_eq!(
+        ["AGENTS.md", "CLAUDE.md"].map(|path| std::fs::read(temp.path().join(path)).unwrap()),
+        before
+    );
+}
+
+#[test]
+fn industry_selection_bootstraps_only_the_saved_disabled_to_enabled_transition() {
+    for first in [0, 1] {
+        let (temp, repo) = initialized_repo();
+        let calls = std::cell::Cell::new(0);
+        for id in [first, 1, 0, 0] {
+            let payload = config_set_with_deployers(
+                &repo,
+                &ConfigSetRequest {
+                    industry: Some(id),
+                    ..Default::default()
+                },
+                |_| {
+                    calls.set(calls.get() + 1);
+                    json!({"status":"activation_required"})
+                },
+                |_, _| json!({"status":"pending","detail":"provider unavailable"}),
+            )
+            .unwrap();
+            assert_eq!(payload["agent_teams"], true);
+            assert!(team_setup_error(&payload)
+                .unwrap()
+                .contains("industry seats are pending"));
+        }
+        assert_eq!(calls.get(), 1);
+        let fresh = RepoRuntime::discover_from_path(temp.path()).unwrap();
+        config_unset(&fresh, ConfigUnsetKey::Industry).unwrap();
+        assert!(crate::agent_teams::enabled(
+            &RepoRuntime::discover_from_path(temp.path()).unwrap()
+        ));
+    }
+    let (temp, repo) = initialized_repo();
+    config_set_from_payload(&repo, &json!({"agent_teams":"enabled"})).unwrap();
+    for id in [0, 1, 0, 0] {
+        let repo = RepoRuntime::discover_from_path(temp.path()).unwrap();
+        let result = config_set_with_deployers(
+            &repo,
+            &ConfigSetRequest {
+                industry: Some(id),
+                ..Default::default()
+            },
+            |_| panic!("already-enabled industry selection must not bootstrap"),
+            |_, _| json!({"status":"ready"}),
+        )
+        .unwrap();
+        assert!(result.get("team_bootstrap").is_none());
+    }
+}
+
+#[test]
+fn invalid_industry_and_profile_collisions_leave_config_and_guidance_intact() {
+    let (temp, repo) = initialized_repo();
+    let bytes = || {
+        [".ait/config.json", "AGENTS.md", "CLAUDE.md"]
+            .map(|path| std::fs::read(temp.path().join(path)).unwrap())
+    };
+    for value in [json!(-1), json!(9), json!("1"), json!(1.5)] {
+        let before = bytes();
+        assert!(config_set_from_payload(&repo, &json!({"industry":value})).is_err());
+        assert_eq!(bytes(), before);
+    }
+    crate::agent_teams::deploy_industry_assets(&repo).unwrap();
+    let legacy = temp.path().join("docs/industries/manufacturing.md");
+    std::fs::write(
+        &legacy,
+        "# Local manufacturing [plan-ref: industries/manufacturing]\n",
+    )
+    .unwrap();
+    let before = bytes();
+    let result = config_set_from_payload(&repo, &json!({"industry":1})).unwrap_err();
+    assert!(result.contains("Conflicting legacy and numbered"));
+    assert_eq!(bytes(), before);
+    assert_eq!(
+        std::fs::read_to_string(&legacy).unwrap(),
+        "# Local manufacturing [plan-ref: industries/manufacturing]\n"
+    );
+}
+
+#[test]
+fn industry_refresh_failure_recovers_both_documents_without_partial_marker_update() {
+    let (temp, repo) = initialized_repo();
+    let agents = std::fs::read(temp.path().join("AGENTS.md")).unwrap();
+    let claude = std::fs::read(temp.path().join("CLAUDE.md")).unwrap();
+    std::fs::write(
+        temp.path().join("CLAUDE.md"),
+        "# CLAUDE\n<!-- ait:workflow:start -->\nLOCAL\n",
+    )
+    .unwrap();
+    assert!(config_set_from_payload(&repo, &json!({"industry":1})).is_err());
+    assert_eq!(
+        std::fs::read(temp.path().join("AGENTS.md")).unwrap(),
+        agents
+    );
+    std::fs::write(temp.path().join("CLAUDE.md"), claude).unwrap();
+    config_set_from_payload(&repo, &json!({"industry":1})).unwrap();
+    for path in ["AGENTS.md", "CLAUDE.md"] {
+        assert!(std::fs::read_to_string(temp.path().join(path))
+            .unwrap()
+            .contains("Industry 1."));
+    }
+}
 
 #[test]
 fn default_id_namespace_prefix_is_blank() {

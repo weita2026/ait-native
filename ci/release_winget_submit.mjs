@@ -182,7 +182,10 @@ if (mode === 'pre-review-dispatch') {
 }
 if (mode === 'pre-review-bind') {
   let receipt;
-  try { receipt = verifyPreReview({runId:options['--pre-review-run-id'],releaseId,repository:releaseRepository,version,files,componentVersions}); }
+  const expectedHead = process.env.AIT_RELEASE_CI_HEAD;
+  const expectedAttempt = process.env.AIT_RELEASE_CI_ATTEMPT === undefined ? undefined : Number(process.env.AIT_RELEASE_CI_ATTEMPT);
+  try { receipt = verifyPreReview({runId:options['--pre-review-run-id'],releaseId,repository:releaseRepository,version,files,componentVersions,
+    expectedAttempt, expectedHead}); }
   catch (error) { fail(error.message); }
   writeFileSync(output, JSON.stringify({contract:'ait.release.winget-pre-review-binding/v1',version,...receipt},null,2)+'\n',{flag:'wx',mode:0o600});
   process.exit(0);
@@ -234,7 +237,11 @@ if (existsSync(output)) {
 let preReview;
 try {
   const bound = options['--pre-review-record'] ? JSON.parse(readFileSync(options['--pre-review-record'],'utf8')) : null;
-  preReview = verifyPreReview({runId: options['--pre-review-run-id'] ?? (bound ? String(bound.workflow_run_id) : undefined), releaseId, repository: releaseRepository, version, files, componentVersions});
+  preReview = verifyPreReview({runId: options['--pre-review-run-id'] ?? (bound ? String(bound.workflow_run_id) : undefined),
+    releaseId, repository: releaseRepository, version, files, componentVersions,
+    expectedAttempt: bound?.workflow_run_attempt, expectedHead: bound?.control_commit});
+  if (bound && (bound.workflow_run_id !== preReview.workflow_run_id ||
+      JSON.stringify(bound.artifacts) !== JSON.stringify(preReview.artifacts))) fail('the bound WinGet pre-review artifacts differ');
 } catch (error) { fail(error.message); }
 
 await verifyPublicAssets();

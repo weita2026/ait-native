@@ -1,0 +1,331 @@
+{
+  "contract": "ait.release.public-git.receipt/v1",
+  "command": "release public-git adapter build",
+  "release_id": "REL-GIT-7C149C786CCEF19B",
+  "repo_name": "ait-server",
+  "version": "1.2.1",
+  "line": "main",
+  "line_name": "main",
+  "snapshot_id": "SNP-ECF4E3D6C6F3",
+  "manifest_hash": "ecf4e3d6c6f30ccc94f9a0f4fcc3e55f7e978d4cc655d047beb93ac8395cf3d1",
+  "profile": "generic-command",
+  "package_name": "ait-server",
+  "package_version": "1.2.1",
+  "package_requires_python": null,
+  "package": {
+    "name": "ait-server",
+    "version": "1.2.1",
+    "description": "Native ait-server release executable",
+    "requires_python": null,
+    "license_files": [
+      {
+        "path": "LICENSE",
+        "role": "license"
+      },
+      {
+        "path": "NOTICE",
+        "role": "notice"
+      }
+    ],
+    "adapter_contract": "ait.release.adapter/v1"
+  },
+  "status": "built",
+  "checks": [
+    {
+      "code": "public_source",
+      "status": "pass",
+      "blocking": false
+    },
+    {
+      "code": "dependency_authority",
+      "status": "pass",
+      "blocking": false
+    },
+    {
+      "code": "component_commands",
+      "status": "pass",
+      "blocking": false
+    },
+    {
+      "code": "artifact_integrity",
+      "status": "pass",
+      "blocking": false
+    }
+  ],
+  "check_summary": {
+    "total": 4,
+    "passed": 4,
+    "failed": 0,
+    "blocking": 0,
+    "decision": "pass"
+  },
+  "artifacts": [
+    {
+      "role": "component-artifact",
+      "component": "ait-server",
+      "ecosystem": "native",
+      "kind": "native-executable",
+      "target": "x86_64-apple-darwin",
+      "declared_path": ".ait/cargo-target/x86_64-apple-darwin/release/ait-server",
+      "path": "dist/REL-GIT-7C149C786CCEF19B/components/ait-server/.ait/cargo-target/x86_64-apple-darwin/release/ait-server",
+      "size_bytes": 11135188,
+      "sha256": "63cddb07d6b15b363eaff49684c3f52535377a35663e09261a19c0dfc7fde876"
+    },
+    {
+      "role": "license-material",
+      "kind": "license-material",
+      "material_role": "license",
+      "declared_path": "LICENSE",
+      "source_path": "LICENSE",
+      "path": "dist/REL-GIT-7C149C786CCEF19B/license-material/license/LICENSE",
+      "size_bytes": 34523,
+      "sha256": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
+    },
+    {
+      "role": "license-material",
+      "kind": "license-material",
+      "material_role": "notice",
+      "declared_path": "NOTICE",
+      "source_path": "NOTICE",
+      "path": "dist/REL-GIT-7C149C786CCEF19B/license-material/notice/NOTICE",
+      "size_bytes": 409738,
+      "sha256": "18c48a0b16dbb9b27f5906a5863d3a6a1026ce2a4cf66f35cb2428934a94ea9b"
+    },
+    {
+      "role": "release-checksum",
+      "kind": "checksum",
+      "path": "dist/REL-GIT-7C149C786CCEF19B/ait-release.sha256",
+      "size_bytes": 553,
+      "sha256": "179bfeec7d02ef69ba88a31f01a43554148778fbe85a5d579610914d8c32582b"
+    },
+    {
+      "role": "release-manifest",
+      "kind": "manifest",
+      "path": "dist/REL-GIT-7C149C786CCEF19B/ait-release.manifest.json",
+      "size_bytes": 1998,
+      "sha256": "d0fcc43e91a6fb608146ae4336d73773421bb61f59f7f716e6a80038290762e1"
+    }
+  ],
+  "formula": {},
+  "metadata": {
+    "package": {
+      "name": "ait-server",
+      "version": "1.2.1",
+      "description": "Native ait-server release executable",
+      "requires_python": null,
+      "license_files": [
+        {
+          "path": "LICENSE",
+          "role": "license"
+        },
+        {
+          "path": "NOTICE",
+          "role": "notice"
+        }
+      ],
+      "adapter_contract": "ait.release.adapter/v1"
+    },
+    "profile": "generic-command",
+    "profile_settings": {
+      "builder": "ait_public_git_adapter_v1",
+      "argument_tokens": [
+        "$AIT_RELEASE_ID",
+        "$AIT_RELEASE_VERSION",
+        "$AIT_RELEASE_COMPONENT",
+        "$AIT_RELEASE_ECOSYSTEM",
+        "$AIT_RELEASE_TARGET",
+        "$SOURCE_DATE_EPOCH"
+      ]
+    },
+    "source_snapshot_created_at": "1795964267",
+    "release_adapter": {
+      "contract": "ait.release.adapter/v1",
+      "manifest_path": "ait-release.json",
+      "manifest_sha256": "7a86d5b038bb33efd89bca2b3a57ca7bf2adf34fa544e5019e13f3aefa658b41",
+      "component_count": 1,
+      "declared_artifact_count": 6,
+      "license_material_count": 2,
+      "definition": {
+        "schema": "ait.release.adapter/v1",
+        "package": {
+          "name": "ait-server",
+          "version": "1.2.1",
+          "description": "Native ait-server release executable",
+          "license_files": [
+            {
+              "path": "LICENSE",
+              "role": "license"
+            },
+            {
+              "path": "NOTICE",
+              "role": "notice"
+            }
+          ]
+        },
+        "components": [
+          {
+            "id": "ait-server",
+            "ecosystem": "native",
+            "working_directory": ".",
+            "dependency_files": [
+              ".cargo/config.toml",
+              "rust/Cargo.toml",
+              "rust/Cargo.lock",
+              "rust/crates/ait-server/Cargo.toml",
+              "rust/crates/ait-server-core/Cargo.toml"
+            ],
+            "commands": {
+              "test": [
+                [
+                  "cargo",
+                  "check",
+                  "--manifest-path",
+                  "rust/Cargo.toml",
+                  "--locked",
+                  "--release",
+                  "--target",
+                  "$AIT_RELEASE_TARGET",
+                  "-p",
+                  "ait-server",
+                  "--bin",
+                  "ait-server"
+                ]
+              ],
+              "build": [
+                [
+                  "cargo",
+                  "build",
+                  "--manifest-path",
+                  "rust/Cargo.toml",
+                  "--locked",
+                  "--release",
+                  "--target",
+                  "$AIT_RELEASE_TARGET",
+                  "-p",
+                  "ait-server",
+                  "--bin",
+                  "ait-server"
+                ]
+              ],
+              "smoke": [
+                [
+                  "cargo",
+                  "run",
+                  "--manifest-path",
+                  "rust/Cargo.toml",
+                  "--locked",
+                  "--release",
+                  "--target",
+                  "$AIT_RELEASE_TARGET",
+                  "-p",
+                  "ait-server",
+                  "--bin",
+                  "ait-server",
+                  "--",
+                  "--version"
+                ]
+              ]
+            },
+            "artifacts": [
+              {
+                "path": ".ait/cargo-target/aarch64-apple-darwin/release/ait-server",
+                "kind": "native-executable",
+                "target": "aarch64-apple-darwin"
+              },
+              {
+                "path": ".ait/cargo-target/x86_64-apple-darwin/release/ait-server",
+                "kind": "native-executable",
+                "target": "x86_64-apple-darwin"
+              },
+              {
+                "path": ".ait/cargo-target/aarch64-unknown-linux-gnu/release/ait-server",
+                "kind": "native-executable",
+                "target": "aarch64-unknown-linux-gnu"
+              },
+              {
+                "path": ".ait/cargo-target/x86_64-unknown-linux-gnu/release/ait-server",
+                "kind": "native-executable",
+                "target": "x86_64-unknown-linux-gnu"
+              },
+              {
+                "path": ".ait/cargo-target/aarch64-pc-windows-msvc/release/ait-server.exe",
+                "kind": "native-executable",
+                "target": "aarch64-pc-windows-msvc"
+              },
+              {
+                "path": ".ait/cargo-target/x86_64-pc-windows-msvc/release/ait-server.exe",
+                "kind": "native-executable",
+                "target": "x86_64-pc-windows-msvc"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "build": {
+      "builder": "ait_public_git_adapter_v1",
+      "adapter_contract": "ait.release.adapter/v1",
+      "adapter_manifest_sha256": "7a86d5b038bb33efd89bca2b3a57ca7bf2adf34fa544e5019e13f3aefa658b41",
+      "dist_dir": "dist/REL-GIT-7C149C786CCEF19B",
+      "manifest_path": "dist/REL-GIT-7C149C786CCEF19B/ait-release.manifest.json",
+      "checksum_path": "dist/REL-GIT-7C149C786CCEF19B/ait-release.sha256",
+      "built_at": "1795964267",
+      "source_date_epoch": "1795964267",
+      "component_count": 1,
+      "declared_artifact_count": 1,
+      "license_material_count": 2,
+      "components": [
+        {
+          "component": "ait-server",
+          "ecosystem": "native",
+          "status": "pass",
+          "command_count": 3,
+          "artifact_count": 1
+        }
+      ],
+      "command_evidence": [
+        {
+          "component": "ait-server",
+          "phase": "test",
+          "command_index": 0,
+          "status": "pass"
+        },
+        {
+          "component": "ait-server",
+          "phase": "build",
+          "command_index": 0,
+          "status": "pass"
+        },
+        {
+          "component": "ait-server",
+          "phase": "smoke",
+          "command_index": 0,
+          "status": "pass"
+        }
+      ],
+      "command_execution": "direct_argv_without_implicit_shell",
+      "registry_publish": false
+    }
+  },
+  "authority": {
+    "source": "public_git_commit",
+    "public_source_identity": "weita2026/ait-native",
+    "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+    "coordinator_snapshot": "SNP-674BE8E4539B",
+    "source_snapshot": "SNP-ECF4E3D6C6F3",
+    "source_manifest_hash": "ecf4e3d6c6f30ccc94f9a0f4fcc3e55f7e978d4cc655d047beb93ac8395cf3d1",
+    "source_mapping_path": "ait-monorepo-source.json",
+    "source_mapping_sha256": "6c3a719bf0a755f79b155345ed4f9bb1e479fc4efc91ad0416880f25e74295ee",
+    "source_content_sha256": "ea86709b66d877f1cafd9d70f3ffb25c437ecb46a9449927941034f0ac40c4ec",
+    "subtree_path": "ait-server",
+    "subtree_exported_content_sha256": "be56f6196edbdb6cfc4798cf3d169a63e4a94727736a75650d80b694821aa5ca",
+    "persistence": "ci_artifact_bundle",
+    "local_release_authority": "not_activated",
+    "remote_publish_supported": false
+  },
+  "target": "x86_64-apple-darwin",
+  "public_publish": false,
+  "publishable": false,
+  "created_at": "1795964267",
+  "updated_at": "1795964267"
+}

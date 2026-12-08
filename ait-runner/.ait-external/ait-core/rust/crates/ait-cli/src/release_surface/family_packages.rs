@@ -20,7 +20,18 @@ const PUBLISHED_LEGACY_NATIVE_BUNDLE_FROZEN_MANIFEST_SHA256: &str =
 const NPM_TOP_LEVEL_PACKAGE: &str = "@wa120/ait-native";
 const NPM_ADDON_PACKAGE_PREFIX: &str = "@wa120/ait-native-";
 const NPM_ARCHIVE_PREFIX: &str = "wa120-ait-native";
+/// The npm `description` and PyPI `Summary` of families after 1.2.1. It must
+/// equal the sentence under `docs/product.md#package-description`; a drift test
+/// compares them.
 const PRODUCT_DESCRIPTION: &str =
+    "AIT is AI-native version control for agent teams: every agent delivery is verifiable and traceable.";
+/// Legacy: the frozen npm `description` of published 1.2.1 envelopes, the
+/// families through 1.2.1 that carry Core-generated CLI control paths.
+const LEGACY_NPM_PRODUCT_DESCRIPTION: &str =
+    "AIT is a local-first version control system for teams of coding agents.";
+/// Legacy: the frozen PyPI `Summary` of families through 1.2.1 and the npm
+/// `description` of their envelopes without CLI control paths.
+const LEGACY_PRODUCT_DESCRIPTION: &str =
     "Agent-first, language-neutral workflow for verified repository changes";
 const OFFICIAL_WEBSITE: &str = "https://ait-native.dev/";
 const OFFICIAL_QUICKSTART: &str = "https://ait-native.dev/local-quickstart/";
@@ -330,10 +341,18 @@ fn parse_family_package_input(
         .ok_or_else(|| "Frozen family definition is missing components.".to_string())?;
     let mut components = BTreeMap::new();
     for row in component_rows {
+        let component_object = row
+            .as_object()
+            .ok_or_else(|| "Frozen family component must be an object.".to_string())?;
         let definition = ComponentDefinition {
             id: required_string_field(row, "id")?,
             source_repository: required_string_field(row, "source_repository")?,
-            source_snapshot: required_string_field(row, "source_snapshot")?,
+            source_snapshot: super::family_release::family_commit_field(
+                component_object,
+                "Frozen family component",
+                "source_commit",
+                "source_snapshot",
+            )?,
             ecosystem: required_string_field(row, "ecosystem")?,
             license: required_string_field(row, "license")?,
             version: required_string_field(row, "version")?,
@@ -388,15 +407,25 @@ fn parse_family_package_input(
                 sha256: required_string_field(row, "sha256")?,
                 size_bytes: required_u64(row, "size_bytes", "Frozen component artifact")?,
             }),
-            Some("license-material") => license_material.push(FrozenLicenseMaterial {
-                source_repository: required_string_field(row, "source_repository")?,
-                source_snapshot: required_string_field(row, "source_snapshot")?,
-                material_role: required_string_field(row, "material_role")?,
-                declared_path: required_string_field(row, "declared_path")?,
-                path: required_string_field(row, "path")?,
-                sha256: required_string_field(row, "sha256")?,
-                size_bytes: required_u64(row, "size_bytes", "Frozen license material")?,
-            }),
+            Some("license-material") => {
+                let material_object = row
+                    .as_object()
+                    .ok_or_else(|| "Frozen license material must be an object.".to_string())?;
+                license_material.push(FrozenLicenseMaterial {
+                    source_repository: required_string_field(row, "source_repository")?,
+                    source_snapshot: super::family_release::family_commit_field(
+                        material_object,
+                        "Frozen license material",
+                        "source_commit",
+                        "source_snapshot",
+                    )?,
+                    material_role: required_string_field(row, "material_role")?,
+                    declared_path: required_string_field(row, "declared_path")?,
+                    path: required_string_field(row, "path")?,
+                    sha256: required_string_field(row, "sha256")?,
+                    size_bytes: required_u64(row, "size_bytes", "Frozen license material")?,
+                })
+            }
             Some("family-manifest") => {
                 frozen_manifest_sha256 = Some(required_string_field(row, "sha256")?)
             }
@@ -418,7 +447,7 @@ fn parse_family_package_input(
         version: required_string_field(&build, "version")?,
         release_channel: required_string_field(&build, "channel")?,
         tag: required_string_field(&build, "tag")?,
-        snapshot_id: required_string_field(&build, "snapshot_id")?,
+        snapshot_id: super::family_release::family_record_commit(&build)?,
         epoch,
         family_manifest_sha256: required_string_field(&build, "family_manifest_sha256")?,
         frozen_manifest_sha256: frozen_manifest_sha256
@@ -702,10 +731,12 @@ fn content_evidence(
                 .components
                 .get(&projection.source.component)
                 .ok_or_else(|| "Frozen artifact references an unknown component.".to_string())?;
+            let source_commit = crate::commit_identity::public_commit_id(&component.source_snapshot);
             Ok(json!({
                 "component": component.id,
+                "component_version": component.version,
                 "source_repository": component.source_repository,
-                "source_snapshot": component.source_snapshot,
+                "source_commit": source_commit.as_ref(),
                 "source_tag": input.tag,
                 "public_source_url": public_source_subtree_url(input, &component.source_repository)?,
                 "source_kind": projection.source.kind,
@@ -726,9 +757,11 @@ fn material_evidence(
     projections
         .iter()
         .map(|projection| {
+            let source_commit =
+                crate::commit_identity::public_commit_id(&projection.source.source_snapshot);
             Ok(json!({
                 "source_repository": projection.source.source_repository,
-                "source_snapshot": projection.source.source_snapshot,
+                "source_commit": source_commit.as_ref(),
                 "source_tag": input.tag,
                 "public_source_url": public_source_subtree_url(input, &projection.source.source_repository)?,
                 "material_role": projection.source.material_role,
@@ -742,6 +775,14 @@ fn material_evidence(
         .collect()
 }
 
+fn component_version_map(input: &FamilyPackageInput) -> JsonMap<String, JsonValue> {
+    input
+        .components
+        .iter()
+        .map(|(id, component)| (id.clone(), json!(component.version)))
+        .collect()
+}
+
 fn package_provenance(
     input: &FamilyPackageInput,
     distribution: &DistributionDefinition,
@@ -749,6 +790,7 @@ fn package_provenance(
     content: &[ContentProjection],
     materials: &[MaterialProjection],
 ) -> Result<Vec<u8>, String> {
+    let coordinator_commit = crate::commit_identity::public_commit_id(&input.snapshot_id);
     let payload = json!({
         "contract": FAMILY_PACKAGE_CONTENT_CONTRACT,
         "release_id": input.release_id,
@@ -758,7 +800,8 @@ fn package_provenance(
         "distribution_role": distribution.role,
         "distribution_identity": distribution.identity,
         "target": target,
-        "coordinator_snapshot": input.snapshot_id,
+        "coordinator_commit": coordinator_commit.as_ref(),
+        "component_versions": component_version_map(input),
         "family_manifest_sha256": input.family_manifest_sha256,
         "frozen_manifest_sha256": input.frozen_manifest_sha256,
         "frozen_checksum_sha256": input.frozen_checksum_sha256,
@@ -1475,13 +1518,16 @@ fn assemble_homebrew(
     } else {
         ""
     };
+    let ait_version_expr = homebrew_version_match_expr(input, "ait")?;
+    let server_version_expr = homebrew_version_match_expr(input, "ait-server")?;
     let runner_test = if includes_runner {
-        "\n    assert_match version.to_s, shell_output(\"#{bin}/ait-runner --version\")"
+        let runner_version_expr = homebrew_version_match_expr(input, "ait-runner")?;
+        format!("\n    assert_match {runner_version_expr}, shell_output(\"#{{bin}}/ait-runner --version\")")
     } else {
-        ""
+        String::new()
     };
     let formula = format!(
-        "class {class_name} < Formula\n  desc \"{description}\"\n  homepage \"{homepage}\"\n  license {}\n\n{}  def install\n    bin.install \"bin/ait\"\n    bin.install \"bin/ait-server\"\n{runner_install}    pkgshare.install \"share/licenses\"\n    pkgshare.install \"share/ait-native/ait-family-provenance.json\"\n  end\n\n  service do\n    run [\n      opt_bin/\"ait-server\",\n      \"--data\",\n      var/\"ait-native/server-data\",\n      \"--init-if-missing\",\n      \"--defer-ci-admission\",\n    ]\n    keep_alive true\n    log_path var/\"log/ait-server.log\"\n    error_log_path var/\"log/ait-server.error.log\"\n  end\n\n  def caveats\n    <<~EOS\n      ait-server is installed but remains inactive until explicitly started.{runner_caveat}\n      Foreground: #{{bin}}/ait-server\n      Managed user service: brew services start {route_name}\n      Service data: #{{var}}/ait-native/server-data\n      Managed CI still requires an admitted memory-backed runtime root.\n    EOS\n  end\n\n  test do\n    assert_match version.to_s, shell_output(\"#{{bin}}/ait --version\")\n    assert_match version.to_s, shell_output(\"#{{bin}}/ait-server --version\"){runner_test}\n  end\nend\n",
+        "class {class_name} < Formula\n  desc \"{description}\"\n  homepage \"{homepage}\"\n  license {}\n\n{}  def install\n    bin.install \"bin/ait\"\n    bin.install \"bin/ait-server\"\n{runner_install}    pkgshare.install \"share/licenses\"\n    pkgshare.install \"share/ait-native/ait-family-provenance.json\"\n  end\n\n  service do\n    run [\n      opt_bin/\"ait-server\",\n      \"--data\",\n      var/\"ait-native/server-data\",\n      \"--init-if-missing\",\n      \"--defer-ci-admission\",\n    ]\n    keep_alive true\n    log_path var/\"log/ait-server.log\"\n    error_log_path var/\"log/ait-server.error.log\"\n  end\n\n  def caveats\n    <<~EOS\n      ait-server is installed but remains inactive until explicitly started.{runner_caveat}\n      Foreground: #{{bin}}/ait-server\n      Managed user service: brew services start {route_name}\n      Service data: #{{var}}/ait-native/server-data\n      Managed CI still requires an admitted memory-backed runtime root.\n    EOS\n  end\n\n  test do\n    assert_match {ait_version_expr}, shell_output(\"#{{bin}}/ait --version\")\n    assert_match {server_version_expr}, shell_output(\"#{{bin}}/ait-server --version\"){runner_test}\n  end\nend\n",
         homebrew_license_expression(input, distribution)?,
         platform_blocks,
     );
@@ -1524,6 +1570,18 @@ fn assemble_homebrew(
         )?,
     });
     Ok(generated)
+}
+
+fn homebrew_version_match_expr(
+    input: &FamilyPackageInput,
+    component_id: &str,
+) -> Result<String, String> {
+    let component = required_component(input, component_id, "native")?;
+    if component.version == input.version {
+        Ok("version.to_s".to_string())
+    } else {
+        Ok(json_quoted(&component.version))
+    }
 }
 
 fn debian_version(version: &str) -> Result<String, String> {
@@ -2300,9 +2358,24 @@ fn validate_storefront_readme(
     Ok(())
 }
 
+/// Selects the package description for `version`. Published families through
+/// 1.2.1 keep the `legacy` text they recorded, so readback and repeat assembly
+/// still accept them.
+fn package_description(version: &str, legacy: &'static str) -> Result<&'static str, String> {
+    Ok(
+        if super::family_release::current_package_description_required(version)? {
+            PRODUCT_DESCRIPTION
+        } else {
+            legacy
+        },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn rewrite_python_metadata(
     source: &[u8],
     python_version: &str,
+    summary: &str,
     license_expression: &str,
     license_files: &[String],
     source_url: &str,
@@ -2344,7 +2417,7 @@ fn rewrite_python_metadata(
             output.push(block);
         } else if name.eq_ignore_ascii_case("Summary") {
             summary_count += 1;
-            output.push(format!("Summary: {PRODUCT_DESCRIPTION}"));
+            output.push(format!("Summary: {summary}"));
         } else if name.eq_ignore_ascii_case("License-Expression") {
             license_expression_count += 1;
             output.push(format!("License-Expression: {license_expression}"));
@@ -2811,6 +2884,7 @@ fn assemble_pypi(
                 rewrite_python_metadata(
                     &source_metadata,
                     &python_component.version,
+                    package_description(&input.version, LEGACY_PRODUCT_DESCRIPTION)?,
                     &license_expression,
                     &license_files,
                     &public_source_root(input)?,
@@ -2993,6 +3067,21 @@ fn validate_npm_repository(
     Ok(())
 }
 
+fn exact_npm_binding_fields(
+    value: &JsonValue,
+    fields: &[&str],
+    context: &str,
+) -> Result<(), String> {
+    let fields = fields
+        .iter()
+        .copied()
+        .filter(|field| {
+            !matches!(*field, "binding_commit" | "binding_snapshot") || value.get(*field).is_some()
+        })
+        .collect::<Vec<_>>();
+    exact_json_fields(value, &fields, context)
+}
+
 fn parse_npm_addon_contract(
     input: &FamilyPackageInput,
     value: &JsonValue,
@@ -3026,7 +3115,7 @@ fn parse_npm_addon_contract(
     let mut packages = BTreeSet::new();
     let mut targets = BTreeSet::new();
     for (index, row) in rows.iter().enumerate() {
-        exact_json_fields(
+        exact_npm_binding_fields(
             row,
             &[
                 "target",
@@ -3037,12 +3126,18 @@ fn parse_npm_addon_contract(
                 "package",
                 "version",
                 "binding_repository",
+                "binding_commit",
                 "binding_snapshot",
                 "license",
                 "addon",
             ],
             &format!("Frozen npm addon row {index}"),
         )?;
+        if super::family_release::current_package_description_required(&input.version)?
+            && row.get("binding_commit").is_none()
+        {
+            return Err("Current npm binding metadata requires binding_commit.".to_string());
+        }
         let target = required_string_field(row, "target")?;
         let (os, cpu, libc) = npm_platform(&target)?;
         let component = "ait-node".to_string();
@@ -3055,7 +3150,13 @@ fn parse_npm_addon_contract(
             || required_string_field(row, "package")? != package
             || required_string_field(row, "version")? != input.version
             || required_string_field(row, "binding_repository")? != core_component.source_repository
-            || required_string_field(row, "binding_snapshot")? != core_component.source_snapshot
+            || super::family_release::family_commit_field(
+                row.as_object()
+                    .ok_or("npm binding metadata must be an object")?,
+                "Frozen npm binding",
+                "binding_commit",
+                "binding_snapshot",
+            )? != core_component.source_snapshot
             || required_string_field(row, "license")? != node_component.license
             || required_string_field(row, "addon")? != addon
         {
@@ -3089,32 +3190,60 @@ fn parse_npm_addon_contract(
     Ok(definitions)
 }
 
+fn npm_cli_control_paths(version: &str) -> Result<&'static [&'static str], String> {
+    // The published 1.2.0 envelope has fourteen members. Its language CLI
+    // predates the capture reader and Core-generated control metadata.
+    if super::family_release::language_cli_bindings_required(version)?
+        && version.split("-rc.").next() != Some("1.2.0")
+    {
+        Ok(&[
+            "package/src/cli-capture.js",
+            "package/src/cli-metadata.js",
+            "package/lib/cli-control-metadata.json",
+        ])
+    } else {
+        Ok(&[])
+    }
+}
+
 fn validate_npm_envelope(
     input: &FamilyPackageInput,
     entries: &PackageEntries,
     node_materials: &[(FrozenLicenseMaterial, Vec<u8>)],
 ) -> Result<Vec<NpmAddonDefinition>, String> {
     let language_cli = super::family_release::language_cli_bindings_required(&input.version)?;
+    let cli_control_paths = npm_cli_control_paths(&input.version)?;
+    let mut runtime_paths = vec![
+        "package/bin/ait.mjs",
+        "package/src/contract.js",
+        "package/src/errors.js",
+        "package/src/index.d.ts",
+        "package/src/index.js",
+        "package/src/runtime.js",
+    ];
+    // Envelopes with Core-generated CLI controls retire the standalone SDK.
+    // Historical envelopes still require and scan its runtime member.
+    if cli_control_paths.is_empty() {
+        runtime_paths.push("package/src/agent.js");
+    }
+    if language_cli {
+        runtime_paths.extend(["package/src/terminal.js", "package/src/terminal-help.js"]);
+    }
+    runtime_paths.extend(
+        cli_control_paths
+            .iter()
+            .copied()
+            .filter(|path| path.ends_with(".js")),
+    );
     let mut expected_paths = BTreeSet::from([
         "package/LICENSE".to_string(),
         "package/NOTICE".to_string(),
         "package/README.md".to_string(),
-        "package/bin/ait.mjs".to_string(),
         "package/lib/npm-payload-contract.json".to_string(),
         "package/package.json".to_string(),
-        "package/src/agent.js".to_string(),
-        "package/src/contract.js".to_string(),
-        "package/src/errors.js".to_string(),
-        "package/src/index.d.ts".to_string(),
-        "package/src/index.js".to_string(),
-        "package/src/runtime.js".to_string(),
     ]);
-    if language_cli {
-        expected_paths.extend([
-            "package/src/terminal.js".to_string(),
-            "package/src/terminal-help.js".to_string(),
-        ]);
-    }
+    expected_paths.extend(runtime_paths.iter().map(|path| (*path).to_string()));
+    expected_paths.extend(cli_control_paths.iter().map(|path| (*path).to_string()));
     if entries.keys().cloned().collect::<BTreeSet<_>>() != expected_paths {
         return Err(
             "Frozen npm envelope inventory differs from the direct Node-API contract.".to_string(),
@@ -3154,9 +3283,17 @@ fn validate_npm_envelope(
         "Frozen npm envelope package.json",
     )?;
     let node_component = required_component(input, "ait-node", "node")?;
+    let npm_description = package_description(
+        &input.version,
+        if cli_control_paths.is_empty() {
+            LEGACY_PRODUCT_DESCRIPTION
+        } else {
+            LEGACY_NPM_PRODUCT_DESCRIPTION
+        },
+    )?;
     if string_field(&package_json, "name").as_deref() != Some(NPM_TOP_LEVEL_PACKAGE)
         || string_field(&package_json, "version").as_deref() != Some(input.version.as_str())
-        || string_field(&package_json, "description").as_deref() != Some(PRODUCT_DESCRIPTION)
+        || string_field(&package_json, "description").as_deref() != Some(npm_description)
         || string_field(&package_json, "homepage").as_deref() != Some(OFFICIAL_WEBSITE)
         || string_field(&package_json, "license").as_deref()
             != Some(node_component.license.as_str())
@@ -3272,18 +3409,6 @@ fn validate_npm_envelope(
         );
     }
 
-    let mut runtime_paths = vec![
-        "package/bin/ait.mjs",
-        "package/src/agent.js",
-        "package/src/contract.js",
-        "package/src/errors.js",
-        "package/src/index.d.ts",
-        "package/src/index.js",
-        "package/src/runtime.js",
-    ];
-    if language_cli {
-        runtime_paths.extend(["package/src/terminal.js", "package/src/terminal-help.js"]);
-    }
     let mut runtime_text = String::new();
     let mut runtime_members = BTreeMap::new();
     for path in runtime_paths {
@@ -3334,9 +3459,11 @@ fn validate_npm_envelope(
     for required in [
         "native/ait_napi.node",
         "require(addonpath)",
-        "agentclient",
         "interfacenativeaddon",
-    ] {
+    ]
+    .into_iter()
+    .chain(cli_control_paths.is_empty().then_some("agentclient"))
+    {
         if !compact_runtime.contains(required) {
             return Err(format!(
                 "Frozen npm runtime lacks required direct Node-API marker {required:?}."
@@ -3494,7 +3621,7 @@ fn validate_npm_addon_package(
     let metadata = package_json
         .get("aitNativeAddon")
         .ok_or_else(|| "Frozen npm addon package lacks binding metadata.".to_string())?;
-    exact_json_fields(
+    exact_npm_binding_fields(
         metadata,
         &[
             "schema",
@@ -3503,10 +3630,16 @@ fn validate_npm_addon_package(
             "libc",
             "addon",
             "binding_repository",
+            "binding_commit",
             "binding_snapshot",
         ],
         "Frozen npm addon binding metadata",
     )?;
+    if super::family_release::current_package_description_required(&input.version)?
+        && metadata.get("binding_commit").is_none()
+    {
+        return Err("Current npm binding metadata requires binding_commit.".to_string());
+    }
     if string_field(metadata, "schema").as_deref() != Some("ait.node.napi-platform-addon/v2")
         || string_field(metadata, "component").as_deref() != Some(addon.component.as_str())
         || string_field(metadata, "target").as_deref() != Some(addon.target.as_str())
@@ -3514,8 +3647,14 @@ fn validate_npm_addon_package(
         || string_field(metadata, "addon").as_deref() != Some(addon.addon.as_str())
         || string_field(metadata, "binding_repository").as_deref()
             != Some(addon.binding_repository.as_str())
-        || string_field(metadata, "binding_snapshot").as_deref()
-            != Some(addon.binding_snapshot.as_str())
+        || super::family_release::family_commit_field(
+            metadata
+                .as_object()
+                .ok_or("npm binding metadata must be an object")?,
+            "Frozen npm binding",
+            "binding_commit",
+            "binding_snapshot",
+        )? != addon.binding_snapshot
     {
         return Err(format!(
             "Frozen npm addon package {} binding metadata drifted.",
@@ -3527,7 +3666,7 @@ fn validate_npm_addon_package(
         &entries["package/provenance.json"].0,
         "Frozen npm addon provenance must contain valid JSON",
     )?;
-    exact_json_fields(
+    exact_npm_binding_fields(
         &provenance,
         &[
             "schema",
@@ -3540,6 +3679,7 @@ fn validate_npm_addon_package(
             "component",
             "package_source_repository",
             "binding_repository",
+            "binding_commit",
             "binding_snapshot",
             "license",
             "license_file",
@@ -3549,6 +3689,11 @@ fn validate_npm_addon_package(
         ],
         "Frozen npm addon provenance",
     )?;
+    if super::family_release::current_package_description_required(&input.version)?
+        && provenance.get("binding_commit").is_none()
+    {
+        return Err("Current npm binding metadata requires binding_commit.".to_string());
+    }
     if string_field(&provenance, "schema").as_deref()
         != Some("ait.node.napi-platform-addon-provenance/v2")
         || string_field(&provenance, "family_version").as_deref() != Some(input.version.as_str())
@@ -3561,8 +3706,14 @@ fn validate_npm_addon_package(
         || string_field(&provenance, "package_source_repository").as_deref() != Some("ait-node")
         || string_field(&provenance, "binding_repository").as_deref()
             != Some(addon.binding_repository.as_str())
-        || string_field(&provenance, "binding_snapshot").as_deref()
-            != Some(addon.binding_snapshot.as_str())
+        || super::family_release::family_commit_field(
+            provenance
+                .as_object()
+                .ok_or("npm binding metadata must be an object")?,
+            "Frozen npm binding",
+            "binding_commit",
+            "binding_snapshot",
+        )? != addon.binding_snapshot
         || string_field(&provenance, "license").as_deref() != Some(addon.license.as_str())
         || string_field(&provenance, "installed_path").as_deref() != Some(addon.addon.as_str())
     {
@@ -3761,7 +3912,7 @@ fn assemble_npm(
                     "public_command": false,
                     "runtime_transport": "direct-napi",
                     "binding_repository": addon.binding_repository,
-                    "binding_snapshot": addon.binding_snapshot,
+                    "binding_commit": crate::commit_identity::public_commit_id(&addon.binding_snapshot).as_ref(),
                     "installed_addon": addon.addon,
                     "api_surface": true,
                     "native_addon": true,
@@ -3935,7 +4086,7 @@ fn write_family_package_output(
         "release_channel": input.release_channel,
         "channel": channel,
         "tag": input.tag,
-        "snapshot_id": input.snapshot_id,
+        "commit_id": crate::commit_identity::public_commit_id(&input.snapshot_id).as_ref(),
         "status": "assembled",
         "source_date_epoch": input.epoch,
         "family_manifest_sha256": input.family_manifest_sha256,
@@ -4202,7 +4353,7 @@ mod tests {
         let package = json!({
             "name": NPM_TOP_LEVEL_PACKAGE,
             "version": "1.0.0-rc.2",
-            "description": PRODUCT_DESCRIPTION,
+            "description": LEGACY_PRODUCT_DESCRIPTION,
             "homepage": OFFICIAL_WEBSITE,
             "license": "Apache-2.0",
             "repository": {
@@ -4338,6 +4489,7 @@ mod tests {
 
     fn npm_current_storefront_fixture() -> (FamilyPackageInput, PackageEntries) {
         let (mut input, mut entries) = npm_language_validation_fixture();
+        entries.remove("package/src/agent.js");
         input.version = "1.2.1".to_string();
         input.tag = "v1.2.1".to_string();
         for component in input.components.values_mut() {
@@ -4354,6 +4506,18 @@ mod tests {
                 .replace("1.2.0", "1.2.1")
                 .into_bytes();
         }
+        for (path, text) in [
+            ("package/src/cli-capture.js", "export function readCliCapture(capture) { return capture; }\n"),
+            ("package/src/cli-metadata.js", "export function loadCliMetadata() { return {}; }\n"),
+            ("package/lib/cli-control-metadata.json", "{\"schema\":\"ait.language-cli-inventory/v1\",\"result_contract\":\"ait-cli-result/v2\"}\n"),
+        ] {
+            entries.insert(path.to_string(), (text.as_bytes().to_vec(), 0o644));
+        }
+        let mut package: JsonValue =
+            serde_json::from_slice(&entries["package/package.json"].0).unwrap();
+        // Published 1.2.1 envelopes recorded the legacy one-liner.
+        package["description"] = json!(LEGACY_NPM_PRODUCT_DESCRIPTION);
+        entries.get_mut("package/package.json").unwrap().0 = serde_json::to_vec(&package).unwrap();
         // Current copy from the original 1.2.1 portable Node component envelope.
         entries.get_mut("package/README.md").unwrap().0 = r#"# ait-native
 
@@ -4441,6 +4605,9 @@ at <https://github.com/weita2026/ait-native/blob/main/docs/distribution.md>.
     fn npm_current_storefront_admits_copy_without_retired_upgrade_section() {
         let (input, entries) = npm_current_storefront_fixture();
         let materials = npm_validation_materials();
+        assert_eq!(entries.len(), 16);
+        assert_npm_language_inventory_controls(&input, &entries, &materials);
+        assert_npm_language_frontend_controls(&input, &entries, &materials);
         let readme = std::str::from_utf8(&entries["package/README.md"].0).unwrap();
         assert!(!readme.contains("## Upgrading from 0.x"));
         assert!(!readme.contains("`ait install`"));
@@ -4450,6 +4617,260 @@ at <https://github.com/weita2026/ait-native/blob/main/docs/distribution.md>.
                 .len(),
             REGISTRY_TARGETS.len()
         );
+    }
+
+    #[test]
+    fn npm_current_envelope_rejects_retired_agent_payload() {
+        let (input, mut entries) = npm_current_storefront_fixture();
+        let materials = npm_validation_materials();
+        assert_eq!(entries.len(), 16);
+        assert!(!entries.contains_key("package/src/agent.js"));
+        entries.insert(
+            "package/src/agent.js".to_string(),
+            (b"export class AgentClient {}\n".to_vec(), 0o644),
+        );
+        assert!(validate_npm_envelope(&input, &entries, &materials)
+            .unwrap_err()
+            .contains("inventory differs"));
+    }
+
+    fn with_npm_description(entries: &PackageEntries, description: &str) -> PackageEntries {
+        let mut entries = entries.clone();
+        let mut package: JsonValue =
+            serde_json::from_slice(&entries["package/package.json"].0).unwrap();
+        package["description"] = json!(description);
+        entries.get_mut("package/package.json").unwrap().0 = serde_json::to_vec(&package).unwrap();
+        entries
+    }
+
+    /// The first family after the published 1.2.1 boundary.
+    fn npm_next_family_fixture() -> (FamilyPackageInput, PackageEntries) {
+        let (mut input, mut entries) = npm_current_storefront_fixture();
+        // Exercise the canonical contract boundary even in a historical-version build.
+        input.version = "1.2.2".to_string();
+        input.tag = format!("v{}", input.version);
+        for component in input.components.values_mut() {
+            component.version.clone_from(&input.version);
+        }
+        for path in [
+            "package/package.json",
+            "package/lib/npm-payload-contract.json",
+            "package/README.md",
+        ] {
+            let bytes = &mut entries.get_mut(path).unwrap().0;
+            *bytes = String::from_utf8(bytes.clone())
+                .unwrap()
+                .replace("1.2.1", &input.version)
+                .into_bytes();
+        }
+        let contract_bytes = &mut entries
+            .get_mut("package/lib/npm-payload-contract.json")
+            .unwrap()
+            .0;
+        let mut contract: JsonValue = serde_json::from_slice(contract_bytes).unwrap();
+        for row in contract["payloads"].as_array_mut().unwrap() {
+            let object = row.as_object_mut().unwrap();
+            let legacy = object.remove("binding_snapshot").unwrap();
+            object.insert(
+                "binding_commit".to_string(),
+                json!(crate::commit_identity::public_commit_id(legacy.as_str().unwrap()).as_ref()),
+            );
+        }
+        *contract_bytes = serde_json::to_vec(&contract).unwrap();
+        (input, with_npm_description(&entries, PRODUCT_DESCRIPTION))
+    }
+
+    #[test]
+    fn package_description_boundary_freezes_published_families_through_1_2_1() {
+        let cases: JsonValue = serde_json::from_str(include_str!(
+            "../../../../testdata/package_description_versions.json"
+        ))
+        .unwrap();
+        let valid: Vec<(String, bool)> = serde_json::from_value(cases["valid"].clone()).unwrap();
+        for (version, current) in valid {
+            let expected = if current {
+                PRODUCT_DESCRIPTION
+            } else {
+                LEGACY_PRODUCT_DESCRIPTION
+            };
+            assert_eq!(
+                package_description(&version, LEGACY_PRODUCT_DESCRIPTION),
+                Ok(expected),
+                "{version}"
+            );
+        }
+        for invalid in cases["invalid"].as_array().unwrap() {
+            assert!(
+                package_description(invalid.as_str().unwrap(), LEGACY_PRODUCT_DESCRIPTION).is_err()
+            );
+        }
+        // Package summaries must show the whole sentence.
+        assert!(PRODUCT_DESCRIPTION.is_ascii() && PRODUCT_DESCRIPTION.len() <= 120);
+    }
+
+    #[test]
+    fn published_npm_envelopes_keep_their_recorded_description() {
+        let materials = npm_validation_materials();
+        for ((input, entries), recorded) in [
+            (
+                (npm_validation_input(), npm_validation_entries()),
+                LEGACY_PRODUCT_DESCRIPTION,
+            ),
+            (
+                npm_language_validation_fixture(),
+                LEGACY_PRODUCT_DESCRIPTION,
+            ),
+            (
+                npm_current_storefront_fixture(),
+                LEGACY_NPM_PRODUCT_DESCRIPTION,
+            ),
+            (npm_next_family_fixture(), PRODUCT_DESCRIPTION),
+        ] {
+            let version = &input.version;
+            validate_npm_envelope(&input, &entries, &materials)
+                .unwrap_or_else(|error| panic!("{version}: {error}"));
+            for other in [
+                PRODUCT_DESCRIPTION,
+                LEGACY_NPM_PRODUCT_DESCRIPTION,
+                LEGACY_PRODUCT_DESCRIPTION,
+            ] {
+                if other == recorded {
+                    continue;
+                }
+                let error = validate_npm_envelope(
+                    &input,
+                    &with_npm_description(&entries, other),
+                    &materials,
+                )
+                .unwrap_err();
+                assert!(
+                    error.contains("one portable direct Node-API product"),
+                    "{version}: {error}"
+                );
+            }
+        }
+    }
+
+    #[derive(Debug, PartialEq)]
+    enum DescriptionDrift {
+        Matched,
+        /// No `docs/` at all: remote Snapshot materialization and the exported
+        /// public tree carry no Plan-backed Markdown.
+        NotRun(String),
+    }
+
+    fn package_description_drift(docs: &Path) -> Result<DescriptionDrift, String> {
+        let path = docs.join("product.md");
+        if !docs.is_dir() {
+            return Ok(DescriptionDrift::NotRun(format!(
+                "package description drift check NOT RUN: {} is absent because this tree has no docs/. Run it in the canonical repository or a Task worktree.",
+                path.display()
+            )));
+        }
+        let text = fs::read_to_string(&path).map_err(|error| {
+            format!(
+                "docs/ exists but {} cannot be read ({error}); the package description drift check cannot run.",
+                path.display()
+            )
+        })?;
+        let (_, section) = text
+            .split_once("<a id=\"package-description\"></a>")
+            .ok_or_else(|| format!("{} lacks the package-description anchor.", path.display()))?;
+        let sentence = section
+            .lines()
+            .map(str::trim)
+            .take_while(|line| !line.starts_with("<a id=") && !line.starts_with('#'))
+            .find_map(|line| {
+                line.strip_prefix('`')?
+                    .strip_suffix('`')
+                    .filter(|inner| !inner.contains('`'))
+            })
+            .ok_or_else(|| {
+                format!(
+                    "{} has no backticked sentence under #package-description.",
+                    path.display()
+                )
+            })?;
+        if sentence != PRODUCT_DESCRIPTION {
+            return Err(format!(
+                "PRODUCT_DESCRIPTION differs from {}#package-description.\n  constant: {PRODUCT_DESCRIPTION:?}\n  docs:     {sentence:?}",
+                path.display()
+            ));
+        }
+        Ok(DescriptionDrift::Matched)
+    }
+
+    /// libtest captures `eprintln!` and `io::stderr()` in passing tests. A
+    /// duplicate of the process stderr is not captured, so the notice stays
+    /// visible in plain `cargo test` output and CI logs.
+    fn uncaptured_notice(notice: &str) {
+        #[cfg(unix)]
+        let duplicate = std::os::fd::AsFd::as_fd(&std::io::stderr()).try_clone_to_owned();
+        #[cfg(windows)]
+        let duplicate =
+            std::os::windows::io::AsHandle::as_handle(&std::io::stderr()).try_clone_to_owned();
+        let written = duplicate.map(fs::File::from).and_then(|mut stderr| {
+            std::io::Write::write_all(&mut stderr, format!("{notice}\n").as_bytes())
+        });
+        if let Err(error) = written {
+            panic!("{notice} The notice could not be written: {error}");
+        }
+    }
+
+    #[test]
+    fn package_description_matches_docs_product_md() {
+        let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs");
+        match package_description_drift(&docs) {
+            Ok(DescriptionDrift::Matched) => {}
+            Ok(DescriptionDrift::NotRun(notice)) => uncaptured_notice(&notice),
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    #[test]
+    fn package_description_drift_check_fails_on_mismatch_and_reports_absence() {
+        let temp = TempDir::new().unwrap();
+        let docs = temp.path().join("docs");
+        match package_description_drift(&docs) {
+            Ok(DescriptionDrift::NotRun(notice)) => {
+                assert!(notice.contains("NOT RUN") && notice.contains("product.md is absent"));
+            }
+            other => panic!("absent docs/ must report NOT RUN, got {other:?}"),
+        }
+        fs::create_dir_all(&docs).unwrap();
+        assert!(package_description_drift(&docs)
+            .unwrap_err()
+            .contains("cannot be read"));
+        let product = docs.join("product.md");
+        let section = |sentence: &str| {
+            format!(
+                "# Product\n\n<a id=\"package-description\"></a>\n\n**Package description**: `description` and `Summary` use:\n\n`{sentence}`\n\n<a id=\"next\"></a>\n\n`Later sentence.`\n"
+            )
+        };
+        fs::write(&product, section(PRODUCT_DESCRIPTION)).unwrap();
+        assert_eq!(
+            package_description_drift(&docs),
+            Ok(DescriptionDrift::Matched)
+        );
+        fs::write(&product, section(LEGACY_NPM_PRODUCT_DESCRIPTION)).unwrap();
+        let error = package_description_drift(&docs).unwrap_err();
+        assert!(error.contains("differs") && error.contains(LEGACY_NPM_PRODUCT_DESCRIPTION));
+        fs::write(
+            &product,
+            section(PRODUCT_DESCRIPTION).replace("package-description", "x"),
+        )
+        .unwrap();
+        assert!(package_description_drift(&docs)
+            .unwrap_err()
+            .contains("anchor"));
+        fs::write(
+            &product,
+            "<a id=\"package-description\"></a>\n\nNo sentence.\n\n<a id=\"next\"></a>\n\n`Later sentence.`\n",
+        )
+        .unwrap();
+        assert!(package_description_drift(&docs)
+            .unwrap_err()
+            .contains("no backticked sentence"));
     }
 
     #[test]
@@ -4539,10 +4960,13 @@ at <https://github.com/weita2026/ait-native/blob/main/docs/distribution.md>.
         let license_files = vec!["licenses/ait-core/LICENSE".to_string()];
         let source_url = "https://github.com/weita2026/ait-native/tree/v1.2.1";
         let documentation_url = "https://github.com/weita2026/ait-native/blob/v1.2.1/README.md";
+        // Published 1.2.1 keeps the Summary its wheels recorded.
+        let summary = package_description("1.2.1", LEGACY_PRODUCT_DESCRIPTION).unwrap();
         for language_cli in [true, false] {
             let generated = rewrite_python_metadata(
                 source.as_bytes(),
                 "1.2.1",
+                summary,
                 "Apache-2.0",
                 &license_files,
                 source_url,
@@ -4552,6 +4976,9 @@ at <https://github.com/weita2026/ait-native/blob/main/docs/distribution.md>.
             .unwrap();
             let metadata = std::str::from_utf8(&generated).unwrap();
             let (header, description) = metadata.split_once("\n\n").unwrap();
+            assert!(header
+                .lines()
+                .any(|line| line == format!("Summary: {LEGACY_PRODUCT_DESCRIPTION}")));
             validate_storefront_readme(
                 description,
                 "python -m pip install ait-native==1.2.1",
@@ -4614,6 +5041,7 @@ at <https://github.com/weita2026/ait-native/blob/main/docs/distribution.md>.
             assert!(rewrite_python_metadata(
                 invalid.as_bytes(),
                 "1.2.1",
+                summary,
                 "Apache-2.0",
                 &license_files,
                 source_url,
@@ -4628,7 +5056,21 @@ at <https://github.com/weita2026/ait-native/blob/main/docs/distribution.md>.
     fn npm_language_envelope_requires_exact_inventory_and_scans_terminal_members() {
         let (input, entries) = npm_language_validation_fixture();
         let materials = npm_validation_materials();
+        assert_eq!(entries.len(), 14);
         assert_npm_language_inventory_controls(&input, &entries, &materials);
+    }
+
+    #[test]
+    fn npm_historical_envelopes_require_agent_client_runtime() {
+        let materials = npm_validation_materials();
+        for (input, mut entries) in [
+            (npm_validation_input(), npm_validation_entries()),
+            npm_language_validation_fixture(),
+        ] {
+            entries.get_mut("package/src/agent.js").unwrap().0 = b"export {};\n".to_vec();
+            let error = validate_npm_envelope(&input, &entries, &materials).unwrap_err();
+            assert!(error.contains("required direct Node-API marker \"agentclient\""));
+        }
     }
 
     fn assert_npm_language_inventory_controls(
@@ -4636,19 +5078,22 @@ at <https://github.com/weita2026/ait-native/blob/main/docs/distribution.md>.
         entries: &PackageEntries,
         materials: &[(FrozenLicenseMaterial, Vec<u8>)],
     ) {
-        assert_eq!(entries.len(), 14);
         assert_eq!(
             validate_npm_envelope(input, entries, materials)
                 .unwrap()
                 .len(),
             6
         );
-        for path in ["package/src/terminal.js", "package/src/terminal-help.js"] {
+        for path in entries.keys() {
             let mut missing = entries.clone();
             missing.remove(path);
             assert!(validate_npm_envelope(input, &missing, materials)
                 .unwrap_err()
                 .contains("inventory differs"));
+        }
+        for path in entries.keys().filter(|path| {
+            path.ends_with(".js") || path.ends_with(".mjs") || path.ends_with(".d.ts")
+        }) {
             for marker in ["node:child_process", "https://example.invalid/addon"] {
                 let mut forbidden = entries.clone();
                 forbidden
@@ -4747,15 +5192,27 @@ at <https://github.com/weita2026/ait-native/blob/main/docs/distribution.md>.
                 .unwrap_err()
                 .contains(expected));
         }
-        let mut wrong_version = entries.clone();
-        let mut package: JsonValue =
-            serde_json::from_slice(&wrong_version["package/package.json"].0).unwrap();
-        package["version"] = json!("1.2.1");
-        wrong_version.get_mut("package/package.json").unwrap().0 =
-            serde_json::to_vec(&package).unwrap();
-        assert!(validate_npm_envelope(input, &wrong_version, materials)
-            .unwrap_err()
-            .contains("one portable direct Node-API product"));
+        let original_package: JsonValue =
+            serde_json::from_slice(&entries["package/package.json"].0).unwrap();
+        for (field, value) in [
+            ("version", "0.0.0"),
+            ("description", PRODUCT_DESCRIPTION),
+            ("description", LEGACY_NPM_PRODUCT_DESCRIPTION),
+            ("description", LEGACY_PRODUCT_DESCRIPTION),
+            ("description", "fixture"),
+        ] {
+            if original_package[field].as_str() == Some(value) {
+                continue;
+            }
+            let mut invalid = entries.clone();
+            let mut package = original_package.clone();
+            package[field] = json!(value);
+            invalid.get_mut("package/package.json").unwrap().0 =
+                serde_json::to_vec(&package).unwrap();
+            assert!(validate_npm_envelope(input, &invalid, materials)
+                .unwrap_err()
+                .contains("one portable direct Node-API product"));
+        }
         let mut wrong_authority = entries.clone();
         let mut contract: JsonValue =
             serde_json::from_slice(&wrong_authority["package/lib/npm-payload-contract.json"].0)
@@ -4874,6 +5331,34 @@ at <https://github.com/weita2026/ait-native/blob/main/docs/distribution.md>.
             assert!(validate_npm_envelope(&input, &invalid, &materials)
                 .unwrap_err()
                 .contains(expected_error));
+        }
+    }
+
+    #[test]
+    fn npm_current_contract_requires_exact_canonical_core_binding() {
+        let (input, entries) = npm_next_family_fixture();
+        let contract: JsonValue =
+            serde_json::from_slice(&entries["package/lib/npm-payload-contract.json"].0).unwrap();
+        assert_eq!(
+            parse_npm_addon_contract(&input, &contract).unwrap().len(),
+            6
+        );
+        for (canonical, legacy) in [
+            (Some("CMT-FFFFFFFFFFFF"), None),
+            (Some("CMT-111111111111"), Some("SNP-FFFFFFFFFFFF")),
+            (Some("SNP-111111111111"), None),
+            (None, Some("SNP-111111111111")),
+        ] {
+            let mut invalid = contract.clone();
+            let row = invalid["payloads"][0].as_object_mut().unwrap();
+            row.remove("binding_commit");
+            if let Some(value) = canonical {
+                row.insert("binding_commit".to_string(), json!(value));
+            }
+            if let Some(value) = legacy {
+                row.insert("binding_snapshot".to_string(), json!(value));
+            }
+            assert!(parse_npm_addon_contract(&input, &invalid).is_err());
         }
     }
 

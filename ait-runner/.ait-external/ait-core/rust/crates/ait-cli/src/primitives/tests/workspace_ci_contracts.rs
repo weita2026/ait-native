@@ -1038,14 +1038,39 @@ fn workflow_review_hints_distinguish_required_and_automatic_task_review_owners()
         0,
         true,
     );
-    assert_eq!(automatic["auto_review_reviewer"], JsonValue::Null);
+    assert_eq!(automatic["auto_review_reviewer"], json!("Alice Example"));
     assert_eq!(automatic["manual_review_command"], JsonValue::Null);
     assert_eq!(
         automatic["review_command"],
-        json!("ait workflow finish RCT-9 --apply --reviewer \"<Reviewer name>\" --remote mirror")
+        json!("ait workflow finish RCT-9 --apply --remote mirror")
     );
     assert_ne!(
         automatic["review_command"],
         json!("ait task finish RCT-9 --remote mirror")
+    );
+
+    let unnamed_tmp = tempdir().expect("unnamed repo tempdir");
+    write_runtime_config(
+        unnamed_tmp.path(),
+        r#"{"repo_name":"fixture-ait","task_review":false}"#,
+    );
+    let unnamed_repo =
+        RepoRuntime::discover_from_path(unnamed_tmp.path()).expect("unnamed repo runtime");
+    let unnamed = workflow_land_command_hints(
+        &unnamed_repo,
+        "RCT-9/C-01",
+        Some("mirror"),
+        "RCT-9",
+        Some(&patchset),
+        "main",
+        "main",
+        None,
+        0,
+        true,
+    );
+    assert_eq!(unnamed["auto_review_reviewer"], JsonValue::Null);
+    assert_eq!(
+        unnamed["review_command"],
+        json!("ait workflow finish RCT-9 --apply --reviewer \"<Reviewer name>\" --remote mirror")
     );
 }

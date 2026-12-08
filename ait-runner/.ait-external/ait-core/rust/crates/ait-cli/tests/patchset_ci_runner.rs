@@ -1,5 +1,7 @@
 #[path = "support/native_home.rs"]
 mod native_home;
+#[path = "support/workflow_repository.rs"]
+mod workflow_repository;
 use ait_cli::patchset_ci_smoke::{
     run_package_smoke, run_preflight, run_stable_smoke, run_tg1_required,
 };
@@ -45,6 +47,13 @@ fn init_repo(temp: &TempDir) -> std::path::PathBuf {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    root
+}
+
+fn init_workflow_repo(temp: &TempDir) -> PathBuf {
+    let root = temp.path().join("repo");
+    fs::create_dir_all(&root).unwrap();
+    workflow_repository::initialize(&root).unwrap();
     root
 }
 
@@ -132,25 +141,12 @@ impl PackageSmokeFixture {
             })?;
         }
 
-        let output = cargo_bin()
-            .current_dir(&repo_root)
-            .env("AIT_REPO_ROOT", &repo_root)
-            .args(["init"])
-            .output()
-            .map_err(|error| {
-                format!(
-                    "package-smoke fixture `{fixture_id}` phase `ait-init` could not launch ait-cli in {}: {error}",
-                    repo_root.display()
-                )
-            })?;
-        if !output.status.success() {
-            return Err(format!(
-                "package-smoke fixture `{fixture_id}` phase `ait-init` failed in {}\nstdout:\n{}\nstderr:\n{}",
-                repo_root.display(),
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
+        workflow_repository::initialize(&repo_root).map_err(|error| {
+            format!(
+                "package-smoke fixture `{fixture_id}` phase `ait-init` failed in {}: {error}",
+                repo_root.display()
+            )
+        })?;
 
         let repo_root = fs::canonicalize(&repo_root).map_err(|error| {
             format!(
@@ -416,6 +412,40 @@ fn repo_patch_ci_manifest_uses_sharded_runner_without_command_bundle() {
     assert_eq!(runner["manifest_path"].as_str(), Some("rust/Cargo.toml"));
     assert_eq!(runner["workspace"].as_bool(), Some(true));
     assert_eq!(runner["doc_tests"].as_bool(), Some(false));
+    let exclusions = fs::read_to_string(
+        repo_root_for_patch_ci_manifest().join("ci/routine_test_exclusions.txt"),
+    )
+    .unwrap();
+    let routine: BTreeSet<_> = exclusions
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    let sharded: BTreeSet<_> = runner["exclude_test_cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| value.as_str().unwrap())
+        .collect();
+    // These integration diagnostics are outside formal CI's discovered targets.
+    let repo_only = BTreeSet::from([
+        "disabling_agent_teams_preserves_machine_shared_gemini_sidecar_config",
+        "codex_enable_registers_its_pm_beside_claude_agents_but_never_takes_a_claude_newton",
+    ]);
+    assert!(repo_only.is_subset(&routine));
+    assert_eq!(
+        sharded,
+        routine
+            .iter()
+            .copied()
+            .filter(|name| !repo_only.contains(name))
+            .collect()
+    );
+    assert!(sharded.contains(
+        "agent_teams::codex_delivery::tests::codex_precedes_claude_and_addresses_only_the_other_bound_thread"
+    ));
+    assert!(!routine.contains(
+        "agent_teams::claude_desktop::tests::codex_delivery_text_is_unchanged_and_needs_no_claude_md"
+    ));
     let build_args = runner["build_args"].as_array().unwrap();
     let build_args = build_args
         .iter()
@@ -935,7 +965,7 @@ fi
             let fixture = Fixture::new();
             let root = fixture.temp.path().join("runner-owned");
             let output = fixture.terminated(supplied.then_some(root.as_path()));
-            assert_eq!(output.status.code(), Some(143));
+            assert_eq!(output.status.code(), Some(143), "{output:?}");
             assert_eq!(fs::read_to_string(&fixture.cargo_log).unwrap(), "fmt\n");
             assert!(!String::from_utf8_lossy(&output.stdout).contains("CI PASS"));
             assert!(String::from_utf8_lossy(&output.stderr)
@@ -974,6 +1004,226 @@ fi
         assert!(stderr.contains("CI FAIL format (exit 143)"));
         assert!(stderr.contains("CI BLOCKED remaining Cargo stages: cancelled"));
         fixture.assert_external_unchanged();
+    }
+
+    fn diagnostic_cargo(fixture: &Fixture) {
+        fixture.executable(
+            "cargo",
+            r#"#!/bin/sh
+set -eu
+stage=$1
+case " $* " in *" --no-run "*) stage=build ;; esac
+printf '%s\n' "$stage" >> "$CI_CLEANUP_CARGO_LOG"
+printf '%s\n' "${TMPDIR%/tmp}" > "$CI_CLEANUP_RECORD"
+if [ "$stage" = build ] && [ "$CI_DIAGNOSTIC_CASE" = blocked ]; then
+  printf 'error: ORIGINAL BUILD FAILURE\n' >&2
+  exit 42
+fi
+if [ "$stage" = test ] && [ "$CI_DIAGNOSTIC_CASE" != pass ]; then
+  printf 'failures:\n\n---- early_failure stdout ----\n'
+  # Captured pre-panic output must not displace the actual assertion.
+  awk 'BEGIN { for (i=0; i<600; i++) print "earlier passing output before the original assertion" }'
+  printf "thread 'early_failure' panicked at fixture.rs:7:1:\nORIGINAL ASSERTION: left != right\n"
+  if [ "$CI_DIAGNOSTIC_CASE" = oversized ]; then
+    awk 'BEGIN { for (i=0; i<16000; i++) printf "x"; print "" }'
+  fi
+  exit 23
+fi
+if [ "$stage" = clippy ]; then
+  awk 'BEGIN { for (i=0; i<600; i++) print "later successful stdout output" }'
+  awk 'BEGIN { for (i=0; i<600; i++) print "later successful stderr output" }' >&2
+  if [ "$CI_DIAGNOSTIC_CASE" = multiple ]; then
+    printf 'error: SECOND INDEPENDENT FAILURE\n' >&2
+    exit 37
+  fi
+fi
+"#,
+        );
+    }
+
+    #[test]
+    fn terminal_ci_diagnostics_survive_later_output_and_preserve_all_stage_results() {
+        for case in ["assertion", "multiple", "blocked", "oversized", "pass"] {
+            let fixture = Fixture::new();
+            diagnostic_cargo(&fixture);
+            let output = fixture
+                .command(None, 0)
+                .env("CI_DIAGNOSTIC_CASE", case)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(i32::from(case != "pass")));
+            assert!(output.stdout.len() > 8192, "{case}");
+            assert!(output.stderr.len() > 8192, "{case}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let tail =
+                String::from_utf8_lossy(&output.stderr[output.stderr.len().saturating_sub(8192)..]);
+            let calls = fs::read_to_string(&fixture.cargo_log).unwrap();
+            if case == "pass" {
+                assert!(!stderr.contains("CI FAILURE SUMMARY"));
+                assert!(String::from_utf8_lossy(&output.stdout).contains("CI PASS clippy"));
+            } else {
+                let summary = stderr.split_once("CI FAILURE SUMMARY").unwrap().1;
+                assert!(summary.len() < 6144, "{case}: {}", summary.len());
+                assert!(tail.contains("CI END FAILURE SUMMARY"), "{case}");
+                if case == "blocked" {
+                    assert!(tail.contains("CI FAIL repo-build (exit 42)"));
+                    assert!(tail.contains("CI BLOCKED repo-tests: repo-build failed"));
+                    assert!(tail.contains("ORIGINAL BUILD FAILURE"));
+                    assert!(!tail.contains("ORIGINAL ASSERTION"));
+                } else {
+                    assert!(tail.contains("CI FAIL repo-tests (exit 23)"), "{case}");
+                    assert!(tail.contains("early_failure"), "{case}");
+                    assert!(tail.contains("ORIGINAL ASSERTION: left != right"), "{case}");
+                    if case == "multiple" {
+                        assert!(tail.contains("CI FAIL clippy (exit 37)"));
+                    }
+                }
+            }
+            assert_eq!(
+                calls,
+                if case == "blocked" {
+                    "fmt\nbuild\nclippy\n"
+                } else {
+                    "fmt\nbuild\ntest\nclippy\n"
+                },
+                "{case}"
+            );
+            assert!(!fixture.owned_root().exists(), "{case}");
+            fixture.assert_external_unchanged();
+        }
+    }
+
+    #[test]
+    fn failed_result_suite_and_format_diagnostics_survive_a_later_passing_panic_suite() {
+        for case in ["test-only", "format-and-test"] {
+            let fixture = Fixture::new();
+            let workspace = fixture.temp.path().join("two-suite-workspace");
+            fs::create_dir_all(workspace.join("src")).unwrap();
+            fs::create_dir_all(workspace.join("tests")).unwrap();
+            fs::write(
+                workspace.join("Cargo.toml"),
+                "[package]\nname = \"failure-tail-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n",
+            )
+            .unwrap();
+            fs::write(workspace.join("src/lib.rs"), "").unwrap();
+            fs::write(
+                workspace.join("tests/a_failure.rs"),
+                "#[test] fn actual_failure() -> Result<(), &'static str> { Err(\"missing original binding\") }\n",
+            )
+            .unwrap();
+            fs::write(
+                workspace.join("tests/z_success.rs"),
+                "#[test] #[should_panic(expected = \"PASSING PANIC MUST STAY OUT\")] fn passing_panic() { panic!(\"PASSING PANIC MUST STAY OUT\"); }\n",
+            )
+            .unwrap();
+            fixture.executable(
+                "cargo",
+                r#"#!/bin/sh
+set -eu
+stage=$1
+case " $* " in *" --no-run "*) stage=build ;; esac
+printf '%s\n' "$stage" >> "$CI_CLEANUP_CARGO_LOG"
+printf '%s\n' "${TMPDIR%/tmp}" > "$CI_CLEANUP_RECORD"
+if [ "$stage" = fmt ] && [ "$CI_DIAGNOSTIC_CASE" = format-and-test ]; then
+  printf 'Diff in fixture.rs:1:\nORIGINAL FORMATTING DIFF\n'
+  exit 17
+fi
+if [ "$stage" = test ]; then
+  exec "$CI_DIAGNOSTIC_REAL_CARGO" test --manifest-path "$CI_DIAGNOSTIC_MANIFEST" \
+    --offline --no-fail-fast --test a_failure --test z_success -- --show-output
+fi
+if [ "$stage" = clippy ]; then
+  awk 'BEGIN { for (i=0; i<600; i++) print "later successful stdout output" }'
+  awk 'BEGIN { for (i=0; i<600; i++) print "later successful stderr output" }' >&2
+fi
+"#,
+            );
+            let output = fixture
+                .command(None, 0)
+                .env("CI_DIAGNOSTIC_CASE", case)
+                .env("CI_DIAGNOSTIC_REAL_CARGO", env!("CARGO"))
+                .env("CI_DIAGNOSTIC_MANIFEST", workspace.join("Cargo.toml"))
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(1));
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(stdout.contains("actual_failure ... FAILED"), "{stdout}");
+            assert!(stdout.contains("passing_panic - should panic ... ok"));
+            assert!(stdout.contains("PASSING PANIC MUST STAY OUT"));
+            assert!(output.stderr.len() > 8192);
+            let tail =
+                String::from_utf8_lossy(&output.stderr[output.stderr.len().saturating_sub(8192)..]);
+            assert!(tail.contains("CI FAIL repo-tests (exit 101)"), "{tail}");
+            assert!(tail.contains("actual_failure"), "{tail}");
+            assert!(tail.contains("missing original binding"), "{tail}");
+            assert!(!tail.contains("passing_panic"), "{tail}");
+            assert!(!tail.contains("PASSING PANIC MUST STAY OUT"), "{tail}");
+            if case == "format-and-test" {
+                assert!(tail.contains("CI FAIL format (exit 17)"), "{tail}");
+                assert!(tail.contains("ORIGINAL FORMATTING DIFF"), "{tail}");
+            }
+            assert!(tail.contains("CI END FAILURE SUMMARY"));
+            assert_eq!(
+                fs::read_to_string(&fixture.cargo_log).unwrap(),
+                "fmt\nbuild\ntest\nclippy\n"
+            );
+            assert!(!fixture.owned_root().exists());
+            fixture.assert_external_unchanged();
+        }
+    }
+
+    #[test]
+    fn ci_diagnostic_capture_keeps_both_streams_live_before_stage_exit() {
+        let fixture = Fixture::new();
+        fixture.executable(
+            "cargo",
+            r#"#!/bin/sh
+set -eu
+if [ "$1" = fmt ]; then
+  printf 'LIVE stdout\n'
+  printf 'LIVE stderr\n' >&2
+  i=0
+  while [ ! -f "$CI_DIAGNOSTIC_RELEASE" ]; do
+    i=$((i+1)); if [ "$i" -gt 1000 ]; then exit 24; fi
+    sleep 0.01
+  done
+fi
+"#,
+        );
+        let stdout = fixture.temp.path().join("live-stdout");
+        let stderr = fixture.temp.path().join("live-stderr");
+        let release = fixture.temp.path().join("release-stage");
+        let mut child = fixture
+            .command(None, 0)
+            .env("CI_DIAGNOSTIC_RELEASE", &release)
+            .stdout(Stdio::from(fs::File::create(&stdout).unwrap()))
+            .stderr(Stdio::from(fs::File::create(&stderr).unwrap()))
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let observed = loop {
+            let out = fs::read_to_string(&stdout).unwrap();
+            let err = fs::read_to_string(&stderr).unwrap();
+            if out.contains("LIVE stdout") && err.contains("LIVE stderr") {
+                assert!(!out.contains("CI PASS format"));
+                assert!(child.try_wait().unwrap().is_none());
+                break true;
+            }
+            if Instant::now() >= deadline || child.try_wait().unwrap().is_some() {
+                break false;
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        fs::write(release, "release").unwrap();
+        assert!(child.wait().unwrap().success());
+        assert!(
+            observed,
+            "both streams must arrive before the stage is released"
+        );
+        assert!(!fs::read_to_string(stderr)
+            .unwrap()
+            .contains("CI FAILURE SUMMARY"));
     }
 }
 
@@ -1070,8 +1320,8 @@ fn repository_quality_workflow_and_binding_metadata_are_release_complete() {
     let root = repo_root_for_patch_ci_manifest();
     let workflow = fs::read_to_string(root.join(".github/workflows/native-platforms.yml")).unwrap();
     for required in [
-        "cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets --all-features --locked -- -D warnings",
-        "cargo test --manifest-path rust/Cargo.toml --workspace --all-targets --all-features --locked",
+        "run: bash ci/run.sh all",
+        "run: ./ci/run.ps1 -Mode all",
         "rustsec/audit-check@v2.0.0",
         "working-directory: rust",
     ] {
@@ -1113,6 +1363,27 @@ fn internal_patchset_preflight_runner_passes() {
     let temp = TempDir::new().unwrap();
     let root = init_repo(&temp);
     let repo = RepoRuntime::discover_from_path(&root).unwrap();
+    let shipped: Vec<String> =
+        serde_json::from_str(include_str!("../resources/team_templates/manifest.json")).unwrap();
+    for path in shipped {
+        assert!(
+            root.join("docs").join(&path).is_file(),
+            "missing shipped {path}"
+        );
+    }
+    for path in [
+        "docs/engineering_plan.md",
+        "docs/distribution.md",
+        "docs/product.md",
+        "docs/plan.md",
+        "docs/agent_pool_roster.md",
+        "docs/rust/provider_session_transport.md",
+    ] {
+        assert!(
+            !root.join(path).exists(),
+            "preflight must pass without repository-only reference {path}"
+        );
+    }
 
     let payload = run_preflight(&repo).unwrap();
     assert_eq!(payload["status"].as_str(), Some("pass"));
@@ -1123,6 +1394,53 @@ fn internal_patchset_preflight_runner_passes() {
         payload["contract"].as_str(),
         Some("AT.patchset_ci.preflight.v1")
     );
+    let broken = root.join("docs/preflight-negative.md");
+    fs::write(&broken, "[missing](missing%20target.md)\n").unwrap();
+    let error = run_preflight(&repo).unwrap_err();
+    assert!(error.contains("docs/preflight-negative.md"), "{error}");
+    assert!(error.contains("missing target.md"), "{error}");
+    fs::remove_file(broken).unwrap();
+}
+
+#[test]
+fn workflow_fixture_keeps_live_role_plans_and_the_complete_unbound_roster() {
+    use ait_core::agent_binary_db::single_team;
+    let temp = TempDir::new().unwrap();
+    let root = init_workflow_repo(&temp);
+    let repo = RepoRuntime::discover_from_path(&root).unwrap();
+    let stores = repo.binary_db_stores::<1>();
+    let plans = stores.plans();
+    assert_eq!(fs::read_dir(root.join("docs/roles")).unwrap().count(), 4);
+    let blobs = stores.content().blobs().clone();
+    for name in [
+        "0_Project Manager.md",
+        "1_Developer.md",
+        "2_Reviewer.md",
+        "3_Product Manager.md",
+    ] {
+        let path = format!("docs/roles/{name}");
+        let read = plans.begin_read_txn();
+        let matches = plans.list_plans(&read, None, Some(&path)).unwrap();
+        assert_eq!(matches.len(), 1);
+        let revision = matches[0].head_revision.as_ref().unwrap().revision_index;
+        let (record, payload) = plans.read_plan_revision(&read, revision).unwrap();
+        assert!(!record.is_tombstone());
+        drop(read);
+        let body = blobs
+            .read_blob_bytes_for_id(
+                &blobs.begin_read_txn(),
+                &payload.artifact_blob_id_text().unwrap(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(body, fs::read(root.join(path)).unwrap());
+    }
+    let agents = single_team::read(&stores.local_db()).unwrap();
+    assert_eq!(agents.len(), single_team::ROSTER.len());
+    for (agent, name) in agents.iter().zip(single_team::ROSTER) {
+        assert_eq!(agent.name, name);
+        assert!(!agent.archived && agent.role.is_none() && agent.session.is_empty());
+    }
 }
 
 #[test]
@@ -1183,7 +1501,7 @@ fn internal_patchset_package_smoke_is_repeated_and_concurrent_without_shared_pat
 #[test]
 fn internal_patchset_stable_smoke_runner_passes() {
     let temp = TempDir::new().unwrap();
-    let root = init_repo(&temp);
+    let root = init_workflow_repo(&temp);
     let repo = RepoRuntime::discover_from_path(&root).unwrap();
 
     let payload = run_stable_smoke(&repo, &ait_cli_executable()).unwrap();
@@ -1201,7 +1519,7 @@ fn internal_patchset_stable_smoke_runner_passes() {
 #[test]
 fn internal_patchset_tg1_runner_runs_native_case_ids() {
     let temp = TempDir::new().unwrap();
-    let root = init_repo(&temp);
+    let root = init_workflow_repo(&temp);
     let repo = RepoRuntime::discover_from_path(&root).unwrap();
 
     let payload =
@@ -1214,7 +1532,7 @@ fn internal_patchset_tg1_runner_runs_native_case_ids() {
 #[test]
 fn internal_patchset_tg1_runner_accepts_current_contract_corpus_node_ids() {
     let temp = TempDir::new().unwrap();
-    let root = init_repo(&temp);
+    let root = init_workflow_repo(&temp);
     let repo = RepoRuntime::discover_from_path(&root).unwrap();
 
     let payload = run_tg1_required(
@@ -1240,11 +1558,11 @@ struct CiControlFixture {
 impl CiControlFixture {
     fn new() -> Self {
         let temp = TempDir::new().unwrap();
-        let root = temp.path().join("driver fixture with spaces");
+        let root = temp.path().join("export with spaces/ait-core");
         let attempt = temp.path().join("owned attempt");
         let markers = temp.path().join("executed.txt");
         fs::create_dir_all(root.join("ci")).unwrap();
-        for name in ["run.sh", "run.ps1"] {
+        for name in ["run.sh", "run.ps1", "routine_test_exclusions.txt"] {
             fs::copy(
                 repo_root_for_patch_ci_manifest().join("ci").join(name),
                 root.join("ci").join(name),
@@ -1265,6 +1583,36 @@ impl CiControlFixture {
             )
             .unwrap();
             fs::write(crate_root.join("src/lib.rs"), format!("#[cfg(test)]\nmod tests {{\n{}\n#[test] fn inventory() {{ control(\"lib\"); }}\n}}\n", ci_control_test_body())).unwrap();
+            // Exact real names distinguish provider diagnostics from a Codex
+            // case in the same provider module. A broad provider substring
+            // exclusion would lose this shared behavior check.
+            let mut source = fs::read_to_string(crate_root.join("src/lib.rs")).unwrap();
+            source.push_str(&format!(
+                r#"
+#[cfg(test)]
+mod agent_teams {{
+    mod tests {{
+        #[test] fn gemini_reenable_with_legacy_pool_bound_codex_pm_and_custom_roles_succeeds_and_acknowledges() {{ panic!("excluded Gemini/Codex legacy-pool diagnostic ran"); }}
+    }}
+    mod opencode {{ mod tests {{
+        #[test] fn opencode_cannot_overwrite_another_providers_activation_offer() {{ panic!("excluded OpenCode diagnostic ran"); }}
+    }} }}
+    mod gemini {{ mod tests {{
+        #[test] fn desktop_detection_and_native_result_projection_cover_all_gemini_flows() {{ panic!("excluded Gemini diagnostic ran"); }}
+    }} }}
+    mod codex_delivery {{ mod tests {{
+        #[test] fn codex_precedes_claude_and_addresses_only_the_other_bound_thread() {{ panic!("excluded cross-provider diagnostic ran"); }}
+    }} }}
+    mod claude_desktop {{ mod tests {{
+        {}
+        #[test] fn claude_delivery_carries_claude_md_instead_of_agents_md() {{ panic!("excluded Claude diagnostic ran"); }}
+        #[test] fn codex_delivery_text_is_unchanged_and_needs_no_claude_md() {{ control("shared-codex"); }}
+    }} }}
+}}
+"#,
+                ci_control_test_body()
+            ));
+            fs::write(crate_root.join("src/lib.rs"), source).unwrap();
         }
         for target in [
             "server_source_ownership",
@@ -1276,11 +1624,14 @@ impl CiControlFixture {
             "workflow_package_frozen_candidate_cli",
             "workflow_package_accepted_retry_cli",
             "team_session_cli",
+            "team_caller_activation_cli",
         ] {
             let tests = root.join("rust/ait-cli/tests");
             fs::create_dir_all(&tests).unwrap();
             let functions = if target == "team_session_cli" {
-                "#[test] fn concurrent_creation_then_retry_does_not_create_duplicate() { control(\"team-create\"); }\n#[test] fn concurrent_missing_recovery_then_retry_does_not_create_duplicate() { control(\"team-recovery\"); }".to_string()
+                "#[test] fn concurrent_creation_then_retry_does_not_create_duplicate() { control(\"team-create\"); }\n#[test] fn concurrent_missing_recovery_then_retry_does_not_create_duplicate() { control(\"team-recovery\"); }\n#[test] fn disabling_agent_teams_preserves_machine_shared_gemini_sidecar_config() { panic!(\"excluded repo-only diagnostic ran\"); }".to_string()
+            } else if target == "team_caller_activation_cli" {
+                "#[test] fn codex_enable_registers_its_pm_beside_claude_agents_but_never_takes_a_claude_newton() { panic!(\"excluded repo-only cross-provider diagnostic ran\"); }\n#[test] fn init_and_enable_preserve_unresolved_activation_without_host_access_or_implicit_ack() { control(\"shared-codex-caller\"); }".to_string()
             } else {
                 format!("#[test] fn inventory() {{ control({target:?}); }}")
             };
@@ -1346,11 +1697,12 @@ impl CiControlFixture {
             command
         } else {
             let mut command = Command::new("bash");
-            command.arg(self.root.join("ci/run.sh")).arg(mode);
+            // Native Q starts outside the exported repository with this path.
+            command.arg("ait-core/ci/run.sh").arg(mode);
             command
         };
         command
-            .current_dir(&self.root)
+            .current_dir(self.root.parent().unwrap())
             .env("AIT_RUNNER_ATTEMPT_ROOT", &self.attempt)
             .env("AIT_CI_CONTROL_MARKERS", &self.markers)
             .env("AIT_CI_CONTROL_FAILURE", failure)
@@ -1391,6 +1743,7 @@ fn exercise_ci_driver_collection(powershell: bool) {
     for case in [
         "pass",
         "repo-pass",
+        "all-pass",
         "format",
         "targets",
         "compile",
@@ -1424,7 +1777,7 @@ fn exercise_ci_driver_collection(powershell: bool) {
         if case == "boundary" {
             fs::write(fixture.root.join("forbidden.py"), "never execute\n").unwrap();
         }
-        let mode = if case == "all-targets" || case == "all-compile" {
+        let mode = if case == "all-pass" || case == "all-targets" || case == "all-compile" {
             "all"
         } else if case == "repo-pass" {
             "repo"
@@ -1441,13 +1794,25 @@ fn exercise_ci_driver_collection(powershell: bool) {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let executed = fixture.executed();
         let mut missing = Vec::new();
-        if output.status.success() != matches!(case, "pass" | "repo-pass") {
+        if output.status.success() != matches!(case, "pass" | "repo-pass" | "all-pass") {
             missing.push("strict aggregate exit".to_string());
         }
-        if ["pass", "repo-pass", "format", "targets", "all-targets"].contains(&case) {
+        if [
+            "pass",
+            "repo-pass",
+            "all-pass",
+            "format",
+            "targets",
+            "all-targets",
+        ]
+        .contains(&case)
+        {
             for package in ["ait-core", "ait-cli", "ait-benchmark", "ait-napi", "ait-py"] {
                 if !executed.contains(&format!("{package}/lib")) {
                     missing.push(format!("library {package}"));
+                }
+                if !executed.contains(&format!("{package}/shared-codex")) {
+                    missing.push(format!("shared Codex case {package}"));
                 }
             }
             for target in [
@@ -1466,6 +1831,10 @@ fn exercise_ci_driver_collection(powershell: bool) {
                     missing.push(format!("integration {target}"));
                 }
             }
+            let caller_ran = executed.contains("ait-cli/shared-codex-caller");
+            if caller_ran != (mode != "patchset") {
+                missing.push("repo/all-only retained Codex caller case".into());
+            }
             if fixture.root.join("docs/binary_db_v0.md").is_file()
                 && !executed.contains("ait-core/schema")
             {
@@ -1479,7 +1848,9 @@ fn exercise_ci_driver_collection(powershell: bool) {
                 missing.push("explicit BLOCKED inventory".into());
             }
         }
-        if (case == "all-targets" || case == "all-compile") && !stdout.contains("clippy") {
+        if (case == "all-pass" || case == "all-targets" || case == "all-compile")
+            && !stdout.contains("clippy")
+        {
             missing.push("independent clippy after target failure".into());
         }
         if case == "targets"

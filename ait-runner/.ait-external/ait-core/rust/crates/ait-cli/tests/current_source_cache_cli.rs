@@ -1,3 +1,5 @@
+#[path = "support/cli_binary.rs"]
+mod cli_binary;
 #[path = "support/cli_result.rs"]
 mod cli_result_contract;
 use ait_core::current_source_cache::current_core_source_identity;
@@ -12,7 +14,7 @@ use std::time::UNIX_EPOCH;
 use tempfile::TempDir;
 
 fn cargo_bin() -> Command {
-    Command::cargo_bin("ait-cli").unwrap()
+    Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")))
 }
 
 fn write_file(path: &Path, content: &str) {
@@ -24,6 +26,7 @@ fn write_file(path: &Path, content: &str) {
 
 fn output_json(command: &mut Command) -> JsonValue {
     let output = command.output().unwrap();
+    cli_binary::capture(command, &output);
     assert!(
         output.status.success(),
         "command failed\nstdout:\n{}\nstderr:\n{}",

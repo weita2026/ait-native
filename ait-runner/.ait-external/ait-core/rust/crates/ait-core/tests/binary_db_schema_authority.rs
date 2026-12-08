@@ -2,7 +2,7 @@ use sha2::{Digest, Sha256};
 use std::{io::ErrorKind, path::PathBuf, sync::OnceLock};
 
 const BINARY_DB_V0_SHA256: &str =
-    "2332fcc6963189b9774f3e7f6da92029d11116d846618cc3f555db895f3dd9d7";
+    "55218ca7f21fac8a3f8524a1573c70bfc217e09a5ea219c8cc7de346b1e173a8";
 const PATCHSET_RECORD_LAYOUT: &str = r#"SERVER_PATCHSET_RECORD_SIZE = 65
 
 ServerPatchsetRecord — patchset.bin:
@@ -1331,7 +1331,7 @@ fn agent_lookup_amendment_and_native_widths_agree() {
     );
     assert_eq!(agents_file().record_size(), 16);
     assert_eq!(agents_file().layout_id(), 2);
-    assert!(authority.contains("AgentRecord.session_meta (agents.bin layout 2):\nbits 0..1 binding_provider enum\n0x00 unbound\n0x01 Codex\n0x02 Claude\n0x03 OpenCode\nbits 2..7 reserved = 0"));
+    assert!(authority.contains("AgentRecord.session_meta (agents.bin layout 2):\nbits 0..2 binding_provider enum\n0x00 unbound\n0x01 Codex\n0x02 Claude\n0x03 OpenCode\n0x04 Gemini\n0x05..0x07 reserved (rejected)\nbits 3..7 reserved = 0"));
     assert!(authority.contains("Published v1.2.0 layout 1 admits only 0 and 1"));
     assert!(authority.contains("development layout 1 also admits 3 as Claude"));
     assert!(authority.contains("Fresh pools initialize 100 records"));

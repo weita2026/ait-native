@@ -49,6 +49,30 @@ workflow="${repo_root}/.github/workflows/ait-release-component-receipts.yml"
 protected_verifier="${repo_root}/ci/release_protected_promotion.sh"
 projection="${temporary_root}/projection.json"
 
+if ! awk '
+  function check_upload() {
+    if (uploader && retained) {
+      uploads++
+      if (staged_path && hidden) complete++
+    }
+  }
+  /^      - name:/ {
+    check_upload()
+    uploader = retained = staged_path = hidden = 0
+  }
+  /^        uses: actions\/upload-artifact@/ { uploader = 1 }
+  /^          name: ait-release-retained-receipts[ ]*$/ { retained = 1 }
+  /^          path: retained-receipts[ ]*$/ { staged_path = 1 }
+  /^          include-hidden-files: true[ ]*$/ { hidden = 1 }
+  END {
+    check_upload()
+    exit !(uploads == 1 && complete == 1)
+  }
+' "${workflow}"; then
+  printf 'retained artifact upload must include hidden paths from the verified retained-receipts stage\n' >&2
+  exit 65
+fi
+
 if awk '
   function leading_spaces(line) {
     match(line, /[^ ]/)

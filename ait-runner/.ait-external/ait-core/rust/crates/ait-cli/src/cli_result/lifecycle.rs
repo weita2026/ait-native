@@ -44,26 +44,6 @@ pub fn cli_task_start(
         )?)
     })
 }
-pub fn cli_task_quick(
-    root: impl AsRef<std::path::Path>,
-    request: TaskQuickRequest,
-) -> CliCompletion {
-    execute(root, Command::TaskQuick, |repo| {
-        let mut progress = services::emit_task_start_progress;
-        value(services::quick_task_with_target(
-            repo,
-            &services::TaskQuickRequest {
-                title: request.title,
-                intent: request.intent,
-                local: request.local,
-                remote_name: request.remote_name,
-                edit_root: request.edit_root,
-            },
-            request.target_branch.as_deref(),
-            request.human_progress.then_some(&mut progress),
-        )?)
-    })
-}
 pub fn cli_task_list(root: impl AsRef<std::path::Path>, request: TaskListRequest) -> CliCompletion {
     execute(root, Command::TaskList, |repo| {
         let remote = request.remote_name.as_deref();

@@ -3050,6 +3050,22 @@ pub(super) fn workspace_delta_payload(
     snapshot_id: Option<&str>,
     snapshot_rules_text: Option<&str>,
 ) -> Result<JsonValue, String> {
+    workspace_delta_payload_with_cache_repair(repo, snapshot_id, snapshot_rules_text, true)
+}
+
+pub(super) fn workspace_delta_payload_read_only(
+    repo: &RepoRuntime,
+    snapshot_id: Option<&str>,
+) -> Result<JsonValue, String> {
+    workspace_delta_payload_with_cache_repair(repo, snapshot_id, None, false)
+}
+
+fn workspace_delta_payload_with_cache_repair(
+    repo: &RepoRuntime,
+    snapshot_id: Option<&str>,
+    snapshot_rules_text: Option<&str>,
+    repair_cache: bool,
+) -> Result<JsonValue, String> {
     let _delta_range = perfetto_range!("ait.cli.workspace_delta");
     let total_started = Instant::now();
     let baseline_started = Instant::now();
@@ -3124,13 +3140,17 @@ pub(super) fn workspace_delta_payload(
         .into_iter()
         .collect::<Vec<_>>();
     let compare_manifest = elapsed_ms(compare_started);
-    let cache_write = repair_workspace_hash_cache_after_clean_status(
-        repo,
-        snapshot_id,
-        &baseline_manifest,
-        &tracked_fingerprints,
-        changed_paths.is_empty(),
-    )?;
+    let cache_write = if repair_cache {
+        repair_workspace_hash_cache_after_clean_status(
+            repo,
+            snapshot_id,
+            &baseline_manifest,
+            &tracked_fingerprints,
+            changed_paths.is_empty(),
+        )?
+    } else {
+        "disabled_read_only".to_string()
+    };
     let runtime_root = active_workspace_runtime_root(&repo.workspace_root());
     let baseline_manifest_source = baseline_manifest.source.clone();
     let baseline_manifest_path = baseline_manifest

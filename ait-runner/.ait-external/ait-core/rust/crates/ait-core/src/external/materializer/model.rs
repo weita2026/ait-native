@@ -139,6 +139,7 @@ fn external_materializer_marker_value(
     node: &ExternalLockNode,
     files: &[ExternalMaterializerMarkerFileEntry],
 ) -> JsonValue {
+    let commit = crate::commit_identity::public_commit_id(&node.snapshot);
     json!({
         "format": EXTERNAL_MATERIALIZER_MARKER_FORMAT,
         "version": EXTERNAL_MATERIALIZER_MARKER_VERSION,
@@ -146,8 +147,8 @@ fn external_materializer_marker_value(
         "repo_name": node.repo_name,
         "repository_index": node.repository_index,
         "remote": node.remote,
-        "line": node.line,
-        "snapshot": node.snapshot,
+        "branch": node.line,
+        "commit": commit.as_ref(),
         "parent_path": node.parent_path,
         "materialize_to": node.materialize_to,
         "files": files.iter().map(ExternalMaterializerMarkerFileEntry::to_json_value).collect::<Vec<_>>(),
@@ -162,32 +163,86 @@ fn parse_external_materializer_marker(
         .and_then(JsonValue::as_str)
         .map(str::to_string);
     let version = marker.get("version").and_then(JsonValue::as_u64);
-    let snapshot = marker
-        .get("snapshot")
-        .and_then(JsonValue::as_str)
-        .map(str::to_string);
+    let commit_field = optional_marker_string_field(marker, "commit")?;
+    let snapshot_field = optional_marker_string_field(marker, "snapshot")?;
     if format.as_deref() == Some(EXTERNAL_MATERIALIZER_MARKER_FORMAT)
         && version == Some(EXTERNAL_MATERIALIZER_MARKER_VERSION)
     {
+        let branch = crate::commit_identity::resolve_branch_fields(
+            "external materialization marker",
+            optional_marker_string_field(marker, "branch")?,
+            optional_marker_string_field(marker, "line")?,
+        )
+        .map_err(|detail| {
+            ExternalError::with_code(
+                "external_status_marker",
+                format!("failed to parse external materialization marker: {detail}"),
+            )
+        })?;
+        let snapshot = crate::commit_identity::resolve_commit_fields(
+            "external materialization marker",
+            commit_field,
+            snapshot_field,
+            "commit",
+            "snapshot",
+        )
+        .map_err(|detail| {
+            ExternalError::with_code(
+                "external_status_marker",
+                format!("failed to parse external materialization marker: {detail}"),
+            )
+        })?;
         return Ok(ExternalMaterializerMarkerRecord::V3(
             ExternalMaterializerMarkerV3 {
                 name: required_marker_string_field(marker, "name")?,
                 repo_name: required_marker_string_field(marker, "repo_name")?,
                 repository_index: required_marker_u32_field(marker, "repository_index")?,
                 remote: required_marker_string_field(marker, "remote")?,
-                line: required_marker_string_field(marker, "line")?,
-                snapshot: required_marker_string_field(marker, "snapshot")?,
+                line: branch,
+                snapshot,
                 parent_path: required_marker_string_field(marker, "parent_path")?,
                 materialize_to: required_marker_string_field(marker, "materialize_to")?,
                 files: parse_marker_file_entries(marker)?,
             },
         ));
     }
+    let snapshot = match (commit_field, snapshot_field) {
+        (None, None) => None,
+        (commit, legacy_snapshot) => Some(
+            crate::commit_identity::resolve_commit_fields(
+                "external materialization marker",
+                commit,
+                legacy_snapshot,
+                "commit",
+                "snapshot",
+            )
+            .map_err(|detail| {
+                ExternalError::with_code(
+                    "external_status_marker",
+                    format!("failed to parse external materialization marker: {detail}"),
+                )
+            })?,
+        ),
+    };
     Ok(ExternalMaterializerMarkerRecord::Legacy {
         format,
         version,
         snapshot,
     })
+}
+
+fn optional_marker_string_field(marker: &JsonValue, field: &str) -> ExternalResult<Option<String>> {
+    match marker.get(field) {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(value) => value.as_str().map(|s| Some(s.to_string())).ok_or_else(|| {
+            ExternalError::with_code(
+                "external_status_marker",
+                format!(
+                    "failed to parse external materialization marker: field `{field}` must be a string"
+                ),
+            )
+        }),
+    }
 }
 
 fn required_marker_u32_field(marker: &JsonValue, field: &str) -> ExternalResult<u32> {
@@ -386,11 +441,12 @@ impl ExternalMaterializationEntry {
     }
 
     pub fn to_json_value(&self) -> JsonValue {
+        let commit = crate::commit_identity::public_commit_id(&self.snapshot);
         json!({
             "name": self.name,
             "repo_name": self.repo_name,
             "repository_index": self.repository_index,
-            "snapshot": self.snapshot,
+            "commit": commit.as_ref(),
             "parent_path": self.parent_path,
             "materialize_to": self.materialize_to,
             "state": self.state.as_str(),

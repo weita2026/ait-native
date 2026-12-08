@@ -295,7 +295,10 @@ fn artifact_resolution_preserves_authored_utf8_bytes_and_identity() {
     let fixture = "# Fixture [plan-ref: binding/fixture]\n\n\
                    - [ ] Finish fixture. [ref: binding/finish]\n\
                    - [ ] Preserve sibling. [ref: binding/sibling]\n";
-    for (body, allow_generic) in [(fixture, false), ("# Café\n\nUnicode: 螃蟹 🦀\n", true)] {
+    for (body, allow_generic) in [
+        (fixture, false),
+        (crate::test_text::text("unicode_adoption_body"), true),
+    ] {
         for newline in ["\n", "\r\n", "\r"] {
             let authored = body.replace('\n', newline);
             std::fs::write(&path, authored.as_bytes()).unwrap();

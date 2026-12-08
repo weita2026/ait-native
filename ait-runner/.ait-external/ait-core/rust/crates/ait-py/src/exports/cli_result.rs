@@ -156,13 +156,6 @@ cli_vocabulary_facade!(
     cli_task_start
 );
 cli_vocabulary_facade!(
-    cli_task_quick_py,
-    "cli_task_quick",
-    ait_cli::cli_result::requests::TaskQuickRequest,
-    TaskQuick,
-    cli_task_quick
-);
-cli_vocabulary_facade!(
     cli_task_list_py,
     "cli_task_list",
     ait_cli::cli_result::requests::TaskListRequest,
@@ -591,7 +584,6 @@ fn register_cli_vocabulary(module: &Bound<'_, PyModule>) -> PyResult<()> {
         cli_branch_merge_py,
         cli_branch_cleanup_py,
         cli_task_start_py,
-        cli_task_quick_py,
         cli_task_list_py,
         cli_task_show_py,
         cli_task_audit_py,

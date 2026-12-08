@@ -284,7 +284,7 @@ fn commit_native_command(args: CommitArgs) -> Result<SnapshotCommand, String> {
                 .change_id
                 .ok_or("ait commit requires the active Task ID")?,
             message: args.message,
-            resume_snapshot_id: args.resume_snapshot_id,
+            resume_commit_id: args.resume_commit_id,
             json: args.json,
             full: args.full,
         }),

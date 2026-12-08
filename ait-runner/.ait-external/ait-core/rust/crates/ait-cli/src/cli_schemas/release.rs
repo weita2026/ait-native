@@ -38,7 +38,7 @@ pub(super) fn augment(defs: &mut JsonValue) {
         "name:s version:s channel:s tag:s",
     );
     defs["FamilyArtifactRequirement"] = closed("kind targets", "kind:s targets:[s]");
-    defs["FamilyComponent"] = closed("id source_repository source_snapshot ecosystem license version_scheme version artifacts", "id:s source_repository:s source_snapshot:s ecosystem:s license:s version_scheme:s version:s artifacts:[FamilyArtifactRequirement]");
+    defs["FamilyComponent"] = closed("id source_repository ecosystem license version_scheme version artifacts", "id:s source_repository:s source_commit:s source_snapshot:s ecosystem:s license:s version_scheme:s version:s artifacts:[FamilyArtifactRequirement]");
     defs["FamilyDistribution"] = closed(
         "channel role identity components targets",
         "channel:s role:s identity:s components:[s] targets:[s]",
@@ -57,13 +57,24 @@ pub(super) fn augment(defs: &mut JsonValue) {
     );
     defs["PublicSourceManifest"] = closed("model identity product_document family_manifest mapping_manifest build_entrypoints subtrees transforms", "model:s identity:s product_document:s family_manifest:s mapping_manifest:s build_entrypoints:PublicBuildEntrypoints subtrees:[PublicSourceSubtree] transforms:[PublicSourceTransform]");
     defs["FamilyManifest"] = closed("schema family targets public_source components distributions compatibility", "schema:s family:FamilyIdentity targets:[s] public_source:PublicSourceManifest components:[FamilyComponent] distributions:[FamilyDistribution] compatibility:{s}");
-    defs["SourcePublicationSubtree"] = closed("source_repository source_snapshot path license components transforms public_source_url agpl_corresponding_source locked_external_source_closure_required status", "source_repository:s source_snapshot:s path:s license:s components:[s] transforms:[s] public_source_url:s agpl_corresponding_source:b locked_external_source_closure_required:b status:s");
+    defs["SourcePublicationSubtree"] = closed("source_repository path license components transforms public_source_url agpl_corresponding_source locked_external_source_closure_required status", "source_repository:s source_commit:s source_snapshot:s path:s license:s components:[s] transforms:[s] public_source_url:s agpl_corresponding_source:b locked_external_source_closure_required:b status:s");
     defs["SourcePublicationRequirement"] = closed("model github_repository tag public_source_url mapping_manifest product_document subtrees required_evidence status", "model:s github_repository:s tag:s public_source_url:s mapping_manifest:s product_document:s subtrees:[SourcePublicationSubtree] required_evidence:[s] status:s");
-    defs["SourcePublication"] = closed("status publication_order binary_publication_allowed source_requirement_count subtree_count requirements", "status:s publication_order:s binary_publication_allowed:b source_requirement_count:i subtree_count:i requirements:[SourcePublicationRequirement]");
+    defs["SourcePublication"] = closed("status publication_order binary_publication_allowed source_requirement_count subtree_count requirements", "status:s publication_order:s binary_publication_allowed:b source_requirement_count:i subtree_count:i requirements:[SourcePublicationRequirement] coordinator_commit:s");
     defs["ReleaseRoute"] = closed("", "tag:s prerelease:b draft:b version:s dist_tag:s repository:s version_tag:s moving_tag:s channel:s stable_formula_mutation:b suite:s route:s community_manifest_submission:b");
     defs["ReleaseRoutes"] = closed("distributions github npm pypi oci homebrew apt winget", "distributions:[FamilyDistribution] github:ReleaseRoute npm:ReleaseRoute pypi:ReleaseRoute oci:ReleaseRoute homebrew:ReleaseRoute apt:ReleaseRoute winget:ReleaseRoute");
     defs["ReleasePromotion"] = closed("authorized performed registry_write source_publication routes", "authorized:b performed:b registry_write:b source_publication:SourcePublication routes:ReleaseRoutes");
-    defs["ComponentReceiptEvidence"] = closed("path sha256 contract repo_name snapshot_id version components git_commit", "path:s sha256:s contract:s repo_name:s snapshot_id:s version:s components:[s] git_commit:s?");
+    defs["ComponentReceiptEvidence"] = closed("path sha256 contract repo_name version components git_commit", "path:s sha256:s contract:s repo_name:s source_commit:s snapshot_id:s version:s components:[s] git_commit:s?");
+    for (name, canonical, legacy) in [
+        ("ComponentReceiptEvidence", "source_commit", "snapshot_id"),
+        ("FamilyComponent", "source_commit", "source_snapshot"),
+        (
+            "SourcePublicationSubtree",
+            "source_commit",
+            "source_snapshot",
+        ),
+    ] {
+        defs[name]["anyOf"] = json!([{"required":[canonical]}, {"required":[legacy]}]);
+    }
     defs["LicenseFile"] = closed("path role", "path:s role:s");
     defs["ReleaseLicenseFiles"] = json!({"anyOf":[typed("[s]"),typed("[LicenseFile]")]});
     defs["ReleasePackage"] = object("name version", "name:s? version:s? description:s? requires_python:s? license:s? license_files:ReleaseLicenseFiles dependencies:[s] scripts:{s} urls:{s} classifiers:[s] keywords:[s] adapter_contract:s readme:ReleaseReadme");
@@ -106,7 +117,7 @@ pub(super) fn augment(defs: &mut JsonValue) {
     defs["ReleaseProfile"] = object("", "id:s profile:s required_scripts:[s] forbidden_scripts:[s] release_docs:[s] license_files:[s] contributor_files:[s] quickstart_files:[s] excluded_paths:[s] setuptools_package_excludes:[s] description:s license:s readme_file:s? keywords:[s] classifiers:[s] required_package_urls:[s] publish_support:b");
     fields(defs, "ReleaseArtifact", concat!(
         "absolute_path:s url:s? component:s ecosystem:s role:s material_role:s source_repository:s ",
-        "source_snapshot:s source_receipt:s source_receipts:[s] source_path:s declared_path:s ",
+        "source_commit:s source_snapshot:s source_receipt:s source_receipts:[s] source_path:s declared_path:s ",
         "content_entry_name:s target:s? profile:s version:s runtime_authority:s python_fallback:b ",
         "native_manifest:NativeBundleManifest ait_sha256:s"
     ));

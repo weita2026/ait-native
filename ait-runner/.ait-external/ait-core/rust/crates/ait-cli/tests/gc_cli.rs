@@ -1,3 +1,5 @@
+#[path = "support/cli_binary.rs"]
+mod cli_binary;
 #[path = "support/cli_result.rs"]
 mod result_reader;
 use ait_core::json_support::{JsonCodec, JsonValue};
@@ -9,32 +11,23 @@ use tempfile::TempDir;
 mod workspace_test_support;
 
 fn ait_cli() -> assert_cmd::Command {
-    assert_cmd::Command::new(workspace_test_support::cargo_binary(
-        "ait-cli",
-        option_env!("CARGO_BIN_EXE_ait-cli"),
-    ))
+    let candidate =
+        workspace_test_support::cargo_binary("ait-cli", option_env!("CARGO_BIN_EXE_ait-cli"));
+    assert_cmd::Command::new(cli_binary::selected(candidate.to_str().unwrap()))
 }
 
 fn run_json(root: &Path, args: &[&str]) -> JsonValue {
-    let mut effective_args = args.to_vec();
-    let command = args.first().copied();
-    let subcommand = args.get(1).copied();
-    let complete_action_receipt = command == Some("status")
-        || (command == Some("task") && (subcommand == Some("start") || subcommand == Some("land")))
-        || (command == Some("snapshot") && subcommand == Some("create"));
-    if complete_action_receipt && args.contains(&"--json") && !args.contains(&"--full") {
-        effective_args.push("--full");
-    }
-    let mut cmd = ait_cli();
-    let output = cmd
-        .current_dir(root)
-        .args(&effective_args)
-        .assert()
-        .success()
-        .get_output()
-        .stdout
-        .clone();
-    JsonCodec::parse_slice_with_error_prefix(&output, "Invalid CLI JSON")
+    let mut command = std::process::Command::new(ait_cli().get_program());
+    command.current_dir(root).args(args);
+    let output = command.output().unwrap();
+    cli_binary::capture(&command, &output);
+    assert!(
+        output.status.success(),
+        "{}",
+        result_reader::messages(&output)
+    );
+    result_reader::result(&output);
+    JsonCodec::parse_slice_with_error_prefix(&output.stdout, "Invalid CLI JSON")
         .map(result_reader::data)
         .unwrap()
 }
@@ -104,7 +97,7 @@ fn gc_binary_runtime_exposes_only_supported_maintenance_operations() {
     );
 
     let stats = run_json(root, &["gc", "stats"]);
-    assert!(stats["snapshot_count"].as_i64().unwrap() >= 2);
+    assert!(stats["commit_count"].as_i64().unwrap() >= 2);
     assert!(stats.get("inventory_included").is_none());
     assert_eq!(stats["reachability_summary"]["computed"], false);
     assert!(stats["reachable_blob_count"].is_null());

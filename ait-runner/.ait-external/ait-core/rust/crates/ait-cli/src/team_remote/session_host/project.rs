@@ -1,7 +1,13 @@
 //! Native sidebar project identity follows the authoritative repository directory.
 use ait_core::json_support::{json, JsonValue};
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+};
+
+pub(super) const AMBIGUOUS_ROOTS: &str =
+    "Ambiguous native project roots; no project created or renamed";
 
 pub(crate) fn project_folder_name(root: &Path) -> Result<&str, String> {
     if !root.is_absolute() {
@@ -15,12 +21,43 @@ pub(crate) fn project_folder_name(root: &Path) -> Result<&str, String> {
 
 pub(super) fn ensure_project(
     root: &Path,
-    mut rpc: impl FnMut(&str, JsonValue) -> Result<JsonValue, String>,
+    rpc: impl FnMut(&str, JsonValue) -> Result<JsonValue, String>,
 ) -> Result<String, String> {
+    resolve_project(root, None, rpc).map(|selection| selection.id)
+}
+
+pub(super) struct ProjectSelection {
+    pub id: String,
+    pub caller_verified: bool,
+}
+
+pub(super) fn resolve_project(
+    root: &Path,
+    caller: Option<&str>,
+    rpc: impl FnMut(&str, JsonValue) -> Result<JsonValue, String>,
+) -> Result<ProjectSelection, String> {
+    select_project(root, caller, true, rpc)?.ok_or("Missing native project ID".into())
+}
+
+pub(super) fn inspect_project(
+    root: &Path,
+    caller: Option<&str>,
+    rpc: impl FnMut(&str, JsonValue) -> Result<JsonValue, String>,
+) -> Result<Option<ProjectSelection>, String> {
+    select_project(root, caller, false, rpc)
+}
+
+fn select_project(
+    root: &Path,
+    caller: Option<&str>,
+    reconcile: bool,
+    mut rpc: impl FnMut(&str, JsonValue) -> Result<JsonValue, String>,
+) -> Result<Option<ProjectSelection>, String> {
     let name = project_folder_name(root)?;
+    let exact_roots = json!([{"path":root}]);
     let mut cursor = JsonValue::Null;
     let mut seen = HashSet::new();
-    let mut matched = None;
+    let mut projects_by_id = BTreeMap::<String, Vec<JsonValue>>::new();
     let mut shared_root = false;
     let mut complete = false;
     for _ in 0..64 {
@@ -35,14 +72,21 @@ pub(super) fn ensure_project(
             if roots.iter().any(|entry| entry["path"] == json!(root)) {
                 if roots.len() != 1 {
                     shared_root = true;
-                    continue;
+                } else {
+                    if project["roots"] != exact_roots {
+                        return Err("Invalid native exact-root project entry".into());
+                    }
+                    project["id"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .ok_or("Missing native project ID")?;
                 }
-                if matched.is_some() {
-                    return Err(
-                        "Ambiguous native project roots; no project created or renamed".into(),
-                    );
-                }
-                matched = Some(project.clone());
+            }
+            if let Some(id) = project["id"].as_str().filter(|s| !s.is_empty()) {
+                projects_by_id
+                    .entry(id.to_owned())
+                    .or_default()
+                    .push(project.clone());
             }
         }
         match page.get("nextCursor") {
@@ -62,16 +106,72 @@ pub(super) fn ensure_project(
     if !complete {
         return Err("Native project inventory incomplete".into());
     }
-    if matched.is_none() && shared_root {
+    let matching = projects_by_id
+        .iter()
+        .filter(|(_, rows)| rows.iter().any(|project| project["roots"] == exact_roots))
+        .map(|(id, rows)| {
+            let first = &rows[0];
+            if rows
+                .iter()
+                .any(|row| row["roots"] != exact_roots || row["name"] != first["name"])
+            {
+                return Err(
+                    "Inconsistent native project rows; no project created or renamed".to_string(),
+                );
+            }
+            Ok((id, first, rows.len() > 1))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if matching.len() > 1 {
+        let ambiguity = AMBIGUOUS_ROOTS;
+        let caller = caller.ok_or(ambiguity)?;
+        let evidence = rpc(
+            "thread/read",
+            json!({"threadId":caller,"includeTurns":false}),
+        )?;
+        let thread = &evidence["thread"];
+        let id = thread["projectId"].as_str().ok_or(ambiguity)?;
+        if thread["id"] != caller
+            || thread["cwd"] != json!(root)
+            || thread["archived"] == true
+            || !matching
+                .iter()
+                .any(|(matched, _, _)| matched.as_str() == id)
+        {
+            return Err(ambiguity.into());
+        }
+        let verified = rpc("project/read", json!({"projectId":id}))?;
+        if verified["project"]["id"] != id || verified["project"]["roots"] != exact_roots {
+            return Err(ambiguity.into());
+        }
+        return Ok(Some(ProjectSelection {
+            id: id.to_owned(),
+            caller_verified: true,
+        }));
+    }
+    if matching.is_empty() && shared_root {
         return Err(
             "Only a shared multi-root project matches; reconcile without renaming it".into(),
         );
     }
-    let project = if let Some(project) = matched {
-        let id = project["id"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or("Missing native project ID")?;
+    let project = if let Some((id, project, duplicate)) = matching.into_iter().next() {
+        if duplicate {
+            let read = rpc("project/read", json!({"projectId":id}))?;
+            if read["project"]["id"] != id.as_str()
+                || read["project"]["roots"] != exact_roots
+                || read["project"]["name"] != project["name"]
+            {
+                return Err(
+                    "Repeated native project does not match readback; no project renamed".into(),
+                );
+            }
+        }
+        if duplicate || !reconcile {
+            return Ok(Some(ProjectSelection {
+                id: id.to_owned(),
+                caller_verified: false,
+            }));
+        }
         if project["name"] != json!(name) {
             rpc("project/update", json!({"projectId":id,"name":name}))?;
             {
@@ -82,9 +182,12 @@ pub(super) fn ensure_project(
                 verified
             }
         } else {
-            project
+            project.clone()
         }
     } else {
+        if !reconcile {
+            return Ok(None);
+        }
         // A lost create reply must reuse the same native project on retry.
         let key = format!(
             "ait-team-project-v1:{:x}",
@@ -112,7 +215,12 @@ pub(super) fn ensure_project(
     project["id"]
         .as_str()
         .filter(|s| !s.is_empty())
-        .map(str::to_owned)
+        .map(|id| {
+            Some(ProjectSelection {
+                id: id.to_owned(),
+                caller_verified: false,
+            })
+        })
         .ok_or("Missing native project ID".into())
 }
 
@@ -186,6 +294,98 @@ mod tests {
             .is_err());
         }
     }
+    #[test]
+    fn duplicate_exact_row_requires_native_identity_and_root_readback() {
+        let root = project_root("my-app");
+        let listed = json!({"id":"same","name":"saved-name","roots":[{"path":root}]});
+        let foreign = project_root("elsewhere");
+        for (second, read, expected) in [
+            (listed.clone(), listed.clone(), Ok("same".to_owned())),
+            (
+                listed.clone(),
+                json!({"id":"other","name":"saved-name","roots":[{"path":root}]}),
+                Err("Repeated native project does not match readback; no project renamed".into()),
+            ),
+            (
+                json!({"id":"same","name":"saved-name","roots":[{"path":foreign}]}),
+                JsonValue::Null,
+                Err("Inconsistent native project rows; no project created or renamed".into()),
+            ),
+        ] {
+            let result = ensure_project(&root, |method, params| {
+                Ok(match method {
+                    "project/list" => json!({"data":[listed,second],"nextCursor":null}),
+                    "project/read" if !read.is_null() => {
+                        assert_eq!(params["projectId"], "same");
+                        json!({"project":read})
+                    }
+                    _ => panic!("unexpected {method}"),
+                })
+            });
+            assert_eq!(result, expected);
+        }
+    }
+
+    #[test]
+    fn inspection_never_creates_or_renames_a_project() {
+        let root = project_root("my-app");
+        for (projects, expected) in [
+            (json!([]), None),
+            (
+                json!([{"id":"exact","name":"old-name","roots":[{"path":root}]}]),
+                Some("exact"),
+            ),
+        ] {
+            let selection = inspect_project(&root, None, |method, _| {
+                assert_eq!(method, "project/list");
+                Ok(json!({"data":projects,"nextCursor":null}))
+            })
+            .unwrap();
+            assert_eq!(
+                selection.as_ref().map(|project| project.id.as_str()),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn bound_caller_must_match_the_exact_native_project_and_directory() {
+        let root = project_root("my-app");
+        let foreign = project_root("elsewhere");
+        for (caller_project, caller_root, read_root, expected) in [
+            ("right", &root, &root, Some("right")),
+            ("foreign", &root, &root, None),
+            ("right", &foreign, &root, None),
+            ("right", &root, &foreign, None),
+        ] {
+            let selection = resolve_project(&root, Some("bound"), |method, params| {
+                Ok(match method {
+                    "project/list" => json!({"data":[
+                        {"id":"other","name":"my-app","roots":[{"path":root}]},
+                        {"id":"right","name":"my-app","roots":[{"path":root}]}
+                    ],"nextCursor":null}),
+                    "thread/read" => {
+                        assert_eq!(params["threadId"], "bound");
+                        json!({"thread":{"id":"bound","cwd":caller_root,"projectId":caller_project}})
+                    }
+                    "project/read" => {
+                        assert_eq!(params["projectId"], "right");
+                        json!({"project":{"id":"right","roots":[{"path":read_root}]}})
+                    }
+                    _ => panic!("unexpected {method}"),
+                })
+            });
+            match expected {
+                Some(id) => {
+                    let selection = selection.unwrap();
+                    assert_eq!(selection.id, id);
+                    assert!(selection.caller_verified);
+                }
+                None => assert!(selection.is_err()),
+            }
+        }
+    }
+
     #[test]
     fn exact_project_reuse_is_read_only_and_unnamed_root_is_rejected() {
         let root = project_root("repo");

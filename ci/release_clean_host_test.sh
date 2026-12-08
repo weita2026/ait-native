@@ -373,6 +373,62 @@ assert.throws(() => runInstalledCoreCases({ ...input, recorder: { run(command) {
   if (command === "git") return { stdout: `${commit}\n` };
   throw new Error("required Core case failed");
 } } }), /required Core case failed/);
+
+const version = "1.2.2", coreCommit = "CMT-123456789ABC";
+const canonicalFamily = JSON.parse(family);
+canonicalFamily.family = { version, tag: `v${version}` };
+canonicalFamily.components = [{ id: "ait", source_repository: "ait-core", source_commit: coreCommit, version }];
+const canonicalMapping = {
+  schema: "ait.release.monorepo-source/v1", family_version: version, family_tag: `v${version}`,
+  coordinator_commit: coreCommit,
+  subtrees: [{ source_repository: "ait-core", path: "ait-core", source_commit: coreCommit }],
+};
+const coreAdapter = { schema: "ait.release.adapter/v1",
+  package: { name: "ait-core", version: "$AIT_RELEASE_VERSION" } };
+const cargo = path.join(coreRoot, "rust", "Cargo.toml");
+mkdirSync(path.dirname(cargo));
+function canonicalSource(receipts = canonicalFamily, mapping = canonicalMapping, adapter = coreAdapter, cargoVersion = version) {
+  const payload = JSON.stringify(receipts);
+  writeFileSync(path.join(sourceRoot, "ait-release-family.json"), payload);
+  writeFileSync(path.join(sourceRoot, "ait-monorepo-source.json"), JSON.stringify({
+    family_manifest_sha256: createHash("sha256").update(payload).digest("hex"), ...mapping,
+  }));
+  writeFileSync(path.join(coreRoot, "ait-release.json"), JSON.stringify(adapter));
+  writeFileSync(cargo, `[workspace.package]\nversion = "${cargoVersion}"\n`);
+}
+canonicalSource();
+const canonical = runInstalledCoreCases({ ...input, version, recorder });
+assert.equal(canonical.core_commit, coreCommit);
+assert(!Object.hasOwn(canonical, "core_snapshot"));
+for (const corrupt of [
+  (family, map) => { map.coordinator_commit = "CMT-000000000000"; },
+  (family, map) => { delete map.coordinator_commit; },
+  (family, map) => { map.coordinator_snapshot = null; },
+  (family, map) => { map.subtrees[0].source_commit = "SNP-123456789ABC"; },
+  (family, map) => { map.subtrees[0].source_snapshot = "SNP-123456789ABC"; },
+  (family, map) => { map.subtrees.push({ ...map.subtrees[0] }); },
+  family => { family.components[0].source_snapshot = "SNP-123456789ABC"; },
+]) {
+  const family = structuredClone(canonicalFamily), map = structuredClone(canonicalMapping);
+  corrupt(family, map);
+  canonicalSource(family, map);
+  assert.throws(() => runInstalledCoreCases({ ...input, version, recorder }), /frozen family identity/);
+}
+canonicalSource(canonicalFamily, canonicalMapping, coreAdapter, "1.2.1");
+assert.throws(() => runInstalledCoreCases({ ...input, version, recorder }), /source manifest version differs/);
+for (const corrupt of [
+  rows => { delete rows[0].version; },
+  rows => { rows[0].version = "1.2.1"; },
+  rows => { rows[0].id = "another-component"; },
+  rows => { rows.push({ ...rows[0], source_repository: "another-repository" }); },
+]) {
+  const family = structuredClone(canonicalFamily);
+  corrupt(family.components);
+  canonicalSource(family);
+  const callsBefore = calls.length;
+  assert.throws(() => runInstalledCoreCases({ ...input, version, recorder }), /Core component version differs/);
+  assert.equal(calls.length, callsBefore + 1); // Git identity only. Cargo never runs for an invalid BOM.
+}
 NODE
 node --input-type=module - "${phase_runner}" "${repo_root}/ci/release_language_repositories.mjs" "${temporary_root}" <<'NODE'
 import assert from "node:assert/strict";
@@ -496,12 +552,11 @@ const aptFunction = source.slice(source.indexOf("function aptContext("), source.
 const calls = [];
 const stop = new Error("command captured");
 const context = vm.createContext({
-  debianVersion: (version) => version,
-  runnerBundleVersion: (version) => version !== "1.1.0",
   localCandidateAsset: (root, name) => root + "/" + name,
   aptAcquireBounds: () => [],
 });
-vm.runInContext(aptFunction + "\nthis.apt = aptContext;", context);
+const aptVersionHelpers = source.slice(source.indexOf("function debianVersion("), source.indexOf("function packageRowForVersion("));
+vm.runInContext(aptVersionHelpers + aptFunction + "\nthis.apt = aptContext;", context);
 function aptArgs(version, stage = null, lifecycle = "standalone-runner", componentVersions = null) {
   assert.throws(() => context.apt({ lifecycle, architecture: "arm64" }, version, {
     run(command, args) { calls.push({ command, args: Array.from(args) }); throw stop; },
@@ -512,9 +567,102 @@ assert.deepEqual(aptArgs("1.1.1"), ["ait-native=1.1.1", "ait-runner=1.1.1"]);
 assert.deepEqual(aptArgs("1.1.0"), ["ait-runner=1.1.0"]);
 assert.deepEqual(aptArgs("1.1.3", "/frozen"), ["/frozen/ait-native_1.1.3_arm64.deb", "/frozen/ait-runner_1.1.3_arm64.deb"]);
 assert.deepEqual(aptArgs("1.1.1", null, "product"), ["ait-native=1.1.1"]);
-assert.deepEqual(aptArgs("1.2.2", null, "standalone-runner", { "ait-runner": "1.2.1" }), ["ait-native=1.2.2", "ait-runner=1.2.1"]);
-assert.deepEqual(aptArgs("1.2.2", "/frozen", "standalone-runner", { "ait-runner": "1.2.1" }), ["/frozen/ait-native_1.2.2_arm64.deb", "/frozen/ait-runner_1.2.1_arm64.deb"]);
+assert.deepEqual(aptArgs("1.2.2", null, "standalone-runner", { "ait-runner": "1.2.1" }), ["ait-native=1.2.2", "ait-runner=1.2.2"]);
+assert.deepEqual(aptArgs("1.2.2", "/frozen", "standalone-runner", { "ait-runner": "1.2.1" }), ["/frozen/ait-native_1.2.2_arm64.deb", "/frozen/ait-runner_1.2.2_arm64.deb"]);
 assert.deepEqual(aptArgs("1.2.2", null, "product", { "ait-runner": "1.2.1" }), ["ait-native=1.2.2"]);
+
+// Replay the actual selector, checksummed candidate reader, package and binary
+// version checks, and teardown. Only the package-manager/process boundary is fake.
+const aptAssets = source.slice(source.indexOf("function candidateAssetIndex("), source.indexOf("function tail("));
+const aptCommands = source.slice(source.indexOf("function commandSpec("), source.indexOf("function jsonSpec("));
+const aptExactVersion = source.slice(source.indexOf("export function expectedComponentVersion("),
+  source.indexOf("function exerciseBinding(")).replace(/^export /gm, "");
+let aptVector = 0;
+function exerciseApt({ architecture, version = "1.2.2", runnerVersion = "1.2.1", transition = true,
+  upgrade = false, frozen = true, wrongPackage = false, wrongBinary = false,
+  retainedReceipt = false, retainedBinary = false, missingAlias = false, tamperedAlias = false } = {}) {
+  const familyDeb = version.replace(/-rc\.([1-9]\d*)$/, "~rc.$1");
+  const packageDeb = transition ? familyDeb : runnerVersion.replace(/-rc\.([1-9]\d*)$/, "~rc.$1");
+  const debArch = architecture === "arm64" ? "arm64" : "amd64";
+  const aliasName = `ait-runner_${packageDeb}_${debArch}.deb`;
+  const stage = path.join(process.argv[3], `apt-vector-${aptVector++}`);
+  mkdirSync(path.join(stage, "assets"), { recursive: true });
+  const assetNames = [...new Set([`ait-native_${familyDeb}_${debArch}.deb`, aliasName,
+    `ait-runner_1.2.1_${debArch}.deb`])].filter(name => !missingAlias || name !== aliasName);
+  const sums = assetNames.map(name => {
+    const bytes = Buffer.from(name + "\n");
+    writeFileSync(path.join(stage, "assets", name), bytes);
+    return createHash("sha256").update(bytes).digest("hex") + "  " + name;
+  }).join("\n") + "\n";
+  writeFileSync(path.join(stage, "assets", "SHA256SUMS"), sums);
+  if (tamperedAlias) writeFileSync(path.join(stage, "assets", aliasName), "tampered\n");
+  const commands = [];
+  const row = { lifecycle: "standalone-runner", channel: "apt", architecture };
+  const versions = { "ait-runner": runnerVersion };
+  const recorder = {
+    run(command, args, options = {}) {
+      commands.push({ command, args: Array.from(args), label: options.label });
+      if (command === "dpkg-query") {
+        if (args.includes("-f=${Version}")) return { stdout: (wrongPackage ? runnerVersion : packageDeb) + "\n", status: 0 };
+        assert.deepEqual(Array.from(options.allowed), [1]);
+        return { stdout: "", status: retainedReceipt ? 0 : 1 };
+      }
+      if (command === "/usr/bin/ait-runner") {
+        assert.deepEqual(Array.from(args), ["--version"]);
+        return { stdout: `ait-runner ${wrongBinary ? version : runnerVersion}\n`, status: 0 };
+      }
+      assert.equal(command, "sudo");
+      return { stdout: "", status: 0 };
+    },
+  };
+  const sandbox = vm.createContext({ path, process, parseNativeCliResult,
+    candidateAssetIndexes: new Map(), CHECKSUM_ASSET_NAME: /^[A-Za-z0-9][A-Za-z0-9._@+~-]*$/,
+    readFileSync, existsSync(file) { assert.equal(file, "/usr/bin/ait-runner"); return retainedBinary; },
+    requireRegularFile(file) { assert(lstatSync(file).isFile()); },
+    sha256File(file) { return createHash("sha256").update(readFileSync(file)).digest("hex"); },
+    fail(message) { throw new Error(message); }, aptAcquireBounds: () => [],
+  });
+  vm.runInContext(aptVersionHelpers + aptAssets + aptCommands + aptExactVersion + aptFunction +
+    "\nthis.apt = aptContext; this.exact = exactContextVersion;", sandbox);
+  const run = () => {
+    const installed = sandbox.apt(row, version, recorder, upgrade, frozen ? stage : null, versions);
+    const expectedNames = transition ? [`ait-native_${familyDeb}_${debArch}.deb`, aliasName] : [aliasName];
+    const expectedSelectors = frozen ? expectedNames.map(name => path.join(stage, "assets", name))
+      : transition ? [`ait-native=${familyDeb}`, `ait-runner=${packageDeb}`] : [`ait-runner=${packageDeb}`];
+    assert.deepEqual(commands[0].args, ["apt-get", "install", ...(upgrade && !transition ? ["--only-upgrade"] : []),
+      "--yes", "--no-install-recommends", ...expectedSelectors]);
+    assert.equal(commands[0].label, upgrade ? "APT exact upgrade" : "APT exact install");
+    assert.deepEqual(commands[1].args, ["-W", "-f=${Version}", "ait-runner"]);
+    assert.equal(installed.runner.command, "/usr/bin/ait-runner");
+    sandbox.exact(installed, row, version, recorder, versions);
+    installed.uninstall();
+    assert.deepEqual(commands.at(-2).args, ["apt-get", "remove", "--purge", "--yes", "ait-runner",
+      ...(transition ? ["ait-native"] : [])]);
+    assert.deepEqual(commands.at(-1).args, ["-W", "ait-runner"]);
+  };
+  if (wrongPackage) assert.throws(run, /APT selected 1.2.1 instead of 1.2.2/);
+  else if (wrongBinary) assert.throws(run, /installed ait-runner version differs: expected ait-runner 1.2.1, got ait-runner 1.2.2/);
+  else if (retainedReceipt) assert.throws(run, /APT uninstall retained the package receipt/);
+  else if (retainedBinary) assert.throws(run, /APT transition-alias uninstall retained the bundled runner/);
+  else if (missingAlias) { assert.throws(run, /prepublish candidate asset is not checksummed: ait-runner_1.2.2_/); assert.equal(commands.length, 0); }
+  else if (tamperedAlias) { assert.throws(run, /prepublish candidate asset digest drifted: ait-runner_1.2.2_/); assert.equal(commands.length, 0); }
+  else run();
+}
+for (const architecture of ["x86_64", "arm64"]) {
+  for (const upgrade of [false, true]) for (const frozen of [false, true]) {
+    exerciseApt({ architecture, upgrade, frozen });
+    exerciseApt({ architecture, upgrade, frozen, version: "1.2.2-rc.1" });
+    exerciseApt({ architecture, upgrade, frozen, version: "1.1.1", runnerVersion: "1.1.1" });
+    exerciseApt({ architecture, upgrade, frozen, version: "1.1.0", runnerVersion: "1.1.0", transition: false });
+  }
+  // The oldest standalone package follows its component version, without a
+  // native dependency or transition-alias teardown, even with a mixed map.
+  exerciseApt({ architecture, version: "1.1.0", runnerVersion: "1.0.9", transition: false });
+  for (const failure of ["wrongPackage", "wrongBinary", "retainedReceipt", "retainedBinary", "missingAlias", "tamperedAlias"]) {
+    exerciseApt({ architecture, [failure]: true });
+  }
+}
+console.log(`APT alias package/binary versions, both architectures, install/upgrade, teardown and historical standalone: ${aptVector} vectors passed`);
 
 const nativeCliStart = source.indexOf("function validateExactVersionOutput(");
 const nativeCliReaders = source.slice(nativeCliStart, source.indexOf("function generatedWorkflowCurrent(", nativeCliStart));
@@ -1927,6 +2075,17 @@ RUNTIME_SCOPE_TEST
 config=${temporary_root}/config.json
 status=${temporary_root}/status.json
 version=${family_version}
+core_identity_key=$(node --input-type=module - "${repo_root}/ci/release_runner_dependency.mjs" "${version}" <<'NODE'
+import { pathToFileURL } from "node:url";
+const { isBomCutoverVersion } = await import(pathToFileURL(process.argv[2]));
+process.stdout.write(isBomCutoverVersion(process.argv[3]) ? "commit" : "snapshot");
+NODE
+)
+if [[ "${core_identity_key}" == commit ]]; then
+  core_identity=CMT-123456789ABC
+else
+  core_identity=SNP-123456789ABC
+fi
 python_version=$(jq -er '.components[] | select(.id == "ait-python") | .version' \
   "${repo_root}/ait-release-family.json")
 tag=v${version}
@@ -1935,6 +2094,8 @@ jq -n \
   --arg version "${version}" \
   --arg python_version "${python_version}" \
   --arg channel "${channel}" \
+  --arg identity_key "coordinator_${core_identity_key}" \
+  --arg identity "${core_identity}" \
   --arg tag "${tag}" '
   {
     contract: "ait.release.family.endpoints/v1",
@@ -1944,7 +2105,8 @@ jq -n \
       python_version: $python_version,
       channel: $channel,
       tag: $tag,
-      source_commit: "1111111111111111111111111111111111111111"
+      source_commit: "1111111111111111111111111111111111111111",
+      ($identity_key): $identity
     }
   }
 ' >"${config}"
@@ -2008,7 +2170,8 @@ while IFS= read -r row; do
     --slurpfile release "${release_binding}" \
     --slurpfile row "${row_file}" \
     --slurpfile language "${temporary_root}/language-toolchains.json" \
-    --slurpfile core "${temporary_root}/core-cases.json" '
+    --slurpfile core "${temporary_root}/core-cases.json" \
+    --arg identity_key "core_${core_identity_key}" --arg identity "${core_identity}" '
     ($row[0]) as $r |
     {
       contract: "ait.release.clean-host.phase/v1",
@@ -2031,7 +2194,7 @@ while IFS= read -r row; do
           map({language: ., root: ("/fixture/" + .), snapshot_id: "SNP-123456789ABC",
             toolchains: $language[0][.] })),
           installed_core_cases: { source_commit: $release[0].source_commit,
-            core_snapshot: "SNP-123456789ABC", cli_sha256: ("a" * 64),
+            ($identity_key): $identity, cli_sha256: ("a" * 64),
             server_sha256: ("b" * 64), runner_sha256: ("c" * 64), cases: $core[0] } }
         else {} end)
     }
@@ -2078,6 +2241,24 @@ if [[ "${family_version}" == 1.2.* ]]; then
     --output "${temporary_root}/missing-language.row.json"
   grep -F 'install lacks four exact language repository results' \
     "${temporary_root}/missing-language-observation.stderr" >/dev/null
+  if [[ "${core_identity_key}" == commit ]]; then
+    for condition in missing changed mixed legacy; do
+      jq --arg condition "${condition}" '
+        .observations.installed_core_cases |=
+          if $condition == "missing" then del(.core_commit)
+          elif $condition == "changed" then .core_commit = "CMT-000000000000"
+          elif $condition == "mixed" then .core_snapshot = null
+          else del(.core_commit) | .core_snapshot = "SNP-123456789ABC" end
+      ' "${temporary_root}/${github_row_id}.install.json" >"${temporary_root}/${condition}.core.install.json"
+      expect_failure "${condition}-core-identity" node "${tool}" combine \
+        --matrix "${matrix}" --config "${config}" --status "${status}" \
+        --install "${temporary_root}/${condition}.core.install.json" \
+        --upgrade "${temporary_root}/${github_row_id}.upgrade.json" \
+        --output "${temporary_root}/${condition}.core.row.json"
+      grep -F 'install lacks the original installed Core cases' \
+        "${temporary_root}/${condition}-core-identity.stderr" >/dev/null
+    done
+  fi
 fi
 
 aggregate=${temporary_root}/aggregate

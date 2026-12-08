@@ -40,14 +40,15 @@ jobs:
       - name: Install stable Rust components
         run: rustup update stable --no-self-update && rustup default stable && rustup component add rustfmt clippy
 
-      - name: Check formatting
-        run: cargo fmt --manifest-path rust/Cargo.toml --all -- --check
+      - name: Check Codex and shared Rust scope on Unix
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash ci/run.sh all
 
-      - name: Lint complete Rust workspace
-        run: cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets --all-features --locked -- -D warnings
-
-      - name: Test complete locked Rust workspace
-        run: cargo test --manifest-path rust/Cargo.toml --workspace --all-targets --all-features --locked
+      - name: Check Codex and shared Rust scope on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./ci/run.ps1 -Mode all
 
       - name: Report native CLI identity
         run: cargo run --manifest-path rust/Cargo.toml -p ait-cli --bin ait-cli -- --version

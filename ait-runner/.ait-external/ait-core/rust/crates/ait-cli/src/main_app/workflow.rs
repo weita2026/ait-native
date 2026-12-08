@@ -79,10 +79,6 @@ fn run_workflow(repo: RepoRuntime, command: WorkflowCommand) -> Result<ExitCode,
     }
 }
 
-fn workflow_finish_should_reconcile(apply: bool, guarded: bool) -> bool {
-    apply && !guarded
-}
-
 #[cfg(test)]
 fn read_workflow_expected_identity(
     path: Option<&std::path::Path>,

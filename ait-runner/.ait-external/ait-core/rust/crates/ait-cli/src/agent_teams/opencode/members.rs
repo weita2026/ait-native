@@ -145,6 +145,7 @@ pub(super) fn ensure_with_writer(
         single_team::read(&repo.binary_db_stores::<1>().local_db()).map_err(|e| e.to_string())?;
     let retired = retired_id(&root, index)?;
     if claude_desktop::held(repo, &agents, index)?
+        || gemini::held(repo, &agents, index)?
         || retired
             .as_ref()
             .is_some_and(|id| before.session.is_empty() || id != &before.session)
@@ -223,6 +224,10 @@ pub(super) fn ensure_with_writer(
     super::super::native_authority::with_role_read_lease(repo, 0, &pm, &pm_role, || {
         super::super::native_authority::with_role_read_lease(repo, index, before, role, || {
             let existing = caller.host.session(&id, &root).map_err(native_error)?;
+            let role_model = caller
+                .host
+                .configured_role_model(&root, role.index)
+                .map_err(native_error)?;
             if let Some(info) = &existing {
                 if !had_request {
                     return Err("An existing original session holds this offer; continue activation there, without PM creation".into());
@@ -270,7 +275,12 @@ pub(super) fn ensure_with_writer(
             if existing.is_none() {
                 caller
                     .host
-                    .create_session(&id, saved["title"].as_str().unwrap(), &root)
+                    .create_session(
+                        &id,
+                        saved["title"].as_str().unwrap(),
+                        &root,
+                        role_model.as_ref(),
+                    )
                     .map_err(native_error)?;
             }
             install_role_instructions(repo, index, role, &caller.host, &id)?;

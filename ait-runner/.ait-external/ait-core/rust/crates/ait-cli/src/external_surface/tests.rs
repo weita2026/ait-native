@@ -56,7 +56,10 @@ fn release_materialization_uses_locked_selected_snapshot_instead_of_workspace_co
     assert_eq!(report["locked"], json!(true));
     assert_eq!(report["release_ready"], json!(true));
     assert_eq!(report["summary"]["materialized_count"], json!(1));
-    assert_eq!(report["entries"][0]["snapshot"], json!(snapshot_id));
+    assert_eq!(
+        report["entries"][0]["commit"],
+        json!(crate::commit_identity::public_commit_id(&snapshot_id))
+    );
     assert_eq!(
         std::fs::read_to_string(isolated.path().join(".ait-external/ait-db/db.txt")).unwrap(),
         "alpha\n"
@@ -75,7 +78,7 @@ fn external_status_text_renders_summary_and_entries() {
         "externals": [
             {
                 "name": "ait-db",
-                "snapshot": "SNP-DB-LINKED",
+                "commit": "SNP-DB-LINKED",
                 "materialize_to": ".ait-external/ait-db",
                 "state": "linked",
                 "link_path": "../ait-db"
@@ -335,10 +338,13 @@ fn external_update_materializes_local_snapshot_and_exact_pin_changes() {
 
     assert_eq!(exact["changed_pins"][0]["name"], "ait-db");
     assert_eq!(
-        exact["changed_pins"][0]["previous_snapshot"],
-        first_snapshot
+        exact["changed_pins"][0]["previous_commit"],
+        crate::commit_identity::public_commit_id(&first_snapshot).as_ref()
     );
-    assert_eq!(exact["changed_pins"][0]["new_snapshot"], second_snapshot);
+    assert_eq!(
+        exact["changed_pins"][0]["new_commit"],
+        crate::commit_identity::public_commit_id(&second_snapshot).as_ref()
+    );
     assert_eq!(
         std::fs::read_to_string(repo_root.path().join(".ait-external/ait-db/db.txt")).unwrap(),
         "beta\n"
@@ -346,7 +352,7 @@ fn external_update_materializes_local_snapshot_and_exact_pin_changes() {
     assert!(
         std::fs::read_to_string(repo_root.path().join("ait-external.toml"))
             .unwrap()
-            .contains(&second_snapshot)
+            .contains(crate::commit_identity::public_commit_id(&second_snapshot).as_ref())
     );
 }
 
@@ -517,8 +523,8 @@ fn external_update_locked_ignores_git_submodule_artifacts_on_valid_fixture_repo(
     assert_eq!(locked["lockfile_changed"], false);
     assert_eq!(locked["changed_pins"].as_array().unwrap().len(), 0);
     assert_eq!(
-        locked["materialization"]["entries"][0]["snapshot"],
-        snapshot_id
+        locked["materialization"]["entries"][0]["commit"],
+        crate::commit_identity::public_commit_id(&snapshot_id).as_ref()
     );
     assert_eq!(
         std::fs::read_to_string(repo_root.path().join(".gitmodules")).unwrap(),

@@ -1,0 +1,27 @@
+# Finance and Insurance [plan-ref: industries/finance]
+
+Common terms include finance, insurance, and financial services.
+
+Dispatch follows the project configuration below; Newton (role 0) is an optional coordinator. When only "financial services" is specified, Initial deployment: [7 Business Operations Analyst](../roles/7_Business%20Operations%20Analyst.md) and [53 Compliance and Privacy Specialist](../roles/53_Compliance%20and%20Privacy%20Specialist.md) to analyze operational processes and compliance requirements.
+
+When a specific business line is named, prepare its owner per work order: select 75 for underwriting, 76 for claims examination, or 77 for credit risk. If only "we do insurance" is stated without specifying the work, Newton asks whether to start with underwriting or claims.
+
+| When This Work Occurs | Role to Add |
+|---|---|
+| Financial budget approval and period-close variance disposition | [62 Finance Director](../roles/62_Finance%20Director.md) |
+| Material compliance gaps and remediation decisions | [65 Compliance Manager](../roles/65_Compliance%20Manager.md) |
+| New policy underwriting terms | [75 Insurance Underwriter](../roles/75_Insurance%20Underwriter.md) |
+| Claims examination on existing policies | [76 Claims Examiner](../roles/76_Claims%20Examiner.md) |
+| Loan limit and credit risk assessment | [77 Credit Risk Analyst](../roles/77_Credit%20Risk%20Analyst.md) |
+| Financial analysis | [47 Financial Analyst](../roles/47_Financial%20Analyst.md) |
+| Operational data reconciliation | [26 Data Analyst](../roles/26_Data%20Analyst.md) |
+| Independent quality audit | [30 Quality Auditor](../roles/30_Quality%20Auditor.md) |
+
+## Dispatch and Audit
+
+| Work Type | Primary Owner Role ID | Audit Supervisor Role ID | Dispatch Responsibility |
+|---|---|---|---|
+| Operations analysis | 7 Business Operations Analyst | 6 Operations Manager | Dispatch directly to owner; optional role 0 coordination |
+| Compliance analysis | 53 Compliance and Privacy Specialist | Independent business supervisor named on work order (state role ID) | Dispatch directly to owner; optional role 0 coordination |
+
+Business owners complete work orders locally on their own, and the designated supervisor audits raw results after closeout. The supervisor must hold work-order authority; auditing never substitutes for payment release, production launch, quality release, or statutory sign-off. See [company work-order rules](../company_roles/work-orders.md).

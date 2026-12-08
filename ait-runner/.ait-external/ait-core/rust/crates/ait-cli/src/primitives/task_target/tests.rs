@@ -401,20 +401,23 @@ fn integration_keeps_the_selected_source_frozen_and_preserves_advanced_main() {
 }
 
 #[test]
-fn invalid_and_remote_non_main_admission_do_not_create_work_or_quick_cards() {
+fn invalid_and_remote_non_main_admission_do_not_create_work() {
     let f = Fixture::new();
     let before = task_list(&f.repo, true, None).unwrap();
     for target in ["missing", "", " A", "A "] {
         assert!(resolve_task_admission_target_line(&f.repo, Some(target), true).is_err());
     }
-    let result = task_quick_with_target_and_edit_root_and_progress(
+    let result = crate::binding_services::start_task_with_target(
         &f.repo,
-        Some("Refuse remote branch"),
-        "Use the supported package route",
-        false,
-        Some("origin"),
+        &crate::binding_services::TaskStartRequest {
+            title: None,
+            source: Some("docs/sprints/never.md#never/task".into()),
+            intent: "Use the supported package route".into(),
+            local: false,
+            remote_name: Some("origin".into()),
+            edit_root: None,
+        },
         Some("A"),
-        None,
         None,
     );
     assert!(result
@@ -424,6 +427,6 @@ fn invalid_and_remote_non_main_admission_do_not_create_work_or_quick_cards() {
     assert!(!f
         .repo
         .authoritative_repo_root()
-        .join("docs/sprints/quick-refuse-remote-branch.md")
+        .join("docs/sprints/never.md")
         .exists());
 }

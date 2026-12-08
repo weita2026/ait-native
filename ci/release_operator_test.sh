@@ -731,6 +731,9 @@ jq -e '
   .contract == "ait.release.operator.receipt-binding/v2" and
   .status == "ready_for_pre_tag_qualification" and
   .release.id == "REL-FAM-0123456789ABCDEF" and
+  .release.coordinator_commit == "CMT-ABCDEF123456" and
+  (.release | has("coordinator_snapshot") | not) and
+  .candidate_authority.record.release.coordinator_commit == .release.coordinator_commit and
   .source_dossier.workflow_run_id == 101 and
   .source_dossier.artifact_id == 201 and
   .candidate_authority.record.status == "ready_for_pre_tag_clean_host" and
@@ -901,7 +904,9 @@ for ordinal in $(seq 1 32); do
 done
 cp "${candidate_status}" \
   "${aggregate_root}/ait-release.prepublish-candidate.json"
-candidate_artifact_digest=sha256:6666666666666666666666666666666666666666666666666666666666666666
+candidate_zip=${temporary_root}/candidate-fixture.zip
+(cd "${candidate_root}" && zip -q -r "${candidate_zip}" .)
+candidate_artifact_digest="sha256:$(sha256_file "${candidate_zip}")"
 jq -S -n \
   --arg release_id REL-FAM-0123456789ABCDEF \
   --arg artifact_digest "${candidate_artifact_digest}" \
@@ -928,6 +933,8 @@ jq -S -n \
   }
 ' >"${aggregate_root}/ait-release.clean-host-status.json"
 write_inventory "${aggregate_root}" SHA256SUMS
+aggregate_zip=${temporary_root}/aggregate-fixture.zip
+(cd "${aggregate_root}" && zip -q -r "${aggregate_zip}" .)
 
 candidate_run=${temporary_root}/candidate-run.json
 candidate_artifact=${temporary_root}/candidate-artifact.json
@@ -950,10 +957,10 @@ jq -S -n --arg digest "${candidate_artifact_digest}" '{
   expired: false,
   workflow_run: {id: 104}
 }' >"${candidate_artifact}"
-jq -S -n '{
+jq -S -n --arg digest "sha256:$(sha256_file "${aggregate_zip}")" '{
   id: 205,
   name: "ait-pre-tag-clean-host-REL-FAM-0123456789ABCDEF",
-  digest: "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+  digest: $digest,
   expired: false,
   workflow_run: {id: 104}
 }' >"${aggregate_artifact}"
@@ -978,6 +985,72 @@ jq -e '
   ([.mutation[]] | all(. == false))
 ' "${candidate_binding}" >/dev/null
 
+if [[ -f ${repo_root}/ci/release_web_applicability.mjs ]]; then
+  node --input-type=module - "${repo_root}" "${temporary_root}" "${source_root}" "${receipts}" <<'REVIEWED_CACHES'
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+const [root, temporary, source, receipts] = process.argv.slice(2);
+const { runReceiptTransaction, digest } = await import(pathToFileURL(path.join(root, 'ci/release_receipt_transaction.mjs')).href);
+const { verifyQualificationCache } = await import(pathToFileURL(path.join(root, 'ci/release_web_applicability.mjs')).href);
+const read = file => JSON.parse(readFileSync(file, 'utf8'));
+const write = (file, value) => writeFileSync(file, JSON.stringify(value) + '\n');
+const sha = file => createHash('sha256').update(readFileSync(file)).digest('hex');
+const test = path.join(temporary, 'reviewed-cache-test'), original = path.join(test, 'records');
+const records = path.join(test, 'successor-e-103-1');
+for (const directory of [original, records, path.join(test, 'bin')]) mkdirSync(directory, { recursive: true });
+const planFile = path.join(records, 'conductor-plan.json'), stateFile = path.join(records, 'conductor-state.json');
+const repository = read(receipts).release.repository;
+const run = { ...read(path.join(temporary, 'candidate-run.json')), head_branch: 'main', repository: { full_name: repository },
+  html_url: `https://github.com/${repository}/actions/runs/104` };
+write(path.join(test, 'run.json'), run);
+const artifacts = ['candidate', 'aggregate'].map(kind => {
+  const artifact = read(path.join(temporary, `${kind}-artifact.json`));
+  return { ...artifact, workflow_run: { ...artifact.workflow_run, head_sha: run.head_sha } };
+});
+write(path.join(test, 'artifacts.json'), { artifacts });
+writeFileSync(path.join(test, 'bin', 'gh'), `#!/usr/bin/env bash
+set -eu
+case "$*" in
+  "auth status") exit 0 ;;
+  "api repos/${repository}/actions/runs/104") cat "$CACHE_TEST/run.json" ;;
+  "api --paginate repos/${repository}/actions/runs/104/artifacts?per_page=100") cat "$CACHE_TEST/artifacts.json" ;;
+  *"/actions/artifacts/204/zip") echo candidate >> "$CACHE_TEST/downloads"; cat "$CACHE_FIXTURES/candidate-fixture.zip" ;;
+  *"/actions/artifacts/205/zip") echo aggregate >> "$CACHE_TEST/downloads"; cat "$CACHE_FIXTURES/aggregate-fixture.zip" ;;
+  *) exit 66 ;;
+esac
+`, { mode: 0o700 });
+const actionId = 'qualify-frozen-candidate', reviewer = '11111111-2222-3333-4444-555555555555';
+const outputs = ['candidate.json', 'candidate-cache', 'aggregate-cache'].map(file => path.join(records, file));
+const workflow = { id: actionId, repository, workflow: 'ait-release-pre-tag-qualification.yml', head_sha: run.head_sha, head_branch: 'main' };
+write(planFile, { records_root: records, source: { control_files: {}, reviewed_control: { original_records_root: original,
+  reviewer_session: reviewer, head: run.head_sha, receipts: { run: 103, attempt: 1 } } }, phases: [{ actions: [workflow] }] });
+const context = { action: workflow, plan_sha256: sha(planFile), release: { version: '1.2.3-rc.5' }, replacements: { '{run_id}': 104 } };
+write(stateFile, { plan_sha256: context.plan_sha256, ci_result_owner: { reviewer_session: reviewer },
+  phases: [{ actions: [{ id: actionId, head_sha: run.head_sha, run_id: 104, run_attempt: 1 }] }],
+  ci_result_handoffs: { [actionId]: { dispatch: { phase: 'bound', run_id: 104, attempt: 1,
+    identity: { head_sha: run.head_sha, record: receipts, record_sha256: sha(receipts) } } } } });
+Object.assign(process.env, { CACHE_TEST: test, CACHE_FIXTURES: temporary, PATH: `${test}/bin:${process.env.PATH}` });
+const command = { cwd: source, outputs, argv: ['env', `AIT_RELEASE_CI_PLAN=${planFile}`, `AIT_RELEASE_CI_STATE=${stateFile}`,
+  path.join(root, 'ci/release_operator.sh'), 'bind-candidate', '--source-root', source, '--receipts', receipts,
+  '--run-id', '{run_id}', '--output', outputs[0], '--candidate-root', outputs[1], '--aggregate-root', outputs[2]] };
+const output = path.join(records, 'bind.log');
+const result = runReceiptTransaction(records, actionId, context, command, context.replacements, output);
+assert.equal(result.status, 0, readFileSync(output, 'utf8'));
+const bound = read(outputs[0]);
+assert.notEqual(bound.release.source_commit, bound.qualification.workflow_control_commit);
+verifyQualificationCache(outputs[1], bound, 'distribution', repository, workflow.head_sha);
+verifyQualificationCache(outputs[2], bound, 'aggregate', repository, workflow.head_sha);
+const saved = outputs.map(digest);
+const recovery = runReceiptTransaction(records, actionId, context, command, context.replacements, output);
+assert.equal(recovery.status, 0);
+assert.deepEqual(outputs.map(digest), saved);
+assert.equal(readFileSync(path.join(test, 'downloads'), 'utf8'), 'candidate\naggregate\n');
+REVIEWED_CACHES
+fi
+
 expect_failure authorize-before-tag "${operator}" authorize \
   --source-root "${source_root}" \
   --candidate "${candidate_binding}" \
@@ -997,6 +1070,8 @@ jq -e '
   .tag == {created: true, verified: true, annotated: true} and
   .qualification.clean_host_rows == 32 and
   .protected_dispatch.inputs.qualification_run_id == "104" and
+  .protected_dispatch.inputs.coordinator_commit == "CMT-ABCDEF123456" and
+  (.protected_dispatch.inputs | has("coordinator_snapshot") | not) and
   .protected_dispatch.requested == false and
   ([.mutation[]] | all(. == false))
 ' "${tag_binding}" >/dev/null
@@ -1037,7 +1112,7 @@ jq -n \
     version: $r.release.version,
     channel: $r.release.channel,
     tag: $r.release.tag,
-    snapshot_id: $r.release.coordinator_snapshot,
+    commit_id: $r.release.coordinator_commit,
     public_source: {
       repository: $r.release.repository,
       git_commit: $r.release.source_commit,

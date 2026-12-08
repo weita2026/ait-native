@@ -1,3 +1,5 @@
+#[path = "support/cli_binary.rs"]
+mod cli_binary;
 #[path = "support/cli_result.rs"]
 mod cli_result_contract;
 #[path = "support/native_home.rs"]
@@ -12,7 +14,7 @@ use std::process::Command;
 use tempfile::TempDir;
 
 fn cargo_bin() -> Command {
-    let mut c = Command::cargo_bin("ait-cli").unwrap();
+    let mut c = Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")));
     c.env("CODEX_HOME", native_home::path());
     c
 }
@@ -27,6 +29,7 @@ fn write_file(path: &Path, content: &str) {
 
 fn output_json(command: &mut Command) -> JsonValue {
     let output = command.output().unwrap();
+    cli_binary::capture(command, &output);
     assert!(
         output.status.success(),
         "command failed\nstdout:\n{}\nstderr:\n{}",

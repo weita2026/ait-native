@@ -19,26 +19,110 @@ impl ExternalManifest {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternalDeclaration {
     pub name: String,
     pub repo_name: String,
     pub repository_index: u32,
     pub remote: String,
     pub line: String,
-    #[serde(
-        deserialize_with = "crate::commit_identity::deserialize_native_commit_id",
-        serialize_with = "crate::commit_identity::serialize_native_commit_id"
-    )]
     pub snapshot: String,
     pub materialize_to: String,
     pub license: String,
-
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-
-    #[serde(default, skip_serializing_if = "ExternalBindingSet::is_empty")]
     pub bindings: ExternalBindingSet,
+}
+
+#[derive(Serialize)]
+struct ExternalDeclarationWire<'a> {
+    name: &'a str,
+    repo_name: &'a str,
+    repository_index: u32,
+    remote: &'a str,
+    branch: &'a str,
+    #[serde(serialize_with = "crate::commit_identity::serialize_public_commit_id")]
+    commit: &'a str,
+    materialize_to: &'a str,
+    license: &'a str,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: &'a Option<String>,
+    #[serde(default, skip_serializing_if = "ExternalBindingSet::is_empty")]
+    bindings: &'a ExternalBindingSet,
+}
+
+#[derive(Deserialize)]
+struct ExternalDeclarationRaw {
+    name: String,
+    repo_name: String,
+    repository_index: u32,
+    remote: String,
+    #[serde(default)]
+    branch: Option<String>,
+    #[serde(default)]
+    line: Option<String>,
+    #[serde(default)]
+    commit: Option<String>,
+    #[serde(default)]
+    snapshot: Option<String>,
+    materialize_to: String,
+    license: String,
+    #[serde(default)]
+    version: Option<String>,
+    #[serde(default)]
+    bindings: ExternalBindingSet,
+}
+
+impl Serialize for ExternalDeclaration {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        ExternalDeclarationWire {
+            name: &self.name,
+            repo_name: &self.repo_name,
+            repository_index: self.repository_index,
+            remote: &self.remote,
+            branch: &self.line,
+            commit: &self.snapshot,
+            materialize_to: &self.materialize_to,
+            license: &self.license,
+            version: &self.version,
+            bindings: &self.bindings,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ExternalDeclaration {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = ExternalDeclarationRaw::deserialize(deserializer)?;
+        let context = format!("external {:?}", raw.name);
+        let line = crate::commit_identity::resolve_branch_fields(&context, raw.branch, raw.line)
+            .map_err(serde::de::Error::custom)?;
+        let snapshot = crate::commit_identity::resolve_commit_fields(
+            &context,
+            raw.commit,
+            raw.snapshot,
+            "commit",
+            "snapshot",
+        )
+        .map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            name: raw.name,
+            repo_name: raw.repo_name,
+            repository_index: raw.repository_index,
+            remote: raw.remote,
+            line,
+            snapshot,
+            materialize_to: raw.materialize_to,
+            license: raw.license,
+            version: raw.version,
+            bindings: raw.bindings,
+        })
+    }
 }
 
 impl ExternalDeclaration {
@@ -49,10 +133,10 @@ impl ExternalDeclaration {
             external_field(&self.name, "repo_name").as_str(),
         )?;
         require_non_empty(&self.remote, external_field(&self.name, "remote").as_str())?;
-        require_non_empty(&self.line, external_field(&self.name, "line").as_str())?;
+        require_non_empty(&self.line, external_field(&self.name, "branch").as_str())?;
         require_non_empty(
             &self.snapshot,
-            external_field(&self.name, "snapshot").as_str(),
+            external_field(&self.name, "commit").as_str(),
         )?;
         require_non_empty(
             &self.materialize_to,

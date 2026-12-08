@@ -1170,12 +1170,7 @@ fn native_remote_task_start_from_uses_one_atomic_mutation_and_no_legacy_posts() 
         payload["plan_source"]["transport_contract"],
         "task-start-atomic/v2"
     );
-    assert!(payload["phase_timings_ms"]["atomic_remote_start"]
-        .as_f64()
-        .is_some());
-    assert!(payload["phase_timings_ms"]["worktree_bootstrap"]
-        .as_f64()
-        .is_some());
+    assert!(payload.get("phase_timings_ms").is_none());
 
     let replay = json_output(
         root,
@@ -1559,10 +1554,8 @@ fn native_task_start_uses_remote_task_payload_contract() {
     assert_eq!(
         payload_keys,
         vec![
-            "automatic_reconciliation",
             "intent",
             "next_action",
-            "phase_timings_ms",
             "plan_backed_markdown",
             "published_task_id",
             "repo_name",
@@ -1571,18 +1564,8 @@ fn native_task_start_uses_remote_task_payload_contract() {
             "worktree",
         ]
     );
-    assert_eq!(
-        payload["automatic_reconciliation"]["automatic_trigger"]["contract"],
-        json!("workflow-automatic-reconciliation/v1")
-    );
-    assert_eq!(
-        payload["automatic_reconciliation"]["automatic_trigger"]["trigger"],
-        json!("pre_task_start")
-    );
-    assert_eq!(
-        payload["automatic_reconciliation"]["safe_only"],
-        json!(true)
-    );
+    assert!(payload.get("automatic_reconciliation").is_none());
+    assert!(reconciliation_state_bytes(root).is_empty());
 
     handle.join().unwrap();
     let logged = log.lock().unwrap().clone();
@@ -1725,10 +1708,7 @@ fn native_task_start_ignores_disjoint_server_seed_root() {
         payload["worktree"]["main_seed"]["seed_commit_id"].as_str(),
         Some(public_id(&(server_seed_snapshot_id)).as_str())
     );
-    assert!(payload
-        .pointer("/phase_timings_ms/worktree_bootstrap")
-        .and_then(JsonValue::as_f64)
-        .is_some());
+    assert!(payload.get("phase_timings_ms").is_none());
     let worktree = PathBuf::from(payload["worktree"]["open_path"].as_str().unwrap());
     let projected_cargo_config = fs::read_to_string(worktree.join(".cargo/config.toml")).unwrap();
     assert!(projected_cargo_config

@@ -666,8 +666,8 @@ fn external_lockfile_locked_check_reports_mismatched_source_index_and_snapshot()
     assert_eq!(repository_index.to_json_value()["lock_value"], "99");
     let snapshot = drifts
         .iter()
-        .find(|drift| drift.field.as_deref() == Some("snapshot"))
-        .expect("snapshot drift");
+        .find(|drift| drift.field.as_deref() == Some("commit"))
+        .expect("commit drift");
     assert_eq!(snapshot.kind, ExternalLockDriftKind::Mismatch);
     assert_eq!(
         snapshot.to_json_value()["manifest_value"],
@@ -708,8 +708,8 @@ fn external_release_closure_metadata_treats_version_labels_as_metadata_only() {
         relabeled_metadata["canonical_snapshots"]
     );
     assert_eq!(
-        original_metadata["version_labels"][0]["snapshot"],
-        relabeled_metadata["version_labels"][0]["snapshot"]
+        original_metadata["version_labels"][0]["commit"],
+        relabeled_metadata["version_labels"][0]["commit"]
     );
     assert_ne!(
         original_metadata["version_labels"][0]["version"],
@@ -1049,7 +1049,8 @@ fn external_materializer_marker_json_writes_pretty_shape_without_trailing_newlin
     assert_eq!(payload["format"], EXTERNAL_MATERIALIZER_MARKER_FORMAT);
     assert_eq!(payload["version"], EXTERNAL_MATERIALIZER_MARKER_VERSION);
     assert_eq!(payload["repository_index"], 0);
-    assert_eq!(payload["snapshot"], "SNP-DB-DIRECT");
+    assert_eq!(payload["branch"], "main");
+    assert_eq!(payload["commit"], "SNP-DB-DIRECT");
     assert_eq!(payload["files"][0]["path"], "AIT_EXTERNAL_SNAPSHOT");
     let marker = marker_json.read_marker(&writes[0].0).unwrap();
     let ExternalMaterializerMarkerRecord::V3(marker) = marker else {
@@ -2822,7 +2823,8 @@ fn external_update_contract_fixture_plain_update_does_not_float_to_latest() {
     assert_eq!(payload["mode"], "locked");
     assert_eq!(payload["locked"], true);
     assert_eq!(payload["changed_pins"].as_array().unwrap().len(), 0);
-    assert_eq!(payload["materialized"][0]["snapshot"], "SNP-DB-RECURSIVE");
+    assert_eq!(payload["materialized"][0]["branch"], "main");
+    assert_eq!(payload["materialized"][0]["commit"], "SNP-DB-RECURSIVE");
     assert_eq!(payload["materialized"][0]["repository_index"], 11);
 }
 
@@ -3241,6 +3243,143 @@ fn external_error_exposes_structured_json_payload() {
     assert_eq!(err.code(), "external_manifest_parse");
     assert_eq!(json["code"], "external_manifest_parse");
     assert_eq!(json["message"], "invalid manifest");
+}
+
+#[test]
+fn external_canonical_cmt_branch_round_trips_omit_version_and_reject_conflicts() {
+    let manifest_toml = r#"
+[[external]]
+name = "ait-db"
+repo_name = "ait-db"
+repository_index = 11
+remote = "origin"
+branch = "main"
+commit = "CMT-0123456789AB"
+materialize_to = ".ait-external/ait-db"
+license = "Apache-2.0"
+"#;
+    let parsed_manifest = TomlExternalManifestCodec
+        .parse_manifest(manifest_toml.as_bytes())
+        .unwrap();
+    assert_eq!(parsed_manifest.externals[0].line, "main");
+    assert_eq!(parsed_manifest.externals[0].snapshot, "SNP-0123456789AB");
+    assert_eq!(parsed_manifest.externals[0].version, None);
+    let rendered_manifest = String::from_utf8(
+        TomlExternalManifestCodec
+            .render_manifest(&parsed_manifest)
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(rendered_manifest.contains("branch = \"main\""));
+    assert!(rendered_manifest.contains("commit = \"CMT-0123456789AB\""));
+    assert!(!rendered_manifest.contains("version"));
+    assert!(!rendered_manifest.contains("line ="));
+    assert!(!rendered_manifest.contains("snapshot ="));
+
+    let lockfile = ExternalLockfile::direct_manifest_lock(&parsed_manifest).unwrap();
+    let lock_json = lockfile.to_json_value();
+    assert_eq!(lock_json["nodes"][0]["branch"], "main");
+    assert_eq!(lock_json["nodes"][0]["commit"], "CMT-0123456789AB");
+    assert!(lock_json["nodes"][0].get("version").is_none());
+    let rendered_lock =
+        String::from_utf8(TomlExternalLockCodec.render_lockfile(&lockfile).unwrap()).unwrap();
+    assert!(rendered_lock.contains("branch = \"main\""));
+    assert!(rendered_lock.contains("commit = \"CMT-0123456789AB\""));
+    assert!(!rendered_lock.contains("version"));
+    assert!(!rendered_lock.contains("SNP-0123456789AB"));
+    assert_eq!(
+        TomlExternalLockCodec
+            .parse_lockfile(rendered_lock.as_bytes())
+            .unwrap(),
+        lockfile
+    );
+
+    let legacy_manifest = TomlExternalManifestCodec
+        .parse_manifest(
+            br#"
+[[external]]
+name = "ait-runner"
+repo_name = "ait-runner"
+repository_index = 2
+remote = "origin"
+line = "main"
+snapshot = "SNP-07089820A954"
+materialize_to = ".ait-external/ait-runner"
+license = "MIT"
+version = "1.2.1"
+"#,
+        )
+        .unwrap();
+    assert_eq!(legacy_manifest.externals[0].snapshot, "SNP-07089820A954");
+    assert_eq!(
+        legacy_manifest.externals[0].version.as_deref(),
+        Some("1.2.1")
+    );
+    let rendered_legacy_upgrade = String::from_utf8(
+        TomlExternalManifestCodec
+            .render_manifest(&legacy_manifest)
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(rendered_legacy_upgrade.contains("branch = \"main\""));
+    assert!(rendered_legacy_upgrade.contains("commit = \"CMT-07089820A954\""));
+    assert!(!rendered_legacy_upgrade.contains("SNP-07089820A954"));
+
+    for conflicting in [
+        r#"
+[[external]]
+name = "ait-db"
+repo_name = "ait-db"
+repository_index = 11
+remote = "origin"
+branch = "main"
+line = "release"
+commit = "CMT-0123456789AB"
+materialize_to = ".ait-external/ait-db"
+license = "Apache-2.0"
+"#,
+        r#"
+[[external]]
+name = "ait-db"
+repo_name = "ait-db"
+repository_index = 11
+remote = "origin"
+branch = "main"
+commit = "CMT-0123456789AB"
+snapshot = "SNP-AAAAAAAAAAAA"
+materialize_to = ".ait-external/ait-db"
+license = "Apache-2.0"
+"#,
+    ] {
+        assert!(TomlExternalManifestCodec
+            .parse_manifest(conflicting.as_bytes())
+            .is_err());
+    }
+
+    let marker_store = FakeExternalMaterializerMarkerFileIoStore::default();
+    let marker_path = PathBuf::from("/repo/.ait-external/ait-db/.ait-external-marker.json");
+    marker_store.insert_file(
+        marker_path.clone(),
+        r#"{"format":"ait.external.materialized","version":3,"name":"ait-db","repo_name":"ait-db","repository_index":11,"remote":"origin","branch":"main","line":"other","commit":"CMT-0123456789AB","parent_path":"","materialize_to":".ait-external/ait-db","files":[]}"#,
+    );
+    assert!(ExternalMaterializerMarkerJson::new(&marker_store)
+        .read_marker(&marker_path)
+        .is_err());
+    marker_store.insert_file(
+        marker_path.clone(),
+        r#"{"format":"ait.external.materialized","version":3,"name":"ait-db","repo_name":"ait-db","repository_index":11,"remote":"origin","line":"main","commit":"CMT-0123456789AB","snapshot":"SNP-AAAAAAAAAAAA","parent_path":"","materialize_to":".ait-external/ait-db","files":[]}"#,
+    );
+    assert!(ExternalMaterializerMarkerJson::new(&marker_store)
+        .read_marker(&marker_path)
+        .is_err());
+    marker_store.insert_file(
+        marker_path.clone(),
+        r#"{"format":"ait.external.materialized","version":3,"name":"ait-db","repo_name":"ait-db","repository_index":11,"remote":"origin","line":"main","snapshot":"SNP-0123456789AB","parent_path":"","materialize_to":".ait-external/ait-db","files":[]}"#,
+    );
+    let legacy_marker = ExternalMaterializerMarkerJson::new(&marker_store)
+        .read_marker(&marker_path)
+        .unwrap();
+    assert_eq!(legacy_marker.snapshot(), Some("SNP-0123456789AB"));
 }
 
 mod recursive_ownership;

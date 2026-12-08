@@ -236,7 +236,7 @@ ait config set --industry <1..8>     # 跨產業 agent 團隊模板（0 = 預設
 <details>
 <summary>從原始碼建置</summary>
 
-原始碼目標：**v1.2.2**（`ait-monorepo-source.json` 記錄確切匯出元件版本）。
+原始碼目標：**v1.2.1**（`ait-monorepo-source.json` 記錄確切匯出元件版本）。
 
 ```sh
 # macOS / Linux

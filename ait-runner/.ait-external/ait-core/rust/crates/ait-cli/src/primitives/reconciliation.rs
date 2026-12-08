@@ -6,8 +6,7 @@ const MAX_RECONCILIATION_LIMIT: usize = 10_000;
 
 mod apply;
 pub use apply::{
-    workflow_reconcile_apply, workflow_reconcile_automatic,
-    workflow_reconcile_automatic_best_effort, workflow_reconciliation_cached_summary,
+    workflow_reconcile_apply, workflow_reconcile_automatic, workflow_reconciliation_cached_summary,
     AutomaticReconciliationScope, AutomaticReconciliationTrigger,
 };
 

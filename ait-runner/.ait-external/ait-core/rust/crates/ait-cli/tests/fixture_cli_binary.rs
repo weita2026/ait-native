@@ -55,7 +55,7 @@ fn cli_selection_probe() {
             "selected={}",
             cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")).display()
         );
-        let output = workflow_process::cli(&root, &["init", "--json"], None);
+        let output = workflow_process::cli(&root, &["init"], None);
         assert!(
             output.status.success(),
             "{}",

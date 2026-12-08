@@ -727,11 +727,6 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         policy: ExitPolicy::NativeResult,
     },
     CommandDescriptor {
-        id: CliCommandId::TaskQuick,
-        native_producer: "operations::task_quick",
-        policy: ExitPolicy::NativeResult,
-    },
-    CommandDescriptor {
         id: CliCommandId::TaskShow,
         native_producer: "repository::task_workflow_task_show",
         policy: ExitPolicy::NativeResult,

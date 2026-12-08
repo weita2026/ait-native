@@ -1,10 +1,12 @@
+#[path = "support/cli_binary.rs"]
+mod cli_binary;
 #[path = "support/cli_result.rs"]
 mod cli_result_contract;
 use assert_cmd::Command;
 use serde_json::Value;
 
 fn command_in(root: &std::path::Path) -> Command {
-    let mut command = Command::cargo_bin("ait-cli").expect("ait-cli build artifact");
+    let mut command = Command::new(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")));
     command.current_dir(root);
     command
 }

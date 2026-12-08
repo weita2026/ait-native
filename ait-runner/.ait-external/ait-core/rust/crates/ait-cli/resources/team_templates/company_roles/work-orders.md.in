@@ -1,0 +1,25 @@
+# Company work orders and audit [plan-ref: company-roles/work-orders]
+
+Accept business work through the dispatch route in the synced repository industry profile. The dispatcher can be the user, an assigned member or optional Newton. Name an authorized supervisor who is independent of the owner. Use the effective repository role and work-order documents; packaged templates supply initial content.
+
+## Owner completion
+
+Confirm the business result, acceptance evidence, recipient and audit supervisor. Follow the effective commands in AGENTS.md (CLAUDE.md for Claude), and work in the returned Task edit root. Use your actual session and native binding to capture a verifiable result CMT, then execute local Task finish yourself. Retain the original result. Return the actual Task, result CMT and native finish outcome. If a command refuses, report its precise reason. Do not impersonate another actor or bypass native checks.
+
+Local completion means the result was saved and applied. Equipment readiness, payment authorization, quality release and statutory approval remain separate business decisions. Keep missing evidence pending. Never fabricate evidence or execute an unauthorized transaction to complete a Task.
+
+## Supervisor audit
+
+After owner finish, read the source repository, Task, exact result CMT and evidence. Under your own authorized identity, create a separate audit Task, capture its audit CMT and finish it locally. Record the exact revision checked, acceptance or findings, required corrections and responsible owner. If a source, actor or evidence cannot be verified, mark that relationship unknown or pending. A name typed into an artifact is not native actor attribution.
+
+Do not execute finish for the business owner. Retain disputed results and findings. Corrections use linked work naming the original Task, result CMT and finding. Audit the exact correction revision and retain a subsequent disposition. Never erase the original result or audit.
+
+Software code changes retain the independent Developer/Reviewer path: the Developer submits the candidate and the native Reviewer reviews and finishes it. A business supervisor must not impersonate code Reviewer role 2. Business audit grants no payment, quality-release or statutory approval authority.
+
+## Server delivery
+
+Local completion, business audit and Server receipt are distinct states. The next eligible batch includes every locally completed result awaiting delivery, including pending audit, disputed and awaiting-correction results. Keep each business disposition visible. Deliver later audit decisions and corrections in subsequent batches, referencing the original Task and exact result CMT.
+
+Use supported native batch, retry and remote readback commands. Reconcile the original batch before retrying an uncertain acknowledgment. Server receipt proves delivery, not audit acceptance. `ait workflow reconcile --scheduled --apply` performs one bounded recovery pass. It supplies neither a timer nor first submission. Do not claim scheduled delivery before verifying the actual host timer and native submission.
+
+After cleanup, restart or a fresh client, verify each source contribution, attributable owner and supervisor, checked revision, correction and delivering batch. If supported reads cannot establish an association, keep it unknown and report the gap. Batch-wide Review, self-declared names and local caches cannot replace that proof.

@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { PUBLIC_QUALIFICATION_ACTION, prepareResultHandoff, readHostedRun, inspectHostedResult, deliverHostedResult, resolveActionBindings } from "./release_ci_result.mjs";
 import { enterOperation } from "./release_operation_owner.mjs";
+import { verifyReviewedControlDispatch, verifyReviewedControlLocation } from "./release_reviewed_control.mjs";
 
 function fail(message, code = 65) {
   process.stderr.write(`${message}\n`);
@@ -141,6 +142,7 @@ try {
   const plan = regularJson(planPath);
   if (plan.contract !== "ait.release.conductor-plan/v1" || !path.isAbsolute(plan.records_root ?? "") ||
       !path.resolve(statePath).startsWith(path.resolve(plan.records_root) + path.sep)) throw new Error("dispatch operation context is invalid");
+  verifyReviewedControlLocation(plan, planPath, statePath);
   await enterOperation(plan.records_root);
   const planSha = hash(planPath);
   for (const [file, sha] of Object.entries(plan.source?.control_files ?? {})) {
@@ -189,6 +191,7 @@ try {
   if (options["--readback"] === "true" && (!current.run_id || !state.ci_result_owner?.reviewer_session)) {
     throw new Error("notification recovery requires the original recorded dispatch/Reviewer; no caller-selected run is accepted");
   }
+  verifyReviewedControlDispatch(plan, state, action, current, record, owner);
   {
     let dispatchedNow = false;
     const save = () => {
@@ -230,7 +233,7 @@ try {
       if (ids.size !== 1) throw new Error("original dispatch acknowledgement has no unique run; preserve the intent/log and do not dispatch again");
       runId = [...ids][0];
     }
-    const run = readHostedRun(action, runId, head, originalAttempt ?? (qualification ? 1 : undefined));
+    const run = readHostedRun(action, runId, head, originalAttempt ?? (qualification || plan.source?.reviewed_control ? 1 : undefined));
     if (current.status !== "complete") Object.assign(current, { run_id: runId, run_attempt: run.run_attempt, head_sha: head });
     if (current.status !== "complete") current.status = "dispatched";
     recordState.dispatch ??= { identity };

@@ -64,7 +64,6 @@ facade!(cli_branch_delete, BranchDeleteRequest, BranchDelete);
 facade!(cli_branch_merge, BranchMergeRequest, BranchMerge);
 facade!(cli_branch_cleanup, BranchCleanupRequest, BranchCleanup);
 facade!(cli_task_start, TaskStartRequest, TaskStart);
-facade!(cli_task_quick, TaskQuickRequest, TaskQuick);
 facade!(cli_task_list, TaskListRequest, TaskList);
 facade!(cli_task_show, TaskReferenceRequest, TaskShow);
 facade!(cli_task_audit, TaskReferenceRequest, TaskAudit);
