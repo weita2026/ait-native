@@ -2383,7 +2383,9 @@ async function configureApt(config, root, recorder, suite = config.endpoints.apt
 
 function aptContext(row, version, recorder, upgrade = false, candidateStage = null, componentVersions = null) {
   const packageName = row.lifecycle === "standalone-runner" ? "ait-runner" : "ait-native";
-  const packageVersion = packageName === "ait-runner"
+  // The dependency-only Runner alias shares the family package version. Its
+  // bundled executable is checked separately against the component version.
+  const packageVersion = packageName === "ait-runner" && !runnerBundleVersion(version)
     ? (typeof componentVersions?.["ait-runner"] === "string" && componentVersions["ait-runner"]
       ? componentVersions["ait-runner"].replace(/rc([1-9]\d*)$/, "-rc.$1")
       : version)
