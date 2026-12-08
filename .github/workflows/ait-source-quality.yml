@@ -1,148 +1,148 @@
 name: AIT source quality
+run-name: SDK CI isolation preflight for 1.2.2
 
 on:
-  pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
-      diagnostic_reuse_r4_unix_runner:
-        description: '1.2.1 diagnostic batch only: validate retained R4 Unix Runner results'
+      diagnostic_affected_consumers:
+        description: Leave disabled for the SDK isolation preflight
         type: boolean
-        required: false
         default: false
-      diagnostic_windows_batch:
-        description: '1.2.1 diagnostic only: fixed Core probes, exact Runner case and strict Clippy'
-        type: boolean
-        required: false
-        default: false
-      diagnostic_runner_windows_verify:
-        description: '1.2.1 verification only: exact corrected Windows Runner legacy case'
-        type: boolean
-        required: false
-        default: false
-      diagnostic_affected_windows_verify:
-        description: '1.2.1 verification only: reviewed Core affected union and exact Runner case'
-        type: boolean
-        required: false
-        default: false
+      coordinator_snapshot:
+        description: Independently reviewed AIT control commit
+        required: true
+        type: string
 
 permissions:
   contents: read
   actions: read
 
 concurrency:
-  group: source-quality-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: sdk-isolation-preflight-${{ github.sha }}
+  cancel-in-progress: false
 
 jobs:
-  locked-rust:
-    if: ${{ !(github.event_name == 'workflow_dispatch' && (inputs.diagnostic_windows_batch || inputs.diagnostic_runner_windows_verify || inputs.diagnostic_affected_windows_verify)) }}
-    name: Locked Core and Runner / ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, macos-14, windows-2025]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 120
+  sdk-isolation-preflight:
+    name: Initialize isolated SDK CI environment
+    runs-on: macos-15
+    timeout-minutes: 12
     steps:
-      - name: Check out the tested source
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
           persist-credentials: false
-      - name: Install pinned Rust with quality components
-        shell: bash
-        run: |
-          set -euo pipefail
-          toolchain=$(node -p 'JSON.parse(require("fs").readFileSync("ci/native_bootstrap_matrix.json", "utf8")).rust_toolchain')
-          rustup toolchain install "${toolchain}" --profile minimal --component rustfmt,clippy
-          rustup default "${toolchain}"
-      - name: Core gates (Unix)
-        id: core_unix
-        if: runner.os != 'Windows'
-        continue-on-error: true
-        shell: bash
-        run: bash ait-core/ci/run.sh patchset
-      - name: Runner gates (Unix)
-        id: runner_unix
-        if: runner.os != 'Windows' && !(github.event_name == 'workflow_dispatch' && inputs.diagnostic_reuse_r4_unix_runner)
-        continue-on-error: true
-        shell: bash
-        run: bash ait-runner/ci/run.sh all
-      - name: Core gates (Windows)
-        id: core_windows
-        if: runner.os == 'Windows'
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          & ./ait-core/ci/run.ps1 patchset
-      - name: Runner gates (Windows)
-        id: runner_windows
-        if: runner.os == 'Windows'
-        continue-on-error: true
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          & ./ait-runner/ci/run.ps1 all
-      - name: Require both component results
-        if: always()
+      - name: Verify frozen inputs and initialize a loopback Server
         shell: bash
         env:
-          CORE_RESULT: ${{ runner.os == 'Windows' && steps.core_windows.outcome || steps.core_unix.outcome }}
-          RUNNER_RESULT: ${{ runner.os == 'Windows' && steps.runner_windows.outcome || steps.runner_unix.outcome }}
-          DIAGNOSTIC_REUSE_R4: ${{ github.event_name == 'workflow_dispatch' && inputs.diagnostic_reuse_r4_unix_runner }}
-          SOURCE_QUALITY_EVENT: ${{ github.event_name }}
-          SOURCE_QUALITY_REPOSITORY: ${{ github.repository }}
-          SOURCE_QUALITY_REF: ${{ github.ref }}
           GH_TOKEN: ${{ github.token }}
-        run: |
-          if [[ "${DIAGNOSTIC_REUSE_R4:-false}" == true ]]; then
-            node ci/source-quality-r4-reuse.mjs
-          else
-            printf 'Core: %s\nRunner: %s\n' "${CORE_RESULT}" "${RUNNER_RESULT}"
-            [[ "${CORE_RESULT}" == success && "${RUNNER_RESULT}" == success ]]
-          fi
-  windows-diagnostic:
-    name: Windows diagnostic only
-    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.diagnostic_windows_batch || inputs.diagnostic_runner_windows_verify || inputs.diagnostic_affected_windows_verify) }}
-    runs-on: windows-2025
-    timeout-minutes: 120
-    steps:
-      - name: Check out the exact diagnostic source
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - name: Install pinned Rust for the diagnostic
-        shell: bash
+          CONTROL_COMMIT: ${{ inputs.coordinator_snapshot }}
+          AFFECTED_CONSUMERS: ${{ inputs.diagnostic_affected_consumers }}
         run: |
           set -euo pipefail
-          toolchain=$(node -p 'JSON.parse(require("fs").readFileSync("ci/native_bootstrap_matrix.json", "utf8")).rust_toolchain')
-          rustup toolchain install "${toolchain}" --profile minimal --component rustfmt,clippy
-          rustup default "${toolchain}"
-      - name: Collect the fixed minimal Windows inventory
-        id: diagnostic
-        shell: pwsh
-        env:
-          SOURCE_QUALITY_EVENT: ${{ github.event_name }}
-          SOURCE_QUALITY_REPOSITORY: ${{ github.repository }}
-          SOURCE_QUALITY_REF: ${{ github.ref }}
-          DIAGNOSTIC_REUSE_R4: ${{ inputs.diagnostic_reuse_r4_unix_runner }}
-          DIAGNOSTIC_WINDOWS_BATCH: ${{ inputs.diagnostic_windows_batch }}
-          DIAGNOSTIC_RUNNER_WINDOWS_VERIFY: ${{ inputs.diagnostic_runner_windows_verify }}
-          DIAGNOSTIC_AFFECTED_WINDOWS_VERIFY: ${{ inputs.diagnostic_affected_windows_verify }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          & ./ci/windows-diagnostic.ps1
-          exit $LASTEXITCODE
-      - name: Retain original diagnostic streams and Process Monitor capture
-        if: always() && (inputs.diagnostic_windows_batch || inputs.diagnostic_affected_windows_verify) && steps.diagnostic.outputs.evidence_root != ''
+          umask 077
+          product=b796ec1a97dba26335a5b1a54cb4d8112d768ed1
+          core=CMT-162D9D438556
+          family=REL-FAM-8977ACC2280DD728
+          [[ $GITHUB_REPOSITORY == weita2026/ait-native ]]
+          [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]
+          [[ $GITHUB_REF == refs/heads/diagnostic/release-122-sdk-ci ]]
+          [[ $CONTROL_COMMIT =~ ^CMT-[0-9A-F]{12}$ && $AFFECTED_CONSUMERS == false ]]
+          [[ $(uname -m) == arm64 && $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+          [[ $(git rev-parse HEAD^) == "$product" ]]
+          [[ $(git diff-tree --no-commit-id --name-only -r HEAD) == .github/workflows/ait-source-quality.yml ]]
+
+          work=$(mktemp -d "$RUNNER_TEMP/ait-sdk-ci.XXXXXX")
+          mkdir "$work/bin" "$work/ait-core"
+          sha() { shasum -a 256 "$1" | awk '{print $1}'; }
+          gh api repos/weita2026/ait-native/actions/runs/48035018045/attempts/2 |
+            jq -e --arg head "$product" '.head_sha == $head and .run_attempt == 2 and .conclusion == "success"' >/dev/null
+          gh api repos/weita2026/ait-native/actions/artifacts/16162650708 |
+            jq -e --arg head "$product" --arg family "$family" '
+              .name == ("ait-pre-tag-candidate-" + $family) and .expired == false
+              and .workflow_run.id == 48048392972 and .workflow_run.head_sha == $head
+              and .digest == "sha256:4944cc54d22a939e4ddacc081577086fbab7c0a77432e0cda42d8ddc09c3fd5b"' >/dev/null
+
+          extract_component() {
+            local id=$1 component=$2 commit=$3 archive_sha=$4 binary_sha=$5 executable=$6
+            local archive="$work/$executable.zip" member
+            gh api "repos/weita2026/ait-native/actions/artifacts/$id" |
+              jq -e --arg head "$product" --arg digest "sha256:$archive_sha" --arg name "ait-component-receipt-$component-aarch64-apple-darwin" '
+                .name == $name and .expired == false and .digest == $digest
+                and .workflow_run.id == 48035018045 and .workflow_run.head_sha == $head' >/dev/null
+            gh api "repos/weita2026/ait-native/actions/artifacts/$id/zip" > "$archive"
+            [[ $(sha "$archive") == "$archive_sha" ]]
+            member=$(unzip -p "$archive" ait-release.receipt.json |
+              jq -er --arg head "$product" --arg commit "$commit" --arg sha "$binary_sha" '
+                select(.authority.git_commit == $head and .source_commit == $commit and .version == "1.2.2"
+                  and .target == "aarch64-apple-darwin")
+                | [.artifacts[] | select(.kind == "native-executable" and .sha256 == $sha)]
+                | select(length == 1) | .[0].path')
+            unzip -p "$archive" "$member" > "$work/bin/$executable"
+            [[ $(sha "$work/bin/$executable") == "$binary_sha" ]]
+          }
+          cli_sha=cae032c5e9a5296927812f00c525ccc7737ee2042dc6dd2769b6314c4ae2afe3
+          runner_sha=8a3d85dbbaaf31c0b8e3754f3f2313a1ac14deb8db3938b6680c6a9d34f5b660
+          server_sha=f97c37bdbb51d6bb3ad1b385f523bd89f3e0ff658b448debad09de2d7203aeac
+          extract_component 16156991791 ait-core "$core" bc0eb0aed97dccfe2cefdbc5f4fa732285c5dc2cc678afa9c3b15e2e0b8e7bc7 "$cli_sha" ait
+          extract_component 16159414775 ait-runner CMT-9647EFCF496E 1a07d4693656a626710e148996ee40cc6ce30541d915db9e3002ece775af4e14 "$runner_sha" ait-runner
+          curl -fLsS --max-time 120 'https://github.com/weita2026/ait-native/releases/download/v1.2.1/ait-server-1.2.1-aarch64-apple-darwin' -o "$work/bin/ait-server"
+          [[ $(sha "$work/bin/ait-server") == "$server_sha" ]]
+          chmod 700 "$work/bin/"*
+          unset GH_TOKEN
+
+          python_lock=852093c015cb349aede769ef05312f799f1608a4315276bbf7292bf83ee7b90f
+          node_lock=fd27b65bbec43bdd8af025cc577c5a78133c545cc0cbe608cc015c0ad7a12b60
+          [[ $(sha ait-python/ait-external.lock) == "$python_lock" ]]
+          [[ $(sha ait-node/ait-external.lock) == "$node_lock" ]]
+          jq -e --arg core "$core" '
+            .coordinator_commit == $core and
+            ([.subtrees[] | select(.source_repository == "ait-python") | .source_commit] == ["CMT-3EA6670FFDD0"]) and
+            ([.subtrees[] | select(.source_repository == "ait-node") | .source_commit] == ["CMT-11240285388A"])
+          ' ait-monorepo-source.json >/dev/null
+
+          cd "$work/ait-core"
+          ait="$work/bin/ait"
+          server="$work/bin/ait-server"
+          [[ $("$work/bin/ait-runner" --version) == "ait-runner 1.2.2" ]]
+          [[ $("$server" --version) == "ait-server 1.2.1" ]]
+          "$server" init --data "$work/server-data" >"$work/server-init.log"
+          "$ait" init --policy-profile prototype >/dev/null
+          "$ait" config set --id-namespace-prefix C --user-name "Isolated CI fixture" --user-email "ait-fixture@example.invalid" >/dev/null
+          address=127.0.0.1:45822
+          "$server" --data "$work/server-data" --listen "$address" --defer-ci-admission >"$work/server.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          for _ in {1..30}; do
+            if grep -q 'registry ready' "$work/server.log"; then break; fi
+            kill -0 "$pid"
+            sleep 1
+          done
+          grep -q 'registry ready' "$work/server.log"
+          "$ait" remote add origin "http://$address" --default >/dev/null
+          "$ait" repo show --remote origin |
+            jq -e '.data.repository | .repository_index == 0 and .repository_name == "ait-core" and .namespace == "C"' >/dev/null
+          "$ait" repo ci-capabilities --remote origin >"$work/capabilities.json"
+          jq -e '.data.ci_capabilities.native_runner.contract == "ait.runner.native-job.v3"' "$work/capabilities.json" >/dev/null
+          "$ait" branch show main --remote origin |
+            jq -e '.outcome == "ok" and .data.branch_name == "main" and .data.head_commit_id == null' >/dev/null
+
+          jq -n --arg family "$family" --arg source "$product" --arg core "$core" --arg control "$CONTROL_COMMIT" \
+            --arg workflow_head "$GITHUB_SHA" --arg cli "$cli_sha" --arg runner "$runner_sha" --arg server "$server_sha" \
+            --arg python "$python_lock" --arg node "$node_lock" --slurpfile capabilities "$work/capabilities.json" '
+            {phase:"isolation_preflight", preflight:"passed", acceptance:"pending_core_fixture", family:$family,
+             source_commit:$source, core_commit:$core, control_commit:$control, workflow_head:$workflow_head,
+             binaries:{ait:$cli, runner:$runner, server:$server},
+             core_repo_index:0, core_present:false, sdk_ci_jobs_submitted:0,
+             native_runner_protocol:$capabilities[0].data.ci_capabilities.native_runner.contract,
+             sdk_locks:{python:{commit:"CMT-3EA6670FFDD0",sha256:$python},
+                        node:{commit:"CMT-11240285388A",sha256:$node}}}
+          ' > "$RUNNER_TEMP/sdk-ci-preflight.json"
+          printf '%s\n' 'Isolation setup passed. Exact Core fixture pending. No SDK CI Jobs were submitted.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Retain the isolation preflight receipt
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: windows-diagnostic-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ steps.diagnostic.outputs.evidence_root }}/*.stdout
-            ${{ steps.diagnostic.outputs.evidence_root }}/*.stderr
-            ${{ steps.diagnostic.outputs.evidence_root }}/*.pml
-            ${{ steps.diagnostic.outputs.evidence_root }}/*.csv
+          name: ait-sdk-ci-isolation-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sdk-ci-preflight.json
           if-no-files-found: error
+          retention-days: 14
