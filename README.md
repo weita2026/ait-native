@@ -167,18 +167,6 @@ ait config set --industry <1..8>     # cross-industry agent-team template (0 = d
 
 ---
 
-## Why AIT Beyond Separate Workspaces?
-
-| Question you need to answer | What AIT gives you |
-| --- | --- |
-| Which request and acceptance criteria belong to this change? | Every Task stays bound to its Markdown request and acceptance criteria—even after chat context compaction. |
-| How do multiple agents integrate cleanly without manual Git choreography? | Each Task owns an isolated workspace; compatible updates are brought up to date and re-checked, while real conflicts halt cleanly. |
-| Did the approved version actually get applied? | Review, checks, and delivery target one exact immutable version; missing evidence or approval fails closed. |
-| What if my agent broke something? | `ait blame` traces lines back to the request and delivery context, and you can undo to a prior working version. |
-| Can I keep using Git and my current agents? | Yes. AIT works alongside Git (explicit import/export) and your existing Codex, Claude, Gemini, or OpenCode setup. |
-
----
-
 ## Measured Against Local Git Workspaces (Single-Agent Coding)
 
 Two separately published 200-session campaigns compared AIT against agent-managed local Git worktrees using **GPT-5.6 Sol Max** across the same five frozen game-development fixtures (100 fresh AIT sessions vs 100 fresh Git sessions each, 100/100 functional acceptance in every treatment):
