@@ -157,7 +157,15 @@ if [[ ${authority_mode} == protected ]]; then
   .version == $config[0].release.version and
   .channel == $config[0].release.channel and
   .tag == $config[0].release.tag and
-  .snapshot_id == $config[0].release.coordinator_snapshot and
+  (if $config[0].release | has("coordinator_commit") then
+    ($config[0].release | has("coordinator_snapshot") | not) and
+    ($config[0].release.coordinator_commit | type == "string" and test("^CMT-[0-9A-F]{12}$")) and
+    .commit_id == $config[0].release.coordinator_commit and (has("snapshot_id") | not)
+  else
+    ($config[0].release | has("coordinator_snapshot")) and
+    ($config[0].release.coordinator_snapshot | type == "string" and test("^SNP-[0-9A-F]{12}$")) and
+    .snapshot_id == $config[0].release.coordinator_snapshot and (has("commit_id") | not)
+  end) and
   .public_source.repository == $config[0].publisher.repository and
   .public_source.git_commit == $config[0].release.source_commit and
   .public_source.status == "verified" and
@@ -173,6 +181,19 @@ if [[ ${authority_mode} == protected ]]; then
   .dossier.checksum_sha256 == $config[0].release.frozen_checksums_sha256 and
   (.dossier.frozen_checksum_count | type == "number" and . > 0 and floor == .) and
   .dossier.native_promotion_readback_equal == true and
+  .pre_tag_qualification == {
+    workflow_run_id: ($config[0].pre_tag_qualification.workflow_run_id | tostring),
+    workflow_run_attempt: ($config[0].pre_tag_qualification.workflow_run_attempt | tostring),
+    workflow_control_commit: $config[0].pre_tag_qualification.workflow_control_commit,
+    candidate_artifact_id: ($config[0].pre_tag_qualification.candidate_artifact_id | tostring),
+    candidate_artifact_digest: $config[0].pre_tag_qualification.candidate_artifact_digest,
+    candidate_status_sha256: $config[0].pre_tag_qualification.candidate_status_sha256,
+    aggregate_artifact_id: ($config[0].pre_tag_qualification.aggregate_artifact_id | tostring),
+    aggregate_artifact_digest: $config[0].pre_tag_qualification.aggregate_artifact_digest,
+    aggregate_status_sha256: $config[0].pre_tag_qualification.aggregate_status_sha256,
+    clean_host_rows: (if $config[0].release.version == "1.2.0" and $config[0].release.channel == "stable" and $config[0].release.tag == "v1.2.0" then 24 else 32 end),
+    tag_state_at_closeout: "absent"
+  } and
   .dossier.pre_tag_admission_verified == true and
   (.dossier.pre_tag_admission_sha256 | test("^[0-9a-f]{64}$")) and
   .dossier.admission_replay == {

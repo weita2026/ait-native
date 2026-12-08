@@ -98,7 +98,15 @@ jq -e --slurpfile endpoint "${endpoint_config}" '
   .version == $endpoint[0].release.version and
   .channel == $endpoint[0].release.channel and
   .tag == $endpoint[0].release.tag and
-  .snapshot_id == $endpoint[0].release.coordinator_snapshot and
+  (if $endpoint[0].release | has("coordinator_commit") then
+    ($endpoint[0].release | has("coordinator_snapshot") | not) and
+    ($endpoint[0].release.coordinator_commit | type == "string" and test("^CMT-[0-9A-F]{12}$")) and
+    .commit_id == $endpoint[0].release.coordinator_commit and (has("snapshot_id") | not)
+  else
+    ($endpoint[0].release | has("coordinator_snapshot")) and
+    ($endpoint[0].release.coordinator_snapshot | type == "string" and test("^SNP-[0-9A-F]{12}$")) and
+    .snapshot_id == $endpoint[0].release.coordinator_snapshot and (has("commit_id") | not)
+  end) and
   .public_source.repository == $endpoint[0].publisher.repository and
   .public_source.git_commit == $endpoint[0].release.source_commit and
   .public_source.status == "verified" and

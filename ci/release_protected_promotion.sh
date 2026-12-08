@@ -25,7 +25,6 @@ required_environment=(
   AIT_RELEASE_AUTHORIZATION_SHA
   AIT_RELEASE_CHECKSUM_SHA256
   AIT_RELEASE_CHANNEL
-  AIT_RELEASE_COORDINATOR_SNAPSHOT
   AIT_RELEASE_DOSSIER_ARTIFACT_DIGEST
   AIT_RELEASE_DOSSIER_ARTIFACT_ID
   AIT_RELEASE_FROZEN_MANIFEST_SHA256
@@ -54,6 +53,14 @@ for variable in "${required_environment[@]}"; do
   fi
 done
 
+AIT_RELEASE_COORDINATOR_COMMIT=${AIT_RELEASE_COORDINATOR_COMMIT:-}
+AIT_RELEASE_COORDINATOR_SNAPSHOT=${AIT_RELEASE_COORDINATOR_SNAPSHOT:-}
+if ! { [[ ${AIT_RELEASE_COORDINATOR_COMMIT} =~ ^CMT-[0-9A-F]{12}$ && -z ${AIT_RELEASE_COORDINATOR_SNAPSHOT} ]] ||
+       [[ ${AIT_RELEASE_COORDINATOR_SNAPSHOT} =~ ^SNP-[0-9A-F]{12}$ && -z ${AIT_RELEASE_COORDINATOR_COMMIT} ]]; }; then
+  printf 'protected-promotion requires exactly one canonical commit or historical snapshot\n' >&2
+  exit 64
+fi
+
 if [[ ${AIT_RELEASE_CHANNEL} != rc && ${AIT_RELEASE_CHANNEL} != stable ]]; then
   printf 'protected-promotion channel must be rc or stable\n' >&2
   exit 64
@@ -63,7 +70,6 @@ if [[ ${AIT_RELEASE_REPOSITORY} != weita2026/ait-native ||
   ${AIT_RELEASE_PROTECTED_ENVIRONMENT} != "${expected_environment}" ||
   ! ${AIT_RELEASE_ID} =~ ^REL-FAM-[0-9A-F]{16}$ ||
   ! ${AIT_RELEASE_GIT_COMMIT} =~ ^[0-9a-f]{40}$ ||
-  ! ${AIT_RELEASE_COORDINATOR_SNAPSHOT} =~ ^SNP-[0-9A-F]{12}$ ||
   ! ${AIT_RELEASE_FROZEN_MANIFEST_SHA256} =~ ^[0-9a-f]{64}$ ||
   ! ${AIT_RELEASE_CHECKSUM_SHA256} =~ ^[0-9a-f]{64}$ ||
   ! ${AIT_RELEASE_DOSSIER_ARTIFACT_DIGEST} =~ ^sha256:[0-9a-f]{64}$ ||
@@ -255,10 +261,21 @@ fi
 native_records=${temporary_root}/native-family
 mkdir "${native_records}"
 coordinator_key=coordinator_snapshot
-coordinator_commit=CMT-${AIT_RELEASE_COORDINATOR_SNAPSHOT#SNP-}
-if jq -e 'has("coordinator_commit")' "${source_mapping}" >/dev/null; then
+coordinator_commit=${AIT_RELEASE_COORDINATOR_COMMIT:-}
+if [[ -n ${AIT_RELEASE_COORDINATOR_COMMIT:-} ]]; then
   coordinator_key=coordinator_commit
+  coordinator_commit=${AIT_RELEASE_COORDINATOR_COMMIT}
+else
+  coordinator_commit=CMT-${AIT_RELEASE_COORDINATOR_SNAPSHOT#SNP-}
 fi
+jq -e --arg key "${coordinator_key}" \
+  --arg identity "${AIT_RELEASE_COORDINATOR_COMMIT:-${AIT_RELEASE_COORDINATOR_SNAPSHOT}}" '
+    has($key) and .[$key] == $identity and
+    (has(if $key == "coordinator_commit" then "coordinator_snapshot" else "coordinator_commit" end) | not)
+  ' "${source_mapping}" >/dev/null || {
+  printf 'source mapping coordinator differs from protected authority\n' >&2
+  exit 65
+}
 for record in "${candidate}" "${check}" "${build}" "${promotion}"; do
   if ! write_native_family_record "${record}" "${native_records}/$(basename -- "${record}")"; then
     printf 'family record cannot be read in native form: %s\n' "$(basename -- "${record}")" >&2
@@ -338,12 +355,17 @@ if ! jq -e \
   --arg channel "${AIT_RELEASE_CHANNEL}" \
   --arg tag "${AIT_RELEASE_TAG}" \
   --arg snapshot "${AIT_RELEASE_COORDINATOR_SNAPSHOT}" \
+  --arg coordinator_key "${coordinator_key}" --arg coordinator_commit "${coordinator_commit}" \
   --arg family_sha "${family_manifest_sha256}" \
   --arg repository "${AIT_RELEASE_REPOSITORY}" '
     .contract == "ait.release.family.candidate/v1" and
     .release_id == $release_id and .version == $version and
     .channel == $channel and .tag == $tag and
-    (if has("commit_id") then .commit_id == ($snapshot | sub("^SNP-"; "CMT-")) else .snapshot_id == $snapshot end) and
+    (if $coordinator_key == "coordinator_commit" then
+      .commit_id == $coordinator_commit and (has("snapshot_id") | not)
+    elif has("commit_id") then
+      .commit_id == ($snapshot | sub("^SNP-"; "CMT-")) and (has("snapshot_id") | not)
+    else .snapshot_id == $snapshot end) and
     .profile == "family" and .family_manifest_sha256 == $family_sha and
     .family.public_source.identity == $repository and
     .authority.local_release_authority == "not_activated" and
@@ -360,10 +382,15 @@ for record in "${native_records}"/ait-release.{check,build,promotion}.json; do
     --arg channel "${AIT_RELEASE_CHANNEL}" \
     --arg tag "${AIT_RELEASE_TAG}" \
     --arg snapshot "${AIT_RELEASE_COORDINATOR_SNAPSHOT}" \
+    --arg coordinator_key "${coordinator_key}" --arg coordinator_commit "${coordinator_commit}" \
     --arg family_sha "${family_manifest_sha256}" '
       .release_id == $release_id and .version == $version and
       .channel == $channel and .tag == $tag and
-      (if has("commit_id") then .commit_id == ($snapshot | sub("^SNP-"; "CMT-")) else .snapshot_id == $snapshot end) and
+      (if $coordinator_key == "coordinator_commit" then
+        .commit_id == $coordinator_commit and (has("snapshot_id") | not)
+      elif has("commit_id") then
+        .commit_id == ($snapshot | sub("^SNP-"; "CMT-")) and (has("snapshot_id") | not)
+      else .snapshot_id == $snapshot end) and
       .profile == "family" and .family_manifest_sha256 == $family_sha
     ' "${record}" >/dev/null; then
     printf 'family record identity differs from the approved candidate: %s\n' \
@@ -956,6 +983,7 @@ jq -n \
   --arg commit "${AIT_RELEASE_GIT_COMMIT}" \
   --arg snapshot "${AIT_RELEASE_COORDINATOR_SNAPSHOT}" \
   --arg source_run_id "${AIT_RELEASE_SOURCE_RUN_ID}" \
+  --arg coordinator_key "${coordinator_key}" --arg coordinator_commit "${coordinator_commit}" \
   --arg source_run_attempt "${AIT_RELEASE_SOURCE_RUN_ATTEMPT}" \
   --arg source_control_sha "${AIT_RELEASE_SOURCE_CONTROL_SHA}" \
   --arg dossier_artifact_id "${AIT_RELEASE_DOSSIER_ARTIFACT_ID}" \
@@ -1000,7 +1028,6 @@ jq -n \
       version: $version,
       channel: $channel,
       tag: $tag,
-      snapshot_id: $snapshot,
       public_source: {
         repository: $repository,
         git_commit: $commit,
@@ -1080,7 +1107,7 @@ jq -n \
         code: "request_explicit_registry_authorization",
         detail: "Authorize each exact endpoint separately; publish and read back only these frozen bytes without rebuilding."
       }
-    }
+    } + (if $coordinator_key == "coordinator_commit" then {commit_id: $coordinator_commit} else {snapshot_id: $snapshot} end)
   ' >"${evidence_output}"
 
 if ! jq -e \
@@ -1089,7 +1116,12 @@ if ! jq -e \
   --arg source_control_sha "${AIT_RELEASE_SOURCE_CONTROL_SHA}" \
   --arg frozen_manifest_sha256 "${AIT_RELEASE_FROZEN_MANIFEST_SHA256}" \
   --arg checksum_sha256 "${AIT_RELEASE_CHECKSUM_SHA256}" \
-  --arg pre_tag_admission_sha256 "${pre_tag_admission_sha256}" '
+  --arg pre_tag_admission_sha256 "${pre_tag_admission_sha256}" \
+  --arg key "${coordinator_key}" \
+  --arg identity "${AIT_RELEASE_COORDINATOR_COMMIT:-${AIT_RELEASE_COORDINATOR_SNAPSHOT}}" '
+    (if $key == "coordinator_commit" then
+      .commit_id == $identity and (has("snapshot_id") | not)
+    else .snapshot_id == $identity and (has("commit_id") | not) end) and
     .contract == "ait.release.family.protected-promotion/v1" and
     .status == "authorized_for_explicit_endpoint_promotion" and
     .release_id == $release_id and .channel == $channel and

@@ -39,9 +39,13 @@ on:
         description: Exact reviewed workflow commit that produced the source run
         required: true
         type: string
+      coordinator_commit:
+        description: Exact canonical coordinator CMT selected by the frozen dossier
+        required: false
+        type: string
       coordinator_snapshot:
-        description: Exact coordinator Snapshot selected by the frozen dossier
-        required: true
+        description: Historical coordinator SNP, exclusive with coordinator_commit
+        required: false
         type: string
       frozen_manifest_sha256:
         description: Approved exact frozen family manifest SHA-256
@@ -120,6 +124,7 @@ jobs:
           AIT_GITHUB_TOKEN: ${{ github.token }}
           AIT_RELEASE_CHECKSUM_SHA256: ${{ inputs.checksum_sha256 }}
           AIT_RELEASE_CHANNEL: ${{ inputs.channel }}
+          AIT_RELEASE_COORDINATOR_COMMIT: ${{ inputs.coordinator_commit }}
           AIT_RELEASE_COORDINATOR_SNAPSHOT: ${{ inputs.coordinator_snapshot }}
           AIT_RELEASE_DOSSIER_ARTIFACT_DIGEST: ${{ inputs.dossier_artifact_digest }}
           AIT_RELEASE_DOSSIER_ARTIFACT_ID: ${{ inputs.dossier_artifact_id }}
@@ -145,13 +150,20 @@ jobs:
           [[ "${AIT_RELEASE_REPOSITORY}" == "weita2026/ait-native" ]]
           [[ "${AIT_RELEASE_ID}" =~ ^REL-FAM-[0-9A-F]{16}$ ]]
           case "${AIT_RELEASE_CHANNEL}" in
-            rc) [[ "${AIT_RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*$ ]] ;;
-            stable) [[ "${AIT_RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] ;;
+            rc) [[ "${AIT_RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[1-9][0-9]*$ ]] || exit 64 ;;
+            stable) [[ "${AIT_RELEASE_TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 64 ;;
             *) exit 64 ;;
           esac
           [[ "${AIT_RELEASE_GIT_COMMIT}" =~ ^[0-9a-f]{40}$ ]]
           [[ "${AIT_RELEASE_SOURCE_CONTROL_SHA}" =~ ^[0-9a-f]{40}$ ]]
-          [[ "${AIT_RELEASE_COORDINATOR_SNAPSHOT}" =~ ^SNP-[0-9A-F]{12}$ ]]
+          if [[ "${AIT_RELEASE_COORDINATOR_COMMIT}" =~ ^CMT-[0-9A-F]{12}$ && -z "${AIT_RELEASE_COORDINATOR_SNAPSHOT}" ]]; then
+            :
+          elif [[ -z "${AIT_RELEASE_COORDINATOR_COMMIT}" && "${AIT_RELEASE_COORDINATOR_SNAPSHOT}" =~ ^SNP-[0-9A-F]{12}$ ]]; then
+            :
+          else
+            printf 'protected-promotion requires exactly one canonical commit or historical snapshot\n' >&2
+            exit 64
+          fi
           [[ "${AIT_RELEASE_FROZEN_MANIFEST_SHA256}" =~ ^[0-9a-f]{64}$ ]]
           [[ "${AIT_RELEASE_CHECKSUM_SHA256}" =~ ^[0-9a-f]{64}$ ]]
           [[ "${AIT_RELEASE_SOURCE_RUN_ID}" =~ ^[1-9][0-9]*$ ]]
@@ -174,7 +186,7 @@ jobs:
             --header "Authorization: Bearer ${AIT_GITHUB_TOKEN}" \
             --header 'Accept: application/vnd.github+json' \
             --header 'X-GitHub-Api-Version: 2022-11-28' \
-            "https://api.github.com/repos/${AIT_RELEASE_REPOSITORY}/actions/runs/${AIT_RELEASE_SOURCE_RUN_ID}" \
+            "https://api.github.com/repos/${AIT_RELEASE_REPOSITORY}/actions/runs/${AIT_RELEASE_SOURCE_RUN_ID}/attempts/${AIT_RELEASE_SOURCE_RUN_ATTEMPT}" \
             --output "${run_record}"
           jq -e \
             --argjson run_id "${AIT_RELEASE_SOURCE_RUN_ID}" \
@@ -212,7 +224,7 @@ jobs:
           candidate_artifact="${RUNNER_TEMP}/candidate-artifact.json"
           aggregate_artifact="${RUNNER_TEMP}/aggregate-artifact.json"
           for request in \
-            "actions/runs/${AIT_RELEASE_QUALIFICATION_RUN_ID}:${qualification_run}" \
+            "actions/runs/${AIT_RELEASE_QUALIFICATION_RUN_ID}/attempts/${AIT_RELEASE_QUALIFICATION_RUN_ATTEMPT}:${qualification_run}" \
             "actions/artifacts/${AIT_RELEASE_CANDIDATE_ARTIFACT_ID}:${candidate_artifact}" \
             "actions/artifacts/${AIT_RELEASE_AGGREGATE_ARTIFACT_ID}:${aggregate_artifact}"; do
             route=${request%%:*}
@@ -300,7 +312,8 @@ jobs:
             --arg channel '${{ inputs.channel }}' \
             --arg tag '${{ inputs.tag }}' \
             --arg source_commit '${{ inputs.source_commit }}' \
-            --arg snapshot '${{ inputs.coordinator_snapshot }}' \
+            --arg coordinator_commit '${{ inputs.coordinator_commit }}' \
+            --arg coordinator_snapshot '${{ inputs.coordinator_snapshot }}' \
             --arg frozen_manifest_sha '${{ inputs.frozen_manifest_sha256 }}' \
             --arg frozen_checksums_sha '${{ inputs.checksum_sha256 }}' \
             --argjson source_run_id '${{ inputs.source_run_id }}' \
@@ -312,7 +325,15 @@ jobs:
               .status == "ready_for_pre_tag_clean_host" and
               .release.id == $release_id and .release.channel == $channel and
               .release.tag == $tag and .release.source_commit == $source_commit and
-              .release.coordinator_snapshot == $snapshot and
+              (if $coordinator_commit != "" and $coordinator_snapshot == "" then
+                ($coordinator_commit | test("^CMT-[0-9A-F]{12}$")) and
+                .release.coordinator_commit == $coordinator_commit and
+                (.release | has("coordinator_snapshot") | not)
+              else
+                $coordinator_commit == "" and ($coordinator_snapshot | test("^SNP-[0-9A-F]{12}$")) and
+                .release.coordinator_snapshot == $coordinator_snapshot and
+                (.release | has("coordinator_commit") | not)
+              end) and
               .release.frozen_manifest_sha256 == $frozen_manifest_sha and
               .release.frozen_checksums_sha256 == $frozen_checksums_sha and
               .source_dossier.workflow_run_id == $source_run_id and
@@ -367,6 +388,7 @@ jobs:
           AIT_RELEASE_AUTHORIZATION_SHA: ${{ github.sha }}
           AIT_RELEASE_CHECKSUM_SHA256: ${{ inputs.checksum_sha256 }}
           AIT_RELEASE_CHANNEL: ${{ inputs.channel }}
+          AIT_RELEASE_COORDINATOR_COMMIT: ${{ inputs.coordinator_commit }}
           AIT_RELEASE_COORDINATOR_SNAPSHOT: ${{ inputs.coordinator_snapshot }}
           AIT_RELEASE_DOSSIER_ARTIFACT_DIGEST: ${{ inputs.dossier_artifact_digest }}
           AIT_RELEASE_DOSSIER_ARTIFACT_ID: ${{ inputs.dossier_artifact_id }}
