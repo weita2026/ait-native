@@ -4,12 +4,12 @@
   "coordinator_commit": "CMT-162D9D438556",
   "coordinator_manifest_hash": "162d9d43855689fea41616c50ad70e5fe5576452e441108837ae9fa797daaf5f",
   "coordinator_created_at": "1796685217",
-  "family_version": "1.2.1",
-  "family_tag": "v1.2.1",
-  "family_manifest_sha256": "7ea85769ffee14d0c7b86559ddd57c0f683ade7dd17b54c07398743c7900ed93",
+  "family_version": "1.2.2",
+  "family_tag": "v1.2.2",
+  "family_manifest_sha256": "14a346cb07e4ad5ccc1ffb319b6d63923e76171fa62e0fbf9235301628f49085",
   "product_document_sha256": "5226295310a7bac9ac8d9ef67db0445c33276b1f3ff85552895831d8e20ef1de",
   "content_digest_contract": "size-sha256-path/v1; excludes ait-monorepo-source.json",
-  "content_sha256": "47e7378fa9d71ec83ae1f23f1f215ad3726d9f8c2748b3142caafe3c0e3a626c",
+  "content_sha256": "31925e83c8dd033ee653d4033298a0e8af95e04073ae2dfd37d7837a3dbc124c",
   "subtrees": [
     {
       "source_repository": "ait-core",
@@ -23,8 +23,8 @@
       ],
       "transforms": [],
       "source_cache_evidence_sha256": "49c4c1bbd476c5e2bdf06f3d64831127eea96f764947d450c4e60feadab5cd61",
-      "source_content_sha256": "6824cdf59e9d62910e29f2d72110b91029609e663bb204dfeb17fd47a64275b3",
-      "exported_content_sha256": "6824cdf59e9d62910e29f2d72110b91029609e663bb204dfeb17fd47a64275b3"
+      "source_content_sha256": "4792fa193a9bfed508121df8253e60bce1027b3fd67fad656b2fcec535705772",
+      "exported_content_sha256": "4792fa193a9bfed508121df8253e60bce1027b3fd67fad656b2fcec535705772"
     },
     {
       "source_repository": "ait-node",
@@ -38,8 +38,8 @@
       ],
       "transforms": [],
       "source_cache_evidence_sha256": "0f9852cc4648f2dcd0d87b64dbd1278219cfe51e76ac4ccc67c7f3b3cc5278af",
-      "source_content_sha256": "848a31f99c7e1df509013a735188797bebe19ef18e2c9d0bc9229a7d1c807ebe",
-      "exported_content_sha256": "848a31f99c7e1df509013a735188797bebe19ef18e2c9d0bc9229a7d1c807ebe"
+      "source_content_sha256": "6b3561a79b939f9fd3dcec1aa4180cd3c8a1d201bbf2286daf6d2971acb5dff9",
+      "exported_content_sha256": "6b3561a79b939f9fd3dcec1aa4180cd3c8a1d201bbf2286daf6d2971acb5dff9"
     },
     {
       "source_repository": "ait-python",
@@ -72,8 +72,8 @@
         "runner-core-path/v1"
       ],
       "source_cache_evidence_sha256": "a92702dd97e3a11b60a34ab7866aea0ed94406cb395823915ccbfc4f577fc419",
-      "source_content_sha256": "d99e10376c813cbdd495f0d32e04f674246b18edc78146b0fed884d9f8806712",
-      "exported_content_sha256": "79f463d87a9887766f459baac8705a47d65386a64a031a98ac85ca8186f1d32e"
+      "source_content_sha256": "7ca62c1b8e0a7fd90b095caff8b8bbde2ae04d8495d407363fb9f37a5d79af03",
+      "exported_content_sha256": "679703c2304f4f019cf4a51a811358c4b8d1efdbcf476910e09cca5759f30876"
     },
     {
       "source_repository": "ait-server",

@@ -2,9 +2,9 @@
   "schema": "ait.release.family/v3",
   "family": {
     "name": "ait-native",
-    "version": "1.2.1",
+    "version": "1.2.2",
     "channel": "stable",
-    "tag": "v1.2.1"
+    "tag": "v1.2.2"
   },
   "targets": [
     "aarch64-apple-darwin",
@@ -80,7 +80,7 @@
       "ecosystem": "native",
       "license": "Apache-2.0",
       "version_scheme": "component",
-      "version": "1.2.1",
+      "version": "1.2.2",
       "artifacts": [
         {
           "kind": "native-executable",
@@ -124,7 +124,7 @@
       "ecosystem": "native",
       "license": "Apache-2.0",
       "version_scheme": "component",
-      "version": "1.2.1",
+      "version": "1.2.2",
       "artifacts": [
         {
           "kind": "native-executable",
@@ -146,7 +146,7 @@
       "ecosystem": "python",
       "license": "Apache-2.0",
       "version_scheme": "component_pep440",
-      "version": "1.2.1",
+      "version": "1.2.2",
       "artifacts": [
         {
           "kind": "python-wheel",
@@ -168,7 +168,7 @@
       "ecosystem": "node",
       "license": "Apache-2.0",
       "version_scheme": "component",
-      "version": "1.2.1",
+      "version": "1.2.2",
       "artifacts": [
         {
           "kind": "npm-napi-envelope",

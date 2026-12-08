@@ -236,7 +236,7 @@ These results are scoped strictly to the named model, frozen fixtures, and seque
 <details>
 <summary>Build this source tree</summary>
 
-Source tag: **v1.2.1** (`ait-monorepo-source.json` records exact exported component commits).
+Source tag: **v1.2.2** (`ait-monorepo-source.json` records exact exported component commits).
 
 ```sh
 # macOS / Linux
