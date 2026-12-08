@@ -253,23 +253,32 @@ validate_pretag_native_bundle() {
     fail 65 'pre-tag admission requires exact ait, ait-server, and ait-runner product bundles for Homebrew, apt, and WinGet on 1.1+'
 }
 
+validate_release_coordinator() {
+  jq -e '
+    .release |
+    (if has("coordinator_commit") then "coordinator_commit" else "coordinator_snapshot" end) as $key |
+    (keys | sort) == ([
+      "channel", $key, "frozen_checksums_sha256", "frozen_manifest_sha256",
+      "id", "python_version", "source_commit", "tag", "version"
+    ] | sort) and
+    (if $key == "coordinator_commit" then
+       (.[$key] | test("^CMT-[0-9A-F]{12}$"))
+     else .version != "1.2.2" and (.[$key] | test("^SNP-[0-9A-F]{12}$")) end)
+  ' "$1" >/dev/null || fail 65 'release configuration has an invalid or conflicting coordinator identity'
+}
+
 validate_endpoint_config() {
   local config=$1
   local expected_release_id=${2:-}
   local version channel tag python_version release_id
   require_regular_file "${config}" 'endpoint configuration'
   validate_defaults
+  validate_release_coordinator "${config}"
   if ! jq -e --slurpfile defaults "${defaults}" '
     ($defaults[0]) as $d |
     .contract == "ait.release.family.endpoints/v1" and
-    (.release | keys | sort) == ([
-      "channel", "coordinator_snapshot", "frozen_checksums_sha256",
-      "frozen_manifest_sha256", "id", "python_version", "source_commit",
-      "tag", "version"
-    ] | sort) and
     (.release.id | test("^REL-FAM-[0-9A-F]{16}$")) and
     (.release.source_commit | test("^[0-9a-f]{40}$")) and
-    (.release.coordinator_snapshot | test("^SNP-[0-9A-F]{12}$")) and
     (.release.frozen_manifest_sha256 | test("^[0-9a-f]{64}$")) and
     (.release.frozen_checksums_sha256 | test("^[0-9a-f]{64}$")) and
     (.source_dossier.workflow_run_id | type == "number" and . > 0 and floor == .) and
@@ -344,18 +353,13 @@ validate_candidate_config() {
   local version channel tag python_version release_id prior_version prior_python_version
   require_regular_file "${config}" 'pre-tag candidate authority'
   validate_defaults
+  validate_release_coordinator "${config}"
   if ! jq -e --slurpfile defaults "${defaults}" '
     ($defaults[0]) as $d |
     .contract == "ait.release.family.pre-tag-candidate-authority/v1" and
     .status == "ready_for_pre_tag_clean_host" and
-    (.release | keys | sort) == ([
-      "channel", "coordinator_snapshot", "frozen_checksums_sha256",
-      "frozen_manifest_sha256", "id", "python_version", "source_commit",
-      "tag", "version"
-    ] | sort) and
     (.release.id | test("^REL-FAM-[0-9A-F]{16}$")) and
     (.release.source_commit | test("^[0-9a-f]{40}$")) and
-    (.release.coordinator_snapshot | test("^SNP-[0-9A-F]{12}$")) and
     (.release.frozen_manifest_sha256 | test("^[0-9a-f]{64}$")) and
     (.release.frozen_checksums_sha256 | test("^[0-9a-f]{64}$")) and
     (.source_dossier.workflow_run_id | type == "number" and . > 0 and floor == .) and
@@ -489,16 +493,31 @@ fetch_single_prefixed_artifact_record() {
   local run_id=$2
   local prefix=$3
   local output=$4
+  local unique=${5:-false}
   local listing=${temporary_root}/artifacts-${run_id}.json
   require_gh
   gh api --paginate "repos/${repository}/actions/runs/${run_id}/artifacts?per_page=100" |
-    jq -s '{artifacts: [.[].artifacts[]]}' >"${listing}"
-  jq -e --arg prefix "${prefix}" '
+    jq -s '{artifacts: [.[].artifacts[]]}' >"${listing}" || return $?
+  jq -e --arg prefix "${prefix}" --argjson unique "${unique}" '
     [.artifacts[] | select(.expired == false and (.name | startswith($prefix)))] as $matches |
     ($matches | map(.name) | unique) as $names |
-    if ($names | length) == 1 then ($matches | max_by(.id))
+    if ($names | length) == 1 and ($unique | not or ($matches | length) == 1) then ($matches | max_by(.id))
     else error("prefixed artifact identity is unavailable or ambiguous") end
   ' "${listing}" >"${output}"
+}
+
+reviewed_binding_mode() {
+  if [[ -n ${AIT_RELEASE_CI_PLAN:-} ]]; then
+    jq -er 'if .source.reviewed_control then "true" else "false" end' "${AIT_RELEASE_CI_PLAN}"
+  else
+    printf 'false\n'
+  fi
+}
+
+verify_reviewed_binding_run() {
+  [[ ${reviewed_binding} == true ]] || return 0
+  node "${repo_root}/ci/release_reviewed_control.mjs" bind \
+    "${AIT_RELEASE_CI_PLAN}" "${AIT_RELEASE_CI_STATE:?successor state required}" "$1" "$2"
 }
 
 download_recorded_artifact() {
@@ -516,6 +535,22 @@ download_recorded_artifact() {
     fail 65 "workflow artifact ${artifact_id} bytes differ from the selected digest"
   fi
   unzip -q "${artifact_archive}" -d "${destination}"
+}
+
+retain_verified_artifact_cache() {
+  local repository=$1 run_record=$2 artifact_record=$3 payload=$4 destination=$5
+  mkdir -m 0700 "${destination}"
+  cp "${run_record}" "${destination}/run.json"
+  mv "${artifact_record}" "${destination}/artifact.json"
+  mv "${artifact_record%.json}.zip" "${destination}/artifact.zip"
+  mv "${payload}" "${destination}/payload"
+  jq -S -n --arg repository "${repository}" --slurpfile run "${destination}/run.json" \
+    --slurpfile artifact "${destination}/artifact.json" '
+      {
+        contract: "ait.release.artifact-cache/v1", status: "complete", repository: $repository,
+        workflow_run_id: $run[0].id, artifact_name: $artifact[0].name, artifact_id: $artifact[0].id
+      }
+    ' >"${destination}/cache.json"
 }
 
 download_run_artifact() {
@@ -1153,17 +1188,26 @@ case "${mode}" in
       ([.mutation[]] | all(. == false))
     ' "${prepare}" >/dev/null || fail 65 'prepare record is not an untagged receipt preparation'
     repository=$(jq -er '.release.repository' "${prepare}")
+    reviewed_binding=$(reviewed_binding_mode)
     if [[ -n ${run_id} ]]; then
       [[ ${run_id} =~ ^[1-9][0-9]*$ && -z ${run_record}${artifact_record}${dossier_root} ]] || usage
       run_record=${temporary_root}/receipt-run.json
       artifact_record=${temporary_root}/receipt-artifact.json
       fetch_run_record "${repository}" "${run_id}" "${run_record}"
+      verify_reviewed_binding_run collect-component-receipts "${run_record}"
       fetch_single_prefixed_artifact_record "${repository}" "${run_id}" \
-        'ait-family-dossier-REL-FAM-' "${artifact_record}"
+        'ait-family-dossier-REL-FAM-' "${artifact_record}" "${reviewed_binding}"
       artifact_name=$(jq -er '.name' "${artifact_record}")
       dossier_root=${temporary_root}/dossier
-      download_run_artifact "${repository}" "${run_id}" "${artifact_name}" "${dossier_root}"
+      if [[ ${reviewed_binding} == true ]]; then
+        download_recorded_artifact "${repository}" "${artifact_record}" "${dossier_root}" true
+        fetch_run_record "${repository}" "${run_id}" "${run_record}"
+        verify_reviewed_binding_run collect-component-receipts "${run_record}"
+      else
+        download_run_artifact "${repository}" "${run_id}" "${artifact_name}" "${dossier_root}"
+      fi
     else
+      [[ ${reviewed_binding} != true ]] || fail 75 'the reviewed successor requires a live exact D run readback'
       [[ -n ${run_record} && -n ${artifact_record} && -n ${dossier_root} ]] || usage
       run_id=$(jq -er '.id | select(type == "number" and . > 0 and floor == .)' "${run_record}")
     fi
@@ -1334,7 +1378,7 @@ case "${mode}" in
       --arg release_id "${release_id}" --arg version "${version}" \
       --arg channel "${channel}" --arg python_version "${python_version}" \
       --arg tag "${tag}" --arg source_commit "${source_commit}" \
-      --arg snapshot "${coordinator_snapshot}" \
+      --arg coordinator_key "${coordinator_key}" --arg coordinator "${coordinator_id}" \
       --arg frozen_manifest_sha "${frozen_manifest_sha}" \
       --arg frozen_checksums_sha "${frozen_checksums_sha}" \
       --arg admission_sha "${admission_sha}" \
@@ -1355,7 +1399,7 @@ case "${mode}" in
             python_version: $python_version,
             tag: $tag,
             source_commit: $source_commit,
-            coordinator_snapshot: $snapshot,
+            ($coordinator_key): $coordinator,
             frozen_manifest_sha256: $frozen_manifest_sha,
             frozen_checksums_sha256: $frozen_checksums_sha
           },
@@ -1412,7 +1456,7 @@ case "${mode}" in
       --arg release_id "${release_id}" --arg version "${version}" \
       --arg channel "${channel}" --arg python_version "${python_version}" \
       --arg tag "${tag}" --arg repository "${repository}" \
-      --arg source_commit "${source_commit}" --arg snapshot "${coordinator_snapshot}" \
+      --arg source_commit "${source_commit}" --arg coordinator_key "${coordinator_key}" --arg coordinator "${coordinator_id}" \
       --arg frozen_manifest_sha "${frozen_manifest_sha}" \
       --arg frozen_checksums_sha "${frozen_checksums_sha}" \
       --argjson run_id "${run_id}" --argjson run_attempt "${run_attempt}" \
@@ -1433,7 +1477,7 @@ case "${mode}" in
             tag: $tag,
             repository: $repository,
             source_commit: $source_commit,
-            coordinator_snapshot: $snapshot,
+            ($coordinator_key): $coordinator,
             frozen_manifest_sha256: $frozen_manifest_sha,
             frozen_checksums_sha256: $frozen_checksums_sha
           },
@@ -1544,24 +1588,43 @@ case "${mode}" in
       "$(jq -er '.release.channel' "${receipts}")" \
       "$(jq -er '.prior_release.version' "${receipts}")" \
       "$(jq -er '.prior_release.python_version' "${receipts}")"
+    reviewed_binding=$(reviewed_binding_mode)
     if [[ -n ${run_id} ]]; then
-      [[ ${run_id} =~ ^[1-9][0-9]*$ &&
-        -z ${run_record}${candidate_artifact_record}${candidate_root}${aggregate_artifact_record}${aggregate_root} ]] || usage
+      [[ ${run_id} =~ ^[1-9][0-9]*$ && -z ${run_record}${candidate_artifact_record}${aggregate_artifact_record} ]] || usage
+      if [[ ${reviewed_binding} == true ]]; then
+        [[ -n ${candidate_root} && -n ${aggregate_root} ]] || fail 75 'reviewed qualification requires both cache output paths'
+        require_new_output "${candidate_root}" 'candidate cache output'
+        require_new_output "${aggregate_root}" 'aggregate cache output'
+        candidate_cache=$(canonical_file "${candidate_root}")
+        aggregate_cache=$(canonical_file "${aggregate_root}")
+        [[ ${candidate_cache} != "${aggregate_cache}" && ${candidate_cache} != "${output}" && ${aggregate_cache} != "${output}" ]] || usage
+      else
+        [[ -z ${candidate_root}${aggregate_root} ]] || usage
+      fi
       run_record=${temporary_root}/candidate-run.json
       candidate_artifact_record=${temporary_root}/candidate-artifact.json
       aggregate_artifact_record=${temporary_root}/aggregate-artifact.json
       fetch_run_record "${repository}" "${run_id}" "${run_record}"
+      verify_reviewed_binding_run qualify-frozen-candidate "${run_record}"
       fetch_artifact_record "${repository}" "${run_id}" \
-        "ait-pre-tag-candidate-${release_id}" "${candidate_artifact_record}"
+        "ait-pre-tag-candidate-${release_id}" "${candidate_artifact_record}" "${reviewed_binding}"
       fetch_artifact_record "${repository}" "${run_id}" \
-        "ait-pre-tag-clean-host-${release_id}" "${aggregate_artifact_record}"
+        "ait-pre-tag-clean-host-${release_id}" "${aggregate_artifact_record}" "${reviewed_binding}"
       candidate_root=${temporary_root}/candidate
       aggregate_root=${temporary_root}/aggregate
-      download_run_artifact "${repository}" "${run_id}" \
-        "ait-pre-tag-candidate-${release_id}" "${candidate_root}"
-      download_run_artifact "${repository}" "${run_id}" \
-        "ait-pre-tag-clean-host-${release_id}" "${aggregate_root}"
+      if [[ ${reviewed_binding} == true ]]; then
+        download_recorded_artifact "${repository}" "${candidate_artifact_record}" "${candidate_root}" true
+        download_recorded_artifact "${repository}" "${aggregate_artifact_record}" "${aggregate_root}" true
+        fetch_run_record "${repository}" "${run_id}" "${run_record}"
+        verify_reviewed_binding_run qualify-frozen-candidate "${run_record}"
+      else
+        download_run_artifact "${repository}" "${run_id}" \
+          "ait-pre-tag-candidate-${release_id}" "${candidate_root}"
+        download_run_artifact "${repository}" "${run_id}" \
+          "ait-pre-tag-clean-host-${release_id}" "${aggregate_root}"
+      fi
     else
+      [[ ${reviewed_binding} != true ]] || fail 75 'the reviewed successor requires a live exact E run readback'
       [[ -n ${run_record} && -n ${candidate_artifact_record} && -n ${candidate_root} &&
         -n ${aggregate_artifact_record} && -n ${aggregate_root} ]] || usage
       run_id=$(jq -er '.id | select(type == "number" and . > 0 and floor == .)' "${run_record}")
@@ -1668,6 +1731,10 @@ case "${mode}" in
         } + (if $r.component_versions? != null then {component_versions: $r.component_versions} else {} end)
           + (if $r.prior_component_versions? != null then {prior_component_versions: $r.prior_component_versions} else {} end)
       ' >"${output}"
+    if [[ ${reviewed_binding} == true ]]; then
+      retain_verified_artifact_cache "${repository}" "${run_record}" "${candidate_artifact_record}" "${candidate_root}" "${candidate_cache}"
+      retain_verified_artifact_cache "${repository}" "${run_record}" "${aggregate_artifact_record}" "${aggregate_root}" "${aggregate_cache}"
+    fi
     printf '%s\n' "${output}"
     ;;
 
@@ -1721,7 +1788,7 @@ case "${mode}" in
     dossier_artifact_id=$(jq -er '.source_dossier.artifact_id' "${candidate}")
     dossier_artifact_digest=$(jq -er '.source_dossier.artifact_digest' "${candidate}")
     source_control_commit=$(jq -er '.source_dossier.workflow_control_commit' "${candidate}")
-    coordinator_snapshot=$(jq -er '.release.coordinator_snapshot' "${candidate}")
+    coordinator_key=$(jq -er '.release | if has("coordinator_commit") then "coordinator_commit" else "coordinator_snapshot" end' "${candidate}")
     frozen_manifest_sha=$(jq -er '.release.frozen_manifest_sha256' "${candidate}")
     frozen_checksums_sha=$(jq -er '.release.frozen_checksums_sha256' "${candidate}")
     qualification_run_id=$(jq -er '.qualification.workflow_run_id' "${candidate}")
@@ -1733,7 +1800,7 @@ case "${mode}" in
     aggregate_artifact_id=$(jq -er '.qualification.aggregate_artifact_id' "${candidate}")
     aggregate_artifact_digest=$(jq -er '.qualification.aggregate_artifact_digest' "${candidate}")
     aggregate_status_sha=$(jq -er '.qualification.aggregate_status_sha256' "${candidate}")
-    jq -S -n --slurpfile candidate_record "${candidate}" --argjson dispatch "${dispatch}" '
+    jq -S -n --slurpfile candidate_record "${candidate}" --argjson dispatch "${dispatch}" --arg coordinator_key "${coordinator_key}" '
       ($candidate_record[0]) as $c |
       {
         contract: "ait.release.operator.tag-binding/v1",
@@ -1756,7 +1823,7 @@ case "${mode}" in
             tag: $c.release.tag,
             source_commit: $c.release.source_commit,
             source_control_commit: $c.source_dossier.workflow_control_commit,
-            coordinator_snapshot: $c.release.coordinator_snapshot,
+            ($coordinator_key): $c.release[$coordinator_key],
             frozen_manifest_sha256: $c.release.frozen_manifest_sha256,
             checksum_sha256: $c.release.frozen_checksums_sha256,
             qualification_run_id: ($c.qualification.workflow_run_id | tostring),
@@ -1824,18 +1891,27 @@ case "${mode}" in
     ' "${receipts}" >/dev/null || fail 65 'receipt binding is not ready for protected authorization'
     repository=$(jq -er '.release.repository' "${receipts}")
     release_id=$(jq -er '.release.id' "${receipts}")
+    reviewed_binding=$(reviewed_binding_mode)
     if [[ -n ${run_id} ]]; then
       [[ ${run_id} =~ ^[1-9][0-9]*$ && -z ${run_record}${artifact_record}${protected_evidence} ]] || usage
       run_record=${temporary_root}/protected-run.json
       artifact_record=${temporary_root}/protected-artifact.json
       fetch_run_record "${repository}" "${run_id}" "${run_record}"
+      verify_reviewed_binding_run run-protected-promotion "${run_record}"
       fetch_artifact_record "${repository}" "${run_id}" \
-        "ait-protected-promotion-${release_id}" "${artifact_record}"
+        "ait-protected-promotion-${release_id}" "${artifact_record}" "${reviewed_binding}"
       protected_root=${temporary_root}/protected
-      download_run_artifact "${repository}" "${run_id}" \
-        "ait-protected-promotion-${release_id}" "${protected_root}"
+      if [[ ${reviewed_binding} == true ]]; then
+        download_recorded_artifact "${repository}" "${artifact_record}" "${protected_root}" true
+        fetch_run_record "${repository}" "${run_id}" "${run_record}"
+        verify_reviewed_binding_run run-protected-promotion "${run_record}"
+      else
+        download_run_artifact "${repository}" "${run_id}" \
+          "ait-protected-promotion-${release_id}" "${protected_root}"
+      fi
       protected_evidence=${protected_root}/ait-release.protected-promotion.json
     else
+      [[ ${reviewed_binding} != true ]] || fail 75 'the reviewed successor requires a live exact protected run readback'
       [[ -n ${run_record} && -n ${artifact_record} && -n ${protected_evidence} ]] || usage
       run_id=$(jq -er '.id | select(type == "number" and . > 0 and floor == .)' "${run_record}")
     fi
@@ -1860,7 +1936,9 @@ case "${mode}" in
         .status == "authorized_for_explicit_endpoint_promotion" and
         .release_id == $r.release.id and .version == $r.release.version and
         .channel == $r.release.channel and .tag == $r.release.tag and
-        .snapshot_id == $r.release.coordinator_snapshot and
+        (if $r.release | has("coordinator_commit") then
+          .commit_id == $r.release.coordinator_commit and (has("snapshot_id") | not)
+        else .snapshot_id == $r.release.coordinator_snapshot and (has("commit_id") | not) end) and
         .public_source.repository == $r.release.repository and
         .public_source.git_commit == $r.release.source_commit and
         .public_source.status == "verified" and
@@ -1921,6 +1999,7 @@ case "${mode}" in
       --arg protected_evidence_sha "${evidence_sha}" '
         ($receipts[0]) as $r |
         ($defaults[0]) as $d |
+        (if $r.release | has("coordinator_commit") then "coordinator_commit" else "coordinator_snapshot" end) as $coordinator_key |
         {
           contract: "ait.release.family.endpoints/v1",
           release: {
@@ -1930,7 +2009,7 @@ case "${mode}" in
             python_version: $r.release.python_version,
             tag: $r.release.tag,
             source_commit: $r.release.source_commit,
-            coordinator_snapshot: $r.release.coordinator_snapshot,
+            ($coordinator_key): $r.release[$coordinator_key],
             frozen_manifest_sha256: $r.release.frozen_manifest_sha256,
             frozen_checksums_sha256: $r.release.frozen_checksums_sha256
           },
@@ -2034,17 +2113,26 @@ case "${mode}" in
     output=$(canonical_file "${output}")
     repository=$(jq -er '.publisher.repository' "${config}")
     release_id=$(jq -er '.release.id' "${config}")
+    reviewed_binding=$(reviewed_binding_mode)
     if [[ -n ${run_id} ]]; then
       [[ ${run_id} =~ ^[1-9][0-9]*$ && -z ${run_record}${artifact_record}${evidence_root} ]] || usage
       run_record=${temporary_root}/endpoint-run.json
       artifact_record=${temporary_root}/endpoint-artifact.json
       fetch_run_record "${repository}" "${run_id}" "${run_record}"
+      verify_reviewed_binding_run publish-endpoints "${run_record}"
       fetch_artifact_record "${repository}" "${run_id}" \
-        "ait-endpoint-publication-${release_id}" "${artifact_record}"
+        "ait-endpoint-publication-${release_id}" "${artifact_record}" "${reviewed_binding}"
       evidence_root=${temporary_root}/endpoint-evidence
-      download_run_artifact "${repository}" "${run_id}" \
-        "ait-endpoint-publication-${release_id}" "${evidence_root}"
+      if [[ ${reviewed_binding} == true ]]; then
+        download_recorded_artifact "${repository}" "${artifact_record}" "${evidence_root}" true
+        fetch_run_record "${repository}" "${run_id}" "${run_record}"
+        verify_reviewed_binding_run publish-endpoints "${run_record}"
+      else
+        download_run_artifact "${repository}" "${run_id}" \
+          "ait-endpoint-publication-${release_id}" "${evidence_root}"
+      fi
     else
+      [[ ${reviewed_binding} != true ]] || fail 75 'the reviewed successor requires a live exact endpoint readback'
       [[ -n ${run_record} && -n ${artifact_record} && -n ${evidence_root} ]] || usage
       run_id=$(jq -er '.id | select(type == "number" and . > 0 and floor == .)' "${run_record}")
     fi
