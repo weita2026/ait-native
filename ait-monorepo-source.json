@@ -4,12 +4,12 @@
   "coordinator_commit": "CMT-162D9D438556",
   "coordinator_manifest_hash": "162d9d43855689fea41616c50ad70e5fe5576452e441108837ae9fa797daaf5f",
   "coordinator_created_at": "1796685217",
-  "family_version": "1.2.1",
-  "family_tag": "v1.2.1",
-  "family_manifest_sha256": "60f45f0b52e64e00bd111199e5616246a96e696ca58d43c058126b484a1c774f",
+  "family_version": "1.2.2",
+  "family_tag": "v1.2.2",
+  "family_manifest_sha256": "b255f996cde7955659e458917a5edda5c7e73e31676a12e8c7f4bd52989c63d7",
   "product_document_sha256": "5226295310a7bac9ac8d9ef67db0445c33276b1f3ff85552895831d8e20ef1de",
   "content_digest_contract": "size-sha256-path/v1; excludes ait-monorepo-source.json",
-  "content_sha256": "4e838fd2a0e17695918ff7feef6634c51a9e17568f5033a30434933f3f7f77f9",
+  "content_sha256": "6895a6ce3671feccf7b12dd8749195d211118ef929b9675562e06199c79e651c",
   "subtrees": [
     {
       "source_repository": "ait-core",
@@ -23,8 +23,8 @@
       ],
       "transforms": [],
       "source_cache_evidence_sha256": "42cca9d47dbb2411bee571429f25d992360f553ba35895cc7edcc255b60699a6",
-      "source_content_sha256": "6824cdf59e9d62910e29f2d72110b91029609e663bb204dfeb17fd47a64275b3",
-      "exported_content_sha256": "6824cdf59e9d62910e29f2d72110b91029609e663bb204dfeb17fd47a64275b3"
+      "source_content_sha256": "4792fa193a9bfed508121df8253e60bce1027b3fd67fad656b2fcec535705772",
+      "exported_content_sha256": "4792fa193a9bfed508121df8253e60bce1027b3fd67fad656b2fcec535705772"
     },
     {
       "source_repository": "ait-node",
@@ -38,8 +38,8 @@
       ],
       "transforms": [],
       "source_cache_evidence_sha256": "0f9852cc4648f2dcd0d87b64dbd1278219cfe51e76ac4ccc67c7f3b3cc5278af",
-      "source_content_sha256": "848a31f99c7e1df509013a735188797bebe19ef18e2c9d0bc9229a7d1c807ebe",
-      "exported_content_sha256": "848a31f99c7e1df509013a735188797bebe19ef18e2c9d0bc9229a7d1c807ebe"
+      "source_content_sha256": "6b3561a79b939f9fd3dcec1aa4180cd3c8a1d201bbf2286daf6d2971acb5dff9",
+      "exported_content_sha256": "6b3561a79b939f9fd3dcec1aa4180cd3c8a1d201bbf2286daf6d2971acb5dff9"
     },
     {
       "source_repository": "ait-python",
