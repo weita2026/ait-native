@@ -14,6 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { installedCoreCases } from "./release_core_installed_cases.mjs";
 import { languageRepository } from "./release_language_repositories.mjs";
+import { isBomCutoverVersion, isCmtCommitId } from "./release_runner_dependency.mjs";
 
 const MATRIX_CONTRACT = "ait.release.clean-host.matrix/v1";
 const PHASE_CONTRACT = "ait.release.clean-host.phase/v1";
@@ -722,7 +723,7 @@ function releaseBinding(config, configFile, statusFile) {
   return binding;
 }
 
-function validatePhase(phase, expectedPhase, row, release) {
+function validatePhase(phase, expectedPhase, row, release, authority) {
   if (
     phase.contract !== PHASE_CONTRACT ||
     phase.status !== "pass" ||
@@ -766,8 +767,15 @@ function validatePhase(phase, expectedPhase, row, release) {
   }
   if (expectedPhase === "install" && row.required_checks.install.includes("installed_core_cases")) {
     const core = phase.observations?.installed_core_cases;
+    const canonical = isBomCutoverVersion(release.version);
+    const validCoreIdentity = core && (canonical
+      ? isCmtCommitId(core.core_commit) && core.core_commit === authority.coordinator_commit &&
+        !Object.hasOwn(core, "core_snapshot") && !Object.hasOwn(authority, "coordinator_snapshot")
+      : /^SNP-[0-9A-F]{12}$/.test(core.core_snapshot ?? "") &&
+        !Object.hasOwn(core, "core_commit") && !Object.hasOwn(authority, "coordinator_commit") &&
+        (!Object.hasOwn(authority, "coordinator_snapshot") || core.core_snapshot === authority.coordinator_snapshot));
     if (!core || core.source_commit !== release.source_commit ||
-        !/^SNP-[0-9A-F]{12}$/.test(core.core_snapshot ?? "") ||
+        !validCoreIdentity ||
         [core.cli_sha256, core.server_sha256, core.runner_sha256].some(value => !/^[0-9a-f]{64}$/.test(value ?? "")) ||
         !sameJson(core.cases, installedCoreCases.map(([target, selector, mode]) =>
           ({ target, selector, mode: mode ?? "fixture" })))) {
@@ -815,12 +823,12 @@ function combineEvidence(matrix, config, status, configFile, statusFile, install
   }
   const release = releaseBinding(config, configFile, statusFile);
   if (install.status === "pass") {
-    validatePhase(install, "install", row, release);
+    validatePhase(install, "install", row, release, config.release);
   } else {
     validateFailedPhase(install, "install", row, release);
   }
   if (upgrade.status === "pass") {
-    validatePhase(upgrade, "upgrade", row, release);
+    validatePhase(upgrade, "upgrade", row, release, config.release);
   } else {
     validateFailedPhase(upgrade, "upgrade", row, release);
   }
@@ -896,8 +904,8 @@ function aggregateEvidence(matrix, config, status, configFile, statusFile, evide
       ) {
         fail("row envelope mismatch");
       }
-      validatePhase(evidence.phases?.install, "install", row, expectedRelease);
-      validatePhase(evidence.phases?.upgrade, "upgrade", row, expectedRelease);
+      validatePhase(evidence.phases?.install, "install", row, expectedRelease, config.release);
+      validatePhase(evidence.phases?.upgrade, "upgrade", row, expectedRelease, config.release);
       if (evidence.phases.install.runner.job === evidence.phases.upgrade.runner.job) {
         fail("phase jobs are not distinct");
       }

@@ -3,6 +3,8 @@
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
+import { isBomCutoverVersion, isCmtCommitId, readComponentSourceManifestVersion,
+  validateComponentSourceVersion } from "./release_runner_dependency.mjs";
 
 export const installedCoreCases = Object.freeze([
   ["workflow_recovery_cli", "native_lifecycle_preserves_content_history_and_cleanup_without_git"],
@@ -70,17 +72,38 @@ export function runInstalledCoreCases({ recorder, sourceRoot, aitBin, serverBin,
   const family = json(familyFile, "candidate family manifest");
   const mapping = json(path.join(source, "ait-monorepo-source.json"), "candidate source mapping");
   const coreRelease = json(path.join(core, "ait-release.json"), "candidate Core release adapter");
-  const snapshots = [...new Set((family.components ?? []).filter(row => row.source_repository === "ait-core")
-    .map(row => row.source_snapshot))];
+  const canonical = isBomCutoverVersion(version);
+  const sourceKey = canonical ? "source_commit" : "source_snapshot";
+  const otherSourceKey = canonical ? "source_snapshot" : "source_commit";
+  const coordinatorKey = canonical ? "coordinator_commit" : "coordinator_snapshot";
+  const otherCoordinatorKey = canonical ? "coordinator_snapshot" : "coordinator_commit";
+  const coreRows = (family.components ?? []).filter(row => row.source_repository === "ait-core");
+  const identity = coreRows[0]?.[sourceKey];
+  const coreMappings = (mapping.subtrees ?? []).filter(row => row.source_repository === "ait-core" || row.path === "ait-core");
+  const coreMapping = coreMappings[0];
   if (family.schema !== "ait.release.family/v3" || family.family?.version !== version ||
-      family.family?.tag !== `v${version}` || snapshots.length !== 1 ||
-      !/^SNP-[0-9A-F]{12}$/.test(snapshots[0]) ||
+      family.family?.tag !== `v${version}` ||
+      !(canonical ? isCmtCommitId(identity) : /^SNP-[0-9A-F]{12}$/.test(identity ?? "")) ||
+      coreRows.some(row => row[sourceKey] !== identity || Object.hasOwn(row, otherSourceKey)) ||
       mapping.schema !== "ait.release.monorepo-source/v1" ||
       mapping.family_version !== version || mapping.family_tag !== `v${version}` ||
       mapping.family_manifest_sha256 !== sha256(familyFile) ||
-      mapping.subtrees?.find(row => row.source_repository === "ait-core" && row.path === "ait-core")?.source_snapshot !== snapshots[0] ||
-      coreRelease.package?.name !== "ait-core" || coreRelease.package?.version !== version) {
+      Object.hasOwn(mapping, otherCoordinatorKey) ||
+      ((canonical || Object.hasOwn(mapping, coordinatorKey)) && mapping[coordinatorKey] !== identity) ||
+      coreMappings.length !== 1 || coreMapping.source_repository !== "ait-core" || coreMapping.path !== "ait-core" ||
+      coreMapping[sourceKey] !== identity || Object.hasOwn(coreMapping, otherSourceKey) ||
+      coreRelease.package?.name !== "ait-core" || (!canonical && coreRelease.package?.version !== version)) {
     throw new Error("candidate Core source differs from the frozen family identity");
+  }
+  if (canonical) {
+    const [component, duplicate] = family.components.filter(row => row.id === "ait");
+    if (!component || duplicate || component.source_repository !== "ait-core" || component.version !== version) {
+      throw new Error("candidate Core component version differs from the frozen family identity");
+    }
+    validateComponentSourceVersion(core, "ait-core", component.version);
+    if (readComponentSourceManifestVersion(core, "ait-core") !== component.version) {
+      throw new Error("candidate Core Cargo version differs from the frozen component version");
+    }
   }
   const cli = realpathSync(aitBin), server = realpathSync(serverBin), runner = realpathSync(runnerBin);
   const ciRoot = path.join(runtime, "core-native-ci");
@@ -102,6 +125,6 @@ export function runInstalledCoreCases({ recorder, sourceRoot, aitBin, serverBin,
     requireExecutedCoreCase(result.stdout, selector);
     cases.push({ target, selector, mode: mode ?? "fixture" });
   }
-  return { source_commit: sourceCommit, core_snapshot: snapshots[0],
+  return { source_commit: sourceCommit, [canonical ? "core_commit" : "core_snapshot"]: identity,
     cli_sha256: sha256(cli), server_sha256: sha256(server), runner_sha256: sha256(runner), cases };
 }
