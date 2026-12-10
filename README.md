@@ -27,17 +27,11 @@ Current stable: **[1.2.2](https://github.com/weita2026/ait-native/releases/tag/v
 
 ### Built for Three Ways People Work with AI Agents
 
-#### 1. Separate conversations, separate work orders
-
-With Agent Teams turned off, you can open several AI conversations at once and assign one job directly in each. Each conversation creates its own work order, does the work, and reports the result. These conversations have no team names or roles and do not exchange messages. You decide which conversation takes each job and when to pass one result to the next conversation.
-
-#### 2. Coding-Agent Developers and Project Maintainers
-
-You define the requirements and acceptance criteria, and let development and review agents divide the work through work orders. For example, a development agent fixes a login error while a review agent independently checks the changes and tests. Maintainers can see which version passed review and later trace a problem back to the original work order.
-
-#### 3. White-Collar Agent Teams
-
-Use industry templates to assign roles and deliver documents or business work through work orders. For example, one agent compares purchase orders with invoices and another reviews the differences, producing a traceable discrepancy list. Each deliverable has an owner and a version; a person still approves any payment.
+| Comparison | Separate conversations, separate work orders | Coding-Agent Developers and Project Maintainers | White-Collar Agent Teams |
+| --- | --- | --- | --- |
+| **How you start** | With Agent Teams turned off, you can open several AI conversations at once and assign one job directly in each. | You define the requirements and acceptance criteria, and let development and review agents divide the work through work orders. | Use industry templates to assign roles and deliver documents or business work through work orders. |
+| **Work and delivery** | Each conversation creates its own work order, does the work, and reports the result. | For example, a development agent fixes a login error while a review agent independently checks the changes and tests. | For example, one agent compares purchase orders with invoices and another reviews the differences, producing a traceable discrepancy list. |
+| **Coordination and acceptance** | These conversations have no team names or roles and do not exchange messages. You decide which conversation takes each job and when to pass one result to the next conversation. | Maintainers can see which version passed review and later trace a problem back to the original work order. | Each deliverable has an owner and a version; a person still approves any payment. |
 
 ---
 
@@ -93,17 +87,12 @@ flowchart LR
 
 1. **Verifiable — what passed review is what gets applied.**
    Each request stays bound to its Task and separate workspace. Independent review targets an exact saved version, and delivery applies that same version. When the main project moves ahead, compatible work is brought up to date and re-checked; real conflicts stop clearly for resolution. Missing required checks or approvals stop delivery.
-   - *Verified 1.2.1 example (`LT-0003`):* an OpenCode developer revised a change after feedback from a Codex reviewer; the reviewer approved `CMT-64E7D06BD661`, and local delivery applied that exact version.
-   - *Boundary:* a clean update or review summary does not guarantee semantic correctness. The repository sets who approves delivery.
 
 2. **Traceable — every change leads back to its request.**
    Every Task links the original request, saved versions, checks, reviews, and delivery outcome. When something breaks later, `ait blame` traces the affected line or document section back to the version and delivery context that introduced it.
-   - *Boundary:* `ait blame` is read-only provenance—it does not record hidden model reasoning, auto-detect regressions, or repair code on its own.
 
 3. **Fewer tokens — measured in single-agent coding benchmarks.**
    Because every `ait` command emits one compact JSON result with exact IDs, explicit workspaces, and clear next actions, agents spend fewer turns guessing workflow state and can recover their Task after context compaction.
-   - *Scoped evidence:* across two completed 200-session GPT-5.6 Sol Max game-development campaigns, single-agent ait used **~35–36% fewer provider-reported tokens** (workload median) than agent-managed local Git workspaces (`34.95%` baseline; `36.28%` sprint-on replication).
-   - *Boundary:* scoped strictly to those frozen fixtures, named model, and sequential single-agent coding sessions—not a universal guarantee. **Do not expect fewer tokens from multi-agent teams** (short multi-agent runs use more tokens than a single agent).
 
 ---
 
