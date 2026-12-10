@@ -27,15 +27,17 @@
 
 ### 為三種 AI 協作情境設計
 
-| | Coding-Agent 開發者與專案維護者 | Vibe Coding 用戶 | 白領 Agent 團隊 |
-| --- | --- | --- | --- |
-| **核心承諾** | **多 agent 並行開發免手動猜測整合：每項變更綁定需求、獨立審查，並以 `ait blame` 直接追查回歸。** | **Agent 做的每次修改都能先審查、可追溯、隨時復原。** | **Agent 的每項交付都有工單、負責人與可追溯來源。** |
-| **解決痛點** | 大型更新掩蓋意圖、票單與交付脫節、多 agent 並行 Git 手動整合瓶頸、壓縮後規格失焦、回歸診斷耗時，以及 agent 猜測狀態浪費 token。 | 看不清 agent 實際改了什麼、分不清哪一版正常，以及改壞後無法乾淨復原。 | 分不清誰對 agent 交付負責、對應哪張工單，以及哪一版通過審查。 |
-| **運作方式** | 預設工單模式（`sprint on`）：每筆 Markdown 工單綁定獨立 Task 工作區、保存不可變版本、執行專案檢查與獨立審查、將相容並行成果對齊最新進度並套用審核過的版本。 | 在獨立工作區啟動 Task、保存版本，經確認後才套用。小幅快速調整可用基本交付模式（`sprint off`），大型改動切回工單模式（`sprint on`）保留驗收標準。 | 每筆文書或業務需求成為綁定 Task 的 Markdown 工單，由內建角色模板指派負責人準備、審查並以版本形式交付文件於儲存庫中。 |
-| **你能得到什麼** | 多 agent 並行下保證「審過的＝套用的」、跨壓縮持久意圖、行級 `ait blame` 回歸定位、單一 agent 實測省 token、直連 PyO3／Node-API SDK、明確 Git 匯入／匯出與選用 `ait-server`/`ait-runner` CI。 | 套用前看清所有變更、不滿意時隨時**復原**到先前正常版本，以及從出錯的程式行直接追回原始需求。 | 交付依設定審查，並清楚記錄工單、負責角色與核准版本。*（註：多 agent 團隊耗用的 token 高於單一 agent；更省 token 僅適用於單一 agent 程式開發。）* |
-| **目前範圍與邊界** | 獨立工作區屬工作流邊界，非作業系統沙箱；順利對齊進度不證明語意正確；多 agent 短任務耗用 token 高於單一 agent。 | 透過 Codex、Claude、Gemini 或 OpenCode 運作的本機儲存庫工作流；目前沒有瀏覽器介面。獨立工作區屬工作流邊界，非作業系統沙箱。 | 內建 8 個起始產業模板與 82 份角色模板（編號 `1–8`；`0` 維持預設軟體流程，請 agent 啟用即可）。模板僅準備角色席位，不授予 ERP／外部系統權限、無外部系統整合，且尚無公開非軟體客戶實績；付款、法定簽核、品質放行與正式上線仍由人負責。 |
+#### 1. 多個對話各自開工單
 
-> **八大起始產業模板：** 製造業、批發與零售業、軟體與資訊服務業、金融與保險業、專業與技術服務業、運輸與倉儲業、媒體與出版業、科學研究。*（已發布的 v1.2.2 中，82 份角色模板與產業文件均為英文。）*
+關閉 Agent Teams 後，你可以同時開幾個 AI 對話，在每個對話直接交辦一項工作。各對話獨立開工單、執行並回報結果。這些對話沒有團隊名稱或角色，彼此也不交換訊息。哪項工作交給哪個對話、何時把一份結果交給下一個對話，都由你決定。
+
+#### 2. Coding-Agent 開發者與專案維護者
+
+你定義需求與驗收條件，讓開發和審查 agent 依工單分工。例如，開發 agent 修正登入錯誤，審查 agent 獨立核對變更和測試。維護者可以確認哪個版本通過審查，日後也能從問題追溯到原始工單。
+
+#### 3. 白領 Agent 團隊
+
+用產業模板安排角色，以工單交付文書或業務成果。例如，一個 agent 比對採購單與發票，另一個複核差異，交付可追溯的差異清單。成果有負責人和版本，是否付款仍由人核准。
 
 ---
 
@@ -227,7 +229,6 @@ ait config set --industry 1          # 跨產業 agent 團隊模板（0 = 預設
 - **提交與分支。** 用 `ait commit TASK_ID -m MESSAGE` 保存變更，必須提供 Task ID。用 `ait commit list|show|diff|ancestry|revert` 查看或復原變更，用 `ait branch create NAME --from-commit ID` 和 `ait branch switch NAME [--restore]` 管理分支。
 - **啟動受治理的工作。** 工單模式下使用 `ait task start --from <card>#<ref> --intent "<intent>"`，也可透過 `sprint off` 使用基本交付。審查和核准遵循儲存庫設定。
 
-- **退役獨立聊天元件與 SDK：** 1.2.0 起排除獨立 `ait-agent`／`ait-agent-worker`，1.2.1 並自 Python／Node 套件移除退役的獨立 `ait-agent` SDK；Agent Teams 與核心綁定持續支援。
 - **1.2.2 線上技術手冊：** [技術總覽](https://ait-native.dev/zh-tw/technical/1.2.2/) · [完整命令目錄](https://ait-native.dev/zh-tw/technical/1.2.2/cli/reference/) · [原生命令與 Git 互通](https://ait-native.dev/zh-tw/technical/1.2.2/cli/reference/ait/) · [Agent Teams](https://ait-native.dev/zh-tw/technical/1.2.2/agent-teams/) · [Python](https://ait-native.dev/zh-tw/technical/1.2.2/integrations/python/) · [Node.js](https://ait-native.dev/zh-tw/technical/1.2.2/integrations/node/)。
 - **1.2.2 PDF 手冊：** [使用手冊 PDF](https://ait-native.dev/zh-tw/technical/1.2.2/#user-manual-pdf) · [命令手冊 PDF](https://ait-native.dev/zh-tw/technical/1.2.2/#command-manual-pdf) · [Agent Teams PDF](https://ait-native.dev/zh-tw/technical/1.2.2/#agent-teams-pdf)。
 

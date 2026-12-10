@@ -183,10 +183,6 @@ The public release family comprises five source components:
 | `ait-python` | Python `ait` CLI and direct in-process PyO3 binding (`ait-native` on PyPI) | Apache-2.0 | direct Python integration without a separate PyPI project |
 | `ait-node` | Portable JS/TS facade + 6 platform Node-API addon packages (`@wa120/ait-native` on npm) | Apache-2.0 | direct Node.js integration and in-process `ait` CLI without a separate `ait-node` product |
 
-- **Retired chat components:** `ait-agent` and `ait-agent-worker` are excluded
-  from public distribution starting in `1.2.0`, and `1.2.1` removes the retired
-  standalone `ait-agent` SDK while preserving Agent Teams and core bindings.
-
 ## License And Source Publication Gate
 
 Bundling never relicenses components. Public source maintains this exact license

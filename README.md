@@ -27,15 +27,17 @@ Current stable: **[1.2.2](https://github.com/weita2026/ait-native/releases/tag/v
 
 ### Built for Three Ways People Work with AI Agents
 
-| | Coding-Agent Developers & Maintainers | Vibe Coding Users | White-Collar Agent Teams |
-| --- | --- | --- | --- |
-| **Core promise** | **Ship parallel coding-agent work with each change bound to its intent, covered by configured review, and traceable via `ait blame`.** | **Every change your agent makes can be reviewed first, traced, and undone.** | **Every agent deliverable has a work order, an owner, and a traceable source.** |
-| **Pain solved** | Giant agent updates hiding intent, disconnected tickets, manual multi-agent Git integration bottlenecks, specs lost after chat compaction, slow regression triage, and agents wasting tokens guessing state. | Not seeing what the agent actually changed, not knowing which version last worked, and not being able to cleanly undo a broken edit. | Not knowing who is responsible for an agent deliverable, which work order it answers, or which version passed review. |
-| **How it works** | Defaults to work-order mode (`sprint on`): binds each Markdown sprint card item to an isolated Task workspace, saves immutable versions, runs repository checks and independent review, brings compatible parallel work up to date, and applies the reviewed version. | Starts a Task in a separate workspace, saves versions, and applies only after review. Use basic delivery (`sprint off`) for quick tweaks, or switch to work-order mode (`sprint on`) for larger changes needing acceptance criteria. | Each clerical or document request becomes a Markdown work order bound to a Task. Bundled role templates assign owners to prepare, review, and deliver versioned documents in your repository. |
-| **What you get** | Proven reviewed-equals-applied delivery across parallel agents, durable intent across compaction, line-level `ait blame` regression triage, measured single-agent token savings, direct PyO3/Node-API SDKs, explicit Git import/export, and optional `ait-server`/`ait-runner` CI. | Review exact changes before applying, **undo** a bad update back to an earlier working version, and trace any broken line back to the request that created it. | Independent review before delivery plus a clear record of which work order, role, and version was approved. *(Note: agent teams use more tokens than a single agent; token savings apply to single-agent coding only.)* |
-| **Current scope & limits** | Separate workspaces are a workflow boundary, not an OS sandbox; clean updates do not prove semantic correctness; multi-agent short tasks use more tokens than single-agent sessions. | Local repository workflow through Codex, Claude, Gemini, or OpenCode. No browser interface today. Separate workspaces are a workflow boundary, not an OS sandbox. | Ships 8 starting industry templates and 82 role templates (IDs `1–8`; `0` keeps the default software flow—your agent activates the one you pick). Templates prepare role seats only—no ERP/external permissions, no live integrations, and no published non-software customer outcomes yet. Payments, legal sign-off, quality approval, and production release stay with people. |
+#### 1. Separate conversations, separate work orders
 
-> **Eight starting industry templates:** manufacturing, wholesale and retail, software and information services, finance and insurance, professional and technical services, transport and warehousing, media and publishing, and scientific research. *(In the published v1.2.2 release, all 82 role templates and the industry docs are in English.)*
+With Agent Teams turned off, you can open several AI conversations at once and assign one job directly in each. Each conversation creates its own work order, does the work, and reports the result. These conversations have no team names or roles and do not exchange messages. You decide which conversation takes each job and when to pass one result to the next conversation.
+
+#### 2. Coding-Agent Developers and Project Maintainers
+
+You define the requirements and acceptance criteria, and let development and review agents divide the work through work orders. For example, a development agent fixes a login error while a review agent independently checks the changes and tests. Maintainers can see which version passed review and later trace a problem back to the original work order.
+
+#### 3. White-Collar Agent Teams
+
+Use industry templates to assign roles and deliver documents or business work through work orders. For example, one agent compares purchase orders with invoices and another reviews the differences, producing a traceable discrepancy list. Each deliverable has an owner and a version; a person still approves any payment.
 
 ---
 
