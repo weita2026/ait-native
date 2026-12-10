@@ -10,7 +10,7 @@
 
 **[试用第一个 Task](https://ait-native.dev/zh-cn/local-quickstart/#first-task)** ·
 [观看演示](https://ait-native.dev/zh-cn/demo/#in-action) ·
-[1.2.1 参考手册](https://ait-native.dev/zh-cn/technical/1.2.1/) ·
+[1.2.2 手册](https://ait-native.dev/zh-cn/technical/1.2.2/) ·
 [发布状态](https://ait-native.dev/zh-cn/proof/) ·
 [获取帮助](https://github.com/weita2026/ait-native/discussions)
 
@@ -224,14 +224,14 @@ ait config set --industry 1          # 跨行业 agent 团队模板（0 = 默认
 </details>
 
 <details>
-<summary>当前命令与 1.2.1 参考手册</summary>
+<summary>当前命令与 1.2.2 手册</summary>
 
 - **提交与分支。** 用 `ait commit TASK_ID -m MESSAGE` 保存更改，必须提供 Task ID。用 `ait commit list|show|diff|ancestry|revert` 查看或恢复更改，用 `ait branch create NAME --from-commit ID` 和 `ait branch switch NAME [--restore]` 管理分支。
 - **启动受治理的工作。** 工单模式下使用 `ait task start --from <card>#<ref> --intent "<intent>"`，也可通过 `sprint off` 使用基本交付。审查和批准遵循仓库配置。
 
 - **退役独立聊天组件与 SDK：** 1.2.0 起排除独立 `ait-agent`／`ait-agent-worker`，1.2.1 并从 Python／Node 包移除退役的独立 `ait-agent` SDK；Agent Teams 与核心绑定继续支持。
-- **1.2.1 在线技术手册：** [技术总览](https://ait-native.dev/zh-cn/technical/1.2.1/) · [完整命令目录](https://ait-native.dev/zh-cn/technical/1.2.1/cli/reference/) · [原生命令与 Git 互通](https://ait-native.dev/zh-cn/technical/1.2.1/cli/reference/ait/) · [Agent Teams](https://ait-native.dev/zh-cn/technical/1.2.1/agent-teams/) · [Python](https://ait-native.dev/zh-cn/technical/1.2.1/integrations/python/) · [Node.js](https://ait-native.dev/zh-cn/technical/1.2.1/integrations/node/)。
-- **1.2.1 PDF 手册：** [使用手册 PDF](https://ait-native.dev/zh-cn/technical/1.2.1/#user-manual-pdf) · [命令手册 PDF](https://ait-native.dev/zh-cn/technical/1.2.1/#command-manual-pdf) · [Agent Teams PDF](https://ait-native.dev/zh-cn/technical/1.2.1/#agent-teams-pdf)。
+- **1.2.2 在线技术手册：** [技术总览](https://ait-native.dev/zh-cn/technical/1.2.2/) · [完整命令目录](https://ait-native.dev/zh-cn/technical/1.2.2/cli/reference/) · [原生命令与 Git 互通](https://ait-native.dev/zh-cn/technical/1.2.2/cli/reference/ait/) · [Agent Teams](https://ait-native.dev/zh-cn/technical/1.2.2/agent-teams/) · [Python](https://ait-native.dev/zh-cn/technical/1.2.2/integrations/python/) · [Node.js](https://ait-native.dev/zh-cn/technical/1.2.2/integrations/node/)。
+- **1.2.2 PDF 手册：** [使用手册 PDF](https://ait-native.dev/zh-cn/technical/1.2.2/#user-manual-pdf) · [命令手册 PDF](https://ait-native.dev/zh-cn/technical/1.2.2/#command-manual-pdf) · [Agent Teams PDF](https://ait-native.dev/zh-cn/technical/1.2.2/#agent-teams-pdf)。
 
 </details>
 

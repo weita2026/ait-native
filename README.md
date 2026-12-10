@@ -10,7 +10,7 @@
 
 **[Try your first Task](https://ait-native.dev/local-quickstart/#first-task)** ·
 [Watch the demo](https://ait-native.dev/demo/#in-action) ·
-[1.2.1 reference manuals](https://ait-native.dev/technical/1.2.1/) ·
+[1.2.2 manuals](https://ait-native.dev/technical/1.2.2/) ·
 [Release status](https://ait-native.dev/proof/) ·
 [Get help](https://github.com/weita2026/ait-native/discussions)
 
@@ -224,12 +224,12 @@ The 1.2.2 family ships CLI/Core, Python, npm, and Runner at **1.2.2**, and retai
 </details>
 
 <details>
-<summary>Current commands and 1.2.1 reference manuals</summary>
+<summary>Current commands and 1.2.2 manuals</summary>
 
 - **Commits and branches.** Save work with `ait commit TASK_ID -m MESSAGE`. A Task ID is required. Inspect or restore work with `ait commit list|show|diff|ancestry|revert`. Use `ait branch create NAME --from-commit ID` and `ait branch switch NAME [--restore]` for branches.
 - **Start governed work.** Use `ait task start --from <card>#<ref> --intent "<intent>"` in work-order mode, or use basic delivery with `sprint off`. Review and approval follow the repository configuration.
-- **1.2.1 HTML manuals:** [Technical Hub](https://ait-native.dev/technical/1.2.1/) · [Command Directory](https://ait-native.dev/technical/1.2.1/cli/reference/) · [Native CLI & Git Interop](https://ait-native.dev/technical/1.2.1/cli/reference/ait/) · [Agent Teams](https://ait-native.dev/technical/1.2.1/agent-teams/) · [Python](https://ait-native.dev/technical/1.2.1/integrations/python/) · [Node.js](https://ait-native.dev/technical/1.2.1/integrations/node/).
-- **1.2.1 PDF editions:** [Usage Manual PDF](https://ait-native.dev/technical/1.2.1/#user-manual-pdf) · [Command Manual PDF](https://ait-native.dev/technical/1.2.1/#command-manual-pdf) · [Agent Teams PDF](https://ait-native.dev/technical/1.2.1/#agent-teams-pdf).
+- **1.2.2 HTML manuals:** [Technical Hub](https://ait-native.dev/technical/1.2.2/) · [Command Directory](https://ait-native.dev/technical/1.2.2/cli/reference/) · [Native CLI & Git Interop](https://ait-native.dev/technical/1.2.2/cli/reference/ait/) · [Agent Teams](https://ait-native.dev/technical/1.2.2/agent-teams/) · [Python](https://ait-native.dev/technical/1.2.2/integrations/python/) · [Node.js](https://ait-native.dev/technical/1.2.2/integrations/node/).
+- **1.2.2 PDF editions:** [Usage Manual PDF](https://ait-native.dev/technical/1.2.2/#user-manual-pdf) · [Command Manual PDF](https://ait-native.dev/technical/1.2.2/#command-manual-pdf) · [Agent Teams PDF](https://ait-native.dev/technical/1.2.2/#agent-teams-pdf).
 
 </details>
 
