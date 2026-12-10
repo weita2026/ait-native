@@ -23,7 +23,17 @@ Current stable: **[1.2.2](https://github.com/weita2026/ait-native/releases/tag/v
 
 ## How ait Works for You
 
-**You do not have to operate a CLI—not even for setup.** Ask your agent to install ait-native, run `ait init` in the project, and select the workflow mode you want. The generated `AGENTS.md` and `CLAUDE.md` describe the repository's workspaces, review, and approval rules. *(Developers and CI operators can also call `ait`, Python/Node SDKs, or optional server/runner infrastructure directly.)*
+**You do not have to run or remember commands yourself.**
+
+Paste this request into your AI agent:
+
+> Install `ait-native` and run `ait init` in this project.
+
+Tell your agent when you want to choose or change the workflow mode.
+
+Your agent follows the guidance that `ait init` automatically writes to `AGENTS.md` and `CLAUDE.md`.
+
+To operate it yourself, see the manual commands below.
 
 ### Built for Three Ways People Work with AI Agents
 
