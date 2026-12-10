@@ -2,7 +2,7 @@
 
 **[English](README.md)** · [简体中文](README_CN.md) · [繁體中文](README_ZH.md)
 
-**ait is AI-native version control for agent teams.** From coding agents to work orders across industries, every agent delivery is verifiable and traceable. In public single-agent coding benchmarks, it also used fewer tokens.
+**ait is AI-native version control for agent teams.** From coding agents writing code to industry work orders, every delivery by an agent team is verifiable and traceable. In single-agent coding experiments, ait also used fewer tokens.
 
 [![Latest stable release](https://img.shields.io/github/v/release/weita2026/ait-native?label=stable)](https://github.com/weita2026/ait-native/releases)
 [![Documentation](https://img.shields.io/badge/docs-ait--native.dev-0ea5e9)](https://ait-native.dev/)

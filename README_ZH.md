@@ -2,7 +2,7 @@
 
 [English](README.md) · [简体中文](README_CN.md) · **[繁體中文](README_ZH.md)**
 
-**ait 是為 agent 團隊打造的 AI-native 版本控制**。從 coding agent 寫程式到各產業的工單，agent 團隊的每項交付都能驗收、能追溯；在公開的單一 agent 程式開發實驗中也更省 token。
+**ait 是為 agent 團隊打造的 AI-native 版本控制**。從 coding agent 寫程式到行業工單，agent 團隊的每項交付都能驗收、能追溯；在單一 agent 程式開發實驗中也更省 token。
 
 [![最新穩定版本](https://img.shields.io/github/v/release/weita2026/ait-native?label=stable)](https://github.com/weita2026/ait-native/releases)
 [![文件](https://img.shields.io/badge/docs-ait--native.dev-0ea5e9)](https://ait-native.dev/)
