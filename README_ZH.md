@@ -1,8 +1,8 @@
-# AIT
+# ait
 
 [English](README.md) · [简体中文](README_CN.md) · **[繁體中文](README_ZH.md)**
 
-**AIT 是為 agent 團隊打造的 AI-native 版本控制**。從 coding agent 寫程式到各產業的工單，agent 團隊的每項交付都能驗收、能追溯；在公開的單一 agent 程式開發實驗中也更省 token。
+**ait 是為 agent 團隊打造的 AI-native 版本控制**。從 coding agent 寫程式到各產業的工單，agent 團隊的每項交付都能驗收、能追溯；在公開的單一 agent 程式開發實驗中也更省 token。
 
 [![最新穩定版本](https://img.shields.io/github/v/release/weita2026/ait-native?label=stable)](https://github.com/weita2026/ait-native/releases)
 [![文件](https://img.shields.io/badge/docs-ait--native.dev-0ea5e9)](https://ait-native.dev/)
@@ -10,20 +10,20 @@
 
 **[試跑第一個 Task](https://ait-native.dev/zh-tw/local-quickstart/#first-task)** ·
 [觀看演示](https://ait-native.dev/zh-tw/demo/#in-action) ·
-[1.2.1 手冊](https://ait-native.dev/zh-tw/technical/1.2.1/) ·
+[1.2.1 參考手冊](https://ait-native.dev/zh-tw/technical/1.2.1/) ·
 [發布狀態](https://ait-native.dev/zh-tw/proof/) ·
 [取得協助](https://github.com/weita2026/ait-native/discussions)
 
 [简体中文入门](https://ait-native.dev/zh-cn/local-quickstart/#first-task) ·
 [繁體中文入門](https://ait-native.dev/zh-tw/local-quickstart/#first-task)
 
-目前穩定版：**[1.2.1](https://github.com/weita2026/ait-native/releases/tag/v1.2.1)**，於 2026-12-04 發布。免費本機工作流，直接搭配你現有的 AI agent 與地端或雲端模型（**Codex、Claude、Gemini、OpenCode**）；AIT 不內建也不綁定任何模型或 coding agent。
+目前穩定版：**[1.2.2](https://github.com/weita2026/ait-native/releases/tag/v1.2.2)**，於 2026-12-08 發布。免費本機工作流，直接搭配你現有的 AI agent 與地端或雲端模型（**Codex、Claude、Gemini、OpenCode**）；ait 不內建也不綁定任何模型或 coding agent。
 
 ---
 
-## AIT 如何為你工作
+## ait 如何為你工作
 
-**你不必自己操作指令列——連安裝與設定都不用。** 直接請你的 AI agent 安裝 AIT、初始化專案、切換模式並執行任務。設定完成後，AIT 會在 `AGENTS.md` 與 `CLAUDE.md` 自動產生工作流指引，讓 agent 在獨立工作區完成每一步，你只需掌握需求、審查與核准。*（開發者與 CI 維運人員也可直接呼叫 `ait`、Python／Node SDK 或選用的伺服器／執行器。）*
+**你不必自己操作指令列——連安裝與設定都不用。** 請你的 AI agent 安裝 ait、在專案中執行 `ait init`，並選擇需要的工作流模式。產生的 `AGENTS.md` 和 `CLAUDE.md` 說明儲存庫的工作區、審查與核准規則。*（開發者與 CI 維運人員也可直接呼叫 `ait`、Python／Node SDK 或選用的伺服器／執行器。）*
 
 ### 為三種 AI 協作情境設計
 
@@ -32,10 +32,10 @@
 | **核心承諾** | **多 agent 並行開發免手動猜測整合：每項變更綁定需求、獨立審查，並以 `ait blame` 直接追查回歸。** | **Agent 做的每次修改都能先審查、可追溯、隨時復原。** | **Agent 的每項交付都有工單、負責人與可追溯來源。** |
 | **解決痛點** | 大型更新掩蓋意圖、票單與交付脫節、多 agent 並行 Git 手動整合瓶頸、壓縮後規格失焦、回歸診斷耗時，以及 agent 猜測狀態浪費 token。 | 看不清 agent 實際改了什麼、分不清哪一版正常，以及改壞後無法乾淨復原。 | 分不清誰對 agent 交付負責、對應哪張工單，以及哪一版通過審查。 |
 | **運作方式** | 預設工單模式（`sprint on`）：每筆 Markdown 工單綁定獨立 Task 工作區、保存不可變版本、執行專案檢查與獨立審查、將相容並行成果對齊最新進度並套用審核過的版本。 | 在獨立工作區啟動 Task、保存版本，經確認後才套用。小幅快速調整可用基本交付模式（`sprint off`），大型改動切回工單模式（`sprint on`）保留驗收標準。 | 每筆文書或業務需求成為綁定 Task 的 Markdown 工單，由內建角色模板指派負責人準備、審查並以版本形式交付文件於儲存庫中。 |
-| **你能得到什麼** | 多 agent 並行下保證「審過的＝套用的」、跨壓縮持久意圖、行級 `ait blame` 回歸定位、單一 agent 實測省 token、直連 PyO3／Node-API SDK、明確 Git 匯入／匯出與選用 `ait-server`/`ait-runner` CI。 | 套用前看清所有變更、不滿意時隨時**復原**到先前正常版本，以及從出錯的程式行直接追回原始需求。 | 交付前必經獨立審查，並清楚記錄工單、負責角色與核准版本。*（註：多 agent 團隊耗用的 token 高於單一 agent；更省 token 僅適用於單一 agent 程式開發。）* |
+| **你能得到什麼** | 多 agent 並行下保證「審過的＝套用的」、跨壓縮持久意圖、行級 `ait blame` 回歸定位、單一 agent 實測省 token、直連 PyO3／Node-API SDK、明確 Git 匯入／匯出與選用 `ait-server`/`ait-runner` CI。 | 套用前看清所有變更、不滿意時隨時**復原**到先前正常版本，以及從出錯的程式行直接追回原始需求。 | 交付依設定審查，並清楚記錄工單、負責角色與核准版本。*（註：多 agent 團隊耗用的 token 高於單一 agent；更省 token 僅適用於單一 agent 程式開發。）* |
 | **目前範圍與邊界** | 獨立工作區屬工作流邊界，非作業系統沙箱；順利對齊進度不證明語意正確；多 agent 短任務耗用 token 高於單一 agent。 | 透過 Codex、Claude、Gemini 或 OpenCode 運作的本機儲存庫工作流；目前沒有瀏覽器介面。獨立工作區屬工作流邊界，非作業系統沙箱。 | 內建 8 個起始產業模板與 82 份角色模板（編號 `1–8`；`0` 維持預設軟體流程，請 agent 啟用即可）。模板僅準備角色席位，不授予 ERP／外部系統權限、無外部系統整合，且尚無公開非軟體客戶實績；付款、法定簽核、品質放行與正式上線仍由人負責。 |
 
-> **八大起始產業模板：** 製造業、批發與零售業、軟體與資訊服務業、金融與保險業、專業與技術服務業、運輸與倉儲業、媒體與出版業、科學研究。*（角色模板 `4–81` 與產業文件目前為繁體中文；核心角色 `0–3` 為英文。）*
+> **八大起始產業模板：** 製造業、批發與零售業、軟體與資訊服務業、金融與保險業、專業與技術服務業、運輸與倉儲業、媒體與出版業、科學研究。*（已發布的 v1.2.2 中，82 份角色模板與產業文件均為英文。v1.2.1 的角色模板 `0–3` 為英文，`4–81` 與產業文件為繁體中文。）*
 
 ---
 
@@ -94,7 +94,7 @@ flowchart LR
 1. **可驗收：審過的，就是交付的。**
    每筆需求都綁定專屬 Task 與獨立工作區。獨立審查指向精確保存的版本，交付時套用的也是同一個版本。當主專案持續推進時，相容變更會對齊最新進度並重新檢查，實質衝突則明確停下等待解決；缺少檢查或核准一律拒絕套用。
    - *1.2.1 驗證案例（`LT-0003`）：* OpenCode 開發者依 Codex 審查者意見修改後，審查者核准 `CMT-64E7D06BD661`，本機交付套用的正是同一個版本。
-   - *邊界：* 順利對齊進度或審查摘要不保證語意完全正確，最終驗收仍由人負責。
+   - *邊界：* 順利對齊進度或審查摘要不保證語意完全正確，交付的核准方式由儲存庫設定決定。
 
 2. **可追溯：每項變更都查得回當初的需求。**
    每個 Task 串聯原始需求、版本、檢查、審查與交付結果。日後發生異常時，`ait blame` 可從受影響的程式行或文件段落追回引入它的版本與上下文。
@@ -102,7 +102,7 @@ flowchart LR
 
 3. **更省 token（單一 agent 程式開發實測）：讓 agent 少猜、少重來。**
    每個 `ait` 指令皆輸出單一精簡 JSON 結果，附帶明確識別碼、工作區與下一步指示，大幅減少 agent 摸索與重試，且在上下文壓縮後能找回原任務。
-   - *限定範圍證據：* 在兩輪已完成的 200-session GPT-5.6 Sol Max 遊戲開發實驗中，單一 agent 的 AIT 工作流相較 agent 管理的本機 Git 獨立工作區，工作負載中位數減少約 **35–36%** 供應商回報 token（基準實驗 `34.95%`；sprint-on 重複實驗 `36.28%`）。
+   - *限定範圍證據：* 在兩輪已完成的 200-session GPT-5.6 Sol Max 遊戲開發實驗中，單一 agent 的 ait 工作流相較 agent 管理的本機 Git 獨立工作區，工作負載中位數減少約 **35–36%** 供應商回報 token（基準實驗 `34.95%`；sprint-on 重複實驗 `36.28%`）。
    - *邊界：* 結果嚴格限於該模型、凍結測試樣本與循序單一 agent 程式任務，不構成普遍保證；**請勿預期多 agent 團隊更省 token**（短任務中多 agent 用量高於單一 agent）。
 
 ---
@@ -117,39 +117,39 @@ flowchart LR
 
 ## 快速開始（直接請 Agent 操作，免打終端指令）
 
-在 **Codex、Claude、Gemini 或 OpenCode** 中開啟你的專案資料夾，請 agent 自動安裝 AIT、初始化專案並切換適合的模式。
+在 **Codex、Claude、Gemini 或 OpenCode** 中開啟你的專案資料夾，請 agent 安裝 ait、初始化專案並切換適合的模式。
 
 ### 1. 貼上一段設定指令給 Agent
 
 - **Coding-agent 開發者與維護者（工單模式、多工作區並行與獨立審查 — 預設）：**
-  > 請幫我安裝 `ait-native` 1.2.1（參考 https://ait-native.dev/zh-tw/local-quickstart/；若為 Windows，在 WinGet 1.2.1 審核完成前請改用 GitHub Release v1.2.1、PyPI 或 npm），在這個專案執行 `ait init`，將我的名稱設為 `"<你的名稱>"`，維持工單模式（`sprint on`），並依產生的 `AGENTS.md` / `CLAUDE.md` 指引執行每筆 Task。
+  > 請幫我安裝 `ait-native` 1.2.2（參考 https://ait-native.dev/zh-tw/local-quickstart/），在這個專案執行 `ait init`，將我的名稱設為 `"<你的名稱>"`，維持工單模式（`sprint on`），並依產生的 `AGENTS.md` / `CLAUDE.md` 指引執行每筆 Task。
 
 - **Vibe Coding 用戶（快速改動、先審再套、隨時復原，免正式工單）：**
-  > 請幫我安裝 `ait-native` 1.2.1（參考 https://ait-native.dev/zh-tw/local-quickstart/；若為 Windows，在 WinGet 1.2.1 審核完成前請改用 GitHub Release v1.2.1、PyPI 或 npm），在這個專案執行 `ait init`，將我的名稱設為 `"<你的名稱>"`，並切換為基本交付模式（`sprint off`）。之後所有修改請依產生的 `AGENTS.md` / `CLAUDE.md` 指引執行。
+  > 請幫我安裝 `ait-native` 1.2.2（參考 https://ait-native.dev/zh-tw/local-quickstart/），在這個專案執行 `ait init`，將我的名稱設為 `"<你的名稱>"`，並切換為基本交付模式（`sprint off`）。之後所有修改請依產生的 `AGENTS.md` / `CLAUDE.md` 指引執行。
 
 - **白領／跨產業 Agent 團隊（八大起始產業模板）：**
-  > 請幫我安裝 `ait-native` 1.2.1（參考 https://ait-native.dev/zh-tw/local-quickstart/），在這個專案執行 `ait init`，將我的名稱設為 `"<你的名稱>"`，並啟用「`<你的產業>`」模板（編號 `1–8`）。之後請依產生的 `AGENTS.md` / `CLAUDE.md` 指引工作。
+  > 請幫我安裝 `ait-native` 1.2.2（參考 https://ait-native.dev/zh-tw/local-quickstart/），在這個專案執行 `ait init`，將我的名稱設為 `"<你的名稱>"`，並啟用「`<你的產業>`」模板（編號 `1–8`）。之後請依產生的 `AGENTS.md` / `CLAUDE.md` 指引工作。
 
-Agent 會自動安裝 `ait`、初始化 `.ait`、設定模式並同步更新 `AGENTS.md` / `CLAUDE.md`，讓你全程免碰終端機。
+請 agent 確認 `ait --version` 顯示 1.2.2、專案已初始化，而且指定的模式已啟用。後續依照專案產生的 `AGENTS.md` / `CLAUDE.md` 指引工作。
 
 ### 2. 用白話提需求、切模式、審查、追溯或復原
 
-- **日常交辦**：像平常一樣告訴 agent 想實作、重構、編輯或起草什麼；它會自動在獨立工作區作業、保存版本、跑專案檢查，等你確認後再套用。
+- **日常交辦。** 告訴 agent 想實作、重構、編輯或起草什麼。交付前依照專案設定執行工作區、檢查、審查與核准規則。
 - **隨時切換模式**：直接告訴 agent「*這個改動比較大，切回工單模式*」或「*先切到快速模式做小調整*」，agent 會自動調整設定並更新工作流指引。
 - **隨時審查、追溯或復原**：請 agent 展示套用前的差異、用 `ait blame` 追查出錯來源，或將不滿意的更新**復原**回先前正常版本。
 - **想先跑 5 分鐘範例沙盒？** 下載 [第一個 Task 範例 ZIP](https://ait-native.dev/downloads/ait-first-task.zip)（[SHA-256](https://ait-native.dev/downloads/ait-first-task.sha256)），交給 agent 開啟並依[互動入門指南](https://ait-native.dev/zh-tw/local-quickstart/#first-task)體驗。
 
-AIT 保持**儲存庫語言中立**：不偵測程式語言、不猜測建置／測試／忽略規則（由專案自行提供），並支援隨時與 Git 雙向匯入／匯出。
+ait 保持**儲存庫語言中立**：不偵測程式語言、不猜測建置／測試／忽略規則（由專案自行提供），並支援隨時與 Git 雙向匯入／匯出。
 
 <details>
 <summary>手動終端指令（供開發者、維運人員或 CI 腳本使用）</summary>
 
-GitHub Releases、PyPI、npm、Homebrew、APT 與 GHCR OCI 均已提供 **1.2.1**（[WinGet 1.2.1 PR 497471](https://github.com/microsoft/winget-pkgs/pull/497471) 社群審核中）。完整通路說明見[安裝指南](https://ait-native.dev/zh-tw/local-quickstart/)與[發布狀態](https://ait-native.dev/zh-tw/proof/)。
+GitHub Releases、PyPI、npm、Homebrew、簽章 APT 與 GHCR OCI 均已提供 **1.2.2**。[WinGet 清單 PR 500152](https://github.com/microsoft/winget-pkgs/pull/500152) 已合併，官方 WinGet 目錄可查到 1.2.2。Windows 也可用 [GitHub Release 封存檔](https://github.com/weita2026/ait-native/releases/tag/v1.2.2)、PyPI 或 npm 安裝。詳見[安裝指南](https://ait-native.dev/zh-tw/local-quickstart/)與[發布狀態](https://ait-native.dev/zh-tw/proof/)。
 
 ```sh
 # 透過 Python (3.11+) 或 Node.js (20+) 安裝（或使用 Homebrew / APT / GitHub Releases）
-python -m pip install ait-native==1.2.1
-# npm install --global @wa120/ait-native@1.2.1
+python -m pip install ait-native==1.2.2
+# npm install --global @wa120/ait-native@1.2.2
 
 # 驗證與初始化
 ait --version
@@ -160,7 +160,7 @@ ait config set --user-name "your-name"
 # 選用模式切換
 ait config set --sprint on           # 工單模式（預設）
 ait config set --sprint off          # 基本交付（快速 vibe coding）
-ait config set --industry <1..8>     # 跨產業 agent 團隊模板（0 = 預設軟體）
+ait config set --industry 1          # 跨產業 agent 團隊模板（0 = 預設軟體）
 ```
 
 </details>
@@ -169,19 +169,19 @@ ait config set --industry <1..8>     # 跨產業 agent 團隊模板（0 = 預設
 
 ## 與本機 Git 獨立工作區的實測比較（單一 Agent 程式開發）
 
-兩輪分別發布的 200-session 實驗以 **GPT-5.6 Sol Max** 在相同五組凍結遊戲開發測試集上比較 AIT 與 agent 管理的本機 Git worktree（每輪 100 次全新 AIT 對比 100 次全新 Git，雙方功能驗收率均為 100/100）：
+兩輪分別發布的 200-session 實驗以 **GPT-5.6 Sol Max** 在相同五組凍結遊戲開發測試集上比較 ait 與 agent 管理的本機 Git worktree（每輪 100 次全新 ait 對比 100 次全新 Git，雙方功能驗收率均為 100/100）：
 
 | 實驗 | 模式 | 有效回合 | 工作負載中位數 token 節省（95% CI） | 工作負載中位數耗時節省 |
 | --- | --- | ---: | ---: | ---: |
-| 1.1.0 基準實驗 | Sprint off | 100 AIT + 100 Git | **34.95%** (27.85%–39.77%) | **21.04%** |
-| 自然檢視重複實驗 | Sprint on | 100 AIT + 100 Git | **36.28%** (28.26%–41.83%) | **15.22%** |
+| 1.1.0 基準實驗 | Sprint off | 100 ait + 100 Git | **34.95%** (27.85%–39.77%) | **21.04%** |
+| 自然檢視重複實驗 | Sprint on | 100 ait + 100 Git | **36.28%** (28.26%–41.83%) | **15.22%** |
 
 結果嚴格限於該指定模型、凍結測試集與循序單一 agent 回合，不衡量多工並行或多 agent 團隊，亦不保證每個儲存庫皆有相同節省。
 
 <details>
 <summary>實驗方法、排除說明與未完成的 Claude Fable 階段紀錄</summary>
 
-- **總量與排除：** 1.1.0 基準實驗總計消耗 `46,300,272` AIT tokens 對比 `70,140,925` Git tokens（低 `33.99%`；執行 201 次、揭露排除 1 次功能失敗）。sprint-on 重複實驗為 `45,432,262` 對比 `71,238,660`（低 `36.23%`；執行 203 次、揭露排除 3 次）。上表工作負載中位數為主指標，總量為描述性參考。
+- **總量與排除：** 1.1.0 基準實驗總計消耗 `46,300,272` ait tokens 對比 `70,140,925` Git tokens（低 `33.99%`；執行 201 次、揭露排除 1 次功能失敗）。sprint-on 重複實驗為 `45,432,262` 對比 `71,238,660`（低 `36.23%`；執行 203 次、揭露排除 3 次）。上表工作負載中位數為主指標，總量為描述性參考。
 - **非因果重複實驗：** 兩輪共用測試樣本、任務矩陣、固定模型與對稱唯讀檢視規則，但提示詞、受測二進位、隨機種子與日期不同；視為收斂重複驗證，不可合併樣本，亦不將 `1.33` 個百分點差異歸因於 sprint 模式。
 - **證據連結：** [1.1.0 基準證據](https://github.com/weita2026/ait-native/tree/v1.1.0/ait-core/release/benchmarks/game-v1-g56s-max-complete200-fx27-20260826) · [Sprint-on 重複證據](https://github.com/weita2026/ait-native/tree/benchmark-sprint-on-20260829/ait-core/release/benchmarks/game-v1-g56s-max-sprint-on-natural-complete200-20260828)。
 - **Claude Fable 未完成階段紀錄（`claim_eligible=false`）：** 目前進度 `22/200` 回合（最新平衡檢視 `20/200`，`GD-01`–`GD-05` 各 2 組配對，工作負載中位數 `20.32%`，bootstrap CI95 `6.57%`–`25.93%`，部分區間跨零）。僅為透明公開，不構成已完成實驗或產品宣稱。
@@ -190,10 +190,10 @@ ait config set --industry <1..8>     # 跨產業 agent 團隊模板（0 = 預設
 
 ---
 
-## 技術參考、通路明細、升級與原始碼建置
+## 技術參考、通路明細與原始碼建置
 
 <details>
-<summary>我為何打造 AIT（背後的六個痛點）</summary>
+<summary>我為何打造 ait（背後的六個痛點）</summary>
 
 1. **AI agent 常產出看不出意圖的大型更新。** 歷史應圍繞有意義的任務組織，而非隨意存檔點。
 2. **工單應成為真實受治理的執行流程。** 需求、agent、成果、驗證與交付屬於同一個生命週期。
@@ -205,7 +205,9 @@ ait config set --industry <1..8>     # 跨產業 agent 團隊模板（0 = 預設
 </details>
 
 <details>
-<summary>各安裝通路內容明細（1.2.1）</summary>
+<summary>各安裝通路內容明細（1.2.2）</summary>
+
+1.2.2 發布系列中的 CLI/Core、Python、npm 與 Runner 均為 **1.2.2**，Server 執行檔沿用 **1.2.1**。
 
 | 通路 | 安裝內容 |
 | --- | --- |
@@ -213,8 +215,8 @@ ait config set --industry <1..8>     # 跨產業 agent 團隊模板（0 = 預設
 | npm `@wa120/ait-native` | JS/TS API、平台 Node-API 擴充（`native/ait_napi.node`）與 JS `ait` CLI（行程內直連 Rust）；不含獨立原生 CLI、Server 或 Runner。 |
 | Homebrew | 原生三合一套件（`ait`、`ait-server`、`ait-runner`）；安裝時不啟動任何背景服務。 |
 | APT | `ait-native` 擁有三個原生命令（`ait-runner` 套件僅為純相依過渡別名）；封裝服務僅限 server。 |
-| WinGet | `1.2.0`（[PR 468379](https://github.com/microsoft/winget-pkgs/pull/468379)）已合併；`1.2.1`（[PR 497471](https://github.com/microsoft/winget-pkgs/pull/497471)）社群審核中，列出前請先用 GitHub Release Windows 封存檔。 |
-| GHCR OCI | 獨立的 `ait-server` 與 `ait-runner` 映像，標記 `1.2.1` 與 `latest`。 |
+| WinGet | [1.2.2 清單 PR 500152](https://github.com/microsoft/winget-pkgs/pull/500152) 已合併。官方 WinGet 目錄可查到 `Weita.AitNative` 1.2.2。也可使用 GitHub Release Windows 封存檔、PyPI 或 npm。 |
+| GHCR OCI | 獨立的 `ait-server` 與 `ait-runner` 映像使用發布系列標籤 `1.2.2` 和 `latest`。映像中的 Server 執行檔版本為 1.2.1。 |
 | GitHub Release | 附帶校驗碼（`SHA256SUMS`）的全平台原生封存檔與封裝資產。 |
 
 *歷史例外：* 不可變的 `1.1.0` Homebrew、APT 與 WinGet 套件僅含 `ait` + `ait-server`（APT 另行封裝 `ait-runner`）；其後所有原生版本皆採三合一封裝。
@@ -222,11 +224,11 @@ ait config set --industry <1..8>     # 跨產業 agent 團隊模板（0 = 預設
 </details>
 
 <details>
-<summary>從 1.2.0 升級至 1.2.1 與 1.2.1 技術手冊</summary>
+<summary>目前指令與 1.2.1 參考手冊</summary>
 
-- **公開命令詞彙（`commit` 與 `branch`）：** 1.2.1 採用 `ait commit TASK_ID -m MESSAGE`、`ait commit list|show|diff|ancestry|revert`、`ait branch create NAME --from-commit ID` 與 `ait branch switch NAME [--restore]`。識別碼顯示為 `CMT-` 加 12 碼十六進位（舊 `SNP-` 仍可解析，`snapshot`/`line` 保留過渡別名）；無 Task ID 的獨立存檔已停用。
-- **預設單一精簡 JSON（`ait-cli-result/v2`）：** 所有指令預設輸出精簡 JSON，已移除 `--json`、`--full` 與 `--include-text`。
-- **移除 `ait task quick`：** 新任務請用 `ait task start --from <card>#<ref> --intent "<intent>"`（或以 `--sprint off` 切換非工單模式）。
+- **提交與分支。** 用 `ait commit TASK_ID -m MESSAGE` 保存變更，必須提供 Task ID。用 `ait commit list|show|diff|ancestry|revert` 查看或復原變更，用 `ait branch create NAME --from-commit ID` 和 `ait branch switch NAME [--restore]` 管理分支。
+- **啟動受治理的工作。** 工單模式下使用 `ait task start --from <card>#<ref> --intent "<intent>"`，也可透過 `sprint off` 使用基本交付。審查和核准遵循儲存庫設定。
+
 - **退役獨立聊天元件與 SDK：** 1.2.0 起排除獨立 `ait-agent`／`ait-agent-worker`，1.2.1 並自 Python／Node 套件移除退役的獨立 `ait-agent` SDK；Agent Teams 與核心綁定持續支援。
 - **1.2.1 線上技術手冊：** [技術總覽](https://ait-native.dev/zh-tw/technical/1.2.1/) · [完整命令目錄](https://ait-native.dev/zh-tw/technical/1.2.1/cli/reference/) · [原生命令與 Git 互通](https://ait-native.dev/zh-tw/technical/1.2.1/cli/reference/ait/) · [Agent Teams](https://ait-native.dev/zh-tw/technical/1.2.1/agent-teams/) · [Python](https://ait-native.dev/zh-tw/technical/1.2.1/integrations/python/) · [Node.js](https://ait-native.dev/zh-tw/technical/1.2.1/integrations/node/)。
 - **1.2.1 PDF 手冊：** [使用手冊 PDF](https://ait-native.dev/zh-tw/technical/1.2.1/#user-manual-pdf) · [命令手冊 PDF](https://ait-native.dev/zh-tw/technical/1.2.1/#command-manual-pdf) · [Agent Teams PDF](https://ait-native.dev/zh-tw/technical/1.2.1/#agent-teams-pdf)。
