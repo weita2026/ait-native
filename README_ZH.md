@@ -23,17 +23,7 @@
 
 ## ait 如何為你工作
 
-**你不必自己操作記住指令**
-
-把這句貼給你的 AI agent：
-
-> 安裝 `ait-native`、在專案中執行 `ait init`。
-
-需要選擇或切換工作流模式時，再告訴 agent。
-
-agent 會依照 `ait init` 自動寫入 `AGENTS.md` 和 `CLAUDE.md` 的指引工作。
-
-想自行操作，可看下方的手動指令。
+**你不必自己操作指令—連安裝與設定都不用。** 請你的 AI agent 安裝 `ait-native`、在專案中執行 `ait init`。`AGENTS.md` 和 `CLAUDE.md` 會自動產生說明儲存庫的工作區、審查與核准規則。
 
 ### 為三種 AI 協作情境設計
 

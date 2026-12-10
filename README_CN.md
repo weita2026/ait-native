@@ -23,17 +23,7 @@
 
 ## ait 如何为你工作
 
-**你不必自己执行或记住命令。**
-
-把这句话发给你的 AI agent：
-
-> 安装 `ait-native`、在项目中运行 `ait init`。
-
-需要选择或切换工作流模式时，再告诉 agent。
-
-agent 会按照 `ait init` 自动写入 `AGENTS.md` 和 `CLAUDE.md` 的指引工作。
-
-想自行操作，可看下方的手动命令。
+**你不必自己执行命令—连安装与配置都不用。** 请你的 AI agent 安装 `ait-native`、在项目中运行 `ait init`。`AGENTS.md` 和 `CLAUDE.md` 会自动生成，说明仓库的工作区、审查与批准规则。
 
 ### 为三种 AI 协作场景设计
 
