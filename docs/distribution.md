@@ -1,60 +1,61 @@
-# ait-native Distribution Contract [plan-ref: ait-native-distribution/root]
+# ait-native Distribution Contract
 
-Authority: public product distribution contract for `ait-native`. Published
-stable family identity and per-channel availability are tracked below and on
-[Release Status](https://ait-native.dev/proof/); immutable earlier release
-families (`1.0.0`–`1.2.0`) remain archived in their tagged GitHub Releases.
-
-The public source export includes this distribution contract only and never
-exports internal planning, governance, or release-SOP documents.
+This is the public distribution contract for `ait-native`. See
+[Release Status](https://ait-native.dev/proof/) for channel readbacks and the
+[1.2.2 technical manuals](https://ait-native.dev/technical/1.2.2/) for current
+command and integration reference. Earlier release families remain archived
+under their immutable GitHub tags.
 
 ## Current Stable Release Identity
 
 - **Product:** `ait-native`
-- **Current stable version:** **1.2.1** (published `2026-12-04`; tag `v1.2.1`,
-  family `REL-FAM-EAFEB12313896F90`, frozen public source commit
-  `af275c842ffc2614cecb1cf64f8ff99c7e2ddea3`)
-- **Public CLI contract:** public vocabulary uses `commit`, `branch`, and
-  `finish` (`CMT-` display prefix; lockfiles and wire records retain `SNP-`).
-  Every command prints one compact `ait-cli-result/v2` JSON document on stdout
-  by default; `--json`, `--full`, and `--include-text` are removed and fail
-  closed before execution.
+- **Current stable version:** **1.2.2**, published `2026-12-08T13:59:24Z`.
+  Family `REL-FAM-8977ACC2280DD728` uses frozen source commit
+  `b796ec1a97dba26335a5b1a54cb4d8112d768ed1`.
+  [GitHub Release v1.2.2](https://github.com/weita2026/ait-native/releases/tag/v1.2.2)
+  publishes the assets, manifest, and `SHA256SUMS`.
+- **Public CLI contract:** use `commit`, `branch`, and `finish`.
+  Release source provenance uses `CMT-` commit IDs. The native `ait` CLI
+  uses compact `ait-cli-result/v2` JSON as its default result format.
 - **Verified channel availability:**
-  - GitHub Release (`latest` / `v1.2.1`): published (`SHA256SUMS` verified)
-  - PyPI (`ait-native==1.2.1`): published (direct PyO3 Python CLI/binding only;
+  - GitHub Release (`latest` / `v1.2.2`): published (`SHA256SUMS` verified)
+  - PyPI (`ait-native==1.2.2`): published (direct PyO3 Python CLI/binding only,
     no standalone native Server/Runner payloads)
-  - npm (`@wa120/ait-native@1.2.1` + 6 platform packages, `latest` = `1.2.1`):
+  - npm (`@wa120/ait-native@1.2.2` + 6 platform packages, `latest` = `1.2.2`):
     published (direct Node-API JS/TS CLI/binding only; no bundled Server)
-  - Homebrew (`ait-native` `v1.2.1`): published (`ait`, `ait-server`,
+  - Homebrew (`ait-native` `v1.2.2`): published (`ait`, `ait-server`,
     `ait-runner`)
-  - Signed apt (`stable`, `amd64`/`arm64`, `1.2.1`): published (`ait-native`
+  - Signed apt (`stable`, `amd64`/`arm64`, `1.2.2`): published (`ait-native`
     owns `ait`, `ait-server`, `ait-runner`; `ait-runner` package is a
     dependency-only transition alias)
-  - GHCR (`ghcr.io/weita2026/ait-server:1.2.1` and `ait-runner:1.2.1`, matching
-    `:latest`): published
-  - WinGet (`Weita.AitNative` `1.2.1`, PR `497471`): **pending community review**
-    (use GitHub Release `v1.2.1` Windows archives or attached manifests until
-    `winget search --id Weita.AitNative --exact` resolves `1.2.1`)
-
-Live channel status is tracked on [Release Status](https://ait-native.dev/proof/).
-Source completion or a merged PR alone does not establish channel availability;
-every channel requires published readback.
+  - GHCR (`ghcr.io/weita2026/ait-server:1.2.2` and `ghcr.io/weita2026/ait-runner:1.2.2`):
+    both images and their matching `latest` aliases were read back. The Server
+    image contains the **1.2.1** Server binary.
+  - WinGet (`Weita.AitNative` `1.2.2`):
+    [manifest PR 500152](https://github.com/microsoft/winget-pkgs/pull/500152)
+    merged. Both official catalog formats list 1.2.2. This readback verified
+    catalog discovery. GitHub Release Windows archives, PyPI and npm are also
+    available.
 
 ## Release Family
 
 One frozen release manifest binds every component, platform artifact, package
 identity, source revision, license, checksum, signature, and clean-host receipt.
-No component may drift to an independent semantic version while claiming
-membership in a compatibility family.
+Each component has its own version and source pin within that family.
 
-### Internal authority and public source layout
+| Source component | Published version | Exact source commit |
+| --- | --- | --- |
+| `ait-core` (`ait` CLI) | 1.2.2 | `CMT-162D9D438556` |
+| `ait-server` | 1.2.1 | `CMT-ECF4E3D6C6F3` |
+| `ait-runner` | 1.2.2 | `CMT-9647EFCF496E` |
+| `ait-python` | 1.2.2 | `CMT-3EA6670FFDD0` |
+| `ait-node` | 1.2.2 | `CMT-11240285388A` |
 
-AIT maintains five independent internal source authorities whose selected
-commits/Snapshots feed component builds and receipts:
+The **1.2.2** family retains the admitted **1.2.1** Server binary. A bundle or
+container tag identifies the family. Use `ait --version`, `ait-server --version`,
+and `ait-runner --version` to read the installed executable versions.
 
-```text
-ait-core     ait-server     ait-runner     ait-python     ait-node
-```
+### Public source layout
 
 Public GitHub source uses one repository (`weita2026/ait-native`), one release
 commit, and one immutable family tag. The deterministic exported tree has fixed
@@ -92,11 +93,10 @@ ait-native/
 └── docs/distribution.md
 ```
 
-- `ait-monorepo-source.json` maps each direct component subtree to its internal
-  Snapshot, manifest hash, creation time, license, components, source-cache
-  digest, pre-transform digest, and exported digest, plus the coordinator
-  Snapshot identifying the v3 family candidate. `source_repository` and
-  `source_snapshot` in receipts continue to name the five internal authorities.
+- The [source map](../ait-monorepo-source.json) records each direct component
+  subtree's `source_repository` and `source_commit`, its manifest hash, license,
+  and content digests. Its `coordinator_commit` is `CMT-162D9D438556`.
+  Published historical receipts keep their original source identifiers.
 - Root `ci/` contains only the reviewed release controls projected from the
   coordinator; they are never overlaid into `ait-core/`.
 - The export contains no Git submodule, operational state, or task worktree. Its
@@ -112,11 +112,11 @@ ait-native/
 - Root `.gitattributes` is strictly `* -text` so validated bytes stay identical
   across Windows, macOS, and Linux even with `core.autocrlf=true`.
 
-A clean tagged checkout validates and builds for the current host without an AIT
-server:
+A clean tagged checkout validates and builds for the current host without
+starting `ait-server`.
 
 ```text
-git clone --branch v1.2.1 https://github.com/weita2026/ait-native.git
+git clone --branch v1.2.2 https://github.com/weita2026/ait-native.git
 cd ait-native
 ./build-release.sh
 ```
@@ -139,7 +139,7 @@ workflow contract.
 same explicit command, repository, branch, commit, Task, Change, Plan, and
 validation contracts across Python, Node.js, .NET, PHP, C, C++, Java,
 mixed-language, and non-code / cross-industry repositories. Repositories declare
-their own commands and CI policies; AIT never scans manifests or selects hidden
+their own commands and CI policies. ait never scans manifests or selects hidden
 framework profiles.
 
 ### Shortest installed workflow
@@ -149,7 +149,7 @@ cd <repository>
 ait init
 ```
 
-`ait init` writes or refreshes the generated AIT workflow block in `AGENTS.md`
+`ait init` writes or refreshes the generated ait workflow block in `AGENTS.md`
 (and `CLAUDE.md` when configured). Optional industry provisioning uses
 `ait config set --industry <0..8>`. Agents then follow the generated effective
 route: record Markdown via `ait plan sync`, bind governed work via sprint cards
@@ -186,13 +186,6 @@ The public release family comprises five source components:
 - **Retired chat components:** `ait-agent` and `ait-agent-worker` are excluded
   from public distribution starting in `1.2.0`, and `1.2.1` removes the retired
   standalone `ait-agent` SDK while preserving Agent Teams and core bindings.
-- **`aitk` (pending):** `ait-core` builds the read-only `aitk` history-browser
-  companion locally, but no public release family admits or packages `aitk` until
-  a future family freezes its six-target executable bytes and installer receipts.
-- **`ait-web` (demand-gated):** Personal and Community web products remain
-  outside the published native family until AIT Observatory reaches a steady
-  `200` unique website visitors per day alongside verified real-user
-  measurement.
 
 ## License And Source Publication Gate
 
@@ -210,7 +203,7 @@ topology:
   to component authorities. Combined packages may declare
   `Apache-2.0 AND AGPL-3.0-only` only when containing both components.
 - Every binary package installs full `LICENSE` and `NOTICE` bytes from each
-  owning Snapshot. Rust `NOTICE` files carry the deterministic locked-dependency
+  component's admitted source. Rust `NOTICE` files carry the deterministic locked-dependency
   closure checked via `bash ci/generate_rust_notice.sh --check` (zero drift).
 - Public tagged source is a mandatory prerequisite before any binary endpoint
   write (`binary_publication_allowed: false` until protected promotion proves
@@ -320,7 +313,7 @@ docker volume create ait-native-data
 docker run --detach --name ait-server --network ait-native \
   --publish 127.0.0.1:8088:8088 --restart unless-stopped \
   --volume ait-native-data:/var/lib/ait \
-  ghcr.io/weita2026/ait-server:1.2.1 \
+  ghcr.io/weita2026/ait-server:1.2.2 \
   --listen 0.0.0.0:8088 --init-if-missing --defer-ci-admission
 curl --fail http://127.0.0.1:8088/healthz
 ```
@@ -330,7 +323,7 @@ docker volume create ait-native-runner
 docker run --detach --name ait-runner --network ait-native \
   --restart unless-stopped \
   --volume ait-native-runner:/var/lib/ait-runner \
-  ghcr.io/weita2026/ait-runner:1.2.1 \
+  ghcr.io/weita2026/ait-runner:1.2.2 \
   serve --server http://ait-server:8088 --worker-id container-ci-host-01 \
   --source-root /var/lib/ait-runner/source \
   --attempt-root /var/lib/ait-runner/attempts
@@ -374,8 +367,8 @@ architectures require explicit future qualification):
 
 ## Compatibility Rules
 
-- Every component reports its frozen family version (`1.2.1` for current stable)
-  and retains independent component digests and license notices.
+- Every component reports the version recorded for it in the frozen family
+  manifest and retains its own artifact digests and license notices.
 - Server/runner wire contracts are verified against exact paired artifacts.
 - Python and Node frontends load adjacent package-owned bindings in-process,
   never inspect ambient `PATH`, never download runtimes, and never relay argv or
@@ -409,11 +402,9 @@ files**, and **2 family metadata entries** (**43 entries total**).
 - RC format: `X.Y.Z-rc.N` / PEP 440 `X.Y.ZrcN` / tag `vX.Y.Z-rc.N` / channel `rc`.
 - Stable format: `X.Y.Z` / tag `vX.Y.Z` / channel `stable`. Stable is always a
   separately admitted family build, never a relabeled RC tag.
-- Complete release execution follows internal Gates A–H:
-  parallel verifier pre-check + local-finish freeze in Gate A, six-target and
-  qualification checks in Gates B–E, pre-tag formal `ait-server` CI & guarded
-  remote finish before immutable tagging in Gate F, zero-rebuild promotion in
-  Gate G, and channel/site/docs closeout in Gate H.
+- The exact source and package artifacts pass qualification before immutable
+  tagging. Channel publication promotes the admitted bytes and verifies them
+  again at the public endpoints.
 
 ## Retired Section Anchors
 
@@ -422,5 +413,5 @@ files**, and **2 family metadata entries** (**43 entries total**).
 <a id="121-development-contract-and-publication-boundary"></a>
 <a id="current-stable-120-release-identity-2026-11-02"></a>
 
-Historical release records (`1.0.0`–`1.2.0` and earlier RCs) remain archived in
+Historical release records (`1.0.0`–`1.2.1` and earlier RCs) remain archived in
 their immutable GitHub Releases.

@@ -35,7 +35,7 @@ Current stable: **[1.2.2](https://github.com/weita2026/ait-native/releases/tag/v
 | **What you get** | Proven reviewed-equals-applied delivery across parallel agents, durable intent across compaction, line-level `ait blame` regression triage, measured single-agent token savings, direct PyO3/Node-API SDKs, explicit Git import/export, and optional `ait-server`/`ait-runner` CI. | Review exact changes before applying, **undo** a bad update back to an earlier working version, and trace any broken line back to the request that created it. | Independent review before delivery plus a clear record of which work order, role, and version was approved. *(Note: agent teams use more tokens than a single agent; token savings apply to single-agent coding only.)* |
 | **Current scope & limits** | Separate workspaces are a workflow boundary, not an OS sandbox; clean updates do not prove semantic correctness; multi-agent short tasks use more tokens than single-agent sessions. | Local repository workflow through Codex, Claude, Gemini, or OpenCode. No browser interface today. Separate workspaces are a workflow boundary, not an OS sandbox. | Ships 8 starting industry templates and 82 role templates (IDs `1–8`; `0` keeps the default software flow—your agent activates the one you pick). Templates prepare role seats only—no ERP/external permissions, no live integrations, and no published non-software customer outcomes yet. Payments, legal sign-off, quality approval, and production release stay with people. |
 
-> **Eight starting industry templates:** manufacturing, wholesale and retail, software and information services, finance and insurance, professional and technical services, transport and warehousing, media and publishing, and scientific research. *(In the published v1.2.2 release, all 82 role templates and the industry docs are in English. In v1.2.1, role templates `0–3` were in English, and role templates `4–81` and the industry docs were in Traditional Chinese.)*
+> **Eight starting industry templates:** manufacturing, wholesale and retail, software and information services, finance and insurance, professional and technical services, transport and warehousing, media and publishing, and scientific research. *(In the published v1.2.2 release, all 82 role templates and the industry docs are in English.)*
 
 ---
 
@@ -84,8 +84,6 @@ flowchart LR
     CORE -.->|"HTTP (optional sync & review)"| SRV
     RUN -->|"HTTP (lease job & report result)"| SRV
 ```
-
-**Not yet public:** `aitk` (local read-only history viewer, awaiting six-platform proofs), `ait-web` browser editions (conditionally planned; no browser collaboration today), and any hosted/subscription cross-industry agent-team service (future roadmap only). See [Components](https://ait-native.dev/components/) and [Release Status](https://ait-native.dev/proof/).
 
 ---
 
