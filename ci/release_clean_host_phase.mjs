@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { validateMatrix } from "./release_clean_host.mjs";
 import { runInstalledCoreCases, shellCommandText } from "./release_core_installed_cases.mjs";
 import { languageRepository, languageRepositoryNames, runLanguageRepository, seedLanguageRepository, verifyLanguageRepository } from "./release_language_repositories.mjs";
+import { recoveryCandidate, selectQualificationRecovery, verifiedPriorComponents, verifiedPriorOci } from "./release_qualification_recovery.mjs";
 import { cliCollectionRows, cliResultData, localFinishReceipt, localFinishResultReceipt, parseNativeCliResult, readVocabularyResult, taskShowData } from "./release_native_workflow.mjs";
 import { nativeCommitId, runnerBundleVersion } from "./release_runner_dependency.mjs";
 
@@ -1336,7 +1337,7 @@ export function firstLand(recorder, aitSpec, root, expectedText, priorState = nu
   const firstReceipt = landed.local_finish;
   if (currentTaskContract) {
     if (firstReceipt?.task_id !== taskId || firstReceipt.status !== "succeeded" || firstReceipt.change_ref !== null ||
-        !Number.isInteger(firstReceipt.land_ordinal) || firstReceipt.land_ordinal < 0 ||
+        firstReceipt.land_ordinal !== 0 ||
         firstReceipt.landed_snapshot_id !== acceptedSnapshot || firstReceipt.target_line !== acceptedTarget ||
         firstReceipt.pre_land_target_snapshot_id !== baselineId ||
         started.binding?.target_branch !== undefined && acceptedTarget !== started.binding.target_branch ||
@@ -2846,6 +2847,7 @@ function ociContext(
   recorder,
   candidate,
   candidateStage = null,
+  priorImageDigest = null,
 ) {
   requireCommand("docker");
   const platform = dockerPlatform(row);
@@ -2874,16 +2876,14 @@ function ociContext(
   } else {
     reference = candidate
       ? `${row.identity}@${candidateOciDigest(status, row)}`
-      : `${row.identity}:${version}`;
+      : priorImageDigest ? `${row.identity}@${priorImageDigest}` : `${row.identity}:${version}`;
     recorder.run("docker", ["pull", "--platform", platform, reference], {
       label: candidate ? "OCI candidate digest pull" : "OCI exact prior version pull",
     });
     const digests = dockerImageDigest(recorder, reference);
-    if (
-      candidate &&
-      !digests.some((value) => value.endsWith(`@${candidateOciDigest(status, row)}`))
-    ) {
-      fail("OCI candidate pull did not resolve to the dossier digest");
+    const expectedDigest = candidate ? candidateOciDigest(status, row) : priorImageDigest;
+    if (expectedDigest && !digests.includes(`${row.identity}@${expectedDigest}`)) {
+      fail("OCI pull did not resolve to the selected immutable digest");
     }
   }
   const component = row.lifecycle === "standalone-server" ? "ait-server" : "ait-runner";
@@ -3111,6 +3111,7 @@ async function installChannel({
   recorder,
   upgrade,
   candidate,
+  priorImageDigest = null,
 }) {
   const candidateStage = candidate ? candidateRoot(status) : null;
   const effectivePythonVersion = componentVersions?.["ait-python"] ?? pythonVersion;
@@ -3151,6 +3152,7 @@ async function installChannel({
         recorder,
         candidate,
         candidateStage,
+        priorImageDigest,
       );
     default:
       fail(`unsupported clean-host channel: ${row.channel}`);
@@ -3277,6 +3279,20 @@ async function executeInstall({ config, status, row, checks, recorder, root }) {
 }
 
 async function executeUpgrade({ options, config, status, row, checks, recorder, root }) {
+  let priorComponentVersions = config.prior_component_versions ?? null;
+  let priorImageDigest = null;
+  if (recoveryCandidate(config)) {
+    selectQualificationRecovery(options.config);
+    const directory = process.env.AIT_CLEAN_HOST_PRIOR_AUTHORITY;
+    if (!path.isAbsolute(directory ?? "")) fail("qualification recovery needs its verified published predecessor");
+    priorComponentVersions = verifiedPriorComponents(directory, options["prior-version"], options["prior-python-version"]);
+    recorder.observations.verified_prior_components = priorComponentVersions;
+    if (row.channel === "oci") {
+      const component = row.lifecycle === "standalone-server" ? "ait-server" : "ait-runner";
+      priorImageDigest = verifiedPriorOci(directory)[component];
+      recorder.observations.verified_prior_oci_digest = priorImageDigest;
+    }
+  }
   verifyCandidateTag(config, recorder);
   probePackageManager(row, recorder);
   mark(checks, "runner_target");
@@ -3298,13 +3314,14 @@ async function executeUpgrade({ options, config, status, row, checks, recorder, 
     row: priorRow,
     version: options["prior-version"],
     pythonVersion: options["prior-python-version"],
-    componentVersions: config.prior_component_versions ?? null,
+    componentVersions: priorComponentVersions,
+    priorImageDigest,
     root: priorRoot,
     recorder,
     upgrade: false,
     candidate: false,
   });
-  exactContextVersion(prior, priorRow, options["prior-version"], recorder, config.prior_component_versions ?? null);
+  exactContextVersion(prior, priorRow, options["prior-version"], recorder, priorComponentVersions);
   const priorManualFiles = row.channel === "github" ? captureManualPackageFiles(prior.origin) : [];
   exerciseBinding(prior, priorRow);
   mark(checks, "prior_exact_install");

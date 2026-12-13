@@ -1009,6 +1009,7 @@ jq -n \
   --arg dossier_artifact_id "${AIT_RELEASE_DOSSIER_ARTIFACT_ID}" \
   --arg dossier_artifact_digest "${AIT_RELEASE_DOSSIER_ARTIFACT_DIGEST}" \
   --arg qualification_run_id "${AIT_RELEASE_QUALIFICATION_RUN_ID}" \
+  --arg candidate_run_id "${AIT_RELEASE_CANDIDATE_RUN_ID:-${AIT_RELEASE_QUALIFICATION_RUN_ID}}" \
   --arg qualification_run_attempt "${AIT_RELEASE_QUALIFICATION_RUN_ATTEMPT}" \
   --arg qualification_control_commit "${AIT_RELEASE_QUALIFICATION_CONTROL_COMMIT}" \
   --arg candidate_artifact_id "${AIT_RELEASE_CANDIDATE_ARTIFACT_ID}" \
@@ -1092,7 +1093,7 @@ jq -n \
         } + (if $admission_tool == null then {} else {assembly_tool: $admission_tool} end)),
         packages: $packages
       },
-      pre_tag_qualification: {
+      pre_tag_qualification: ({
         workflow_run_id: $qualification_run_id,
         workflow_run_attempt: $qualification_run_attempt,
         workflow_control_commit: $qualification_control_commit,
@@ -1104,7 +1105,7 @@ jq -n \
         aggregate_status_sha256: $aggregate_status_sha256,
         clean_host_rows: $clean_host_rows,
         tag_state_at_closeout: "absent"
-      },
+      } + (if $candidate_run_id != $qualification_run_id then {candidate_workflow_run_id: $candidate_run_id} else {} end)),
       authorization: {
         required: true,
         granted: true,

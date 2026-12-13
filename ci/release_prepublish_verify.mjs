@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { requiredCleanHostRows } from "./release_clean_host.mjs";
+import { recoveryCandidate, selectQualificationRecovery, verifyRecoveryQualification } from "./release_qualification_recovery.mjs";
 
 function fail(message, code = 65) {
   const error = new Error(message);
@@ -263,7 +264,8 @@ function verifyQualification(root, candidateRoot, artifactDigest, aggregateSha) 
   }
   const aggregate = readJson(aggregateFile, "prepublish aggregate status");
   const status = readJson(candidateStatus, "prepublish candidate status");
-  const config = readJson(path.join(candidateRoot, "ait-release.endpoints.authority.json"), "candidate authority");
+  const configFile = path.join(candidateRoot, "ait-release.endpoints.authority.json");
+  const config = readJson(configFile, "candidate authority");
   const requiredRows = requiredCleanHostRows(config.release);
   const expectedVerificationStage =
     status.qualification_stage === "pre_tag" ? "pre_tag" : "prepublication";
@@ -295,6 +297,11 @@ function verifyQualification(root, candidateRoot, artifactDigest, aggregateSha) 
   const rows = inventory(path.join(root, "rows"));
   if (rows.length !== requiredRows || rows.some((name) => !name.endsWith(".json"))) {
     fail(`prepublish qualification does not retain exactly ${requiredRows} row records`);
+  }
+  if (recoveryCandidate(config)) {
+    selectQualificationRecovery(configFile);
+    verifyRecoveryQualification(root, config, artifactDigest,
+      Number(process.env.AIT_EXPECTED_QUALIFICATION_RUN_ID), Number(process.env.AIT_EXPECTED_QUALIFICATION_ATTEMPT));
   }
   return aggregate;
 }

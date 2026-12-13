@@ -121,7 +121,7 @@ jq -e --slurpfile endpoint "${endpoint_config}" '
   .dossier.frozen_manifest_sha256 == $endpoint[0].release.frozen_manifest_sha256 and
   .dossier.checksum_sha256 == $endpoint[0].release.frozen_checksums_sha256 and
   .dossier.native_promotion_readback_equal == true and
-  .pre_tag_qualification == {
+  .pre_tag_qualification == ({
     workflow_run_id: ($endpoint[0].pre_tag_qualification.workflow_run_id | tostring),
     workflow_run_attempt: ($endpoint[0].pre_tag_qualification.workflow_run_attempt | tostring),
     workflow_control_commit: $endpoint[0].pre_tag_qualification.workflow_control_commit,
@@ -133,7 +133,9 @@ jq -e --slurpfile endpoint "${endpoint_config}" '
     aggregate_status_sha256: $endpoint[0].pre_tag_qualification.aggregate_status_sha256,
     clean_host_rows: $endpoint[0].pre_tag_qualification.clean_host_rows,
     tag_state_at_closeout: "absent"
-  } and
+  } + (if $endpoint[0].pre_tag_qualification.candidate_workflow_run_id? != null
+       then {candidate_workflow_run_id: ($endpoint[0].pre_tag_qualification.candidate_workflow_run_id | tostring)}
+       else {} end)) and
   .authorization.required == true and .authorization.granted == true and
   .authorization.exact_digest_approval == true and
   .authorization.boundary == "github_protected_environment" and

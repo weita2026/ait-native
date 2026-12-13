@@ -181,7 +181,7 @@ if [[ ${authority_mode} == protected ]]; then
   .dossier.checksum_sha256 == $config[0].release.frozen_checksums_sha256 and
   (.dossier.frozen_checksum_count | type == "number" and . > 0 and floor == .) and
   .dossier.native_promotion_readback_equal == true and
-  .pre_tag_qualification == {
+  .pre_tag_qualification == ({
     workflow_run_id: ($config[0].pre_tag_qualification.workflow_run_id | tostring),
     workflow_run_attempt: ($config[0].pre_tag_qualification.workflow_run_attempt | tostring),
     workflow_control_commit: $config[0].pre_tag_qualification.workflow_control_commit,
@@ -193,7 +193,9 @@ if [[ ${authority_mode} == protected ]]; then
     aggregate_status_sha256: $config[0].pre_tag_qualification.aggregate_status_sha256,
     clean_host_rows: $config[0].pre_tag_qualification.clean_host_rows,
     tag_state_at_closeout: "absent"
-  } and
+  } + (if $config[0].pre_tag_qualification.candidate_workflow_run_id? != null
+       then {candidate_workflow_run_id: ($config[0].pre_tag_qualification.candidate_workflow_run_id | tostring)}
+       else {} end)) and
   .dossier.pre_tag_admission_verified == true and
   (.dossier.pre_tag_admission_sha256 | test("^[0-9a-f]{64}$")) and
   .dossier.admission_replay == ({
