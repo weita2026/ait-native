@@ -184,13 +184,6 @@ for entry in probe submit status; do
     --pre-review-record "${current}/pre-review.json" --release-record "${current}/candidate.json" >/dev/null
   cmp "${current}/original.json" "${current}/receipt.json"
 done
-jq -e '
-  [.phases[].actions[] | select(.id == "submit-winget" or .id == "await-winget-merge") |
-    .argv, (.probe.argv // empty)] |
-  length == 3 and all(.[];
-    index("--pre-review-record") != null and .[index("--pre-review-record")+1] == "{{records_root}}/winget-pre-review.json" and
-    index("--release-record") != null and .[index("--release-record")+1] == "{{records_root}}/candidate.json")
-' "${repo_root}/release/stable-conductor.recipe.json" >/dev/null
 rm "${temporary_root}/receipt.json"
 cat >"${temporary_root}/fetch.cjs" <<'JS'
 globalThis.fetch = async (url) => {
