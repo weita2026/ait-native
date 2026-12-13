@@ -196,13 +196,14 @@ if [[ ${authority_mode} == protected ]]; then
   } and
   .dossier.pre_tag_admission_verified == true and
   (.dossier.pre_tag_admission_sha256 | test("^[0-9a-f]{64}$")) and
-  .dossier.admission_replay == {
-    model: "immutable-tag-native-admission/v1",
+  .dossier.admission_replay == ({
     rust_toolchain: .dossier.admission_replay.rust_toolchain,
     cargo_lock_sha256: .dossier.admission_replay.cargo_lock_sha256,
     family_packages_sha256: .dossier.admission_replay.family_packages_sha256,
     family_release_sha256: .dossier.admission_replay.family_release_sha256
-  } and
+  } + (if $config[0] | has("assembly_recovery")
+       then {model: "reviewed-assembly-native-admission/v1", assembly_tool: $config[0].assembly_recovery.tool}
+       else {model: "immutable-tag-native-admission/v1"} end)) and
   (.dossier.admission_replay.rust_toolchain | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and
   (.dossier.admission_replay.cargo_lock_sha256 | test("^[0-9a-f]{64}$")) and
   (.dossier.admission_replay.family_packages_sha256 | test("^[0-9a-f]{64}$")) and
@@ -231,25 +232,9 @@ if [[ ${authority_mode} == protected ]]; then
   fi
 fi
 
-expected_top=${temporary_root}/expected-top
-actual_top=${temporary_root}/actual-top
-printf '%s\n' \
-  ait-monorepo-source.json \
-  ait-native-source-tree.tar.gz \
-  ait-public-git-source.evidence.json \
-  ait-release.build.json \
-  ait-release.candidate.json \
-  ait-release.check.json \
-  ait-release.pre-tag-admission.json \
-  ait-release.promotion.json \
-  frozen \
-  packages | LC_ALL=C sort >"${expected_top}"
-find "${dossier_root}" -mindepth 1 -maxdepth 1 -exec basename {} \; |
-  LC_ALL=C sort >"${actual_top}"
-if ! diff -u "${expected_top}" "${actual_top}"; then
-  printf 'family dossier top-level inventory is not exact\n' >&2
-  exit 65
-fi
+# shellcheck source=ci/release_dossier_inventory.sh
+source "${repo_root}/ci/release_dossier_inventory.sh"
+verify_family_dossier_inventory "${dossier_root}" "${temporary_root}" "${endpoint_config}" "${repo_root}"
 
 pre_tag_admission=${dossier_root}/ait-release.pre-tag-admission.json
 require_regular_file "${pre_tag_admission}" 'family dossier pre-tag admission'

@@ -144,11 +144,30 @@ export function verifyAssemblyProof(authority, proof, run) {
     run.head_branch === authority.ref && run.event === "workflow_dispatch" &&
     run.run_attempt === 1 && run.status === "completed" && run.conclusion === "success" && git(run.head_sha),
   "the replacement is not the reviewed successful assembly attempt");
+  verifyAssemblyRecord(authority, proof, run.head_sha, run.id);
+}
+
+function verifyAssemblyRecord(authority, proof, control, run) {
   assert.equal(proof.executable?.program, "ait");
   assert.equal(proof.executable?.version, authority.version);
   assert(hex(proof.executable?.sha256), "the assembly CLI digest is missing");
-  assert.deepEqual(proof, assemblyProof(authority, run.head_sha, run.id, proof.executable.sha256),
+  assert.deepEqual(proof, assemblyProof(authority, control, run, proof.executable.sha256),
     "the assembler, frozen product, predecessor or original artifacts differ");
+}
+
+export function verifyAssemblyDossierRecord(authority, candidate, proof) {
+  const dossier = candidate.source_dossier;
+  assert(candidate.release.source_commit === authority.product &&
+    candidate.release.coordinator_commit === authority.coordinator &&
+    candidate.release.version === authority.version &&
+    (candidate.contract === "ait.release.family.endpoints/v1" ||
+      candidate.pre_rc_admission?.admission_sha256 === authority.pre_tag_admission_sha256) &&
+    dossier.workflow_run_attempt === 1 && Number.isSafeInteger(dossier.workflow_run_id) && dossier.workflow_run_id > 0 &&
+    ![authority.predecessor, authority.first_assembly, authority.previous_assembly].some(prior => dossier.workflow_run_id === prior.run) &&
+    git(dossier.workflow_control_commit) && Number.isSafeInteger(dossier.artifact_id) && dossier.artifact_id > 0 &&
+    /^sha256:[a-f0-9]{64}$/.test(dossier.artifact_digest), "assembly dossier authority differs from the frozen release");
+  assert.deepEqual(proof, candidate.assembly_recovery, "assembly recovery record differs from candidate authority");
+  verifyAssemblyRecord(authority, proof, dossier.workflow_control_commit, dossier.workflow_run_id);
 }
 
 export function readBoundAssembly(receipts, selectedControl) {
@@ -256,13 +275,18 @@ async function recover(authority, work) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const authority = assemblyAuthority();
-  const [operation, input, runFile, prepareFile] = process.argv.slice(2);
+  const [operation, input, runFile, prepareFile, output] = process.argv.slice(2);
   if (operation === "recover") {
     assertHostedInputs(authority);
     await recover(authority, input);
   } else if (operation === "prepare-tool") {
     assertHostedInputs(authority);
     prepareAssemblyTool(input, runFile, authority.tool);
+  } else if (operation === "verify-dossier-record" || operation === "prepare-dossier-tool") {
+    assert(lstatSync(runFile).isFile() && !lstatSync(runFile).isSymbolicLink(), "assembly recovery record must be a regular file");
+    const proof = json(runFile);
+    verifyAssemblyDossierRecord(authority, json(input), proof);
+    if (operation === "prepare-dossier-tool") prepareAssemblyTool(prepareFile, output, authority.tool);
   } else if (operation === "bind") {
     const proof = json(input);
     const run = json(runFile);

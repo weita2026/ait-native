@@ -208,25 +208,28 @@ cleanup() {
 }
 trap cleanup EXIT HUP INT TERM
 
-expected_top=${temporary_root}/expected-top
-actual_top=${temporary_root}/actual-top
-printf '%s\n' \
-  ait-monorepo-source.json \
-  ait-native-source-tree.tar.gz \
-  ait-public-git-source.evidence.json \
-  ait-release.build.json \
-  ait-release.candidate.json \
-  ait-release.check.json \
-  ait-release.pre-tag-admission.json \
-  ait-release.promotion.json \
-  frozen \
-  packages | LC_ALL=C sort >"${expected_top}"
-find "${dossier_root}" -mindepth 1 -maxdepth 1 -exec basename {} \; |
-  LC_ALL=C sort >"${actual_top}"
-if ! diff -u "${expected_top}" "${actual_top}"; then
-  printf 'family dossier top-level inventory is not exact\n' >&2
-  exit 65
+candidate_authority=${AIT_RELEASE_VERIFIED_CANDIDATE_AUTHORITY:-}
+source_evidence_head=${AIT_RELEASE_SOURCE_CONTROL_SHA}
+admission_model=immutable-tag-native-admission/v1
+if [[ -n ${candidate_authority} ]]; then
+  require_regular_file "${candidate_authority}" 'verified pre-tag candidate authority'
+  jq -e --arg commit "${AIT_RELEASE_GIT_COMMIT}" --arg run "${AIT_RELEASE_SOURCE_RUN_ID}" \
+    --arg attempt "${AIT_RELEASE_SOURCE_RUN_ATTEMPT}" --arg head "${AIT_RELEASE_SOURCE_CONTROL_SHA}" \
+    --arg artifact "${AIT_RELEASE_DOSSIER_ARTIFACT_ID}" --arg digest "${AIT_RELEASE_DOSSIER_ARTIFACT_DIGEST}" '
+      .release.source_commit == $commit and
+      (.source_dossier.workflow_run_id | tostring) == $run and
+      (.source_dossier.workflow_run_attempt | tostring) == $attempt and
+      .source_dossier.workflow_control_commit == $head and
+      (.source_dossier.artifact_id | tostring) == $artifact and .source_dossier.artifact_digest == $digest
+    ' "${candidate_authority}" >/dev/null || exit 65
+  if jq -e 'has("assembly_recovery")' "${candidate_authority}" >/dev/null; then
+    source_evidence_head=${AIT_RELEASE_GIT_COMMIT}
+    admission_model=reviewed-assembly-native-admission/v1
+  fi
 fi
+# shellcheck source=ci/release_dossier_inventory.sh
+source "${control_root}/ci/release_dossier_inventory.sh"
+verify_family_dossier_inventory "${dossier_root}" "${temporary_root}" "${candidate_authority}" "${control_root}"
 
 candidate=${dossier_root}/ait-release.candidate.json
 check=${dossier_root}/ait-release.check.json
@@ -559,7 +562,7 @@ fi
 if ! jq -e \
   --arg repository "${AIT_RELEASE_REPOSITORY}" \
   --arg commit "${AIT_RELEASE_GIT_COMMIT}" \
-  --arg control_commit "${AIT_RELEASE_SOURCE_CONTROL_SHA}" \
+  --arg control_commit "${source_evidence_head}" \
   --arg snapshot "${AIT_RELEASE_COORDINATOR_SNAPSHOT}" \
   --arg coordinator_key "${coordinator_key}" --arg coordinator_commit "${coordinator_commit}" \
   --arg mapping_sha "${mapping_sha256}" '
@@ -898,6 +901,15 @@ if ! jq -e --arg version "${version}" '.program == "ait" and .version == $versio
 fi
 
 admission_rust=${public_source_root}/ait-core/rust
+admission_tool=null
+if [[ ${admission_model} == reviewed-assembly-native-admission/v1 ]]; then
+  tool_root=${temporary_root}/reviewed-family-assembly-tool
+  node "${control_root}/ci/release_d_assembly.mjs" prepare-dossier-tool \
+    "${candidate_authority}" "${dossier_root}/ait-release.assembly-recovery.json" \
+    "${control_root}/release-d-assembly-tool" "${tool_root}"
+  admission_rust=${tool_root}/rust
+  admission_tool=$(jq -ce '.assembly_recovery.tool' "${candidate_authority}")
+fi
 family_packages=${admission_rust}/crates/ait-cli/src/release_surface/family_packages.rs
 family_release=${admission_rust}/crates/ait-cli/src/release_surface/family_release.rs
 admission_cargo_lock=${admission_rust}/Cargo.lock
@@ -1023,6 +1035,8 @@ jq -n \
   --arg source_archive_sha256 "${source_archive_sha256}" \
   --arg source_content_sha256 "${source_content_sha256}" \
   --arg admission_rust_toolchain "${rust_toolchain}" \
+  --arg admission_model "${admission_model}" \
+  --argjson admission_tool "${admission_tool}" \
   --arg cargo_lock_sha256 "${cargo_lock_sha256}" \
   --arg family_packages_sha256 "${family_packages_sha256}" \
   --arg family_release_sha256 "${family_release_sha256}" \
@@ -1069,13 +1083,13 @@ jq -n \
         checksum_sha256: $checksum_sha256,
         frozen_checksum_count: $frozen_checksum_count,
         native_promotion_readback_equal: true,
-        admission_replay: {
-          model: "immutable-tag-native-admission/v1",
+        admission_replay: ({
+          model: $admission_model,
           rust_toolchain: $admission_rust_toolchain,
           cargo_lock_sha256: $cargo_lock_sha256,
           family_packages_sha256: $family_packages_sha256,
           family_release_sha256: $family_release_sha256
-        },
+        } + (if $admission_tool == null then {} else {assembly_tool: $admission_tool} end)),
         packages: $packages
       },
       pre_tag_qualification: {
@@ -1126,6 +1140,7 @@ if ! jq -e \
   --arg frozen_manifest_sha256 "${AIT_RELEASE_FROZEN_MANIFEST_SHA256}" \
   --arg checksum_sha256 "${AIT_RELEASE_CHECKSUM_SHA256}" \
   --arg pre_tag_admission_sha256 "${pre_tag_admission_sha256}" \
+  --arg admission_model "${admission_model}" \
   --arg key "${coordinator_key}" \
   --arg identity "${AIT_RELEASE_COORDINATOR_COMMIT:-${AIT_RELEASE_COORDINATOR_SNAPSHOT}}" '
     (if $key == "coordinator_commit" then
@@ -1141,8 +1156,7 @@ if ! jq -e \
     .dossier.pre_tag_admission_verified == true and
     .dossier.pre_tag_admission_sha256 == $pre_tag_admission_sha256 and
     .dossier.native_promotion_readback_equal == true and
-    .dossier.admission_replay.model ==
-      "immutable-tag-native-admission/v1" and
+    .dossier.admission_replay.model == $admission_model and
     .public_source.status == "verified" and
     ([.mutation[]] | all(. == false)) and
     .next_action.code == "request_explicit_registry_authorization"

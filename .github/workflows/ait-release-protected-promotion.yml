@@ -413,6 +413,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir protected-promotion
+          export AIT_RELEASE_VERIFIED_CANDIDATE_AUTHORITY="${GITHUB_WORKSPACE}/pre-tag-candidate/ait-release.endpoints.authority.json"
           bash control/ci/release_protected_promotion.sh \
             "${GITHUB_WORKSPACE}/dossier" \
             "${GITHUB_WORKSPACE}/tagged-source" \
