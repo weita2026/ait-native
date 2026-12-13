@@ -53,7 +53,11 @@
     "manifest_sha256": "176dcba49602c62abb546cbd489f124d7b2291db05b361a2862db4e9d25f9f90",
     "tree_sha256": "557e4855b9e6f06a6e94ea78ef911ba7081a94b717a34d7f1cd01a908653236d",
     "file_count": 1299,
-    "rust_toolchain": "1.96.0"
+    "rust_toolchain": "1.96.0",
+    "delta": {
+      "sha256": "260067b89fe48e75a7713dd44281df7a6bf35de808f15015d383c0fde8b5d2c8",
+      "tree_sha256": "c97128c182ae940ddd511f775e72dfa1ec5eddd2c157b541f20044f46763d1db"
+    }
   },
   "artifacts": [
     {
@@ -222,13 +226,23 @@
       "digest": "sha256:b4df2f563bbdc6849ac253614034faf8e6ccddb8541a02d90ad730ce2305c3e5"
     }
   ],
-  "previous_assembly": {
+  "first_assembly": {
     "plan_sha256": "f7d12ea22e32a0146d230600e2d8ccab8eb540fa167c2e9fc8812bb68be722df",
     "run": 49123414503,
     "attempt": 1,
     "control": "3b31feddabe4d6b8431e60766592b94c56d4d88a",
     "failed_job": 151109647229,
-    "failed_step": 9
+    "failed_step": 9,
+    "step_name": "Recover exact original receipts for the reviewed assembly"
+  },
+  "previous_assembly": {
+    "plan_sha256": "4f7f1a5e7b46507fa1b9452ea23b71b2dce1c551330ff41dd8e72005b02f056d",
+    "run": 49124737903,
+    "attempt": 1,
+    "control": "9e979e08df753bfaca31119ed729a2a4122d676a",
+    "failed_job": 151113843031,
+    "failed_step": 11,
+    "step_name": "Verify receipt inventory and freeze the family"
   },
   "component_commits": {
     "ait-core": "CMT-18DF2B4B5961",

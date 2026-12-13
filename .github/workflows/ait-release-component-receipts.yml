@@ -775,7 +775,9 @@ jobs:
           test "$(git -C "${GITHUB_WORKSPACE}/source" rev-parse HEAD)" = "${AIT_SOURCE_GIT_COMMIT}"
           node "${GITHUB_WORKSPACE}/control/ci/release_d_assembly.mjs" recover "${RUNNER_TEMP}"
           cmp "${GITHUB_WORKSPACE}/source/ait-monorepo-source.json"             "${RUNNER_TEMP}/monorepo-source/ait-monorepo-source.json"
-          node "${GITHUB_WORKSPACE}/control/ci/release_d_assembly.mjs" verify-tool             "${GITHUB_WORKSPACE}/control/release-d-assembly-tool"
+          node "${GITHUB_WORKSPACE}/control/ci/release_d_assembly.mjs" prepare-tool \
+            "${GITHUB_WORKSPACE}/control/release-d-assembly-tool" \
+            "${RUNNER_TEMP}/reviewed-family-assembly-tool"
 
       - name: Build the Linux family-admission CLI
         shell: bash
@@ -788,7 +790,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n "${AIT_ASSEMBLY_REQUEST}" ]]; then
-            admission_rust="${GITHUB_WORKSPACE}/control/release-d-assembly-tool/rust"
+            admission_rust="${RUNNER_TEMP}/reviewed-family-assembly-tool/rust"
             AIT_RUST_TOOLCHAIN=$(jq -er '.tool.rust_toolchain' "${GITHUB_WORKSPACE}/control/ci/release_d_assembly_123.json")
           else
             node "${AIT_PUBLIC_SOURCE_ROOT}/build-release.mjs" \
@@ -826,6 +828,7 @@ jobs:
         id: family
         shell: bash
         env:
+          AIT_ASSEMBLY_REQUEST: ${{ inputs.assembly_recovery }}
           AIT_FAMILY_CHANNEL: ${{ inputs.assembly_recovery != '' && 'stable' || needs.project.outputs.family_channel }}
           AIT_FAMILY_VERSION: ${{ inputs.assembly_recovery != '' && '1.2.3' || needs.project.outputs.family_version }}
           AIT_COORDINATOR_ID: ${{ inputs.assembly_recovery != '' && inputs.coordinator_commit || needs.contract.outputs.coordinator_id }}
@@ -838,6 +841,9 @@ jobs:
           PRE_TAG_ADMISSION_SHA256: ${{ inputs.assembly_recovery != '' && inputs.pre_tag_admission_sha256 || needs.contract.outputs.pre_tag_admission_sha256 }}
         run: |
           set -euo pipefail
+          if [[ -n "${AIT_ASSEMBLY_REQUEST}" ]]; then
+            trap 'result=$?; printf "::error::Family assembly failed at script line %s (exit %s)\n" "${LINENO}" "${result}" >&2' ERR
+          fi
           input_root="${RUNNER_TEMP}/family-receipt-input"
           receipt_root="${input_root}/receipts"
           retained_root="${RUNNER_TEMP}/family-retained-receipts"

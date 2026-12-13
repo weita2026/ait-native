@@ -1,0 +1,76 @@
+--- a/rust/crates/ait-cli/src/release_surface/family_packages.rs
++++ b/rust/crates/ait-cli/src/release_surface/family_packages.rs
+@@ -3213,6 +3213,15 @@
+ ) -> Result<Vec<NpmAddonDefinition>, String> {
+     let language_cli = super::family_release::language_cli_bindings_required(&input.version)?;
+     let cli_control_paths = npm_cli_control_paths(&input.version)?;
++    // Only the frozen 1.2.3 assembly selected by Native uses this generated
++    // frontend. Other families, including historical envelopes, keep their reader.
++    let frozen_123_frontend = input.version == "1.2.3"
++        && input.release_channel == "stable"
++        && input.snapshot_id == "SNP-18DF2B4B5961"
++        && input.components.get("ait-node").is_some_and(|component| {
++            component.source_repository == "ait-node"
++                && component.source_snapshot == "SNP-29086EA8F8B4"
++        });
+     let mut runtime_paths = vec![
+         "package/bin/ait.mjs",
+         "package/src/contract.js",
+@@ -3228,6 +3237,9 @@
+     }
+     if language_cli {
+         runtime_paths.extend(["package/src/terminal.js", "package/src/terminal-help.js"]);
++    }
++    if frozen_123_frontend {
++        runtime_paths.push("package/src/terminal-generated.js");
+     }
+     runtime_paths.extend(
+         cli_control_paths
+@@ -3248,6 +3260,12 @@
+         return Err(
+             "Frozen npm envelope inventory differs from the direct Node-API contract.".to_string(),
+         );
++    }
++    if frozen_123_frontend
++        && sha256_hex(&entries["package/src/terminal-generated.js"].0)
++            != "bfc3a20d69c662be67ded41756363896dc61f8ec4fd9028ded37a50d63ab1ed3"
++    {
++        return Err("Frozen npm generated terminal does not match Node CMT-29086EA8F8B4.".to_string());
+     }
+     for (material, bytes) in node_materials {
+         let path = format!("package/{}", material.declared_path);
+@@ -3370,8 +3388,32 @@
+         .get("scripts")
+         .and_then(JsonValue::as_object)
+         .ok_or_else(|| "Frozen npm envelope package.json lacks validation scripts.".to_string())?;
+-    if scripts.keys().map(String::as_str).collect::<BTreeSet<_>>()
+-        != BTreeSet::from(["check", "native:build", "test"])
++    let mut expected_scripts = BTreeSet::from(["check", "native:build", "test"]);
++    if frozen_123_frontend {
++        expected_scripts.extend(["generate:cli", "check:cli"]);
++        for (name, command) in [
++            ("native:build", "node scripts/native-build.mjs build"),
++            ("test", "node scripts/test-runner.mjs"),
++            ("generate:cli", "node scripts/generate-cli-frontend.mjs"),
++            ("check:cli", "node scripts/generate-cli-frontend.mjs --check"),
++        ] {
++            if scripts.get(name).and_then(JsonValue::as_str) != Some(command) {
++                return Err(format!("Frozen npm script {name:?} differs from Node CMT-29086EA8F8B4."));
++            }
++        }
++        // Bind the entire check command without duplicating its long source string.
++        if scripts
++            .get("check")
++            .and_then(JsonValue::as_str)
++            .is_none_or(|command| {
++                sha256_hex(command.as_bytes())
++                    != "6cda21fccf783a077373f9cc9d8faf0985fe614052407c613427c602775c0773"
++            })
++        {
++            return Err("Frozen npm script \"check\" differs from Node CMT-29086EA8F8B4.".to_string());
++        }
++    }
++    if scripts.keys().map(String::as_str).collect::<BTreeSet<_>>() != expected_scripts
+         || scripts
+             .values()
+             .any(|value| value.as_str().is_none_or(str::is_empty))

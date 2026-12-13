@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createReadStream, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { cpSync, createReadStream, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 
 const authorityPath = fileURLToPath(new URL("./release_d_assembly_123.json", import.meta.url));
+export const toolDeltaPath = fileURLToPath(new URL("./release_d_assembly_npm.patch", import.meta.url));
 const json = file => JSON.parse(readFileSync(file, "utf8"));
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 const hex = value => /^[a-f0-9]{64}$/.test(value ?? "");
@@ -58,8 +59,7 @@ export function readPredecessor(authority) {
   return run;
 }
 
-export function verifyPreviousAssembly(authority, run, jobs) {
-  const previous = authority.previous_assembly;
+export function verifyPreviousAssembly(authority, run, jobs, previous = authority.previous_assembly) {
   assert(previous && run.id === previous.run && run.run_attempt === previous.attempt &&
     run.repository?.full_name === authority.repository && run.head_repository?.id === run.repository.id &&
     run.path === `.github/workflows/${authority.workflow}` && run.head_branch === authority.ref &&
@@ -73,17 +73,17 @@ export function verifyPreviousAssembly(authority, run, jobs) {
     executed[0].status === "completed" && executed[0].conclusion === "failure",
   "the previous assembly job identity changed");
   assert.deepEqual(executed[0].steps.filter(step => step.conclusion === "failure").map(step => [step.number, step.name]),
-    [[previous.failed_step, "Recover exact original receipts for the reviewed assembly"]],
-  "the previous assembly did not fail solely at original matrix recovery");
+    [[previous.failed_step, previous.step_name]],
+  "the previous assembly did not fail solely at the reviewed step");
 }
 
 export function readPreviousAssembly(authority) {
-  const previous = authority.previous_assembly;
-  const endpoint = `repos/${authority.repository}/actions/runs/${previous.run}/attempts/${previous.attempt}`;
-  const run = gh(endpoint);
-  const jobs = gh(`${endpoint}/jobs?per_page=100`, true).flatMap(page => page.jobs);
-  verifyPreviousAssembly(authority, run, jobs);
-  return run;
+  for (const previous of [authority.first_assembly, authority.previous_assembly]) {
+    const endpoint = `repos/${authority.repository}/actions/runs/${previous.run}/attempts/${previous.attempt}`;
+    const run = gh(endpoint);
+    const jobs = gh(`${endpoint}/jobs?per_page=100`, true).flatMap(page => page.jobs);
+    verifyPreviousAssembly(authority, run, jobs, previous);
+  }
 }
 
 export function verifyOriginalMatrix(authority, matrix) {
@@ -103,7 +103,7 @@ export function verifyOriginalMatrix(authority, matrix) {
   "the original fresh matrix build authority differs");
 }
 
-export function verifyToolTree(root, tool) {
+export function verifyToolTree(root, tool, expectedTree = tool.tree_sha256) {
   const inventory = [];
   function visit(relative) {
     for (const entry of readdirSync(path.join(root, relative))) {
@@ -122,11 +122,24 @@ export function verifyToolTree(root, tool) {
   visit("");
   inventory.sort(([a], [b]) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
   assert(inventory.length === tool.file_count &&
-    digest(inventory.map(([, row]) => row).join("")) === tool.tree_sha256, "assembly tool tree differs from the selected Core inventory");
+    digest(inventory.map(([, row]) => row).join("")) === expectedTree, "assembly tool tree differs from the reviewed inventory");
+}
+
+export function prepareAssemblyTool(base, output, tool) {
+  verifyToolTree(base, tool);
+  assert(lstatSync(toolDeltaPath).isFile() && !lstatSync(toolDeltaPath).isSymbolicLink() &&
+    digest(readFileSync(toolDeltaPath)) === tool.delta.sha256, "assembly tool delta differs from the reviewed patch");
+  mkdirSync(output, { mode: 0o700 });
+  for (const entry of readdirSync(base)) {
+    cpSync(path.join(base, entry), path.join(output, entry), { recursive: true, force: false, errorOnExist: true });
+  }
+  execFileSync("git", ["apply", toolDeltaPath], { cwd: output });
+  verifyToolTree(output, tool, tool.delta.tree_sha256);
 }
 
 export function verifyAssemblyProof(authority, proof, run) {
-  assert(run.id !== authority.predecessor.run && run.id !== authority.previous_assembly.run && run.repository?.full_name === authority.repository &&
+  assert(![authority.predecessor, authority.first_assembly, authority.previous_assembly].some(prior => run.id === prior.run) &&
+    run.repository?.full_name === authority.repository &&
     run.head_repository?.id === run.repository.id && run.path === `.github/workflows/${authority.workflow}` &&
     run.head_branch === authority.ref && run.event === "workflow_dispatch" &&
     run.run_attempt === 1 && run.status === "completed" && run.conclusion === "success" && git(run.head_sha),
@@ -177,6 +190,9 @@ function assemblyProof(authority, control, run, digest) {
     product: authority.product,
     pre_tag_admission_sha256: authority.pre_tag_admission_sha256,
     predecessor: { run: authority.predecessor.run, attempt: authority.predecessor.attempt },
+    first_assembly: {
+      run: authority.first_assembly.run, attempt: authority.first_assembly.attempt, control: authority.first_assembly.control,
+    },
     previous_assembly: {
       run: authority.previous_assembly.run, attempt: authority.previous_assembly.attempt, control: authority.previous_assembly.control,
     },
@@ -244,9 +260,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (operation === "recover") {
     assertHostedInputs(authority);
     await recover(authority, input);
-  } else if (operation === "verify-tool") {
+  } else if (operation === "prepare-tool") {
     assertHostedInputs(authority);
-    verifyToolTree(input, authority.tool);
+    prepareAssemblyTool(input, runFile, authority.tool);
   } else if (operation === "bind") {
     const proof = json(input);
     const run = json(runFile);
@@ -265,6 +281,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     process.stdout.write(JSON.stringify(proof));
   } else if (operation === "record") {
     assertHostedInputs(authority);
+    verifyToolTree(path.join(process.env.RUNNER_TEMP, "reviewed-family-assembly-tool"),
+      authority.tool, authority.tool.delta.tree_sha256);
     const binary = process.env.AIT_FAMILY_ADMISSION_BIN;
     assert(existsSync(binary) && lstatSync(binary).isFile() && !lstatSync(binary).isSymbolicLink());
     const version = JSON.parse(execFileSync(binary, ["--version"], { encoding: "utf8" }));
