@@ -491,6 +491,37 @@ fetch_run_record() {
   gh api "${endpoint}" >"${output}"
 }
 
+has_selected_family_attempt() {
+  [[ -n ${AIT_RELEASE_CI_ATTEMPT:-} || -n ${AIT_RELEASE_CI_HEAD:-} ]]
+}
+
+read_family_binding_run() {
+  local repository=$1 run_id=$2 output=$3 workflow=$4
+  local attempt=${AIT_RELEASE_CI_ATTEMPT:-} head=${AIT_RELEASE_CI_HEAD:-}
+  if ! has_selected_family_attempt; then
+    fetch_run_record "${repository}" "${run_id}" "${output}"
+    return
+  fi
+  [[ ${attempt} =~ ^[1-9][0-9]*$ && ${head} =~ ^[0-9a-f]{40}$ ]] ||
+    fail 75 'family binding requires its original attempt and workflow head'
+  local latest=${temporary_root}/family-latest-attempt.json
+  fetch_run_record "${repository}" "${run_id}" "${output}" "${attempt}" &&
+    fetch_run_record "${repository}" "${run_id}" "${latest}" ||
+    fail 75 'family binding run is unavailable; retain the original attempt'
+  # GitHub lists these artifact names by run. A later attempt makes their origin ambiguous.
+  jq -e --arg repository "${repository}" --argjson id "${run_id}" --argjson attempt "${attempt}" \
+    --arg head "${head}" --arg workflow ".github/workflows/${workflow}" '
+      .id == $id and .run_attempt == $attempt and .head_sha == $head and
+      .head_branch == "main" and .repository.full_name == $repository and .path == $workflow and
+      .event == "workflow_dispatch" and .status == "completed" and .conclusion == "success"
+    ' "${output}" >/dev/null &&
+    jq -e --slurpfile exact "${output}" '
+      [.id, .run_attempt, .head_sha, .head_branch, .repository.full_name, .path, .status, .conclusion] ==
+      ($exact[0] | [.id, .run_attempt, .head_sha, .head_branch, .repository.full_name, .path, .status, .conclusion])
+    ' "${latest}" >/dev/null ||
+    fail 75 'family binding original attempt does not uniquely own this artifact inventory'
+}
+
 fetch_artifact_record() {
   local repository=$1
   local run_id=$2
@@ -1210,19 +1241,21 @@ case "${mode}" in
     ' "${prepare}" >/dev/null || fail 65 'prepare record is not an untagged receipt preparation'
     repository=$(jq -er '.release.repository' "${prepare}")
     reviewed_binding=$(reviewed_binding_mode)
+    exact_family_artifacts=${reviewed_binding}
+    if has_selected_family_attempt; then exact_family_artifacts=true; fi
     if [[ -n ${run_id} ]]; then
       [[ ${run_id} =~ ^[1-9][0-9]*$ && -z ${run_record}${artifact_record}${dossier_root} ]] || usage
       run_record=${temporary_root}/receipt-run.json
       artifact_record=${temporary_root}/receipt-artifact.json
-      fetch_run_record "${repository}" "${run_id}" "${run_record}"
+      read_family_binding_run "${repository}" "${run_id}" "${run_record}" ait-release-component-receipts.yml
       verify_reviewed_binding_run collect-component-receipts "${run_record}"
       fetch_single_prefixed_artifact_record "${repository}" "${run_id}" \
-        'ait-family-dossier-REL-FAM-' "${artifact_record}" "${reviewed_binding}"
+        'ait-family-dossier-REL-FAM-' "${artifact_record}" "${exact_family_artifacts}"
       artifact_name=$(jq -er '.name' "${artifact_record}")
       dossier_root=${temporary_root}/dossier
-      if [[ ${reviewed_binding} == true ]]; then
+      if [[ ${exact_family_artifacts} == true ]]; then
         download_recorded_artifact "${repository}" "${artifact_record}" "${dossier_root}" true
-        fetch_run_record "${repository}" "${run_id}" "${run_record}"
+        read_family_binding_run "${repository}" "${run_id}" "${run_record}" ait-release-component-receipts.yml
         verify_reviewed_binding_run collect-component-receipts "${run_record}"
       else
         download_run_artifact "${repository}" "${run_id}" "${artifact_name}" "${dossier_root}"
@@ -1610,33 +1643,36 @@ case "${mode}" in
       "$(jq -er '.prior_release.version' "${receipts}")" \
       "$(jq -er '.prior_release.python_version' "${receipts}")"
     reviewed_binding=$(reviewed_binding_mode)
+    exact_family_artifacts=${reviewed_binding}
+    if has_selected_family_attempt; then exact_family_artifacts=true; fi
+    retain_caches=false
     if [[ -n ${run_id} ]]; then
       [[ ${run_id} =~ ^[1-9][0-9]*$ && -z ${run_record}${candidate_artifact_record}${aggregate_artifact_record} ]] || usage
-      if [[ ${reviewed_binding} == true ]]; then
-        [[ -n ${candidate_root} && -n ${aggregate_root} ]] || fail 75 'reviewed qualification requires both cache output paths'
+      if [[ ${reviewed_binding} == true || -n ${candidate_root}${aggregate_root} ]]; then
+        [[ ${exact_family_artifacts} == true && -n ${candidate_root} && -n ${aggregate_root} ]] ||
+          fail 75 'qualification caches require the exact attempt and both cache output paths'
+        retain_caches=true
         require_new_output "${candidate_root}" 'candidate cache output'
         require_new_output "${aggregate_root}" 'aggregate cache output'
         candidate_cache=$(canonical_file "${candidate_root}")
         aggregate_cache=$(canonical_file "${aggregate_root}")
         [[ ${candidate_cache} != "${aggregate_cache}" && ${candidate_cache} != "${output}" && ${aggregate_cache} != "${output}" ]] || usage
-      else
-        [[ -z ${candidate_root}${aggregate_root} ]] || usage
       fi
       run_record=${temporary_root}/candidate-run.json
       candidate_artifact_record=${temporary_root}/candidate-artifact.json
       aggregate_artifact_record=${temporary_root}/aggregate-artifact.json
-      fetch_run_record "${repository}" "${run_id}" "${run_record}"
+      read_family_binding_run "${repository}" "${run_id}" "${run_record}" ait-release-pre-tag-qualification.yml
       verify_reviewed_binding_run qualify-frozen-candidate "${run_record}"
       fetch_artifact_record "${repository}" "${run_id}" \
-        "ait-pre-tag-candidate-${release_id}" "${candidate_artifact_record}" "${reviewed_binding}"
+        "ait-pre-tag-candidate-${release_id}" "${candidate_artifact_record}" "${exact_family_artifacts}"
       fetch_artifact_record "${repository}" "${run_id}" \
-        "ait-pre-tag-clean-host-${release_id}" "${aggregate_artifact_record}" "${reviewed_binding}"
+        "ait-pre-tag-clean-host-${release_id}" "${aggregate_artifact_record}" "${exact_family_artifacts}"
       candidate_root=${temporary_root}/candidate
       aggregate_root=${temporary_root}/aggregate
-      if [[ ${reviewed_binding} == true ]]; then
+      if [[ ${exact_family_artifacts} == true ]]; then
         download_recorded_artifact "${repository}" "${candidate_artifact_record}" "${candidate_root}" true
         download_recorded_artifact "${repository}" "${aggregate_artifact_record}" "${aggregate_root}" true
-        fetch_run_record "${repository}" "${run_id}" "${run_record}"
+        read_family_binding_run "${repository}" "${run_id}" "${run_record}" ait-release-pre-tag-qualification.yml
         verify_reviewed_binding_run qualify-frozen-candidate "${run_record}"
       else
         download_run_artifact "${repository}" "${run_id}" \
@@ -1753,7 +1789,7 @@ case "${mode}" in
         } + (if $r.component_versions? != null then {component_versions: $r.component_versions} else {} end)
           + (if $r.prior_component_versions? != null then {prior_component_versions: $r.prior_component_versions} else {} end)
       ' >"${output}"
-    if [[ ${reviewed_binding} == true ]]; then
+    if [[ ${retain_caches} == true ]]; then
       retain_verified_artifact_cache "${repository}" "${run_record}" "${candidate_artifact_record}" "${candidate_root}" "${candidate_cache}"
       retain_verified_artifact_cache "${repository}" "${run_record}" "${aggregate_artifact_record}" "${aggregate_root}" "${aggregate_cache}"
     fi
@@ -1920,14 +1956,16 @@ case "${mode}" in
       [[ ${run_id} =~ ^[1-9][0-9]*$ && -z ${run_record}${artifact_record}${protected_evidence} ]] || usage
       run_record=${temporary_root}/protected-run.json
       artifact_record=${temporary_root}/protected-artifact.json
-      fetch_run_record "${repository}" "${run_id}" "${run_record}"
+      read_family_binding_run "${repository}" "${run_id}" "${run_record}" ait-release-protected-promotion.yml
       verify_reviewed_binding_run run-protected-promotion "${run_record}"
+      exact_artifacts=${reviewed_binding}
+      if has_selected_family_attempt; then exact_artifacts=true; fi
       fetch_artifact_record "${repository}" "${run_id}" \
-        "ait-protected-promotion-${release_id}" "${artifact_record}" "${reviewed_binding}"
+        "ait-protected-promotion-${release_id}" "${artifact_record}" "${exact_artifacts}"
       protected_root=${temporary_root}/protected
-      if [[ ${reviewed_binding} == true ]]; then
+      if [[ ${exact_artifacts} == true ]]; then
         download_recorded_artifact "${repository}" "${artifact_record}" "${protected_root}" true
-        fetch_run_record "${repository}" "${run_id}" "${run_record}"
+        read_family_binding_run "${repository}" "${run_id}" "${run_record}" ait-release-protected-promotion.yml
         verify_reviewed_binding_run run-protected-promotion "${run_record}"
       else
         download_run_artifact "${repository}" "${run_id}" \
@@ -2142,14 +2180,16 @@ case "${mode}" in
       [[ ${run_id} =~ ^[1-9][0-9]*$ && -z ${run_record}${artifact_record}${evidence_root} ]] || usage
       run_record=${temporary_root}/endpoint-run.json
       artifact_record=${temporary_root}/endpoint-artifact.json
-      fetch_run_record "${repository}" "${run_id}" "${run_record}"
+      read_family_binding_run "${repository}" "${run_id}" "${run_record}" pypi-publish.yml
       verify_reviewed_binding_run publish-endpoints "${run_record}"
+      exact_artifacts=${reviewed_binding}
+      if has_selected_family_attempt; then exact_artifacts=true; fi
       fetch_artifact_record "${repository}" "${run_id}" \
-        "ait-endpoint-publication-${release_id}" "${artifact_record}" "${reviewed_binding}"
+        "ait-endpoint-publication-${release_id}" "${artifact_record}" "${exact_artifacts}"
       evidence_root=${temporary_root}/endpoint-evidence
-      if [[ ${reviewed_binding} == true ]]; then
+      if [[ ${exact_artifacts} == true ]]; then
         download_recorded_artifact "${repository}" "${artifact_record}" "${evidence_root}" true
-        fetch_run_record "${repository}" "${run_id}" "${run_record}"
+        read_family_binding_run "${repository}" "${run_id}" "${run_record}" pypi-publish.yml
         verify_reviewed_binding_run publish-endpoints "${run_record}"
       else
         download_run_artifact "${repository}" "${run_id}" \

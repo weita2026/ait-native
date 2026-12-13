@@ -5,8 +5,11 @@ import { existsSync, lstatSync, readFileSync, mkdirSync, writeFileSync, renameSy
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { PUBLIC_QUALIFICATION_ACTION, prepareResultHandoff, readHostedRun, inspectHostedResult, deliverHostedResult, resolveActionBindings } from "./release_ci_result.mjs";
+import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { PUBLIC_QUALIFICATION_ACTION, EXACT_RELEASE_WORKFLOWS, prepareResultHandoff, readHostedRun, inspectHostedResult, deliverHostedResult, resolveActionBindings } from "./release_ci_result.mjs";
 import { enterOperation } from "./release_operation_owner.mjs";
+import { digest } from "./release_receipt_transaction.mjs";
 import { verifyReviewedControlDispatch, verifyReviewedControlLocation } from "./release_reviewed_control.mjs";
 
 function fail(message, code = 65) {
@@ -144,9 +147,16 @@ try {
   if (plan.contract !== "ait.release.conductor-plan/v1" || !path.isAbsolute(plan.records_root ?? "") ||
       !path.resolve(statePath).startsWith(path.resolve(plan.records_root) + path.sep)) throw new Error("dispatch operation context is invalid");
   verifyReviewedControlLocation(plan, planPath, statePath);
+  const controlFiles = plan.source?.control_files ?? {};
+  if (EXACT_RELEASE_WORKFLOWS.has(actionId) && !plan.source?.reviewed_control) {
+    const executable = fileURLToPath(import.meta.url);
+    if (controlFiles[executable] !== hash(executable)) {
+      throw new Error("bounded release continuation requires its own pinned dispatcher control");
+    }
+  }
   await enterOperation(plan.records_root);
   const planSha = hash(planPath);
-  for (const [file, sha] of Object.entries(plan.source?.control_files ?? {})) {
+  for (const [file, sha] of Object.entries(controlFiles)) {
     if (hash(file) !== sha) throw new Error("dispatch operation control input drifted");
   }
   const matches = plan.phases.flatMap((phase, phaseIndex) => phase.actions.map((action, actionIndex) => ({ action, phaseIndex, actionIndex })))
@@ -161,6 +171,8 @@ try {
   if (action.type !== "github_workflow" || action.repository !== repository || action.workflow !== dispatch.workflow) {
     throw new Error("dispatch record differs from the original operation workflow");
   }
+  const ordinaryExact = EXACT_RELEASE_WORKFLOWS.has(actionId) && !plan.source?.reviewed_control;
+  if (ordinaryExact && dispatch.ref !== "main") throw new Error("planned release workflow must dispatch on main");
   const head = action.head_sha ?? readFileSync(action.head_sha_path, "utf8").trim();
   if (!/^[0-9a-f]{40}$/.test(head)) throw new Error("original dispatch head is unavailable");
   if (qualification && (record.head_sha !== head || recordPath !== path.join(plan.records_root, "public-qualification/receipt.json"))) {
@@ -180,6 +192,27 @@ try {
   if (qualification && !current.run_id && (state.phases.slice(0, phaseIndex).some(phase => phase.status !== "complete") ||
       !state.phases[phaseIndex].actions.slice(0, actionIndex).some(row => row.id === "publish-qualification-source" && row.status === "complete"))) {
     throw new Error("Q requires the completed Gate B and qualification source publication");
+  }
+  if (ordinaryExact && !current.run_id) {
+    const priorPhases = state.phases.slice(0, phaseIndex)
+      .filter(phase => !(plan.web_admission === "owner-deferred" && phase.id === "web_admission" &&
+        phase.status === "owner-deferred" && phase.actions.length === 0));
+    if (plan.phases[phaseIndex].id !== EXACT_RELEASE_WORKFLOWS.get(actionId) ||
+        priorPhases.some(phase => phase.status !== "complete")) {
+      throw new Error("family dispatch requires all preceding stages to have completed");
+    }
+    const predecessors = priorPhases.flatMap(phase => phase.actions)
+      .concat(state.phases[phaseIndex].actions.slice(0, actionIndex));
+    for (const prior of predecessors) {
+      if (prior.status !== "complete") throw new Error(`${prior.id} must complete before family dispatch`);
+      const checkpoint = regularJson(path.join(plan.records_root, "conductor-checkpoints", `${prior.id}.json`));
+      if (checkpoint.plan_sha256 !== planSha || !isDeepStrictEqual(checkpoint.action, prior)) {
+        throw new Error(`${prior.id} predecessor checkpoint drifted before family dispatch`);
+      }
+      for (const [file, expected] of Object.entries(prior.outputs ?? {})) {
+        if (digest(file) !== expected) throw new Error(`${prior.id} predecessor output drifted before family dispatch`);
+      }
+    }
   }
   const originalAttempt = current.run_attempt ?? state.ci_result_handoffs?.[actionId]?.dispatch?.attempt;
   if (current.run_id && (!Number.isSafeInteger(originalAttempt) || originalAttempt <= 0)) throw new Error("original recorded run attempt is unavailable; caller input cannot replace it");
@@ -209,6 +242,14 @@ try {
       throw new Error("original dispatch inputs/recipient differ; preserve its original run");
     }
     if (!recordState.dispatch && !current.run_id) {
+      if (ordinaryExact) {
+        const main = spawnSync("gh", ["api", `repos/${repository}/git/ref/heads/main`], { cwd: action.cwd, encoding: "utf8" });
+        let ref;
+        try { ref = JSON.parse(main.stdout); } catch {}
+        if (main.status !== 0 || ref?.object?.sha !== head) {
+          throw new Error("official main differs from the planned workflow head; no workflow was dispatched");
+        }
+      }
       const log = path.join(plan.records_root, "conductor-logs", `${actionId}.standalone-dispatch.log`);
       mkdirSync(path.dirname(log), { recursive: true, mode: 0o700 });
       if (existsSync(log)) throw new Error("original dispatch acknowledgement is unbound; do not dispatch again");
@@ -234,8 +275,9 @@ try {
       if (ids.size !== 1) throw new Error("original dispatch acknowledgement has no unique run; preserve the intent/log and do not dispatch again");
       runId = [...ids][0];
     }
-    const expectedAttempt = originalAttempt ?? (qualification || plan.source?.reviewed_control ? 1 : undefined);
-    const allowNotVisible = qualification && !current.run_id && recordState.dispatch?.phase === "prepared";
+    const exact = qualification || EXACT_RELEASE_WORKFLOWS.has(actionId) || Boolean(plan.source?.reviewed_control);
+    const expectedAttempt = originalAttempt ?? (exact ? 1 : undefined);
+    const allowNotVisible = exact && !current.run_id && recordState.dispatch?.phase === "prepared";
     const readAttempt = () => readHostedRun(action, runId, head, expectedAttempt, { allowNotVisible });
     let run = readAttempt();
     // GitHub can acknowledge a submission before its exact attempt endpoint is visible.

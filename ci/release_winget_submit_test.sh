@@ -68,6 +68,7 @@ cat >"${temporary_root}/bin/gh" <<'GH'
 set -euo pipefail
 [[ $1 == api ]]
 endpoint=${2:-}
+if [[ -n ${TEST_WINGET_API_TRACE:-} ]]; then printf '%s\n' "${endpoint}" >>"${TEST_WINGET_API_TRACE}"; fi
 case "${endpoint}" in
   repos/microsoft/winget-pkgs/pulls\?*)
     printf '%s\n' '[{"number":42,"html_url":"https://example.invalid/pull/42","state":"open","merged_at":null}]'
@@ -129,6 +130,67 @@ TEST_WINGET_MERGED=true PATH="${temporary_root}/bin:${PATH}" node "${repo_root}/
 TEST_WINGET_MERGED=true PATH="${temporary_root}/bin:${PATH}" node "${repo_root}/ci/release_winget_submit.mjs" status "${common[@]}" --status-output "${temporary_root}/merged.json" >/dev/null
 jq -e '.status == "merged" and (.submission_sha256 | length == 64)' "${temporary_root}/merged.json" >/dev/null
 test "$(shasum -a 256 "${temporary_root}/receipt.json")" = "${original_receipt_sha}"
+
+current=${temporary_root}/current-resume
+mkdir -p "${current}/manifests"
+for manifest in "${manifest_root}/"*.yaml; do
+  sed 's/1\.2\.0/1.2.3/g' "${manifest}" >"${current}/manifests/${manifest##*/}"
+done
+head=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+jq -n --arg head "${head}" '
+  {contract:"ait.release.operator.pre-tag-candidate-binding/v1",status:"ready_for_immutable_tag",
+   release:{id:"REL-FAM-0123456789ABCDEF",version:"1.2.3",repository:"owner/ait-native",source_commit:$head}}
+' >"${current}/candidate.json"
+jq -n --arg head "${head}" '
+  {contract:"ait.release.winget-pre-review-binding/v1",version:"1.2.3",status:"passed",
+   workflow_run_id:123,workflow_run_attempt:1,control_commit:$head,release_id:"REL-FAM-0123456789ABCDEF",
+   artifacts:[{architecture:"arm64",artifact_id:201,artifact_digest:("sha256:" + ("a" * 64)),receipt_sha256:("b" * 64)},
+              {architecture:"x64",artifact_id:202,artifact_digest:("sha256:" + ("c" * 64)),receipt_sha256:("d" * 64)}]}
+' >"${current}/pre-review.json"
+jq -n --slurpfile original "${temporary_root}/receipt.json" --slurpfile review "${current}/pre-review.json" \
+  --arg v "$(shasum -a 256 "${current}/manifests/Weita.AitNative.yaml" | awk '{print $1}')" \
+  --arg i "$(shasum -a 256 "${current}/manifests/Weita.AitNative.installer.yaml" | awk '{print $1}')" \
+  --arg l "$(shasum -a 256 "${current}/manifests/Weita.AitNative.locale.en-US.yaml" | awk '{print $1}')" '
+  $original[0] | .version="1.2.3" | .branch="new-package-Weita.AitNative-1.2.3" |
+  .manifests |= map(.path |= sub("1.2.0";"1.2.3")) |
+  .manifests[0].sha256=$v | .manifests[1].sha256=$i | .manifests[2].sha256=$l |
+  .pre_review=($review[0]|del(.contract,.version))
+' >"${current}/original.json"
+resume=(--version 1.2.3 --manifests "${current}/manifests" --output "${current}/receipt.json" \
+  --release-repository owner/ait-native --fork owner/winget-pkgs --upstream microsoft/winget-pkgs)
+for mutation in 'del(.pre_review)' '.pre_review.workflow_run_id += 1' '.pre_review.workflow_run_attempt += 1' \
+  '.pre_review.control_commit = ("f" * 40)' '.pre_review.artifacts[0].artifact_id += 5' \
+  '.pre_review.artifacts[1].artifact_digest = ("sha256:" + ("f" * 64))'; do
+  jq "${mutation}" "${current}/original.json" >"${current}/receipt.json"
+  for entry in probe submit status; do
+    if TEST_WINGET_API_TRACE="${current}/api.log" PATH="${temporary_root}/bin:${PATH}" \
+      node "${repo_root}/ci/release_winget_submit.mjs" "${entry}" "${resume[@]}" \
+      --pre-review-record "${current}/pre-review.json" --release-record "${current}/candidate.json" \
+      >"${current}/rejected.log" 2>&1; then
+      printf 'WinGet %s accepted a different pre-review binding\n' "${entry}" >&2; exit 65
+    fi
+    grep -F 'WinGet receipt pre-review differs from the current candidate' "${current}/rejected.log" >/dev/null
+    test ! -e "${current}/api.log"
+  done
+done
+cp "${current}/original.json" "${current}/receipt.json"
+if TEST_WINGET_API_TRACE="${current}/api.log" PATH="${temporary_root}/bin:${PATH}" \
+  node "${repo_root}/ci/release_winget_submit.mjs" probe "${resume[@]}" >/dev/null 2>&1; then
+  printf 'WinGet current submission probe ignored its missing bound pre-review\n' >&2; exit 65
+fi
+test ! -e "${current}/api.log"
+for entry in probe submit status; do
+  PATH="${temporary_root}/bin:${PATH}" node "${repo_root}/ci/release_winget_submit.mjs" "${entry}" "${resume[@]}" \
+    --pre-review-record "${current}/pre-review.json" --release-record "${current}/candidate.json" >/dev/null
+  cmp "${current}/original.json" "${current}/receipt.json"
+done
+jq -e '
+  [.phases[].actions[] | select(.id == "submit-winget" or .id == "await-winget-merge") |
+    .argv, (.probe.argv // empty)] |
+  length == 3 and all(.[];
+    index("--pre-review-record") != null and .[index("--pre-review-record")+1] == "{{records_root}}/winget-pre-review.json" and
+    index("--release-record") != null and .[index("--release-record")+1] == "{{records_root}}/candidate.json")
+' "${repo_root}/release/stable-conductor.recipe.json" >/dev/null
 rm "${temporary_root}/receipt.json"
 cat >"${temporary_root}/fetch.cjs" <<'JS'
 globalThis.fetch = async (url) => {

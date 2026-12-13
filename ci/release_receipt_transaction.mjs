@@ -34,14 +34,27 @@ function atomic(file, value) {
   writeFileSync(temp, JSON.stringify(value, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
   renameSync(temp, file);
 }
-function identity(context) {
+function identity(context, pinnedInput) {
   // Scalar candidate/run bindings and explicit file inputs are part of identity.
   const outputs = context.action.outputs ?? context.action.bind?.outputs ?? [];
   const inputs = {};
+  const recordInput = file => {
+    if (file !== pinnedInput?.file) {
+      inputs[file] = digest(file);
+      return;
+    }
+    const stat = lstatSync(file);
+    const bytes = readFileSync(file);
+    if (!stat.isFile() || stat.nlink !== 1 || hash(bytes) !== pinnedInput.sha256) {
+      throw new Error('immutable tag candidate changed after supervised confirmation');
+    }
+    inputs[file] = createHash('sha256').update(`f\0.\0${stat.mode & 0o777}\0`).update(bytes).digest('hex');
+  };
   for (const arg of [...(context.action.argv ?? []), ...(context.action.bind?.argv ?? []), ...(context.action.probe?.argv ?? []), ...(context.action.adopt?.argv ?? [])]) {
-    if (path.isAbsolute(arg) && !outputs.includes(arg) && existsSync(arg) && lstatSync(arg).isFile()) inputs[arg] = digest(arg);
+    if (path.isAbsolute(arg) && !outputs.includes(arg) && existsSync(arg) && lstatSync(arg).isFile()) recordInput(arg);
   }
-  for (const binding of Object.values(context.action.bindings ?? {})) inputs[binding.path] = digest(binding.path);
+  for (const binding of Object.values(context.action.bindings ?? {})) recordInput(binding.path);
+  if (pinnedInput && !Object.hasOwn(inputs, pinnedInput.file)) throw new Error('supervised immutable tag candidate input is missing');
   return hash(JSON.stringify({ context, inputs }));
 }
 function receiptPath(root, id) { return path.join(root, 'conductor-receipts', `${id}.json`); }
@@ -64,13 +77,43 @@ export function recoverReceiptTransaction(root, id, context, { publishedOnly = f
 function expand(argv, replacements) {
   return argv.map(arg => Object.entries(replacements).reduce((s, [key, value]) => s.replaceAll(key, String(value)), arg));
 }
-export function runReceiptTransaction(root, id, context, action, replacements, log) {
+function verifyTagIntent(root, id, context, expected) {
+  if (id !== 'publish-immutable-tag') return;
+  const journal = path.join(root, 'conductor-transactions');
+  if (!existsSync(journal)) return;
+  for (const name of readdirSync(journal).filter(entry => entry.startsWith(id + '-'))) {
+    const file = path.join(journal, name, 'request.json');
+    if (!existsSync(file)) continue;
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('immutable tag transaction request is invalid');
+    const prior = JSON.parse(readFileSync(file, 'utf8'));
+    if (prior.tag_intent && (prior.root !== root || prior.id !== id ||
+        prior.context?.plan_sha256 !== context.plan_sha256 || prior.identity !== expected)) {
+      throw new Error('immutable tag intent belongs to a different plan or transaction');
+    }
+  }
+}
+export function runReceiptTransaction(root, id, context, action, replacements, log, pinnedInput) {
+  let expected;
+  if (pinnedInput) {
+    try { expected = identity(context, pinnedInput); }
+    catch (error) {
+      writeFileSync(log, error.message + '\n', { mode: 0o600 });
+      return { status: 65 };
+    }
+  }
   if (recoverReceiptTransaction(root, id, context)) return { status: 0 };
+  expected ??= identity(context);
+  try { verifyTagIntent(root, id, context, expected); }
+  catch (error) {
+    writeFileSync(log, error.message + '\n', { mode: 0o600 });
+    return { status: 65 };
+  }
   const requestRoot = path.join(root, 'conductor-transactions');
   mkdirSync(requestRoot, { recursive: true, mode: 0o700 });
   const attempt = mkdtempSync(path.join(requestRoot, `${id}-`));
   const request = path.join(attempt, 'request.json');
-  atomic(request, { root, id, context, action, replacements, log, attempt, identity: identity(context) });
+  atomic(request, { root, id, context, action, replacements, log, attempt, identity: expected });
   const result = spawnSync(process.execPath, [fileURLToPath(import.meta.url), '--worker', request], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   if (result.status !== 0 && result.stderr) writeFileSync(log, result.stderr, { mode: 0o600 });
   return result;
@@ -87,6 +130,10 @@ function worker(request) {
   mkdirSync(lock);
   atomic(path.join(lock, 'owner.json'), { pid: process.pid });
   process.on('exit', () => rmSync(lock, { recursive: true, force: true }));
+  if (id === 'publish-immutable-tag') {
+    if (identity(context) !== expected) throw new Error('immutable tag transaction inputs changed before execution');
+    verifyTagIntent(root, id, context, expected);
+  }
   const args = expand(action.argv, replacements);
   const staged = action.outputs.map((output, i) => path.join(attempt, `output-${i}`));
   const adopting = action.outputs.some(output => existsSync(output)) && Boolean(action.adopt);

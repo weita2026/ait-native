@@ -985,6 +985,81 @@ jq -e '
   ([.mutation[]] | all(. == false))
 ' "${candidate_binding}" >/dev/null
 
+family_provider=${temporary_root}/exact-family-provider
+mkdir -p "${family_provider}/bin"
+(cd "${dossier}" && zip -q -r "${family_provider}/201.zip" .)
+cp "${candidate_zip}" "${family_provider}/204.zip"
+cp "${aggregate_zip}" "${family_provider}/205.zip"
+for workflow_run in 101 104; do
+  file=${receipt_run}
+  if [[ ${workflow_run} == 104 ]]; then file=${candidate_run}; fi
+  jq '.repository.full_name = "weita2026/ait-native" | .head_branch = "main"' \
+    "${file}" >"${family_provider}/run-${workflow_run}.json"
+done
+jq --arg digest "sha256:$(sha256_file "${family_provider}/201.zip")" \
+  '{artifacts: [(.digest = $digest)]}' "${receipt_artifact}" >"${family_provider}/artifacts-101.json"
+jq -s --arg head "${candidate_control}" '{artifacts: map(.workflow_run.head_sha = $head)}' \
+  "${candidate_artifact}" "${aggregate_artifact}" >"${family_provider}/artifacts-104.json"
+cat >"${family_provider}/bin/gh" <<'FAMILY_GH'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ ${1:-} == auth && ${2:-} == status ]]; then exit 0; fi
+root=${AIT_TEST_FAMILY_PROVIDER:?}
+endpoint=${!#}
+case "${endpoint}" in
+  */runs/101/attempts/1|*/runs/104/attempts/1)
+    id=${endpoint%/attempts/1}; cat "${root}/run-${id##*/}.json"
+    ;;
+  */runs/101|*/runs/104)
+    jq --argjson attempt "${AIT_TEST_LATEST_ATTEMPT:-1}" '.run_attempt = $attempt' "${root}/run-${endpoint##*/}.json"
+    ;;
+  */runs/101/artifacts*|*/runs/104/artifacts*)
+    id=${endpoint%/artifacts*}; cat "${root}/artifacts-${id##*/}.json"
+    ;;
+  */artifacts/201/zip|*/artifacts/204/zip|*/artifacts/205/zip)
+    id=${endpoint%/zip}; id=${id##*/}
+    cat "${root}/${id}.zip"
+    if [[ ${AIT_TEST_BAD_ZIP:-} == "${id}" ]]; then printf '%s' corrupted; fi
+    ;;
+  *) printf 'unexpected fixture request: %s\n' "${endpoint}" >&2; exit 99 ;;
+esac
+FAMILY_GH
+chmod +x "${family_provider}/bin/gh"
+family_env=(env "PATH=${family_provider}/bin:${PATH}" "AIT_TEST_FAMILY_PROVIDER=${family_provider}" AIT_RELEASE_CI_ATTEMPT=1)
+d_live=("${operator}" bind-receipts --prepare "${prepare}" --run-id 101)
+"${family_env[@]}" "AIT_RELEASE_CI_HEAD=${control_commit}" "${d_live[@]}" \
+  --output "${temporary_root}/bound-actual-d.zip.json" >/dev/null
+jq -e --arg sha "sha256:$(sha256_file "${family_provider}/201.zip")" \
+  '.source_dossier.workflow_run_attempt == 1 and .source_dossier.artifact_id == 201 and .source_dossier.artifact_digest == $sha' \
+  "${temporary_root}/bound-actual-d.zip.json" >/dev/null
+expect_failure d-later-attempt "${family_env[@]}" "AIT_RELEASE_CI_HEAD=${control_commit}" AIT_TEST_LATEST_ATTEMPT=2 \
+  "${d_live[@]}" --output "${temporary_root}/d-later-attempt.json"
+grep -F 'does not uniquely own this artifact inventory' "${temporary_root}/d-later-attempt.stderr" >/dev/null
+expect_failure d-bad-zip "${family_env[@]}" "AIT_RELEASE_CI_HEAD=${control_commit}" AIT_TEST_BAD_ZIP=201 \
+  "${d_live[@]}" --output "${temporary_root}/d-bad-zip.json"
+grep -F 'bytes differ from the selected digest' "${temporary_root}/d-bad-zip.stderr" >/dev/null
+
+e_live=("${operator}" bind-candidate --source-root "${source_root}" --receipts "${receipts}" --run-id 104)
+"${family_env[@]}" "AIT_RELEASE_CI_HEAD=${candidate_control}" "${e_live[@]}" \
+  --output "${temporary_root}/bound-actual-e.zip.json" \
+  --candidate-root "${temporary_root}/exact-candidate-cache" --aggregate-root "${temporary_root}/exact-aggregate-cache" >/dev/null
+cmp "${candidate_binding}" "${temporary_root}/bound-actual-e.zip.json"
+cmp "${family_provider}/204.zip" "${temporary_root}/exact-candidate-cache/artifact.zip"
+cmp "${family_provider}/205.zip" "${temporary_root}/exact-aggregate-cache/artifact.zip"
+cmp "${temporary_root}/exact-candidate-cache/run.json" "${temporary_root}/exact-aggregate-cache/run.json"
+jq -e '.artifact_id == 204 and .workflow_run_id == 104' "${temporary_root}/exact-candidate-cache/cache.json" >/dev/null
+jq -e '.artifact_id == 205 and .workflow_run_id == 104' "${temporary_root}/exact-aggregate-cache/cache.json" >/dev/null
+expect_failure e-wrong-head "${family_env[@]}" "AIT_RELEASE_CI_HEAD=${control_commit}" \
+  "${e_live[@]}" --output "${temporary_root}/e-wrong-head.json"
+grep -F 'does not uniquely own this artifact inventory' "${temporary_root}/e-wrong-head.stderr" >/dev/null
+expect_failure e-aggregate-zip "${family_env[@]}" "AIT_RELEASE_CI_HEAD=${candidate_control}" AIT_TEST_BAD_ZIP=205 \
+  "${e_live[@]}" --output "${temporary_root}/e-aggregate-zip.json" \
+  --candidate-root "${temporary_root}/bad-candidate-cache" --aggregate-root "${temporary_root}/bad-aggregate-cache"
+grep -F 'bytes differ from the selected digest' "${temporary_root}/e-aggregate-zip.stderr" >/dev/null
+test ! -e "${temporary_root}/e-aggregate-zip.json"
+test ! -e "${temporary_root}/bad-candidate-cache"
+test ! -e "${temporary_root}/bad-aggregate-cache"
+
 if [[ -f ${repo_root}/ci/release_web_applicability.mjs ]]; then
   node --input-type=module - "${repo_root}" "${temporary_root}" "${source_root}" "${receipts}" <<'REVIEWED_CACHES'
 import assert from 'node:assert/strict';

@@ -36,9 +36,16 @@ export function verifyPreReview({runId, releaseId, repository, version, files, c
   const runEndpoint = `repos/${repository}/actions/runs/${runId}`;
   const run = json(runEndpoint);
   requireThat(String(run.id) === runId && run.status === 'completed' && run.conclusion === 'success' && run.event === 'workflow_dispatch' && run.path === '.github/workflows/ait-release-winget-pre-review.yml' && /^[a-f0-9]{40}$/.test(run.head_sha), 'exact pre-review workflow must succeed');
-  if (expectedAttempt !== undefined || expectedHead !== undefined) {
+  const exact = expectedAttempt !== undefined || expectedHead !== undefined;
+  const runIdentity = row => [row.id, row.run_attempt, row.repository?.full_name, row.head_sha,
+    row.head_branch, row.path, row.event, row.status, row.conclusion];
+  if (exact) {
     requireThat(Number.isSafeInteger(expectedAttempt) && expectedAttempt > 0 && run.run_attempt === expectedAttempt &&
-      run.head_sha === expectedHead && run.head_branch === 'main', 'the original pre-review run/attempt differs');
+      run.head_sha === expectedHead && run.head_branch === 'main' && run.repository?.full_name === repository,
+    'the original pre-review run/attempt differs');
+    const selected = json(`${runEndpoint}/attempts/${expectedAttempt}`);
+    requireThat(JSON.stringify(runIdentity(selected)) === JSON.stringify(runIdentity(run)),
+      'the original pre-review attempt endpoint differs');
   }
   for (const file of controlFiles) {
     const remote = json(`repos/${repository}/contents/${file}?ref=${run.head_sha}`);
@@ -52,6 +59,9 @@ export function verifyPreReview({runId, releaseId, repository, version, files, c
       const matches = artifacts.filter(a => a.name === `ait-winget-pre-review-${version}-${architecture}` && !a.expired);
       requireThat(matches.length === 1, `one ${architecture} artifact is required`);
       const artifact = matches[0];
+      if (exact) requireThat(Number.isSafeInteger(artifact.id) && artifact.id > 0 &&
+        artifact.workflow_run?.id === run.id && artifact.workflow_run?.head_sha === expectedHead,
+      `${architecture} artifact belongs to another pre-review run`);
       const bytes = api(`repos/${repository}/actions/artifacts/${artifact.id}/zip`);
       requireThat(artifact.digest === `sha256:${sha(bytes)}`, `${architecture} artifact digest differs`);
       const zip = path.join(temp, `${architecture}.zip`); writeFileSync(zip,bytes);
@@ -62,10 +72,10 @@ export function verifyPreReview({runId, releaseId, repository, version, files, c
       records.push({architecture,artifact_id:artifact.id,artifact_digest:artifact.digest,receipt_sha256:sha(Buffer.from(result.stdout))});
     }
   } finally { rmSync(temp,{recursive:true,force:true}); }
-  if (expectedAttempt !== undefined) {
+  if (exact) {
     const observed = json(runEndpoint);
-    requireThat(observed.id === run.id && observed.head_sha === run.head_sha && observed.run_attempt === run.run_attempt &&
-      observed.conclusion === 'success', 'the original pre-review attempt changed during artifact download');
+    requireThat(JSON.stringify(runIdentity(observed)) === JSON.stringify(runIdentity(run)),
+      'the original pre-review attempt changed during artifact download');
   }
   return {workflow_run_id:run.id,workflow_run_attempt:run.run_attempt,control_commit:run.head_sha,release_id:releaseId,status:'passed',artifacts:records};
 }

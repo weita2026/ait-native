@@ -2,11 +2,13 @@
 
 import { verifyPreReview } from './release_winget_pre_review_verify.mjs';
 import { enterDerivedOperation } from './release_operation_owner.mjs';
+import { requiresSelectedCargoVersions } from './release_runner_dependency.mjs';
 
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { isDeepStrictEqual } from "node:util";
 
 function fail(message, code = 65) {
   process.stderr.write(`${message}\n`);
@@ -147,6 +149,9 @@ function validateReceipt() {
     receipt.release_repository !== releaseRepository || receipt.fork !== fork || receipt.upstream !== upstream || receipt.branch !== branch ||
     JSON.stringify(receipt.manifests?.map((row) => [row.path, row.sha256])) !== JSON.stringify(files.map((row) => [row.target, row.sha256]))
   ) fail("WinGet receipt differs from the requested submission");
+  if (boundPreReview && !isDeepStrictEqual(receipt.pre_review, boundPreReview)) {
+    fail("WinGet receipt pre-review differs from the current candidate");
+  }
   const pull = findPull(upstream, forkOwner, branch);
   if (!pull || pull.number !== receipt.pull_request.number) fail("WinGet receipt pull request is missing or drifted");
   return { receipt, pull };
@@ -154,6 +159,38 @@ function validateReceipt() {
 
 const releaseRecord = options['--release-record'] ? JSON.parse(readFileSync(options['--release-record'], 'utf8')) : null;
 const releaseId = options['--release-id'] ?? releaseRecord?.release?.id;
+let boundPreReview = null;
+if (["probe", "submit", "status"].includes(mode) &&
+    (requiresSelectedCargoVersions(version) || options["--pre-review-record"])) {
+  const file = options["--pre-review-record"];
+  if (!path.isAbsolute(file ?? "") || !path.isAbsolute(options["--release-record"] ?? "") ||
+      releaseRecord?.contract !== "ait.release.operator.pre-tag-candidate-binding/v1" ||
+      releaseRecord.status !== "ready_for_immutable_tag" || !/^REL-FAM-[0-9A-F]{16}$/.test(releaseId ?? "") ||
+      releaseRecord.release?.id !== releaseId || releaseRecord.release?.version !== version ||
+      releaseRecord.release?.repository !== releaseRepository) {
+    fail("WinGet submission requires the current candidate and bound pre-review");
+  }
+  let document;
+  try { document = JSON.parse(readFileSync(file, "utf8")); }
+  catch { fail("WinGet bound pre-review is missing or invalid"); }
+  if (!document || typeof document !== "object" || Array.isArray(document)) fail("WinGet bound pre-review is invalid");
+  const { contract, version: boundVersion, ...binding } = document;
+  if (contract !== "ait.release.winget-pre-review-binding/v1" || boundVersion !== version ||
+      binding.status !== "passed" || binding.release_id !== releaseId ||
+      !Number.isSafeInteger(binding.workflow_run_id) || binding.workflow_run_id <= 0 ||
+      !Number.isSafeInteger(binding.workflow_run_attempt) || binding.workflow_run_attempt <= 0 ||
+      !/^[a-f0-9]{40}$/.test(binding.control_commit ?? "") ||
+      (requiresSelectedCargoVersions(version) && binding.control_commit !== releaseRecord.release.source_commit) ||
+      (options["--pre-review-run-id"] && options["--pre-review-run-id"] !== String(binding.workflow_run_id)) ||
+      !Array.isArray(binding.artifacts) || binding.artifacts.length !== 2 ||
+      !["arm64", "x64"].every(arch => binding.artifacts.some(artifact =>
+        artifact?.architecture === arch && Number.isSafeInteger(artifact.artifact_id) && artifact.artifact_id > 0 &&
+        /^sha256:[a-f0-9]{64}$/.test(artifact.artifact_digest ?? "") && /^[a-f0-9]{64}$/.test(artifact.receipt_sha256 ?? ""))) ||
+      new Set(binding.artifacts.map(artifact => artifact.artifact_id)).size !== 2) {
+    fail("WinGet bound pre-review differs from the current candidate");
+  }
+  boundPreReview = binding;
+}
 let componentVersions = releaseRecord?.component_versions ?? releaseRecord?.candidate_authority?.record?.component_versions ?? null;
 if (options['--component-versions-json']) {
   try { componentVersions = JSON.parse(options['--component-versions-json']); }
@@ -236,12 +273,10 @@ if (existsSync(output)) {
 
 let preReview;
 try {
-  const bound = options['--pre-review-record'] ? JSON.parse(readFileSync(options['--pre-review-record'],'utf8')) : null;
-  preReview = verifyPreReview({runId: options['--pre-review-run-id'] ?? (bound ? String(bound.workflow_run_id) : undefined),
+  preReview = verifyPreReview({runId: options['--pre-review-run-id'] ?? (boundPreReview ? String(boundPreReview.workflow_run_id) : undefined),
     releaseId, repository: releaseRepository, version, files, componentVersions,
-    expectedAttempt: bound?.workflow_run_attempt, expectedHead: bound?.control_commit});
-  if (bound && (bound.workflow_run_id !== preReview.workflow_run_id ||
-      JSON.stringify(bound.artifacts) !== JSON.stringify(preReview.artifacts))) fail('the bound WinGet pre-review artifacts differ');
+    expectedAttempt: boundPreReview?.workflow_run_attempt, expectedHead: boundPreReview?.control_commit});
+  if (boundPreReview && !isDeepStrictEqual(boundPreReview, preReview)) fail('the bound WinGet pre-review artifacts differ');
 } catch (error) { fail(error.message); }
 
 await verifyPublicAssets();

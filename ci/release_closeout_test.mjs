@@ -104,12 +104,12 @@ try{
    write(specFile,spec);write(preparationFile,preparation);
    Object.assign(plan.source,{spec_sha256:sha(specFile),preparation_sha256:sha(preparationFile)});
  }
- function writeExecution(completed=action,webStatus='owner-deferred',alias) {
+ function writeExecution(completed=action,webStatus='owner-deferred',...hostedActions) {
    write(planFile,plan);
    const planSha=sha(planFile);
    write('conductor-state.json',{contract:'ait.release.conductor-state/v1',release:plan.release,plan_sha256:planSha,
      phases:plan.phases.map(({id,actions})=>({id,status:id==='web_admission'?webStatus:'complete',
-       actions:actions.map(row=>row.id===qualification?completed:row.id===alias?.id?alias:{id:row.id,status:'complete'})}))});
+       actions:actions.map(row=>row.id===qualification?completed:hostedActions.find(action=>action.id===row.id)??{id:row.id,status:'complete'})}))});
    write(checkpointFile,{plan_sha256:planSha,action:completed});
    write(receiptFile,{contract:'ait.release.action-receipt/v1',plan_sha256:planSha,release:plan.release,
      bindings:{'{run_id}':completed.run_id,'{head_sha}':completed.head_sha},outputs:Object.entries(completed.outputs).map(([path,sha256])=>({path,sha256}))});
@@ -257,8 +257,27 @@ try{
  writePrepared(accepted);
  const plannedAlias={id:aliasId,type:'github_workflow',repository,workflow:aliasWorkflow,
    head_sha_path:headPath,bind:{outputs:[cacheRoot]}};
+ const discoverId='discover-winget', discoverWorkflow='ait-release-winget-discovery.yml';
+ const discoverCache='winget-discovery-cache', discoverRoot=path.join(root,discoverCache);
+ const discoverRunId=5200, discoverArtifactId=7100, discoveryAttempt=1;
+ const discoverName=`ait-winget-discovery-${current.version}`;
+ const plannedDiscovery={id:discoverId,type:'github_workflow',repository,workflow:discoverWorkflow,
+   head_sha_path:headPath,bind:{outputs:[discoverRoot]}};
+ const discoveryRun={id:discoverRunId,run_attempt:discoveryAttempt,path:`.github/workflows/${discoverWorkflow}`,head_branch:'main',
+   head_sha:head,event:'workflow_dispatch',status:'completed',conclusion:'success',run_started_at:'2026-12-13T02:00:00Z'};
+ const discoveryArchive=`${discoverCache}/artifact.zip`;
+ const zipped=spawnSync('zip',['-q','-j',path.join(root,discoveryArchive),path.join(discoverRoot,'payload/winget-discovery.json'),
+   path.join(discoverRoot,'payload/winget-installation.json')],{encoding:'utf8'});
+ assert.equal(zipped.status,0,zipped.stderr);
+ const discoveryArtifact={id:discoverArtifactId,name:discoverName,expired:false,created_at:'2026-12-13T02:10:00Z',
+   workflow_run:{id:discoverRunId,head_sha:head},digest:`sha256:${sha(discoveryArchive)}`};
+ write(`${discoverCache}/cache.json`,{contract:'ait.release.artifact-cache/v1',status:'complete',repository,artifact_name:discoverName,
+   artifact_id:discoverArtifactId,workflow_run_id:discoverRunId});
+ write(`${discoverCache}/run.json`,discoveryRun);
+ write(`${discoverCache}/artifact.json`,discoveryArtifact);
  const currentOrdinaryPhases=phaseIds.map(id=>({id,
-   actions:id==='clean_host_qualification'?[planned]:id==='web_admission'?[]:id==='latest_alias'?[plannedAlias]:[{id:id+'-recipe'}]}));
+   actions:id==='clean_host_qualification'?[{...planned,bind:{outputs:[candidatePath,...cachePaths]}}]:
+     id==='web_admission'?[]:id==='latest_alias'?[plannedAlias]:id==='closeout'?[plannedDiscovery]:[{id:id+'-recipe'}]}));
  const aliasRelease={id:current.id,version:current.version,tag:current.tag,channel:current.channel,
    python_version:current.python_version,source_commit:current.source_commit};
  const runFile=`${cache}/run.json`, artifactFile=`${cache}/artifact.json`, cacheFile=`${cache}/cache.json`;
@@ -291,7 +310,7 @@ try{
    write('candidate.json',{...candidate,release:current,qualification});
    chmodSync(candidatePath,0o600);
    const completed={...nextAction,head_sha:controlHead,run_attempt:1,outputs:{[candidatePath]:digest(candidatePath),
-     ...(reviewed ? Object.fromEntries(cachePaths.map(file=>[file,digest(file)])) : {})}};
+     ...Object.fromEntries(cachePaths.map(file=>[file,digest(file)]))}};
    const aliasRun={id:aliasRunId,run_attempt:aliasAttempt,path:`.github/workflows/${aliasWorkflow}`,head_branch:'main',
      head_sha:controlHead,status:'completed',conclusion:'success',run_started_at:'2026-12-13T01:00:00Z'};
    const publication={contract:'ait.release.latest-alias/v1',release:aliasRelease,
@@ -310,9 +329,17 @@ try{
    const sealAlias=()=>{
      const alias={id:aliasId,status:'complete',run_id:aliasRunId,run_attempt:aliasAttempt,
        head_sha:controlHead,outputs:{[cacheRoot]:digest(cacheRoot)}};
-     writeExecution(completed,'owner-deferred',alias);
+     const discover={id:discoverId,status:'complete',run_id:discoverRunId,run_attempt:discoveryAttempt,
+       head_sha:head,outputs:{[discoverRoot]:digest(discoverRoot)}};
+     writeExecution(completed,'owner-deferred',alias,discover);
      write(`conductor-checkpoints/${aliasId}.json`,{plan_sha256:sha(planFile),action:alias});
-     write(`conductor-receipts/${aliasId}.json`,makeReceipt(aliasRunId,controlHead,[{path:cacheRoot,sha256:digest(cacheRoot)}]));
+     const aliasReceipt=makeReceipt(aliasRunId,controlHead,[{path:cacheRoot,sha256:digest(cacheRoot)}]);
+     aliasReceipt.bindings['{run_attempt}']=aliasAttempt;
+     write(`conductor-receipts/${aliasId}.json`,aliasReceipt);
+     write(`conductor-checkpoints/${discoverId}.json`,{plan_sha256:sha(planFile),action:discover});
+     const discoverReceipt=makeReceipt(discoverRunId,head,[{path:discoverRoot,sha256:digest(discoverRoot)}]);
+     discoverReceipt.bindings['{run_attempt}']=discoveryAttempt;
+     write(`conductor-receipts/${discoverId}.json`,discoverReceipt);
    };
    writeAlias();sealAlias();
    const positive=run(current.version);
@@ -321,6 +348,15 @@ try{
    assert.equal(evidence.find(row=>row.path===readbackFile)?.sha256,sha(readbackFile));
    assert.equal(evidence.filter(row=>row.path===planFile).length,1);
    rmSync(output);
+   if (!reviewed) {
+     assert.equal(evidence.find(row=>row.path===discoveryArchive)?.sha256,sha(discoveryArchive));
+     write(`${discoverCache}/run.json`,{...discoveryRun,run_attempt:2});sealAlias();
+     assert.match(run(current.version).stderr,/WinGet discovery workflow run or artifact differs/);
+     write(`${discoverCache}/run.json`,discoveryRun);
+     write(`${discoverCache}/artifact.json`,{...discoveryArtifact,digest:`sha256:${'0'.repeat(64)}`});sealAlias();
+     assert.match(run(current.version).stderr,/WinGet discovery workflow run or artifact differs/);
+     write(`${discoverCache}/artifact.json`,discoveryArtifact);sealAlias();
+   }
    write('public-tag/receipt.json',{...correctTag,head_sha:'f'.repeat(40)});
    assert.match(run(current.version).stderr,/tagged source/);
    write('public-tag/receipt.json',correctTag);
