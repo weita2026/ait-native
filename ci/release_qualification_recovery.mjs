@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -39,6 +39,17 @@ const recoveryRows = [
   "oci-standalone-ait-runner-aarch64-unknown-linux-gnu", "oci-standalone-ait-runner-x86_64-unknown-linux-gnu",
 ];
 const recoveryInstalls = Object.keys(qualificationRecovery.installs);
+export const windowsQualificationPredecessor = Object.freeze({
+  run: 49139351765, attempt: 1, control: "6b8676fa0de5f13cb11f7a3c44a592ee339c2c9d",
+  plan: "36f3455ad431f5c0ea1e72f1ed11f820037b5e0a8480a24b59f4c063c104e517",
+  aggregate: { id: 16688520415, digest: "sha256:1a8fd8f8c74971eb505821d4fb7690ce6f690c9929b5d91cfc8f37f248188532",
+    status: "b67b404d07ec076951558f4c23733c2c073ceeb664bb80e0919c226c61ca4239" },
+});
+const windowsRows = [
+  "github-product-aarch64-pc-windows-msvc", "github-product-x86_64-pc-windows-msvc",
+];
+const windowsSummary = "windows-predecessor-aggregate.json";
+const windowsOriginalRows = "windows-original-rows";
 
 function bytes(file) {
   assert(lstatSync(file).isFile(), `not a regular recovery input: ${file}`);
@@ -152,6 +163,21 @@ export function verifyRecoveryStage(job) {
   "original candidate staging job is not the selected successful job");
 }
 
+export function verifyWindowsQualificationOrigin(run, artifact) {
+  const r = qualificationRecovery;
+  const previous = windowsQualificationPredecessor;
+  assert(run.id === previous.run && run.run_attempt === previous.attempt && run.head_sha === previous.control &&
+    run.head_branch === "release-123-d-assembly" && run.repository?.full_name === r.repository &&
+    Number.isSafeInteger(run.repository.id) && run.head_repository?.id === run.repository.id &&
+    run.path === ".github/workflows/ait-release-pre-tag-qualification.yml" && run.event === "workflow_dispatch" &&
+    run.status === "completed" && run.conclusion === "failure", "Windows qualification predecessor attempt differs");
+  assert(artifact.id === previous.aggregate.id && artifact.digest === previous.aggregate.digest && artifact.expired === false &&
+    artifact.workflow_run?.id === previous.run && artifact.workflow_run.head_sha === previous.control &&
+    artifact.workflow_run.repository_id === run.repository.id && artifact.workflow_run.head_repository_id === run.repository.id &&
+    artifact.workflow_run.head_branch === run.head_branch &&
+    artifact.name === `ait-pre-tag-clean-host-${r.release}`, "Windows qualification predecessor artifact differs");
+}
+
 function verifyOriginalArtifact(artifact, name, expected) {
   const r = qualificationRecovery;
   assert(artifact.id === expected.id && artifact.digest === expected.digest && artifact.expired === false &&
@@ -216,6 +242,77 @@ export function prepareQualificationRecovery(metadataRoot, priorRoot, aggregateR
   };
 }
 
+function windowsPredecessorInventory(file) {
+  const r = qualificationRecovery;
+  const summary = pinnedJson(file, windowsQualificationPredecessor.aggregate.status);
+  assert(summary.status === "blocked" && summary.release.id === r.release && summary.release.source_commit === r.product &&
+    summary.release.candidate_artifact_digest === r.candidate.digest &&
+    summary.release.endpoint_config_sha256 === r.authoritySha256 && summary.matrix.expected_rows === 32 &&
+    summary.matrix.admitted_rows === 30 && summary.evidence_inventory.length === 32,
+  "the Windows qualification predecessor does not contain the original 30 passing rows");
+  assert.deepEqual(summary.failures.map(row => row.row_id).sort(), [...windowsRows].sort(),
+    "the Windows qualification predecessor has different failed rows");
+  const inventory = new Map(summary.evidence_inventory.map(row => [row.path, row.sha256]));
+  assert(inventory.size === 32 && [...inventory.keys()].every(name => /^rows\/[a-z0-9_-]+\.json$/.test(name)),
+    "the Windows qualification predecessor inventory differs");
+  return inventory;
+}
+
+function verifyRetainedWindowsRow(file, expected, id) {
+  const r = qualificationRecovery;
+  const prior = windowsQualificationPredecessor;
+  const row = pinnedJson(file, expected);
+  const expectedInstall = recoveryRows.includes(id) || recoveryInstalls.includes(id) ? r : prior;
+  const expectedUpgrade = recoveryRows.includes(id) ? r : prior;
+  const passes = (phase, origin) => phase?.status === "pass" &&
+    Number(phase.runner.run_id) === origin.run && Number(phase.runner.run_attempt) === origin.attempt;
+  assert(row.row.id === id && row.status === "pass" && row.release.candidate_artifact_digest === r.candidate.digest &&
+    passes(row.phases.install, expectedInstall) && passes(row.phases.upgrade, expectedUpgrade),
+  `the Windows qualification predecessor row or phase origin differs: ${id}`);
+  return row;
+}
+
+function originalWindowsRow(file, expected, id) {
+  const prior = windowsQualificationPredecessor;
+  const row = pinnedJson(file, expected);
+  const { install, upgrade } = row.phases;
+  assert(row.row.id === id && row.status === "fail" && install.status === "fail" && upgrade.status === "pass" &&
+    Number(install.runner.run_id) === prior.run && Number(install.runner.run_attempt) === prior.attempt &&
+    Number(upgrade.runner.run_id) === prior.run && Number(upgrade.runner.run_attempt) === prior.attempt &&
+    row.release.candidate_artifact_digest === qualificationRecovery.candidate.digest,
+  `the Windows qualification predecessor did not retain a successful upgrade: ${id}`);
+  return row;
+}
+
+export function prepareWindowsQualificationRecovery(metadataRoot, priorRoot, aggregateRoot, candidateRoot, outputRoot, windowsRoot) {
+  const read = file => JSON.parse(bytes(path.join(metadataRoot, file)));
+  verifyWindowsQualificationOrigin(read("windows-run.json"), read("windows-artifact.json"));
+  const summaryFile = path.join(windowsRoot, "ait-release.clean-host-status.json");
+  const inventory = windowsPredecessorInventory(summaryFile);
+  const original = prepareQualificationRecovery(metadataRoot, priorRoot, aggregateRoot, candidateRoot, outputRoot);
+  const matrix = JSON.parse(bytes(path.join(candidateRoot, "ait-release.clean-host-matrix.json")));
+  assert.deepEqual([...inventory.keys()].sort(), matrix.rows.map(row => `rows/${row.id}.json`).sort(),
+    "the Windows qualification predecessor matrix differs");
+  mkdirSync(path.join(outputRoot, windowsOriginalRows));
+  mkdirSync(path.join(outputRoot, "windows-upgrades"));
+  for (const [relative, expected] of inventory) {
+    const id = path.basename(relative, ".json");
+    const file = path.join(windowsRoot, relative);
+    if (windowsRows.includes(id)) {
+      const { phases: { upgrade } } = originalWindowsRow(file, expected, id);
+      writeFileSync(path.join(outputRoot, windowsOriginalRows, `${id}.json`), bytes(file), { flag: "wx" });
+      writeFileSync(path.join(outputRoot, "windows-upgrades", `${id}.json`), JSON.stringify(upgrade) + "\n", { flag: "wx" });
+      continue;
+    }
+    verifyRetainedWindowsRow(file, expected, id);
+    const dest = path.join(outputRoot, relative);
+    if (existsSync(dest)) pinnedJson(dest, expected);
+    else writeFileSync(dest, bytes(file), { flag: "wx" });
+  }
+  writeFileSync(path.join(outputRoot, windowsSummary), bytes(summaryFile), { flag: "wx" });
+  return { ...original, install: { include: matrix.rows.filter(row => windowsRows.includes(row.id)) }, upgrade: { include: [] } };
+}
+
 export function verifyRecoveryQualification(root, config, artifactDigest, run, attempt) {
   const r = qualificationRecovery;
   assert(artifactDigest === r.candidate.digest && Number.isSafeInteger(run) && run > 0 && run !== r.run && attempt === 1,
@@ -225,34 +322,58 @@ export function verifyRecoveryQualification(root, config, artifactDigest, run, a
   const oci = verifiedPriorOci(path.join(root, "published-prior"));
   const original = pinnedJson(path.join(root, "original-aggregate.json"), r.aggregate.status);
   const inventory = new Map(original.evidence_inventory.map(row => [row.path, row.sha256]));
+  // This consumer ships on the reviewed Windows continuation. Inherited
+  // evidence uses the predecessor's pinned reader and cannot select its format here.
+  const windowsFile = path.join(root, windowsSummary);
+  assert(existsSync(windowsFile), `the selected Windows continuation requires predecessor artifact ${windowsQualificationPredecessor.aggregate.id}`);
+  const windows = windowsPredecessorInventory(windowsFile);
+  assert(run !== windowsQualificationPredecessor.run, "Windows qualification must use a new attempt");
+  assert.deepEqual([...windows.keys()].sort(), [...inventory.keys()].sort(), "Windows qualification changed the original matrix");
+  assert.deepEqual(readdirSync(path.join(root, windowsOriginalRows)).sort(), windowsRows.map(id => `${id}.json`).sort(),
+    "Windows qualification must retain both exact original upgrade rows");
   const rows = readdirSync(path.join(root, "rows"));
   assert.deepEqual(rows.map(name => `rows/${name}`).sort(), [...inventory.keys()].sort(),
     "qualification recovery does not cover the original complete matrix");
+  const installWorkers = new Set();
   for (const name of rows) {
     assert(/^[a-z0-9_-]+\.json$/.test(name), "qualification recovery row name is invalid");
     const relative = `rows/${name}`;
     const id = name.slice(0, -5);
-    if (recoveryRows.includes(id)) {
-      pinnedJson(path.join(root, relative), inventory.get(relative));
+    if (!windowsRows.includes(id)) {
+      const retained = verifyRetainedWindowsRow(path.join(root, relative), windows.get(relative), id);
+      if (recoveryRows.includes(id)) assert.equal(windows.get(relative), inventory.get(relative),
+        `the earlier complete row changed in the Windows predecessor: ${id}`);
+      if (recoveryInstalls.includes(id)) {
+        const earlier = pinnedJson(path.join(root, "original-install-rows", name), inventory.get(relative));
+        assert.deepEqual(retained.phases.install, earlier.phases.install, `the earlier OCI install changed: ${id}`);
+        assert.equal(retained.phases.upgrade.observations.verified_prior_oci_digest, oci["ait-server"],
+          `prior OCI Server digest differs: ${id}`);
+      }
       continue;
     }
+    const earlier = originalWindowsRow(path.join(root, windowsOriginalRows, name), windows.get(relative), id);
     const row = JSON.parse(bytes(path.join(root, relative)));
     const { install, upgrade } = row.phases;
-    assert(row.row.id === id && row.status === "pass" && row.release.candidate_artifact_digest === artifactDigest &&
-      upgrade.status === "pass" && Number(upgrade.runner.run_id) === run && Number(upgrade.runner.run_attempt) === attempt,
-    `qualification recovery row did not pass in its selected attempt: ${id}`);
+    assert(row.contract === earlier.contract && row.status === "pass" && row.release.candidate_artifact_digest === artifactDigest,
+      `Windows qualification row did not pass: ${id}`);
+    assert.deepEqual(row.row, earlier.row, `Windows qualification row differs from the exact target: ${id}`);
+    assert.deepEqual(row.release, earlier.release, `Windows qualification row changed the release: ${id}`);
+    assert(install.contract === earlier.phases.install.contract && install.phase === "install" && install.status === "pass" &&
+      Number(install.runner.run_id) === run && Number(install.runner.run_attempt) === attempt,
+    `Windows qualification must use the new install attempt: ${id}`);
+    assert.deepEqual(install.row, earlier.row, `Windows qualification install belongs to a different row: ${id}`);
+    assert.deepEqual(install.release, earlier.release, `Windows qualification install changed the release: ${id}`);
+    const runner = install.runner;
+    const previousRunner = earlier.phases.install.runner;
+    assert(["label", "node_platform", "node_architecture", "runner_os", "runner_arch", "job"].every(key =>
+      runner[key] === previousRunner[key]) && runner.target_verified === true && runner.github_hosted === true &&
+      typeof runner.runner_name === "string" && runner.runner_name.trim() && !installWorkers.has(runner.runner_name),
+    `Windows qualification install runner has the wrong or duplicate identity: ${id}`);
+    installWorkers.add(runner.runner_name);
+    assert.deepEqual(upgrade, earlier.phases.upgrade, `Windows qualification changed the retained upgrade phase: ${id}`);
     assert.deepEqual(upgrade.observations.verified_prior_components, versions);
-    if (recoveryInstalls.includes(id)) {
-      const retained = pinnedJson(path.join(root, "original-install-rows", name), inventory.get(relative));
-      assert.deepEqual(install, retained.phases.install, `borrowed install evidence differs: ${id}`);
-      assert.equal(upgrade.observations.verified_prior_oci_digest, oci["ait-server"], `prior OCI Server digest differs: ${id}`);
-    } else {
-      assert(install.status === "pass" && Number(install.runner.run_id) === run && Number(install.runner.run_attempt) === attempt,
-        `qualification recovery used a different install attempt: ${id}`);
-    }
   }
-  assert([...recoveryRows, ...recoveryInstalls].every(id => rows.includes(`${id}.json`)),
-    "qualification recovery omitted original passing evidence");
+  assert.equal(installWorkers.size, windowsRows.length, "Windows qualification omitted a new target install");
   return versions;
 }
 
@@ -261,6 +382,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try {
     if (command === "select" && args.length === 1) console.log(selectQualificationRecovery(args[0]));
     else if (command === "prepare" && args.length === 5) console.log(JSON.stringify(prepareQualificationRecovery(...args)));
+    else if (command === "prepare-windows" && args.length === 6) console.log(JSON.stringify(prepareWindowsQualificationRecovery(...args)));
+    else if (command === "windows-identity" && args.length === 0) console.log(JSON.stringify(windowsQualificationPredecessor));
     else if (command === "published-prior" && args.length === 3) console.log(JSON.stringify(verifiedPriorComponents(...args)));
     else if (command === "identity" && args.length === 0) console.log(JSON.stringify(qualificationRecovery));
     else if (command === "origin" && args.length === 2) verifyRecoveryOrigin(...args.map(file => JSON.parse(bytes(file))));

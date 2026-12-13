@@ -251,8 +251,19 @@ jobs:
           test "sha256:$(sha256sum "${metadata}/prior-publication.zip" | awk '{print $1}')" = "${prior_digest}"
           unzip -p "${metadata}/prior-publication.zip" ait-release.endpoint-readback.json \
             >prior-release/ait-release.endpoint-readback.json
-          node control/ci/release_qualification_recovery.mjs prepare "${metadata}" "${PWD}/prior-release" \
-            "${PWD}/aggregate" "${PWD}/candidate" "${PWD}/qualification-recovery" >recovery-selection.json
+          windows=$(node control/ci/release_qualification_recovery.mjs windows-identity)
+          windows_run=$(jq -er '.run' <<<"${windows}")
+          windows_attempt=$(jq -er '.attempt' <<<"${windows}")
+          windows_artifact=$(jq -er '.aggregate.id' <<<"${windows}")
+          windows_digest=$(jq -er '.aggregate.digest' <<<"${windows}")
+          gh api "${api}/actions/runs/${windows_run}/attempts/${windows_attempt}" >"${metadata}/windows-run.json"
+          gh api "${api}/actions/artifacts/${windows_artifact}" >"${metadata}/windows-artifact.json"
+          gh api "${api}/actions/artifacts/${windows_artifact}/zip" >"${metadata}/windows-aggregate.zip"
+          test "sha256:$(sha256sum "${metadata}/windows-aggregate.zip" | awk '{print $1}')" = "${windows_digest}"
+          unzip -q "${metadata}/windows-aggregate.zip" -d windows-aggregate
+          node control/ci/release_qualification_recovery.mjs prepare-windows "${metadata}" "${PWD}/prior-release" \
+            "${PWD}/aggregate" "${PWD}/candidate" "${PWD}/qualification-recovery" \
+            "${PWD}/windows-aggregate" >recovery-selection.json
           cmp candidate-authority.json candidate/ait-release.endpoints.authority.json
           {
             echo "candidate_run_id=${previous_run}"
@@ -474,19 +485,13 @@ jobs:
           if (failures.length) throw new Error(`Language toolchains unavailable: ${failures.join('; ')}`);
           LANGUAGE_TOOLCHAINS
 
-      - name: Select Python for the PyPI row
+      - name: Select Python for the PyPI or installed Core checks
         id: python
-        if: matrix.channel == 'pypi'
+        if: matrix.channel == 'pypi' || matrix.channel == 'github'
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.11"
           check-latest: false
-
-      - name: Select Python for installed Core Cargo manifest verification
-        if: matrix.channel == 'github'
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: '3.11'
 
       - name: Activate preinstalled Linux Homebrew
         if: runner.os == 'Linux'
@@ -537,8 +542,12 @@ jobs:
           AIT_CLEAN_HOST_SOURCE_ROOT: ${{ github.workspace }}/source
           AIT_CLEAN_HOST_PYTHON: ${{ steps.python.outputs.python-path }}
           AIT_CLEAN_HOST_RUNNER_LABEL: ${{ matrix.runner }}
+          PYTHON: ${{ matrix.channel == 'github' && steps.python.outputs.python-path || '' }}
         run: |
           set -euo pipefail
+          if [[ '${{ matrix.channel }}' == github ]]; then
+            : "${PYTHON:?Installed Core Cargo verification requires the selected Python executable}"
+          fi
           node control/ci/release_prepublish_verify.mjs stage \
             --root "${PWD}/candidate" \
             --config-sha256 '${{ inputs.candidate_authority_sha256 }}' \
@@ -1032,7 +1041,7 @@ jobs:
 
   upgrade:
     needs: [stage, install]
-    if: ${{ always() && needs.stage.result == 'success' }}
+    if: ${{ always() && needs.stage.result == 'success' && needs.stage.outputs.recovery != 'true' }}
     strategy:
       fail-fast: false
       max-parallel: 12
@@ -1215,6 +1224,7 @@ jobs:
           check-latest: false
 
       - name: Download every available immutable row
+        if: ${{ needs.stage.outputs.recovery != 'true' }}
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         with:
           pattern: ait-pre-tag-row-${{ inputs.release_id }}-*
@@ -1231,12 +1241,19 @@ jobs:
           repository: ${{ github.repository }}
           run-id: ${{ needs.stage.outputs.candidate_run_id }}
 
-      - name: Download the four verified complete predecessor rows
+      - name: Download the verified predecessor rows and upgrades
         if: ${{ needs.stage.outputs.recovery == 'true' }}
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         with:
           name: ait-pre-tag-retained-evidence-${{ inputs.release_id }}
           path: qualification-recovery
+
+      - name: Download the two new Windows install phases
+        if: ${{ needs.stage.outputs.recovery == 'true' }}
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          pattern: ait-pre-tag-install-${{ inputs.release_id }}-github-product-*-pc-windows-msvc
+          path: windows-install
 
       - name: Aggregate the complete pre-tag row inventory
         id: aggregate
@@ -1254,6 +1271,16 @@ jobs:
               test ! -e "rows/${row##*/}"
               cp "${row}" "rows/${row##*/}"
             done
+            for row in qualification-recovery/windows-upgrades/*.json; do
+              name="${row##*/}"
+              test ! -e "rows/${name}"
+              node control/ci/release_clean_host.mjs combine \
+                --matrix "${PWD}/candidate/ait-release.clean-host-matrix.json" \
+                --config "${PWD}/candidate/ait-release.endpoints.authority.json" \
+                --status "${PWD}/candidate/ait-release.prepublish-candidate.json" \
+                --install "${PWD}/windows-install/ait-pre-tag-install-${{ inputs.release_id }}-${name%.json}/install.json" \
+                --upgrade "${PWD}/${row}" --output "${PWD}/rows/${name}"
+            done
           fi
           node control/ci/release_clean_host.mjs aggregate \
             --matrix "${PWD}/candidate/ait-release.clean-host-matrix.json" \
@@ -1269,6 +1296,8 @@ jobs:
               qualification-recovery/ait-release.endpoint-readback.json \
               "${RUNNER_TEMP}/pre-tag-aggregate/published-prior/"
             cp qualification-recovery/original-aggregate.json "${RUNNER_TEMP}/pre-tag-aggregate/"
+            cp qualification-recovery/windows-predecessor-aggregate.json "${RUNNER_TEMP}/pre-tag-aggregate/"
+            cp -R qualification-recovery/windows-original-rows "${RUNNER_TEMP}/pre-tag-aggregate/"
             cp -R qualification-recovery/original-install-rows "${RUNNER_TEMP}/pre-tag-aggregate/"
           fi
           find "${RUNNER_TEMP}/pre-tag-aggregate" -type f ! -name SHA256SUMS \
