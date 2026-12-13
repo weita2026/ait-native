@@ -1,0 +1,65 @@
+[package]
+name = "ait-cli"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+autobins = false
+
+[[bin]]
+name = "ait-cli"
+path = "src/main.rs"
+
+[[bin]]
+name = "aitk"
+path = "src/bin/aitk.rs"
+
+[[bin]]
+name = "ait-antigravity-sidecar"
+path = "src/bin/ait_antigravity_sidecar.rs"
+
+[features]
+default = []
+perfetto-tracing = ["ait-core/perfetto-tracing"]
+
+[dependencies]
+ait-core = { path = "../ait-core", default-features = false }
+base64 = "0.22"
+clap = { version = "4.5", features = ["derive"] }
+chrono = "0.4"
+flate2 = "1.0"
+fs2 = "0.4"
+libc = "0.2"
+object = { version = "0.37.3", default-features = false, features = ["read", "std"] }
+plist = "1.7"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde = { version = "1.0", features = ["derive"] }
+sha2 = "0.10"
+similar = "2.7"
+tar = "0.4"
+tempfile = "3.12"
+tiny_http = "0.12"
+toml = "0.8"
+zip = { version = "9.0.5", default-features = false, features = ["aes-crypto", "bzip2", "deflate-flate2-zlib-rs", "time", "zstd"] }
+zstd = "0.13.3"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Globalization", "Win32_Storage_FileSystem", "Win32_System_IO"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation-sys = "0.8.7"
+
+[dev-dependencies]
+zstd = "0.13.3"
+assert_cmd = "2.0"
+predicates = "3.1"
+serde_json = "1.0"
+tempfile = "3.12"
+syn = { version = "=2.0.119", features = ["full"] }
+quote = "=1.0.47"
+proc-macro2 = "1.0"
+
+[build-dependencies]
+ait-core = { path = "../ait-core", default-features = false }
+sha2 = "0.10"
+serde_json = "1.0"
+zstd = "0.13.3"

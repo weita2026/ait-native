@@ -1,0 +1,23 @@
+# Transportation and Warehousing [plan-ref: industries/logistics]
+
+Common terms include logistics, warehousing, and transportation.
+
+Dispatch follows the project configuration below; Newton (role 0) is an optional coordinator. Initial deployment: [6 Operations Manager](../roles/6_Operations%20Manager.md) and [57 Receiving Clerk](../roles/57_Receiving%20Clerk.md) to coordinate inbound deliveries and verify physical receipt.
+
+| When This Work Occurs | Role to Add |
+|---|---|
+| Available inventory and cycle-count discrepancies | [71 Inventory Control Specialist](../roles/71_Inventory%20Control%20Specialist.md) |
+| Picking, outbound shipping, and delivery proof closeout | [72 Order Fulfillment Specialist](../roles/72_Order%20Fulfillment%20Specialist.md) |
+| Dispatch routing, delivery windows, and POD exceptions | [70 Transportation Dispatcher](../roles/70_Transportation%20Dispatcher.md) |
+| Document and process discrepancy investigation | [10 Business Analyst](../roles/10_Business%20Analyst.md) |
+| Customer exception tracking | [45 Customer Success Manager](../roles/45_Customer%20Success%20Manager.md) |
+| Operational workflow improvement | [55 Process Engineer](../roles/55_Process%20Engineer.md) |
+
+## Dispatch and Audit
+
+| Work Type | Primary Owner Role ID | Audit Supervisor Role ID | Dispatch Responsibility |
+|---|---|---|---|
+| Inbound coordination | 6 Operations Manager | Independent business supervisor named on work order (state role ID) | Dispatch directly to owner; optional role 0 coordination |
+| Physical receipt verification | 57 Receiving Clerk | 6 Operations Manager | Dispatch directly to owner; optional role 0 coordination |
+
+Business owners complete work orders locally on their own, and the designated supervisor audits raw results after closeout. The supervisor must hold work-order authority; auditing never substitutes for payment release, production launch, quality release, or statutory sign-off. See [company work-order rules](../company_roles/work-orders.md).

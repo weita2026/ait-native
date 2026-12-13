@@ -1,0 +1,225 @@
+{
+  "repository": "weita2026/ait-native",
+  "workflow": "ait-release-component-receipts.yml",
+  "ref": "release-123-d-assembly",
+  "version": "1.2.3",
+  "product": "179a6f7f70d2d763c23e6c637a20f920a901d4a5",
+  "original_plan_sha256": "df5022a92966f95bdc932202f8c410cb9dad19165f5101d7505a339e3bfed3fb",
+  "coordinator": "CMT-18DF2B4B5961",
+  "predecessor": {
+    "run": 49110229926,
+    "attempt": 1,
+    "failed_job": 151083169607,
+    "successful_jobs": [
+      "Archive the exact public Git source commit",
+      "Project the exact family receipt matrix",
+      "Receipt ait-core / aarch64-apple-darwin",
+      "Receipt ait-core / aarch64-pc-windows-msvc",
+      "Receipt ait-core / aarch64-unknown-linux-gnu",
+      "Receipt ait-core / x86_64-apple-darwin",
+      "Receipt ait-core / x86_64-pc-windows-msvc",
+      "Receipt ait-core / x86_64-unknown-linux-gnu",
+      "Receipt ait-node / aarch64-apple-darwin",
+      "Receipt ait-node / aarch64-pc-windows-msvc",
+      "Receipt ait-node / aarch64-unknown-linux-gnu",
+      "Receipt ait-node / portable",
+      "Receipt ait-node / x86_64-apple-darwin",
+      "Receipt ait-node / x86_64-pc-windows-msvc",
+      "Receipt ait-node / x86_64-unknown-linux-gnu",
+      "Receipt ait-python / aarch64-apple-darwin",
+      "Receipt ait-python / aarch64-pc-windows-msvc",
+      "Receipt ait-python / aarch64-unknown-linux-gnu",
+      "Receipt ait-python / x86_64-apple-darwin",
+      "Receipt ait-python / x86_64-pc-windows-msvc",
+      "Receipt ait-python / x86_64-unknown-linux-gnu",
+      "Receipt ait-runner / aarch64-apple-darwin",
+      "Receipt ait-runner / aarch64-pc-windows-msvc",
+      "Receipt ait-runner / aarch64-unknown-linux-gnu",
+      "Receipt ait-runner / x86_64-apple-darwin",
+      "Receipt ait-runner / x86_64-pc-windows-msvc",
+      "Receipt ait-runner / x86_64-unknown-linux-gnu",
+      "Receipt ait-server / aarch64-apple-darwin",
+      "Receipt ait-server / aarch64-pc-windows-msvc",
+      "Receipt ait-server / aarch64-unknown-linux-gnu",
+      "Receipt ait-server / x86_64-apple-darwin",
+      "Receipt ait-server / x86_64-pc-windows-msvc",
+      "Receipt ait-server / x86_64-unknown-linux-gnu",
+      "Validate the immutable public Git source contract"
+    ]
+  },
+  "pre_tag_admission_sha256": "9ff46bd95aa00063af416dc2f7c569a6d24ac60e3c1766bbe4626d9f6359fe93",
+  "tool": {
+    "commit": "CMT-176DCBA49602",
+    "manifest_sha256": "176dcba49602c62abb546cbd489f124d7b2291db05b361a2862db4e9d25f9f90",
+    "tree_sha256": "557e4855b9e6f06a6e94ea78ef911ba7081a94b717a34d7f1cd01a908653236d",
+    "file_count": 1299,
+    "rust_toolchain": "1.96.0"
+  },
+  "artifacts": [
+    {
+      "id": 16673974060,
+      "name": "ait-release-monorepo-source",
+      "digest": "sha256:e2c9fb0c7161fc6f2051727062c75db061dc816f5d9688a7b96bfe01c0574ea6"
+    },
+    {
+      "id": 16674312822,
+      "name": "ait-component-receipt-ait-server-x86_64-unknown-linux-gnu",
+      "digest": "sha256:503fb37fea69ec99e6508a14c842b77635d20f41846e59ab8f5e8dd3afb16dd1"
+    },
+    {
+      "id": 16674338708,
+      "name": "ait-component-receipt-ait-core-aarch64-pc-windows-msvc",
+      "digest": "sha256:2324b09deccc42c865b9bb872256e23ab2e54a748bf90bf8df6190ddcff0da74"
+    },
+    {
+      "id": 16674462657,
+      "name": "ait-component-receipt-ait-core-aarch64-unknown-linux-gnu",
+      "digest": "sha256:47d263b7e874950aaa525b7e5e10d7e31c1dd7a471600cb3c10629fa78e5864c"
+    },
+    {
+      "id": 16674462666,
+      "name": "ait-component-receipt-ait-server-aarch64-pc-windows-msvc",
+      "digest": "sha256:a4b4b9ae2eebd7537d0c5fe9c89b4b2e33306d0dc614acef4f564becc508d21a"
+    },
+    {
+      "id": 16674478624,
+      "name": "ait-component-receipt-ait-server-aarch64-unknown-linux-gnu",
+      "digest": "sha256:33b9d578b626916ac9a61951e2b09bde098934fc6c7c26fee1781da643ca92c7"
+    },
+    {
+      "id": 16674489642,
+      "name": "ait-component-receipt-ait-server-x86_64-apple-darwin",
+      "digest": "sha256:36772d2e91bd7ed0252a9bd624afbab02690cdd909e87ee54bb4f51d0decee76"
+    },
+    {
+      "id": 16674509885,
+      "name": "ait-component-receipt-ait-python-aarch64-unknown-linux-gnu",
+      "digest": "sha256:ff3d4be6298f848481abbb44236b720cf9c3fc82115d24ed362c632f6945759b"
+    },
+    {
+      "id": 16674588542,
+      "name": "ait-component-receipt-ait-core-x86_64-unknown-linux-gnu",
+      "digest": "sha256:7995d81edd9734dbb6f8c5513d5ab5d59cc9aa270469246f153732374cf9584a"
+    },
+    {
+      "id": 16674598301,
+      "name": "ait-component-receipt-ait-server-x86_64-pc-windows-msvc",
+      "digest": "sha256:9a94738a5db502aea8088ebf75248cfaefbf18f002d6cdc2b2c49e4ae3b89a49"
+    },
+    {
+      "id": 16674602616,
+      "name": "ait-release-receipt-matrix",
+      "digest": "sha256:b85a79f4acd27cc30de501c56b695353b9297a44e97e0c15827448ff759c23a8"
+    },
+    {
+      "id": 16674778773,
+      "name": "ait-component-receipt-ait-node-x86_64-unknown-linux-gnu",
+      "digest": "sha256:8a2e6a8be5259e6fcd5729bb4066ff267a1bca0d9ea311371504720110d2d4b9"
+    },
+    {
+      "id": 16674782880,
+      "name": "ait-component-receipt-ait-node-aarch64-unknown-linux-gnu",
+      "digest": "sha256:d7fc6c7848672ad35e32be0f20c3303d5dfca4ca38bc2df92f7b90c8f88a9f12"
+    },
+    {
+      "id": 16674812720,
+      "name": "ait-component-receipt-ait-python-aarch64-pc-windows-msvc",
+      "digest": "sha256:122f1740002c18d9fa7908854ab9a3340d25afc97792cf627e453a00eb0ea888"
+    },
+    {
+      "id": 16674864626,
+      "name": "ait-component-receipt-ait-runner-aarch64-apple-darwin",
+      "digest": "sha256:b50893d5cd39a6385ffe79256ee081844f4340828bcf0f282c3c3e7f442c9349"
+    },
+    {
+      "id": 16674884503,
+      "name": "ait-component-receipt-ait-node-x86_64-pc-windows-msvc",
+      "digest": "sha256:1e4a9be2d356c5ad672a271de280680b5e0eeeae2e94de9f9339db7c45645970"
+    },
+    {
+      "id": 16674937154,
+      "name": "ait-component-receipt-ait-python-x86_64-unknown-linux-gnu",
+      "digest": "sha256:890dc4e647db1aa0efe5495c6a1d55820ef51eed9131415980c53f50778d9d77"
+    },
+    {
+      "id": 16674977922,
+      "name": "ait-component-receipt-ait-runner-x86_64-unknown-linux-gnu",
+      "digest": "sha256:866870039198bb29aef445131c19637f2612858f034b725e7a7b59cee82eb270"
+    },
+    {
+      "id": 16675031832,
+      "name": "ait-component-receipt-ait-core-x86_64-pc-windows-msvc",
+      "digest": "sha256:f016c7d57d97b0a5343197b35aa60869ea2e210fcd6f318144f9aecd8742e72f"
+    },
+    {
+      "id": 16675145547,
+      "name": "ait-component-receipt-ait-server-aarch64-apple-darwin",
+      "digest": "sha256:a7cbadb0b9e8262ddc5c50ec372ff8d8a26f70041b9d0dbf87492f98021053d1"
+    },
+    {
+      "id": 16675161000,
+      "name": "ait-component-receipt-ait-core-aarch64-apple-darwin",
+      "digest": "sha256:d824bcebe3181403d9cbe8b1c759445dfa40784191ba32fca1517d535fd4334e"
+    },
+    {
+      "id": 16675236340,
+      "name": "ait-component-receipt-ait-runner-aarch64-unknown-linux-gnu",
+      "digest": "sha256:0913aea8433e2c50ae20cf0900c229a2a28a71a53d4a222b82b77dfb7d47ccc0"
+    },
+    {
+      "id": 16675307463,
+      "name": "ait-component-receipt-ait-runner-x86_64-pc-windows-msvc",
+      "digest": "sha256:73ab3df6d978de5e1c1f1fb998056b195274391441db364167713fdca9fcf24c"
+    },
+    {
+      "id": 16675343510,
+      "name": "ait-component-receipt-ait-runner-x86_64-apple-darwin",
+      "digest": "sha256:39a530f59c33afe32a3dbb42ad84a71c5c924f53c3a773d40c66ed2c34cf2825"
+    },
+    {
+      "id": 16675380420,
+      "name": "ait-component-receipt-ait-python-aarch64-apple-darwin",
+      "digest": "sha256:7d65b1e6a400ab53222a1615fac146ef9f7f394413e78f862c822fc28fdb471e"
+    },
+    {
+      "id": 16675411004,
+      "name": "ait-component-receipt-ait-core-x86_64-apple-darwin",
+      "digest": "sha256:56ecc56a84b2a820cc5acbc2989f901bccfa323bb2c87caf52d9ae3093ee1555"
+    },
+    {
+      "id": 16675416926,
+      "name": "ait-component-receipt-ait-node-portable",
+      "digest": "sha256:215703233724405cadc18da6b016b9d62e59649b82539a7b564ea626fedeaca2"
+    },
+    {
+      "id": 16675430368,
+      "name": "ait-component-receipt-ait-python-x86_64-pc-windows-msvc",
+      "digest": "sha256:12bd6eebc79a91a223132e01256ad42786d0614c93aa2c455b44bb68b871f9bd"
+    },
+    {
+      "id": 16675462810,
+      "name": "ait-component-receipt-ait-python-x86_64-apple-darwin",
+      "digest": "sha256:f785fa97616cf592ccfdf9c8e2a30c47b695c205ff9031b38a84d781965c86ef"
+    },
+    {
+      "id": 16675492788,
+      "name": "ait-component-receipt-ait-node-aarch64-apple-darwin",
+      "digest": "sha256:ee4c559f5955d6d2e3056658dd35730196351678c3440ab8a41d2fa98bc4d584"
+    },
+    {
+      "id": 16675716049,
+      "name": "ait-component-receipt-ait-node-aarch64-pc-windows-msvc",
+      "digest": "sha256:9ac40517a88bab62087674bc4d3f8ca7e6b28c5cd8269c3aaf1464c8ed18085e"
+    },
+    {
+      "id": 16675890001,
+      "name": "ait-component-receipt-ait-runner-aarch64-pc-windows-msvc",
+      "digest": "sha256:8037d81c22bfd7038219e88d64fe7f45e929a279104e99e26340013ab6aba44c"
+    },
+    {
+      "id": 16676302375,
+      "name": "ait-component-receipt-ait-node-x86_64-apple-darwin",
+      "digest": "sha256:b4df2f563bbdc6849ac253614034faf8e6ccddb8541a02d90ad730ce2305c3e5"
+    }
+  ]
+}

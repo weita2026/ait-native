@@ -1,0 +1,20 @@
+# AIT Default Team [plan-ref: industries/default]
+
+Applies to projects following the existing AIT software development workflow. Role IDs reference the repository role documents.
+
+| Role | Work-Order Responsibility |
+|---|---|
+| [0 Project Manager](../roles/0_Project%20Manager.md) | Break down work, assign owners, and track dependencies and handoffs. |
+| [1 Developer](../roles/1_Developer.md) | Implement, verify, and deliver candidate commits (`CMT`) in the Task worktree. |
+| [2 Reviewer](../roles/2_Reviewer.md) | Review assigned candidate commits, verify acceptance results, and report defects. |
+| [3 Product Manager](../roles/3_Product%20Manager.md) | Define product problems, priorities, and acceptance scope. |
+
+New-repository team initialization, existing-repository binding preservation, and role loading follow [Agent Teams](../rust/agent_teams.md). PM selects members from contacts as required by work orders; each candidate retains its existing review and acceptance gates.
+
+## Dispatch and Audit
+
+| Work Type | Primary Owner Role ID | Audit Supervisor Role ID | Dispatch Responsibility |
+|---|---|---|---|
+| Software changes | 1 Developer | 2 Reviewer | Per existing AIT project configuration |
+
+Industry ID `0` retains the repository's saved AIT workflow and remains distinct from selecting software industry `3`. See [company work-order rules](../company_roles/work-orders.md).

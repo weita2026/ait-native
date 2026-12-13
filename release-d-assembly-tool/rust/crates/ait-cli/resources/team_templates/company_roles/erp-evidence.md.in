@@ -1,0 +1,29 @@
+# ERP Work Orders and Outcome CMTs [plan-ref: company-roles/erp-evidence]
+
+A single purchase order can back multiple work orders. The illustrative three-way-match example below uses sample document numbers, amounts, and currencies; actual authority limits, variance tolerances, tax rules, and approval workflows are set by the company.
+
+## Example: Purchasing 20 Laptops
+
+The requisition is for 20 laptops at NT$30,000 each before tax. First receipt delivers 18 units, while the supplier invoices 20 units upfront. Each owner reads back its own transaction to tie outcomes to the original demand.
+
+| Work-Order Owner | Specified at Dispatch | Verifiable Outcome at Completion |
+|---|---|---|
+| Buyer | Company code, approved requisition PR-801 line 10, specs/price/delivery date for 20 units, and whether authorization is submit-for-approval or issue PO | ERP PO-410 line 10, 20 units, NT$600,000 before tax, vendor, and readback status. If dispatched to vendor, attach actual transmission record. |
+| Receiving Clerk | PO-410 line 10, delivery batch, inspection location, and record of authorized receiver | Goods receipt GR-72, 18 units received initially, 2 units open. Retain access-controlled reference to count/inspection evidence. |
+| Accounts Payable Accountant | Invoice INV-88, company code, vendor, PO-410, GR-72, currency, tax, and tolerance policy | Identifies 2-unit, NT$60,000 pre-tax variance. If policy requires full hold, read back hold status with reason and release condition; if partial posting is permitted, list posted voucher and open balance separately. |
+| Treasury Analyst | Mature approved payable vouchers, authorizer, payment run, and bank dual-review rules | Record pending-release if payment is not yet released. Mark paid or settled only after obtaining and verifying the bank receipt. |
+
+## What the Outcome CMT Records
+
+Save the outcome summary in the Task's edit root and capture the outcome commit (`CMT`) via the repository's workflow. Work orders and handoffs cite the actual returned CMT ID. Summaries should let an authorized acceptor verify:
+
+- Which company code, environment, document, and line item carry this business outcome?
+- To what state did the work-order authorization extend, what actual state was read back, when, and from which system?
+- Do quantities, currency, amounts, variances, and dispositions reconcile, and which access-controlled reference holds supporting evidence or approvals?
+- Is manual inspection, another sign-off, or a follow-on work order required, and who owns the next step?
+
+For example, when INV-88 is held, the outcome summary may state: "Company TW01, invoice INV-88 matched to PO-410/10 and GR-72; billed 20 units vs. 18 received, placed on full hold per policy pending Buyer follow-up and corrected vendor invoice. Readback timestamp and ERP reference attached." That CMT supports "variance identified and held"; verification of payment requires a separate payment outcome.
+
+## Submission Timeouts
+
+If no response arrives after PO issuance, posting, or payment submission, mark the work order pending-verification first. Query the ERP by company code, source requisition/invoice ID, or prior transaction reference. Record the actual state of any created document, or escalate uncertain states to an authorized investigator to prevent duplicate transactions. Keep access-controlled references and concise summaries in the CMT; keep personal data, bank account numbers, and raw source vouchers in controlled systems.

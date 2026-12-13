@@ -1,0 +1,368 @@
+{
+  "artifacts": [],
+  "authority": {
+    "binary_db_layout_changed": false,
+    "local_release_authority": "not_activated",
+    "persistence": "portable_dist_dossier",
+    "remote_release_authority": "not_activated",
+    "source": "selected_snapshot"
+  },
+  "channel": "stable",
+  "checks": [],
+  "command": "release candidate create",
+  "component_count": 5,
+  "contract": "ait.release.family.candidate/v1",
+  "created_at": "1796380804",
+  "dossier_path": "dist/REL-FAM-F1B21A3D21503231/ait-release.candidate.json",
+  "expected_artifact_count": 31,
+  "family": {
+    "compatibility": {
+      "native_protocol": "ait-native/v1",
+      "npm_surface": "direct-napi",
+      "python_abi": "abi3",
+      "repository_language": "neutral"
+    },
+    "components": [
+      {
+        "artifacts": [
+          {
+            "kind": "native-executable",
+            "targets": [
+              "aarch64-apple-darwin",
+              "x86_64-apple-darwin",
+              "aarch64-unknown-linux-gnu",
+              "x86_64-unknown-linux-gnu",
+              "aarch64-pc-windows-msvc",
+              "x86_64-pc-windows-msvc"
+            ]
+          }
+        ],
+        "ecosystem": "native",
+        "id": "ait",
+        "license": "Apache-2.0",
+        "source_repository": "ait-core",
+        "source_snapshot": "SNP-04E237348683",
+        "version": "1.2.1",
+        "version_scheme": "family"
+      },
+      {
+        "artifacts": [
+          {
+            "kind": "native-executable",
+            "targets": [
+              "aarch64-apple-darwin",
+              "x86_64-apple-darwin",
+              "aarch64-unknown-linux-gnu",
+              "x86_64-unknown-linux-gnu",
+              "aarch64-pc-windows-msvc",
+              "x86_64-pc-windows-msvc"
+            ]
+          }
+        ],
+        "ecosystem": "native",
+        "id": "ait-server",
+        "license": "AGPL-3.0-only",
+        "source_repository": "ait-server",
+        "source_snapshot": "SNP-ECF4E3D6C6F3",
+        "version": "1.2.1",
+        "version_scheme": "family"
+      },
+      {
+        "artifacts": [
+          {
+            "kind": "native-executable",
+            "targets": [
+              "aarch64-apple-darwin",
+              "x86_64-apple-darwin",
+              "aarch64-unknown-linux-gnu",
+              "x86_64-unknown-linux-gnu",
+              "aarch64-pc-windows-msvc",
+              "x86_64-pc-windows-msvc"
+            ]
+          }
+        ],
+        "ecosystem": "native",
+        "id": "ait-runner",
+        "license": "Apache-2.0",
+        "source_repository": "ait-runner",
+        "source_snapshot": "SNP-07089820A954",
+        "version": "1.2.1",
+        "version_scheme": "family"
+      },
+      {
+        "artifacts": [
+          {
+            "kind": "python-wheel",
+            "targets": [
+              "aarch64-apple-darwin",
+              "x86_64-apple-darwin",
+              "aarch64-unknown-linux-gnu",
+              "x86_64-unknown-linux-gnu",
+              "aarch64-pc-windows-msvc",
+              "x86_64-pc-windows-msvc"
+            ]
+          }
+        ],
+        "ecosystem": "python",
+        "id": "ait-python",
+        "license": "Apache-2.0",
+        "source_repository": "ait-python",
+        "source_snapshot": "SNP-A3AF05F2C3C0",
+        "version": "1.2.1",
+        "version_scheme": "pep440"
+      },
+      {
+        "artifacts": [
+          {
+            "kind": "npm-napi-envelope",
+            "targets": []
+          },
+          {
+            "kind": "npm-napi-addon",
+            "targets": [
+              "aarch64-apple-darwin",
+              "x86_64-apple-darwin",
+              "aarch64-unknown-linux-gnu",
+              "x86_64-unknown-linux-gnu",
+              "aarch64-pc-windows-msvc",
+              "x86_64-pc-windows-msvc"
+            ]
+          }
+        ],
+        "ecosystem": "node",
+        "id": "ait-node",
+        "license": "Apache-2.0",
+        "source_repository": "ait-node",
+        "source_snapshot": "SNP-051588BC2EE2",
+        "version": "1.2.1",
+        "version_scheme": "family"
+      }
+    ],
+    "distributions": [
+      {
+        "channel": "github",
+        "components": [
+          "ait",
+          "ait-server",
+          "ait-runner",
+          "ait-python",
+          "ait-node"
+        ],
+        "identity": "weita2026/ait-native",
+        "role": "product",
+        "targets": [
+          "aarch64-apple-darwin",
+          "x86_64-apple-darwin",
+          "aarch64-unknown-linux-gnu",
+          "x86_64-unknown-linux-gnu",
+          "aarch64-pc-windows-msvc",
+          "x86_64-pc-windows-msvc"
+        ]
+      },
+      {
+        "channel": "pypi",
+        "components": [
+          "ait-python"
+        ],
+        "identity": "ait-native",
+        "role": "product",
+        "targets": [
+          "aarch64-apple-darwin",
+          "x86_64-apple-darwin",
+          "aarch64-unknown-linux-gnu",
+          "x86_64-unknown-linux-gnu",
+          "aarch64-pc-windows-msvc",
+          "x86_64-pc-windows-msvc"
+        ]
+      },
+      {
+        "channel": "npm",
+        "components": [
+          "ait-node"
+        ],
+        "identity": "@wa120/ait-native",
+        "role": "product",
+        "targets": [
+          "aarch64-apple-darwin",
+          "x86_64-apple-darwin",
+          "aarch64-unknown-linux-gnu",
+          "x86_64-unknown-linux-gnu",
+          "aarch64-pc-windows-msvc",
+          "x86_64-pc-windows-msvc"
+        ]
+      },
+      {
+        "channel": "homebrew",
+        "components": [
+          "ait",
+          "ait-server",
+          "ait-runner"
+        ],
+        "identity": "ait-native",
+        "role": "product",
+        "targets": [
+          "aarch64-apple-darwin",
+          "x86_64-apple-darwin",
+          "aarch64-unknown-linux-gnu",
+          "x86_64-unknown-linux-gnu"
+        ]
+      },
+      {
+        "channel": "apt",
+        "components": [
+          "ait",
+          "ait-server",
+          "ait-runner"
+        ],
+        "identity": "ait-native",
+        "role": "product",
+        "targets": [
+          "aarch64-unknown-linux-gnu",
+          "x86_64-unknown-linux-gnu"
+        ]
+      },
+      {
+        "channel": "apt",
+        "components": [
+          "ait-runner"
+        ],
+        "identity": "ait-runner",
+        "role": "standalone",
+        "targets": [
+          "aarch64-unknown-linux-gnu",
+          "x86_64-unknown-linux-gnu"
+        ]
+      },
+      {
+        "channel": "winget",
+        "components": [
+          "ait",
+          "ait-server",
+          "ait-runner"
+        ],
+        "identity": "Weita.AitNative",
+        "role": "product",
+        "targets": [
+          "aarch64-pc-windows-msvc",
+          "x86_64-pc-windows-msvc"
+        ]
+      },
+      {
+        "channel": "oci",
+        "components": [
+          "ait-server"
+        ],
+        "identity": "ghcr.io/weita2026/ait-server",
+        "role": "standalone",
+        "targets": [
+          "aarch64-unknown-linux-gnu",
+          "x86_64-unknown-linux-gnu"
+        ]
+      },
+      {
+        "channel": "oci",
+        "components": [
+          "ait-runner"
+        ],
+        "identity": "ghcr.io/weita2026/ait-runner",
+        "role": "standalone",
+        "targets": [
+          "aarch64-unknown-linux-gnu",
+          "x86_64-unknown-linux-gnu"
+        ]
+      }
+    ],
+    "family": {
+      "channel": "stable",
+      "name": "ait-native",
+      "tag": "v1.2.1",
+      "version": "1.2.1"
+    },
+    "public_source": {
+      "build_entrypoints": {
+        "implementation": "build-release.mjs",
+        "unix": "build-release.sh",
+        "windows": "build-release.ps1"
+      },
+      "family_manifest": "ait-release-family.json",
+      "identity": "weita2026/ait-native",
+      "mapping_manifest": "ait-monorepo-source.json",
+      "model": "release-monorepo",
+      "product_document": "docs/distribution.md",
+      "subtrees": [
+        {
+          "path": "ait-core",
+          "source_repository": "ait-core",
+          "transforms": []
+        },
+        {
+          "path": "ait-server",
+          "source_repository": "ait-server",
+          "transforms": []
+        },
+        {
+          "path": "ait-runner",
+          "source_repository": "ait-runner",
+          "transforms": [
+            "runner-core-path/v1"
+          ]
+        },
+        {
+          "path": "ait-python",
+          "source_repository": "ait-python",
+          "transforms": [
+            "python-core-path/v1"
+          ]
+        },
+        {
+          "path": "ait-node",
+          "source_repository": "ait-node",
+          "transforms": []
+        }
+      ],
+      "transforms": [
+        {
+          "from": ".ait-external/ait-core/rust/crates/ait-core",
+          "id": "runner-core-path/v1",
+          "path": "Cargo.toml",
+          "source_repository": "ait-runner",
+          "to": "../ait-core/rust/crates/ait-core"
+        },
+        {
+          "from": ".ait-external/ait-core/rust/crates/ait-py/Cargo.toml",
+          "id": "python-core-path/v1",
+          "path": "pyproject.toml",
+          "source_repository": "ait-python",
+          "to": "../ait-core/rust/crates/ait-py/Cargo.toml"
+        }
+      ]
+    },
+    "schema": "ait.release.family/v3",
+    "targets": [
+      "aarch64-apple-darwin",
+      "x86_64-apple-darwin",
+      "aarch64-unknown-linux-gnu",
+      "x86_64-unknown-linux-gnu",
+      "aarch64-pc-windows-msvc",
+      "x86_64-pc-windows-msvc"
+    ]
+  },
+  "family_manifest_path": "ait-release-family.json",
+  "family_manifest_sha256": "92a05fb5498fe3b14547860f6af276b7eec159cc66a0a2d30a62517734d2100f",
+  "line": "main",
+  "line_name": "main",
+  "manifest_hash": "04e237348683715377e2ae399e25da8a55f03e904eaaaf492b7c2e304f14d35a",
+  "next_action": {
+    "code": "check_family_receipts",
+    "detail": "Run `ait release check REL-FAM-F1B21A3D21503231 --receipts <dir>` with one admitted component receipt bundle per source repository."
+  },
+  "profile": "family",
+  "release_id": "REL-FAM-F1B21A3D21503231",
+  "repo_name": "ait-core",
+  "snapshot_id": "SNP-04E237348683",
+  "status": "candidate",
+  "tag": "v1.2.1",
+  "target_count": 6,
+  "updated_at": "1796380804",
+  "version": "1.2.1"
+}

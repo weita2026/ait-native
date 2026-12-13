@@ -1,0 +1,995 @@
+{
+  "projections": [
+    {
+      "name": "project_workflow_landed_read_model",
+      "context": {},
+      "args": [
+        {
+          "task": {
+            "task_id": "RT-1",
+            "status": "active"
+          },
+          "change": {},
+          "patchset": {
+            "patchset_id": "RT-1/P-01",
+            "revision_snapshot_id": "SNP-REV"
+          },
+          "target_line": "main",
+          "base_line_name": "main"
+        }
+      ],
+      "result": {
+        "attestation": null,
+        "base_line": {
+          "head_snapshot_id": null,
+          "line_name": "main"
+        },
+        "change": null,
+        "freshness": {
+          "base_is_fresh": true,
+          "patchset_base_snapshot_id": null,
+          "patchset_revision_snapshot_id": "SNP-REV",
+          "preflight_state": "not_required",
+          "rebase_state": "idle",
+          "recovery_required": false,
+          "remote_base_snapshot_id": null,
+          "worktree_needs_retarget": false
+        },
+        "landing_summary": null,
+        "next_action": {
+          "code": "workflow_ready",
+          "command": "ait workflow ready RT-1 --apply",
+          "detail": "The workspace still has unsaved changes.",
+          "summary": "Run workflow ready before review or finish."
+        },
+        "patchset": {
+          "patchset_id": "RT-1/P-01",
+          "revision_snapshot_id": "SNP-REV"
+        },
+        "patchset_source": null,
+        "policy": {
+          "checks": [],
+          "decision": "pass",
+          "status_source": "landed_fast_path"
+        },
+        "review": {
+          "approvals": 1,
+          "blocking": 0,
+          "current_patchset_id": "RT-1/P-01",
+          "reviews": [],
+          "task_approvals": 1,
+          "team_approvals": 0
+        },
+        "steps": [
+          {
+            "code": "snapshot",
+            "detail": "No additional authoring snapshot is required because the change is already applied.",
+            "label": "Snapshot",
+            "status": "done"
+          },
+          {
+            "code": "patchset",
+            "detail": "Patchset `RT-1/P-01` is already part of the accepted history for this change.",
+            "label": "Patchset",
+            "status": "done"
+          },
+          {
+            "code": "attestation",
+            "detail": "Finish already succeeded, so attestation gating has already cleared.",
+            "label": "Attestation",
+            "status": "done"
+          },
+          {
+            "code": "review",
+            "detail": "Finish already succeeded, so review requirements were already satisfied.",
+            "label": "Review",
+            "status": "done"
+          },
+          {
+            "code": "policy",
+            "detail": "Finish already succeeded, so policy has already cleared.",
+            "label": "Policy",
+            "status": "done"
+          },
+          {
+            "code": "land",
+            "detail": "Task `RT-1` already has accepted work applied to `main`.",
+            "label": "Finish",
+            "status": "done"
+          }
+        ],
+        "suggested_commands": [
+          "ait workflow ready RT-1 --apply"
+        ],
+        "task": {
+          "status": "active",
+          "task_id": "RT-1"
+        },
+        "workspace": {
+          "changed_count": 0,
+          "clean": false,
+          "current_line": "unknown",
+          "head_snapshot_id": null,
+          "workspace_matches_patchset": true,
+          "workspace_status": "dirty"
+        }
+      }
+    },
+    {
+      "name": "project_workflow_land_full_read_model",
+      "context": {},
+      "args": [
+        {
+          "task": {
+            "task_id": "RT-1",
+            "status": "active"
+          },
+          "change": {},
+          "patchset": {
+            "patchset_id": "RT-1/P-01",
+            "revision_snapshot_id": "SNP-REV"
+          },
+          "target_line": "main",
+          "base_line_name": "main"
+        },
+        false
+      ],
+      "result": {
+        "attestation": null,
+        "base_line": {
+          "head_snapshot_id": null,
+          "line_name": "main"
+        },
+        "change": null,
+        "freshness": {
+          "base_is_fresh": false,
+          "patchset_base_snapshot_id": null,
+          "patchset_revision_snapshot_id": null,
+          "preflight_state": "stale",
+          "rebase_state": "idle",
+          "recovery_required": true,
+          "remote_base_snapshot_id": null,
+          "worktree_needs_retarget": false
+        },
+        "landing_summary": null,
+        "next_action": {
+          "code": "workflow_ready",
+          "command": "ait workflow ready RT-1 --apply",
+          "detail": "The workspace still has unsaved changes.",
+          "summary": "Run workflow ready before review or finish."
+        },
+        "patchset": {
+          "patchset_id": "RT-1/P-01",
+          "revision_snapshot_id": "SNP-REV"
+        },
+        "patchset_ci_status": null,
+        "patchset_refresh": null,
+        "patchset_source": null,
+        "policy": null,
+        "review": {
+          "approvals": 0,
+          "blocking": 0,
+          "task_approvals": 0,
+          "team_approvals": 0
+        },
+        "steps": [
+          {
+            "code": "snapshot",
+            "command": "ait commit RT-1 --message \"reviewable snapshot\"",
+            "detail": "Workspace changes are still dirty, so publishable finish state needs a fresh snapshot first.",
+            "label": "Snapshot",
+            "status": "pending"
+          },
+          {
+            "code": "patchset",
+            "command": "ait patchset publish RT-1 --summary \"review summary\"",
+            "detail": "The base line `main` moved to `` after patchset `RT-1/P-01` was published.",
+            "label": "Patchset",
+            "status": "stale"
+          },
+          {
+            "code": "attestation",
+            "command": "ait attest put RT-1/P-01 --tests pass",
+            "detail": "No attestation is recorded yet for patchset `RT-1/P-01`. Run workflow ready so it completes Patchset CI and records the compact Attestation gate statement.",
+            "label": "Attestation",
+            "status": "pending"
+          },
+          {
+            "code": "review",
+            "command": "ait config set --user-name \"<name>\"",
+            "detail": "Code review: not required; Task review: pending; Team review: unavailable while Agent Teams is disabled. Supply the acting Reviewer's own name with `--reviewer` when recording automatic approval.",
+            "label": "Review",
+            "status": "pending"
+          },
+          {
+            "code": "policy",
+            "detail": "Policy is folded into `task finish` for Patchset `RT-1/P-01`; finish preflight will run the authoritative evaluation.",
+            "label": "Policy",
+            "status": "advisory"
+          },
+          {
+            "code": "land",
+            "command": "ait task finish RT-1",
+            "detail": "Finish waits for review to clear first.",
+            "label": "Finish",
+            "status": "waiting"
+          }
+        ],
+        "suggested_commands": [
+          "ait workflow ready RT-1 --apply"
+        ],
+        "task": {
+          "status": "active",
+          "task_id": "RT-1"
+        },
+        "task_review": {
+          "source": "built_in",
+          "value": false
+        },
+        "workspace": {
+          "changed_count": 0,
+          "clean": false,
+          "current_line": "unknown",
+          "head_snapshot_id": null,
+          "workspace_matches_patchset": null,
+          "workspace_status": "dirty"
+        },
+        "worktree_retarget": null
+      }
+    },
+    {
+      "name": "project_workflow_ready_read_model",
+      "context": {},
+      "args": [
+        {
+          "task": {
+            "task_id": "RT-1",
+            "status": "active"
+          },
+          "change": {},
+          "patchset": {
+            "patchset_id": "RT-1/P-01",
+            "revision_snapshot_id": "SNP-REV"
+          },
+          "target_line": "main",
+          "base_line_name": "main"
+        },
+        false,
+        false,
+        false
+      ],
+      "result": {
+        "base_line_name": "main",
+        "change": null,
+        "next_action": {
+          "code": "snapshot_create",
+          "command": "ait commit RT-1 --message \"reviewable snapshot\"",
+          "detail": "The workspace still has unsaved changes.",
+          "summary": "Capture a fresh snapshot before publishing or refreshing the patchset."
+        },
+        "patchset": {
+          "patchset_id": "RT-1/P-01",
+          "revision_snapshot_id": "SNP-REV"
+        },
+        "steps": [
+          {
+            "code": "snapshot",
+            "command": "ait commit RT-1 --message \"reviewable snapshot\"",
+            "detail": "Workspace changes are still dirty, so ready state needs a fresh snapshot first.",
+            "label": "Snapshot",
+            "status": "pending"
+          },
+          {
+            "code": "patchset",
+            "detail": "Patchset `RT-1/P-01` is published for Task `RT-1`.",
+            "label": "Patchset",
+            "status": "done"
+          },
+          {
+            "code": "attestation",
+            "command": "ait workflow ready RT-1 --apply",
+            "detail": "No attestation is recorded yet for patchset `RT-1/P-01`. Workflow ready apply owns Patchset CI completion and then records the compact Attestation gate statement.",
+            "label": "Attestation",
+            "status": "pending"
+          }
+        ],
+        "suggested_commands": [
+          "ait commit RT-1 --message \"reviewable snapshot\"",
+          "ait patchset publish RT-1 --summary \"review summary\"",
+          "ait attest put RT-1/P-01 --tests pass"
+        ],
+        "target_line": "main",
+        "task": {
+          "status": "active",
+          "task_id": "RT-1"
+        },
+        "workflow_phase": "ready"
+      }
+    },
+    {
+      "name": "project_workflow_landed_read_model",
+      "context": {
+        "task_review": true
+      },
+      "args": [
+        {
+          "task": {
+            "task_id": "RT-1",
+            "status": "active"
+          },
+          "change": {},
+          "patchset": {
+            "patchset_id": "RT-1/P-01",
+            "revision_snapshot_id": "SNP-REV"
+          },
+          "target_line": "main",
+          "base_line_name": "main"
+        }
+      ],
+      "result": {
+        "attestation": null,
+        "base_line": {
+          "head_snapshot_id": null,
+          "line_name": "main"
+        },
+        "change": null,
+        "freshness": {
+          "base_is_fresh": true,
+          "patchset_base_snapshot_id": null,
+          "patchset_revision_snapshot_id": "SNP-REV",
+          "preflight_state": "not_required",
+          "rebase_state": "idle",
+          "recovery_required": false,
+          "remote_base_snapshot_id": null,
+          "worktree_needs_retarget": false
+        },
+        "landing_summary": null,
+        "next_action": {
+          "code": "workflow_ready",
+          "command": "ait workflow ready RT-1 --apply",
+          "detail": "The workspace still has unsaved changes.",
+          "summary": "Run workflow ready before review or finish."
+        },
+        "patchset": {
+          "patchset_id": "RT-1/P-01",
+          "revision_snapshot_id": "SNP-REV"
+        },
+        "patchset_source": null,
+        "policy": {
+          "checks": [],
+          "decision": "pass",
+          "status_source": "landed_fast_path"
+        },
+        "review": {
+          "approvals": 1,
+          "blocking": 0,
+          "current_patchset_id": "RT-1/P-01",
+          "reviews": [],
+          "task_approvals": 1,
+          "team_approvals": 0
+        },
+        "steps": [
+          {
+            "code": "snapshot",
+            "detail": "No additional authoring snapshot is required because the change is already applied.",
+            "label": "Snapshot",
+            "status": "done"
+          },
+          {
+            "code": "patchset",
+            "detail": "Patchset `RT-1/P-01` is already part of the accepted history for this change.",
+            "label": "Patchset",
+            "status": "done"
+          },
+          {
+            "code": "attestation",
+            "detail": "Finish already succeeded, so attestation gating has already cleared.",
+            "label": "Attestation",
+            "status": "done"
+          },
+          {
+            "code": "review",
+            "detail": "Finish already succeeded, so review requirements were already satisfied.",
+            "label": "Review",
+            "status": "done"
+          },
+          {
+            "code": "policy",
+            "detail": "Finish already succeeded, so policy has already cleared.",
+            "label": "Policy",
+            "status": "done"
+          },
+          {
+            "code": "land",
+            "detail": "Task `RT-1` already has accepted work applied to `main`.",
+            "label": "Finish",
+            "status": "done"
+          }
+        ],
+        "suggested_commands": [
+          "ait workflow ready RT-1 --apply"
+        ],
+        "task": {
+          "status": "active",
+          "task_id": "RT-1"
+        },
+        "workspace": {
+          "changed_count": 0,
+          "clean": false,
+          "current_line": "unknown",
+          "head_snapshot_id": null,
+          "workspace_matches_patchset": true,
+          "workspace_status": "dirty"
+        }
+      }
+    },
+    {
+      "name": "project_workflow_land_full_read_model",
+      "context": {
+        "task_review": true
+      },
+      "args": [
+        {
+          "task": {
+            "task_id": "RT-1",
+            "status": "active"
+          },
+          "change": {},
+          "patchset": {
+            "patchset_id": "RT-1/P-01",
+            "revision_snapshot_id": "SNP-REV"
+          },
+          "target_line": "main",
+          "base_line_name": "main"
+        },
+        false
+      ],
+      "result": {
+        "attestation": null,
+        "base_line": {
+          "head_snapshot_id": null,
+          "line_name": "main"
+        },
+        "change": null,
+        "freshness": {
+          "base_is_fresh": false,
+          "patchset_base_snapshot_id": null,
+          "patchset_revision_snapshot_id": null,
+          "preflight_state": "stale",
+          "rebase_state": "idle",
+          "recovery_required": true,
+          "remote_base_snapshot_id": null,
+          "worktree_needs_retarget": false
+        },
+        "landing_summary": null,
+        "next_action": {
+          "code": "workflow_ready",
+          "command": "ait workflow ready RT-1 --apply",
+          "detail": "The workspace still has unsaved changes.",
+          "summary": "Run workflow ready before review or finish."
+        },
+        "patchset": {
+          "patchset_id": "RT-1/P-01",
+          "revision_snapshot_id": "SNP-REV"
+        },
+        "patchset_ci_status": null,
+        "patchset_refresh": null,
+        "patchset_source": null,
+        "policy": null,
+        "review": {
+          "approvals": 0,
+          "blocking": 0,
+          "task_approvals": 0,
+          "team_approvals": 0
+        },
+        "steps": [
+          {
+            "code": "snapshot",
+            "command": "ait commit RT-1 --message \"reviewable snapshot\"",
+            "detail": "Workspace changes are still dirty, so publishable finish state needs a fresh snapshot first.",
+            "label": "Snapshot",
+            "status": "pending"
+          },
+          {
+            "code": "patchset",
+            "command": "ait patchset publish RT-1 --summary \"review summary\"",
+            "detail": "The base line `main` moved to `` after patchset `RT-1/P-01` was published.",
+            "label": "Patchset",
+            "status": "stale"
+          },
+          {
+            "code": "attestation",
+            "command": "ait attest put RT-1/P-01 --tests pass",
+            "detail": "No attestation is recorded yet for patchset `RT-1/P-01`. Run workflow ready so it completes Patchset CI and records the compact Attestation gate statement.",
+            "label": "Attestation",
+            "status": "pending"
+          },
+          {
+            "code": "review",
+            "command": "ait review task approve RT-1 --patchset RT-1/P-01 --message \"<functional validation>\"",
+            "detail": "Code review: not required; Task review: pending; Team review: unavailable while Agent Teams is disabled.",
+            "label": "Review",
+            "status": "pending"
+          },
+          {
+            "code": "policy",
+            "detail": "Policy is folded into `task finish` for Patchset `RT-1/P-01`; finish preflight will run the authoritative evaluation.",
+            "label": "Policy",
+            "status": "advisory"
+          },
+          {
+            "code": "land",
+            "command": "ait task finish RT-1",
+            "detail": "Finish waits for review to clear first.",
+            "label": "Finish",
+            "status": "waiting"
+          }
+        ],
+        "suggested_commands": [
+          "ait workflow ready RT-1 --apply"
+        ],
+        "task": {
+          "status": "active",
+          "task_id": "RT-1"
+        },
+        "task_review": {
+          "value": true
+        },
+        "workspace": {
+          "changed_count": 0,
+          "clean": false,
+          "current_line": "unknown",
+          "head_snapshot_id": null,
+          "workspace_matches_patchset": null,
+          "workspace_status": "dirty"
+        },
+        "worktree_retarget": null
+      }
+    },
+    {
+      "name": "project_workflow_ready_read_model",
+      "context": {
+        "task_review": true
+      },
+      "args": [
+        {
+          "task": {
+            "task_id": "RT-1",
+            "status": "active"
+          },
+          "change": {},
+          "patchset": {
+            "patchset_id": "RT-1/P-01",
+            "revision_snapshot_id": "SNP-REV"
+          },
+          "target_line": "main",
+          "base_line_name": "main"
+        },
+        false,
+        false,
+        false
+      ],
+      "result": {
+        "base_line_name": "main",
+        "change": null,
+        "next_action": {
+          "code": "snapshot_create",
+          "command": "ait commit RT-1 --message \"reviewable snapshot\"",
+          "detail": "The workspace still has unsaved changes.",
+          "summary": "Capture a fresh snapshot before publishing or refreshing the patchset."
+        },
+        "patchset": {
+          "patchset_id": "RT-1/P-01",
+          "revision_snapshot_id": "SNP-REV"
+        },
+        "steps": [
+          {
+            "code": "snapshot",
+            "command": "ait commit RT-1 --message \"reviewable snapshot\"",
+            "detail": "Workspace changes are still dirty, so ready state needs a fresh snapshot first.",
+            "label": "Snapshot",
+            "status": "pending"
+          },
+          {
+            "code": "patchset",
+            "detail": "Patchset `RT-1/P-01` is published for Task `RT-1`.",
+            "label": "Patchset",
+            "status": "done"
+          },
+          {
+            "code": "attestation",
+            "command": "ait workflow ready RT-1 --apply",
+            "detail": "No attestation is recorded yet for patchset `RT-1/P-01`. Workflow ready apply owns Patchset CI completion and then records the compact Attestation gate statement.",
+            "label": "Attestation",
+            "status": "pending"
+          }
+        ],
+        "suggested_commands": [
+          "ait commit RT-1 --message \"reviewable snapshot\"",
+          "ait patchset publish RT-1 --summary \"review summary\"",
+          "ait attest put RT-1/P-01 --tests pass"
+        ],
+        "target_line": "main",
+        "task": {
+          "status": "active",
+          "task_id": "RT-1"
+        },
+        "workflow_phase": "ready"
+      }
+    }
+  ],
+  "workflows": [
+    {
+      "name": "build_linked_task_lookup_payload",
+      "args": [
+        null,
+        null
+      ],
+      "kwargs": {},
+      "result": {
+        "linked_task_count": 0,
+        "task_links_by_item": [],
+        "tasks_by_plan": []
+      }
+    },
+    {
+      "name": "build_linked_change_lookup_payload",
+      "args": [
+        null
+      ],
+      "kwargs": {},
+      "result": {
+        "change_links_by_task": [],
+        "linked_change_count": 0
+      }
+    },
+    {
+      "name": "build_task_tracking_title_payload",
+      "args": [
+        {
+          "task_id": "LT-0001",
+          "title": "SDK fixture",
+          "intent": "Exercise retained data helpers",
+          "status": "active"
+        }
+      ],
+      "kwargs": {},
+      "result": {
+        "title": "LT-0001: SDK fixture"
+      }
+    },
+    {
+      "name": "build_task_tracking_metadata_payload",
+      "args": [
+        {
+          "task_id": "LT-0001",
+          "title": "SDK fixture",
+          "intent": "Exercise retained data helpers",
+          "status": "active"
+        },
+        "ai_only_experimental",
+        "required"
+      ],
+      "kwargs": {},
+      "result": {
+        "author_mode": "ai_only_experimental",
+        "objective": "Exercise retained data helpers",
+        "task_id": "LT-0001",
+        "tracking_policy": "required"
+      }
+    },
+    {
+      "name": "build_task_audit_verdict_payload",
+      "args": [
+        {
+          "task_id": "LT-0001",
+          "title": "SDK fixture",
+          "intent": "Exercise retained data helpers",
+          "status": "active"
+        },
+        [],
+        "main"
+      ],
+      "kwargs": {},
+      "result": {
+        "recommended_action": {
+          "change_id": null,
+          "code": "create_change",
+          "detail": "This task has no linked local changes yet.",
+          "label": "Create a change"
+        },
+        "summary": {
+          "ambiguous_line_change_count": 0,
+          "change_count": 0,
+          "effective_on_target_change_count": 0,
+          "effectively_complete_on_target": false,
+          "landed_change_count": 0,
+          "line_evidence_change_count": 0,
+          "missing_remote_change_count": 0,
+          "open_change_count": 0,
+          "open_on_target_change_count": 0,
+          "patchset_count": 0,
+          "ready_to_complete": false,
+          "stale_workflow_change_count": 0,
+          "stale_workflow_records": false,
+          "verdict": "no_changes"
+        },
+        "workflow": {
+          "reason": "No linked local changes exist yet.",
+          "state": "planning"
+        }
+      }
+    },
+    {
+      "name": "workflow_landed_facts",
+      "args": [
+        {}
+      ],
+      "kwargs": {},
+      "result": {
+        "change": {},
+        "current_line_name": "unknown",
+        "ignore_workspace_authoring": false,
+        "landed": false,
+        "landing_summary": null,
+        "patchset": null,
+        "patchset_label": "",
+        "patchset_revision_snapshot_id": null,
+        "patchset_source": null,
+        "revision_snapshot_id": null,
+        "target_line": "main",
+        "task": {},
+        "workspace": {},
+        "target_line_id": null,
+        "target_binding_error": null
+      }
+    },
+    {
+      "name": "workflow_land_full_facts",
+      "args": [
+        {}
+      ],
+      "kwargs": {},
+      "result": {
+        "attestation": null,
+        "base_is_fresh": false,
+        "base_line_name": "main",
+        "change": {},
+        "code_review_summary_count": 0,
+        "current_line_name": "unknown",
+        "ignore_workspace_authoring": false,
+        "landing_blocker_class": "",
+        "landing_result": {},
+        "landing_status": "",
+        "landing_submission_id": null,
+        "landing_summary": null,
+        "patchset": null,
+        "patchset_base_snapshot_id": null,
+        "patchset_ci_status": null,
+        "patchset_is_authoritative": false,
+        "patchset_refresh": null,
+        "patchset_revision_snapshot_id": null,
+        "patchset_source": null,
+        "policy": null,
+        "policy_decision": "pending",
+        "remote_base_snapshot_id": null,
+        "requires_code_review_summary": false,
+        "resolved_change_id": "",
+        "review_approvals": 0,
+        "review_blocking": 0,
+        "review_summary": {},
+        "revision_snapshot_id": null,
+        "stale_policy_blocker_cleared": false,
+        "target_line": "main",
+        "task": {},
+        "task_review_approvals": 0,
+        "team_review_approvals": 0,
+        "tests_state": "",
+        "workspace": {},
+        "workspace_matches_patchset": null,
+        "worktree_retarget": null,
+        "target_line_id": null,
+        "target_binding_error": null
+      }
+    },
+    {
+      "name": "workflow_ready_facts",
+      "args": [
+        {}
+      ],
+      "kwargs": {},
+      "result": {
+        "attestation": null,
+        "base_line": {},
+        "base_line_name": "main",
+        "change": {},
+        "code_review_summary_count": 0,
+        "external_readiness": null,
+        "freshness": {},
+        "patchset": null,
+        "patchset_ci_status": null,
+        "patchset_refresh": null,
+        "payload_seed": {},
+        "policy": null,
+        "requires_code_review_summary": false,
+        "review_blocking": 0,
+        "task": {},
+        "task_review_approvals": 0,
+        "task_review_enabled": false,
+        "tests_state": "",
+        "workspace": {},
+        "worktree_retarget": null
+      }
+    },
+    {
+      "name": "workflow_land_phase_facts",
+      "args": [
+        {},
+        {}
+      ],
+      "kwargs": {},
+      "result": {
+        "change": {},
+        "change_id": "",
+        "full_steps": {},
+        "payload_seed": {},
+        "ready_command": "ait workflow ready --apply",
+        "ready_done": false,
+        "ready_next_action": {},
+        "state_next_action_command": "",
+        "task": {}
+      }
+    },
+    {
+      "name": "project_workflow_land_phase_read_model",
+      "args": [
+        {},
+        {}
+      ],
+      "kwargs": {},
+      "result": {
+        "next_action": {
+          "code": "workflow_ready",
+          "command": "ait workflow ready --apply",
+          "detail": "The change still needs a ready patchset and attestation before finish can continue.",
+          "summary": "Run workflow ready before review or finish."
+        },
+        "steps": [
+          {
+            "code": "ready",
+            "command": "ait workflow ready --apply",
+            "detail": "Run workflow ready before review or finish.",
+            "label": "Ready",
+            "status": "pending"
+          },
+          {
+            "code": "review",
+            "detail": "Review starts after `workflow ready` prepares a selected patchset and attestation.",
+            "label": "Review",
+            "status": "waiting"
+          },
+          {
+            "code": "policy",
+            "detail": "Finish preflight will evaluate policy after review clears on a ready patchset.",
+            "label": "Policy",
+            "status": "waiting"
+          },
+          {
+            "code": "land",
+            "detail": "Finish starts after `workflow ready` and review are complete.",
+            "label": "Finish",
+            "status": "waiting"
+          },
+          {
+            "code": "task",
+            "detail": "Task completion follows a successful finish.",
+            "label": "Task",
+            "status": "waiting"
+          }
+        ],
+        "suggested_commands": [
+          "ait workflow ready --apply"
+        ],
+        "workflow_phase": "land"
+      }
+    },
+    {
+      "name": "workflow_remote_mutation_receipt",
+      "args": [
+        "record_review",
+        "workflow ready",
+        "direct_response",
+        null,
+        {
+          "review_id": "RV-1"
+        }
+      ],
+      "kwargs": {},
+      "result": {
+        "action": "record_review",
+        "delivery": "direct_response",
+        "review_id": "RV-1",
+        "source_action": "workflow ready"
+      }
+    },
+    {
+      "name": "workflow_remote_action_mutation_receipts",
+      "args": [
+        "record_review",
+        {
+          "review_id": "RV-1",
+          "policy_refresh": {
+            "decision": "pass"
+          }
+        }
+      ],
+      "kwargs": {},
+      "result": [
+        {
+          "action": "record_review",
+          "delivery": "direct_response",
+          "review_id": "RV-1",
+          "source_action": "record_review"
+        },
+        {
+          "action": "evaluate_policy",
+          "decision": "pass",
+          "delivery": "direct_response",
+          "source_action": "record_review"
+        }
+      ]
+    },
+    {
+      "name": "workflow_apply_phase_payload",
+      "args": [
+        "publish",
+        "published"
+      ],
+      "kwargs": {
+        "detail": "Fixture detail"
+      },
+      "result": {
+        "code": "published",
+        "detail": "Fixture detail",
+        "phase": "publish"
+      }
+    },
+    {
+      "name": "workflow_apply_phase_summary",
+      "args": [
+        {
+          "phase": "publish",
+          "code": "published",
+          "detail": "Fixture detail"
+        }
+      ],
+      "kwargs": {},
+      "result": "Fixture detail"
+    },
+    {
+      "name": "workflow_mutation_receipt_summary",
+      "args": [
+        {
+          "action": "record_review",
+          "source_action": "workflow ready",
+          "delivery": "direct_response",
+          "review_id": "RV-1"
+        }
+      ],
+      "kwargs": {},
+      "result": "`record_review` accepted via direct response (review_id=RV-1)"
+    },
+    {
+      "name": "workflow_applied_action_summary",
+      "args": [
+        {
+          "code": "record_review",
+          "action": "record_review",
+          "detail": "Fixture detail"
+        }
+      ],
+      "kwargs": {},
+      "result": "recorded review `unknown`"
+    }
+  ]
+}

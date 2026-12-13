@@ -1,0 +1,20 @@
+# Scientific Research Services [plan-ref: industries/research]
+
+Common terms include R&D services, research institutes, and scientific research.
+
+Dispatch follows the project configuration below; Newton (role 0) is an optional coordinator. Initial deployment: [14 Research Scientist](../roles/14_Research%20Scientist.md) and [15 Statistician](../roles/15_Statistician.md) to design studies and analytical methods.
+
+| When This Work Occurs | Role to Add |
+|---|---|
+| Data source preparation | [25 Data Engineer](../roles/25_Data%20Engineer.md) |
+| Research deliverable authoring | [19 Technical Writer](../roles/19_Technical%20Writer.md) |
+| Quality auditing | [30 Quality Auditor](../roles/30_Quality%20Auditor.md) |
+
+## Dispatch and Audit
+
+| Work Type | Primary Owner Role ID | Audit Supervisor Role ID | Dispatch Responsibility |
+|---|---|---|---|
+| Research design | 14 Research Scientist | Independent research supervisor named on work order (state role ID) | Dispatch directly to owner; optional role 0 coordination |
+| Statistical analysis | 15 Statistician | Independent research supervisor named on work order (state role ID) | Dispatch directly to owner; optional role 0 coordination |
+
+Business owners complete work orders locally on their own, and the designated supervisor audits raw results after closeout. The supervisor must hold work-order authority; auditing never substitutes for payment release, production launch, quality release, or statutory sign-off. See [company work-order rules](../company_roles/work-orders.md).

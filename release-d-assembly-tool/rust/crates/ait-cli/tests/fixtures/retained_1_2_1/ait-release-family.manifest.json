@@ -1,0 +1,1559 @@
+{
+  "artifacts": [
+    {
+      "component": "ait",
+      "ecosystem": "native",
+      "kind": "native-executable",
+      "path": "artifacts/ait/native-executable/aarch64-apple-darwin/ait-cli",
+      "role": "component-artifact",
+      "sha256": "9ff117b676e3f8896dcf571d2d27499b99cdf8921f4db8b4a781345bbf189884",
+      "size_bytes": 38216464,
+      "source_path": "dist/REL-GIT-857DE6420A8110F8/components/ait/.ait/cargo-target/aarch64-apple-darwin/release/ait-cli",
+      "source_receipt": "ait-component-receipt-ait-core-aarch64-apple-darwin/ait-release.receipt.json",
+      "target": "aarch64-apple-darwin"
+    },
+    {
+      "component": "ait",
+      "ecosystem": "native",
+      "kind": "native-executable",
+      "path": "artifacts/ait/native-executable/aarch64-pc-windows-msvc/ait-cli.exe",
+      "role": "component-artifact",
+      "sha256": "e803034557fa03b7a5a5da9517e97a92844720740b4ba3226557de8498f4f2b3",
+      "size_bytes": 37908480,
+      "source_path": "dist/REL-GIT-F591269EA1D09373/components/ait/.ait/cargo-target/aarch64-pc-windows-msvc/release/ait-cli.exe",
+      "source_receipt": "ait-component-receipt-ait-core-aarch64-pc-windows-msvc/ait-release.receipt.json",
+      "target": "aarch64-pc-windows-msvc"
+    },
+    {
+      "component": "ait",
+      "ecosystem": "native",
+      "kind": "native-executable",
+      "path": "artifacts/ait/native-executable/aarch64-unknown-linux-gnu/ait-cli",
+      "role": "component-artifact",
+      "sha256": "c7c88adaba8ac12fa1918512621d0cb20181354480c04628f3209bf0de2c7548",
+      "size_bytes": 40967160,
+      "source_path": "dist/REL-GIT-A9CFC99BDA9E010D/components/ait/.ait/cargo-target/aarch64-unknown-linux-gnu/release/ait-cli",
+      "source_receipt": "ait-component-receipt-ait-core-aarch64-unknown-linux-gnu/ait-release.receipt.json",
+      "target": "aarch64-unknown-linux-gnu"
+    },
+    {
+      "component": "ait",
+      "ecosystem": "native",
+      "kind": "native-executable",
+      "path": "artifacts/ait/native-executable/x86_64-apple-darwin/ait-cli",
+      "role": "component-artifact",
+      "sha256": "3a1670763d42ddc899de2cdaeca3805b9b285f7fae47def9590ae5d8a34e14a0",
+      "size_bytes": 42146260,
+      "source_path": "dist/REL-GIT-FB0A4C647BCA73B2/components/ait/.ait/cargo-target/x86_64-apple-darwin/release/ait-cli",
+      "source_receipt": "ait-component-receipt-ait-core-x86_64-apple-darwin/ait-release.receipt.json",
+      "target": "x86_64-apple-darwin"
+    },
+    {
+      "component": "ait",
+      "ecosystem": "native",
+      "kind": "native-executable",
+      "path": "artifacts/ait/native-executable/x86_64-pc-windows-msvc/ait-cli.exe",
+      "role": "component-artifact",
+      "sha256": "9d293de58e9ffd8ce378ab764250f3aa6adef2a1e9659edacd22e4e18c754955",
+      "size_bytes": 44366336,
+      "source_path": "dist/REL-GIT-B6E90545BC4B0789/components/ait/.ait/cargo-target/x86_64-pc-windows-msvc/release/ait-cli.exe",
+      "source_receipt": "ait-component-receipt-ait-core-x86_64-pc-windows-msvc/ait-release.receipt.json",
+      "target": "x86_64-pc-windows-msvc"
+    },
+    {
+      "component": "ait",
+      "ecosystem": "native",
+      "kind": "native-executable",
+      "path": "artifacts/ait/native-executable/x86_64-unknown-linux-gnu/ait-cli",
+      "role": "component-artifact",
+      "sha256": "70102419fe2329267c4bd7a7d65c2e5c4f35f7f705b77a0362d5a11ce6f7dde2",
+      "size_bytes": 45549088,
+      "source_path": "dist/REL-GIT-06DC95F96D0AFDDD/components/ait/.ait/cargo-target/x86_64-unknown-linux-gnu/release/ait-cli",
+      "source_receipt": "ait-component-receipt-ait-core-x86_64-unknown-linux-gnu/ait-release.receipt.json",
+      "target": "x86_64-unknown-linux-gnu"
+    },
+    {
+      "component": "ait-node",
+      "ecosystem": "node",
+      "kind": "npm-napi-addon",
+      "path": "artifacts/ait-node/npm-napi-addon/aarch64-apple-darwin/wa120-ait-native-darwin-arm64-1.2.1.tgz",
+      "role": "component-artifact",
+      "sha256": "034934def9adf4b9b5ccfa4e901c8c94687d407eab9a6807ae1303fd8aefd518",
+      "size_bytes": 13848202,
+      "source_path": "dist/REL-GIT-7CA23DA1167288B9/components/ait-node/dist/npm-addons/wa120-ait-native-darwin-arm64-1.2.1.tgz",
+      "source_receipt": "ait-component-receipt-ait-node-aarch64-apple-darwin/ait-release.receipt.json",
+      "target": "aarch64-apple-darwin"
+    },
+    {
+      "component": "ait-node",
+      "ecosystem": "node",
+      "kind": "npm-napi-addon",
+      "path": "artifacts/ait-node/npm-napi-addon/aarch64-pc-windows-msvc/wa120-ait-native-win32-arm64-1.2.1.tgz",
+      "role": "component-artifact",
+      "sha256": "8c5578e6114267b466f82aa86a065cc525203e770d791e61100855427fc07985",
+      "size_bytes": 13693119,
+      "source_path": "dist/REL-GIT-A3E6E4563AFA74C3/components/ait-node/dist/npm-addons/wa120-ait-native-win32-arm64-1.2.1.tgz",
+      "source_receipt": "ait-component-receipt-ait-node-aarch64-pc-windows-msvc/ait-release.receipt.json",
+      "target": "aarch64-pc-windows-msvc"
+    },
+    {
+      "component": "ait-node",
+      "ecosystem": "node",
+      "kind": "npm-napi-addon",
+      "path": "artifacts/ait-node/npm-napi-addon/aarch64-unknown-linux-gnu/wa120-ait-native-linux-arm64-1.2.1.tgz",
+      "role": "component-artifact",
+      "sha256": "4458710bffae14749f4c76237ead04d1f23c20b43ee082310b0534e7b0d124e5",
+      "size_bytes": 14609515,
+      "source_path": "dist/REL-GIT-C1E083704C35F31A/components/ait-node/dist/npm-addons/wa120-ait-native-linux-arm64-1.2.1.tgz",
+      "source_receipt": "ait-component-receipt-ait-node-aarch64-unknown-linux-gnu/ait-release.receipt.json",
+      "target": "aarch64-unknown-linux-gnu"
+    },
+    {
+      "component": "ait-node",
+      "ecosystem": "node",
+      "kind": "npm-napi-addon",
+      "path": "artifacts/ait-node/npm-napi-addon/x86_64-apple-darwin/wa120-ait-native-darwin-x64-1.2.1.tgz",
+      "role": "component-artifact",
+      "sha256": "40609cb743dd974f4093d26bea8c65a517422c6672bf2fc2ae293b40e18d8a81",
+      "size_bytes": 14713374,
+      "source_path": "dist/REL-GIT-8595D6BDF1717351/components/ait-node/dist/npm-addons/wa120-ait-native-darwin-x64-1.2.1.tgz",
+      "source_receipt": "ait-component-receipt-ait-node-x86_64-apple-darwin/ait-release.receipt.json",
+      "target": "x86_64-apple-darwin"
+    },
+    {
+      "component": "ait-node",
+      "ecosystem": "node",
+      "kind": "npm-napi-addon",
+      "path": "artifacts/ait-node/npm-napi-addon/x86_64-pc-windows-msvc/wa120-ait-native-win32-x64-1.2.1.tgz",
+      "role": "component-artifact",
+      "sha256": "bf6f43ddaa0d3805972891e4f15fb7586baa0fed9a176f82590e46f0d9879f75",
+      "size_bytes": 14527851,
+      "source_path": "dist/REL-GIT-D32FAE6155F65D7E/components/ait-node/dist/npm-addons/wa120-ait-native-win32-x64-1.2.1.tgz",
+      "source_receipt": "ait-component-receipt-ait-node-x86_64-pc-windows-msvc/ait-release.receipt.json",
+      "target": "x86_64-pc-windows-msvc"
+    },
+    {
+      "component": "ait-node",
+      "ecosystem": "node",
+      "kind": "npm-napi-addon",
+      "path": "artifacts/ait-node/npm-napi-addon/x86_64-unknown-linux-gnu/wa120-ait-native-linux-x64-1.2.1.tgz",
+      "role": "component-artifact",
+      "sha256": "49427a7e48a08cc3c83d9e98d37b7d6b0c4221b71f88d7d8a5cc03f4634b372b",
+      "size_bytes": 15377607,
+      "source_path": "dist/REL-GIT-C4E4F56FAAFC7630/components/ait-node/dist/npm-addons/wa120-ait-native-linux-x64-1.2.1.tgz",
+      "source_receipt": "ait-component-receipt-ait-node-x86_64-unknown-linux-gnu/ait-release.receipt.json",
+      "target": "x86_64-unknown-linux-gnu"
+    },
+    {
+      "component": "ait-node",
+      "ecosystem": "node",
+      "kind": "npm-napi-envelope",
+      "path": "artifacts/ait-node/npm-napi-envelope/portable/wa120-ait-native-1.2.1.tgz",
+      "role": "component-artifact",
+      "sha256": "6b555a3521c214118012d1d262a65742676bc104c877c630db17ca53c9f44002",
+      "size_bytes": 580587,
+      "source_path": "dist/REL-GIT-A9EF52A1DD131A23/components/ait-node/dist/wa120-ait-native-1.2.1.tgz",
+      "source_receipt": "ait-component-receipt-ait-node-portable/ait-release.receipt.json",
+      "target": null
+    },
+    {
+      "component": "ait-python",
+      "ecosystem": "python",
+      "kind": "python-wheel",
+      "path": "artifacts/ait-python/python-wheel/aarch64-apple-darwin/ait_python-1.2.1-cp311-abi3-macosx_11_0_arm64.whl",
+      "role": "component-artifact",
+      "sha256": "582335926bc8f68e0b694b554795672e2392632e8cb1e9fb87a19d6b4296cf74",
+      "size_bytes": 12348416,
+      "source_path": "dist/REL-GIT-EC0D2A191EA01AE9/components/ait-python/dist/wheels/ait_python-1.2.1-cp311-abi3-macosx_11_0_arm64.whl",
+      "source_receipt": "ait-component-receipt-ait-python-aarch64-apple-darwin/ait-release.receipt.json",
+      "target": "aarch64-apple-darwin"
+    },
+    {
+      "component": "ait-python",
+      "ecosystem": "python",
+      "kind": "python-wheel",
+      "path": "artifacts/ait-python/python-wheel/aarch64-pc-windows-msvc/ait_python-1.2.1-cp311-abi3-win_arm64.whl",
+      "role": "component-artifact",
+      "sha256": "70b617b83e4943ddaf66ed39ff182ec3c32f30474b4337534136ec6a5bbae626",
+      "size_bytes": 13121256,
+      "source_path": "dist/REL-GIT-2B55EDE76A765FDC/components/ait-python/dist/wheels/ait_python-1.2.1-cp311-abi3-win_arm64.whl",
+      "source_receipt": "ait-component-receipt-ait-python-aarch64-pc-windows-msvc/ait-release.receipt.json",
+      "target": "aarch64-pc-windows-msvc"
+    },
+    {
+      "component": "ait-python",
+      "ecosystem": "python",
+      "kind": "python-wheel",
+      "path": "artifacts/ait-python/python-wheel/aarch64-unknown-linux-gnu/ait_python-1.2.1-cp311-abi3-manylinux_2_28_aarch64.whl",
+      "role": "component-artifact",
+      "sha256": "e86f36463b422000d9779cf4893c9659248f52c4f02447113521100bfdb83649",
+      "size_bytes": 12608710,
+      "source_path": "dist/REL-GIT-6C801EE15F2A13FF/components/ait-python/dist/wheels/ait_python-1.2.1-cp311-abi3-manylinux_2_28_aarch64.whl",
+      "source_receipt": "ait-component-receipt-ait-python-aarch64-unknown-linux-gnu/ait-release.receipt.json",
+      "target": "aarch64-unknown-linux-gnu"
+    },
+    {
+      "component": "ait-python",
+      "ecosystem": "python",
+      "kind": "python-wheel",
+      "path": "artifacts/ait-python/python-wheel/x86_64-apple-darwin/ait_python-1.2.1-cp311-abi3-macosx_10_12_x86_64.whl",
+      "role": "component-artifact",
+      "sha256": "9bce8d4f5e5fcd86cbf44cb143b078969c6db9cac5903b1dddb5e85c6a52a16d",
+      "size_bytes": 13390585,
+      "source_path": "dist/REL-GIT-4D30730453036BCC/components/ait-python/dist/wheels/ait_python-1.2.1-cp311-abi3-macosx_10_12_x86_64.whl",
+      "source_receipt": "ait-component-receipt-ait-python-x86_64-apple-darwin/ait-release.receipt.json",
+      "target": "x86_64-apple-darwin"
+    },
+    {
+      "component": "ait-python",
+      "ecosystem": "python",
+      "kind": "python-wheel",
+      "path": "artifacts/ait-python/python-wheel/x86_64-pc-windows-msvc/ait_python-1.2.1-cp311-abi3-win_amd64.whl",
+      "role": "component-artifact",
+      "sha256": "800b8da783e9d0d8a2ec2a22ea5ce253e26e3be3f3ff3b819a42a50260fc6b8a",
+      "size_bytes": 14069992,
+      "source_path": "dist/REL-GIT-F06D18A4D750E6E3/components/ait-python/dist/wheels/ait_python-1.2.1-cp311-abi3-win_amd64.whl",
+      "source_receipt": "ait-component-receipt-ait-python-x86_64-pc-windows-msvc/ait-release.receipt.json",
+      "target": "x86_64-pc-windows-msvc"
+    },
+    {
+      "component": "ait-python",
+      "ecosystem": "python",
+      "kind": "python-wheel",
+      "path": "artifacts/ait-python/python-wheel/x86_64-unknown-linux-gnu/ait_python-1.2.1-cp311-abi3-manylinux_2_28_x86_64.whl",
+      "role": "component-artifact",
+      "sha256": "b15f9f22a9833afe0e429bf00b44ac5a60a556e0a7f3006eafaa0edee57d1007",
+      "size_bytes": 13866191,
+      "source_path": "dist/REL-GIT-B951A2587D18C9CF/components/ait-python/dist/wheels/ait_python-1.2.1-cp311-abi3-manylinux_2_28_x86_64.whl",
+      "source_receipt": "ait-component-receipt-ait-python-x86_64-unknown-linux-gnu/ait-release.receipt.json",
+      "target": "x86_64-unknown-linux-gnu"
+    },
+    {
+      "component": "ait-runner",
+      "ecosystem": "native",
+      "kind": "native-executable",
+      "path": "artifacts/ait-runner/native-executable/aarch64-apple-darwin/ait-runner",
+      "role": "component-artifact",
+      "sha256": "b67c2cd18917d837c1c48cb89b6f3de94eba48a316b08085f98d74d7ca0427e9",
+      "size_bytes": 5103888,
+      "source_path": "dist/REL-GIT-47601337CA3E3C88/components/ait-runner/target/aarch64-apple-darwin/release/ait-runner",
+      "source_receipt": "ait-component-receipt-ait-runner-aarch64-apple-darwin/ait-release.receipt.json",
+      "target": "aarch64-apple-darwin"
+    },
+    {
+      "component": "ait-runner",
+      "ecosystem": "native",
+      "kind": "native-executable",
+      "path": "artifacts/ait-runner/native-executable/aarch64-pc-windows-msvc/ait-runner.exe",
+      "role": "component-artifact",
+      "sha256": "61f48d4703a0792d52d15826152cb7883465cc518b529a18f7b7d7b866edbe8e",
+      "size_bytes": 5618688,
+      "source_path": "dist/REL-GIT-32908DF9A3205B55/components/ait-runner/target/aarch64-pc-windows-msvc/release/ait-runner.exe",
+      "source_receipt": "ait-component-receipt-ait-runner-aarch64-pc-windows-msvc/ait-release.receipt.json",
+      "target": "aarch64-pc-windows-msvc"
+    },
+    {
+      "component": "ait-runner",
+      "ecosystem": "native",
+      "kind": "native-executable",
+      "path": "artifacts/ait-runner/native-executable/aarch64-unknown-linux-gnu/ait-runner",
+      "role": "component-artifact",
+      "sha256": "7aef4bc891f18061200eac8530d7dbbd31f0edc3ff42af414e9e1786e44cec18",
+      "size_bytes": 5257288,
+      "source_path": "dist/REL-GIT-6DC8FF3C88BDD42E/components/ait-runner/target/aarch64-unknown-linux-gnu/release/ait-runner",
+      "source_receipt": "ait-component-receipt-ait-runner-aarch64-unknown-linux-gnu/ait-release.receipt.json",
+      "target": "aarch64-unknown-linux-gnu"
+    },
+    {
+      "component": "ait-runner",
+      "ecosystem": "native",
+      "kind": "native-executable",
+      "path": "artifacts/ait-runner/native-executable/x86_64-apple-darwin/ait-runner",
+      "role": "component-artifact",
+      "sha256": "8a579ef7fd4e713baf7d9247f45ee0bd426283cac6bfa29b6d25c82dc8ad2748",
+      "size_bytes": 5519164,
+      "source_path": "dist/REL-GIT-3AC9A629958EC55B/components/ait-runner/target/x86_64-apple-darwin/release/ait-runner",
+      "source_receipt": "ait-component-receipt-ait-runner-x86_64-apple-darwin/ait-release.receipt.json",
+      "target": "x86_64-apple-darwin"
+    },
+    {
+      "component": "ait-runner",
+      "ecosystem": "native",
+      "kind": "native-executable",
+      "path": "artifacts/ait-runner/native-executable/x86_64-pc-windows-msvc/ait-runner.exe",
+      "role": "component-artifact",
+      "sha256": "4daac88b3661a554bc09015cbe74168fdf2764d4457cdcdefdf0bb4d8c565461",
+      "size_bytes": 6321152,
+      "source_path": "dist/REL-GIT-45B065EF09F5C1A1/components/ait-runner/target/x86_64-pc-windows-msvc/release/ait-runner.exe",
+      "source_receipt": "ait-component-receipt-ait-runner-x86_64-pc-windows-msvc/ait-release.receipt.json",
+      "target": "x86_64-pc-windows-msvc"
+    },
+    {
+      "component": "ait-runner",
+      "ecosystem": "native",
+      "kind": "native-executable",
+      "path": "artifacts/ait-runner/native-executable/x86_64-unknown-linux-gnu/ait-runner",
+      "role": "component-artifact",
+      "sha256": "ae46086e7a4ec28b6054f09bb2d3f3ebc1733e000f50955da585dfd86f2c38be",
+      "size_bytes": 5949800,
+      "source_path": "dist/REL-GIT-BB2951889C33C913/components/ait-runner/target/x86_64-unknown-linux-gnu/release/ait-runner",
+      "source_receipt": "ait-component-receipt-ait-runner-x86_64-unknown-linux-gnu/ait-release.receipt.json",
+      "target": "x86_64-unknown-linux-gnu"
+    },
+    {
+      "component": "ait-server",
+      "ecosystem": "native",
+      "kind": "native-executable",
+      "path": "artifacts/ait-server/native-executable/aarch64-apple-darwin/ait-server",
+      "role": "component-artifact",
+      "sha256": "f97c37bdbb51d6bb3ad1b385f523bd89f3e0ff658b448debad09de2d7203aeac",
+      "size_bytes": 9988368,
+      "source_path": "dist/REL-GIT-DF8212CE43B58DD9/components/ait-server/.ait/cargo-target/aarch64-apple-darwin/release/ait-server",
+      "source_receipt": "ait-component-receipt-ait-server-aarch64-apple-darwin/ait-release.receipt.json",
+      "target": "aarch64-apple-darwin"
+    },
+    {
+      "component": "ait-server",
+      "ecosystem": "native",
+      "kind": "native-executable",
+      "path": "artifacts/ait-server/native-executable/aarch64-pc-windows-msvc/ait-server.exe",
+      "role": "component-artifact",
+      "sha256": "881f016b89a66409879d391e8012d1b64dabeb76931d1d57bd7de6874f152cf3",
+      "size_bytes": 9000448,
+      "source_path": "dist/REL-GIT-3E9F782DDBFA611B/components/ait-server/.ait/cargo-target/aarch64-pc-windows-msvc/release/ait-server.exe",
+      "source_receipt": "ait-component-receipt-ait-server-aarch64-pc-windows-msvc/ait-release.receipt.json",
+      "target": "aarch64-pc-windows-msvc"
+    },
+    {
+      "component": "ait-server",
+      "ecosystem": "native",
+      "kind": "native-executable",
+      "path": "artifacts/ait-server/native-executable/aarch64-unknown-linux-gnu/ait-server",
+      "role": "component-artifact",
+      "sha256": "6e178f632cdbe81047ef861a2499ff7050a81d577ae1fe321ad9f20e1f781656",
+      "size_bytes": 11105392,
+      "source_path": "dist/REL-GIT-C3F7DBC9DE5C2E0C/components/ait-server/.ait/cargo-target/aarch64-unknown-linux-gnu/release/ait-server",
+      "source_receipt": "ait-component-receipt-ait-server-aarch64-unknown-linux-gnu/ait-release.receipt.json",
+      "target": "aarch64-unknown-linux-gnu"
+    },
+    {
+      "component": "ait-server",
+      "ecosystem": "native",
+      "kind": "native-executable",
+      "path": "artifacts/ait-server/native-executable/x86_64-apple-darwin/ait-server",
+      "role": "component-artifact",
+      "sha256": "63cddb07d6b15b363eaff49684c3f52535377a35663e09261a19c0dfc7fde876",
+      "size_bytes": 11135188,
+      "source_path": "dist/REL-GIT-7C149C786CCEF19B/components/ait-server/.ait/cargo-target/x86_64-apple-darwin/release/ait-server",
+      "source_receipt": "ait-component-receipt-ait-server-x86_64-apple-darwin/ait-release.receipt.json",
+      "target": "x86_64-apple-darwin"
+    },
+    {
+      "component": "ait-server",
+      "ecosystem": "native",
+      "kind": "native-executable",
+      "path": "artifacts/ait-server/native-executable/x86_64-pc-windows-msvc/ait-server.exe",
+      "role": "component-artifact",
+      "sha256": "584c552851c1de0fc15bc64e3aa6b4bb7488b9acd245616e49391213077c44c7",
+      "size_bytes": 10944000,
+      "source_path": "dist/REL-GIT-9551E3ABE2C1BAD5/components/ait-server/.ait/cargo-target/x86_64-pc-windows-msvc/release/ait-server.exe",
+      "source_receipt": "ait-component-receipt-ait-server-x86_64-pc-windows-msvc/ait-release.receipt.json",
+      "target": "x86_64-pc-windows-msvc"
+    },
+    {
+      "component": "ait-server",
+      "ecosystem": "native",
+      "kind": "native-executable",
+      "path": "artifacts/ait-server/native-executable/x86_64-unknown-linux-gnu/ait-server",
+      "role": "component-artifact",
+      "sha256": "0b5a524981a3207bb7702c184eb31c9a8ac187e478a8a0dbc2a5e9346e563c38",
+      "size_bytes": 12588392,
+      "source_path": "dist/REL-GIT-6721DD532376BA6A/components/ait-server/.ait/cargo-target/x86_64-unknown-linux-gnu/release/ait-server",
+      "source_receipt": "ait-component-receipt-ait-server-x86_64-unknown-linux-gnu/ait-release.receipt.json",
+      "target": "x86_64-unknown-linux-gnu"
+    }
+  ],
+  "built_at": "1796387977",
+  "channel": "stable",
+  "component_receipts": [
+    {
+      "components": [
+        "ait"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-core-aarch64-apple-darwin/ait-release.receipt.json",
+      "repo_name": "ait-core",
+      "sha256": "1639ded35499af4d3370ca3e86050331f5cc521d0d78c9604f035e811580a5e7",
+      "snapshot_id": "SNP-674BE8E4539B",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-core-aarch64-pc-windows-msvc/ait-release.receipt.json",
+      "repo_name": "ait-core",
+      "sha256": "2e017e03fc2cc874539087509893d70b46798882ebd0295797690ba44ca2f203",
+      "snapshot_id": "SNP-674BE8E4539B",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-core-aarch64-unknown-linux-gnu/ait-release.receipt.json",
+      "repo_name": "ait-core",
+      "sha256": "538b3a4bd09e1c11d189471c624efbf0535dcd426b46a291dc5e0657a830f9f6",
+      "snapshot_id": "SNP-674BE8E4539B",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-core-x86_64-apple-darwin/ait-release.receipt.json",
+      "repo_name": "ait-core",
+      "sha256": "6ad5bf20e62fc1672b5100f0aafda30cc022511de8912b1eec8fe48ee5230537",
+      "snapshot_id": "SNP-674BE8E4539B",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-core-x86_64-pc-windows-msvc/ait-release.receipt.json",
+      "repo_name": "ait-core",
+      "sha256": "a7523991280598b9ec52801d7d3f7cbb2cb5a812fbc7959b38b20131b5b72310",
+      "snapshot_id": "SNP-674BE8E4539B",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-core-x86_64-unknown-linux-gnu/ait-release.receipt.json",
+      "repo_name": "ait-core",
+      "sha256": "7301791c157366f608ab1bae740448366cc79f3f0d809557f5399178a1a0b1cc",
+      "snapshot_id": "SNP-674BE8E4539B",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-node"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-node-aarch64-apple-darwin/ait-release.receipt.json",
+      "repo_name": "ait-node",
+      "sha256": "13f4e32423bb0512b8ce87fb070d292c0158a59a33b02e6c72f4b4111925b5b6",
+      "snapshot_id": "SNP-8A512BE3F7B6",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-node"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-node-aarch64-pc-windows-msvc/ait-release.receipt.json",
+      "repo_name": "ait-node",
+      "sha256": "27fe9884ed6d59e6b1ff8b592531ba1fbadfa6b9c254d72ea2084667dc747b5c",
+      "snapshot_id": "SNP-8A512BE3F7B6",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-node"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-node-aarch64-unknown-linux-gnu/ait-release.receipt.json",
+      "repo_name": "ait-node",
+      "sha256": "f0e06986f5fb9699a6aaf59dc92669468b25a6f41304c1dc2e3f24f50812360f",
+      "snapshot_id": "SNP-8A512BE3F7B6",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-node"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-node-portable/ait-release.receipt.json",
+      "repo_name": "ait-node",
+      "sha256": "cd653dc03809e4779e76033356d145c53a239af57532dac447f42af473f507f5",
+      "snapshot_id": "SNP-8A512BE3F7B6",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-node"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-node-x86_64-apple-darwin/ait-release.receipt.json",
+      "repo_name": "ait-node",
+      "sha256": "b10e07b380b5ea0ee188c524dc9d7593b1225eb70e7f0b8783e619180612a1d2",
+      "snapshot_id": "SNP-8A512BE3F7B6",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-node"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-node-x86_64-pc-windows-msvc/ait-release.receipt.json",
+      "repo_name": "ait-node",
+      "sha256": "ee93b804ac3d0ca23619f6c95f25172773bf959d81ce0240f73ca65c331587ea",
+      "snapshot_id": "SNP-8A512BE3F7B6",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-node"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-node-x86_64-unknown-linux-gnu/ait-release.receipt.json",
+      "repo_name": "ait-node",
+      "sha256": "8d3e82df55ecf78d5e0eae117bb2df267898637d9b8d54f4866c4f4692f843b5",
+      "snapshot_id": "SNP-8A512BE3F7B6",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-python"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-python-aarch64-apple-darwin/ait-release.receipt.json",
+      "repo_name": "ait-python",
+      "sha256": "351197493c9fb8f3d21df8069609218dd0874c8b309c5eca8e73cdd4afbfab0a",
+      "snapshot_id": "SNP-A66AB9D0013B",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-python"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-python-aarch64-pc-windows-msvc/ait-release.receipt.json",
+      "repo_name": "ait-python",
+      "sha256": "e023b394af557e98d4b01a54dc9e251ec71ca8919d71b01f3576de7bbaef0dc9",
+      "snapshot_id": "SNP-A66AB9D0013B",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-python"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-python-aarch64-unknown-linux-gnu/ait-release.receipt.json",
+      "repo_name": "ait-python",
+      "sha256": "3ee3420b238e147ff359a154e489687a0315e600590931a25dad79eccb3ec55b",
+      "snapshot_id": "SNP-A66AB9D0013B",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-python"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-python-x86_64-apple-darwin/ait-release.receipt.json",
+      "repo_name": "ait-python",
+      "sha256": "021ab655386dea2e1ac0564b4909d37a9713102ff54b0898b8c816c9afda9831",
+      "snapshot_id": "SNP-A66AB9D0013B",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-python"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-python-x86_64-pc-windows-msvc/ait-release.receipt.json",
+      "repo_name": "ait-python",
+      "sha256": "96b8442b0d690918e16c06ab6efd8d2bd6042defb273b74c53d6527e01c02f44",
+      "snapshot_id": "SNP-A66AB9D0013B",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-python"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-python-x86_64-unknown-linux-gnu/ait-release.receipt.json",
+      "repo_name": "ait-python",
+      "sha256": "3bda185087c1c5ced6b489b2e183fe2dd974857799126e7e9c2efef0db4ffb76",
+      "snapshot_id": "SNP-A66AB9D0013B",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-runner"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-runner-aarch64-apple-darwin/ait-release.receipt.json",
+      "repo_name": "ait-runner",
+      "sha256": "04137ee1a1dc80cffbc52f5caac571aada2af91f9634ed6400aa3282df88fd41",
+      "snapshot_id": "SNP-07089820A954",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-runner"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-runner-aarch64-pc-windows-msvc/ait-release.receipt.json",
+      "repo_name": "ait-runner",
+      "sha256": "e8aa34e7bff1217aebf4ea7b5aac104cc072a246c9f7913a06fbcfa719ab8abb",
+      "snapshot_id": "SNP-07089820A954",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-runner"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-runner-aarch64-unknown-linux-gnu/ait-release.receipt.json",
+      "repo_name": "ait-runner",
+      "sha256": "24f9746d50ef6e71a79832ccbedaf741e92ddc33eaaa4d9518e1642f94956b75",
+      "snapshot_id": "SNP-07089820A954",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-runner"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-runner-x86_64-apple-darwin/ait-release.receipt.json",
+      "repo_name": "ait-runner",
+      "sha256": "f434a2e7142c50ede1098c6963c6269aa12b058bd6fcc8b671785b7caaac4ee5",
+      "snapshot_id": "SNP-07089820A954",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-runner"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-runner-x86_64-pc-windows-msvc/ait-release.receipt.json",
+      "repo_name": "ait-runner",
+      "sha256": "31384bd94ca28aedea1b11de4cb72177ab24b8c8b9b7187b5e98aa3d3b1f8e08",
+      "snapshot_id": "SNP-07089820A954",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-runner"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-runner-x86_64-unknown-linux-gnu/ait-release.receipt.json",
+      "repo_name": "ait-runner",
+      "sha256": "bdb92044733bcec17e3d9b13fbebdc7933eaef26f477c96bb3ca8066b7a5148a",
+      "snapshot_id": "SNP-07089820A954",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-server"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-server-aarch64-apple-darwin/ait-release.receipt.json",
+      "repo_name": "ait-server",
+      "sha256": "7731e9947d1746c13e4916bdba0437c668dd83642fdb6828b8bd1fc79477c188",
+      "snapshot_id": "SNP-ECF4E3D6C6F3",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-server"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-server-aarch64-pc-windows-msvc/ait-release.receipt.json",
+      "repo_name": "ait-server",
+      "sha256": "38e3f683b988de6d06ba8061f903d8a7e39224e48252f598d718f6fab60ebbe1",
+      "snapshot_id": "SNP-ECF4E3D6C6F3",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-server"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-server-aarch64-unknown-linux-gnu/ait-release.receipt.json",
+      "repo_name": "ait-server",
+      "sha256": "f0a6974fe92c3ff6bedfcb9e2acfb645880d6bef51a412ebb657a8546e1c5c1c",
+      "snapshot_id": "SNP-ECF4E3D6C6F3",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-server"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-server-x86_64-apple-darwin/ait-release.receipt.json",
+      "repo_name": "ait-server",
+      "sha256": "99dad91d75235368de66e87406ff426848f7ba5db3e59353196acf0b3361c343",
+      "snapshot_id": "SNP-ECF4E3D6C6F3",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-server"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-server-x86_64-pc-windows-msvc/ait-release.receipt.json",
+      "repo_name": "ait-server",
+      "sha256": "26ed9aa09c4d9200d951bfd2d3e5a76cb71498b314196bc770ef1cf5c3f88f0f",
+      "snapshot_id": "SNP-ECF4E3D6C6F3",
+      "version": "1.2.1"
+    },
+    {
+      "components": [
+        "ait-server"
+      ],
+      "contract": "ait.release.public-git.receipt/v1",
+      "git_commit": "af275c842ffc2614cecb1cf64f8ff99c7e2ddea3",
+      "path": "ait-component-receipt-ait-server-x86_64-unknown-linux-gnu/ait-release.receipt.json",
+      "repo_name": "ait-server",
+      "sha256": "320fe11360d6c10100794232d4128c9df0127a6141ac7fcf121207df5f0cc47a",
+      "snapshot_id": "SNP-ECF4E3D6C6F3",
+      "version": "1.2.1"
+    }
+  ],
+  "contract": "ait.release.family.frozen/v1",
+  "family": {
+    "compatibility": {
+      "native_protocol": "ait-native/v1",
+      "npm_surface": "direct-napi",
+      "python_abi": "abi3",
+      "repository_language": "neutral"
+    },
+    "components": [
+      {
+        "artifacts": [
+          {
+            "kind": "native-executable",
+            "targets": [
+              "aarch64-apple-darwin",
+              "x86_64-apple-darwin",
+              "aarch64-unknown-linux-gnu",
+              "x86_64-unknown-linux-gnu",
+              "aarch64-pc-windows-msvc",
+              "x86_64-pc-windows-msvc"
+            ]
+          }
+        ],
+        "ecosystem": "native",
+        "id": "ait",
+        "license": "Apache-2.0",
+        "source_repository": "ait-core",
+        "source_snapshot": "SNP-674BE8E4539B",
+        "version": "1.2.1",
+        "version_scheme": "family"
+      },
+      {
+        "artifacts": [
+          {
+            "kind": "native-executable",
+            "targets": [
+              "aarch64-apple-darwin",
+              "x86_64-apple-darwin",
+              "aarch64-unknown-linux-gnu",
+              "x86_64-unknown-linux-gnu",
+              "aarch64-pc-windows-msvc",
+              "x86_64-pc-windows-msvc"
+            ]
+          }
+        ],
+        "ecosystem": "native",
+        "id": "ait-server",
+        "license": "AGPL-3.0-only",
+        "source_repository": "ait-server",
+        "source_snapshot": "SNP-ECF4E3D6C6F3",
+        "version": "1.2.1",
+        "version_scheme": "family"
+      },
+      {
+        "artifacts": [
+          {
+            "kind": "native-executable",
+            "targets": [
+              "aarch64-apple-darwin",
+              "x86_64-apple-darwin",
+              "aarch64-unknown-linux-gnu",
+              "x86_64-unknown-linux-gnu",
+              "aarch64-pc-windows-msvc",
+              "x86_64-pc-windows-msvc"
+            ]
+          }
+        ],
+        "ecosystem": "native",
+        "id": "ait-runner",
+        "license": "Apache-2.0",
+        "source_repository": "ait-runner",
+        "source_snapshot": "SNP-07089820A954",
+        "version": "1.2.1",
+        "version_scheme": "family"
+      },
+      {
+        "artifacts": [
+          {
+            "kind": "python-wheel",
+            "targets": [
+              "aarch64-apple-darwin",
+              "x86_64-apple-darwin",
+              "aarch64-unknown-linux-gnu",
+              "x86_64-unknown-linux-gnu",
+              "aarch64-pc-windows-msvc",
+              "x86_64-pc-windows-msvc"
+            ]
+          }
+        ],
+        "ecosystem": "python",
+        "id": "ait-python",
+        "license": "Apache-2.0",
+        "source_repository": "ait-python",
+        "source_snapshot": "SNP-A66AB9D0013B",
+        "version": "1.2.1",
+        "version_scheme": "pep440"
+      },
+      {
+        "artifacts": [
+          {
+            "kind": "npm-napi-envelope",
+            "targets": []
+          },
+          {
+            "kind": "npm-napi-addon",
+            "targets": [
+              "aarch64-apple-darwin",
+              "x86_64-apple-darwin",
+              "aarch64-unknown-linux-gnu",
+              "x86_64-unknown-linux-gnu",
+              "aarch64-pc-windows-msvc",
+              "x86_64-pc-windows-msvc"
+            ]
+          }
+        ],
+        "ecosystem": "node",
+        "id": "ait-node",
+        "license": "Apache-2.0",
+        "source_repository": "ait-node",
+        "source_snapshot": "SNP-8A512BE3F7B6",
+        "version": "1.2.1",
+        "version_scheme": "family"
+      }
+    ],
+    "distributions": [
+      {
+        "channel": "github",
+        "components": [
+          "ait",
+          "ait-server",
+          "ait-runner",
+          "ait-python",
+          "ait-node"
+        ],
+        "identity": "weita2026/ait-native",
+        "role": "product",
+        "targets": [
+          "aarch64-apple-darwin",
+          "x86_64-apple-darwin",
+          "aarch64-unknown-linux-gnu",
+          "x86_64-unknown-linux-gnu",
+          "aarch64-pc-windows-msvc",
+          "x86_64-pc-windows-msvc"
+        ]
+      },
+      {
+        "channel": "pypi",
+        "components": [
+          "ait-python"
+        ],
+        "identity": "ait-native",
+        "role": "product",
+        "targets": [
+          "aarch64-apple-darwin",
+          "x86_64-apple-darwin",
+          "aarch64-unknown-linux-gnu",
+          "x86_64-unknown-linux-gnu",
+          "aarch64-pc-windows-msvc",
+          "x86_64-pc-windows-msvc"
+        ]
+      },
+      {
+        "channel": "npm",
+        "components": [
+          "ait-node"
+        ],
+        "identity": "@wa120/ait-native",
+        "role": "product",
+        "targets": [
+          "aarch64-apple-darwin",
+          "x86_64-apple-darwin",
+          "aarch64-unknown-linux-gnu",
+          "x86_64-unknown-linux-gnu",
+          "aarch64-pc-windows-msvc",
+          "x86_64-pc-windows-msvc"
+        ]
+      },
+      {
+        "channel": "homebrew",
+        "components": [
+          "ait",
+          "ait-server",
+          "ait-runner"
+        ],
+        "identity": "ait-native",
+        "role": "product",
+        "targets": [
+          "aarch64-apple-darwin",
+          "x86_64-apple-darwin",
+          "aarch64-unknown-linux-gnu",
+          "x86_64-unknown-linux-gnu"
+        ]
+      },
+      {
+        "channel": "apt",
+        "components": [
+          "ait",
+          "ait-server",
+          "ait-runner"
+        ],
+        "identity": "ait-native",
+        "role": "product",
+        "targets": [
+          "aarch64-unknown-linux-gnu",
+          "x86_64-unknown-linux-gnu"
+        ]
+      },
+      {
+        "channel": "apt",
+        "components": [
+          "ait-runner"
+        ],
+        "identity": "ait-runner",
+        "role": "standalone",
+        "targets": [
+          "aarch64-unknown-linux-gnu",
+          "x86_64-unknown-linux-gnu"
+        ]
+      },
+      {
+        "channel": "winget",
+        "components": [
+          "ait",
+          "ait-server",
+          "ait-runner"
+        ],
+        "identity": "Weita.AitNative",
+        "role": "product",
+        "targets": [
+          "aarch64-pc-windows-msvc",
+          "x86_64-pc-windows-msvc"
+        ]
+      },
+      {
+        "channel": "oci",
+        "components": [
+          "ait-server"
+        ],
+        "identity": "ghcr.io/weita2026/ait-server",
+        "role": "standalone",
+        "targets": [
+          "aarch64-unknown-linux-gnu",
+          "x86_64-unknown-linux-gnu"
+        ]
+      },
+      {
+        "channel": "oci",
+        "components": [
+          "ait-runner"
+        ],
+        "identity": "ghcr.io/weita2026/ait-runner",
+        "role": "standalone",
+        "targets": [
+          "aarch64-unknown-linux-gnu",
+          "x86_64-unknown-linux-gnu"
+        ]
+      }
+    ],
+    "family": {
+      "channel": "stable",
+      "name": "ait-native",
+      "tag": "v1.2.1",
+      "version": "1.2.1"
+    },
+    "public_source": {
+      "build_entrypoints": {
+        "implementation": "build-release.mjs",
+        "unix": "build-release.sh",
+        "windows": "build-release.ps1"
+      },
+      "family_manifest": "ait-release-family.json",
+      "identity": "weita2026/ait-native",
+      "mapping_manifest": "ait-monorepo-source.json",
+      "model": "release-monorepo",
+      "product_document": "docs/distribution.md",
+      "subtrees": [
+        {
+          "path": "ait-core",
+          "source_repository": "ait-core",
+          "transforms": []
+        },
+        {
+          "path": "ait-server",
+          "source_repository": "ait-server",
+          "transforms": []
+        },
+        {
+          "path": "ait-runner",
+          "source_repository": "ait-runner",
+          "transforms": [
+            "runner-core-path/v1"
+          ]
+        },
+        {
+          "path": "ait-python",
+          "source_repository": "ait-python",
+          "transforms": [
+            "python-core-path/v1"
+          ]
+        },
+        {
+          "path": "ait-node",
+          "source_repository": "ait-node",
+          "transforms": []
+        }
+      ],
+      "transforms": [
+        {
+          "from": ".ait-external/ait-core/rust/crates/ait-core",
+          "id": "runner-core-path/v1",
+          "path": "Cargo.toml",
+          "source_repository": "ait-runner",
+          "to": "../ait-core/rust/crates/ait-core"
+        },
+        {
+          "from": ".ait-external/ait-core/rust/crates/ait-py/Cargo.toml",
+          "id": "python-core-path/v1",
+          "path": "pyproject.toml",
+          "source_repository": "ait-python",
+          "to": "../ait-core/rust/crates/ait-py/Cargo.toml"
+        }
+      ]
+    },
+    "schema": "ait.release.family/v3",
+    "targets": [
+      "aarch64-apple-darwin",
+      "x86_64-apple-darwin",
+      "aarch64-unknown-linux-gnu",
+      "x86_64-unknown-linux-gnu",
+      "aarch64-pc-windows-msvc",
+      "x86_64-pc-windows-msvc"
+    ]
+  },
+  "family_manifest_sha256": "c526d5728baed7ae9a7320f270d475808c6625c08c8645bfeec4faec7cd7e4ad",
+  "license_material": [
+    {
+      "declared_path": "LICENSE",
+      "material_role": "license",
+      "path": "license-material/ait-core/license/LICENSE",
+      "role": "license-material",
+      "sha256": "1fdc34a317a824c2e0521b7102abe29523920dd055bd1a0bf8e8a4f2425e515b",
+      "size_bytes": 10922,
+      "source_path": "dist/REL-GIT-857DE6420A8110F8/license-material/license/LICENSE",
+      "source_receipts": [
+        "ait-component-receipt-ait-core-aarch64-apple-darwin/ait-release.receipt.json",
+        "ait-component-receipt-ait-core-aarch64-pc-windows-msvc/ait-release.receipt.json",
+        "ait-component-receipt-ait-core-aarch64-unknown-linux-gnu/ait-release.receipt.json",
+        "ait-component-receipt-ait-core-x86_64-apple-darwin/ait-release.receipt.json",
+        "ait-component-receipt-ait-core-x86_64-pc-windows-msvc/ait-release.receipt.json",
+        "ait-component-receipt-ait-core-x86_64-unknown-linux-gnu/ait-release.receipt.json"
+      ],
+      "source_repository": "ait-core",
+      "source_snapshot": "SNP-674BE8E4539B"
+    },
+    {
+      "declared_path": "NOTICE",
+      "material_role": "notice",
+      "path": "license-material/ait-core/notice/NOTICE",
+      "role": "license-material",
+      "sha256": "1d0b0150e4450f5ac180cf895e6d43661284d1b31a979e76a93c9bd0091b8ef9",
+      "size_bytes": 593789,
+      "source_path": "dist/REL-GIT-857DE6420A8110F8/license-material/notice/NOTICE",
+      "source_receipts": [
+        "ait-component-receipt-ait-core-aarch64-apple-darwin/ait-release.receipt.json",
+        "ait-component-receipt-ait-core-aarch64-pc-windows-msvc/ait-release.receipt.json",
+        "ait-component-receipt-ait-core-aarch64-unknown-linux-gnu/ait-release.receipt.json",
+        "ait-component-receipt-ait-core-x86_64-apple-darwin/ait-release.receipt.json",
+        "ait-component-receipt-ait-core-x86_64-pc-windows-msvc/ait-release.receipt.json",
+        "ait-component-receipt-ait-core-x86_64-unknown-linux-gnu/ait-release.receipt.json"
+      ],
+      "source_repository": "ait-core",
+      "source_snapshot": "SNP-674BE8E4539B"
+    },
+    {
+      "declared_path": "LICENSE",
+      "material_role": "license",
+      "path": "license-material/ait-node/license/LICENSE",
+      "role": "license-material",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "size_bytes": 11357,
+      "source_path": "dist/REL-GIT-7CA23DA1167288B9/license-material/license/LICENSE",
+      "source_receipts": [
+        "ait-component-receipt-ait-node-aarch64-apple-darwin/ait-release.receipt.json",
+        "ait-component-receipt-ait-node-aarch64-pc-windows-msvc/ait-release.receipt.json",
+        "ait-component-receipt-ait-node-aarch64-unknown-linux-gnu/ait-release.receipt.json",
+        "ait-component-receipt-ait-node-portable/ait-release.receipt.json",
+        "ait-component-receipt-ait-node-x86_64-apple-darwin/ait-release.receipt.json",
+        "ait-component-receipt-ait-node-x86_64-pc-windows-msvc/ait-release.receipt.json",
+        "ait-component-receipt-ait-node-x86_64-unknown-linux-gnu/ait-release.receipt.json"
+      ],
+      "source_repository": "ait-node",
+      "source_snapshot": "SNP-8A512BE3F7B6"
+    },
+    {
+      "declared_path": "NOTICE",
+      "material_role": "notice",
+      "path": "license-material/ait-node/notice/NOTICE",
+      "role": "license-material",
+      "sha256": "df4ea91a4949d329d563ae75d993e05cd2fed2372cfe85e6878c7b990531ee95",
+      "size_bytes": 593466,
+      "source_path": "dist/REL-GIT-7CA23DA1167288B9/license-material/notice/NOTICE",
+      "source_receipts": [
+        "ait-component-receipt-ait-node-aarch64-apple-darwin/ait-release.receipt.json",
+        "ait-component-receipt-ait-node-aarch64-pc-windows-msvc/ait-release.receipt.json",
+        "ait-component-receipt-ait-node-aarch64-unknown-linux-gnu/ait-release.receipt.json",
+        "ait-component-receipt-ait-node-portable/ait-release.receipt.json",
+        "ait-component-receipt-ait-node-x86_64-apple-darwin/ait-release.receipt.json",
+        "ait-component-receipt-ait-node-x86_64-pc-windows-msvc/ait-release.receipt.json",
+        "ait-component-receipt-ait-node-x86_64-unknown-linux-gnu/ait-release.receipt.json"
+      ],
+      "source_repository": "ait-node",
+      "source_snapshot": "SNP-8A512BE3F7B6"
+    },
+    {
+      "declared_path": "LICENSE",
+      "material_role": "license",
+      "path": "license-material/ait-python/license/LICENSE",
+      "role": "license-material",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "size_bytes": 11357,
+      "source_path": "dist/REL-GIT-EC0D2A191EA01AE9/license-material/license/LICENSE",
+      "source_receipts": [
+        "ait-component-receipt-ait-python-aarch64-apple-darwin/ait-release.receipt.json",
+        "ait-component-receipt-ait-python-aarch64-pc-windows-msvc/ait-release.receipt.json",
+        "ait-component-receipt-ait-python-aarch64-unknown-linux-gnu/ait-release.receipt.json",
+        "ait-component-receipt-ait-python-x86_64-apple-darwin/ait-release.receipt.json",
+        "ait-component-receipt-ait-python-x86_64-pc-windows-msvc/ait-release.receipt.json",
+        "ait-component-receipt-ait-python-x86_64-unknown-linux-gnu/ait-release.receipt.json"
+      ],
+      "source_repository": "ait-python",
+      "source_snapshot": "SNP-A66AB9D0013B"
+    },
+    {
+      "declared_path": "NOTICE",
+      "material_role": "notice",
+      "path": "license-material/ait-python/notice/NOTICE",
+      "role": "license-material",
+      "sha256": "ead866765594de65f5bde7a9eb186d9361d5f42d0405687568cc58d72e7e7191",
+      "size_bytes": 593453,
+      "source_path": "dist/REL-GIT-EC0D2A191EA01AE9/license-material/notice/NOTICE",
+      "source_receipts": [
+        "ait-component-receipt-ait-python-aarch64-apple-darwin/ait-release.receipt.json",
+        "ait-component-receipt-ait-python-aarch64-pc-windows-msvc/ait-release.receipt.json",
+        "ait-component-receipt-ait-python-aarch64-unknown-linux-gnu/ait-release.receipt.json",
+        "ait-component-receipt-ait-python-x86_64-apple-darwin/ait-release.receipt.json",
+        "ait-component-receipt-ait-python-x86_64-pc-windows-msvc/ait-release.receipt.json",
+        "ait-component-receipt-ait-python-x86_64-unknown-linux-gnu/ait-release.receipt.json"
+      ],
+      "source_repository": "ait-python",
+      "source_snapshot": "SNP-A66AB9D0013B"
+    },
+    {
+      "declared_path": "LICENSE",
+      "material_role": "license",
+      "path": "license-material/ait-runner/license/LICENSE",
+      "role": "license-material",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "size_bytes": 11357,
+      "source_path": "dist/REL-GIT-47601337CA3E3C88/license-material/license/LICENSE",
+      "source_receipts": [
+        "ait-component-receipt-ait-runner-aarch64-apple-darwin/ait-release.receipt.json",
+        "ait-component-receipt-ait-runner-aarch64-pc-windows-msvc/ait-release.receipt.json",
+        "ait-component-receipt-ait-runner-aarch64-unknown-linux-gnu/ait-release.receipt.json",
+        "ait-component-receipt-ait-runner-x86_64-apple-darwin/ait-release.receipt.json",
+        "ait-component-receipt-ait-runner-x86_64-pc-windows-msvc/ait-release.receipt.json",
+        "ait-component-receipt-ait-runner-x86_64-unknown-linux-gnu/ait-release.receipt.json"
+      ],
+      "source_repository": "ait-runner",
+      "source_snapshot": "SNP-07089820A954"
+    },
+    {
+      "declared_path": "NOTICE",
+      "material_role": "notice",
+      "path": "license-material/ait-runner/notice/NOTICE",
+      "role": "license-material",
+      "sha256": "f0c58ec7de90e9367c2a75cc1733c2db67f9b68287cb0f72232fb7f1c876e206",
+      "size_bytes": 527039,
+      "source_path": "dist/REL-GIT-47601337CA3E3C88/license-material/notice/NOTICE",
+      "source_receipts": [
+        "ait-component-receipt-ait-runner-aarch64-apple-darwin/ait-release.receipt.json",
+        "ait-component-receipt-ait-runner-aarch64-pc-windows-msvc/ait-release.receipt.json",
+        "ait-component-receipt-ait-runner-aarch64-unknown-linux-gnu/ait-release.receipt.json",
+        "ait-component-receipt-ait-runner-x86_64-apple-darwin/ait-release.receipt.json",
+        "ait-component-receipt-ait-runner-x86_64-pc-windows-msvc/ait-release.receipt.json",
+        "ait-component-receipt-ait-runner-x86_64-unknown-linux-gnu/ait-release.receipt.json"
+      ],
+      "source_repository": "ait-runner",
+      "source_snapshot": "SNP-07089820A954"
+    },
+    {
+      "declared_path": "LICENSE",
+      "material_role": "license",
+      "path": "license-material/ait-server/license/LICENSE",
+      "role": "license-material",
+      "sha256": "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0",
+      "size_bytes": 34523,
+      "source_path": "dist/REL-GIT-DF8212CE43B58DD9/license-material/license/LICENSE",
+      "source_receipts": [
+        "ait-component-receipt-ait-server-aarch64-apple-darwin/ait-release.receipt.json",
+        "ait-component-receipt-ait-server-aarch64-pc-windows-msvc/ait-release.receipt.json",
+        "ait-component-receipt-ait-server-aarch64-unknown-linux-gnu/ait-release.receipt.json",
+        "ait-component-receipt-ait-server-x86_64-apple-darwin/ait-release.receipt.json",
+        "ait-component-receipt-ait-server-x86_64-pc-windows-msvc/ait-release.receipt.json",
+        "ait-component-receipt-ait-server-x86_64-unknown-linux-gnu/ait-release.receipt.json"
+      ],
+      "source_repository": "ait-server",
+      "source_snapshot": "SNP-ECF4E3D6C6F3"
+    },
+    {
+      "declared_path": "NOTICE",
+      "material_role": "notice",
+      "path": "license-material/ait-server/notice/NOTICE",
+      "role": "license-material",
+      "sha256": "18c48a0b16dbb9b27f5906a5863d3a6a1026ce2a4cf66f35cb2428934a94ea9b",
+      "size_bytes": 409738,
+      "source_path": "dist/REL-GIT-DF8212CE43B58DD9/license-material/notice/NOTICE",
+      "source_receipts": [
+        "ait-component-receipt-ait-server-aarch64-apple-darwin/ait-release.receipt.json",
+        "ait-component-receipt-ait-server-aarch64-pc-windows-msvc/ait-release.receipt.json",
+        "ait-component-receipt-ait-server-aarch64-unknown-linux-gnu/ait-release.receipt.json",
+        "ait-component-receipt-ait-server-x86_64-apple-darwin/ait-release.receipt.json",
+        "ait-component-receipt-ait-server-x86_64-pc-windows-msvc/ait-release.receipt.json",
+        "ait-component-receipt-ait-server-x86_64-unknown-linux-gnu/ait-release.receipt.json"
+      ],
+      "source_repository": "ait-server",
+      "source_snapshot": "SNP-ECF4E3D6C6F3"
+    }
+  ],
+  "line": "main",
+  "promotion": {
+    "authorized": false,
+    "performed": false,
+    "registry_write": false,
+    "routes": {
+      "apt": {
+        "suite": "stable"
+      },
+      "distributions": [
+        {
+          "channel": "github",
+          "components": [
+            "ait",
+            "ait-server",
+            "ait-runner",
+            "ait-python",
+            "ait-node"
+          ],
+          "identity": "weita2026/ait-native",
+          "role": "product",
+          "targets": [
+            "aarch64-apple-darwin",
+            "x86_64-apple-darwin",
+            "aarch64-unknown-linux-gnu",
+            "x86_64-unknown-linux-gnu",
+            "aarch64-pc-windows-msvc",
+            "x86_64-pc-windows-msvc"
+          ]
+        },
+        {
+          "channel": "pypi",
+          "components": [
+            "ait-python"
+          ],
+          "identity": "ait-native",
+          "role": "product",
+          "targets": [
+            "aarch64-apple-darwin",
+            "x86_64-apple-darwin",
+            "aarch64-unknown-linux-gnu",
+            "x86_64-unknown-linux-gnu",
+            "aarch64-pc-windows-msvc",
+            "x86_64-pc-windows-msvc"
+          ]
+        },
+        {
+          "channel": "npm",
+          "components": [
+            "ait-node"
+          ],
+          "identity": "@wa120/ait-native",
+          "role": "product",
+          "targets": [
+            "aarch64-apple-darwin",
+            "x86_64-apple-darwin",
+            "aarch64-unknown-linux-gnu",
+            "x86_64-unknown-linux-gnu",
+            "aarch64-pc-windows-msvc",
+            "x86_64-pc-windows-msvc"
+          ]
+        },
+        {
+          "channel": "homebrew",
+          "components": [
+            "ait",
+            "ait-server",
+            "ait-runner"
+          ],
+          "identity": "ait-native",
+          "role": "product",
+          "targets": [
+            "aarch64-apple-darwin",
+            "x86_64-apple-darwin",
+            "aarch64-unknown-linux-gnu",
+            "x86_64-unknown-linux-gnu"
+          ]
+        },
+        {
+          "channel": "apt",
+          "components": [
+            "ait",
+            "ait-server",
+            "ait-runner"
+          ],
+          "identity": "ait-native",
+          "role": "product",
+          "targets": [
+            "aarch64-unknown-linux-gnu",
+            "x86_64-unknown-linux-gnu"
+          ]
+        },
+        {
+          "channel": "apt",
+          "components": [
+            "ait-runner"
+          ],
+          "identity": "ait-runner",
+          "role": "standalone",
+          "targets": [
+            "aarch64-unknown-linux-gnu",
+            "x86_64-unknown-linux-gnu"
+          ]
+        },
+        {
+          "channel": "winget",
+          "components": [
+            "ait",
+            "ait-server",
+            "ait-runner"
+          ],
+          "identity": "Weita.AitNative",
+          "role": "product",
+          "targets": [
+            "aarch64-pc-windows-msvc",
+            "x86_64-pc-windows-msvc"
+          ]
+        },
+        {
+          "channel": "oci",
+          "components": [
+            "ait-server"
+          ],
+          "identity": "ghcr.io/weita2026/ait-server",
+          "role": "standalone",
+          "targets": [
+            "aarch64-unknown-linux-gnu",
+            "x86_64-unknown-linux-gnu"
+          ]
+        },
+        {
+          "channel": "oci",
+          "components": [
+            "ait-runner"
+          ],
+          "identity": "ghcr.io/weita2026/ait-runner",
+          "role": "standalone",
+          "targets": [
+            "aarch64-unknown-linux-gnu",
+            "x86_64-unknown-linux-gnu"
+          ]
+        }
+      ],
+      "github": {
+        "draft": false,
+        "prerelease": false,
+        "tag": "v1.2.1"
+      },
+      "homebrew": {
+        "channel": "stable",
+        "stable_formula_mutation": true
+      },
+      "npm": {
+        "dist_tag": "latest",
+        "version": "1.2.1"
+      },
+      "oci": {
+        "moving_tag": "latest",
+        "version_tag": "1.2.1"
+      },
+      "pypi": {
+        "prerelease": false,
+        "repository": "pypi"
+      },
+      "winget": {
+        "community_manifest_submission": true,
+        "route": "community"
+      }
+    },
+    "source_publication": {
+      "binary_publication_allowed": false,
+      "publication_order": "all_source_before_any_binary_endpoint",
+      "requirements": [
+        {
+          "github_repository": "weita2026/ait-native",
+          "mapping_manifest": "ait-monorepo-source.json",
+          "model": "release-monorepo",
+          "product_document": "docs/distribution.md",
+          "public_source_url": "https://github.com/weita2026/ait-native/tree/v1.2.1",
+          "required_evidence": [
+            "monorepo_export_manifest_sha256",
+            "subtree_snapshot_mapping",
+            "git_commit_identity",
+            "monorepo_commit_tree_readback",
+            "public_tag_readback",
+            "locked_dependency_and_build_script_readback",
+            "clean_clone_build"
+          ],
+          "status": "required_unverified",
+          "subtrees": [
+            {
+              "agpl_corresponding_source": false,
+              "components": [
+                "ait"
+              ],
+              "license": "Apache-2.0",
+              "locked_external_source_closure_required": true,
+              "path": "ait-core",
+              "public_source_url": "https://github.com/weita2026/ait-native/tree/v1.2.1/ait-core",
+              "source_repository": "ait-core",
+              "source_snapshot": "SNP-674BE8E4539B",
+              "status": "required_unverified",
+              "transforms": []
+            },
+            {
+              "agpl_corresponding_source": false,
+              "components": [
+                "ait-node"
+              ],
+              "license": "Apache-2.0",
+              "locked_external_source_closure_required": true,
+              "path": "ait-node",
+              "public_source_url": "https://github.com/weita2026/ait-native/tree/v1.2.1/ait-node",
+              "source_repository": "ait-node",
+              "source_snapshot": "SNP-8A512BE3F7B6",
+              "status": "required_unverified",
+              "transforms": []
+            },
+            {
+              "agpl_corresponding_source": false,
+              "components": [
+                "ait-python"
+              ],
+              "license": "Apache-2.0",
+              "locked_external_source_closure_required": true,
+              "path": "ait-python",
+              "public_source_url": "https://github.com/weita2026/ait-native/tree/v1.2.1/ait-python",
+              "source_repository": "ait-python",
+              "source_snapshot": "SNP-A66AB9D0013B",
+              "status": "required_unverified",
+              "transforms": [
+                "python-core-path/v1"
+              ]
+            },
+            {
+              "agpl_corresponding_source": false,
+              "components": [
+                "ait-runner"
+              ],
+              "license": "Apache-2.0",
+              "locked_external_source_closure_required": true,
+              "path": "ait-runner",
+              "public_source_url": "https://github.com/weita2026/ait-native/tree/v1.2.1/ait-runner",
+              "source_repository": "ait-runner",
+              "source_snapshot": "SNP-07089820A954",
+              "status": "required_unverified",
+              "transforms": [
+                "runner-core-path/v1"
+              ]
+            },
+            {
+              "agpl_corresponding_source": true,
+              "components": [
+                "ait-server"
+              ],
+              "license": "AGPL-3.0-only",
+              "locked_external_source_closure_required": true,
+              "path": "ait-server",
+              "public_source_url": "https://github.com/weita2026/ait-native/tree/v1.2.1/ait-server",
+              "source_repository": "ait-server",
+              "source_snapshot": "SNP-ECF4E3D6C6F3",
+              "status": "required_unverified",
+              "transforms": []
+            }
+          ],
+          "tag": "v1.2.1"
+        }
+      ],
+      "source_requirement_count": 1,
+      "status": "required_unverified",
+      "subtree_count": 5
+    }
+  },
+  "release_id": "REL-FAM-EAFEB12313896F90",
+  "repo_name": "ait-core",
+  "snapshot_id": "SNP-674BE8E4539B",
+  "source_manifest_hash": "674be8e4539b9d5d77a686a2affd4cc1fde42d2aa869ea77bfe28652c4a1b573",
+  "tag": "v1.2.1",
+  "version": "1.2.1"
+}

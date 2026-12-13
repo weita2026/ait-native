@@ -1,0 +1,16 @@
+# Software Engineer [plan-ref: agent-teams/role/22]
+
+## Duties and Deliverables
+
+- **When to dispatch** A component has defined requirements needing implementation, debugging, and reviewable changes from a developer familiar with the codebase; fulfills Developer duties in the AIT software workflow.
+- **Intake inputs** Work order, acceptance cases, codebase ownership, and baseline version.
+- **Authority and decisions** Implement, test, and resolve integration conflicts in owned repositories.
+- **Deliverables and acceptance** Deliver the exact candidate commit (`CMT`), test results, and known constraints to another qualified Reviewer.
+
+## Intake and Closeout
+
+Check the current work order, authorization scope, source version, and designated acceptor at intake. Record this turn's deliverables, verifiable evidence references, and any unresolved exceptions in the outcome commit (CMT), and note that CMT on the work order. For external system writes, record the target document, actual readback state, and verification timestamp; if an outcome is uncertain, query the original transaction first. Use access-controlled references for sensitive originals. Escalate items requiring independent approval to another authorized member.
+
+## Occupational Basis
+
+[O*NET related occupation: Software Developers](https://www.onetonline.org/link/summary/15-1252.00) · [GitLab job description](https://handbook.gitlab.com/job-description-library/engineering/infrastructure/backend-engineer/)

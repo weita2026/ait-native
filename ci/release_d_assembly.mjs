@@ -1,0 +1,230 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createReadStream, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import { fileURLToPath } from "node:url";
+
+const authorityPath = fileURLToPath(new URL("./release_d_assembly_123.json", import.meta.url));
+const json = file => JSON.parse(readFileSync(file, "utf8"));
+const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+const hex = value => /^[a-f0-9]{64}$/.test(value ?? "");
+const git = value => /^[a-f0-9]{40}$/.test(value ?? "");
+const gh = (endpoint, pages = false) => JSON.parse(execFileSync("gh",
+  ["api", ...(pages ? ["--paginate", "--slurp"] : []), endpoint],
+  { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }));
+
+export function assemblyAuthority() {
+  return { ...json(authorityPath), sha256: digest(readFileSync(authorityPath)) };
+}
+
+export function verifyPredecessor(authority, run, jobs, artifacts) {
+  const { repository, workflow, product, predecessor } = authority;
+  assert(run.id === predecessor.run && run.run_attempt === predecessor.attempt &&
+    run.repository?.full_name === repository && run.head_repository?.id === run.repository.id &&
+    run.path === `.github/workflows/${workflow}` && run.head_branch === "main" && run.head_sha === product &&
+    run.event === "workflow_dispatch" && run.status === "completed" && run.conclusion === "failure",
+  "assembly recovery requires the original failed Gate D attempt");
+  const failed = jobs.filter(job => job.conclusion !== "success");
+  assert(jobs.length === 35 && new Set(jobs.map(job => job.id)).size === jobs.length &&
+    jobs.every(job => job.status === "completed" && job.run_id === run.id &&
+      job.run_attempt === run.run_attempt && job.head_sha === product) &&
+    failed.length === 1 && failed[0].id === predecessor.failed_job &&
+    failed[0].name === "Admit and freeze the internal family dossier" && failed[0].conclusion === "failure",
+  "assembly recovery only accepts the original family job failure");
+  assert.deepEqual(failed[0].steps.filter(step => step.conclusion === "failure")
+    .map(step => [step.number, step.name]), [[10, "Verify receipt inventory and freeze the family"]],
+  "the original job did not fail solely at family assembly");
+  assert.deepEqual(jobs.filter(job => job.conclusion === "success").map(job => job.name).sort(),
+    predecessor.successful_jobs, "the original producer job set changed");
+  assert(artifacts.length === authority.artifacts.length && artifacts.every(artifact =>
+    artifact.expired === false && artifact.workflow_run?.id === run.id &&
+    artifact.workflow_run.repository_id === run.repository.id && artifact.workflow_run.head_repository_id === run.repository.id &&
+    artifact.workflow_run.head_branch === "main" && artifact.workflow_run.head_sha === product),
+  "the original GitHub artifact set is incomplete or belongs to another run");
+  assert.deepEqual(artifacts.map(({ id, name, digest: sha }) => ({ id, name, digest: sha }))
+    .sort((left, right) => left.id - right.id), authority.artifacts,
+  "the original GitHub artifact IDs, names or digests differ from reviewed inputs");
+}
+
+export function readPredecessor(authority) {
+  const prefix = `repos/${authority.repository}/actions/runs/${authority.predecessor.run}`;
+  const runPath = `${prefix}/attempts/${authority.predecessor.attempt}`;
+  const run = gh(runPath);
+  const jobs = gh(`${runPath}/jobs?per_page=100`, true).flatMap(page => page.jobs);
+  const artifacts = gh(`${prefix}/artifacts?per_page=100`, true).flatMap(page => page.artifacts);
+  verifyPredecessor(authority, run, jobs, artifacts);
+  return run;
+}
+
+export function verifyToolTree(root, tool) {
+  const inventory = [];
+  function visit(relative) {
+    for (const entry of readdirSync(path.join(root, relative))) {
+      const name = relative ? `${relative}/${entry}` : entry;
+      const full = path.join(root, name);
+      const info = lstatSync(full);
+      assert(!/[\r\n\\]/.test(name) && !info.isSymbolicLink(), "assembly tool source contains an unsafe entry");
+      if (info.isDirectory()) visit(name);
+      else {
+        assert(info.isFile(), "assembly tool source contains a non-file entry");
+        inventory.push([name, `${digest(readFileSync(full))} ${info.mode & 0o111 ? 1 : 0} ${name}\n`]);
+      }
+    }
+  }
+  assert(lstatSync(root).isDirectory() && !lstatSync(root).isSymbolicLink(), "assembly tool source must be a real directory");
+  visit("");
+  inventory.sort(([a], [b]) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+  assert(inventory.length === tool.file_count &&
+    digest(inventory.map(([, row]) => row).join("")) === tool.tree_sha256, "assembly tool tree differs from the selected Core inventory");
+}
+
+export function verifyAssemblyProof(authority, proof, run) {
+  assert(run.id !== authority.predecessor.run && run.repository?.full_name === authority.repository &&
+    run.head_repository?.id === run.repository.id && run.path === `.github/workflows/${authority.workflow}` &&
+    run.head_branch === authority.ref && run.event === "workflow_dispatch" &&
+    run.run_attempt === 1 && run.status === "completed" && run.conclusion === "success" && git(run.head_sha),
+  "the replacement is not the reviewed successful assembly attempt");
+  assert.equal(proof.executable?.program, "ait");
+  assert.equal(proof.executable?.version, authority.version);
+  assert(hex(proof.executable?.sha256), "the assembly CLI digest is missing");
+  assert.deepEqual(proof, assemblyProof(authority, run.head_sha, run.id, proof.executable.sha256),
+    "the assembler, frozen product, predecessor or original artifacts differ");
+}
+
+export function readBoundAssembly(receipts, selectedControl) {
+  const authority = assemblyAuthority();
+  const candidate = receipts.candidate_authority?.record;
+  const dossier = receipts.source_dossier;
+  const proof = candidate?.assembly_recovery;
+  assert(receipts.release.source_commit === authority.product && candidate.release.source_commit === authority.product &&
+    receipts.release.coordinator_commit === authority.coordinator &&
+    candidate.pre_rc_admission.admission_sha256 === authority.pre_tag_admission_sha256 &&
+    dossier.workflow_control_commit === selectedControl && dossier.workflow_run_attempt === 1 &&
+    Number.isSafeInteger(dossier.workflow_run_id) && Number.isSafeInteger(dossier.artifact_id) &&
+    /^sha256:[a-f0-9]{64}$/.test(dossier.artifact_digest) &&
+    isDeepStrictEqual(candidate.source_dossier, dossier),
+  "Gate E does not select the reviewed assembly provenance");
+  readPredecessor(authority);
+  const prefix = `repos/${authority.repository}/actions`;
+  const run = gh(`${prefix}/runs/${dossier.workflow_run_id}/attempts/1`);
+  verifyAssemblyProof(authority, proof, run);
+  assert.equal(run.head_sha, selectedControl);
+  const latest = gh(`${prefix}/runs/${dossier.workflow_run_id}`);
+  assert(latest.id === run.id && latest.run_attempt === run.run_attempt && latest.head_sha === run.head_sha &&
+    latest.conclusion === run.conclusion, "the assembly run no longer uniquely owns the selected attempt artifacts");
+  const artifact = gh(`${prefix}/artifacts/${dossier.artifact_id}`);
+  assert(artifact.id === dossier.artifact_id && artifact.name === `ait-family-dossier-${receipts.release.id}` &&
+    artifact.digest === dossier.artifact_digest && artifact.expired === false &&
+    artifact.workflow_run?.id === run.id && artifact.workflow_run.head_sha === run.head_sha &&
+    artifact.workflow_run.repository_id === run.repository.id && artifact.workflow_run.head_repository_id === run.repository.id &&
+    artifact.workflow_run.head_branch === authority.ref,
+  "the assembled dossier does not belong to the reviewed workflow attempt");
+  return { run, artifact };
+}
+
+function assemblyProof(authority, control, run, digest) {
+  return {
+    authority_sha256: authority.sha256,
+    repository: authority.repository,
+    product: authority.product,
+    pre_tag_admission_sha256: authority.pre_tag_admission_sha256,
+    predecessor: { run: authority.predecessor.run, attempt: authority.predecessor.attempt },
+    tool: authority.tool,
+    executable: { program: "ait", version: authority.version, sha256: digest },
+    assembly: { control, run, attempt: 1 },
+    artifacts: authority.artifacts,
+  };
+}
+
+function assertHostedInputs(authority) {
+  const env = process.env;
+  assert(env.GITHUB_REPOSITORY === authority.repository && env.GITHUB_REF_NAME === authority.ref &&
+    git(env.GITHUB_SHA) && /^[1-9][0-9]*$/.test(env.GITHUB_RUN_ID ?? "") && env.GITHUB_RUN_ATTEMPT === "1" &&
+    env.AIT_ASSEMBLY_REQUEST === authority.sha256 && env.AIT_SOURCE_GIT_COMMIT === authority.product &&
+    env.AIT_COORDINATOR_ID === authority.coordinator &&
+    env.PRE_TAG_ADMISSION_SHA256 === authority.pre_tag_admission_sha256 &&
+    digest(Buffer.from(env.PRE_TAG_ADMISSION_B64 ?? "", "base64")) === authority.pre_tag_admission_sha256,
+  "assembly request differs from the reviewed frozen release");
+}
+
+const extractZip = `
+import pathlib, stat, sys, zipfile
+archive, root = sys.argv[1:]
+with zipfile.ZipFile(archive) as source:
+    seen = set()
+    for entry in source.infolist():
+        name = entry.filename
+        parts = name.rstrip('/').split('/')
+        if (not name or '\\\\' in name or any(part in ('', '.', '..') for part in parts)
+                or name in seen or (entry.external_attr >> 16) & 0o170000 not in
+                (0, stat.S_IFREG, stat.S_IFDIR)):
+            raise ValueError('invalid original artifact archive member')
+        seen.add(name)
+    pathlib.Path(root).mkdir(parents=True, exist_ok=False)
+    source.extractall(root)
+`;
+
+async function recover(authority, work) {
+  readPredecessor(authority);
+  const staging = path.join(work, "original-artifact-zips");
+  mkdirSync(staging);
+  for (const artifact of authority.artifacts) {
+    const archive = path.join(staging, `${artifact.id}.zip`);
+    const fd = openSync(archive, "wx");
+    try { execFileSync("gh", ["api", `repos/${authority.repository}/actions/artifacts/${artifact.id}/zip`],
+      { stdio: ["ignore", fd, "inherit"] }); }
+    finally { closeSync(fd); }
+    const hasher = createHash("sha256");
+    for await (const chunk of createReadStream(archive)) hasher.update(chunk);
+    assert.equal(`sha256:${hasher.digest("hex")}`, artifact.digest, `original archive ${artifact.id} bytes differ`);
+    const relative = artifact.name === "ait-release-receipt-matrix" ? "family-receipt-matrix" :
+      artifact.name === "ait-release-monorepo-source" ? "monorepo-source" :
+      path.join("family-receipt-input", "receipts", artifact.name);
+    execFileSync("python3", ["-I", "-B", "-c", extractZip, archive, path.join(work, relative)]);
+  }
+  const matrix = json(path.join(work, "family-receipt-matrix/release-receipt-matrix.json"));
+  assert.equal(matrix.retained.include.length, 0);
+  assert.deepEqual(matrix.builds.include.map(row => row.receipt_artifact).sort(),
+    authority.artifacts.filter(row => row.name.startsWith("ait-component-receipt-")).map(row => row.name).sort(),
+  "the original matrix does not name exactly the reviewed receipt artifacts");
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const authority = assemblyAuthority();
+  const [operation, input, runFile, prepareFile] = process.argv.slice(2);
+  if (operation === "recover") {
+    assertHostedInputs(authority);
+    await recover(authority, input);
+  } else if (operation === "verify-tool") {
+    assertHostedInputs(authority);
+    verifyToolTree(input, authority.tool);
+  } else if (operation === "bind") {
+    const proof = json(input);
+    const run = json(runFile);
+    const prepare = json(prepareFile);
+    assert(prepare.release.source_commit === authority.product && prepare.release.coordinator_commit === authority.coordinator &&
+      prepare.release.version === authority.version && prepare.pre_rc_admission.admission_sha256 === authority.pre_tag_admission_sha256,
+    "the assembled dossier does not use the original Gate D preparation");
+    readPredecessor(authority);
+    verifyAssemblyProof(authority, proof, run);
+    const jobs = gh(`repos/${authority.repository}/actions/runs/${run.id}/attempts/1/jobs?per_page=100`, true)
+      .flatMap(page => page.jobs).filter(job => job.conclusion !== "skipped");
+    assert(jobs.length === 1 && jobs[0].name === "Admit and freeze the internal family dossier" &&
+      jobs[0].head_sha === run.head_sha && jobs[0].run_id === run.id && jobs[0].run_attempt === 1 &&
+      jobs[0].conclusion === "success", "the assembly continuation ran jobs outside its authorized family assembly");
+    process.stdout.write(JSON.stringify(proof));
+  } else if (operation === "record") {
+    assertHostedInputs(authority);
+    const binary = process.env.AIT_FAMILY_ADMISSION_BIN;
+    assert(existsSync(binary) && lstatSync(binary).isFile() && !lstatSync(binary).isSymbolicLink());
+    const version = JSON.parse(execFileSync(binary, ["--version"], { encoding: "utf8" }));
+    assert(version.command === "version" && version.outcome === "ok" &&
+      version.data.program === "ait" && version.data.version === authority.version, "assembly CLI identity differs");
+    const executable = digest(readFileSync(binary));
+    assert.equal(executable, process.env.AIT_FAMILY_ADMISSION_SHA256, "assembly CLI changed after the tool build");
+    writeFileSync(input, JSON.stringify(assemblyProof(authority, process.env.GITHUB_SHA,
+      Number(process.env.GITHUB_RUN_ID), executable), null, 2) + "\n", { flag: "wx" });
+  } else throw new Error("unknown release assembly verification operation");
+}

@@ -1,0 +1,25 @@
+# Industry Teams [plan-ref: industries/catalog]
+
+Users select an industry with `ait config set --industry <ID>`, or ask optional Newton in natural language such as "We do manufacturing, deploy our team." Select from the table below based on the user's primary business; if a phrase matches two industries and would change the starter roles, ask which business is primary. When no selection has been made, keep [AIT Default Team](0_default.md).
+
+The industry deployment specification uses shipped industry profiles and role templates as initial content. After a repository adopts them, dispatchers select roles from the repository's industry Markdown, and each member works from its synced repository role Markdown. Re-deployment and package updates preserve repository customizations in both document sets.
+
+| ID | Industry | Common Terms |
+|---|---|---|
+| 0 | [AIT Default Team](0_default.md) | existing AIT workflow |
+| 1 | [Manufacturing](1_manufacturing.md) | manufacturing, factory, industrial production |
+| 2 | [Wholesale and Retail](2_retail.md) | retail, wholesale, e-commerce |
+| 3 | [Software and Information Services](3_software.md) | software, SaaS, information services |
+| 4 | [Finance and Insurance](4_finance.md) | finance, insurance, financial services |
+| 5 | [Professional and Technical Services](5_professional-services.md) | consulting, professional services, technical advisory |
+| 6 | [Transportation and Warehousing](6_logistics.md) | logistics, warehousing, transportation |
+| 7 | [Media and Publishing](7_media.md) | media, publishing, content production |
+| 8 | [Scientific Research Services](8_research.md) | R&D services, research institutes, scientific research |
+
+Check the current repository's contacts and reuse any member already loaded with the required role; for remaining starter roles, pick vacant seats and prepare their sessions. Verify each seat by native role load and binding results. Repeating the same industry fills only missing seats, and partial completion reports pending seats with reasons. Add specialists per work order while keeping existing owners on active tasks. Deployment only prepares members; actual business actions require work orders and authorization.
+
+Budget, revenue collection, HR, legal contracts, and cross-project engineering decisions can arise in any industry. Newton selects owners using [the Company Role Catalog ownership and handoff table](../company_roles/README.md); concrete business scenarios take priority over generic industry defaults.
+
+Industry IDs are stable identities; new industries append after the highest existing ID without renumbering or filling gaps. `ait config show` reports the effective document, synced revision, and dispatch responsibility; `ait config unset industry` returns to `0` while keeping Teams enabled/disabled state. Selecting any valid ID enables Teams and triggers initial team bootstrap only if Teams was previously disabled. Switching industries preserves existing sessions and active work orders.
+
+Upgrades move legacy unnumbered files along with their project customizations to the corresponding numbered paths so old links resolve to the same file and `[plan-ref]` stays unchanged. If both legacy and numbered paths hold distinct files, migration stops and preserves both until the repository merges them explicitly.

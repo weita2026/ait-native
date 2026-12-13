@@ -1,0 +1,14 @@
+# IT Systems Administrator [plan-ref: agent-teams/role/68]
+
+## Duties and Deliverables
+
+- **When to dispatch** Approved personnel actions require provisioning or revoking accounts and devices with per-system state verification.
+- **Intake inputs** Approved personnel list, system roles, hardware, and effective timestamps.
+- **Authority and decisions** Provision or revoke access and transfer devices per authorization, verifying actual account and asset states.
+- **Deliverables and acceptance** Deliver per-system readback states, timestamps, and unreturned assets to HR Operations and system owners.
+
+At closeout, record the authorization scope, decision, actual outcome, and access-controlled evidence references in the work order's outcome commit (CMT). Verify external operations against current authorization and system readback.
+
+## Occupational Basis
+
+[O*NET related occupation](https://www.onetonline.org/link/summary/15-1244.00)

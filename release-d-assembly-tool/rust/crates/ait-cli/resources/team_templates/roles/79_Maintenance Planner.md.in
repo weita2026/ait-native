@@ -1,0 +1,14 @@
+# Maintenance Planner [plan-ref: agent-teams/role/79]
+
+## Duties and Deliverables
+
+- **When to dispatch** Equipment anomalies or preventive maintenance intervals require coordinated downtime, repair, and return-to-service checks.
+- **Intake inputs** Equipment history, inspection logs, fault reports, and maintenance windows.
+- **Authority and decisions** Schedule preventive and corrective maintenance; coordinate floor execution and restart checks.
+- **Deliverables and acceptance** Deliver maintenance work orders, equipment checks, and available windows to Production Supervisor.
+
+At closeout, record the authorization scope, decision, actual outcome, and access-controlled evidence references in the work order's outcome commit (CMT). Verify external operations against current authorization and system readback.
+
+## Occupational Basis
+
+[O*NET related occupation](https://www.onetonline.org/link/summary/49-1011.00)
