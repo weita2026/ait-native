@@ -98,65 +98,9 @@ flowchart LR
 
 ## See It in Action
 
-[![Request P pause and resume: the agent opens LT-0004. Check a negative score: ait blame traces line 661 to LT-0005 before a version comparison.](https://ait-native.dev/public/tour/star-voyage-cli-20261214/readme-en.gif)](https://ait-native.dev/demo/?lang=en#star-voyage-cli)
+[![Six numbered CLI steps show a request becoming LT-0004 and ait blame tracing a scoring error to LT-0005.](https://ait-native.dev/public/tour/star-voyage-cli-readme-v3-20261214/readme-en.gif)](https://ait-native.dev/demo/?lang=en#star-voyage-cli)
 
-Request a change: press P to pause, then press it again to resume. The agent opens LT-0004.
-
-Check an error: why did the score go negative? The agent uses `ait blame` to trace line 661 to LT-0005 and compare versions.
-
-[Watch the full film (1:52)](https://ait-native.dev/demo/?lang=en#star-voyage-cli)
-
----
-
-## Quick Start (Ask Your Agent—No Terminal Commands Needed)
-
-Open your project folder in **Codex, Claude, Gemini, or OpenCode**, and ask your agent to install ait, initialize the project, and choose the right mode for you.
-
-### 1. Paste One Setup Prompt to Your Agent
-
-- **Coding-agent developers & maintainers (work orders, parallel workspaces, independent review — default):**
-  > Install `ait-native` 1.2.2 on this machine (check https://ait-native.dev/local-quickstart/), run `ait init` in this project, set my user name to `"<your-name>"`, and keep work-order mode (`sprint on`). Follow the generated `AGENTS.md` / `CLAUDE.md` instructions for every Task.
-
-- **Vibe coding users (quick changes, review & undo, no formal work order):**
-  > Install `ait-native` 1.2.2 on this machine (check https://ait-native.dev/local-quickstart/), run `ait init` in this project, set my user name to `"<your-name>"`, and switch to basic delivery mode (`sprint off`). Follow the generated `AGENTS.md` / `CLAUDE.md` instructions for all changes.
-
-- **White-collar / cross-industry agent teams (8 starting industries):**
-  > Install `ait-native` 1.2.2 on this machine (see https://ait-native.dev/local-quickstart/), run `ait init` in this project, set my user name to `"<your-name>"`, and enable the `<your industry>` template (IDs `1–8`). Follow the generated `AGENTS.md` / `CLAUDE.md` instructions.
-
-Ask the agent to confirm that `ait --version` reports 1.2.2, that the project is initialized, and that the requested mode is active. Then follow the generated `AGENTS.md` / `CLAUDE.md` guidance for this project.
-
-### 2. Describe Your Request—and Switch Modes, Review, Trace, or Undo in Plain Language
-
-- **Give normal requests.** Tell your agent what to build, refactor, edit, or draft. Delivery follows the project's workspace, check, review, and approval rules.
-- **Switch modes anytime:** tell your agent *"switch to work-order mode for this larger change"* or *"switch to quick mode for small tweaks"*—it updates ait config and `AGENTS.md` / `CLAUDE.md` automatically.
-- **Review, trace, or undo anytime:** ask your agent to show what changed before applying, trace which request introduced a broken line (`ait blame`), or **undo** an unwanted update back to an earlier working version.
-- **Want a 5-minute guided sandbox first?** Download the [first-task example ZIP](https://ait-native.dev/downloads/ait-first-task.zip) ([SHA-256](https://ait-native.dev/downloads/ait-first-task.sha256)), open it in your agent, and follow the [interactive first-Task guide](https://ait-native.dev/local-quickstart/#first-task).
-
-Your repository stays language-neutral: ait never detects project languages or guesses build, test, or ignore rules—your repository supplies them explicitly, and you can import from or export to Git at any time.
-
-<details>
-<summary>Manual terminal commands (for developers, operators, or CI scripts)</summary>
-
-GitHub Releases, PyPI, npm, Homebrew, signed APT, and GHCR OCI serve **1.2.2**. The [WinGet manifest PR 500152](https://github.com/microsoft/winget-pkgs/pull/500152) has merged, and the official WinGet catalog lists 1.2.2. Windows alternatives include the [GitHub Release archives](https://github.com/weita2026/ait-native/releases/tag/v1.2.2), PyPI, and npm. See the [Quickstart](https://ait-native.dev/local-quickstart/) and [Release Status](https://ait-native.dev/proof/).
-
-```sh
-# Install via Python (3.11+) or Node.js (20+) — or use Homebrew / APT / GitHub Releases
-python -m pip install ait-native==1.2.2
-# npm install --global @wa120/ait-native@1.2.2
-
-# Verify and initialize
-ait --version
-cd your-project
-ait init
-ait config set --user-name "your-name"
-
-# Optional mode switches
-ait config set --sprint on           # work-order mode (default)
-ait config set --sprint off          # basic delivery (quick vibe coding)
-ait config set --industry 1          # cross-industry agent-team template (0 = default software)
-```
-
-</details>
+▶ [AI team](https://ait-native.dev/demo/?lang=en#in-action) · ▶ [I assign tasks](https://ait-native.dev/demo/?lang=en#agent-rebase-intro) · ▶ [Ask directly](https://ait-native.dev/demo/?lang=en#star-voyage-cli)
 
 ---
 

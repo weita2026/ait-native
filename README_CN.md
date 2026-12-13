@@ -98,65 +98,9 @@ flowchart LR
 
 ## 实际演示
 
-[![提出按 P 暂停与继续的需求，agent 开出 LT-0004。检查负分时用 ait blame 从第 661 行找到 LT-0005 并对比版本。](https://ait-native.dev/public/tour/star-voyage-cli-20261214/readme-zh-cn.gif)](https://ait-native.dev/zh-cn/demo/#star-voyage-cli)
+[![六个编号 CLI 步骤展示如何提出需求建立 LT-0004，以及用 ait blame 将计分错误追溯到 LT-0005。](https://ait-native.dev/public/tour/star-voyage-cli-readme-v3-20261214/readme-zh-cn.gif)](https://ait-native.dev/zh-cn/demo/#star-voyage-cli)
 
-提出需求：按 P 暂停，再按一次继续。agent 自行开出 LT-0004。
-
-检查错误：分数为什么会变成负数？agent 使用 `ait blame`，从第 661 行找到 LT-0005，再对比版本。
-
-[观看完整影片（1:52）](https://ait-native.dev/zh-cn/demo/#star-voyage-cli)
-
----
-
-## 快速开始（直接让 Agent 操作，免敲终端命令）
-
-在 **Codex、Claude、Gemini 或 OpenCode** 中打开你的项目文件夹，让 agent 安装 ait、初始化项目并切换合适模式。
-
-### 1. 粘贴一段配置提示词给 Agent
-
-- **Coding-agent 开发者与维护者（工单模式、多工作区并行与独立审查 — 默认）：**
-  > 请帮我安装 `ait-native` 1.2.2（参考 https://ait-native.dev/zh-cn/local-quickstart/），在这个项目运行 `ait init`，将我的名称设为 `"<你的名称>"`，保持工单模式（`sprint on`），并按生成的 `AGENTS.md` / `CLAUDE.md` 指引执行每条 Task。
-
-- **Vibe Coding 用户（快速改动、先审后用、随时撤销，免正式工单）：**
-  > 请帮我安装 `ait-native` 1.2.2（参考 https://ait-native.dev/zh-cn/local-quickstart/），在这个项目运行 `ait init`，将我的名称设为 `"<你的名称>"`，并切换为基本交付模式（`sprint off`）。之后所有修改请按生成的 `AGENTS.md` / `CLAUDE.md` 指引执行。
-
-- **白领／跨行业 Agent 团队（八大起始行业模板）：**
-  > 请帮我安装 `ait-native` 1.2.2（参考 https://ait-native.dev/zh-cn/local-quickstart/），在这个项目运行 `ait init`，将我的名称设为 `"<你的名称>"`，并启用“`<你的行业>`”模板（编号 `1–8`）。之后请按生成的 `AGENTS.md` / `CLAUDE.md` 指引工作。
-
-请 agent 确认 `ait --version` 显示 1.2.2、项目已初始化，而且指定的模式已启用。后续依照项目生成的 `AGENTS.md` / `CLAUDE.md` 指引工作。
-
-### 2. 用自然语言提需求、切模式、审查、追溯或撤销
-
-- **日常交办。** 告诉 agent 想实现、重构、编辑或起草什么。交付前依照项目配置执行工作区、检查、审查与批准规则。
-- **随时切换模式**：直接告诉 agent“*这个改动比较大，切回工单模式*”或“*先切到快速模式做小调整*”，agent 会自动调整配置并更新工作流指引。
-- **随时审查、追溯或撤销**：让 agent 展示应用前的差异、用 `ait blame` 追查出错来源，或将不满意的更新**撤销**回之前的正常版本。
-- **想先跑 5 分钟示例沙盒？** 下载 [第一个 Task 示例 ZIP](https://ait-native.dev/downloads/ait-first-task.zip)（[SHA-256](https://ait-native.dev/downloads/ait-first-task.sha256)），交给 agent 打开并按[互动入门指南](https://ait-native.dev/zh-cn/local-quickstart/#first-task)体验。
-
-ait 保持**仓库语言无关**：不检测编程语言、不猜测构建／测试／忽略规则（由仓库显式提供），并支持随时与 Git 双向导入／导出。
-
-<details>
-<summary>手动终端命令（供开发者、运维人员或 CI 脚本使用）</summary>
-
-GitHub Releases、PyPI、npm、Homebrew、签名 APT 与 GHCR OCI 均已提供 **1.2.2**。[WinGet 清单 PR 500152](https://github.com/microsoft/winget-pkgs/pull/500152) 已合并，官方 WinGet 目录可查到 1.2.2。Windows 也可用 [GitHub Release 压缩包](https://github.com/weita2026/ait-native/releases/tag/v1.2.2)、PyPI 或 npm 安装。详见[安装指南](https://ait-native.dev/zh-cn/local-quickstart/)与[发布状态](https://ait-native.dev/zh-cn/proof/)。
-
-```sh
-# 通过 Python (3.11+) 或 Node.js (20+) 安装（或使用 Homebrew / APT / GitHub Releases）
-python -m pip install ait-native==1.2.2
-# npm install --global @wa120/ait-native@1.2.2
-
-# 验证与初始化
-ait --version
-cd your-project
-ait init
-ait config set --user-name "your-name"
-
-# 可选模式切换
-ait config set --sprint on           # 工单模式（默认）
-ait config set --sprint off          # 基本交付（快速 vibe coding）
-ait config set --industry 1          # 跨行业 agent 团队模板（0 = 默认软件）
-```
-
-</details>
+▶ [AI 团队分工](https://ait-native.dev/zh-cn/demo/#in-action) · ▶ [我自己分派](https://ait-native.dev/zh-cn/demo/#agent-rebase-intro) · ▶ [直接交办](https://ait-native.dev/zh-cn/demo/#star-voyage-cli)
 
 ---
 
