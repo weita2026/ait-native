@@ -58,6 +58,51 @@ export function readPredecessor(authority) {
   return run;
 }
 
+export function verifyPreviousAssembly(authority, run, jobs) {
+  const previous = authority.previous_assembly;
+  assert(previous && run.id === previous.run && run.run_attempt === previous.attempt &&
+    run.repository?.full_name === authority.repository && run.head_repository?.id === run.repository.id &&
+    run.path === `.github/workflows/${authority.workflow}` && run.head_branch === authority.ref &&
+    run.head_sha === previous.control && run.event === "workflow_dispatch" &&
+    run.status === "completed" && run.conclusion === "failure",
+  "assembly correction requires the exact previous failed assembly attempt");
+  const executed = jobs.filter(job => job.conclusion !== "skipped");
+  assert(executed.length === 1 && executed[0].id === previous.failed_job &&
+    executed[0].run_id === previous.run && executed[0].run_attempt === previous.attempt &&
+    executed[0].head_sha === previous.control && executed[0].name === "Admit and freeze the internal family dossier" &&
+    executed[0].status === "completed" && executed[0].conclusion === "failure",
+  "the previous assembly job identity changed");
+  assert.deepEqual(executed[0].steps.filter(step => step.conclusion === "failure").map(step => [step.number, step.name]),
+    [[previous.failed_step, "Recover exact original receipts for the reviewed assembly"]],
+  "the previous assembly did not fail solely at original matrix recovery");
+}
+
+export function readPreviousAssembly(authority) {
+  const previous = authority.previous_assembly;
+  const endpoint = `repos/${authority.repository}/actions/runs/${previous.run}/attempts/${previous.attempt}`;
+  const run = gh(endpoint);
+  const jobs = gh(`${endpoint}/jobs?per_page=100`, true).flatMap(page => page.jobs);
+  verifyPreviousAssembly(authority, run, jobs);
+  return run;
+}
+
+export function verifyOriginalMatrix(authority, matrix) {
+  if (Object.hasOwn(matrix, "retained")) {
+    assert.deepEqual(matrix.retained, { include: [] }, "the original all-fresh matrix cannot retain artifacts");
+  }
+  const expected = authority.artifacts.filter(artifact => artifact.name.startsWith("ait-component-receipt-"))
+    .map(artifact => artifact.name).sort();
+  const builds = matrix.builds?.include;
+  assert(matrix.contract === "ait.release.receipt-matrix/v1" && matrix.expected_receipt_count === expected.length &&
+    Array.isArray(builds) && builds.length === expected.length, "the original matrix does not contain all fresh builds");
+  assert.deepEqual(builds.map(row => row.receipt_artifact).sort(), expected,
+    "the original matrix does not name exactly the reviewed fresh receipt artifacts");
+  assert(builds.every(row => Object.hasOwn(authority.component_commits, row.repo_name) &&
+    row.version === authority.version && row.source_commit === authority.component_commits[row.repo_name] &&
+    row.receipt_artifact === `ait-component-receipt-${row.repo_name}-${row.target || "portable"}`),
+  "the original fresh matrix build authority differs");
+}
+
 export function verifyToolTree(root, tool) {
   const inventory = [];
   function visit(relative) {
@@ -81,7 +126,7 @@ export function verifyToolTree(root, tool) {
 }
 
 export function verifyAssemblyProof(authority, proof, run) {
-  assert(run.id !== authority.predecessor.run && run.repository?.full_name === authority.repository &&
+  assert(run.id !== authority.predecessor.run && run.id !== authority.previous_assembly.run && run.repository?.full_name === authority.repository &&
     run.head_repository?.id === run.repository.id && run.path === `.github/workflows/${authority.workflow}` &&
     run.head_branch === authority.ref && run.event === "workflow_dispatch" &&
     run.run_attempt === 1 && run.status === "completed" && run.conclusion === "success" && git(run.head_sha),
@@ -107,6 +152,7 @@ export function readBoundAssembly(receipts, selectedControl) {
     isDeepStrictEqual(candidate.source_dossier, dossier),
   "Gate E does not select the reviewed assembly provenance");
   readPredecessor(authority);
+  readPreviousAssembly(authority);
   const prefix = `repos/${authority.repository}/actions`;
   const run = gh(`${prefix}/runs/${dossier.workflow_run_id}/attempts/1`);
   verifyAssemblyProof(authority, proof, run);
@@ -131,6 +177,9 @@ function assemblyProof(authority, control, run, digest) {
     product: authority.product,
     pre_tag_admission_sha256: authority.pre_tag_admission_sha256,
     predecessor: { run: authority.predecessor.run, attempt: authority.predecessor.attempt },
+    previous_assembly: {
+      run: authority.previous_assembly.run, attempt: authority.previous_assembly.attempt, control: authority.previous_assembly.control,
+    },
     tool: authority.tool,
     executable: { program: "ait", version: authority.version, sha256: digest },
     assembly: { control, run, attempt: 1 },
@@ -168,6 +217,7 @@ with zipfile.ZipFile(archive) as source:
 
 async function recover(authority, work) {
   readPredecessor(authority);
+  readPreviousAssembly(authority);
   const staging = path.join(work, "original-artifact-zips");
   mkdirSync(staging);
   for (const artifact of authority.artifacts) {
@@ -185,10 +235,7 @@ async function recover(authority, work) {
     execFileSync("python3", ["-I", "-B", "-c", extractZip, archive, path.join(work, relative)]);
   }
   const matrix = json(path.join(work, "family-receipt-matrix/release-receipt-matrix.json"));
-  assert.equal(matrix.retained.include.length, 0);
-  assert.deepEqual(matrix.builds.include.map(row => row.receipt_artifact).sort(),
-    authority.artifacts.filter(row => row.name.startsWith("ait-component-receipt-")).map(row => row.name).sort(),
-  "the original matrix does not name exactly the reviewed receipt artifacts");
+  verifyOriginalMatrix(authority, matrix);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -208,6 +255,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       prepare.release.version === authority.version && prepare.pre_rc_admission.admission_sha256 === authority.pre_tag_admission_sha256,
     "the assembled dossier does not use the original Gate D preparation");
     readPredecessor(authority);
+    readPreviousAssembly(authority);
     verifyAssemblyProof(authority, proof, run);
     const jobs = gh(`repos/${authority.repository}/actions/runs/${run.id}/attempts/1/jobs?per_page=100`, true)
       .flatMap(page => page.jobs).filter(job => job.conclusion !== "skipped");
