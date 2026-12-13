@@ -98,9 +98,13 @@ flowchart LR
 
 ## 實際演示
 
-[![LT-0003：OpenCode 修改、Codex 審查與同一筆本機套用版本](https://ait-native.dev/public/tour/1.2.1/zh-tw/ait-task-tour.gif)](https://ait-native.dev/zh-tw/demo/#in-action)
+[![提出按 P 暫停與繼續的需求，agent 開出 LT-0004。檢查負分時用 ait blame 從第 661 行找到 LT-0005 並比對版本。](https://ait-native.dev/public/tour/star-voyage-cli-20261214/readme-zh-tw.gif)](https://ait-native.dev/zh-tw/demo/#star-voyage-cli)
 
-任務 `LT-0003` 剪輯重播：OpenCode 開發者依 Codex 審查意見修改，本機交付套用完全相同的核准版本。播放長度非效能基準。[觀看附字幕與完整文字紀錄](https://ait-native.dev/zh-tw/demo/#in-action) · [查看並行工作與回歸情境](https://ait-native.dev/zh-tw/demo/#demo-scene)。
+提出需求：按 P 暫停，再按一次繼續。agent 自行開出 LT-0004。
+
+檢查錯誤：分數為什麼會變成負數？agent 使用 `ait blame`，從第 661 行找到 LT-0005，再比對版本。
+
+[觀看完整影片（1:52）](https://ait-native.dev/zh-tw/demo/#star-voyage-cli)
 
 ---
 

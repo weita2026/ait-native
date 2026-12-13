@@ -98,9 +98,13 @@ flowchart LR
 
 ## See It in Action
 
-[![LT-0003: OpenCode revision, Codex review, and the same locally applied version](https://ait-native.dev/public/tour/1.2.1/en/ait-task-tour.gif)](https://ait-native.dev/demo/#in-action)
+[![Request P pause and resume: the agent opens LT-0004. Check a negative score: ait blame traces line 661 to LT-0005 before a version comparison.](https://ait-native.dev/public/tour/star-voyage-cli-20261214/readme-en.gif)](https://ait-native.dev/demo/?lang=en#star-voyage-cli)
 
-Edited replay of Task `LT-0003`: an OpenCode developer revises work after Codex review, and local delivery applies the exact approved version. Playback duration is not a performance benchmark. [Watch with captions and full transcript](https://ait-native.dev/demo/#in-action) · [Explore parallel-work and regression scenarios](https://ait-native.dev/demo/#demo-scene).
+Request a change: press P to pause, then press it again to resume. The agent opens LT-0004.
+
+Check an error: why did the score go negative? The agent uses `ait blame` to trace line 661 to LT-0005 and compare versions.
+
+[Watch the full film (1:52)](https://ait-native.dev/demo/?lang=en#star-voyage-cli)
 
 ---
 
