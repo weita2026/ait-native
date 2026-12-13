@@ -73,7 +73,7 @@ function ghJson(action, endpoint, paginate = false) {
 
 export function verifyResultIdentity(action, runId, head, run, attempt) {
   const workflow = action.workflow.replace(/^\.github\/workflows\//, "");
-  if (!positive(runId) || run.id !== runId || run.repository?.full_name !== action.repository ||
+  if (!positive(runId) || run?.id !== runId || run.repository?.full_name !== action.repository ||
       run.path?.split("@")[0] !== `.github/workflows/${workflow}` || run.head_sha !== head ||
       (action.id === PUBLIC_QUALIFICATION_ACTION && run.head_branch !== "main") ||
       (action.head_branch !== undefined && run.head_branch !== action.head_branch) ||
@@ -128,9 +128,13 @@ export function inspectHostedResult(action, runId, head, attempt, event) {
   return result;
 }
 
-export function readHostedRun(action, runId, head, attempt) {
+export function readHostedRun(action, runId, head, attempt, { allowNotVisible = false } = {}) {
   const selectedAttempt = action.id === PUBLIC_QUALIFICATION_ACTION && positive(attempt) ? `/attempts/${attempt}` : "";
   const run = ghJson(action, `repos/${action.repository}/actions/runs/${runId}${selectedAttempt}`);
+  if (run === null) {
+    if (allowNotVisible) return null;
+    throw new Error("hosted run is not visible; retain the original acknowledgement");
+  }
   verifyResultIdentity(action, runId, head, run, attempt);
   return run;
 }

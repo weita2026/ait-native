@@ -227,6 +227,11 @@ jobs:
           printf 'prior_version=%s\n' "$(jq -er '.qualified_version | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+(-rc\\.[0-9]+)?$"))' "${delta}")" \
             >>"${GITHUB_OUTPUT}"
 
+      - name: Select Python for Cargo manifest verification
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+
       - name: Validate static contracts and dispatch identity
         id: contract
         shell: bash
@@ -444,8 +449,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     steps:
-      - name: Install Python 3.11 for the abi3 wheel
-        if: matrix.repo_name == 'ait-python'
+      - name: Select Python for Cargo manifest verification and the abi3 wheel
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.11'
@@ -616,6 +620,11 @@ jobs:
           path: source
           persist-credentials: false
 
+      - name: Select Python for Cargo manifest verification
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+
       - name: Validate and archive the immutable commit
         shell: bash
         env:
@@ -726,6 +735,11 @@ jobs:
         with:
           name: ait-release-monorepo-source
           path: ${{ runner.temp }}/monorepo-source
+
+      - name: Select Python for Cargo manifest verification
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
 
       - name: Build the Linux family-admission CLI
         shell: bash

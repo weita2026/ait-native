@@ -39,6 +39,12 @@ jobs:
           path: source
           persist-credentials: false
 
+      - name: Select Python for Cargo manifest verification
+        if: ${{ !inputs.windows_qa_only }}
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+
       - name: Reject release authority before qualification
         shell: bash
         working-directory: source
@@ -120,6 +126,12 @@ jobs:
           toolchain=$(jq -r '.rust_toolchain' ci/native_bootstrap_matrix.json)
           rustup toolchain install "${toolchain}" --profile minimal
           rustup default "${toolchain}"
+
+      - name: Select Python for Cargo manifest verification
+        if: ${{ !inputs.windows_qa_only }}
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
 
       - name: Run release-order, export, command, and environment controls
         if: ${{ !inputs.windows_qa_only }}
@@ -242,6 +254,11 @@ jobs:
           node-version: '22'
           architecture: ${{ matrix.node_arch }}
           package-manager-cache: false
+
+      - name: Select Python for Cargo manifest verification
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
 
       - name: Execute fresh core and server initialization
         shell: pwsh

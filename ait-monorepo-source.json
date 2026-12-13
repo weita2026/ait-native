@@ -9,7 +9,7 @@
   "family_manifest_sha256": "c5c89fbea377b279c56ccf9480e4c41ee4515513ec519b77c9a8a44fb1a39cf5",
   "product_document_sha256": "150047cf1511149530a9b29722f6d8c41966e6c88e9aeeb951d3e3bd0d2cd1f5",
   "content_digest_contract": "size-sha256-path/v1; excludes ait-monorepo-source.json",
-  "content_sha256": "fc62b3cd9f06d5ba05e71590f30726129af780cd0e953619d437a3777eee7c55",
+  "content_sha256": "99d749a865833247caba410cfe6ecc28b86e5d69b18e97ebb9cc4c6786fa5d8f",
   "subtrees": [
     {
       "source_repository": "ait-core",

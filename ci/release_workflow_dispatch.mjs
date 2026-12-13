@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, mkdirSync, writeFileSync, renameSync, openSync, closeSync, realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { PUBLIC_QUALIFICATION_ACTION, prepareResultHandoff, readHostedRun, inspectHostedResult, deliverHostedResult, resolveActionBindings } from "./release_ci_result.mjs";
 import { enterOperation } from "./release_operation_owner.mjs";
 import { verifyReviewedControlDispatch, verifyReviewedControlLocation } from "./release_reviewed_control.mjs";
@@ -233,7 +234,17 @@ try {
       if (ids.size !== 1) throw new Error("original dispatch acknowledgement has no unique run; preserve the intent/log and do not dispatch again");
       runId = [...ids][0];
     }
-    const run = readHostedRun(action, runId, head, originalAttempt ?? (qualification || plan.source?.reviewed_control ? 1 : undefined));
+    const expectedAttempt = originalAttempt ?? (qualification || plan.source?.reviewed_control ? 1 : undefined);
+    const allowNotVisible = qualification && !current.run_id && recordState.dispatch?.phase === "prepared";
+    const readAttempt = () => readHostedRun(action, runId, head, expectedAttempt, { allowNotVisible });
+    let run = readAttempt();
+    // GitHub can acknowledge a submission before its exact attempt endpoint is visible.
+    for (const waitMs of [250, 500, 1000, 2000]) {
+      if (run !== null) break;
+      await delay(waitMs);
+      run = readAttempt();
+    }
+    if (run === null) throw new Error("original acknowledged run attempt is not visible; retain its dispatch and do not submit again");
     if (current.status !== "complete") Object.assign(current, { run_id: runId, run_attempt: run.run_attempt, head_sha: head });
     if (current.status !== "complete") current.status = "dispatched";
     recordState.dispatch ??= { identity };
