@@ -156,7 +156,7 @@ impl OperationalBinaryRuntime {
             manifest_limit,
         )
         .map_err(|e| invalid(format!("Original sealed package differs: {e}")))?;
-        if manifest.target_line != "main" {
+        if manifest.target_branch != "main" {
             return Err(invalid("TARGET_BINDING_UNAVAILABLE: Server reset lost the original non-main target identity; retained names cannot reconstruct it"));
         }
         let format = manifest.format().map_err(invalid)?;
@@ -170,9 +170,9 @@ impl OperationalBinaryRuntime {
             },
             hash,
             PreparedCiTarget {
-                target_line: manifest.target_line,
-                base_snapshot_id: manifest.base_snapshot_id,
-                revision_snapshot_id: manifest.revision_snapshot_id,
+                target_branch: manifest.target_branch,
+                base_commit_id: manifest.base_commit_id,
+                revision_commit_id: manifest.revision_commit_id,
             },
         )
         .map_err(|e| invalid(format!("Original package source is unavailable: {e}")))?
@@ -393,9 +393,9 @@ impl OperationalBinaryRuntime {
                 },
                 hash,
                 PreparedCiTarget {
-                    target_line: manifest.target_line,
-                    base_snapshot_id: manifest.base_snapshot_id,
-                    revision_snapshot_id: manifest.revision_snapshot_id,
+                    target_branch: manifest.target_branch,
+                    base_commit_id: manifest.base_commit_id,
+                    revision_commit_id: manifest.revision_commit_id,
                 },
             )?
             .with_format(new_source.format());

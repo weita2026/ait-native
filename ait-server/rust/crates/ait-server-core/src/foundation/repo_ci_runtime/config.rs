@@ -4,8 +4,8 @@ use super::*;
 pub(super) struct RepoCiRuntimeConfig {
     pub(super) repo_name: String,
     pub(super) repo_id: Option<String>,
-    pub(super) snapshot_id: String,
-    pub(super) target_line: String,
+    pub(super) commit_id: String,
+    pub(super) target_branch: String,
     pub(super) trigger: String,
     pub(super) plane: String,
     pub(super) suite_ids: Vec<String>,
@@ -37,8 +37,8 @@ pub(super) struct RepoCiRuntimeConfig {
 impl RepoCiRuntimeConfig {
     pub(super) fn from_request(request: &JsonMap<String, JsonValue>) -> Result<Self, String> {
         let repo_name = required_text(request, "repo_name")?;
-        let snapshot_id = required_text(request, "snapshot_id")?;
-        let target_line =
+        let commit_id = required_text(request, "snapshot_id")?;
+        let target_branch =
             optional_text(request, "target_line").unwrap_or_else(|| "main".to_string());
         let plane = normalize_plane(optional_text(request, "plane"))?;
         let suites_raw = request
@@ -66,8 +66,8 @@ impl RepoCiRuntimeConfig {
         Ok(Self {
             repo_name,
             repo_id: optional_text(request, "repo_id"),
-            snapshot_id,
-            target_line,
+            commit_id,
+            target_branch,
             trigger: optional_text(request, "trigger")
                 .unwrap_or_else(|| "manual_rerun".to_string()),
             plane,

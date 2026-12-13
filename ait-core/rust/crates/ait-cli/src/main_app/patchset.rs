@@ -109,6 +109,13 @@ pub(crate) fn patchset_ci_status_display_payload(payload: &JsonValue) -> JsonVal
     } else {
         display.remove("recommended_action");
     }
+    if let Some(message) = crate::ci_guidance::terminal_worker_notice(payload) {
+        let message = match display.get("status_message").and_then(JsonValue::as_str) {
+            Some(existing) => format!("{existing} {message}"),
+            None => message,
+        };
+        display.insert("status_message".to_string(), json!(message));
+    }
     JsonValue::Object(display)
 }
 

@@ -1,13 +1,13 @@
+use crate::branch_store::BranchStore;
+use crate::commit_store::CommitStore;
 use crate::json_support::JsonValue;
-use crate::line_store::LineStore;
-use crate::snapshot_store::SnapshotStore;
 use std::collections::BTreeMap;
 
 pub type ContentStoreResult<T> = Result<T, String>;
 
 pub trait ContentStoreBundle {
-    type Snapshots: SnapshotStore;
-    type Lines: LineStore;
+    type Snapshots: CommitStore;
+    type Lines: BranchStore;
     type Blobs: BlobStore;
     type Trees: TreeStore;
     type ObjectPacks: ObjectPackStore;

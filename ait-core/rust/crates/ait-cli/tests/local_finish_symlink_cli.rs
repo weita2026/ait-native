@@ -76,7 +76,7 @@ fn assert_files(root: &Path) {
 }
 
 fn snapshot_link_mode(edit: &Path, snapshot: &str) -> String {
-    let shown = cli(edit, &["snapshot", "show", snapshot, "--files"]);
+    let shown = cli(edit, &["commit", "show", snapshot, "--files"]);
     let row = shown["files"]
         .as_array()
         .unwrap()
@@ -165,13 +165,7 @@ fn native_local_finish_and_next_task_preserve_symlinks_and_file_modes() {
     assert_files(&edit);
     let captured = cli(
         &edit,
-        &[
-            "snapshot",
-            "create",
-            first_task,
-            "--message",
-            "Capture link fixture",
-        ],
+        &["commit", first_task, "--message", "Capture link fixture"],
     );
     let snapshot = captured["commit_id"].as_str().unwrap();
     let original_mode = snapshot_link_mode(&edit, snapshot);
@@ -200,13 +194,7 @@ fn native_local_finish_and_next_task_preserve_symlinks_and_file_modes() {
     assert_eq!(next_head, snapshot);
     let unchanged = run(
         &next_edit,
-        &[
-            "snapshot",
-            "create",
-            next_task,
-            "--message",
-            "Capture unchanged links",
-        ],
+        &["commit", next_task, "--message", "Capture unchanged links"],
     );
     assert!(!unchanged.status.success());
     assert!(result_reader::error_text(&unchanged).contains("workspace tree is unchanged"));

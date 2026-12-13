@@ -94,10 +94,7 @@ impl PlanHttpClientManager {
             file_path,
             bytes,
         )?;
-        let method = spec.method.clone();
-        let url = spec.url.clone();
-        let response_bytes = self.execute_bytes(spec)?;
-        parse_object_payload(parse_json_bytes_payload(&method, &url, response_bytes)?)
+        parse_object_payload(self.execute_bytes_json(spec)?)
     }
 
     pub fn commit_repository_restore(

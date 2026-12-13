@@ -3,7 +3,7 @@
 use super::*;
 use ait_core::change_store::ChangeStore;
 use ait_core::plan_http_client::{
-    build_get_land_request_spec, build_get_line_request_spec, build_get_patchset_request_spec,
+    build_get_finish_request_spec, build_get_line_request_spec, build_get_patchset_request_spec,
     build_get_remote_snapshot_request_spec, build_get_task_request_spec,
     build_list_patchsets_request_spec, PlanHttpRequestSpec,
 };
@@ -98,7 +98,7 @@ pub(super) fn completed(
                 &[parent.into()],
                 Some("Original checkpoint"),
                 true,
-                SnapshotAuthoringOptions::default(),
+                CommitAuthoringOptions::default(),
                 Some((&owner, &namespace)),
             )
             .unwrap();
@@ -116,7 +116,7 @@ pub(super) fn completed(
             &[checkpoint_parent],
             Some(name),
             true,
-            SnapshotAuthoringOptions::default(),
+            CommitAuthoringOptions::default(),
             Some((&owner, &namespace)),
         )
         .unwrap();
@@ -164,7 +164,7 @@ impl ReplayFixture {
         let (second, second_snapshot) =
             completed(&local, "L2", &local.original, "l2.txt", false, true);
         let (pending, original) = completed(&local, "L3", &second_snapshot, "l3.txt", true, false);
-        set_local_line_head(&local.repo, "main", Some(&original)).unwrap();
+        set_local_branch_head(&local.repo, "main", Some(&original)).unwrap();
         let tasks = local.repo.task_store().unwrap();
         let namespace = ait_core::workflow_primitives::workflow_origin_namespace_prefix(
             "R",
@@ -204,7 +204,7 @@ impl ReplayFixture {
                 std::slice::from_ref(&local.base),
                 Some("Accepted correction R"),
                 false,
-                SnapshotAuthoringOptions::default(),
+                CommitAuthoringOptions::default(),
                 None,
             )
             .unwrap();
@@ -235,6 +235,19 @@ impl ReplayFixture {
         };
         let config = http_config(&local.repo, &remote);
         let mut rows = BTreeMap::new();
+        for id in [&local.base, &local.target] {
+            let mut snapshot = snapshot_show(&local.repo, id).unwrap();
+            snapshot["repo_name"] = json!("fixture");
+            snapshot["repository_index"] = json!(0);
+            snapshot["remote_head_history_boundary"] = json!(false);
+            rows.insert(
+                path(
+                    build_get_remote_snapshot_request_spec(&config, "fixture", id, false, None)
+                        .unwrap(),
+                ),
+                snapshot,
+            );
+        }
         let mut receipt_paths = Vec::new();
         let mut checkpoint_path = String::new();
         let mut task_path = String::new();
@@ -248,7 +261,7 @@ impl ReplayFixture {
             let summary = json!({"contract":"ait-local-land-receipt/v2","local_task_id":id,
                 "local_change_id":null,"local_change_ref":null,"task_id":mapped,"change_ref":null,
                 "target_line":"main","pre_land_target_snapshot_id":receipt["pre_land_target_snapshot_id"],
-                "landed_snapshot_id":endpoint,"landed_at_s":snapshot_seconds(receipt["updated_at"].as_str().unwrap()).unwrap(),
+                "landed_snapshot_id":endpoint,"landed_at_s":commit_seconds(receipt["updated_at"].as_str().unwrap()).unwrap(),
                 "source_kind":"imported_local_land_receipt"});
             let p = path(
                 build_get_patchset_request_spec(&config, &patchset, Some("fixture"), None).unwrap(),
@@ -293,7 +306,7 @@ impl ReplayFixture {
             "pre_land_target_snapshot_id":local.base,"mode":"direct","change_id":null,"change_ref":null});
         rows.get_mut(&task_path).unwrap()["successful_land"] = accepted.clone();
         rows.insert(
-            path(build_get_land_request_spec(&config, &submission, Some("fixture")).unwrap()),
+            path(build_get_finish_request_spec(&config, &submission, Some("fixture")).unwrap()),
             accepted,
         );
         rows.insert(path(build_get_patchset_request_spec(&config, &patchset, Some("fixture"), None).unwrap()),
@@ -322,13 +335,11 @@ impl ReplayFixture {
         std::thread::scope(|scope| {
             let handle = scope.spawn(|| {
                 while !stopped.load(Ordering::SeqCst) {
-                    let Some(request) = self
-                        .server
-                        .as_ref()
-                        .unwrap()
-                        .recv_timeout(Duration::from_millis(20))
-                        .unwrap()
-                    else {
+                    let Some(request) = crate::test_http::recv_timeout(
+                        self.server.as_ref().unwrap(),
+                        Duration::from_millis(20),
+                    )
+                    .unwrap() else {
                         continue;
                     };
                     assert_eq!(request.method().as_str(), "GET", "preflight cannot publish");
@@ -385,13 +396,13 @@ impl ReplayFixture {
                 &repo.workspace_root(),
             )
             .unwrap();
-        let correction = snapshot_by_id_with_snapshot_store(&snapshots, &self.local.target)
+        let correction = commit_by_id_with_commit_store(&snapshots, &self.local.target)
             .unwrap()
             .unwrap();
         prepared.manifest.revision_snapshot_id = correction.snapshot_id.clone();
         prepared.manifest.history_entries.last_mut().unwrap()["snapshots"]
             .as_array_mut().unwrap().push(json!({"snapshot_id":correction.snapshot_id,
-                "created_at_s":snapshot_seconds(&correction.created_at).unwrap(),"local_change_ref":null}));
+                "created_at_s":commit_seconds(&correction.created_at).unwrap(),"local_change_ref":null}));
         prepared
             .mappings
             .last_mut()
@@ -829,7 +840,7 @@ fn accepted_correction_fresh_cli_runs_new_native_ci_and_finishes_only_the_suffix
     )
     .unwrap();
     assert_eq!(
-        local_line_head_snapshot_id(repo, "main")
+        local_branch_head_commit_id(repo, "main")
             .unwrap()
             .as_deref(),
         Some(fixture.original.as_str())
@@ -931,7 +942,7 @@ fn accepted_correction_fresh_cli_runs_new_native_ci_and_finishes_only_the_suffix
         false,
         false,
     );
-    set_local_line_head(repo, "main", Some(&later_snapshot)).unwrap();
+    set_local_branch_head(repo, "main", Some(&later_snapshot)).unwrap();
     let later_before = TaskStore::get_task(&tasks, &later).unwrap();
     let files_before = fs::read(fixture.local.temp.path().join("l4.txt")).unwrap();
     pair.ci(2, true);
@@ -1029,7 +1040,7 @@ fn accepted_correction_fresh_cli_runs_new_native_ci_and_finishes_only_the_suffix
     );
     assert_eq!(TaskStore::get_task(&tasks, &later).unwrap(), later_before);
     assert_eq!(
-        local_line_head_snapshot_id(repo, "main").unwrap(),
+        local_branch_head_commit_id(repo, "main").unwrap(),
         Some(later_snapshot)
     );
     assert_eq!(
@@ -1108,7 +1119,7 @@ fn accepted_correction_replays_only_frozen_suffix_and_recovers_exact_retry() {
         false,
         false,
     );
-    set_local_line_head(repo, "main", Some(&later_snapshot)).unwrap();
+    set_local_branch_head(repo, "main", Some(&later_snapshot)).unwrap();
     let before_later = TaskStore::get_task(&tasks, &later).unwrap();
     let before_files = fs::read(fixture.local.temp.path().join("l4.txt")).unwrap();
     fixture
@@ -1220,7 +1231,7 @@ fn accepted_correction_replays_only_frozen_suffix_and_recovers_exact_retry() {
     }
     assert_eq!(TaskStore::get_task(&tasks, &later).unwrap(), before_later);
     assert_eq!(
-        local_line_head_snapshot_id(repo, "main").unwrap(),
+        local_branch_head_commit_id(repo, "main").unwrap(),
         Some(later_snapshot)
     );
     assert_eq!(
@@ -1294,7 +1305,7 @@ fn conflict_missing_foreign_and_unaccepted_prefix_hold_without_snapshot_writes()
                     .ok_or("invalid proof unexpectedly prepared")?;
                 let expected = match case {
                     "conflict" => "Fresh history replay held",
-                    "missing_checkpoint" => "Snapshot mapping is incomplete",
+                    "missing_checkpoint" => "Commit mapping is incomplete",
                     "foreign" => "original publication authority",
                     "unaccepted" => "no exact accepted Remote finish",
                     "contradictory" => "finish projections conflict",
@@ -1357,19 +1368,19 @@ fn native_server_package_inputs() {
             let mut owned = Vec::new();
             for (snapshot, owner) in tasks.completed_task_source_snapshots(&id).map_err(|error| error.to_string())? {
                 assert!(owner.change_id.is_empty());
-                let row = snapshot_by_id_with_snapshot_store(&snapshots, &snapshot)?.ok_or("Missing prefix Snapshot")?;
+                let row = commit_by_id_with_commit_store(&snapshots, &snapshot)?.ok_or("Missing prefix Snapshot")?;
                 selected.insert(snapshot.clone());
-                owned.push(json!({"snapshot_id":snapshot,"created_at_s":snapshot_seconds(&row.created_at)?,"local_change_ref":null}));
+                owned.push(json!({"snapshot_id":snapshot,"created_at_s":commit_seconds(&row.created_at)?,"local_change_ref":null}));
             }
             Ok(json!({"local_task_id":id,"expected_remote_task_id":null,
                 "task":{"title":entry["task"]["title"],"intent":entry["task"]["intent"]},"changes":[],
                 "pre_land_target_snapshot_id":entry["local_finish"]["pre_land_target_snapshot_id"],
                 "landed_snapshot_id":entry["landed_snapshot_id"],"landed_at_s":entry["landed_at_s"],"snapshots":owned}))
         }).collect::<Result<Vec<_>, String>>()?;
-        let correction = snapshot_by_id_with_snapshot_store(&snapshots, &fixture.local.target)?
+        let correction = commit_by_id_with_commit_store(&snapshots, &fixture.local.target)?
             .ok_or("Missing accepted correction seed")?;
         prefix.history_entries.last_mut().unwrap()["snapshots"].as_array_mut().unwrap().push(
-            json!({"snapshot_id":correction.snapshot_id,"created_at_s":snapshot_seconds(&correction.created_at)?,"local_change_ref":null}),
+            json!({"snapshot_id":correction.snapshot_id,"created_at_s":commit_seconds(&correction.created_at)?,"local_change_ref":null}),
         );
         prefix.content.snapshots.retain(|row| selected.contains(&row.snapshot_id));
         let decoder = zstd::stream::read::Decoder::new(prepared.package.bytes.as_slice()).map_err(|error| error.to_string())?;

@@ -19,7 +19,13 @@ impl PristinePoolSeed {
             return Err(invalid("Invalid pristine Agent seed headers or seat count"));
         }
         let mut end = header;
-        for (row, name) in agents[header..].chunks_exact(16).zip(ROSTER) {
+        for (row, name) in agents[header..]
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .map(|row| row.as_slice())
+            .zip(ROSTER)
+        {
             let (offset, len) = locator(row)?;
             let start =
                 usize::try_from(offset).map_err(|_| invalid("Agent seed offset overflow"))?;

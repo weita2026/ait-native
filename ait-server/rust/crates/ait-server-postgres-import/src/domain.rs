@@ -206,47 +206,48 @@ impl RepositoryDomain {
             )?;
             line_names_by_index.insert(index, name);
         }
-        let lands = read_records(
+        let finishes = read_records(
             &read,
             WorkflowBinaryV0Codec::land_file(),
             WorkflowBinaryV0Codec::decode_land,
         )?;
         let mut lands_by_id = BTreeMap::new();
-        for land in lands {
+        for finish in finishes {
             let patchset = patchsets_by_index
-                .get(land.patchset_index as usize)
+                .get(finish.patchset_index as usize)
                 .ok_or("Land accepted Patchset is missing")?;
-            if patchset.task_index != land.task_index
-                || patchset.change_ordinal_plus1 != land.change_ordinal_plus1
+            if patchset.task_index != finish.task_index
+                || patchset.change_ordinal_plus1 != finish.change_ordinal_plus1
             {
                 return Err("Land Task/optional Change differs from accepted Patchset".to_string());
             }
-            let change_index = land
+            let change_index = finish
                 .change_ordinal_plus1
                 .checked_sub(1)
                 .map(|ordinal| {
                     changes
                         .iter()
                         .position(|change| {
-                            change.task_index == land.task_index && change.change_ordinal == ordinal
+                            change.task_index == finish.task_index
+                                && change.change_ordinal == ordinal
                         })
                         .map(|index| index as u32)
                         .ok_or("Land explicit Change is missing")
                 })
                 .transpose()?;
-            let task_id = format!("{task_prefix}T-{:04}", land.task_index + 1);
-            let land_id = format!("{task_id}/L-{:02}", land.land_ordinal + 1);
+            let task_id = format!("{task_prefix}T-{:04}", finish.task_index + 1);
+            let finish_id = format!("{task_id}/L-{:02}", finish.land_ordinal + 1);
             if lands_by_id
                 .insert(
-                    land_id.clone(),
+                    finish_id.clone(),
                     LandIdentity {
-                        record: land,
+                        record: finish,
                         change_index,
                     },
                 )
                 .is_some()
             {
-                return Err(format!("duplicate Land identity {land_id}"));
+                return Err(format!("duplicate Land identity {finish_id}"));
             }
         }
 
@@ -329,19 +330,19 @@ impl RepositoryDomain {
             .ok_or_else(|| format!("unknown same-Repository Snapshot index {snapshot_index}"))
     }
 
-    pub(crate) fn direct_main_land_patchset(&self, submission_id: &str) -> Result<u32, String> {
-        let land = self
+    pub(crate) fn direct_main_finish_patchset(&self, submission_id: &str) -> Result<u32, String> {
+        let finish = self
             .lands_by_id
             .get(submission_id)
             .ok_or_else(|| format!("unknown same-Repository Land {submission_id:?}"))?
             .record;
-        let mode = (land.land_meta & LAND_MODE_MASK) >> 5;
+        let mode = (finish.land_meta & LAND_MODE_MASK) >> 5;
         if mode != LAND_MODE_DIRECT {
             return Err(format!(
                 "Land {submission_id:?} does not use exact direct mode"
             ));
         }
-        let line_index = land
+        let line_index = finish
             .target_line_index_plus1
             .checked_sub(1)
             .ok_or_else(|| format!("Land {submission_id:?} has no target Line"))?;
@@ -355,10 +356,10 @@ impl RepositoryDomain {
                 "Land {submission_id:?} does not target exact logical main"
             ));
         }
-        Ok(land.patchset_index)
+        Ok(finish.patchset_index)
     }
 
-    pub(crate) fn validate_successful_main_land_snapshot(
+    pub(crate) fn validate_successful_main_finish_snapshot(
         &self,
         patchset_index: u32,
         snapshot_id: &str,
@@ -368,16 +369,16 @@ impl RepositoryDomain {
             .checked_add(1)
             .ok_or_else(|| "successful Land Snapshot plus-one index overflow".to_string())?;
         let matched = self.lands_by_id.values().any(|identity| {
-            let land = identity.record;
-            let target_line = land
+            let finish = identity.record;
+            let target_line = finish
                 .target_line_index_plus1
                 .checked_sub(1)
                 .and_then(|index| self.line_names_by_index.get(&index))
                 .map(String::as_str);
-            land.patchset_index == patchset_index
-                && land.land_meta & LAND_STATUS_MASK == LAND_STATUS_SUCCEEDED
-                && land.land_meta & LAND_HAS_LANDED_SNAPSHOT != 0
-                && land.landed_snapshot_index_plus1 == snapshot_index_plus1
+            finish.patchset_index == patchset_index
+                && finish.land_meta & LAND_STATUS_MASK == LAND_STATUS_SUCCEEDED
+                && finish.land_meta & LAND_HAS_LANDED_SNAPSHOT != 0
+                && finish.landed_snapshot_index_plus1 == snapshot_index_plus1
                 && target_line == Some("main")
         });
         if matched {

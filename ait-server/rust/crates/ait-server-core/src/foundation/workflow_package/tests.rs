@@ -140,7 +140,7 @@ fn original_and_rebased_snapshot_branches_follow_topology_without_time_sorting()
     let parsed = WorkflowPackageManifest::parse(&serde_json::to_vec(&value).unwrap()).unwrap();
     assert_eq!(
         parsed.history_entries[0]
-            .snapshots
+            .commits
             .iter()
             .map(|snapshot| snapshot.created_at_s)
             .collect::<Vec<_>>(),
@@ -159,7 +159,7 @@ fn original_and_rebased_snapshot_branches_follow_topology_without_time_sorting()
 }
 
 impl WorkflowPackageBaseContent for Seed {
-    fn snapshot(&self, _: &str) -> Result<Value, String> {
+    fn commit(&self, _: &str) -> Result<Value, String> {
         Err("No seed Snapshot expected".into())
     }
     fn root_tree(&self, _: &str, _: u32) -> Result<String, String> {
@@ -353,7 +353,7 @@ fn package_uses_exact_member_bytes_and_changes_no_authority_files() {
         encoded_manifest
     );
     assert_eq!(
-        first.manifest.history_entries[0].snapshots[0].local_change_ref,
+        first.manifest.history_entries[0].commits[0].local_change_ref,
         None
     );
     assert!(!first.inputs.join("worker_job.bin").exists());
@@ -500,21 +500,25 @@ fn projected_line_encoding_is_task_scoped_injective_and_checks_longest_key_byte_
     let prefix = format!("import/{longest}/base/");
     let limit = (usize::from(u16::MAX) - prefix.len()) / 2;
     let source = "a".repeat(limit);
-    let encoded = projected_package_line(longest, &source).unwrap();
+    let encoded = projected_package_branch(longest, &source).unwrap();
     assert!(encoded.len() <= usize::from(u16::MAX));
-    assert!(projected_package_line(longest, &(source + "a")).is_err());
+    assert!(projected_package_branch(longest, &(source + "a")).is_err());
     assert_eq!(
-        projected_package_line("RT-0001", "  中文/a  ").unwrap(),
-        "import/RT-0001/base/e4b8ade696872f61"
+        projected_package_branch(
+            "RT-0001",
+            include_str!("../../../tests/fixtures/unicode/padded-line.txt")
+        )
+        .unwrap(),
+        include_str!("../../../tests/fixtures/unicode/projected-line.txt")
     );
     assert_ne!(
-        projected_package_line("RT-0001", "a").unwrap(),
-        projected_package_line("RT-0002", "a").unwrap()
+        projected_package_branch("RT-0001", "a").unwrap(),
+        projected_package_branch("RT-0002", "a").unwrap()
     );
     assert_ne!(
-        projected_package_line("RT-0001", "A").unwrap(),
-        projected_package_line("RT-0001", "a").unwrap()
+        projected_package_branch("RT-0001", "A").unwrap(),
+        projected_package_branch("RT-0001", "a").unwrap()
     );
-    assert!(require_ordinary_remote_line(" import/RT-0001/base/61 ").is_err());
-    assert!(require_ordinary_remote_line("feature/import/a").is_ok());
+    assert!(require_ordinary_remote_branch(" import/RT-0001/base/61 ").is_err());
+    assert!(require_ordinary_remote_branch("feature/import/a").is_ok());
 }

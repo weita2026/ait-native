@@ -8,7 +8,7 @@
       "plane": "patchset",
       "default_blocking": true,
       "mode": "gate",
-      "purpose": "Build and validate the direct Node-API package, clean installation, Rust API calls, and embedded ait command before remote land.",
+      "purpose": "Build and validate the direct Node-API package, clean installation, Rust API calls, and embedded ait command before remote finish.",
       "runner": {
         "kind": "command_bundle",
         "commands": [

@@ -38,8 +38,8 @@ pub(super) struct DiscoveryShardedConfig {
     pub(super) runner_parallelism: Option<i64>,
     pub(super) timeout_seconds: u64,
     pub(super) build_cache: CargoBuildCacheConfig,
-    pub(super) snapshot_materialization_duration_seconds: JsonValue,
-    pub(super) snapshot_materialization_phase_durations: JsonValue,
+    pub(super) commit_materialization_duration_seconds: JsonValue,
+    pub(super) commit_materialization_phase_durations: JsonValue,
     pub(super) log_path: PathBuf,
     pub(super) summary_path: PathBuf,
 }
@@ -117,14 +117,14 @@ impl DiscoveryShardedConfig {
             "timeout_seconds",
         )?;
         let build_cache = CargoBuildCacheConfig::from_request(request, runner)?;
-        let snapshot_materialization = request
+        let commit_materialization = request
             .get("snapshot_materialization_result")
             .and_then(JsonValue::as_object);
-        let snapshot_materialization_duration_seconds = snapshot_materialization
+        let commit_materialization_duration_seconds = commit_materialization
             .and_then(|value| value.get("duration_seconds"))
             .cloned()
             .unwrap_or(JsonValue::Null);
-        let snapshot_materialization_phase_durations = snapshot_materialization
+        let commit_materialization_phase_durations = commit_materialization
             .and_then(|value| value.get("phase_durations_seconds"))
             .cloned()
             .unwrap_or(JsonValue::Null);
@@ -160,8 +160,8 @@ impl DiscoveryShardedConfig {
             runner_parallelism,
             timeout_seconds,
             build_cache,
-            snapshot_materialization_duration_seconds,
-            snapshot_materialization_phase_durations,
+            commit_materialization_duration_seconds,
+            commit_materialization_phase_durations,
             log_path,
             summary_path,
         })

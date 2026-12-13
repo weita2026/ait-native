@@ -290,21 +290,18 @@ CARGO_TARGET_DIR="${temporary_root}/libtest-target" CARGO_BUILD_BUILD_DIR="${tem
   --manifest-path "${libtest_root}/Cargo.toml" --test selected \
   native_lifecycle_preserves_content_history_and_cleanup_without_git -- \
   --exact --test-threads=1 --nocapture >"${temporary_root}/libtest-selector.stdout"
+CARGO_TARGET_DIR="${temporary_root}/libtest-target" CARGO_BUILD_BUILD_DIR="${temporary_root}/libtest-build" cargo test --offline \
+  --manifest-path "${libtest_root}/Cargo.toml" --test selected \
+  native_lifecycle_preserves_content_history_and_cleanup_without_git -- \
+  --exact --test-threads=1 --nocapture --list >"${temporary_root}/libtest-selector.list"
 node --input-type=module - "${repo_root}/ci/release_core_installed_cases.mjs" \
-  "${temporary_root}/libtest-selector.stdout" <<'NODE'
+  "${temporary_root}/libtest-selector.stdout" "${temporary_root}/libtest-selector.list" <<'NODE'
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-const { requireExecutedCoreCase } = await import(pathToFileURL(process.argv[2]));
-requireExecutedCoreCase(readFileSync(process.argv[3], "utf8"),
-  "native_lifecycle_preserves_content_history_and_cleanup_without_git");
-NODE
-node --input-type=module - "${repo_root}/ci/release_core_installed_cases.mjs" \
-  "${temporary_root}/core-cases.json" <<'NODE'
-import { writeFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
-const { installedCoreCases } = await import(pathToFileURL(process.argv[2]));
-writeFileSync(process.argv[3], JSON.stringify(installedCoreCases.map(([target, selector, mode]) =>
-  ({ target, selector, mode: mode ?? "fixture" }))));
+const { requireExecutedCoreCase, requireListedCoreCase } = await import(pathToFileURL(process.argv[2]));
+const name = "native_lifecycle_preserves_content_history_and_cleanup_without_git";
+requireExecutedCoreCase(readFileSync(process.argv[3], "utf8"), name);
+requireListedCoreCase(readFileSync(process.argv[4], "utf8"), name);
 NODE
 node --input-type=module - "${repo_root}/ci/release_language_repositories.mjs" \
   "${temporary_root}/language-toolchains.json" <<'NODE'
@@ -322,7 +319,8 @@ import { createHash } from "node:crypto";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-const { installedCoreCases, requireExecutedCoreCase, runInstalledCoreCases } = await import(pathToFileURL(process.argv[2]));
+const { installedCoreCases, installedCoreCasesForVersion, requireExecutedCoreCase, runInstalledCoreCases } =
+  await import(pathToFileURL(process.argv[2]));
 const root = process.argv[3], sourceRoot = path.join(root, "candidate-source"),
   coreRoot = path.join(sourceRoot, "ait-core"), runtimeRoot = path.join(root, "candidate-runtime");
 mkdirSync(coreRoot, { recursive: true }); mkdirSync(runtimeRoot);
@@ -345,6 +343,7 @@ const recorder = { run(command, args, options) {
   if (command === "git") return { stdout: `${commit}\n` };
   assert.equal(command, "cargo");
   const selector = args[args.indexOf("--test") + 2];
+  if (args.includes("--list")) return { stdout: `${selector}: test\n\n1 test, 0 benchmarks\n` };
   return { stdout: `running 1 test\ntest ${selector} ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 8 filtered out; finished in 0.01s\n` };
 } };
 const result = runInstalledCoreCases({ ...input, recorder });
@@ -386,7 +385,9 @@ const canonicalMapping = {
 const coreAdapter = { schema: "ait.release.adapter/v1",
   package: { name: "ait-core", version: "$AIT_RELEASE_VERSION" } };
 const cargo = path.join(coreRoot, "rust", "Cargo.toml");
-mkdirSync(path.dirname(cargo));
+const cliManifest = path.join(coreRoot, "rust", "crates", "ait-cli", "Cargo.toml");
+mkdirSync(path.dirname(cliManifest), { recursive: true });
+writeFileSync(cliManifest, '[package]\nname = "ait-cli"\nversion.workspace = true\n');
 function canonicalSource(receipts = canonicalFamily, mapping = canonicalMapping, adapter = coreAdapter, cargoVersion = version) {
   const payload = JSON.stringify(receipts);
   writeFileSync(path.join(sourceRoot, "ait-release-family.json"), payload);
@@ -400,6 +401,49 @@ canonicalSource();
 const canonical = runInstalledCoreCases({ ...input, version, recorder });
 assert.equal(canonical.core_commit, coreCommit);
 assert(!Object.hasOwn(canonical, "core_snapshot"));
+assert.deepEqual(canonical.cases, result.cases);
+const renamedVersion = "1.2.3";
+const renamedFamily = structuredClone(canonicalFamily), renamedMapping = structuredClone(canonicalMapping);
+Object.assign(renamedFamily.family, { version: renamedVersion, tag: `v${renamedVersion}` });
+renamedFamily.components[0].version = renamedVersion;
+Object.assign(renamedMapping, { family_version: renamedVersion, family_tag: `v${renamedVersion}` });
+canonicalSource(renamedFamily, renamedMapping, coreAdapter, renamedVersion);
+const renamed = runInstalledCoreCases({ ...input, version: renamedVersion, recorder });
+assert.equal(renamed.cases.length, 13);
+assert.deepEqual(renamed.cases, canonical.cases.map(entry => entry.target === "snapshot_task_binding_cli"
+  ? { ...entry, target: "commit_task_binding_cli" } : entry));
+assert.equal(renamed.cases.filter(entry => entry.target === "commit_task_binding_cli").length, 2);
+assert.deepEqual(installedCoreCasesForVersion("1.2.3-rc.1"), installedCoreCasesForVersion(renamedVersion));
+const listingCalls = calls.filter(call => call.command === "cargo" && call.args.includes("--list"));
+assert.equal(listingCalls.length, renamed.cases.length);
+for (const [index, listing] of listingCalls.entries()) {
+  const {target, selector, mode} = renamed.cases[index];
+  assert.equal(listing.args[listing.args.indexOf("--test") + 1], target);
+  assert.equal(listing.args[listing.args.indexOf("--test") + 2], selector);
+  assert(listing.args.includes("--exact"));
+  assert.equal(listing.args.includes("--ignored"), mode === "paired");
+}
+for (const listing of [
+  "0 tests, 0 benchmarks\n",
+  "wrong_case: test\n\n1 test, 0 benchmarks\n",
+  "native_lifecycle_preserves_content_history_and_cleanup_without_git: test\n".repeat(2) + "\n2 tests, 0 benchmarks\n",
+  "native_lifecycle_preserves_content_history_and_cleanup_without_git: benchmark\n\n0 tests, 1 benchmark\n",
+]) {
+  assert.throws(() => runInstalledCoreCases({ ...input, version: renamedVersion, recorder: { run(command, args, options) {
+    if (command === "git") return recorder.run(command, args, options);
+    assert(args.includes("--list"), "invalid discovery must never execute a case");
+    return { stdout: listing };
+  } } }), /discovery did not list exactly one required case/);
+}
+
+assert.throws(() => installedCoreCasesForVersion("unbound"), /exact family version/);
+const missingCase = "old_receipt_retry_preserves_the_newer_target_and_files";
+assert.throws(() => runInstalledCoreCases({ ...input, version: renamedVersion, recorder: { run(...args) {
+  if (args[0] === "cargo" && args[1].includes(missingCase)) {
+    return { stdout: "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out;\n" };
+  }
+  return recorder.run(...args);
+} } }), /old_receipt_retry_preserves_the_newer_target_and_files/);
 for (const corrupt of [
   (family, map) => { map.coordinator_commit = "CMT-000000000000"; },
   (family, map) => { delete map.coordinator_commit; },
@@ -545,7 +589,8 @@ const source = readFileSync(process.argv[2], "utf8");
 const phaseUrl = pathToFileURL(process.argv[2]);
 const { cliCollectionRows, cliResultData, localFinishReceipt, localFinishResultReceipt, parseNativeCliResult, readVocabularyResult, taskShowData } =
   await import(new URL("./release_native_workflow.mjs", phaseUrl));
-const { nativeCommitId } = await import(new URL("./release_runner_dependency.mjs", phaseUrl));
+const { nativeCommitId, runnerBundleVersion } = await import(new URL("./release_runner_dependency.mjs", phaseUrl));
+const { shellCommandText } = await import(new URL("./release_core_installed_cases.mjs", phaseUrl));
 
 // Exercise the actual apt command builder against a repository with newer native versions.
 const aptFunction = source.slice(source.indexOf("function aptContext("), source.indexOf("\nfunction ", source.indexOf("function aptContext(") + 1));
@@ -553,6 +598,7 @@ const calls = [];
 const stop = new Error("command captured");
 const context = vm.createContext({
   localCandidateAsset: (root, name) => root + "/" + name,
+  runnerBundleVersion,
   aptAcquireBounds: () => [],
 });
 const aptVersionHelpers = source.slice(source.indexOf("function debianVersion("), source.indexOf("function packageRowForVersion("));
@@ -615,7 +661,7 @@ function exerciseApt({ architecture, version = "1.2.2", runnerVersion = "1.2.1",
       return { stdout: "", status: 0 };
     },
   };
-  const sandbox = vm.createContext({ path, process, parseNativeCliResult,
+  const sandbox = vm.createContext({ path, process, parseNativeCliResult, runnerBundleVersion,
     candidateAssetIndexes: new Map(), CHECKSUM_ASSET_NAME: /^[A-Za-z0-9][A-Za-z0-9._@+~-]*$/,
     readFileSync, existsSync(file) { assert.equal(file, "/usr/bin/ait-runner"); return retainedBinary; },
     requireRegularFile(file) { assert(lstatSync(file).isFile()); },
@@ -1010,7 +1056,7 @@ const recorderSource = source.slice(recorderStart, source.indexOf("\nfunction co
   .replace(/^export /gm, "");
 const commandTextSource = source.slice(source.indexOf("function tail("), recorderStart);
 const capture = vm.createContext({ MAX_CAPTURE: 64 * 1024 * 1024, COMMAND_TIMEOUT_MS: 30_000,
-  os, process: { env: {} }, sha256Bytes: value => createHash("sha256").update(value).digest("hex"),
+  os, shellCommandText, process: { env: {} }, sha256Bytes: value => createHash("sha256").update(value).digest("hex"),
   spawnSync() { return { status: 2, stdout: nativeDiagnostic, stderr: "" }; },
   fail(message) { throw new Error(message); } });
 vm.runInContext(commandTextSource + "\n" + recorderSource + "\nthis.Recorder = Recorder;", capture);
@@ -1019,6 +1065,10 @@ captured.run("/installed/ait", ["task", "finish", "LT-0001", "--json", "--full"]
   { allowed: [0, 2], captureLimit: 128 * 1024 });
 assert.equal(captured.commands[0].stdout_tail, nativeDiagnostic);
 assert.equal(captured.commands[0].stdout_sha256, createHash("sha256").update(nativeDiagnostic).digest("hex"));
+const verbose = new capture.Recorder();
+verbose.run("cargo", ["test"], { allowed: [2], captureFullStdout: true });
+assert.equal(verbose.commands[0].stdout_tail, nativeDiagnostic);
+
 capture.spawnSync = spawnSync;
 const child = new capture.Recorder();
 assert.equal(child.run(process.execPath, ["-e", "process.exit(0)"]).status, 0);
@@ -1239,10 +1289,10 @@ assert.ok(
   source.includes("prior_workflow_guidance_preserved"),
   "upgrade evidence must record byte-for-byte prior workflow guidance preservation",
 );
-assert.ok(
-  source.includes("minor === 1 && patch > 0"),
-  "the exact published 1.1.0 baseline must remain pre-runner-bundle while 1.1.1+ uses the bundle",
-);
+assert.equal(runnerBundleVersion("1.1.0"), false);
+assert.equal(runnerBundleVersion("1.1.1-rc.1"), true);
+assert.equal(runnerBundleVersion("1.1.1"), true);
+assert.equal(runnerBundleVersion("2.0.0"), true);
 assert.ok(
   source.includes('!["1.0.0-rc.6", "1.0.0-rc.10"].includes(priorVersion)'),
   "only the exact affected legacy versions may admit the Windows init regression",
@@ -1856,6 +1906,14 @@ test "$(sha256_file "${published_legacy_family}")" = \
   e85722913ed6724eb8f9cbb56fc2fd4a84ebcaad9fa84acb2e2971b2cc6c87fd
 
 family_version=$(jq -er '.family.version' "${active_family}")
+node --input-type=module - "${repo_root}/ci/release_core_installed_cases.mjs" \
+  "${temporary_root}/core-cases.json" "${family_version}" <<'NODE'
+import { writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const { installedCoreCasesForVersion } = await import(pathToFileURL(process.argv[2]));
+writeFileSync(process.argv[3], JSON.stringify(installedCoreCasesForVersion(process.argv[4]).map(([target, selector, mode]) =>
+  ({ target, selector, mode: mode ?? "fixture" }))));
+NODE
 active_platforms=${temporary_root}/active-platforms.json
 jq --arg version "${family_version}" '.version = $version' \
   "${repo_root}/ci/native_bootstrap_matrix.json" >"${active_platforms}"
@@ -2009,7 +2067,7 @@ jq -e '
 
 node --input-type=module - "${repo_root}" "${temporary_root}" "${active_family}" <<'RUNTIME_SCOPE_TEST'
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -2044,6 +2102,11 @@ for (const release of [
   const generated = spawnSync(process.execPath, [path.join(root, 'ci/release_clean_host.mjs'), 'matrix',
     '--family', sourceFile, '--platforms', platformFile, '--output', matrixFile], { encoding: 'utf8' });
   assert.equal(generated.status, 0, generated.stderr);
+  const recreated = matrixFile + '.second';
+  const generateAgain = spawnSync(process.execPath, [path.join(root, 'ci/release_clean_host.mjs'), 'matrix',
+    '--family', sourceFile, '--platforms', platformFile, '--output', recreated], { encoding: 'utf8' });
+  assert.equal(generateAgain.status, 0, generateAgain.stderr);
+  assert.deepEqual(readFileSync(matrixFile), readFileSync(recreated));
   const matrix = read(matrixFile);
   assert.equal(matrix.row_count, expected);
   validateMatrix(matrix, { release });
@@ -2053,8 +2116,27 @@ for (const release of [
   assert.equal(targets.length, scoped ? 4 : 6);
   assert.equal(targets.some(row => row.os === 'macos'), !scoped);
   if (!scoped) continue;
+  const copy = path.join(temporary, 'changed-platform-authority');
+  mkdirSync(copy);
+  cpSync(path.join(root, 'ci'), path.join(copy, 'ci'), { recursive: true });
+  const changedPlatform = { ...read(platformFile) };
+  const target = changedPlatform.targets.find(row => row.os === 'linux');
+  target.runner = 'private-approved-linux-host';
+  const changedFile = path.join(copy, 'ci/native_bootstrap_matrix.json');
+  writeFileSync(changedFile, JSON.stringify(changedPlatform));
+  const changedOutput = matrixFile + '.changed';
+  const options = ['matrix', '--family', sourceFile, '--platforms', changedFile, '--output', changedOutput];
+  const baselineRejected = spawnSync(process.execPath, [path.join(root, 'ci/release_clean_host.mjs'), ...options], { encoding: 'utf8' });
+  assert.notEqual(baselineRejected.status, 0);
+  assert.match(baselineRejected.stderr, /target mapping drifted/);
+  const changed = spawnSync(process.execPath, [path.join(copy, 'ci/release_clean_host.mjs'), ...options], { encoding: 'utf8' });
+  assert.equal(changed.status, 0, changed.stderr);
+  assert.deepEqual(read(changedOutput), { ...matrix, rows: matrix.rows.map(row => row.target === target.target
+    ? { ...row, runner: target.runner } : row) });
+  assert.throws(() => validateMatrix(read(changedOutput), { release }));
   for (const mutate of [
     value => { value.rows.pop(); },
+    value => { value.counts["github:product"]++; },
     value => { value.rows[0] = value.rows[1]; },
     value => { value.rows[0].id = 'substituted-row'; },
     value => { value.rows[0].required_checks.install.pop(); },
@@ -2158,6 +2240,60 @@ jq -n \
   }
 ' >"${release_binding}"
 
+write_core_commands() {
+  node --input-type=module - "$@" <<'CORE_COMMANDS'
+import { readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+const [input, output, kind, host] = process.argv.slice(2);
+const phase = JSON.parse(readFileSync(input, "utf8"));
+const sha = value => createHash("sha256").update(value).digest("hex");
+const cwd = host === "windows" ? "C:\\fixture with spaces\\ait-core" : "/fixture/ait-core";
+const manifest = host === "windows" ? JSON.stringify(cwd + "\\rust\\Cargo.toml") : cwd + "/rust/Cargo.toml";
+phase.commands = phase.observations.installed_core_cases.cases.map(({ target, selector, mode }) => {
+  const stdout = `running 1 test\ntest ${selector} ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out;\n`;
+  return { label: `installed Core ${target}/${selector}`, cwd, exit_status: 0, stdout_tail: stdout,
+    stdout_sha256: sha(stdout), stderr_tail: "", stderr_sha256: sha(""),
+    command: `cargo test --locked --manifest-path ${manifest} --profile ait-ci -p ait-cli --test ${target} ${selector} -- --exact${mode === "paired" ? " --ignored" : ""} --test-threads=1 --nocapture` };
+});
+const discoveries = phase.commands.map((command, index) => {
+  const { selector } = phase.observations.installed_core_cases.cases[index];
+  const stdout = `${selector}: test\n\n1 test, 0 benchmarks\n`;
+  return { ...command, label: "discover " + command.label, command: command.command + " --list",
+    stdout_tail: stdout, stdout_sha256: sha(stdout) };
+});
+const selected = phase.commands[5];
+switch (kind) {
+  case "missing": delete phase.commands; break;
+  case "partial": phase.commands.splice(5, 1); break;
+  case "duplicate-command": phase.commands.push({ ...selected }); break;
+  case "relabeled-duplicate": phase.commands.push({ ...selected, label: "unrelated label" }); break;
+  case "explicit-failure":
+  case "zero-execution":
+    selected.exit_status = kind === "explicit-failure" ? 101 : 0;
+    selected.stdout_tail = "running 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out;\n";
+    selected.stdout_sha256 = sha(selected.stdout_tail);
+    break;
+  case "wrong-target": selected.command = selected.command.replace("commit_task_binding_cli", "snapshot_task_binding_cli"); break;
+  case "wrong-mode": phase.commands.at(-1).command = phase.commands.at(-1).command.replace(" --ignored", ""); break;
+  case "timeout": selected.spawn_error = { code: "ETIMEDOUT" }; break;
+  case "wrong-output-digest": selected.stdout_sha256 = sha(""); break;
+  case "missing-discovery": discoveries.pop(); break;
+  case "duplicate-discovery": discoveries.push({ ...discoveries[0], label: "unrelated label" }); break;
+  case "zero-discovery":
+    discoveries[0].stdout_tail = "0 tests, 0 benchmarks\n";
+    discoveries[0].stdout_sha256 = sha(discoveries[0].stdout_tail);
+    break;
+  case "complete": break;
+  default: throw new Error(`unknown fixture: ${kind}`);
+}
+if (phase.commands) {
+  phase.commands.push(...discoveries);
+  phase.commands.unshift({ label: "candidate public source commit", command: "git rev-parse HEAD" });
+}
+writeFileSync(output, JSON.stringify(phase) + "\n");
+CORE_COMMANDS
+}
+
 evidence_root=${temporary_root}/rows
 mkdir "${evidence_root}"
 while IFS= read -r row; do
@@ -2221,6 +2357,10 @@ while IFS= read -r row; do
         ({}; .[$check] = true))
     }
   ' >"${upgrade}"
+  if [[ ${family_version} != 1.2.2 && ${core_identity_key} == commit ]] &&
+     jq -e '.observations | has("installed_core_cases")' "${install}" >/dev/null; then
+    write_core_commands "${install}" "${install}" complete unix
+  fi
   node "${tool}" combine \
     --matrix "${matrix}" \
     --config "${config}" \
@@ -2258,7 +2398,89 @@ if [[ "${family_version}" == 1.2.* ]]; then
       grep -F 'install lacks the original installed Core cases' \
         "${temporary_root}/${condition}-core-identity.stderr" >/dev/null
     done
+    for condition in omitted-case duplicate-case wrong-target; do
+      jq --arg condition "${condition}" '
+        .observations.installed_core_cases.cases |=
+          if $condition == "omitted-case" then del(.[4])
+          elif $condition == "duplicate-case" then . + [.[4]]
+          else .[4].target |= if . == "commit_task_binding_cli"
+            then "snapshot_task_binding_cli" else "commit_task_binding_cli" end end
+      ' "${temporary_root}/${github_row_id}.install.json" >"${temporary_root}/${condition}.core.install.json"
+      expect_failure "${condition}-core-inventory" node "${tool}" combine \
+        --matrix "${matrix}" --config "${config}" --status "${status}" \
+        --install "${temporary_root}/${condition}.core.install.json" \
+        --upgrade "${temporary_root}/${github_row_id}.upgrade.json" \
+        --output "${temporary_root}/${condition}.core.row.json"
+      grep -F 'install lacks the original installed Core cases' \
+        "${temporary_root}/${condition}-core-inventory.stderr" >/dev/null
+    done
   fi
+fi
+
+if [[ ${core_identity_key} == commit && ${channel} == stable ]]; then
+  current=${temporary_root}/installed-core-command-evidence
+  mkdir "${current}"
+  jq '.family.version = "1.2.3" | .family.tag = "v1.2.3"' "${active_family}" >"${current}/family.json"
+  jq '.version = "1.2.3"' "${active_platforms}" >"${current}/platforms.json"
+  node "${tool}" matrix --family "${current}/family.json" --platforms "${current}/platforms.json" \
+    --output "${current}/matrix.json" >/dev/null
+  jq '.release.version = "1.2.3" | .release.tag = "v1.2.3"' "${config}" >"${current}/config.json"
+  jq '.release.version = "1.2.3" | .release.tag = "v1.2.3"' "${status}" >"${current}/status.json"
+  node --input-type=module - "${current}" "${release_binding}" "${temporary_root}" \
+    "${repo_root}/ci/release_core_installed_cases.mjs" <<'E_PHASES'
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+const [current, binding, phases, moduleFile] = process.argv.slice(2);
+const { installedCoreCasesForVersion } = await import(pathToFileURL(moduleFile));
+const sha = name => createHash("sha256").update(readFileSync(path.join(current, name))).digest("hex");
+const matrix = JSON.parse(readFileSync(path.join(current, "matrix.json"), "utf8"));
+const row = matrix.rows.find(row => row.channel === "github" && row.required_checks.install.includes("installed_core_cases"));
+const release = { ...JSON.parse(readFileSync(binding, "utf8")), version: "1.2.3", tag: "v1.2.3",
+  endpoint_config_sha256: sha("config.json"), operator_status_sha256: sha("status.json") };
+for (const name of ["install", "upgrade"]) {
+  const phase = JSON.parse(readFileSync(path.join(phases, `${row.id}.${name}.json`), "utf8"));
+  Object.assign(phase, { release, row });
+  if (name === "install") phase.observations.installed_core_cases.cases = installedCoreCasesForVersion(release.version)
+    .map(([target, selector, mode]) => ({ target, selector, mode: mode ?? "fixture" }));
+  writeFileSync(path.join(current, `${name}.json`), JSON.stringify(phase) + "\n");
+}
+E_PHASES
+  for host in unix windows; do
+    write_core_commands "${current}/install.json" "${current}/${host}-install.json" complete "${host}"
+    node "${tool}" combine --matrix "${current}/matrix.json" --config "${current}/config.json" \
+      --status "${current}/status.json" --install "${current}/${host}-install.json" --upgrade "${current}/upgrade.json" \
+      --output "${current}/${host}-row.json" >/dev/null
+  done
+  for condition in missing partial duplicate-command relabeled-duplicate explicit-failure zero-execution \
+    wrong-target wrong-mode timeout wrong-output-digest missing-discovery duplicate-discovery zero-discovery; do
+    write_core_commands "${current}/install.json" "${current}/${condition}-install.json" "${condition}" unix
+    expect_failure "core-command-${condition}" node "${tool}" combine --matrix "${current}/matrix.json" \
+      --config "${current}/config.json" --status "${current}/status.json" \
+      --install "${current}/${condition}-install.json" --upgrade "${current}/upgrade.json" \
+      --output "${current}/${condition}-row.json"
+    grep -F 'install has invalid installed Core command evidence' "${temporary_root}/core-command-${condition}.stderr" >/dev/null
+  done
+
+  # A cached row must still be checked at aggregate even if its pass marker is intact.
+  mkdir "${current}/rows"
+  current_row_id=$(jq -er '.row.id' "${current}/unix-row.json")
+  cp "${current}/unix-row.json" "${current}/rows/${current_row_id}.json"
+  expect_failure current-partial-aggregate node "${tool}" aggregate --matrix "${current}/matrix.json" \
+    --config "${current}/config.json" --status "${current}/status.json" \
+    --evidence-root "${current}/rows" --output-root "${current}/partial-aggregate"
+  jq -e '.matrix.admitted_rows == 1 and (.promotion.allowed | not)' \
+    "${current}/partial-aggregate/ait-release.clean-host-status.json" >/dev/null
+  jq --slurpfile invalid "${current}/explicit-failure-install.json" '.phases.install = $invalid[0]' \
+    "${current}/unix-row.json" >"${current}/rows/${current_row_id}.json"
+  expect_failure current-stale-aggregate node "${tool}" aggregate --matrix "${current}/matrix.json" \
+    --config "${current}/config.json" --status "${current}/status.json" \
+    --evidence-root "${current}/rows" --output-root "${current}/stale-aggregate"
+  jq -e --arg row "${current_row_id}" '.matrix.admitted_rows == 0 and (.promotion.allowed | not) and
+    any(.failures[]; .row_id == $row and .reason == "invalid_or_failed_row" and
+      (.detail | contains("invalid installed Core command evidence")))' \
+    "${current}/stale-aggregate/ait-release.clean-host-status.json" >/dev/null
 fi
 
 aggregate=${temporary_root}/aggregate

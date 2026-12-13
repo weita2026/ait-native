@@ -121,7 +121,7 @@ pub fn build_finish_workflow_package_request_spec(
         || !matches!(mode, "direct" | "merge" | "ff-only")
     {
         return Err(PlanHttpClientError::Invalid(
-            "Package finish requires exact target Line and existing finish mode".into(),
+            "Package finish requires exact target Branch and existing finish mode".into(),
         ));
     }
     let mut spec = plan_http_transport::build_request_spec(

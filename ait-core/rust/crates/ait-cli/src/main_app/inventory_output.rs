@@ -37,11 +37,11 @@ pub(crate) fn format_change_inventory(
     ))
 }
 
-pub(crate) fn project_snapshot_inventory(payload: &JsonValue, all: bool) -> JsonValue {
+pub(crate) fn project_commit_inventory(payload: &JsonValue, all: bool) -> JsonValue {
     bounded_ordered_json_payload(payload, all, DEFAULT_AGENT_TEXT_LIST_LIMIT)
 }
 
-pub(crate) fn format_snapshot_inventory(payload: &JsonValue, all: bool) -> Result<String, String> {
+pub(crate) fn format_commit_inventory(payload: &JsonValue, all: bool) -> Result<String, String> {
     let public = crate::cli_result::project_owned_data(
         crate::cli_result::CliCommandId::CommitList,
         &json!({"items":payload}),
@@ -68,7 +68,14 @@ pub(crate) fn task_inventory_result_data(
     local: bool,
     remote: Option<&str>,
 ) -> Result<JsonValue, String> {
-    scoped_inventory_result_data(payload, all, local, remote, "ait task list", TASK_TERMINAL_STATUSES)
+    scoped_inventory_result_data(
+        payload,
+        all,
+        local,
+        remote,
+        "ait task list",
+        TASK_TERMINAL_STATUSES,
+    )
 }
 
 pub(crate) fn change_inventory_result_data(
@@ -77,7 +84,14 @@ pub(crate) fn change_inventory_result_data(
     local: bool,
     remote: Option<&str>,
 ) -> Result<JsonValue, String> {
-    scoped_inventory_result_data(payload, all, local, remote, "ait change list", CHANGE_TERMINAL_STATUSES)
+    scoped_inventory_result_data(
+        payload,
+        all,
+        local,
+        remote,
+        "ait change list",
+        CHANGE_TERMINAL_STATUSES,
+    )
 }
 
 fn scoped_inventory_result_data(
@@ -91,8 +105,7 @@ fn scoped_inventory_result_data(
     let rows = payload
         .as_array()
         .ok_or("Native inventory must be an array")?;
-    let (items, total, inventory_total) =
-        select_agent_list_rows(rows, all, terminal_statuses);
+    let (items, total, inventory_total) = select_agent_list_rows(rows, all, terminal_statuses);
     let shown = items.len();
     let selection = if all { "all" } else { "open" };
     let remote = remote.map(str::trim).filter(|name| !name.is_empty());
@@ -101,7 +114,8 @@ fn scoped_inventory_result_data(
         "scope":{"local":local,"remote_name":remote,"all":all}});
     if shown < total {
         result["omitted_scope"] = json!({"selection":selection,"remaining":total-shown});
-        result["next_action"] = json!({"code":"list_remaining","command":scoped_all_command(command, local, remote)});
+        result["next_action"] =
+            json!({"code":"list_remaining","command":scoped_all_command(command, local, remote)});
     }
     Ok(result)
 }

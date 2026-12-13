@@ -14,8 +14,8 @@ pub(super) fn register(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult
     register_binding_operations(module)?;
     register_binding_plans(module)?;
     register_binding_workflows(module)?;
-    register_binding_snapshots(module)?;
-    register_binding_lines(module)?;
+    register_binding_commits(module)?;
+    register_binding_branches(module)?;
     register_binding_repositories(module)?;
     register_binding_changes(module)?;
     register_binding_stash(module)?;

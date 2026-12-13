@@ -67,7 +67,7 @@ pub(super) fn test_discovery_build_cache_payload(
     suite: &PatchsetSuiteManifest,
 ) -> Option<JsonValue> {
     let shared_cargo_target_dir = config.shared_cargo_target_dir.as_ref()?;
-    let materialization = config.snapshot_materialization_result.as_ref()?;
+    let materialization = config.commit_materialization_result.as_ref()?;
     let runner = suite.runner.as_object();
     let manifest_path = runner
         .and_then(|value| value.get("manifest_path"))

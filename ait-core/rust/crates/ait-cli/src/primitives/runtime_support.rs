@@ -784,7 +784,7 @@ pub(super) fn change_uses_local_scope(
     Ok(repo.change_uses_local_scope(false, None))
 }
 
-pub(super) fn local_snapshot_exists(repo: &RepoRuntime, snapshot_id: &str) -> Result<bool, String> {
+pub(super) fn local_commit_exists(repo: &RepoRuntime, snapshot_id: &str) -> Result<bool, String> {
     let store = repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(
         &repo.workspace_root(),
     )?;

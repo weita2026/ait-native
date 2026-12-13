@@ -78,7 +78,7 @@ fn assert_capture_test_unchanged<T: PartialEq + ?Sized>(
 }
 
 fn capture_test_json_output(root: &Path, args: &[&str]) -> JsonValue {
-    let owned_args = fixture_snapshot_args(root, args);
+    let owned_args = fixture_commit_args(root, args);
     let borrowed = owned_args.iter().map(String::as_str).collect::<Vec<_>>();
     let output = command_output_with_env(root, &borrowed, &[]);
     assert_capture_test_status(&output, true);
@@ -163,15 +163,16 @@ fn native_worktree_capture_authority_show_ordinary_json_selects_named_and_curren
     config["default_remote"] = json!("unrelated-default");
     write_file(&config_path, &encode_json_pretty(&config));
     set_capture_test_pin(root, &capture_test_pin());
-    let before_snapshots = capture_test_json_output(root, &["snapshot", "list", ])["items"].clone();
-    let before_lines = capture_test_json_output(root, &["line", "list", "--all", ])["items"].clone();
+    let before_snapshots = capture_test_json_output(root, &["commit", "list"])["items"].clone();
+    let before_lines =
+        capture_test_json_output(root, &["branch", "list", "--all"])["items"].clone();
     let before_config = fs::read(root.join(".ait/config.json")).unwrap();
     for (cwd, args) in [
-        (root, vec!["worktree", "show", "capture-selected", ]),
-        (selected.as_path(), vec!["worktree", "show", ]),
+        (root, vec!["worktree", "show", "capture-selected"]),
+        (selected.as_path(), vec!["worktree", "show"]),
         (
             other.as_path(),
-            vec!["worktree", "show", "capture-selected", ],
+            vec!["worktree", "show", "capture-selected"],
         ),
     ] {
         // Call the executable directly: no helper may add --full or bypass stdout rendering.
@@ -192,25 +193,25 @@ fn native_worktree_capture_authority_show_ordinary_json_selects_named_and_curren
         );
         assert!(payload.get("bound_task_id").is_some());
     }
-    let other_payload = capture_test_json_output(&other, &["worktree", "show", ]);
+    let other_payload = capture_test_json_output(&other, &["worktree", "show"]);
     assert_eq!(other_payload["name"], json!("capture-other"));
     assert!(other_payload
         .as_object()
         .unwrap()
         .contains_key("capture_authority"));
     assert_eq!(other_payload["capture_authority"], JsonValue::Null);
-    let list = capture_test_json_output(root, &["worktree", "list", ])["items"].clone();
+    let list = capture_test_json_output(root, &["worktree", "list"])["items"].clone();
     assert!(list
         .as_array()
         .unwrap()
         .iter()
         .all(|row| row.get("capture_authority").is_none()));
     assert_eq!(
-        capture_test_json_output(root, &["snapshot", "list", ])["items"].clone(),
+        capture_test_json_output(root, &["commit", "list",])["items"].clone(),
         before_snapshots
     );
     assert_eq!(
-        capture_test_json_output(root, &["line", "list", "--all", ])["items"].clone(),
+        capture_test_json_output(root, &["branch", "list", "--all",])["items"].clone(),
         before_lines
     );
     assert_capture_test_unchanged(
@@ -272,11 +273,7 @@ fn native_worktree_capture_authority_show_rejects_partial_and_malformed_pins() {
     }));
     for pin in cases {
         set_capture_test_pin(root, &pin);
-        let output = command_output_with_env(
-            root,
-            &["worktree", "show", "capture-selected", ],
-            &[],
-        );
+        let output = command_output_with_env(root, &["worktree", "show", "capture-selected"], &[]);
         assert_capture_test_status(&output, false);
         assert_eq!(parse_json_bytes(&output.stdout)["outcome"], "error");
         assert!(output.stderr.is_empty());
@@ -297,11 +294,8 @@ fn native_worktree_capture_authority_show_rejects_selected_identity_mismatch() {
     let mut overlay = parse_json_file(&overlay_path);
     overlay["worktree_name"] = json!("unrelated-worktree");
     write_file(&overlay_path, &encode_json_pretty(&overlay));
-    let output = command_output_with_env(
-        temp.path(),
-        &["worktree", "show", "capture-selected", ],
-        &[],
-    );
+    let output =
+        command_output_with_env(temp.path(), &["worktree", "show", "capture-selected"], &[]);
     assert_capture_test_status(&output, false);
     assert_eq!(parse_json_bytes(&output.stdout)["outcome"], "error");
     assert!(output.stderr.is_empty());
@@ -326,7 +320,7 @@ fn native_worktree_capture_authority_show_rejects_authority_mismatches_and_accep
         let mut pin = capture_test_pin();
         pin[key] = mismatch;
         set_capture_test_pin(root, &pin);
-        let output = command_output_with_env(&selected, &["worktree", "show", ], &[]);
+        let output = command_output_with_env(&selected, &["worktree", "show"], &[]);
         assert_capture_test_status(&output, false);
         assert_eq!(parse_json_bytes(&output.stdout)["outcome"], "error");
         assert!(output.stderr.is_empty());
@@ -339,18 +333,14 @@ fn native_worktree_capture_authority_show_rejects_authority_mismatches_and_accep
     let mut pin = capture_test_pin();
     pin["capture_repository_index"] = json!(0);
     set_capture_test_pin(root, &pin);
-    let payload = capture_test_json_output(root, &["worktree", "show", "capture-selected", ]);
+    let payload = capture_test_json_output(root, &["worktree", "show", "capture-selected"]);
     assert_eq!(
         payload["capture_authority"],
         json!({"remote_name": "origin", "repository_index": 0})
     );
     config.as_object_mut().unwrap().remove("repository_index");
     write_file(&config_path, &encode_json_pretty(&config));
-    let output = command_output_with_env(
-        root,
-        &["worktree", "show", "capture-selected", ],
-        &[],
-    );
+    let output = command_output_with_env(root, &["worktree", "show", "capture-selected"], &[]);
     assert_capture_test_status(&output, false);
     assert_capture_test_no_secrets(&output);
 }
@@ -386,11 +376,8 @@ fn native_worktree_capture_authority_show_has_no_remote_requests() {
     let mut pin = capture_test_pin();
     pin["capture_remote_url"] = json!(url);
     set_capture_test_pin(temp.path(), &pin);
-    let output = command_output_with_env(
-        temp.path(),
-        &["worktree", "show", "capture-selected", ],
-        &[],
-    );
+    let output =
+        command_output_with_env(temp.path(), &["worktree", "show", "capture-selected"], &[]);
     stopped.store(true, Ordering::SeqCst);
     worker.join().unwrap();
     assert_capture_test_status(&output, true);

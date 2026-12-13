@@ -6,7 +6,6 @@ pub const PYTHON_REFERENCE_DELETION_GUARD_CONTRACT_VERSION: &str =
     "ait.server.python_reference_deletion_guard.v1";
 pub const AIT_SERVER_REFERENCE_ROOT: &str = "../ait/src/ait_server";
 pub const EXPECTED_REFERENCE_COUNT: usize = 0;
-pub const NO_PYTHON_BOUNDARY_CHECK_ID: &str = "no_python_boundary";
 pub const PYTHON_ONLY_BATCH_ACTIONS: &[&str] = &[
     "python_colocation",
     "module_merge",
@@ -40,7 +39,6 @@ impl PythonReferenceDisposition {
             "deletion_readiness": self.deletion_readiness,
             "notes": self.notes,
             "package_marker": self.package_marker,
-            "python_fallback_allowed": false,
         })
     }
 }
@@ -55,26 +53,17 @@ pub fn python_reference_deletion_guard_contract() -> JsonValue {
         "operations": [
             "audit",
             "classify",
-            "fallback-decision",
             "migration-decision",
         ],
         "inventory": python_reference_inventory_json(),
         "package_markers": package_marker_modules(),
-        "no_python_boundary": {
-            "ci_check_id": NO_PYTHON_BOUNDARY_CHECK_ID,
-            "ci_config": "ci/patch_ci.json",
-            "command": "rg --files -uu -g '!.ait/**' -g '!.git/**' -g '!target/**' -g '*.py'",
-            "allowed_result": "no output",
-            "forbidden": "repo-local Python source, Python test harnesses, Python launchers, and Python fallback paths",
-        },
         "cross_repo_audit": {
             "command": "rg --files ../ait/src/ait_server -g '*.py' | sort",
             "expected_count": EXPECTED_REFERENCE_COUNT,
             "disposition_source": "docs/sprints/server_python_reference_migration_task_sprints.md",
         },
         "fail_closed_policy": {
-            "python_fallback_allowed": false,
-            "migrated_authority": "Requests that require migrated ait-server Python authority must fail closed and route through Rust contracts/services.",
+            "migrated_authority": "Rust contracts and services handle migrated requests.",
             "task_dag": "Task DAG is retired and must not be reintroduced as server authority.",
         },
         "migration_gate_policy": {
@@ -103,7 +92,6 @@ pub fn python_reference_deletion_guard_json(
     match operation {
         "audit" => Ok(audit_python_references(payload)),
         "classify" => classify_python_reference(payload),
-        "fallback-decision" => python_fallback_decision(payload),
         "migration-decision" => python_reference_migration_decision(payload),
         other => Err(format!(
             "Unsupported python reference deletion guard operation `{other}`."
@@ -198,27 +186,6 @@ fn classify_python_reference(payload: &JsonMap<String, JsonValue>) -> Result<Jso
     Ok(json!({
         "contract": PYTHON_REFERENCE_DELETION_GUARD_CONTRACT_VERSION,
         "classification": disposition.to_json(),
-    }))
-}
-
-fn python_fallback_decision(payload: &JsonMap<String, JsonValue>) -> Result<JsonValue, String> {
-    let module = required_text(payload.get("module"), "module")?;
-    let disposition = python_reference_disposition(&module)
-        .ok_or_else(|| format!("Unknown ait-server Python reference module: `{module}`"))?;
-    let requires_python_fallback =
-        value_bool(payload.get("requires_python_fallback")).unwrap_or(true);
-    if requires_python_fallback {
-        return Err(format!(
-            "Python fallback is forbidden for ait-server reference `{}` (disposition `{}`); route through Rust authority or keep it as documented ../ait compatibility glue.",
-            disposition.module, disposition.disposition
-        ));
-    }
-    Ok(json!({
-        "contract": PYTHON_REFERENCE_DELETION_GUARD_CONTRACT_VERSION,
-        "module": disposition.module,
-        "python_fallback_allowed": false,
-        "requires_python_fallback": false,
-        "decision": "no_python_fallback_required",
     }))
 }
 

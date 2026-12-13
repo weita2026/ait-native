@@ -4,7 +4,7 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
-pub(crate) fn resolve_task_admission_target_line(
+pub(crate) fn resolve_task_admission_target_branch(
     repo: &RepoRuntime,
     requested: Option<&str>,
     local: bool,
@@ -17,7 +17,7 @@ pub(crate) fn resolve_task_admission_target_line(
         return Err("Remote-created Tasks target main. For non-main work, start a Local Task with --target-branch, then use its governed package workflow with workflow ready --remote. No Task was created.".into());
     }
     if local {
-        let line = local_line_row(repo, target)?;
+        let line = local_branch_row(repo, target)?;
         if string_field(&line, "status").as_deref() != Some("active") {
             return Err(format!("Task target branch `{target}` is not active"));
         }
@@ -71,7 +71,7 @@ pub(in crate::primitives) fn current_worktree_status_binding(
         return Err("Current worktree registration does not own this workspace path; recover the original binding before using it".into());
     }
     if metadata_string(&registered, "line_name").as_deref() != Some(current_line) {
-        return Err("Current worktree registration does not match its authoring Line; no Task binding is inferred from the Line name".into());
+        return Err("Current worktree registration does not match its authoring Branch; no Task binding is inferred from the Branch name".into());
     }
     let mut result = json!({"worktree_binding":{
         "worktree_name":metadata.name,
@@ -123,7 +123,7 @@ pub(in crate::primitives) fn current_worktree_status_binding(
             "source_snapshot_id":head_snapshot_id,
             "binding_source":"worktree",
         });
-        result["target_binding_error"] = json!("Original remote target identity is unavailable from local worktree metadata; use the original Server seal or successful receipt. A Local Line ID cannot replace it.");
+        result["target_binding_error"] = json!("Original remote target identity is unavailable from local worktree metadata; use the original Server seal or successful receipt. A Local Branch ID cannot replace it.");
     }
     Ok(Some(result))
 }
@@ -144,19 +144,19 @@ pub(in crate::primitives) fn active_local_task_target_binding(
     let (name, metadata) = &rows[0];
     let target = metadata_string(metadata, "target_base_line")
         .ok_or_else(|| format!("Task {task_id} worktree `{name}` has no recorded target; recover its original binding before continuing"))?;
-    let line = local_line_row(repo, &target)?;
+    let line = local_branch_row(repo, &target)?;
     if string_field(&line, "status").as_deref() != Some("active") {
-        return Err(format!("Bound target Line `{target}` is archived or deleted; preserve Task {task_id} before recovery"));
+        return Err(format!("Bound target Branch `{target}` is archived or deleted; preserve Task {task_id} before recovery"));
     }
     let id = required_string_field(&line, "line_id")?;
     match metadata_string(metadata, "target_base_line_id") {
-        Some(expected) if expected != id => return Err(format!("Task {task_id} target Line identity changed: `{target}` is {id}, expected {expected}; name reuse cannot retarget the Task")),
+        Some(expected) if expected != id => return Err(format!("Task {task_id} target Branch identity changed: `{target}` is {id}, expected {expected}; name reuse cannot retarget the Task")),
         // Old default-main worktrees already record the explicit target name.
         None if target != "main" => return Err(format!("Task {task_id} has no stable identity for target `{target}`; recover the original binding instead of resolving a reused name")),
         _ => {}
     }
     let source_line = metadata_string(metadata, "line_name")
-        .ok_or_else(|| format!("Task {task_id} worktree `{name}` has no authoring Line"))?;
+        .ok_or_else(|| format!("Task {task_id} worktree `{name}` has no authoring Branch"))?;
     if let Some(path) = metadata_string(metadata, "path") {
         let marker = read_json_value(&PathBuf::from(path).join(WORKTREE_CONFIG_NAME));
         for (field, expected) in [
@@ -184,7 +184,7 @@ pub(in crate::primitives) fn active_local_task_target_binding(
         "target_line_id": id,
         "base_snapshot_id": metadata_string(metadata, "fork_snapshot_id"),
         "fork_snapshot_id": metadata_string(metadata, "fork_snapshot_id"),
-        "source_snapshot_id": string_field(&local_line_row(repo, &source_line)?, "head_snapshot_id"),
+        "source_snapshot_id": string_field(&local_branch_row(repo, &source_line)?, "head_snapshot_id"),
         "source_line": source_line,
         "binding_source": "worktree",
     }))
@@ -196,7 +196,7 @@ pub(in crate::primitives) fn pin_local_task_target(
     name: &str,
     target: &str,
 ) -> Result<(), String> {
-    let line = local_line_row(repo, target)?;
+    let line = local_branch_row(repo, target)?;
     let id = required_string_field(&line, "line_id")?;
     let mut metadata = load_worktree_metadata(repo, name)?;
     metadata.insert("target_base_line_id".into(), json!(id));

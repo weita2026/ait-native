@@ -156,7 +156,11 @@ fn legacy_fixture(temp: &Path) -> RepoRuntime {
         .unwrap();
     assert!(!exists(&repo));
     let revisions = fs::read(ait.join(".ait/binary-db/plan_revision.bin")).unwrap();
-    assert!(revisions[4..].chunks_exact(56).all(|row| row[0] & 32 == 0));
+    assert!(revisions[4..]
+        .as_chunks::<56>()
+        .0
+        .iter()
+        .all(|row| row[0] & 32 == 0));
     repo
 }
 

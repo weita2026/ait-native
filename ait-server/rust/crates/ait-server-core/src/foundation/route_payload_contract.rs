@@ -174,12 +174,12 @@ const REPOSITORY_CREATE_FIELDS: &[FieldSpec] = &[
     FieldSpec::empty_object("policy"),
     FieldSpec::null("id_namespace_prefix", "str|null"),
 ];
-const LINE_UPDATE_FIELDS: &[FieldSpec] = &[
+const BRANCH_UPDATE_FIELDS: &[FieldSpec] = &[
     FieldSpec::null("head_snapshot_id", "str|null"),
     FieldSpec::null("expected_head_snapshot_id", "str|null"),
 ];
-const LINE_CLOSE_REQUEST_FIELDS: &[FieldSpec] = &[FieldSpec::string("status", "str", "archived")];
-const SNAPSHOT_EXISTS_REQUEST_FIELDS: &[FieldSpec] =
+const BRANCH_CLOSE_REQUEST_FIELDS: &[FieldSpec] = &[FieldSpec::string("status", "str", "archived")];
+const COMMIT_EXISTS_REQUEST_FIELDS: &[FieldSpec] =
     &[FieldSpec::empty_array("snapshot_ids", "list<str>")];
 const TASK_CREATE_FIELDS: &[FieldSpec] = &[
     FieldSpec::null("task_id", "str|null"),
@@ -269,12 +269,12 @@ const CREATE_WAIVER_REQUEST_FIELDS: &[FieldSpec] = &[
     FieldSpec::required("reason", "str"),
     FieldSpec::null("expires_at", "str|null"),
 ];
-const SUBMIT_LAND_REQUEST_FIELDS: &[FieldSpec] = &[
+const SUBMIT_FINISH_REQUEST_FIELDS: &[FieldSpec] = &[
     FieldSpec::null("patchset_id", "str|null"),
     FieldSpec::string("target_line", "str", "main"),
     FieldSpec::string("mode", "str", "direct"),
 ];
-const RETRY_LAND_REQUEST_FIELDS: &[FieldSpec] = &[FieldSpec::null("reason", "str|null")];
+const RETRY_FINISH_REQUEST_FIELDS: &[FieldSpec] = &[FieldSpec::null("reason", "str|null")];
 const RECONCILE_REQUEST_FIELDS: &[FieldSpec] = &[FieldSpec::bool("repair", false)];
 const OPTIMIZE_REQUEST_FIELDS: &[FieldSpec] = &[FieldSpec::bool("repair", true)];
 const PACK_REQUEST_FIELDS: &[FieldSpec] = &[
@@ -368,19 +368,19 @@ const MODEL_SPECS: &[ModelSpec] = &[
         model: "LineUpdate",
         source_module: RUST_ROUTE_PAYLOAD_AUTHORITY_MODULE,
         role: "request_model",
-        fields: LINE_UPDATE_FIELDS,
+        fields: BRANCH_UPDATE_FIELDS,
     },
     ModelSpec {
         model: "LineCloseRequest",
         source_module: RUST_ROUTE_PAYLOAD_AUTHORITY_MODULE,
         role: "request_model",
-        fields: LINE_CLOSE_REQUEST_FIELDS,
+        fields: BRANCH_CLOSE_REQUEST_FIELDS,
     },
     ModelSpec {
         model: "SnapshotExistsRequest",
         source_module: RUST_ROUTE_PAYLOAD_AUTHORITY_MODULE,
         role: "request_model",
-        fields: SNAPSHOT_EXISTS_REQUEST_FIELDS,
+        fields: COMMIT_EXISTS_REQUEST_FIELDS,
     },
     ModelSpec {
         model: "TaskCreate",
@@ -470,13 +470,13 @@ const MODEL_SPECS: &[ModelSpec] = &[
         model: "SubmitLandRequest",
         source_module: RUST_ROUTE_PAYLOAD_AUTHORITY_MODULE,
         role: "request_model",
-        fields: SUBMIT_LAND_REQUEST_FIELDS,
+        fields: SUBMIT_FINISH_REQUEST_FIELDS,
     },
     ModelSpec {
         model: "RetryLandRequest",
         source_module: RUST_ROUTE_PAYLOAD_AUTHORITY_MODULE,
         role: "request_model",
-        fields: RETRY_LAND_REQUEST_FIELDS,
+        fields: RETRY_FINISH_REQUEST_FIELDS,
     },
     ModelSpec {
         model: "ReconcileRequest",

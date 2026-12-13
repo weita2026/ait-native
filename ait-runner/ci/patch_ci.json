@@ -9,7 +9,7 @@
       "display_name": "Patchset Gate",
       "mode": "gate",
       "plane": "patchset",
-      "purpose": "Validate this repository before remote land.",
+      "purpose": "Validate this repository before remote Task Finish.",
       "runner": {
         "commands": [
           "./ci/run.sh patchset"

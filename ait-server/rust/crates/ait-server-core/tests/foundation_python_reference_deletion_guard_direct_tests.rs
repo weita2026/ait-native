@@ -16,6 +16,10 @@ fn python_reference_deletion_guard_declares_zero_python_server_sources() {
     assert_eq!(contract["reference_root"], json!("../ait/src/ait_server"));
     assert_eq!(contract["expected_reference_count"], json!(0));
     assert_eq!(contract["cross_repo_audit"]["expected_count"], json!(0));
+    assert_eq!(
+        contract["operations"],
+        json!(["audit", "classify", "migration-decision"])
+    );
     assert!(PYTHON_REFERENCE_INVENTORY.is_empty());
     assert!(python_reference_modules().is_empty());
     assert!(package_marker_modules().is_empty());
@@ -54,12 +58,11 @@ fn python_reference_deletion_guard_accepts_only_an_empty_audit() {
 
 #[test]
 fn python_reference_deletion_guard_rejects_all_retired_modules() {
-    for operation in ["classify", "fallback-decision", "migration-decision"] {
+    for operation in ["classify", "migration-decision"] {
         let error = python_reference_deletion_guard_json(
             operation,
             &json!({
                 "module": "../ait/src/ait_server/session_routes.py",
-                "requires_python_fallback": true,
                 "migration_kind": "delete_after_rust_owner"
             }),
         )

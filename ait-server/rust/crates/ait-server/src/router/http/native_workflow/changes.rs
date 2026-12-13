@@ -78,9 +78,9 @@ pub(in super::super) async fn native_repository_authority_change_action(
                 "selectPatchset" => workflow.select_patchset(&change_ref, &payload),
                 "requestReview" => workflow.request_review(&change_ref, &payload),
                 "submit" => {
-                    let mut land = workflow.submit_land(&change_ref, &payload)?;
-                    runtime.complete_post_land_delivery(&mut land);
-                    Ok(land)
+                    let mut finish = workflow.submit_finish(&change_ref, &payload)?;
+                    runtime.complete_post_finish_delivery(&mut finish);
+                    Ok(finish)
                 }
                 _ => unreachable!("validated repository authority change action"),
             }

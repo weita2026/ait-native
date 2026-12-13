@@ -25,8 +25,7 @@ fn ownership_lookup_treats_remote_404_as_absent_without_weakening_capture_readba
         let url = format!("http://{}", server.server_addr());
         let worker = std::thread::spawn(move || {
             for _ in 0..3 {
-                let request = server
-                    .recv_timeout(Duration::from_secs(5))
+                let request = crate::test_http::recv_timeout(&server, Duration::from_secs(5))
                     .unwrap()
                     .unwrap();
                 assert_eq!(request.method().as_str(), "GET");
@@ -119,8 +118,7 @@ fn existing_capture_requires_exact_acknowledgment_and_never_resolves_a_new_autho
             "capture_binding":acknowledged.as_ref().map(SnapshotCaptureBinding::to_value),
         });
         let worker = std::thread::spawn(move || {
-            let request = server
-                .recv_timeout(Duration::from_secs(5))
+            let request = crate::test_http::recv_timeout(&server, Duration::from_secs(5))
                 .unwrap()
                 .unwrap();
             assert_eq!(request.method().as_str(), "GET");

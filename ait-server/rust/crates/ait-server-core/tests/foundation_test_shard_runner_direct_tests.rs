@@ -142,7 +142,7 @@ fn shard_runner_streams_large_output_and_reports_timeout() {
             "program": "/bin/sh",
             "args": [
                 "-c",
-                "head -c 1048576 /dev/zero | tr '\\000' x; printf shard-tail; sleep 30"
+                "head -c 1048576 /dev/zero; printf shard-tail; sleep 30"
             ],
             "append_test_items": false,
             "timeout_seconds": 1

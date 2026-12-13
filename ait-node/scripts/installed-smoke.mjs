@@ -3,9 +3,9 @@ import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { ADDON_FILES, assertPackageFiles, ENVELOPE_FILES } from "./package-inventory.mjs";
+import { ADDON_FILES, assertPackageFiles, assertInstalledCliMetadata, ENVELOPE_FILES } from "./package-inventory.mjs";
 import { resolveNativeManifest } from "./native-build.mjs";
 
 import { verifyPublicVocabulary } from "./vocabulary-fixture.mjs";
@@ -16,6 +16,7 @@ if (process.argv[2] === undefined) {
 }
 const packageRoot = path.join(installRoot, "node_modules", "@wa120", "ait-native");
 await assertPackageFiles(packageRoot, ENVELOPE_FILES);
+await assertInstalledCliMetadata(packageRoot, fileURLToPath(new URL("..", import.meta.url)));
 const installedPackageJson = JSON.parse(
   await readFile(path.join(packageRoot, "package.json"), "utf8"),
 );
@@ -70,9 +71,9 @@ try {
   assert.throws(() => runtime.lineShow(root, undefined, "missing-remote"), Error);
 
   const entry = path.join(installRoot, "node_modules", "@wa120", "ait-native", "bin", "ait.mjs");
-  function cli(...args) {
+  function cliWithEnvironment(environment, ...args) {
     const result = spawnSync(process.execPath, [entry, ...args], {
-      cwd: root, encoding: "utf8", windowsHide: true,
+      cwd: root, env: environment, encoding: "utf8", windowsHide: true,
     });
     assert.ifError(result.error);
     assert.equal(result.signal, null);
@@ -86,6 +87,29 @@ try {
     result.document = runtime.decodeJson(result.stdout);
     assert.equal(result.document.contract, "ait-cli-result/v2");
     return result;
+  }
+  function cli(...args) {
+    return cliWithEnvironment(process.env, ...args);
+  }
+  const configBeforeDoctor = await readFile(path.join(root, ".ait", "config.json"));
+  for (const [runtimeRoot, state, ignored, protectedFromCommits] of [
+    [undefined, "pass", false, false],
+    [path.join(root, "runtime-data"), "warn", true, true],
+    [path.join(temporary, "external-runtime"), "pass", false, true],
+    [root, "fail", false, false],
+  ]) {
+    const environment = { ...process.env };
+    delete environment.AIT_RUNTIME_DATA;
+    delete environment.AIT_NATIVE_SERVER_DATA;
+    if (runtimeRoot !== undefined) environment.AIT_RUNTIME_DATA = runtimeRoot;
+    const doctor = cliWithEnvironment(environment, "doctor", "runtime-root");
+    const data = doctor.document.data;
+    assert.equal(data.state, state, doctor.stdout);
+    assert.equal(data.commit_ignored, ignored);
+    assert.equal(data.protected_from_commits, protectedFromCommits);
+    assert.equal(Object.hasOwn(data, "snapshot_ignored"), false);
+    assert.equal(Object.hasOwn(data, "protected_from_snapshots"), false);
+    assert.deepEqual(await readFile(path.join(root, ".ait", "config.json")), configBeforeDoctor);
   }
   const rejectedRoot = path.join(temporary, "retired-quick-worktree");
   const beforeQuick = {
@@ -139,18 +163,18 @@ try {
   const status = cli("status");
   assert.equal(status.status, 0, status.stderr);
   assert.deepEqual(status.document, runtime.cliStatus(root, {}).result);
-  const lines = cli("branch", "list");
-  assert.equal(lines.status, 0, lines.stderr);
-  assert.deepEqual(lines.document, runtime.cliBranchList(root, {}).result);
+  const branches = cli("branch", "list");
+  assert.equal(branches.status, 0, branches.stderr);
+  assert.deepEqual(branches.document, runtime.cliBranchList(root, {}).result);
   const missing = cli("task", "show", "LNT-9999", "--local");
   const nativeMissing = runtime.cliTaskShow(root, { task_id: "LNT-9999", local: true });
   assert.equal(missing.status, nativeMissing.exitCode);
   assert.deepEqual(missing.document, nativeMissing.result);
-  const remote = cli("line", "show", "--remote", "missing-remote");
+  const remote = cli("branch", "show", "--remote", "missing-remote");
   const nativeRemote = runtime.cliBranchShow(root, { remote_name: "missing-remote" });
   assert.equal(remote.status, nativeRemote.exitCode);
   assert.deepEqual(remote.document, nativeRemote.result);
-  for (const args of [["line", "switch", "main", "--force"], ["status", "--json"], ["snapshot", "diff", "A", "B", "--include-text"]]) {
+  for (const args of [["branch", "switch", "main", "--force"], ["status", "--json"], ["commit", "diff", "A", "B", "--include-text"]]) {
     const syntax = cli(...args);
     assert.equal(syntax.status, 2);
     assert.equal(syntax.document.outcome, "error");

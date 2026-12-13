@@ -101,23 +101,8 @@ fn compact_http(
     let handle = thread::spawn(move || {
         let mut requests = Vec::new();
         for (status, response) in responses {
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            let mut stream = loop {
-                match listener.accept() {
-                    Ok((stream, _)) => break stream,
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::WouldBlock
-                            && std::time::Instant::now() < deadline =>
-                    {
-                        thread::sleep(Duration::from_millis(5))
-                    }
-                    Err(error) => panic!("compact fixture: {error}; received {}", requests.len()),
-                }
-            };
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            requests.push(read_recorded_http_request(&mut stream));
+            let (mut stream, request) = accept_task_workflow_request(&listener);
+            requests.push(request);
             if status == 0 {
                 thread::spawn(move || {
                     thread::sleep(Duration::from_millis(200));

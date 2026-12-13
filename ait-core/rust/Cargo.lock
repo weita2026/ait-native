@@ -80,7 +80,6 @@ dependencies = [
 name = "ait-core"
 version = "0.1.0"
 dependencies = [
- "base64",
  "chrono",
  "fs2",
  "getrandom 0.2.17",
@@ -88,6 +87,7 @@ dependencies = [
  "proc-macro2",
  "regex",
  "reqwest",
+ "rustls",
  "serde",
  "serde_json",
  "sha1 0.10.7",
@@ -98,6 +98,7 @@ dependencies = [
  "tempfile",
  "toml",
  "windows-sys 0.61.2",
+ "zeroize",
  "zip",
  "zstd 0.13.3",
 ]
@@ -111,6 +112,7 @@ dependencies = [
  "napi",
  "napi-build",
  "napi-derive",
+ "rustls",
  "tempfile",
 ]
 
@@ -120,9 +122,9 @@ version = "1.2.2"
 dependencies = [
  "ait-cli",
  "ait-core",
- "chrono",
  "pyo3",
- "sha2",
+ "rustls",
+ "tempfile",
 ]
 
 [[package]]

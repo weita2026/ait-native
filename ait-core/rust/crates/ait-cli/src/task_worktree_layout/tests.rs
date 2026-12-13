@@ -1,10 +1,10 @@
 use super::*;
 use ait_core::binary_db::BinaryDbCommandScope;
+use ait_core::branch_store::BranchStore;
 use ait_core::content_binary_db::{
     snapshot_id_from_hash48, BinarySnapshotPayload, BinarySnapshotRecord,
 };
 use ait_core::json_support::json;
-use ait_core::line_store::LineStore;
 use tempfile::TempDir;
 
 const TEST_SEED_SNAPSHOT_HASH48: u64 = 1;
@@ -24,7 +24,7 @@ struct FakeSnapshotStore {
     total_bytes: Option<i64>,
 }
 
-impl SnapshotStore for FakeSnapshotStore {
+impl CommitStore for FakeSnapshotStore {
     fn snapshot_exists(&self, _snapshot_id: &str) -> Result<bool, String> {
         Ok(false)
     }
@@ -32,18 +32,18 @@ impl SnapshotStore for FakeSnapshotStore {
     fn snapshot_parent_link(
         &self,
         _snapshot_id: &str,
-    ) -> Result<Option<ait_core::snapshot_store::SnapshotParentLink>, String> {
+    ) -> Result<Option<ait_core::commit_store::CommitParentLink>, String> {
         Ok(None)
     }
 
     fn snapshot_by_id(
         &self,
         _snapshot_id: &str,
-    ) -> Result<Option<ait_core::snapshot_store::SnapshotRecord>, String> {
+    ) -> Result<Option<ait_core::commit_store::CommitRecord>, String> {
         Ok(None)
     }
 
-    fn list_line_snapshots(&self) -> Result<Vec<ait_core::snapshot_store::SnapshotRecord>, String> {
+    fn list_line_snapshots(&self) -> Result<Vec<ait_core::commit_store::CommitRecord>, String> {
         Ok(Vec::new())
     }
 
@@ -378,7 +378,7 @@ fn main_seed_ram_budget_status_reads_snapshot_total_bytes_from_store() {
         total_bytes: Some(5),
     };
 
-    let budget = main_seed_ram_budget_status_with_snapshot_store(&repo, &store);
+    let budget = main_seed_ram_budget_status_with_commit_store(&repo, &store);
 
     assert_eq!(
         budget,

@@ -217,7 +217,7 @@ fn change_create_remote_flow_uses_remote_head_when_local_line_is_ahead() {
     assert_eq!(created["forked_from_line"], json!("main"));
     assert_eq!(remote.changes.len(), 1);
     assert_eq!(
-        local_line_head_snapshot_id(&repo, "main").expect("local main head"),
+        local_branch_head_commit_id(&repo, "main").expect("local main head"),
         Some(head_snapshot_id),
         "Remote Change creation must not move the local Line",
     );
@@ -235,7 +235,7 @@ fn change_base_line_head_accepts_task_remote_trait() {
         ..Default::default()
     };
 
-    let head = super::change_flow::change_base_line_head_with_task_remote(
+    let head = super::change_flow::change_base_branch_head_with_task_remote(
         &mut remote,
         "fixture-ait",
         "main",
@@ -243,7 +243,7 @@ fn change_base_line_head_accepts_task_remote_trait() {
     .expect("read change base line head");
     assert_eq!(head, "SNP-BASE");
 
-    let err = super::change_flow::change_base_line_head_with_task_remote(
+    let err = super::change_flow::change_base_branch_head_with_task_remote(
         &mut remote,
         "fixture-ait",
         "feature/missing",
@@ -264,7 +264,7 @@ fn change_base_line_read_accepts_task_remote_trait() {
         ..Default::default()
     };
 
-    let line = super::change_flow::change_base_line_read_with_task_remote(
+    let line = super::change_flow::change_base_branch_read_with_task_remote(
         &mut remote,
         "fixture-ait",
         "main",
@@ -272,7 +272,7 @@ fn change_base_line_read_accepts_task_remote_trait() {
     .expect("read change base line");
     assert_eq!(line["head_snapshot_id"], json!("SNP-BASE"));
 
-    let err = super::change_flow::change_base_line_read_with_task_remote(
+    let err = super::change_flow::change_base_branch_read_with_task_remote(
         &mut remote,
         "fixture-ait",
         "feature/missing",
@@ -299,7 +299,7 @@ fn change_snapshot_lineage_accepts_snapshot_store_trait() {
         ..Default::default()
     };
 
-    let chain = super::change_flow::change_snapshot_lineage_with_snapshot_store(
+    let chain = super::change_flow::change_commit_lineage_with_commit_store(
         &store, "LCC-1", "SNP-HEAD", "SNP-BASE",
     )
     .expect("fork should be ancestor of latest snapshot");
@@ -312,32 +312,32 @@ fn change_snapshot_lineage_accepts_snapshot_store_trait() {
         ]
     );
 
-    let missing_latest = super::change_flow::change_snapshot_lineage_with_snapshot_store(
+    let missing_latest = super::change_flow::change_commit_lineage_with_commit_store(
         &store,
         "LCC-1",
         "SNP-MISSING",
         "SNP-BASE",
     )
     .expect_err("missing latest snapshot should fail");
-    assert!(missing_latest.contains("Latest recorded change snapshot is not available locally"));
+    assert!(missing_latest.contains("Latest recorded change Commit is not available locally"));
 
-    let missing_fork = super::change_flow::change_snapshot_lineage_with_snapshot_store(
+    let missing_fork = super::change_flow::change_commit_lineage_with_commit_store(
         &store,
         "LCC-1",
         "SNP-HEAD",
         "SNP-MISSING",
     )
     .expect_err("missing fork snapshot should fail");
-    assert!(missing_fork.contains("Change fork snapshot is not available locally"));
+    assert!(missing_fork.contains("Change fork Commit is not available locally"));
 
-    let unrelated_fork = super::change_flow::change_snapshot_lineage_with_snapshot_store(
+    let unrelated_fork = super::change_flow::change_commit_lineage_with_commit_store(
         &store,
         "LCC-1",
         "SNP-HEAD",
         "SNP-OTHER",
     )
     .expect_err("unrelated fork should fail");
-    assert!(unrelated_fork.contains("is not an ancestor of latest recorded change snapshot"));
+    assert!(unrelated_fork.contains("is not an ancestor of latest recorded change Commit"));
 }
 
 #[test]
@@ -355,7 +355,7 @@ fn change_snapshot_lineage_accepts_fork_on_alternate_merge_parent() {
         ..Default::default()
     };
 
-    let lineage = super::change_flow::change_snapshot_lineage_with_snapshot_store(
+    let lineage = super::change_flow::change_commit_lineage_with_commit_store(
         &store,
         "LCC-MERGE",
         "SNP-MERGE",
@@ -1008,6 +1008,27 @@ fn patchset_argument_resolution_accepts_change_and_closeout_remote_traits() {
     )
     .unwrap_err();
     assert!(err.contains("Provide a Patchset ID"));
+
+    // An older candidate in storage cannot supply a missing current pointer.
+    task_remote.tasks.get_mut("RT-0105").unwrap()["current_patchset_id"] = JsonValue::Null;
+    let err = resolve_patchset_argument_with_task_and_closeout_remotes(
+        &mut task_remote,
+        &mut closeout,
+        None,
+        Some("RT-0105"),
+        Some("fixture-ait"),
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("Task RT-0105 has no current Patchset"),
+        "{err}"
+    );
+    assert!(err.contains("read-only"), "{err}");
+    assert!(
+        !err.contains("ci-status") && !err.contains("rerun-ci"),
+        "{err}"
+    );
+    assert!(closeout.ci_runs.is_empty());
 }
 
 #[test]
@@ -1282,7 +1303,7 @@ fn remote_change_helpers_accept_single_capability_ports() {
     assert_eq!(read["selected_patchset_id"], json!("PS-1"));
 
     let mut change_detail_reader = FakeRemoteChangeDetailReader;
-    let detail = super::workflow::workflow_land_change_detail_read_with_task_remote(
+    let detail = super::workflow::workflow_task_finish_change_detail_read_with_task_remote(
         &mut change_detail_reader,
         "fixture-ait",
         "RCC-1",

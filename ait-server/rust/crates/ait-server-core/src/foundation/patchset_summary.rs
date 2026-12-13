@@ -50,7 +50,7 @@ mod tests {
     fn descriptions_preserve_utf8_bytes_and_original_whitespace() {
         for summary in [
             "  Keep the original description.\n",
-            "修正描述與權限。",
+            include_str!("../../tests/fixtures/unicode/description.txt"),
             "Version 1.2",
             "Review {the selected change}.",
             "true story",
@@ -64,7 +64,10 @@ mod tests {
         }
         validate_patchset_summary(&"x".repeat(65535)).unwrap();
         assert!(validate_patchset_summary(&"x".repeat(65536)).is_err());
-        assert!(validate_patchset_summary(&"字".repeat(21846)).is_err());
+        assert!(validate_patchset_summary(
+            &include_str!("../../tests/fixtures/unicode/multibyte-character.txt").repeat(21846)
+        )
+        .is_err());
         for summary in ["", " \n\t"] {
             assert!(validate_patchset_summary(summary).is_err());
         }
@@ -97,7 +100,7 @@ mod tests {
 
     #[test]
     fn legacy_readback_recovers_actual_description_without_machine_fallback() {
-        let description = "  Original 原始說明\n";
+        let description = include_str!("../../tests/fixtures/unicode/legacy-description.txt");
         let envelope =
             serde_json::json!({"display_summary":description,"entries":[{"task_id":"RT-0001"}]});
         let summary = format!("ait-history-promotion/v1 {envelope}");

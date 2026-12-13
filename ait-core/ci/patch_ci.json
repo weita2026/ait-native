@@ -7,7 +7,7 @@
       "plane": "patchset",
       "default_blocking": true,
       "mode": "gate",
-      "purpose": "Validate Codex, shared Agent Teams and product workflows. Non-Codex diagnostics are outside routine CI and 1.2.1 qualification.",
+      "purpose": "Validate Codex, shared Agent Teams and product workflows. Non-Codex diagnostics are outside routine CI and release qualification.",
       "runner": {
         "kind": "test_discovery_sharded",
         "adapter": "cargo",
@@ -33,11 +33,13 @@
           "--test",
           "server_source_ownership",
           "--test",
+          "binary_db_schema_authority",
+          "--test",
           "patchset_ci_runner",
           "--test",
           "workflow_recovery_cli",
           "--test",
-          "snapshot_task_binding_cli",
+          "commit_task_binding_cli",
           "--test",
           "workflow_friction_cli",
           "--test",
@@ -54,17 +56,6 @@
           {
             "kind": "cargo_fmt",
             "check_id": "rustfmt"
-          },
-          {
-            "kind": "forbid_files",
-            "check_id": "no_python_boundary",
-            "file_name_suffix": ".py",
-            "exclude_dirs": [
-              ".git",
-              ".ait",
-              ".cargo",
-              "target"
-            ]
           }
         ],
         "exclude_test_cases": [

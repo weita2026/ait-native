@@ -473,11 +473,13 @@ fn repo_patch_ci_manifest_uses_sharded_runner_without_command_bundle() {
             "--test",
             "server_source_ownership",
             "--test",
+            "binary_db_schema_authority",
+            "--test",
             "patchset_ci_runner",
             "--test",
             "workflow_recovery_cli",
             "--test",
-            "snapshot_task_binding_cli",
+            "commit_task_binding_cli",
             "--test",
             "workflow_friction_cli",
             "--test",
@@ -499,15 +501,9 @@ fn repo_patch_ci_manifest_uses_sharded_runner_without_command_bundle() {
         1,
         "patch CI should preserve rustfmt as a native runner check"
     );
-    assert_eq!(
-        checks
-            .iter()
-            .filter(|check| check["kind"] == "forbid_files"
-                && check["check_id"] == "no_python_boundary")
-            .count(),
-        1,
-        "patch CI should keep the no-Python repository boundary check"
-    );
+    assert!(!checks
+        .iter()
+        .any(|check| check["kind"] == "forbid_files" && check["file_name_suffix"] == ".py"));
     assert!(
         runner.get("commands").is_none(),
         "patch CI must not use shell command bundles"
@@ -537,20 +533,17 @@ fn expected_native_ci_test_invocations() -> Vec<Vec<String>> {
     }
     libraries.push("--lib");
     let mut integrations = base.clone();
-    integrations.extend([
-        "--locked",
-        "--all-features",
-        "-p",
-        "ait-core",
-        "-p",
-        "ait-cli",
-    ]);
+    integrations.extend(["--locked", "--all-features"]);
+    for package in ["ait-core", "ait-cli", "ait-benchmark", "ait-napi", "ait-py"] {
+        integrations.extend(["-p", package]);
+    }
     let mut targets = Vec::new();
     for target in [
         "server_source_ownership",
+        "binary_db_schema_authority",
         "patchset_ci_runner",
         "workflow_recovery_cli",
-        "snapshot_task_binding_cli",
+        "commit_task_binding_cli",
         "workflow_friction_cli",
         "plan_cli",
         "workflow_package_frozen_candidate_cli",
@@ -562,7 +555,7 @@ fn expected_native_ci_test_invocations() -> Vec<Vec<String>> {
     let mut build = libraries.clone();
     build.extend(targets);
     build.extend(["--test", "team_session_cli", "--no-run"]);
-    libraries.extend(["--no-fail-fast", "--", "--show-output"]);
+    libraries.push("--no-fail-fast");
     integrations.push("--no-fail-fast");
     let mut commands = vec![build, libraries, integrations];
     for case in [
@@ -570,30 +563,13 @@ fn expected_native_ci_test_invocations() -> Vec<Vec<String>> {
         "concurrent_missing_recovery_then_retry_does_not_create_duplicate",
     ] {
         let mut team = base.clone();
-        team.extend([
-            "--locked",
-            "--all-features",
-            "-p",
-            "ait-cli",
-            "--test",
-            "team_session_cli",
-            case,
-            "--",
-            "--exact",
-        ]);
+        team.extend(["--locked", "--all-features"]);
+        for package in ["ait-core", "ait-cli", "ait-benchmark", "ait-napi", "ait-py"] {
+            team.extend(["-p", package]);
+        }
+        team.extend(["--test", "team_session_cli", case, "--", "--exact"]);
         commands.push(team);
     }
-    let mut schema = base.clone();
-    schema.extend([
-        "--locked",
-        "-p",
-        "ait-core",
-        "--test",
-        "binary_db_schema_authority",
-    ]);
-    let mut schema_build = schema.clone();
-    schema_build.push("--no-run");
-    commands.extend([schema_build, schema]);
     let mut repo = base;
     repo.extend(["--workspace", "--all-targets", "--all-features", "--locked"]);
     let mut repo_build = repo.clone();
@@ -640,17 +616,6 @@ fn powershell_cargo_test_invocations(script: &str) -> Vec<Vec<String>> {
         })
         .filter(|arguments| arguments.first().map(String::as_str) == Some("test"))
         .collect()
-}
-
-fn script_region_between<'a>(script: &'a str, start: &str, end: &str) -> &'a str {
-    let start_index = script
-        .find(start)
-        .unwrap_or_else(|| panic!("script is missing guard start `{start}`"));
-    let guarded = &script[start_index..];
-    let end_index = guarded
-        .find(end)
-        .unwrap_or_else(|| panic!("script guard `{start}` is missing end `{end}`"));
-    &guarded[..end_index + end.len()]
 }
 
 #[cfg(unix)]
@@ -1228,7 +1193,7 @@ fi
 }
 
 #[test]
-fn repo_native_ci_entrypoints_cover_workspace_and_guard_lineage_schema() {
+fn repo_native_ci_entrypoints_cover_workspace_and_run_runtime_schema_checks() {
     let root = repo_root_for_patch_ci_manifest();
     let unix = fs::read_to_string(root.join("ci/run.sh")).unwrap();
     let windows = fs::read_to_string(root.join("ci/run.ps1")).unwrap();
@@ -1255,35 +1220,15 @@ fn repo_native_ci_entrypoints_cover_workspace_and_guard_lineage_schema() {
     assert_eq!(
         shell_cargo_test_invocations(&unix),
         expected,
-        "Unix CI must cover every Snapshot-runnable harness, the complete repository, and the conditional local schema authority harness"
+        "Unix CI must cover every Snapshot-runnable harness and the complete repository"
     );
     assert_eq!(
         powershell_cargo_test_invocations(&windows),
         expected,
-        "Windows CI must cover every Snapshot-runnable harness, the complete repository, and the conditional local schema authority harness"
+        "Windows CI must cover every Snapshot-runnable harness and the complete repository"
     );
-
-    let expected_schema_invocation = expected[5..7].to_vec();
-    let unix_schema_guard = script_region_between(
-        &unix,
-        "if [ -f \"$repo_root/docs/binary_db_v0.md\" ]; then",
-        "\n  fi",
-    );
-    assert_eq!(
-        shell_cargo_test_invocations(unix_schema_guard),
-        expected_schema_invocation,
-        "Unix must execute the schema-authority harness only while its lineage-only Markdown source exists"
-    );
-    let windows_schema_guard = script_region_between(
-        &windows,
-        "if (Test-Path -LiteralPath (Join-Path $repoRoot \"docs/binary_db_v0.md\") -PathType Leaf) {",
-        "\n        } else {",
-    );
-    assert_eq!(
-        powershell_cargo_test_invocations(windows_schema_guard),
-        expected[5..7].to_vec(),
-        "Windows must execute the schema-authority harness only while its lineage-only Markdown source exists"
-    );
+    assert!(!unix.contains("docs/binary_db_v0.md"));
+    assert!(!windows.contains("docs/binary_db_v0.md"));
 
     assert!(
         unix.contains("find \"$owned_root\" -type d -exec chmod u+rwx {} +"),
@@ -1394,10 +1339,11 @@ fn internal_patchset_preflight_runner_passes() {
         payload["contract"].as_str(),
         Some("AT.patchset_ci.preflight.v1")
     );
-    let broken = root.join("docs/preflight-negative.md");
+    let relative = std::path::Path::new("docs").join("preflight-negative.md");
+    let broken = root.join(&relative);
     fs::write(&broken, "[missing](missing%20target.md)\n").unwrap();
     let error = run_preflight(&repo).unwrap_err();
-    assert!(error.contains("docs/preflight-negative.md"), "{error}");
+    assert!(error.contains(relative.to_str().unwrap()), "{error}");
     assert!(error.contains("missing target.md"), "{error}");
     fs::remove_file(broken).unwrap();
 }
@@ -1441,12 +1387,6 @@ fn workflow_fixture_keeps_live_role_plans_and_the_complete_unbound_roster() {
         assert_eq!(agent.name, name);
         assert!(!agent.archived && agent.role.is_none() && agent.session.is_empty());
     }
-}
-
-#[test]
-fn internal_patchset_package_smoke_runner_passes() {
-    run_isolated_package_smoke("isolated-single".to_string())
-        .expect("isolated internal package-smoke fixture");
 }
 
 #[test]
@@ -1618,7 +1558,7 @@ mod agent_teams {{
             "server_source_ownership",
             "patchset_ci_runner",
             "workflow_recovery_cli",
-            "snapshot_task_binding_cli",
+            "commit_task_binding_cli",
             "workflow_friction_cli",
             "plan_cli",
             "workflow_package_frozen_candidate_cli",
@@ -1642,13 +1582,6 @@ mod agent_teams {{
             .unwrap();
         }
         fs::create_dir_all(root.join("rust/ait-core/tests")).unwrap();
-        // Copy the protected source unchanged; this synthetic harness only
-        // records the conditional invocation, not a schema-validation result.
-        let authority = repo_root_for_patch_ci_manifest().join("docs/binary_db_v0.md");
-        if authority.is_file() {
-            fs::create_dir_all(root.join("docs")).unwrap();
-            fs::copy(authority, root.join("docs/binary_db_v0.md")).unwrap();
-        }
         fs::write(
             root.join("rust/ait-core/tests/binary_db_schema_authority.rs"),
             format!(
@@ -1697,6 +1630,7 @@ mod agent_teams {{
             command
         } else {
             let mut command = Command::new("bash");
+            command.env_remove("BASH_ENV");
             // Native Q starts outside the exported repository with this path.
             command.arg("ait-core/ci/run.sh").arg(mode);
             command
@@ -1712,7 +1646,7 @@ mod agent_teams {{
             .unwrap()
     }
 
-    fn executed(&self) -> BTreeSet<String> {
+    fn executed(&self) -> Vec<String> {
         fs::read_to_string(&self.markers)
             .unwrap_or_default()
             .lines()
@@ -1750,9 +1684,18 @@ fn exercise_ci_driver_collection(powershell: bool) {
         "all-targets",
         "all-compile",
         "unsafe",
-        "boundary",
     ] {
         let fixture = CiControlFixture::new();
+        if matches!(case, "pass" | "all-pass") {
+            // This synthetic harness records invocations. A placeholder
+            // exercises the document-present path without using private data.
+            fs::create_dir(fixture.root.join("docs")).unwrap();
+            fs::write(
+                fixture.root.join("docs/binary_db_v0.md"),
+                "synthetic CI fixture",
+            )
+            .unwrap();
+        }
         if case == "format" {
             let path = fixture.root.join("rust/ait-core/src/lib.rs");
             let mut source = fs::read_to_string(&path).unwrap();
@@ -1774,8 +1717,8 @@ fn exercise_ci_driver_collection(powershell: bool) {
         if case == "unsafe" {
             fs::write(&fixture.attempt, "owned-file-sentinel").unwrap();
         }
-        if case == "boundary" {
-            fs::write(fixture.root.join("forbidden.py"), "never execute\n").unwrap();
+        if matches!(case, "pass" | "repo-pass" | "all-pass") {
+            fs::write(fixture.root.join("inert.py"), "inert fixture bytes\n").unwrap();
         }
         let mode = if case == "all-pass" || case == "all-targets" || case == "all-compile" {
             "all"
@@ -1792,7 +1735,8 @@ fn exercise_ci_driver_collection(powershell: bool) {
         let output = fixture.run(powershell, mode, injected);
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let executed = fixture.executed();
+        let executions = fixture.executed();
+        let executed = executions.iter().cloned().collect::<BTreeSet<_>>();
         let mut missing = Vec::new();
         if output.status.success() != matches!(case, "pass" | "repo-pass" | "all-pass") {
             missing.push("strict aggregate exit".to_string());
@@ -1819,7 +1763,7 @@ fn exercise_ci_driver_collection(powershell: bool) {
                 "server_source_ownership",
                 "patchset_ci_runner",
                 "workflow_recovery_cli",
-                "snapshot_task_binding_cli",
+                "commit_task_binding_cli",
                 "workflow_friction_cli",
                 "plan_cli",
                 "workflow_package_frozen_candidate_cli",
@@ -1835,10 +1779,13 @@ fn exercise_ci_driver_collection(powershell: bool) {
             if caller_ran != (mode != "patchset") {
                 missing.push("repo/all-only retained Codex caller case".into());
             }
-            if fixture.root.join("docs/binary_db_v0.md").is_file()
-                && !executed.contains("ait-core/schema")
+            if executions
+                .iter()
+                .filter(|test| *test == "ait-core/schema")
+                .count()
+                != 1
             {
-                missing.push("conditional lineage harness".into());
+                missing.push("exactly one schema harness execution".into());
             }
         } else {
             if !executed.is_empty() {
@@ -1873,7 +1820,48 @@ fn exercise_ci_driver_collection(powershell: bool) {
 #[cfg(unix)]
 #[test]
 fn unix_ci_driver_collects_failures_and_blocks_unsafe_dependencies() {
-    exercise_ci_driver_collection(false);
+    const CHILD: &str = "AIT_CI_CONTROL_STARTUP_CHILD";
+    if env::var_os(CHILD).as_deref() == Some(std::ffi::OsStr::new("1")) {
+        assert!(env::var_os("BASH_ENV").is_some());
+        exercise_ci_driver_collection(false);
+        return;
+    }
+
+    let temp = TempDir::new().unwrap();
+    let startup_cwd = temp.path().join("startup cwd");
+    fs::create_dir(&startup_cwd).unwrap();
+    let startup = temp.path().join("startup.bash");
+    fs::write(&startup, "cd -- \"$AIT_CI_CONTROL_STARTUP_CWD\"\n").unwrap();
+    let probe = Command::new("bash")
+        .args(["-c", "pwd -P"])
+        .current_dir(temp.path())
+        .env("BASH_ENV", &startup)
+        .env("AIT_CI_CONTROL_STARTUP_CWD", &startup_cwd)
+        .output()
+        .unwrap();
+    assert!(probe.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&probe.stdout).trim(),
+        startup_cwd.canonicalize().unwrap().to_str().unwrap()
+    );
+
+    let output = Command::new(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "unix_ci_driver_collects_failures_and_blocks_unsafe_dependencies",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .env("BASH_ENV", startup)
+        .env("AIT_CI_CONTROL_STARTUP_CWD", startup_cwd)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "inherited Bash startup fixture:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]

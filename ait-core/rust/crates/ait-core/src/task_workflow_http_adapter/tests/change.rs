@@ -68,7 +68,7 @@ fn closeout_recovery_scopes_duplicate_short_change_ids_by_repository_and_task() 
             .unwrap();
 
         remote
-            .submit_land("C-01", Some("P-01"), "main", "direct", Some(repo_name))
+            .submit_finish("C-01", Some("P-01"), "main", "direct", Some(repo_name))
             .unwrap();
 
         let request = server.join().unwrap();

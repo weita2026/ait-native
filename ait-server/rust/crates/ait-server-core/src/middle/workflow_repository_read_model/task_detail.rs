@@ -48,9 +48,9 @@ pub fn task_workflow_detail_read_model(
         let review_summary = index.review_summary(&change_id);
         let policy_summary = index.policy_summary(current_patchset_id.as_deref());
         let attestation_summary = index.attestation_summary(current_patchset_id.as_deref());
-        let landing_summary = index.latest_land_summary(&change_id);
+        let finish_summary = index.latest_finish_summary(&change_id);
         let base_head = current_patchset.as_ref().and_then(|_| {
-            index.line_head(
+            index.branch_head(
                 &task_repo,
                 object_text(change, "base_line")
                     .as_deref()
@@ -115,7 +115,7 @@ pub fn task_workflow_detail_read_model(
             "review_summary": review_summary,
             "policy_summary": policy_summary,
             "attestation_summary": attestation_summary,
-            "landing_summary": landing_summary,
+            "landing_summary": finish_summary,
             "freshness": freshness,
             "delta": delta,
         }));
@@ -126,11 +126,11 @@ pub fn task_workflow_detail_read_model(
         "open_change_count": change_rows.iter().filter(|row| {
             !matches!(
                 value_text_path(row, &["change", "status"]).as_deref(),
-                Some(CHANGE_STATUS_LANDED | CHANGE_STATUS_ARCHIVED)
+                Some(CHANGE_STATUS_FINISHED | CHANGE_STATUS_ARCHIVED)
             )
         }).count(),
         "landed_change_count": change_rows.iter().filter(|row| {
-            value_text_path(row, &["change", "status"]).as_deref() == Some(CHANGE_STATUS_LANDED)
+            value_text_path(row, &["change", "status"]).as_deref() == Some(CHANGE_STATUS_FINISHED)
         }).count(),
         "patchset_count": patchset_ids.len(),
     });
@@ -221,7 +221,7 @@ fn task_candidate_detail(input: &TaskWorkflowDetailInput) -> Result<JsonValue, S
         .or_else(|| object_text(&input.repository, "default_line"));
     let head = target
         .as_deref()
-        .and_then(|line| index.line_head(&repo, line));
+        .and_then(|branch| index.branch_head(&repo, branch));
     let fresh = display
         .and_then(|row| object_text(row, "base_snapshot_id"))
         .zip(head.clone())
@@ -261,7 +261,7 @@ fn task_candidate_detail(input: &TaskWorkflowDetailInput) -> Result<JsonValue, S
         .iter()
         .filter_map(|row| object_text(row, "patchset_id"))
         .collect::<BTreeSet<_>>();
-    let landed = changes
+    let finished = changes
         .iter()
         .filter(|row| object_text(row, "status").as_deref() == Some("landed"))
         .count();
@@ -304,7 +304,7 @@ fn task_candidate_detail(input: &TaskWorkflowDetailInput) -> Result<JsonValue, S
             gaps.push("Review changes are requested.");
         }
         if fresh == Some(false) {
-            gaps.push("The candidate base differs from the target Line head.");
+            gaps.push("The candidate base differs from the target Branch head.");
         }
         if object_text(&input.task, "workflow_state").as_deref() != Some("ready_to_land") {
             gaps.push("Review and validation of the current Task candidate are pending.");
@@ -318,7 +318,7 @@ fn task_candidate_detail(input: &TaskWorkflowDetailInput) -> Result<JsonValue, S
     } else {
         "revise"
     };
-    let summary = json!({"change_count":changes.len(),"open_change_count":open,"landed_change_count":landed,"patchset_count":patchsets.len()});
+    let summary = json!({"change_count":changes.len(),"open_change_count":open,"landed_change_count":finished,"patchset_count":patchsets.len()});
     let aggregate = json!({"change_count":changes.len(),"patchset_count":usize::from(display.is_some()),"file_entries":files.len(),
         "unique_paths":paths.len(),"insertions":insertions,"deletions":deletions,"files":files});
     let boundary = json!({"crossed":!patchsets.is_empty(),"state":if patchsets.is_empty(){"local_execution"}else{"shared_workflow"}});

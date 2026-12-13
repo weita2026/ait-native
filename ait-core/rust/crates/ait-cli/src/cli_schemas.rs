@@ -98,7 +98,14 @@ fn definitions() -> JsonValue {
     defs["PackageProcessIdentity"]=closed("repository_index package_hash worker_job_index base_snapshot_id revision_snapshot_id target_line target_line_id","repository_index:i package_hash:s worker_job_index:i base_snapshot_id:s revision_snapshot_id:s target_line:s target_line_id:s");
     // Legacy HTTP/native pins remain distinct from the target-bound process
     // pins. A legacy shape never establishes a non-main target capability.
-    defs["ExpectedIdentity"] = json!({"anyOf":[reference("FormalIdentity"),reference("PackageIdentity"),reference("FormalProcessIdentity"),reference("PackageProcessIdentity")]});
+    defs["PackagePreviewIdentity"]=closed("contract repository_index repo_name remote_name authority_sha256 local_task_id target_branch target_branch_id base_commit_id revision_commit_id source_head_commit_id author_mode summary package_hash manifest_sha256 plan_inputs_sha256 evidence_path", "contract:s repository_index:i repo_name:s remote_name:s authority_sha256:s local_task_id:s target_branch:s target_branch_id:s base_commit_id:s revision_commit_id:s source_head_commit_id:s author_mode:s summary:s package_hash:s manifest_sha256:s plan_inputs_sha256:s evidence_path:s");
+    defs["PackagePreviewIdentity"]["properties"]["contract"] =
+        enumeration(&["workflow-package-preview/v1"]);
+    defs["PackagePreview"] = closed(
+        "contract manifest_path payload_path source_count size_bytes",
+        "contract:s manifest_path:s payload_path:s source_count:i size_bytes:i",
+    );
+    defs["ExpectedIdentity"] = json!({"anyOf":[reference("FormalIdentity"),reference("PackageIdentity"),reference("FormalProcessIdentity"),reference("PackageProcessIdentity"),reference("PackagePreviewIdentity")]});
     defs["WorkflowIdentity"]=closed("repository_index patchset_id revision_snapshot_id base_snapshot_id dirty workspace_matches_patchset base_is_fresh invalidated withdrawn","repository_index:i? patchset_id:s? revision_snapshot_id:s? base_snapshot_id:s? dirty:b? workspace_matches_patchset:b? base_is_fresh:b? invalidated:b? withdrawn:b?");
     defs["SnapshotMember"] = closed("snapshot_id", "snapshot_id:s local_change_ref:s?");
     defs["SourceHistoryMember"] = closed(
@@ -149,7 +156,9 @@ fn definitions() -> JsonValue {
         "Snapshot",
         "tree_inventory:Collection capture_changes:Collection",
     );
-    defs["Task"]=object("task_id","task_id:s task_seq:i? repo_name:s title:s intent:s status:s identity_source:s planning_state:s publication_state:s plan_id:s? origin_plan_revision_id:s? plan_item_ref:s? plan_linked_at:s? published_task_id:s? published_remote_name:s? created_at:s updated_at:s changes:[Change] local_finish:LocalFinishReceipt? binding:Binding?");
+    // Admitted legacy Remote Tasks can have an unknown update time. The local
+    // producer still requires its own timestamp; no replacement is inferred.
+    defs["Task"]=object("task_id","task_id:s task_seq:i? repo_name:s title:s intent:s status:s identity_source:s planning_state:s publication_state:s plan_id:s? origin_plan_revision_id:s? plan_item_ref:s? plan_linked_at:s? published_task_id:s? published_remote_name:s? created_at:s updated_at:s? changes:[Change] local_finish:LocalFinishReceipt? successful_land:NativeAcceptedReceipt? binding:Binding?");
     defs["Change"]=object("change_id","change_id:s change_ref:s task_id:s repo_name:s title:s status:s base_line:s fork_snapshot_id:s? forked_from_line:s? revision_snapshot_id:s? head_snapshot_id:s? landed_snapshot_id:s? pre_land_target_snapshot_id:s? target_line:s? publication_state:s published_change_id:s? published_change_ref:s? published_task_id:s? selected_patchset_id:s? patchset_id:s? created_at:s updated_at:s");
     defs["Line"]=object("line_name","line_id:s line_name:s status:s archived_at:s? created_at:s updated_at:s head_snapshot_id:s? remote:s remote_repo_name:s scope:s current:b is_current:b");
     defs["Remote"]=object("name url","remote_id:s name:s url:s repo_name:s? is_default_push:b is_default_pull:b created_at:s patch_ci:JsonObject agent_harness:JsonObject");
@@ -167,6 +176,14 @@ fn definitions() -> JsonValue {
     defs["CiJob"]=object("","worker_job_index:i repository_index:i patchset_index:i? state:s retry_pending:b patchset_ci:JsonObject job_id:CiJobId job_type:s attempt:i log_path:s error:s");
     defs["CiStatus"]=object("","available:b repository_index:i patchset_id:s patchset_index:i task_id:s change_id:s? change_ref:s? ci_run_seq:i ci_completed_at_s:i tests_status:s overall_status:s blocking_failure_count:i has_runnable_evidence:b latest_job:CiJob? suites:[JsonObject] failures:[JsonObject] logs:[JsonValue]");
     defs["Lifecycle"]=object("","contract:s task_id:s task:Task change:Change? patchset:Patchset? scope:s remote_name:s? mode:s apply_status:s apply_stopped_reason:s? closeout_status:s task_status:s task_status_before:s change_status:s? change_id:s? change_ref:s? target_line:s target_line_id:s? base_snapshot_id:s? fork_snapshot_id:s? revision_snapshot_id:s? result_snapshot_id:s? landed_snapshot_id:s? land_id:s? submission_id:s? previous_target_head_snapshot_id:s? local_finish:LocalFinishReceipt? task_land_contract:TaskFinishContract auto_snapshot:Snapshot? snapshot_created:b binding:Binding? expected_identity:ExpectedIdentity? package_identity_verified:b package_identity_error:s native_expected_identity:FormalIdentity native_receipt:JsonObject identity:WorkflowIdentity source_history:[SourceHistoryMember]? source_history_error:s completion:PackageCompletion package_execution:PackageExecution next_action:NextAction recommended_action:NextAction applied_actions:[AppliedAction] steps:[JsonObject] workflow:JsonObject workspace:JsonObject freshness:JsonObject attestation:JsonObject? review:JsonObject? policy:JsonObject? patchset_ci_status:CiStatus? closeout_recovery:NextAction bound_worktree_cleanup:Phase bound_line_closeout:Phase repo_root_restore:Phase local_line_sync:Phase main_seed_sync:Phase plan_checklist_closeout:Phase automatic_reconciliation:JsonObject post_finish_hooks:Hooks pre_finish_hooks:Hooks phase_timings_ms:PhaseTimings expected_identity_path:s");
+    fields(&mut defs, "Lifecycle", "package_preview:PackagePreview");
+    defs["PackageAbandonmentState"] = enumeration(&["abandoning", "abandoned", "unknown"]);
+    defs["PackageAbandonmentIdentity"] =
+        json!({"anyOf":[reference("PackageIdentity"),reference("PackageProcessIdentity")]});
+    defs["PackageAbandonment"] = object(
+        "contract state expected_identity complete",
+        "contract:s state:PackageAbandonmentState expected_identity:PackageAbandonmentIdentity complete:b detail:s requested_reference:s",
+    );
     defs["AppliedAction"] = object("code", "code:s result:JsonObject status:s error:s");
     defs["DiffText"] = closed(
         "status",
@@ -201,7 +218,7 @@ fn definitions() -> JsonValue {
     defs["External"]=object("","command:s repo_name:s manifest_path:s lockfile_path:s externals:[ExternalRow] summary:{i} release_ready:b checked:{b} findings:[ExternalFinding] name:s path:s source:s destination:s linked:b removed:b results:[ExternalRow]");
     defs["ExternalRow"]=object("name","name:s repo_name:s repository_index:i snapshot:s materialize_to:s state:s linked:b dirty:b outdated:b lock_drift:b link_path:s? error:s");
     defs["Team"]=object("","status:s agent:i role:i member:i provider:s session_id:s? thread_id:s? detail:s condition:s activation:JsonObject contacts:[JsonObject] members:[JsonObject] sessions:[JsonObject] offer:JsonObject acknowledgement:JsonObject reused:b created:b");
-    defs["Doctor"]=object("","repo_root:s runtime_root:s? state:s recommended_action:s reasons:[s] next_actions:[s] checks:[JsonObject] findings:[JsonObject] selected_backend:s selected_backend_ready:b rust_authority_ready:b compatibility:s authority_source:s extension_module:s extension_loaded:b extension_path:s? package_version:s extension_package_version:s? repository_inspected:b repository_ready:b? repository_authority:JsonObject? memory_root:s? inside_repo:b outside_repo:b snapshot_ignored:b protected_from_snapshots:b ignore_policy:JsonObject");
+    defs["Doctor"]=object("","repo_root:s runtime_root:s? state:s recommended_action:s reasons:[s] next_actions:[s] checks:[JsonObject] findings:[JsonObject] selected_backend:s selected_backend_ready:b rust_authority_ready:b compatibility:s authority_source:s extension_module:s extension_loaded:b extension_path:s? package_version:s extension_package_version:s? repository_inspected:b repository_ready:b? repository_authority:JsonObject? memory_root:s? inside_repo:b outside_repo:b commit_ignored:b protected_from_commits:b ignore_policy:JsonObject");
     defs["Configuration"]=object("repo_name repo_root","repo_root:s workspace_root:s is_worktree:b worktree_name:s? active_root_worktree_name:s? repo_name:s repository_index:i? current_line:s default_line:s default_remote:s? policy_profile:s? default_author_mode:s? default_model:s? detected_actor:s? user_name:s? user_email:s? effective_actor:s? effective_reviewer:s? effective_author_mode:s? effective_model:s? plan_language:Preference plan_style:Preference task_review:Preference id_namespace_prefix:Preference agent_teams:b workflow_default_scope:JsonObject agent_runtime:JsonObject task_worktree:JsonObject sprint:JsonObject plan_task_binding:JsonObject web_inbox_defaults:JsonObject hooks:JsonObject agent_team:Team team_bootstrap:Team agent_harness:JsonObject changed:JsonObject unset:s");
     defs["Preference"] = object("value source", "value:JsonValue source:s");
     defs["Gc"]=object("","contract:s state:s mode:s applied:b needs_attention:b pack_count:i blob_count:i tree_count:i snapshot_count:i total_bytes:i validation_summary:JsonObject stats:JsonObject final_storage:JsonObject errors:[JsonObject] failures:[JsonObject] candidate_orphan_pack_count:i removed_orphan_pack_count:i candidate_orphan_pack_ids:[s] removed_orphan_pack_ids:[s]");
@@ -235,7 +252,12 @@ fn operation_schema(command: &str) -> Option<JsonValue> {
         "task.show"=>reference("Task"),"change.show"|"change.create"|"change.close"|"change.publish"=>reference("Change"),
         "task.start"=>json!({"allOf":[reference("Lifecycle"),object("task_id","worktree:Worktree? edit_root:s? root_source:s head_snapshot_id:s? title:s intent:s plan:Plan? plan_binding:JsonObject")]}),
         "task.audit"=>json!({"allOf":[reference("Lifecycle"),reference("TaskAudit")]}),
-        "task.finish"|"task.abandon"|"workflow.ready"|"workflow.finish"=>reference("Lifecycle"),
+        "task.finish"|"workflow.ready"|"workflow.finish"=>reference("Lifecycle"),
+        "task.abandon"=>json!({
+            "if":{"required":["contract"],"properties":{"contract":{"const":"ait-agent-action/v1"}}},
+            "then":reference("PackageAbandonment"),
+            "else":reference("Lifecycle")
+        }),
         "workflow.reconcile"=>reference("ReconcileResult"),
         "workflow.guide"=>reference("WorkflowGuide"),
         "commit.create"=>json!({"allOf":[reference("Snapshot"),object("","task:Task task_id:s change_id:s? change_ref:s? binding:Binding worktree:Worktree phase_timings_ms:PhaseTimings")]}),
@@ -652,6 +674,98 @@ mod tests {
     }
 
     #[test]
+    fn pending_ci_projection_accepts_only_native_nullable_facts() {
+        let job = json!({"repository_index":7,"worker_job_index":11,"patchset_index":1,
+            "snapshot_index":null,"job_type":"patchset.ci","state":"queued","attempt_count":0,
+            "max_attempts":3,"patchset_ci":{"ci_worker_job_index":null,"ci_completed_at_s":0}});
+        let data = json!({"repository_index":7,"patchset_index":1,"task_id":"RT-1","patchset_id":"RT-1/P-01",
+            "change_id":null,"change_ref":null,"tests_status":"pending","ci_completed_at_s":null,
+            "latest_job":job,"recent_jobs":[job]});
+        let completion = crate::cli_result::complete_native(
+            Some("patchset.ci-status"),
+            Some(data.clone()),
+            0,
+            None,
+        );
+        assert_eq!(completion.result["outcome"], "ok", "{}", completion.result);
+        assert_eq!(completion.result["data"], data);
+        validate_public("patchset.ci-status", &completion.result["data"]).unwrap();
+        for wrong in [json!(false), json!("pending"), json!([]), json!({})] {
+            let mut malformed = data.clone();
+            malformed["ci_completed_at_s"] = wrong;
+            assert_projection_failure("patchset.ci-status", malformed);
+        }
+        for (field, wrong) in [
+            ("worker_job_index", JsonValue::Null),
+            ("repository_index", json!("7")),
+            ("patchset_index", json!("1")),
+            ("attempt_count", JsonValue::Null),
+            ("state", json!(0)),
+            ("result", json!(false)),
+            ("result", JsonValue::Null),
+            ("result", json!({"tests_status":false})),
+        ] {
+            let mut malformed = data.clone();
+            malformed["latest_job"][field] = wrong;
+            assert_projection_failure("patchset.ci-status", malformed);
+        }
+        let mut malformed = data.clone();
+        malformed["latest_job"]["patchset_ci"]["ci_worker_job_index"] = json!("11");
+        assert_projection_failure("patchset.ci-status", malformed);
+        let mut malformed = data;
+        malformed["recent_jobs"][0]["attempt_count"] = json!("0");
+        assert_projection_failure("patchset.ci-status", malformed);
+    }
+
+    #[test]
+    fn native_ci_job_history_preserves_typed_row_facts_without_current_evidence() {
+        let job = json!({"repository_index":7,"worker_job_index":10,"job_kind":7,
+            "job_type":"patchset.ci","state_kind":4,"state":"failed","diagnostic_status":"failed",
+            "retry_pending":false,"outcome_kind":5,"error_kind":3,"attempt_count":1,
+            "max_attempts":1,"patchset_index":1,"snapshot_index":null,"available_at_s":10,
+            "locked_at_s":11,"created_at_s":10,"updated_at_s":12,"tombstoned":false});
+        for (command, data) in [
+            ("repo.jobs", json!({"repository_index":7,"job":job})),
+            ("repo.jobs", json!({"repository_index":7,"jobs":[job]})),
+            (
+                "patchset.ci-status",
+                json!({"ci_completed_at_s":null,"tests_status":"pending",
+                "latest_job":null,"recent_jobs":[job]}),
+            ),
+        ] {
+            let completion =
+                crate::cli_result::complete_native(Some(command), Some(data.clone()), 0, None);
+            assert_eq!(completion.result["outcome"], "ok", "{}", completion.result);
+            assert_eq!(completion.result["data"], data);
+            validate_public(command, &completion.result["data"]).unwrap();
+        }
+        for (field, wrong) in [
+            ("job_kind", json!("7")),
+            ("state_kind", json!(false)),
+            ("outcome_kind", JsonValue::Null),
+            ("error_kind", json!("3")),
+            ("available_at_s", json!([])),
+            ("locked_at_s", json!({})),
+            ("tombstoned", json!(0)),
+            ("patchset_ci", JsonValue::Null),
+        ] {
+            let mut malformed = job.clone();
+            malformed[field] = wrong;
+            assert_projection_failure("repo.jobs", json!({"job":malformed}));
+        }
+        for field in [
+            "patchset_index",
+            "selected_suite_count",
+            "suite_result_count",
+            "ci_completed_at_s",
+        ] {
+            let mut malformed = job.clone();
+            malformed["patchset_ci"] = json!({field:"wrong"});
+            assert_projection_failure("repo.jobs", json!({"job":malformed}));
+        }
+    }
+
+    #[test]
     fn team_app_actions_preserve_codex_and_action_free_results_but_reject_mismatches() {
         let codex = json!({"tool":"mcp__codex_app__set_thread_title",
             "arguments":{"threadId":"original-thread","title":"Original title"}});
@@ -785,9 +899,15 @@ mod tests {
                 None,
             );
             assert_eq!(completion.result["outcome"], "ok", "{}", completion.result);
+            let mut expected_queue = data["remote"]["task_queue"].clone();
+            let changes = expected_queue["items"][0]["changes"]
+                .as_object_mut()
+                .unwrap();
+            let finished = changes.remove("landed").unwrap();
+            assert!(changes.insert("finished".into(), finished).is_none());
             assert_eq!(
                 completion.result["data"]["remote"]["task_queue"],
-                data["remote"]["task_queue"]
+                expected_queue
             );
             validate_at(
                 &catalog()["operations"]["queue.summary"],
@@ -932,6 +1052,66 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn task_update_time_preserves_unknown_and_rejects_wrong_types() {
+        let current = json!({"task_id":"RCT-0001", "status":"active",
+            "created_at":"2026-07-24T00:25:38+00:00", "updated_at":"2026-12-12T08:00:00Z"});
+        let mut historical = json!({"task_id":"RCT-0002", "status":"completed",
+            "created_at":"2026-07-24T00:25:38+00:00", "updated_at":null});
+        let mut omitted = historical.clone();
+        omitted.as_object_mut().unwrap().remove("updated_at");
+        for row in [&current, &historical, &omitted] {
+            for (command, data) in [
+                ("task.show", row.clone()),
+                (
+                    "task.list",
+                    json!({"items":[current.clone(), row], "shown":2,
+                    "total":2, "completeness":"complete"}),
+                ),
+            ] {
+                let completion =
+                    crate::cli_result::complete_native(Some(command), Some(data.clone()), 0, None);
+                assert_eq!(completion.exit_code, 0, "{}", completion.result);
+                assert_eq!(completion.result["outcome"], "ok");
+                assert_eq!(completion.result["data"], data);
+                validate_public(command, &completion.result["data"]).unwrap();
+            }
+        }
+        for invalid in [json!(0), json!(1.5), json!(false), json!([]), json!({})] {
+            historical["updated_at"] = invalid;
+            for (command, data) in [
+                ("task.show", historical.clone()),
+                (
+                    "task.list",
+                    json!({"items":[current.clone(), historical.clone()],
+                    "shown":2, "total":2, "completeness":"complete"}),
+                ),
+            ] {
+                assert!(validate(command, &data).is_err());
+                let completion =
+                    crate::cli_result::complete_native(Some(command), Some(data), 0, None);
+                // Projection failure preserves the completed native read's exit.
+                assert_eq!(completion.exit_code, 0);
+                assert_eq!(completion.result["outcome"], "error");
+                assert_eq!(completion.result["data"]["native_outcome"], "ok");
+                assert_eq!(completion.result["data"]["native_exit_code"], 0);
+                assert_eq!(
+                    completion.result["error"]["code"],
+                    "RESULT_PROJECTION_FAILED"
+                );
+            }
+        }
+        // The exception belongs to the Remote Task update field, not all dates.
+        let mut invalid_creation = current;
+        invalid_creation["created_at"] = JsonValue::Null;
+        assert!(validate("task.show", &invalid_creation).is_err());
+        assert!(validate(
+            "change.show",
+            &json!({"change_id":"C-01", "updated_at":null})
+        )
+        .is_err());
+    }
+
     #[test]
     fn task_binding_null_preserves_unknown_target_facts_and_rejects_wrong_types() {
         let mut data = json!({

@@ -106,7 +106,7 @@ pub fn task_start_from_with_target_and_edit_root_and_progress(
     task_start_root_preflight(repo)?;
     let source = resolve_task_start_plan_source(repo, source)?;
     let use_local = repo.task_uses_local_scope(local, remote_name)?;
-    let resolved_base_line = resolve_task_admission_target_line(repo, target_line, use_local)?;
+    let resolved_base_line = resolve_task_admission_target_branch(repo, target_line, use_local)?;
     let remote = if use_local {
         None
     } else {
@@ -204,9 +204,15 @@ pub fn task_start_from_with_target_and_edit_root_and_progress(
     )?;
 
     let after_sync: Result<JsonValue, String> = (|| {
+        let _local_admission = super::local_plan_ownership::lock_admission(
+            repo,
+            &binding.plan_id,
+            &source.plan_item_ref,
+        )?;
         let plan_item_validation_started = Instant::now();
-        let inspect = execute_plan_inspect_command_request_json(
-            &build_task_start_plan_inspect_request(repo, &binding, remote.as_ref())?.to_string(),
+        let inspect = super::local_plan_ownership::inspect(
+            repo,
+            &build_task_start_plan_inspect_request(repo, &binding, remote.as_ref())?,
         )?;
         let item = require_taskable_synchronized_item(&inspect, &binding, &source.plan_item_ref)?;
         let item_text = item
@@ -338,17 +344,17 @@ fn task_start_from_remote_atomic_with_progress(
         remote,
         &remote_repo_name,
     )?;
-    ensure_task_start_local_base_snapshot(repo, &resolved_base_line)?;
+    ensure_task_start_local_base_commit(repo, &resolved_base_line)?;
     let remote_base_line_preflight_started = Instant::now();
     let mut task_remote = http_task_remote(repo, remote)?;
-    let remote_base_line = task_start_remote_base_line_preflight_with_task_remote(
+    let remote_base_line = task_start_remote_base_branch_preflight_with_task_remote(
         repo,
         remote,
         &mut task_remote,
         &remote_repo_name,
         &resolved_base_line,
     )?;
-    let initialized_base = ensure_remote_base_line_snapshot_with_task_remote(
+    let initialized_base = ensure_remote_base_branch_commit_with_task_remote(
         repo,
         remote,
         &mut task_remote,
@@ -479,7 +485,7 @@ fn task_start_from_remote_atomic_with_progress(
         Some(
             initialized_base["head_snapshot_id"]
                 .as_str()
-                .ok_or("Verified Remote base is missing its Snapshot")?,
+                .ok_or("Verified Remote base is missing its Commit")?,
         ),
         explicit_edit_root,
         debug_probe_override,
@@ -1414,6 +1420,95 @@ mod tests {
         )
         .unwrap_err();
         assert!(blocked.contains("linked_task_exists"));
+    }
+
+    #[test]
+    fn concurrent_local_plan_admission_checks_one_owner_before_creating_records() {
+        for explicit in [false, true] {
+            let temp = TempDir::new().unwrap();
+            init_repo(&InitRequest {
+                root: temp.path().to_path_buf(),
+                name: Some("fixture".to_string()),
+                default_line: "main".to_string(),
+                policy_profile: "prototype".to_string(),
+                default_author_mode: "ai_only_experimental".to_string(),
+                default_model: None,
+                repair_existing: false,
+            })
+            .unwrap();
+            write_card(
+                &temp,
+                "# Card [plan-ref: card]\n\n- [ ] One owner. [ref: card/start]\n",
+            );
+            let repo = RepoRuntime::discover_from_path(temp.path()).unwrap();
+            let source =
+                resolve_task_start_plan_source(&repo, "docs/sprints/card.md#card/start").unwrap();
+            let request =
+                build_task_start_plan_sync_request(&repo, &source, true, None, None).unwrap();
+            execute_plan_sync_command_request_json(&request.to_string()).unwrap();
+            let parent = TempDir::new().unwrap();
+            let parent = parent.path().canonicalize().unwrap();
+            let memory = TempDir::new().unwrap();
+            let probe = json!({"platform":"linux", "linux_detected_memory_roots":[memory.path()]});
+            let barrier = std::sync::Barrier::new(2);
+            let results = std::thread::scope(|scope| {
+                let handles: Vec<_> = (0..2)
+                    .map(|index| {
+                        let barrier = &barrier;
+                        let probe = &probe;
+                        let temp = &temp;
+                        let edit = parent.join(format!("edit-{index}"));
+                        scope.spawn(move || {
+                            let repo = RepoRuntime::discover_from_path(temp.path()).unwrap();
+                            let mut progress = |event: &JsonValue| {
+                                if event["phase"] == "plan_synced" {
+                                    barrier.wait();
+                                }
+                                Ok(())
+                            };
+                            task_start_from_with_edit_root_and_progress(
+                                &repo,
+                                "docs/sprints/card.md#card/start",
+                                "Concurrent owner claim",
+                                true,
+                                None,
+                                explicit.then_some(edit.as_path()),
+                                Some(probe),
+                                Some(&mut progress),
+                            )
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .map(|handle| handle.join().unwrap())
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(
+                results.iter().filter(|result| result.is_ok()).count(),
+                1,
+                "{results:?}"
+            );
+            let error = results
+                .iter()
+                .find_map(|result| result.as_ref().err())
+                .unwrap();
+            assert!(
+                error.contains("busy") || error.contains("linked_task_exists"),
+                "{error}"
+            );
+            let tasks = ait_core::task_workflow_store::list_tasks_with_task_workflow_task_store(
+                &repo.task_store().unwrap(),
+            )
+            .unwrap();
+            assert_eq!(tasks.len(), 1);
+            let owner = results
+                .iter()
+                .find_map(|result| result.as_ref().ok())
+                .unwrap();
+            assert_eq!(tasks[0]["task_id"], owner["task_id"]);
+            assert!(Path::new(owner["worktree"]["path"].as_str().unwrap()).is_dir());
+        }
     }
 
     #[test]

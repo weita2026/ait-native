@@ -17,7 +17,7 @@ pub struct RemoteActorHeaders {
     pub task: u32,
     pub change: u32,
     pub snapshot: u32,
-    pub land: u32,
+    pub finish: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,7 +36,7 @@ pub fn classify_remote_actor_profile(
         headers.task,
         headers.change,
         headers.snapshot,
-        headers.land,
+        headers.finish,
     ) {
         (1, 1, 1, 2, 1, 2) => Ok(RemoteActorProfile::Old),
         (2, 2, 1, 2, 1, 2) => Ok(RemoteActorProfile::PlanOnly),
@@ -237,7 +237,7 @@ mod tests {
         task: u32,
         change: u32,
         snapshot: u32,
-        land: u32,
+        finish: u32,
     ) -> RemoteActorHeaders {
         RemoteActorHeaders {
             plan,
@@ -245,7 +245,7 @@ mod tests {
             task,
             change,
             snapshot,
-            land,
+            finish,
         }
     }
     #[test]

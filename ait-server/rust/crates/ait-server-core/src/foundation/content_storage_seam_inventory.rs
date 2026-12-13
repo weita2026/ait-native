@@ -22,7 +22,6 @@ pub fn content_storage_seam_inventory_contract() -> JsonValue {
         ],
         "boundaries": {
             "raw_storage_api": "Do not expose raw storage or Binary DB mutation APIs through this inventory.",
-            "python_fallback": "Do not reintroduce Python seam fallback once a Rust protocol or service surface exists.",
             "task_dag": "Task DAG is retired; no seam or read-model module remains.",
         },
     })

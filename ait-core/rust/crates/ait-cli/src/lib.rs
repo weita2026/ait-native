@@ -2,6 +2,7 @@
 
 extern crate self as ait_cli;
 
+mod ci_guidance;
 mod closeout_context;
 mod main_app;
 
@@ -14,6 +15,10 @@ pub(crate) mod test_text;
 #[cfg(test)]
 #[path = "../../../test_support.rs"]
 mod workspace_test_support;
+
+#[cfg(test)]
+#[path = "../tests/support/native_http.rs"]
+mod test_http;
 
 #[macro_export]
 macro_rules! perfetto_range {
@@ -48,6 +53,7 @@ pub mod cli_result;
 mod cli_result_projection;
 pub mod cli_schemas;
 pub mod commit_identity;
+pub mod commit_restore_surface;
 pub mod config_surface;
 pub mod doctor_surface;
 pub(crate) mod external_readiness_gate;
@@ -74,9 +80,9 @@ pub(crate) mod reviewer_identity;
 pub(crate) mod role_templates;
 pub mod runner_hint;
 pub mod runtime;
-pub mod snapshot_restore_surface;
+pub use commit_restore_surface as snapshot_restore_surface;
 pub mod tag_surface;
-pub mod task_land_contract;
+pub mod task_finish_contract;
 pub(crate) mod task_worktree_layout;
 pub mod team_remote;
 pub(crate) mod team_template_resources;
@@ -84,3 +90,8 @@ pub mod workspace_lock;
 
 #[cfg(test)]
 mod storage_boundary_tests;
+
+/// Released Rust module path for Task closeout policy.
+pub mod task_land_contract {
+    pub use crate::task_finish_contract::*;
+}

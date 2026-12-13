@@ -13,7 +13,6 @@ default = []
 perfetto-tracing = []
 
 [dependencies]
-base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 getrandom = "0.2"
 fs2 = "0.4"
@@ -30,11 +29,13 @@ toml = "0.8"
 tempfile = "3.12"
 zip = { version = "9.0.5", default-features = false, features = ["aes-crypto", "bzip2", "deflate-flate2-zlib-rs", "time", "zstd"] }
 zstd = "0.13.3"
+zeroize = "1.9"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Security_Credentials", "Win32_System_Threading"] }
 
 [dev-dependencies]
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
 syn = { version = "2.0.119", features = ["full", "visit"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
 

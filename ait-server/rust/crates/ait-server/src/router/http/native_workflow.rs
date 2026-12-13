@@ -24,8 +24,8 @@ mod history_promotion;
 mod patchsets;
 #[path = "native_workflow/read_models.rs"]
 mod read_models;
-#[path = "native_workflow/task_land.rs"]
-mod task_land;
+#[path = "native_workflow/task_finish.rs"]
+mod task_finish;
 #[path = "native_workflow/tasks.rs"]
 mod tasks;
 
@@ -70,7 +70,7 @@ pub(super) use changes::{
     native_list_repository_authority_changes, native_repository_authority_change_action,
 };
 pub(super) use governance::{
-    native_get_repository_authority_attestation, native_get_repository_authority_land,
+    native_get_repository_authority_attestation, native_get_repository_authority_finish,
     native_get_repository_authority_patchset, native_get_repository_authority_policy,
     native_list_repository_authority_reviews, native_put_repository_authority_attestation,
     native_record_repository_authority_review, native_repository_authority_patchset_action,
@@ -79,7 +79,7 @@ pub(super) use history_promotion::native_prepare_repository_authority_history_pr
 pub(super) use patchsets::{
     native_list_repository_authority_patchsets, native_publish_repository_authority_patchset,
 };
-pub(super) use task_land::native_repository_authority_task_land;
+pub(super) use task_finish::native_repository_authority_task_finish;
 pub(super) use tasks::{
     native_create_task, native_get_repository_authority_task, native_list_tasks,
     native_read_task_audit, native_repository_authority_task_action, native_start_plan_bound_task,

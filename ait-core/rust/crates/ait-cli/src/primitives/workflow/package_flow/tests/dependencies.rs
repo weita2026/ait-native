@@ -38,7 +38,7 @@ fn foreign_secondary_source_requires_exact_native_mapping_and_immutable_metadata
                 parents,
                 Some(title),
                 true,
-                SnapshotAuthoringOptions::default(),
+                CommitAuthoringOptions::default(),
                 Some((&owner, "")),
             )
             .unwrap();

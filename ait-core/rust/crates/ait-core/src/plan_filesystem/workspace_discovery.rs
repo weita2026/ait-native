@@ -13,6 +13,15 @@ pub fn list_visible_workspace_entries(
     ignore_rules_text: Option<&str>,
     runtime_root: Option<&str>,
 ) -> Result<VisibleWorkspaceEntries, PlanFilesystemError> {
+    list_workspace_entries_impl(repo_root, ignore_rules_text, runtime_root, false)
+}
+
+fn list_workspace_entries_impl(
+    repo_root: &str,
+    ignore_rules_text: Option<&str>,
+    runtime_root: Option<&str>,
+    validate_code_names: bool,
+) -> Result<VisibleWorkspaceEntries, PlanFilesystemError> {
     let root = canonical_root(repo_root)?;
     let rules = load_workspace_ignore_rules(&root, ignore_rules_text)?;
     let runtime_root = runtime_root
@@ -41,6 +50,7 @@ pub fn list_visible_workspace_entries(
             &rules,
             runtime_root.as_deref(),
             &projected_external_roots,
+            validate_code_names,
             &mut output,
         )?;
     }
@@ -49,6 +59,115 @@ pub fn list_visible_workspace_entries(
     output.directories.dedup();
     output.operational_external_roots.sort();
     output.operational_external_roots.dedup();
+    Ok(output)
+}
+
+/// Ignore rules select new files; they do not delete entries already tracked by
+/// the baseline. Probe only the supplied tracked paths inside ignored trees.
+pub fn list_workspace_entries_with_tracked_paths(
+    repo_root: &str,
+    ignore_rules_text: Option<&str>,
+    runtime_root: Option<&str>,
+    tracked_paths: &[String],
+) -> Result<VisibleWorkspaceEntries, PlanFilesystemError> {
+    let root = canonical_root(repo_root)?;
+    let mut output = list_workspace_entries_impl(repo_root, ignore_rules_text, runtime_root, true)?;
+    let runtime_root = runtime_root
+        .map(|value| normalized_runtime_root(&root, value))
+        .transpose()?;
+    let projected_roots = output
+        .operational_external_roots
+        .iter()
+        .map(PathBuf::from)
+        .collect::<Vec<_>>();
+    for tracked in tracked_paths {
+        if output.file_metadata.contains_key(tracked) {
+            continue;
+        }
+        let rel = Path::new(tracked);
+        if rel.as_os_str().is_empty()
+            || rel.components().any(|c| !matches!(c, Component::Normal(_)))
+        {
+            return Err(PlanFilesystemError::Invalid(format!(
+                "Invalid tracked workspace path: {tracked}"
+            )));
+        }
+        if rel.components().any(|c| {
+            IGNORED_DIRS
+                .iter()
+                .any(|name| c.as_os_str() == OsStr::new(name))
+        }) || rel.file_name().is_some_and(|name| {
+            IGNORED_FILES
+                .iter()
+                .any(|ignored| name == OsStr::new(ignored))
+        }) || path_is_under_projected_root(rel, &projected_roots)
+        {
+            continue;
+        }
+        let path = root.join(rel);
+        if runtime_root
+            .as_ref()
+            .is_some_and(|runtime| path.starts_with(runtime))
+        {
+            continue;
+        }
+        // A tracked descendant must not cause us to follow a directory symlink
+        // that the ordinary workspace walk would not enter.
+        let mut parents = rel
+            .ancestors()
+            .skip(1)
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .collect::<Vec<_>>();
+        parents.reverse();
+        let mut enterable = true;
+        for ancestor in parents {
+            match fs::symlink_metadata(root.join(ancestor)) {
+                Ok(metadata) if metadata.is_dir() => {}
+                Ok(_) => {
+                    enterable = false;
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    enterable = false;
+                    break;
+                }
+                Err(error) => {
+                    return Err(io_error_for_path(
+                        "inspect tracked workspace ancestor",
+                        &root.join(ancestor),
+                        error,
+                    ))
+                }
+            }
+        }
+        if !enterable {
+            continue;
+        }
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(io_error_for_path(
+                    "inspect tracked workspace entry",
+                    &path,
+                    error,
+                ))
+            }
+        };
+        reject_unsupported_workspace_entry(&path, &metadata)?;
+        if !(metadata.is_file() || metadata.file_type().is_symlink())
+            || is_generated_worktree_cargo_config(&root, rel, &path)
+        {
+            continue;
+        }
+        output.file_metadata.insert(
+            tracked.clone(),
+            visible_workspace_file_metadata_from_metadata(&metadata),
+        );
+        output.files.push(tracked.clone());
+    }
+    output.files.sort();
+    output.files.dedup();
     Ok(output)
 }
 
@@ -85,7 +204,59 @@ pub(super) fn workspace_relative_string(
             ))
         })?
         .to_path_buf();
-    Ok(rel.to_string_lossy().replace('\\', "/"))
+    let text = rel.to_str().ok_or_else(|| {
+        PlanFilesystemError::Invalid(format!("Workspace filename is not valid UTF-8: {path:?}"))
+    })?;
+    Ok(text.replace('\\', "/"))
+}
+
+fn reject_unsupported_workspace_entry(
+    path: &Path,
+    metadata: &fs::Metadata,
+) -> Result<(), PlanFilesystemError> {
+    let kind = metadata.file_type();
+    if kind.is_file() || kind.is_dir() || kind.is_symlink() {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    let description = {
+        use std::os::unix::fs::FileTypeExt;
+        if kind.is_fifo() {
+            "FIFO"
+        } else if kind.is_socket() {
+            "socket"
+        } else if kind.is_block_device() {
+            "block device"
+        } else if kind.is_char_device() {
+            "character device"
+        } else {
+            "unknown"
+        }
+    };
+    #[cfg(not(unix))]
+    let description = "unknown";
+    Err(PlanFilesystemError::Invalid(format!(
+        "Unsupported workspace entry type ({description}): {path:?}"
+    )))
+}
+
+fn validate_workspace_tree_names(path: &Path, rel: &Path) -> Result<(), PlanFilesystemError> {
+    if rel.to_str().is_none() {
+        return Err(PlanFilesystemError::Invalid(format!(
+            "Workspace filename is not valid UTF-8: {path:?}"
+        )));
+    }
+    for component in rel.components() {
+        if let Component::Normal(name) = component {
+            let name = name.to_str().expect("relative path is valid UTF-8");
+            if name.len() > u8::MAX as usize || name.contains('\\') {
+                return Err(PlanFilesystemError::Invalid(format!(
+                    "Workspace filename cannot be represented as a Tree name: {path:?}"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn operational_external_materialization_roots_for_root(root: &Path) -> Vec<String> {
@@ -135,23 +306,24 @@ pub(super) fn walk_visible_entries(
     rules: &[WorkspaceIgnoreRule],
     runtime_root: Option<&Path>,
     projected_external_roots: &[PathBuf],
+    validate_code_names: bool,
     output: &mut VisibleWorkspaceEntries,
 ) -> Result<(), PlanFilesystemError> {
     let mut entries: Vec<_> = fs::read_dir(dir)
         .map_err(|err| io_error_for_path("scan workspace", dir, err))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|err| io_error_for_path("scan workspace", dir, err))?;
-    entries.sort_by_key(|entry| entry.file_name().to_string_lossy().to_string());
+    entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
         let path = entry.path();
-        let file_name = entry.file_name().to_string_lossy().to_string();
+        let file_name = entry.file_name();
         let metadata = fs::symlink_metadata(&path)
             .map_err(|err| io_error_for_path("inspect workspace entry", &path, err))?;
         let is_dir = metadata.file_type().is_dir();
         let is_symlink = metadata.file_type().is_symlink();
         if IGNORED_DIRS
             .iter()
-            .any(|value| value == &file_name.as_str())
+            .any(|value| OsStr::new(value) == file_name)
         {
             continue;
         }
@@ -177,14 +349,13 @@ pub(super) fn walk_visible_entries(
             if path_is_under_projected_root(&rel, projected_external_roots) {
                 continue;
             }
+            let relative_text = workspace_relative_string(root, &path)?;
             let ignored_dir = workspace_path_is_ignored_for_rules_with_kind(&rel, rules, true);
             if ignored_dir && !ignored_directory_may_contain_negated_match(&rel, rules) {
                 continue;
             }
             if !ignored_dir {
-                output
-                    .directories
-                    .push(workspace_relative_string(root, &path)?);
+                output.directories.push(relative_text);
             }
             walk_visible_entries(
                 root,
@@ -192,16 +363,14 @@ pub(super) fn walk_visible_entries(
                 rules,
                 runtime_root,
                 projected_external_roots,
+                validate_code_names,
                 output,
             )?;
             continue;
         }
-        if !metadata.file_type().is_file() && !is_symlink {
-            continue;
-        }
         if IGNORED_FILES
             .iter()
-            .any(|value| value == &file_name.as_str())
+            .any(|value| OsStr::new(value) == file_name)
         {
             continue;
         }
@@ -223,13 +392,25 @@ pub(super) fn walk_visible_entries(
         if path_is_under_projected_root(&rel, projected_external_roots) {
             continue;
         }
-        if is_generated_worktree_cargo_config(root, &rel, &path) {
-            continue;
-        }
+        let relative_text = workspace_relative_string(root, &path)?;
         if workspace_path_is_ignored_for_rules(&rel, rules) {
             continue;
         }
-        let rel = rel.to_string_lossy().replace('\\', "/");
+        reject_unsupported_workspace_entry(&path, &metadata)?;
+        if is_generated_worktree_cargo_config(root, &rel, &path) {
+            continue;
+        }
+        let rel = relative_text;
+        // Plan paths retain their existing physical-name and retention guards.
+        // Apply Tree-name restrictions only to files entering code capture.
+        if validate_code_names && !is_lineage_only_markdown_artifact_path(&rel) {
+            let native_relative = path.strip_prefix(root).map_err(|_| {
+                PlanFilesystemError::Invalid(format!(
+                    "Workspace entry escaped repository root: {path:?}"
+                ))
+            })?;
+            validate_workspace_tree_names(&path, native_relative)?;
+        }
         output.file_metadata.insert(
             rel.clone(),
             visible_workspace_file_metadata_from_metadata(&metadata),

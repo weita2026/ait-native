@@ -21,7 +21,7 @@ impl WorkerJobDomainAuthority for Domain {
     fn validate_patchset_index(&self, _: u32) -> StoreResult<()> {
         Ok(())
     }
-    fn validate_snapshot_index(&self, _: u32) -> StoreResult<()> {
+    fn validate_commit_index(&self, _: u32) -> StoreResult<()> {
         Ok(())
     }
 }
@@ -103,9 +103,9 @@ fn fixture_with_source_change(tasks: usize, include_source_change: bool) -> Fixt
         },
         Sha256::digest(b"sealed zero fixture").into(),
         PreparedCiTarget {
-            target_line: "main".into(),
-            base_snapshot_id: manifest.base_snapshot_id.clone(),
-            revision_snapshot_id: manifest.revision_snapshot_id.clone(),
+            target_branch: "main".into(),
+            base_commit_id: manifest.base_commit_id.clone(),
+            revision_commit_id: manifest.revision_commit_id.clone(),
         },
     )
     .unwrap();
@@ -301,35 +301,35 @@ fn accepted_zero_change_requires_exact_native_job_candidate_and_receipt() {
     for variant in ["task", "patchset", "base", "revision", "duplicate"] {
         let f = fixture(2);
         let mut tx = BinaryDbWriteTxn::begin(&f.db, BinaryDbCommandScope::ServerLand).unwrap();
-        let mut land = WorkflowBinaryV0Codec::decode_land(
+        let mut finish = WorkflowBinaryV0Codec::decode_land(
             &tx.read_record(WorkflowBinaryV0Codec::land_file(), 0)
                 .unwrap(),
         )
         .unwrap();
         match variant {
-            "task" => land.task_index = 0,
-            "patchset" => land.patchset_index = 100,
-            "base" => land.pre_land_target_snapshot_index_plus1 = 2,
-            "revision" => land.landed_snapshot_index_plus1 = 1,
+            "task" => finish.task_index = 0,
+            "patchset" => finish.patchset_index = 100,
+            "base" => finish.pre_land_target_snapshot_index_plus1 = 2,
+            "revision" => finish.landed_snapshot_index_plus1 = 1,
             "duplicate" => {
-                land.land_ordinal += 1;
-                land.previous_task_land_index_plus1 = 1;
+                finish.land_ordinal += 1;
+                finish.previous_task_land_index_plus1 = 1;
                 let index = tx
                     .append_record(
                         WorkflowBinaryV0Codec::land_file(),
-                        &WorkflowBinaryV0Codec::encode_land(land).unwrap(),
+                        &WorkflowBinaryV0Codec::encode_land(finish).unwrap(),
                     )
                     .unwrap();
                 let file = WorkflowBinaryV0Codec::chain_index_file("task_land_index.bin");
                 let mut inventory = WorkflowBinaryV0Codec::decode_inventory_index(
-                    &tx.read_record(file.clone(), land.task_index).unwrap(),
+                    &tx.read_record(file.clone(), finish.task_index).unwrap(),
                 )
                 .unwrap();
                 inventory.latest_index_plus1 = index + 1;
                 inventory.count += 1;
                 tx.overwrite_record(
                     file,
-                    land.task_index,
+                    finish.task_index,
                     &WorkflowBinaryV0Codec::encode_inventory_index(inventory).unwrap(),
                 )
                 .unwrap();
@@ -340,7 +340,7 @@ fn accepted_zero_change_requires_exact_native_job_candidate_and_receipt() {
             tx.overwrite_record(
                 WorkflowBinaryV0Codec::land_file(),
                 0,
-                &WorkflowBinaryV0Codec::encode_land(land).unwrap(),
+                &WorkflowBinaryV0Codec::encode_land(finish).unwrap(),
             )
             .unwrap();
         }
@@ -365,9 +365,9 @@ fn package_explicit_new_correction_task_preserves_terminal_and_active_original_o
         let actor = f.request.actor_key_index;
         let active = f.original["entries"][0]["remote_task_id"].as_str().unwrap();
         let terminal = f.original["entries"][1]["remote_task_id"].as_str().unwrap();
-        let snapshots = ServerBinaryDbSnapshotStore::<_, 1>::new(f.db.clone());
+        let commits = ServerBinaryDbSnapshotStore::<_, 1>::new(f.db.clone());
         let read = BinaryDbReadTxn::new(&f.db);
-        let (parent, template) = snapshots
+        let (parent, template) = commits
             .snapshot_by_id(&read, "SNP-0000000000A3")
             .unwrap()
             .unwrap();
@@ -377,7 +377,7 @@ fn package_explicit_new_correction_task_preserves_terminal_and_active_original_o
         let line_index = ServerBinaryDbLineStore::<_, 1>::new(f.db.clone())
             .create_line(&line, parent + 1, 1900)
             .unwrap();
-        snapshots
+        commits
             .append_snapshot(
                 candidate_id,
                 ServerBinarySnapshotRecord {
@@ -395,7 +395,7 @@ fn package_explicit_new_correction_task_preserves_terminal_and_active_original_o
             .unwrap();
         let mut capture =
             BinaryDbWriteTxn::begin(&f.db, BinaryDbCommandScope::ServerSnapshotCapture).unwrap();
-        f.workflow.record_snapshot_capture_in_write(&mut capture, &json!({
+        f.workflow.record_commit_capture_in_write(&mut capture, &json!({
             "contract":"ait.snapshot_capture_binding.v2","repository_index":0,"task_id":active,
             "change_ref":null,"snapshot_id":candidate_id,"line_name":line,
         }), false, actor + 1).unwrap();
@@ -470,7 +470,7 @@ fn package_explicit_new_correction_task_preserves_terminal_and_active_original_o
             .unwrap();
             tx.commit().unwrap();
         }
-        snapshots
+        commits
             .append_snapshot(
                 "SNP-0000000000A4",
                 ServerBinarySnapshotRecord {
@@ -486,8 +486,8 @@ fn package_explicit_new_correction_task_preserves_terminal_and_active_original_o
             )
             .unwrap();
         let mut manifest = f.manifest.clone();
-        manifest.base_snapshot_id = "SNP-0000000000A3".into();
-        manifest.revision_snapshot_id = "SNP-0000000000A4".into();
+        manifest.base_commit_id = "SNP-0000000000A3".into();
+        manifest.revision_commit_id = "SNP-0000000000A4".into();
         manifest.summary =
             Some("Correct the published source through explicitly selected new work".into());
         for (entry, mapping) in manifest
@@ -544,9 +544,9 @@ fn package_explicit_new_correction_task_preserves_terminal_and_active_original_o
             },
             Sha256::digest(b"explicitly selected fresh correction package").into(),
             PreparedCiTarget {
-                target_line: "main".into(),
-                base_snapshot_id: manifest.base_snapshot_id.clone(),
-                revision_snapshot_id: manifest.revision_snapshot_id.clone(),
+                target_branch: "main".into(),
+                base_commit_id: manifest.base_commit_id.clone(),
+                revision_commit_id: manifest.revision_commit_id.clone(),
             },
         )
         .unwrap();

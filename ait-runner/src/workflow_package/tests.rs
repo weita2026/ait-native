@@ -220,7 +220,7 @@ fn execute(provider: &Package) -> (Result<crate::NativeResult, RunnerError>, Tem
     let result = executor.execute_claimed(
         &request,
         provider,
-        provider.reference.key,
+        Some(provider.reference.key),
         &ExecutionControl::default(),
     );
     (result, attempts)
@@ -229,27 +229,30 @@ fn execute(provider: &Package) -> (Result<crate::NativeResult, RunnerError>, Tem
 #[cfg(unix)]
 #[test]
 fn package_materializes_only_final_tree_with_deletions_modes_symlinks_and_cleans_everything() {
-    let (manifest, objects, trees) = fixture();
-    let provider = package(encode(
-        &manifest,
-        &[
-            ("objects/PCK-000000000001", &objects),
-            ("trees/TPK-000000000002", &trees),
-        ],
-    ));
-    let (result, attempts) = execute(&provider);
-    let result = result.unwrap();
-    assert_eq!(result.status, TerminalStatus::Succeeded);
-    assert_eq!(
-        result.suite_results[0]
-            .execution
-            .materialization
-            .source_kind,
-        "workflow_package"
-    );
-    assert!(result.cleanup.attempt_root_removed);
-    assert_eq!(fs::read_dir(attempts.path()).unwrap().count(), 0);
-    assert_eq!(provider.downloads.load(Ordering::SeqCst), 1);
+    let (mut manifest, objects, trees) = fixture();
+    for target_branch in ["main", "release/fixture"] {
+        manifest["target_line"] = json!(target_branch);
+        let provider = package(encode(
+            &manifest,
+            &[
+                ("objects/PCK-000000000001", &objects),
+                ("trees/TPK-000000000002", &trees),
+            ],
+        ));
+        let (result, attempts) = execute(&provider);
+        let result = result.unwrap();
+        assert_eq!(result.status, TerminalStatus::Succeeded);
+        assert_eq!(
+            result.suite_results[0]
+                .execution
+                .materialization
+                .source_kind,
+            "workflow_package"
+        );
+        assert!(result.cleanup.attempt_root_removed);
+        assert_eq!(fs::read_dir(attempts.path()).unwrap().count(), 0);
+        assert_eq!(provider.downloads.load(Ordering::SeqCst), 1);
+    }
 }
 
 #[cfg(unix)]
@@ -296,17 +299,23 @@ fn mixed_package_requires_matching_v2_manifest_and_uses_only_sealed_final_packs(
         assert!(result.unwrap_err().to_string().contains(error));
         assert_eq!(fs::read_dir(attempts.path()).unwrap().count(), 0);
     }
-    manifest["side_history"] = json!([]);
-    let mut provider = package(encode(&manifest, &members));
-    provider.reference.format = WorkflowPackageFormat::V2;
-    let (result, attempts) = execute(&provider);
-    assert!(
-        result
-            .unwrap_err()
-            .to_string()
-            .contains("nonempty main and side")
-    );
-    assert_eq!(fs::read_dir(attempts.path()).unwrap().count(), 0);
+    for (field, value) in [
+        ("target_line", json!("release/fixture")),
+        ("side_history", json!([])),
+    ] {
+        let mut invalid_manifest = manifest.clone();
+        invalid_manifest[field] = value;
+        let mut provider = package(encode(&invalid_manifest, &members));
+        provider.reference.format = WorkflowPackageFormat::V2;
+        let (result, attempts) = execute(&provider);
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("nonempty main and side")
+        );
+        assert_eq!(fs::read_dir(attempts.path()).unwrap().count(), 0);
+    }
 }
 
 #[test]

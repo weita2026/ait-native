@@ -112,7 +112,7 @@ pub(super) fn command_bundle_base_payload(
         );
     }
     payload.insert("env".to_string(), JsonValue::Object(config.env.clone()));
-    if let Some(materialization) = &config.snapshot_materialization_result {
+    if let Some(materialization) = &config.commit_materialization_result {
         payload.insert(
             "snapshot_materialization_result".to_string(),
             json!({

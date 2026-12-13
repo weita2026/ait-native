@@ -162,7 +162,17 @@ pub(super) fn ignored_directory_may_contain_negated_match(
 
 pub(super) fn compile_glob_regex(pattern: &str) -> Option<Regex> {
     let mut regex_text = String::from("^");
-    for ch in pattern.chars() {
+    let mut chars = pattern.chars();
+    let mut segment_start = true;
+    while let Some(ch) = chars.next() {
+        if segment_start && ch == '*' {
+            let mut remaining = chars.clone();
+            if remaining.next() == Some('*') && remaining.next() == Some('/') {
+                regex_text.push_str("(?:[^/]+/)*");
+                chars = remaining;
+                continue;
+            }
+        }
         match ch {
             '*' => regex_text.push_str(".*"),
             '?' => regex_text.push('.'),
@@ -172,6 +182,7 @@ pub(super) fn compile_glob_regex(pattern: &str) -> Option<Regex> {
             }
             _ => regex_text.push(ch),
         }
+        segment_start = ch == '/';
     }
     regex_text.push('$');
     Regex::new(&regex_text).ok()

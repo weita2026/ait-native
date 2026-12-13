@@ -394,7 +394,81 @@ jq -e \
     ]
   ' "${temporary_root}/delta.json" >/dev/null
 
+# Qualification overlays can retain the locked Core while the final tree
+# shares that exact source. Verify the real Git delta and receipt handoff.
 git -C "${fixture}" checkout -q --detach "${qualified_commit}"
+dependency=${fixture}/ait-runner/.ait-external/ait-core
+mkdir -p "${dependency}" "${fixture}/ait-core"
+write_family 1.2.3-rc.4 1.2.3rc4 SNP-AAAAAAAAAAAA
+printf '1.2.3-rc.4\n' >"${fixture}/ait-core/version.txt"
+printf '1.2.3-rc.5\n' >"${dependency}/version.txt"
+for spec in 'ait-external.toml external' 'ait-external.lock node'; do
+  read -r filename table <<<"${spec}"
+  printf '[[%s]]\nname = "ait-core"\nrepo_name = "ait-core"\nrepository_index = 0\nsnapshot = "SNP-AAAAAAAAAAAA"\nmaterialize_to = ".ait-external/ait-core"\nlicense = "Apache-2.0"\n' \
+    "${table}" >"${fixture}/ait-runner/${filename}"
+done
+printf '[dependencies]\nait-core = { path = ".ait-external/ait-core/rust/crates/ait-core" }\n' >"${fixture}/ait-runner/Cargo.toml"
+jq -n '{contract:"ait.release.source-cache/v1",status:"ready",repo_name:"ait-core",repository_index:0,
+  source_snapshot:"SNP-AAAAAAAAAAAA",source_manifest_hash:("a" * 64),source_snapshot_created_at:"1700000000",
+  version:"1.2.3-rc.5",materialize_to:".ait-external/ait-core",license:"Apache-2.0",
+  source_authority:"ait_remote_snapshot_boundary",workspace_clean:true,remote_coordinates_embedded:false,public_publish:false}' \
+  >"${dependency}/source-cache.evidence.json"
+runner_layout_map() {
+  node --input-type=module - "${repo_root}" "${fixture}" "$1" "$2" "$3" <<'JS'
+import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+const [root, fixture, layout, tree, receipt] = process.argv.slice(2);
+const { dependencyTreeDigest } = await import(pathToFileURL(root + '/ci/release_runner_dependency.mjs'));
+const path = fixture + '/ait-monorepo-source.json';
+const map = JSON.parse(readFileSync(path));
+Object.assign(map.subtrees.find(row => row.source_repository === 'ait-core'), {
+  path: 'ait-core', source_manifest_hash: 'a'.repeat(64), source_snapshot_created_at: '1700000000',
+});
+map.subtrees.find(row => row.source_repository === 'ait-runner').core_dependency = {
+  layout, content_sha256: dependencyTreeDigest(tree),
+  source_cache_evidence_sha256: createHash('sha256').update(readFileSync(receipt)).digest('hex'),
+};
+writeFileSync(path, JSON.stringify(map));
+JS
+}
+runner_layout_map retained "${dependency}" "${dependency}/source-cache.evidence.json"
+git -C "${fixture}" add -A
+git -C "${fixture}" commit -qm 'qualify Runner with overlaid top-level Core'
+qualified_runner=$(git -C "${fixture}" rev-parse HEAD)
+write_family 1.2.3-rc.5 1.2.3rc5 SNP-AAAAAAAAAAAA
+mv "${dependency}/source-cache.evidence.json" "${fixture}/ait-runner/source-cache.evidence.json"
+mv "${dependency}/version.txt" "${fixture}/ait-core/version.txt"
+rmdir "${dependency}" "${fixture}/ait-runner/.ait-external"
+printf '[dependencies]\nait-core = { path = "../ait-core/rust/crates/ait-core" }\n' >"${fixture}/ait-runner/Cargo.toml"
+runner_layout_map shared "${fixture}/ait-core" "${fixture}/ait-runner/source-cache.evidence.json"
+git -C "${fixture}" add -A
+git -C "${fixture}" commit -qm 'resolve Runner to its identical shared Core'
+release_runner=$(git -C "${fixture}" rev-parse HEAD)
+node "${delta}" --repository "${fixture}" --qualified-commit "${qualified_runner}" \
+  --release-commit "${release_runner}" >"${temporary_root}/runner-layout-delta.json"
+jq -e '.decision == "pass" and (.normalized_version_paths | index("ait-runner/Cargo.toml"))' \
+  "${temporary_root}/runner-layout-delta.json" >/dev/null
+
+# Older exports kept identical nested Core bytes even when Cargo used the sibling.
+git -C "${fixture}" checkout -q --detach "${qualified_runner}"
+git -C "${fixture}" show "${release_runner}:ait-runner/Cargo.toml" >"${fixture}/ait-runner/Cargo.toml"
+cp "${dependency}/version.txt" "${fixture}/ait-core/version.txt"
+jq 'del(.subtrees[] | select(.source_repository == "ait-runner") | .core_dependency)' \
+  "${fixture}/ait-monorepo-source.json" >"${temporary_root}/legacy-runner-map.json"
+mv "${temporary_root}/legacy-runner-map.json" "${fixture}/ait-monorepo-source.json"
+git -C "${fixture}" add -A
+git -C "${fixture}" commit -qm 'qualify Runner with its historical duplicate and sibling Cargo path'
+legacy_runner=$(git -C "${fixture}" rev-parse HEAD)
+git -C "${fixture}" read-tree --reset -u "${release_runner}"
+git -C "${fixture}" commit -qm 'remove the proven duplicate without changing Runner Cargo'
+node "${delta}" --repository "${fixture}" --qualified-commit "${legacy_runner}" \
+  --release-commit "$(git -C "${fixture}" rev-parse HEAD)" >"${temporary_root}/legacy-runner-layout-delta.json"
+jq -e '.decision == "pass" and (.normalized_version_paths | index("ait-runner/Cargo.toml") == null)' \
+  "${temporary_root}/legacy-runner-layout-delta.json" >/dev/null
+
+git -C "${fixture}" checkout -q --detach "${qualified_commit}"
+mkdir -p "${fixture}/ait-core"
 printf '# AIT\nCurrent stable: 1.1.4; 1.2.0 is unreleased.\nRelease source: v1.2.3-rc.4\nInstall ait-native==1.1.4\n' \
   >"${fixture}/README.md"
 git -C "${fixture}" add README.md

@@ -10,7 +10,7 @@ pub struct TaskWorkflowDetailInput {
     pub reviews: Vec<JsonMap<String, JsonValue>>,
     pub attestations: Vec<JsonMap<String, JsonValue>>,
     pub policy_decisions: Vec<JsonMap<String, JsonValue>>,
-    pub land_requests: Vec<JsonMap<String, JsonValue>>,
+    pub finish_requests: Vec<JsonMap<String, JsonValue>>,
     pub refs: Vec<JsonMap<String, JsonValue>>,
     pub patchset_deltas: Vec<JsonMap<String, JsonValue>>,
     pub events: Vec<JsonMap<String, JsonValue>>,
@@ -29,7 +29,7 @@ impl TaskWorkflowDetailInput {
             reviews: rows.take("reviews"),
             attestations: rows.take("attestations"),
             policy_decisions: rows.take("policy_decisions"),
-            land_requests: rows.take("land_requests"),
+            finish_requests: rows.take("land_requests"),
             refs: rows.take("refs"),
             patchset_deltas: rows.take("patchset_deltas"),
             events: rows.take("events"),
@@ -40,7 +40,7 @@ impl TaskWorkflowDetailInput {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepositoryIndexInput {
     pub repositories: Vec<JsonMap<String, JsonValue>>,
-    pub lines: Vec<JsonMap<String, JsonValue>>,
+    pub branches: Vec<JsonMap<String, JsonValue>>,
     pub groups: Vec<JsonMap<String, JsonValue>>,
 }
 
@@ -51,7 +51,7 @@ impl RepositoryIndexInput {
         let mut rows = ReadModelRows::from_object(obj, contract)?;
         Ok(Self {
             repositories: rows.take("repositories"),
-            lines: rows.take("lines"),
+            branches: rows.take("lines"),
             groups: rows.take("groups"),
         })
     }
@@ -63,8 +63,8 @@ pub struct RepositoryDetailInput {
     pub job_limit: i64,
     pub diagnostics: JsonMap<String, JsonValue>,
     pub storage: JsonMap<String, JsonValue>,
-    pub lines: Vec<JsonMap<String, JsonValue>>,
-    pub line_work_contexts: Vec<JsonMap<String, JsonValue>>,
+    pub branches: Vec<JsonMap<String, JsonValue>>,
+    pub branch_work_contexts: Vec<JsonMap<String, JsonValue>>,
     pub jobs: Vec<JsonMap<String, JsonValue>>,
     pub ci_runs: Vec<JsonMap<String, JsonValue>>,
 }
@@ -101,8 +101,8 @@ impl RepositoryDetailInput {
             job_limit: obj.get("job_limit").and_then(int_value).unwrap_or(20),
             diagnostics: optional_object(obj, "diagnostics"),
             storage: optional_object(obj, "storage"),
-            lines: rows.take("lines"),
-            line_work_contexts: rows.take("line_work_contexts"),
+            branches: rows.take("lines"),
+            branch_work_contexts: rows.take("line_work_contexts"),
             jobs: rows.take("jobs"),
             ci_runs: rows.take("ci_runs"),
         })

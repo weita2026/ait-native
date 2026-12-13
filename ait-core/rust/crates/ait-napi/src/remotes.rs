@@ -676,7 +676,7 @@ impl HttpWorkflowCloseoutRemote {
     #[napi]
     pub fn submit_land(&mut self, input: RemoteSubmissionInput) -> Result<JsonValue> {
         self.adapter
-            .submit_land(
+            .submit_finish(
                 &input.change_id,
                 input.patchset_id.as_deref(),
                 input.target_line.as_deref().unwrap_or("main"),
@@ -693,7 +693,7 @@ impl HttpWorkflowCloseoutRemote {
         repo_name: Option<String>,
     ) -> Result<JsonValue> {
         self.adapter
-            .get_land(&submission_id, repo_name.as_deref())
+            .get_finish(&submission_id, repo_name.as_deref())
             .map_err(http_error)
     }
 
@@ -705,7 +705,7 @@ impl HttpWorkflowCloseoutRemote {
         repo_name: Option<String>,
     ) -> Result<JsonValue> {
         self.adapter
-            .retry_land(&submission_id, reason.as_deref(), repo_name.as_deref())
+            .retry_finish(&submission_id, reason.as_deref(), repo_name.as_deref())
             .map_err(http_error)
     }
 

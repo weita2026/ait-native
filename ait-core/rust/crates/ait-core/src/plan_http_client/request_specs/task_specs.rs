@@ -19,13 +19,13 @@ pub fn build_read_task_audit_request_spec(
     config: &PlanHttpClientConfig,
     repo_name: &str,
     task_id: &str,
-    target_line: &str,
+    target_branch: &str,
 ) -> PlanHttpClientResult<PlanHttpRequestSpec> {
     TaskJson::stateless().build_read_task_audit_request_spec(
         config,
         repo_name,
         task_id,
-        target_line,
+        target_branch,
     )
 }
 
@@ -52,14 +52,46 @@ pub fn build_read_queue_summary_bundle_request_spec(
     TaskJson::stateless().build_read_queue_summary_bundle_request_spec(config, repo_name, status)
 }
 
+pub fn build_close_branch_request_spec(
+    config: &PlanHttpClientConfig,
+    _repo_name: &str,
+    branch_name: &str,
+    status: &str,
+) -> PlanHttpClientResult<PlanHttpRequestSpec> {
+    build_close_branch_request_spec_for_collection(
+        config,
+        branch_name,
+        status,
+        "branches",
+        "branch_name",
+    )
+}
+
+/// Preserve the prepared legacy route for stable direct Rust callers.
 pub fn build_close_line_request_spec(
     config: &PlanHttpClientConfig,
     _repo_name: &str,
-    line_name: &str,
+    branch_name: &str,
     status: &str,
 ) -> PlanHttpClientResult<PlanHttpRequestSpec> {
+    build_close_branch_request_spec_for_collection(
+        config,
+        branch_name,
+        status,
+        "lines",
+        "line_name",
+    )
+}
+
+fn build_close_branch_request_spec_for_collection(
+    config: &PlanHttpClientConfig,
+    branch_name: &str,
+    status: &str,
+    collection: &str,
+    field: &str,
+) -> PlanHttpClientResult<PlanHttpRequestSpec> {
     let repository_index = configured_repository_authority_path_segment(config)?;
-    let line_name = require_non_empty_text(line_name, "line_name")?;
+    let branch_name = require_non_empty_text(branch_name, field)?;
     let status = require_non_empty_text(status, "status")?;
     let mut body = Map::new();
     body.insert("status".to_string(), Value::String(status));
@@ -67,8 +99,8 @@ pub fn build_close_line_request_spec(
         config,
         Method::POST,
         &format!(
-            "/v1/native/repository-authorities/{repository_index}/lines/{}:close",
-            encode_path_segment(&line_name)
+            "/v1/native/repository-authorities/{repository_index}/{collection}/{}:close",
+            encode_path_segment(&branch_name)
         ),
         Vec::new(),
         Some(Value::Object(body)),
@@ -200,20 +232,20 @@ pub fn build_create_change_request_spec(
     repo_name: &str,
     task_id: &str,
     title: &str,
-    base_line: &str,
+    base_branch: &str,
     change_id: Option<&str>,
-    fork_snapshot_id: Option<&str>,
-    forked_from_line: Option<&str>,
+    fork_commit_id: Option<&str>,
+    forked_from_branch: Option<&str>,
 ) -> PlanHttpClientResult<PlanHttpRequestSpec> {
     ChangeJson::stateless().build_create_change_request_spec(
         config,
         repo_name,
         task_id,
         title,
-        base_line,
+        base_branch,
         change_id,
-        fork_snapshot_id,
-        forked_from_line,
+        fork_commit_id,
+        forked_from_branch,
     )
 }
 

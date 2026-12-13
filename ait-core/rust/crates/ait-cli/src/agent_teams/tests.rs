@@ -984,9 +984,10 @@ fn four_seats_newton_only_dynamic_assignment_and_same_id_reuse() {
     assert_eq!(directory(&repo).unwrap()["actual_member_count"], 4);
     sessions::ensure_with_host(&repo, &mut host, 3, Some(1)).unwrap();
     assert_eq!(directory(&repo).unwrap()["actual_member_count"], 5);
-    assert!(sessions::ensure_with_host(&repo, &mut host, 1, None)
-        .unwrap_err()
-        .contains("registration"));
+    let reviewer = sessions::ensure_with_host(&repo, &mut host, 1, None).unwrap();
+    assert_eq!(reviewer["role_index"], 2);
+    assert_eq!(directory(&repo).unwrap()["registered"], false);
+    assert_eq!(host.creates, 4);
     assert_eq!(
         single_team::read(&repo.binary_db_stores::<1>().local_db())
             .unwrap()
@@ -1154,7 +1155,7 @@ fn operation_lock_excludes_parallel_provisioning() {
 }
 
 #[test]
-fn registration_enables_einstein_without_automatic_creation() {
+fn registered_repository_prepares_einstein_only_on_demand() {
     let (_temp, repo) = workflow_fixture();
     let path = repo.ait_dir.join("config.json");
     let mut config = repo.config.clone();

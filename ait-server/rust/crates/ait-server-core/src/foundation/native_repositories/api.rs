@@ -30,7 +30,7 @@ pub(super) const REMOTE_SYNC_ZSTD_PULL_MANIFEST_CONTRACT_V1: &str =
     "ait.remote_sync.zstd_bulk.pull_manifest.v1";
 const REPOSITORY_PACK_STORAGE_CAPABILITY_FIELD: &str = "repository_pack_storage";
 
-pub(super) fn default_main_line() -> String {
+pub(super) fn default_main_branch() -> String {
     "main".to_string()
 }
 
@@ -48,20 +48,20 @@ pub struct RemoteSyncPlanJson<S> {
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct RemoteSyncZstdBulkPlanRequest {
-    pub snapshot_ids: Vec<String>,
+    pub commit_ids: Vec<String>,
     pub object_pack_ids: Vec<String>,
     pub tree_pack_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct RemoteSyncZstdPullManifestRequest {
-    pub head_snapshot_id: String,
-    pub have_snapshot_ids: BTreeSet<String>,
+    pub head_commit_id: String,
+    pub have_commit_ids: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
 pub struct RemoteSyncZstdBulkPlanPresence {
-    pub present_snapshot_ids: BTreeSet<String>,
+    pub present_commit_ids: BTreeSet<String>,
     pub present_object_pack_ids: BTreeSet<String>,
     pub present_tree_pack_ids: BTreeSet<String>,
 }
@@ -111,7 +111,7 @@ impl<S> RemoteSyncPlanJson<S> {
             NativeRepositoryError::bad_request("zstd bulk plan payload must be an object")
         })?;
         Ok(RemoteSyncZstdBulkPlanRequest {
-            snapshot_ids: json_text_array(request_object.get("snapshot_ids"), "snapshot_ids")?,
+            commit_ids: json_text_array(request_object.get("snapshot_ids"), "snapshot_ids")?,
             object_pack_ids: pack_ids_from_array(
                 request_object.get("object_packs"),
                 "object_packs",
@@ -135,24 +135,24 @@ impl<S> RemoteSyncPlanJson<S> {
                 "Unsupported zstd pull manifest request contract: {contract}"
             )));
         }
-        let head_snapshot_id = required_json_text(request_object, "head_snapshot_id")
+        let head_commit_id = required_json_text(request_object, "head_snapshot_id")
             .map_err(NativeRepositoryError::bad_request)?;
-        let have_snapshot_ids =
+        let have_commit_ids =
             json_text_array(request_object.get("have_snapshot_ids"), "have_snapshot_ids")?;
-        let unique_have_snapshot_ids = have_snapshot_ids.iter().cloned().collect::<BTreeSet<_>>();
-        if unique_have_snapshot_ids.len() != have_snapshot_ids.len() {
+        let unique_have_commit_ids = have_commit_ids.iter().cloned().collect::<BTreeSet<_>>();
+        if unique_have_commit_ids.len() != have_commit_ids.len() {
             return Err(NativeRepositoryError::bad_request(
                 "zstd pull manifest have_snapshot_ids must not contain duplicates",
             ));
         }
-        if unique_have_snapshot_ids.len() > 100_000 {
+        if unique_have_commit_ids.len() > 100_000 {
             return Err(NativeRepositoryError::bad_request(
                 "zstd pull manifest have_snapshot_ids exceeds 100000 entries",
             ));
         }
         Ok(RemoteSyncZstdPullManifestRequest {
-            head_snapshot_id,
-            have_snapshot_ids: unique_have_snapshot_ids,
+            head_commit_id,
+            have_commit_ids: unique_have_commit_ids,
         })
     }
 
@@ -165,15 +165,15 @@ impl<S> RemoteSyncPlanJson<S> {
         let _ = &self.store;
         json!({
             "repo_name": repo_name,
-            "checked_snapshot_ids": &request.snapshot_ids,
-            "present_snapshot_ids": request.snapshot_ids
+            "checked_snapshot_ids": &request.commit_ids,
+            "present_snapshot_ids": request.commit_ids
                 .iter()
-                .filter(|snapshot_id| presence.present_snapshot_ids.contains(*snapshot_id))
+                .filter(|commit_id| presence.present_commit_ids.contains(*commit_id))
                 .cloned()
                 .collect::<Vec<_>>(),
-            "missing_snapshot_ids": request.snapshot_ids
+            "missing_snapshot_ids": request.commit_ids
                 .iter()
-                .filter(|snapshot_id| !presence.present_snapshot_ids.contains(*snapshot_id))
+                .filter(|commit_id| !presence.present_commit_ids.contains(*commit_id))
                 .cloned()
                 .collect::<Vec<_>>(),
             "present_object_pack_ids": request.object_pack_ids
@@ -218,10 +218,10 @@ pub struct RemoteSyncZstdBulkCommitResponse {
     pub skipped_tree_packs: i64,
     pub upserted_blobs: i64,
     pub upserted_trees: i64,
-    pub upserted_snapshots: i64,
-    pub skipped_snapshots: i64,
-    pub remote_line: JsonValue,
-    pub line_head_updated_after_ingest: bool,
+    pub upserted_commits: i64,
+    pub skipped_commits: i64,
+    pub remote_branch: JsonValue,
+    pub branch_head_updated_after_ingest: bool,
 }
 
 impl<S> RemoteSyncCommitJson<S> {
@@ -268,23 +268,23 @@ impl<S> RemoteSyncCommitJson<S> {
         json_value_array(request_object.get(field), field)
     }
 
-    pub fn line_update_request(
+    pub fn branch_update_request(
         &self,
         request_object: &JsonMap<String, JsonValue>,
-    ) -> Result<Option<(String, LineUpdateRequest)>, NativeRepositoryError> {
+    ) -> Result<Option<(String, BranchUpdateRequest)>, NativeRepositoryError> {
         let _ = &self.store;
         match request_object.get("line_update") {
-            Some(JsonValue::Object(line_update)) => {
-                let line_name = required_json_text(line_update, "line_name")
+            Some(JsonValue::Object(branch_update)) => {
+                let branch_name = required_json_text(branch_update, "line_name")
                     .map_err(NativeRepositoryError::bad_request)?;
-                let head_snapshot_id = optional_json_text(line_update, "head_snapshot_id");
-                let expected_head_snapshot_id =
-                    optional_json_text(line_update, "expected_head_snapshot_id");
+                let head_commit_id = optional_json_text(branch_update, "head_snapshot_id");
+                let expected_head_commit_id =
+                    optional_json_text(branch_update, "expected_head_snapshot_id");
                 Ok(Some((
-                    line_name,
-                    LineUpdateRequest {
-                        head_snapshot_id,
-                        expected_head_snapshot_id,
+                    branch_name,
+                    BranchUpdateRequest {
+                        head_commit_id,
+                        expected_head_commit_id,
                     },
                 )))
             }
@@ -355,10 +355,10 @@ impl<S> RemoteSyncCommitJson<S> {
             "skipped_tree_packs": response.skipped_tree_packs,
             "upserted_blobs": response.upserted_blobs,
             "upserted_trees": response.upserted_trees,
-            "upserted_snapshots": response.upserted_snapshots,
-            "skipped_snapshots": response.skipped_snapshots,
-            "remote_line": response.remote_line,
-            "line_head_updated_after_ingest": response.line_head_updated_after_ingest,
+            "upserted_snapshots": response.upserted_commits,
+            "skipped_snapshots": response.skipped_commits,
+            "remote_line": response.remote_branch,
+            "line_head_updated_after_ingest": response.branch_head_updated_after_ingest,
             "raw_binary_upload": true,
         })
     }
@@ -369,8 +369,8 @@ impl<S> RemoteSyncZstdImportManifestJson<S> {
     pub fn zstd_import_manifest_response(
         &self,
         repo_name: &str,
-        snapshot_id: &str,
-        snapshot_row: JsonValue,
+        commit_id: &str,
+        commit_row: JsonValue,
         object_packs: Vec<JsonValue>,
         tree_packs: Vec<JsonValue>,
         blob_locators: Vec<JsonValue>,
@@ -380,8 +380,8 @@ impl<S> RemoteSyncZstdImportManifestJson<S> {
         json!({
             "contract": REMOTE_SYNC_ZSTD_IMPORT_MANIFEST_CONTRACT_V1,
             "repo_name": repo_name,
-            "snapshot_id": snapshot_id,
-            "snapshots": [snapshot_row],
+            "snapshot_id": commit_id,
+            "snapshots": [commit_row],
             "object_packs": object_packs,
             "tree_packs": tree_packs,
             "blob_locators": blob_locators,
@@ -397,9 +397,9 @@ impl<S> RemoteSyncZstdImportManifestJson<S> {
     pub fn zstd_pull_manifest_response(
         &self,
         repo_name: &str,
-        head_snapshot_id: &str,
-        boundary_snapshot_ids: Vec<String>,
-        snapshot_rows: Vec<JsonValue>,
+        head_commit_id: &str,
+        boundary_commit_ids: Vec<String>,
+        commit_rows: Vec<JsonValue>,
         object_packs: Vec<JsonValue>,
         tree_packs: Vec<JsonValue>,
         blob_locators: Vec<JsonValue>,
@@ -409,9 +409,9 @@ impl<S> RemoteSyncZstdImportManifestJson<S> {
         json!({
             "contract": REMOTE_SYNC_ZSTD_PULL_MANIFEST_CONTRACT_V1,
             "repo_name": repo_name,
-            "head_snapshot_id": head_snapshot_id,
-            "boundary_snapshot_ids": boundary_snapshot_ids,
-            "snapshots": snapshot_rows,
+            "head_snapshot_id": head_commit_id,
+            "boundary_snapshot_ids": boundary_commit_ids,
+            "snapshots": commit_rows,
             "object_packs": object_packs,
             "tree_packs": tree_packs,
             "blob_locators": blob_locators,
@@ -518,8 +518,8 @@ impl std::error::Error for NativeRepositoryError {}
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct RepositoryCreateRequest {
     pub repo_name: String,
-    #[serde(default = "default_main_line")]
-    pub default_line: String,
+    #[serde(default = "default_main_branch", rename = "default_line")]
+    pub default_branch: String,
     #[serde(default)]
     pub policy: JsonValue,
     #[serde(default)]
@@ -527,43 +527,42 @@ pub struct RepositoryCreateRequest {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct LineUpdateRequest {
-    #[serde(default)]
-    pub head_snapshot_id: Option<String>,
-    #[serde(default)]
-    pub expected_head_snapshot_id: Option<String>,
+pub struct BranchUpdateRequest {
+    #[serde(default, rename = "head_snapshot_id")]
+    pub head_commit_id: Option<String>,
+    #[serde(default, rename = "expected_head_snapshot_id")]
+    pub expected_head_commit_id: Option<String>,
 }
 
 /// Public sync may initialize or replay a ref; only Task finish advances it.
-/// Retain the default-Line argument for existing callers, without a name exemption.
-pub fn require_remote_sync_line_update_authority(
-    _default_line: &str,
-    line_name: &str,
-    current_head_snapshot_id: Option<&str>,
-    requested_head_snapshot_id: Option<&str>,
+/// Retain the default-Branch argument for existing callers, without a name exemption.
+pub fn require_remote_sync_branch_update_authority(
+    _default_branch: &str,
+    branch_name: &str,
+    current_head_commit_id: Option<&str>,
+    requested_head_commit_id: Option<&str>,
 ) -> Result<(), NativeRepositoryError> {
-    let current_head_snapshot_id = current_head_snapshot_id
+    let current_head_commit_id = current_head_commit_id
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    let requested_head_snapshot_id = requested_head_snapshot_id
+    let requested_head_commit_id = requested_head_commit_id
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    if current_head_snapshot_id.is_none() || current_head_snapshot_id == requested_head_snapshot_id
-    {
+    if current_head_commit_id.is_none() || current_head_commit_id == requested_head_commit_id {
         return Ok(());
     }
     Err(NativeRepositoryError::conflict(format!(
         "GOVERNED_TARGET_LINE_REQUIRES_LAND: public remote sync cannot move initialized \
-         Line `{line_name}` from `{current}` to `{requested}`. Upload immutable repository \
-         content without a Line update, prepare the history promotion, and use authoritative \
-         remote Task Land.",
-        current = current_head_snapshot_id.unwrap_or("none"),
-        requested = requested_head_snapshot_id.unwrap_or("none"),
+         Branch `{branch_name}` from `{current}` to `{requested}`. Upload immutable repository \
+         content without a Branch update, prepare the history promotion, and use authoritative \
+         remote Task Finish.",
+        current = current_head_commit_id.unwrap_or("none"),
+        requested = requested_head_commit_id.unwrap_or("none"),
     )))
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct LineCloseRequest {
+pub struct BranchCloseRequest {
     #[serde(default = "default_archived_status")]
     pub status: String,
 }
@@ -580,20 +579,20 @@ pub struct RetireRepositoryRequest {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
-pub struct SnapshotExistsRequest {
-    #[serde(default)]
-    pub snapshot_ids: Vec<String>,
+pub struct CommitExistsRequest {
+    #[serde(default, rename = "snapshot_ids")]
+    pub commit_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct SnapshotExportQuery {
+pub struct CommitExportQuery {
     #[serde(default = "default_true")]
     pub include_content: bool,
     #[serde(default)]
     pub path: Option<String>,
 }
 
-impl Default for SnapshotExportQuery {
+impl Default for CommitExportQuery {
     fn default() -> Self {
         Self {
             include_content: true,
@@ -603,7 +602,7 @@ impl Default for SnapshotExportQuery {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
-pub struct SnapshotManifestFileEntry {
+pub struct CommitManifestFileEntry {
     pub path: String,
     pub blob_id: String,
     pub size_bytes: i64,
@@ -721,33 +720,33 @@ pub trait NativeRepositoryService: Send + Sync {
     fn list_repositories(&self) -> Result<JsonValue, NativeRepositoryError>;
     fn get_repository(&self, repo_name: &str) -> Result<JsonValue, NativeRepositoryError>;
     fn get_repository_by_id(&self, repo_id: &str) -> Result<JsonValue, NativeRepositoryError>;
-    fn list_lines(&self, repo_name: &str) -> Result<JsonValue, NativeRepositoryError>;
-    fn get_line(
+    fn list_branches(&self, repo_name: &str) -> Result<JsonValue, NativeRepositoryError>;
+    fn get_branch(
         &self,
         repo_name: &str,
-        line_name: &str,
+        branch_name: &str,
     ) -> Result<JsonValue, NativeRepositoryError>;
-    fn update_line(
+    fn update_branch(
         &self,
         repo_name: &str,
-        line_name: &str,
-        request: LineUpdateRequest,
+        branch_name: &str,
+        request: BranchUpdateRequest,
     ) -> Result<JsonValue, NativeRepositoryError>;
-    fn close_line(
+    fn close_branch(
         &self,
         repo_name: &str,
-        line_name: &str,
-        request: LineCloseRequest,
+        branch_name: &str,
+        request: BranchCloseRequest,
     ) -> Result<JsonValue, NativeRepositoryError>;
     fn retire_repository(
         &self,
         repo_name: &str,
         request: RetireRepositoryRequest,
     ) -> Result<JsonValue, NativeRepositoryError>;
-    fn snapshot_existence(
+    fn commit_existence(
         &self,
         repo_name: &str,
-        request: SnapshotExistsRequest,
+        request: CommitExistsRequest,
     ) -> Result<JsonValue, NativeRepositoryError>;
     fn zstd_bulk_plan(
         &self,
@@ -800,7 +799,7 @@ pub trait NativeRepositoryService: Send + Sync {
     fn get_zstd_import_manifest(
         &self,
         repo_name: &str,
-        snapshot_id: &str,
+        commit_id: &str,
     ) -> Result<JsonValue, NativeRepositoryError>;
     fn get_zstd_pull_manifest(
         &self,
@@ -816,30 +815,30 @@ pub trait NativeRepositoryService: Send + Sync {
         repo_name: &str,
         request: JsonValue,
     ) -> Result<JsonValue, NativeRepositoryError>;
-    fn export_snapshot(
+    fn export_commit(
         &self,
         repo_name: &str,
-        snapshot_id: &str,
-        query: SnapshotExportQuery,
+        commit_id: &str,
+        query: CommitExportQuery,
     ) -> Result<JsonValue, NativeRepositoryError>;
-    fn materialize_snapshot(
+    fn materialize_commit(
         &self,
         repo_name: &str,
-        snapshot_id: &str,
+        commit_id: &str,
         destination: &Path,
     ) -> Result<JsonValue, NativeRepositoryError>;
-    fn materialize_snapshot_paths(
+    fn materialize_commit_paths(
         &self,
         repo_name: &str,
-        snapshot_id: &str,
+        commit_id: &str,
         destination: &Path,
         relative_paths: &[PathBuf],
     ) -> Result<JsonValue, NativeRepositoryError>;
-    fn materialize_snapshot_manifest_entries(
+    fn materialize_commit_manifest_entries(
         &self,
         repo_name: &str,
-        snapshot_id: &str,
+        commit_id: &str,
         destination: &Path,
-        entries: &[SnapshotManifestFileEntry],
+        entries: &[CommitManifestFileEntry],
     ) -> Result<JsonValue, NativeRepositoryError>;
 }

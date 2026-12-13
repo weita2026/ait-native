@@ -83,7 +83,7 @@ struct RepositoryAudit {
     patchset_count: u32,
     patchsets: Vec<JsonValue>,
     land_count: u32,
-    lands: Vec<JsonValue>,
+    finishes: Vec<JsonValue>,
     history_promotion_count: u32,
     local_land_receipt_count: u32,
     worker_job_count: u32,
@@ -290,21 +290,21 @@ fn audit_repository(
             .unwrap_or(u64::MAX)
     });
 
-    let mut lands = domain
+    let mut finishes = domain
         .lands_by_id
         .iter()
-        .map(|(land_id, identity)| {
+        .map(|(finish_id, identity)| {
             let record = identity.record;
             let target_line_index = record
                 .target_line_index_plus1
                 .checked_sub(1)
-                .ok_or_else(|| format!("audited Land {land_id} has no target Line"))?;
+                .ok_or_else(|| format!("audited Land {finish_id} has no target Line"))?;
             let patchset = domain
                 .patchsets_by_index
                 .get(record.patchset_index as usize)
-                .ok_or_else(|| format!("audited Land {land_id} has no Patchset"))?;
+                .ok_or_else(|| format!("audited Land {finish_id} has no Patchset"))?;
             Ok(json!({
-                "land_id": land_id,
+                "land_id": finish_id,
                 "land_ordinal": record.land_ordinal,
                 "task_index": record.task_index,
                 "change_index": identity.change_index,
@@ -320,7 +320,7 @@ fn audit_repository(
             }))
         })
         .collect::<Result<Vec<_>, String>>()?;
-    lands.sort_by_key(|row| {
+    finishes.sort_by_key(|row| {
         (
             row.get("change_index")
                 .and_then(JsonValue::as_u64)
@@ -395,9 +395,9 @@ fn audit_repository(
         patchset_count: u32::try_from(patchsets.len())
             .map_err(|_| "audited Patchset count exceeds u32".to_string())?,
         patchsets,
-        land_count: u32::try_from(lands.len())
+        land_count: u32::try_from(finishes.len())
             .map_err(|_| "audited Land count exceeds u32".to_string())?,
-        lands,
+        finishes,
         history_promotion_count,
         local_land_receipt_count,
         worker_job_count: u32::try_from(worker_jobs.len())
@@ -422,7 +422,7 @@ impl WorkerJobDomainAuthority for AuditJobDomain {
         }
     }
 
-    fn validate_snapshot_index(&self, snapshot_index: u32) -> StoreResult<()> {
+    fn validate_commit_index(&self, snapshot_index: u32) -> StoreResult<()> {
         if self.snapshot_indexes.contains(&snapshot_index) {
             Ok(())
         } else {

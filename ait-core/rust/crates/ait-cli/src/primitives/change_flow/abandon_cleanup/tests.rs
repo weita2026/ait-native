@@ -43,7 +43,7 @@ impl Fixture {
         .unwrap();
         let task = required_string_field(&task, "task_id").unwrap();
         let line = format!("feature/{task}");
-        create_local_line(&root, &line, None).unwrap();
+        create_local_branch(&root, &line, None).unwrap();
         let name = task_bound_worktree_name(&task).unwrap();
         // Physical path is independent; native registry supplies Task ownership.
         let path = root.root.join(".ait-worktree/independent-directory");

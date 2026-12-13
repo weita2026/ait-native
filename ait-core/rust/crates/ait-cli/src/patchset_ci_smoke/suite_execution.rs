@@ -146,13 +146,7 @@ impl PatchsetSmokeSuite for StableSmokeSuite {
         )?;
         let snapshot = json_output(
             root,
-            &[
-                "snapshot",
-                "create",
-                &task_id,
-                "--message",
-                "reviewable snapshot",
-            ],
+            &["commit", &task_id, "--message", "reviewable snapshot"],
         )?;
         let snapshot_id = crate::commit_identity::native_commit_id(
             &string_field(&snapshot, "commit_id")
@@ -172,8 +166,7 @@ impl PatchsetSmokeSuite for StableSmokeSuite {
                 != Some(&capture)
         {
             return Err(
-                "Snapshot capture did not retain its exact remote Task/Change ownership"
-                    .to_string(),
+                "Commit capture did not retain its exact remote Task/Change ownership".to_string(),
             );
         }
 
@@ -204,7 +197,7 @@ impl PatchsetSmokeSuite for StableSmokeSuite {
         if string_field(&selected, "current_patchset_id").as_deref() != Some(patchset_id.as_str())
             || selected["selection_changed"] != false
         {
-            return Err("patchset select smoke did not select the revision Snapshot".to_string());
+            return Err("patchset select smoke did not select the revision Commit".to_string());
         }
         let shown = json_output(root, &["patchset", "show", &patchset_id])?;
         if string_field(&shown, "revision_commit_id").as_deref()
@@ -273,8 +266,8 @@ impl PatchsetSmokeSuite for StableSmokeSuite {
             return Err("policy eval smoke did not pass".to_string());
         }
 
-        let task_land = json_output(root, &["task", "finish", &task_id, "--remote", "origin"])?;
-        if string_field(&task_land, "apply_status").as_deref() != Some("done") {
+        let task_finish = json_output(root, &["task", "finish", &task_id, "--remote", "origin"])?;
+        if string_field(&task_finish, "apply_status").as_deref() != Some("done") {
             return Err("task finish smoke did not complete the Task closeout".to_string());
         }
 
@@ -314,7 +307,7 @@ impl PatchsetSmokeSuite for StableSmokeSuite {
             .count();
         if atomic_land_posts != 1 {
             return Err(format!(
-                "stable smoke submitted {atomic_land_posts} atomic Task Land requests instead of one"
+                "stable smoke submitted {atomic_land_posts} atomic Task Finish requests instead of one"
             ));
         }
         if logged.iter().any(|row| {
@@ -324,7 +317,7 @@ impl PatchsetSmokeSuite for StableSmokeSuite {
                     .starts_with("/v1/native/repository-authorities/7/changes/")
                 && row.url.ends_with(":submit")
         }) {
-            return Err("stable smoke fell back to legacy Land submission".to_string());
+            return Err("stable smoke fell back to legacy Finish submission".to_string());
         }
         Ok(json!({
             "contract": "AT.patchset_ci.stable_smoke.v1",

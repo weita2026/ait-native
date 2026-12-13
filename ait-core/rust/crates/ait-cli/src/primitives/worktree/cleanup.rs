@@ -669,7 +669,7 @@ pub(in crate::primitives) fn coerce_worktree_datetime(value: Option<&str>) -> Da
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum WorktreeRemovalWorkspaceStatusPolicy {
     Inspect,
-    SkipForAuthoritativeTaskLand,
+    SkipForAuthoritativeTaskFinish,
     SkipForAbandonedTask,
 }
 
@@ -684,7 +684,7 @@ fn read_worktree_removal_workspace_status(
 ) -> Result<JsonValue, String> {
     workspace_delta_payload(
         worktree_repo,
-        local_line_head_snapshot_id(worktree_repo, &worktree_repo.current_line_name()?)?.as_deref(),
+        local_branch_head_commit_id(worktree_repo, &worktree_repo.current_line_name()?)?.as_deref(),
         None,
     )
 }
@@ -722,7 +722,7 @@ where
                 None => None,
             }
         }
-        WorktreeRemovalWorkspaceStatusPolicy::SkipForAuthoritativeTaskLand
+        WorktreeRemovalWorkspaceStatusPolicy::SkipForAuthoritativeTaskFinish
         | WorktreeRemovalWorkspaceStatusPolicy::SkipForAbandonedTask => None,
     };
     if let Some(status) = worktree_status.as_ref() {
@@ -732,7 +732,7 @@ where
             .unwrap_or(false)
             && !force
         {
-            let sample = summarize_path_sample(&json_string_list(status.get("changed_paths")));
+            let sample = summarize_path_sample(&json_path_list(status.get("changed_paths")));
             return Err(format!(
                 "Worktree {worktree_name} has unsaved changes: {sample}. Use --force to remove it."
             ));
@@ -836,7 +836,7 @@ pub(in crate::primitives) fn remove_one_worktree(
     )
 }
 
-pub(in crate::primitives) fn remove_one_worktree_after_authoritative_task_land(
+pub(in crate::primitives) fn remove_one_worktree_after_authoritative_task_finish(
     repo: &RepoRuntime,
     name: &str,
 ) -> Result<JsonValue, String> {
@@ -845,7 +845,7 @@ pub(in crate::primitives) fn remove_one_worktree_after_authoritative_task_land(
         name,
         true,
         true,
-        WorktreeRemovalWorkspaceStatusPolicy::SkipForAuthoritativeTaskLand,
+        WorktreeRemovalWorkspaceStatusPolicy::SkipForAuthoritativeTaskFinish,
         WorktreeRemovalCwdPolicy::ReleaseCliOwned,
     )
 }
@@ -1149,6 +1149,9 @@ fn remove_one_worktree_with_policy_observed(
     let ait_link = worktree_path.join(APP_DIR);
     let abandoned =
         workspace_status_policy == WorktreeRemovalWorkspaceStatusPolicy::SkipForAbandonedTask;
+    if delete_path && !abandoned {
+        guard_uncollected_markdown(repo, &worktree_path, "worktree removal")?;
+    }
     let cargo_build_cache_cleanup = if delete_path {
         if abandoned {
             // Native owner/registration were verified by abandonment. This
@@ -1211,7 +1214,7 @@ fn remove_one_worktree_with_policy_observed(
             if abandoned && (child == marker_path || child == ait_link) {
                 continue;
             }
-            remove_tree_force(&child)
+            remove_registered_worktree_child(&child, abandoned)
                 .map_err(|err| worktree_cleanup_error("remove_tree_force", &child, err))?;
         }
         // Retain owner evidence until only the overlay/link remain. Interrupted
@@ -1271,6 +1274,38 @@ fn remove_one_worktree_with_policy_observed(
     });
     copy_worktree_removal_workspace_evaluation(&removal, &mut output);
     Ok(output)
+}
+
+fn remove_registered_worktree_child(path: &Path, abandoned: bool) -> Result<(), String> {
+    // Only the abandonment path has proved disposable-root ownership. Do not
+    // broaden generic deletion or follow an entry to inspect its target.
+    #[cfg(unix)]
+    if abandoned {
+        return remove_owned_abandoned_worktree_entry(path);
+    }
+    #[cfg(not(unix))]
+    let _ = abandoned;
+    remove_tree_force(path)
+}
+
+#[cfg(unix)]
+fn remove_owned_abandoned_worktree_entry(path: &Path) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(path).map_err(|err| err.to_string())?;
+    let kind = metadata.file_type();
+    if !kind.is_dir() {
+        // Unlink only this name. chmod would also change any inode aliases
+        // outside the verified checkout, including hard-linked FIFOs.
+        return fs::remove_file(path).map_err(|err| err.to_string());
+    }
+    // Only directories need writable permissions to unlink their children.
+    // Do not send a subtree through the generic recursive chmod operation.
+    let mode = portable_mode(&metadata, 0o755);
+    set_portable_mode(path, mode | 0o700).map_err(|err| err.to_string())?;
+    for entry in fs::read_dir(path).map_err(|err| err.to_string())? {
+        let entry = entry.map_err(|err| err.to_string())?;
+        remove_owned_abandoned_worktree_entry(&entry.path())?;
+    }
+    fs::remove_dir(path).map_err(|err| err.to_string())
 }
 
 #[cfg(test)]
@@ -1444,7 +1479,7 @@ mod tests {
             &repo,
             worktree_name,
             true,
-            WorktreeRemovalWorkspaceStatusPolicy::SkipForAuthoritativeTaskLand,
+            WorktreeRemovalWorkspaceStatusPolicy::SkipForAuthoritativeTaskFinish,
             |_| {
                 inspected.set(true);
                 Err("full workspace status reader must not run".to_string())
@@ -1678,7 +1713,7 @@ mod tests {
         let task = required_string_field(&owner, "task_id").unwrap();
         let edit = required_path_field(&owner["worktree"], "path").unwrap();
         fs::write(edit.join("accepted.rs"), "fn accepted() {}\n").unwrap();
-        let candidate = snapshot_create_for_reference(
+        let candidate = commit_create_for_reference(
             &RepoRuntime::discover_from_path(&edit).unwrap(),
             &task,
             Some("frozen owner candidate"),
@@ -1749,16 +1784,16 @@ mod tests {
             "fn accepted() {}\n"
         );
         let receipt_bytes = fs::read(root.join(".ait/binary-db/land.bin")).unwrap();
-        let head = local_line_row(&repo, "main").unwrap()["head_snapshot_id"].clone();
+        let head = local_branch_row(&repo, "main").unwrap()["head_snapshot_id"].clone();
         let recovered = finish_task(&repo, &request).unwrap();
-        assert_eq!(recovered["execution_status"], "already_landed");
+        assert_eq!(recovered["execution_status"], "already_finished");
         assert!(recovered.get("automatic_reconciliation").is_none());
         assert_eq!(
             fs::read(root.join(".ait/binary-db/land.bin")).unwrap(),
             receipt_bytes
         );
         assert_eq!(
-            local_line_row(&repo, "main").unwrap()["head_snapshot_id"],
+            local_branch_row(&repo, "main").unwrap()["head_snapshot_id"],
             head
         );
         // A lease owned by this same operation is a real blocker, not a reader
@@ -1768,7 +1803,7 @@ mod tests {
         let blocked_edit = required_path_field(&blocked["worktree"], "path").unwrap();
         fs::write(blocked_edit.join("blocked.rs"), "fn blocked() {}\n").unwrap();
         let blocked_repo = RepoRuntime::discover_from_path(&blocked_edit).unwrap();
-        snapshot_create_for_reference(&blocked_repo, &blocked_task, Some("blocked owner")).unwrap();
+        commit_create_for_reference(&blocked_repo, &blocked_task, Some("blocked owner")).unwrap();
         let blocked_request = TaskFinishRequest {
             task_id: blocked_task,
             ..request
@@ -1788,9 +1823,9 @@ mod tests {
         assert_eq!(compact.result["outcome"], "partial");
         assert!(blocked_edit.join(WORKTREE_CONFIG_NAME).is_file());
         let blocked_receipts = fs::read(root.join(".ait/binary-db/land.bin")).unwrap();
-        let blocked_head = local_line_row(&repo, "main").unwrap()["head_snapshot_id"].clone();
+        let blocked_head = local_branch_row(&repo, "main").unwrap()["head_snapshot_id"].clone();
         let recovered = finish_task(&repo, &blocked_request).unwrap();
-        assert_eq!(recovered["execution_status"], "already_landed");
+        assert_eq!(recovered["execution_status"], "already_finished");
         assert!(recovered.get("automatic_reconciliation").is_none());
         assert_eq!(recovered["bound_worktree_cleanup"]["status"], "removed");
         assert_eq!(
@@ -1798,7 +1833,7 @@ mod tests {
             blocked_receipts
         );
         assert_eq!(
-            local_line_row(&repo, "main").unwrap()["head_snapshot_id"],
+            local_branch_row(&repo, "main").unwrap()["head_snapshot_id"],
             blocked_head
         );
         assert!(peer_edit.join(WORKTREE_CONFIG_NAME).is_file());
@@ -1811,7 +1846,7 @@ mod tests {
         use std::sync::mpsc;
 
         for policy in [
-            WorktreeRemovalWorkspaceStatusPolicy::SkipForAuthoritativeTaskLand,
+            WorktreeRemovalWorkspaceStatusPolicy::SkipForAuthoritativeTaskFinish,
             WorktreeRemovalWorkspaceStatusPolicy::SkipForAbandonedTask,
         ] {
             let temp = tempdir().expect("repo tempdir");
@@ -1937,7 +1972,7 @@ mod tests {
         fs::create_dir_all(ssd.join("another-task")).unwrap();
         fs::write(ssd.join("another-task/keep"), "foreign Task").unwrap();
 
-        let removal = remove_one_worktree_after_authoritative_task_land(&repo, worktree_name)
+        let removal = remove_one_worktree_after_authoritative_task_finish(&repo, worktree_name)
             .expect("terminal worktree removal");
 
         assert_eq!(
@@ -1991,12 +2026,12 @@ mod tests {
             .open(fallback.join(".ait-ci-build-lease"))
             .unwrap();
         FileExt::lock_exclusive(&lock).unwrap();
-        assert!(remove_one_worktree_after_authoritative_task_land(&repo, name).is_err());
+        assert!(remove_one_worktree_after_authoritative_task_finish(&repo, name).is_err());
         assert!(worktree.is_dir());
         assert!(primary.join("keep").is_file());
         assert!(fallback.is_dir());
         FileExt::unlock(&lock).unwrap();
-        remove_one_worktree_after_authoritative_task_land(&repo, name).unwrap();
+        remove_one_worktree_after_authoritative_task_finish(&repo, name).unwrap();
         assert!(!fallback.exists());
         assert!(!primary.exists());
     }
@@ -2032,7 +2067,7 @@ mod tests {
             .expect("open active lock");
         FileExt::lock_exclusive(&active_lock).expect("hold active Cargo lock");
 
-        let error = remove_one_worktree_after_authoritative_task_land(&repo, worktree_name)
+        let error = remove_one_worktree_after_authoritative_task_finish(&repo, worktree_name)
             .expect_err("active Cargo cache must block terminal worktree removal");
 
         assert!(error.contains("while its Cargo target/build state is active"));
@@ -2045,7 +2080,7 @@ mod tests {
         );
         FileExt::unlock(&active_lock).expect("release active Cargo lock");
 
-        let removal = remove_one_worktree_after_authoritative_task_land(&repo, worktree_name)
+        let removal = remove_one_worktree_after_authoritative_task_finish(&repo, worktree_name)
             .expect("retry terminal worktree removal");
         assert_eq!(
             removal["cargo_build_cache_cleanup"]["status"],
@@ -2086,7 +2121,7 @@ mod tests {
             .expect("open active lock");
         FileExt::lock_exclusive(&active_lock).expect("hold active Cargo artifact lock");
 
-        let error = remove_one_worktree_after_authoritative_task_land(&repo, worktree_name)
+        let error = remove_one_worktree_after_authoritative_task_finish(&repo, worktree_name)
             .expect_err("active Cargo target must block terminal worktree removal");
 
         assert!(error.contains("while its Cargo target/build state is active"));
@@ -2095,7 +2130,7 @@ mod tests {
         assert!(worktree_registry_path(&repo, worktree_name).is_file());
         FileExt::unlock(&active_lock).expect("release active Cargo artifact lock");
 
-        let removal = remove_one_worktree_after_authoritative_task_land(&repo, worktree_name)
+        let removal = remove_one_worktree_after_authoritative_task_finish(&repo, worktree_name)
             .expect("retry terminal worktree removal");
         assert_eq!(
             removal["cargo_build_cache_cleanup"]["target_removed"],

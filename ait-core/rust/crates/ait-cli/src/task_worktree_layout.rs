@@ -1,6 +1,6 @@
 use crate::runtime::{RepoRuntime, SNAPSHOT_BINARY_DB_WRITE_LAYOUT};
+use ait_core::commit_store::CommitStore;
 use ait_core::json_support::{json, JsonValue};
-use ait_core::snapshot_store::SnapshotStore;
 use plist::Value as PlistValue;
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
@@ -777,21 +777,21 @@ pub(crate) fn main_seed_ram_budget_status(repo: &RepoRuntime) -> Option<MainSeed
     let store = repo
         .local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&workspace_root)
         .ok()?;
-    main_seed_ram_budget_status_with_snapshot_store(repo, &store)
+    main_seed_ram_budget_status_with_commit_store(repo, &store)
 }
 
-fn main_seed_ram_budget_status_with_snapshot_store<S>(
+fn main_seed_ram_budget_status_with_commit_store<S>(
     repo: &RepoRuntime,
     snapshot_store: &S,
 ) -> Option<MainSeedRamBudgetStatus>
 where
-    S: SnapshotStore + ?Sized,
+    S: CommitStore + ?Sized,
 {
     let budget_bytes = normalize_task_worktree_main_seed_ram_max_bytes(
         task_worktree_config_value(repo, "main_seed_ram_max_bytes"),
     )?;
     let effective_line_name = repo.default_line_name();
-    let seed_snapshot_id = read_line_ref(&repo.authoritative_repo_root(), &effective_line_name)?;
+    let seed_snapshot_id = read_branch_ref(&repo.authoritative_repo_root(), &effective_line_name)?;
     let seed_snapshot_total_bytes = snapshot_store
         .snapshot_total_bytes(&seed_snapshot_id)
         .ok()??;
@@ -952,7 +952,7 @@ fn encode_ref_name(name: &str) -> String {
     out
 }
 
-fn read_line_ref(repo_root: &Path, line_name: &str) -> Option<String> {
+fn read_branch_ref(repo_root: &Path, line_name: &str) -> Option<String> {
     let path = repo_root
         .join(".ait")
         .join("refs")
@@ -1112,17 +1112,15 @@ fn reject_symbolic_link_path_components(path: &Path) -> Result<(), String> {
 }
 
 fn metadata_is_symbolic_link_component(metadata: &fs::Metadata) -> bool {
-    if metadata.file_type().is_symlink() {
-        return true;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        metadata.file_type().is_symlink()
+            || metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
     }
     #[cfg(not(windows))]
-    false
+    metadata.file_type().is_symlink()
 }
 
 fn ensure_root_candidate_system(path: &Path) -> Option<PathBuf> {

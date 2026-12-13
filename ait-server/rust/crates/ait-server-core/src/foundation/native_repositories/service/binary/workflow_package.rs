@@ -8,8 +8,8 @@ pub struct PreparedWorkflowPackageContent {
     tree_packs: Vec<JsonValue>,
     blob_locators: Vec<JsonValue>,
     tree_locators: Vec<JsonValue>,
-    snapshots: Vec<(String, JsonValue)>,
-    expected_snapshots: Vec<JsonValue>,
+    commits: Vec<(String, JsonValue)>,
+    expected_commits: Vec<JsonValue>,
 }
 
 impl<D> BinaryDbNativeRepositoryService<D>
@@ -30,14 +30,14 @@ where
         let trees = content.tree_packs.iter().collect::<Vec<_>>();
         let blobs = content.blob_locators.iter().collect::<Vec<_>>();
         let tree_locators = content.tree_locators.iter().collect::<Vec<_>>();
-        let snapshots = content.snapshots.iter().collect::<Vec<_>>();
+        let commits = content.commits.iter().collect::<Vec<_>>();
         let mut read = self.prefetch_binary_zstd_commit_read_set(
             repository,
             &objects,
             &trees,
             &blobs,
             &tree_locators,
-            &snapshots,
+            &commits,
             None,
         )?;
         for (rows, directory, tree) in [
@@ -59,8 +59,8 @@ where
             tree_packs: Vec::new(),
             blob_locators: Vec::new(),
             tree_locators: Vec::new(),
-            snapshots: Vec::new(),
-            expected_snapshots: content.snapshots.clone(),
+            commits: Vec::new(),
+            expected_commits: content.commits.clone(),
         };
         for (rows, tree) in [(&objects, false), (&trees, true)] {
             for row in rows {
@@ -104,7 +104,7 @@ where
             }
         }
         let mut incoming = BTreeSet::new();
-        for row in snapshots {
+        for row in commits {
             let object = json_object(row, "package snapshot")?;
             let id = required_json_text(object, "snapshot_id")
                 .map_err(NativeRepositoryError::bad_request)?;
@@ -113,22 +113,22 @@ where
                 .and_then(JsonValue::as_str)
                 .ok_or_else(|| {
                     NativeRepositoryError::bad_request(
-                        "Package Snapshot requires its original created_at",
+                        "Package Commit requires its original created_at",
                     )
                 })?;
             let created = chrono::DateTime::parse_from_rfc3339(created)
                 .map_err(|error| {
                     NativeRepositoryError::bad_request(format!(
-                        "Invalid package Snapshot time: {error}"
+                        "Invalid package Commit time: {error}"
                     ))
                 })?
                 .timestamp();
             if created <= 0 {
                 return Err(NativeRepositoryError::bad_request(
-                    "Package Snapshot requires a real original time",
+                    "Package Commit requires a real original time",
                 ));
             }
-            if let Some(existing) = read.snapshot(&id)? {
+            if let Some(existing) = read.commit(&id)? {
                 let hash = |value: &JsonValue| {
                     value
                         .get("manifest_hash")
@@ -143,7 +143,7 @@ where
                     .get("created_at")
                     .and_then(JsonValue::as_str)
                     .ok_or_else(|| {
-                        NativeRepositoryError::internal("Existing Snapshot has no immutable time")
+                        NativeRepositoryError::internal("Existing Commit has no immutable time")
                     })?;
                 let previous = chrono::DateTime::parse_from_rfc3339(previous)
                     .map_err(|error| NativeRepositoryError::internal(error.to_string()))?
@@ -152,7 +152,7 @@ where
                     || existing.get("root_entry_ordinal") != row.get("root_entry_ordinal")
                     || hash(existing) != hash(row)
                     || previous != created
-                    || snapshot_parent_ids(existing)? != snapshot_parent_ids(row)?
+                    || commit_parent_ids(existing)? != commit_parent_ids(row)?
                     || existing
                         .get("message")
                         .and_then(JsonValue::as_str)
@@ -160,37 +160,35 @@ where
                         != optional_json_text(object, "message")
                 {
                     return Err(NativeRepositoryError::conflict(format!(
-                        "Package Snapshot {id} differs from immutable canonical content"
+                        "Package Commit {id} differs from immutable canonical content"
                     )));
                 }
             }
-            if let Some(mutation) = self.prepare_binary_zstd_snapshot(
+            if let Some(mutation) = self.prepare_binary_zstd_commit(
                 repository,
                 object,
                 &mut tree_indexes,
                 &incoming,
                 &read,
             )? {
-                prepared
-                    .snapshots
-                    .push((mutation.snapshot_id, mutation.value));
+                prepared.commits.push((mutation.commit_id, mutation.value));
             }
             incoming.insert(id);
         }
         let canonical = BinaryDbReadTxn::new(&self.db);
         let parent_count = prepared
-            .snapshots
+            .commits
             .iter()
             .try_fold(0usize, |count, (_, value)| {
                 count
-                    .checked_add(snapshot_parent_ids(value)?.len())
+                    .checked_add(commit_parent_ids(value)?.len())
                     .ok_or_else(|| {
-                        NativeRepositoryError::bad_request("Snapshot parent count overflows")
+                        NativeRepositoryError::bad_request("Commit parent count overflows")
                     })
             })?;
         for (file, added, label) in [
-            (ServerBinarySnapshotCodec::<2>::record_file(), prepared.snapshots.len(), "Snapshot"),
-            (crate::foundation::server_content_binary_db::ServerBinarySnapshotParentEdgeCodec::<1>::record_file(), parent_count, "Snapshot parent edge"),
+            (ServerBinarySnapshotCodec::<2>::record_file(), prepared.commits.len(), "Commit"),
+            (crate::foundation::server_content_binary_db::ServerBinarySnapshotParentEdgeCodec::<1>::record_file(), parent_count, "Commit parent edge"),
         ] {
             let added = u32::try_from(added).map_err(|_| NativeRepositoryError::bad_request(format!("{label} count exceeds u32")))?;
             canonical.record_count(file).map_err(binary_native_repository_store_error)?.checked_add(added).ok_or_else(|| NativeRepositoryError::bad_request(format!("{label} physical u32 capacity exhausted")))?;
@@ -260,7 +258,7 @@ where
                 tx,
                 !prepared.object_packs.is_empty(),
                 !prepared.tree_packs.is_empty(),
-                !prepared.snapshots.is_empty(),
+                !prepared.commits.is_empty(),
                 None,
             )
             .map_err(binary_native_repository_store_error)?;
@@ -310,11 +308,11 @@ where
         content
             .append_tree_packs_in_tx(tx, &tree_pack_batch)
             .map_err(binary_native_repository_store_error)?;
-        for (id, value) in prepared.snapshots {
-            self.upsert_snapshot_value_in_tx(tx, repository, &id, &value, 0)?;
+        for (id, value) in prepared.commits {
+            self.upsert_commit_value_in_tx(tx, repository, &id, &value, 0)?;
         }
-        for expected in prepared.expected_snapshots {
-            self.require_package_snapshot_in_write(tx, &expected)?;
+        for expected in prepared.expected_commits {
+            self.require_package_commit_in_write(tx, &expected)?;
         }
         self.invalidate_zstd_pull_catalog()?;
         Ok(())

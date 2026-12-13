@@ -8,7 +8,7 @@ pub fn patchset_ci_suite_catalog_json(request: &JsonValue) -> Result<JsonValue, 
     let payload = request
         .as_object()
         .ok_or_else(|| "patchset-ci suite-catalog payload must be a JSON object.".to_string())?;
-    let files = snapshot_file_payloads(payload)?;
+    let files = commit_file_payloads(payload)?;
     let mut suites_by_id = BTreeMap::new();
     let mut catalog_paths = BTreeSet::new();
 
@@ -30,7 +30,7 @@ pub fn patchset_ci_suite_catalog_json(request: &JsonValue) -> Result<JsonValue, 
     }))
 }
 
-fn snapshot_file_payloads(
+fn commit_file_payloads(
     payload: &JsonMap<String, JsonValue>,
 ) -> Result<BTreeMap<String, String>, String> {
     let values = payload
@@ -48,17 +48,17 @@ fn snapshot_file_payloads(
             .as_object()
             .ok_or_else(|| format!("snapshot_files[{index}] must be an object."))?;
         let path = required_text_from_object(object, "path")?;
-        let normalized_path = normalized_snapshot_path(&path);
+        let normalized_path = normalized_commit_path(&path);
         if normalized_path.is_empty() {
             continue;
         }
-        let content = snapshot_file_content(object, index)?;
+        let content = commit_file_content(object, index)?;
         files.insert(normalized_path, content);
     }
     Ok(files)
 }
 
-fn snapshot_file_content(
+fn commit_file_content(
     object: &JsonMap<String, JsonValue>,
     index: usize,
 ) -> Result<String, String> {
@@ -78,7 +78,7 @@ fn snapshot_file_content(
     Ok(String::new())
 }
 
-fn normalized_snapshot_path(path: &str) -> String {
+fn normalized_commit_path(path: &str) -> String {
     path.replace('\\', "/")
         .split('/')
         .filter(|part| !part.is_empty() && *part != ".")
@@ -86,7 +86,7 @@ fn normalized_snapshot_path(path: &str) -> String {
         .join("/")
 }
 
-fn snapshot_json_file(
+fn commit_json_file(
     files: &BTreeMap<String, String>,
     path: &str,
 ) -> Result<Option<JsonValue>, String> {
@@ -104,7 +104,7 @@ fn ingest_catalog_path(
     suites_by_id: &mut BTreeMap<String, JsonValue>,
     catalog_paths: &mut BTreeSet<String>,
 ) -> Result<(), String> {
-    let Some(value) = snapshot_json_file(files, path)? else {
+    let Some(value) = commit_json_file(files, path)? else {
         return Ok(());
     };
     let suites = suite_values_from_catalog_value(value, path)?;

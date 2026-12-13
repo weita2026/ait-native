@@ -44,13 +44,7 @@ pub(in crate::primitives) fn workflow_patchset_changed_paths(
     };
     let mut changed_paths = Vec::new();
     for key in ["added", "deleted", "modified"] {
-        if let Some(rows) = paths.get(key).and_then(JsonValue::as_array) {
-            for row in rows {
-                if let Some(path) = row.as_str().and_then(|value| normalized_text(Some(value))) {
-                    changed_paths.push(path);
-                }
-            }
-        }
+        changed_paths.extend(json_path_list(paths.get(key)));
     }
     changed_paths.sort();
     changed_paths.dedup();
@@ -235,7 +229,7 @@ pub(in crate::primitives) fn workflow_requires_code_review_summary(
 }
 
 #[cfg(test)]
-pub(in crate::primitives) fn workflow_base_stale_converged_snapshot_id(
+pub(in crate::primitives) fn workflow_base_stale_converged_commit_id(
     landing_summary: &JsonValue,
     patchset_revision_snapshot_id: Option<&str>,
 ) -> Option<String> {
@@ -301,12 +295,12 @@ pub(in crate::primitives) fn workflow_patchset_head_relation(
     if patchset_revision_snapshot_id == current_head_snapshot_id {
         return Ok(WorkflowPatchsetHeadRelation::Same);
     }
-    if !local_snapshot_exists(repo, &patchset_revision_snapshot_id)?
-        || !local_snapshot_exists(repo, &current_head_snapshot_id)?
+    if !local_commit_exists(repo, &patchset_revision_snapshot_id)?
+        || !local_commit_exists(repo, &current_head_snapshot_id)?
     {
         return Ok(WorkflowPatchsetHeadRelation::Unknown);
     }
-    if snapshot_distance_if_ancestor(
+    if commit_distance_if_ancestor(
         repo,
         Some(&patchset_revision_snapshot_id),
         Some(&current_head_snapshot_id),
@@ -315,7 +309,7 @@ pub(in crate::primitives) fn workflow_patchset_head_relation(
     {
         return Ok(WorkflowPatchsetHeadRelation::CurrentDescendsFromPatchset);
     }
-    if snapshot_distance_if_ancestor(
+    if commit_distance_if_ancestor(
         repo,
         Some(&current_head_snapshot_id),
         Some(&patchset_revision_snapshot_id),
@@ -478,7 +472,7 @@ pub(in crate::primitives) fn workflow_patchset_refresh_context(
                         .to_string(),
                 );
                 payload["detail"] = JsonValue::String(format!(
-                    "Selected patchset `{patchset_id}` points at revision `{}`, while the current line head `{}` is on a divergent Snapshot branch. Automatic republish is disabled until the intended revision is selected explicitly.",
+                    "Selected patchset `{patchset_id}` points at revision `{}`, while the current line head `{}` is on a divergent Commit branch. Automatic republish is disabled until the intended revision is selected explicitly.",
                     patchset_revision_snapshot_id.unwrap_or("unknown"),
                     revision_snapshot_id.unwrap_or("unknown"),
                 ));
@@ -486,10 +480,10 @@ pub(in crate::primitives) fn workflow_patchset_refresh_context(
             _ => {
                 payload["reason_code"] = JsonValue::String("head_relation_unproven".to_string());
                 payload["summary"] = JsonValue::String(
-                    "Verify Snapshot ancestry before replacing the selected Patchset.".to_string(),
+                    "Verify Commit ancestry before replacing the selected Patchset.".to_string(),
                 );
                 payload["detail"] = JsonValue::String(format!(
-                    "Selected patchset `{patchset_id}` points at revision `{}`, while the current line head is `{}`. Their Snapshot relationship is not proven locally, so automatic republish is disabled.",
+                    "Selected patchset `{patchset_id}` points at revision `{}`, while the current line head is `{}`. Their Commit relationship is not proven locally, so automatic republish is disabled.",
                     patchset_revision_snapshot_id.unwrap_or("unknown"),
                     revision_snapshot_id.unwrap_or("unknown"),
                 ));

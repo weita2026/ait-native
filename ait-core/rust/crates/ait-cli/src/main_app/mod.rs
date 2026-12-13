@@ -12,7 +12,7 @@ include!("worktree.rs");
 include!("task.rs");
 include!("inventory_output.rs");
 include!("change.rs");
-include!("snapshot.rs");
+include!("commit.rs");
 include!("public_vocabulary.rs");
 include!("public_worktree_vocabulary.rs");
 include!("public_change_vocabulary.rs");

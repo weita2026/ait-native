@@ -1,7 +1,7 @@
 # Agent Teams Compact Reference
 
 Catalog: ait-core Rust Documentation Registry.
-Status: published stable **1.2.1** (2026-12-04); per-channel availability follows the distribution and product policies.
+Channel availability follows the distribution and product policies.
 Setup: run `ait init`, then use the Teams configuration commands below.
 
 See the [default team](../industries/0_default.md) for the existing software workflow. The [company role catalog](../company_roles/README.md) lists additional numbered repository roles.
@@ -41,7 +41,9 @@ Inspect the returned bootstrap status. `preserved` means repository/config
 work succeeded and no host activation or readiness check was performed.
 `session_readiness` stays `unchanged`, or `pending` for unfinished preparation.
 It does not claim that a session is ready. Other members are prepared when
-work needs them; Reviewer preparation requires server registration.
+work needs them. Local teams can prepare and assign the directory Reviewer
+with `registered: false`. Verify the native session and loaded role revision.
+Local review cannot replace server authorization, CI sign-off or Policy checks.
 
 Disabling preserves sessions, bindings, role history and unfinished Tasks.
 Existing work keeps its ownership and gates until explicit handoff. Sprint
@@ -190,7 +192,7 @@ wait for Desktop to load the bridge, then check contacts again.
 An `unavailable` route cannot deliver. For a round trip, the recipient looks
 up the original sender in its own contacts and replies there.
 
-Routine CI and stable 1.2.1 qualification cover Codex, shared Agent Teams and
+Routine CI and release qualification cover Codex, shared Agent Teams and
 product workflows. OpenCode-, Claude- and Gemini-specific simulations and live
 probes remain explicit diagnostics outside that qualification. Mixed tests keep
 their shared scenarios. Exclusion does not establish a pass. The original

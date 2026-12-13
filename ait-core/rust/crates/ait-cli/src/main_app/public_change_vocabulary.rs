@@ -36,8 +36,8 @@ fn run_change_vocabulary_json(
                 PublicChangeCreateRequest {
                     task_id: a.task_id.clone(),
                     title: a.title.clone(),
-                    base_branch: a.base_line.clone(),
-                    fork_commit_id: a.fork_snapshot.clone(),
+                    base_branch: a.base_branch.clone(),
+                    fork_commit_id: a.fork_commit.clone(),
                     local: a.local,
                     remote_name: a.remote.clone(),
                 },

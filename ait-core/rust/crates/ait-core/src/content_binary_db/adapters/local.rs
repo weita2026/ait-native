@@ -1,6 +1,11 @@
 use crate::binary_db::{
     AuthorityId, BinaryDbCommandScope, BinaryDbReadTxn, LocalBinaryDbFs, LocalStateScope, StorePath,
 };
+use crate::commit_json::CommitJson;
+use crate::commit_store::{
+    normalize_commit_parent_set, CommitParentLink, CommitParentLinkPage, CommitRecord, CommitStore,
+    CommitStoreResult,
+};
 use crate::content_binary_db::{
     blob_id_from_sha256, tree_pack_id_from_hash48, BinaryDbBlobStore,
     BinaryDbContentWriteCoordinator, BinaryDbObjectPackMemberWriteInput, BinaryDbObjectPackStore,
@@ -11,17 +16,14 @@ use crate::content_binary_db::{
 };
 use crate::content_store::BlobStore;
 use crate::json_support::{json, JsonMap, JsonNumber as Number, JsonValue};
-use crate::local_snapshot::{
-    active_workspace_runtime_root, build_snapshot_id_with_parents, build_snapshot_object_pack_id,
-    build_tree_records, workspace_ignore_policy, LocalSnapshotBlobReadStore,
-    LocalSnapshotReadStore, LocalSnapshotTreeReadStore, LocalSnapshotWriteStore,
-    SnapshotAuthoringOptions, SnapshotFileEntry, SnapshotFileRow, SnapshotPathBlobRow,
-    SnapshotPathDelta, SnapshotTreeRootLocator, TreeEntryRow, TreeRow,
+use crate::local_commit::{
+    active_workspace_runtime_root, build_tree_records, workspace_ignore_policy,
+    CommitAuthoringOptions, CommitFileRow, CommitPathBlobRow, CommitPathDelta,
+    CommitTreeRootLocator, LocalCommitBlobReadStore, LocalCommitReadStore,
+    LocalCommitTreeReadStore, LocalCommitWriteStore, TreeEntryRow, TreeRow,
 };
-use crate::snapshot_json::SnapshotJson;
-use crate::snapshot_store::{
-    normalize_snapshot_parent_set, SnapshotParentLink, SnapshotParentLinkPage, SnapshotRecord,
-    SnapshotStore, SnapshotStoreResult,
+use crate::local_commit::{
+    build_commit_id_with_parents, build_commit_object_pack_id, CommitFileEntry,
 };
 use crate::{
     pack_substrate::{
@@ -33,7 +35,7 @@ use crate::{
         DEFAULT_MAX_DELTA_CHAIN_DEPTH,
     },
     plan_filesystem::{
-        is_generated_worktree_cargo_config, list_visible_workspace_entries,
+        is_generated_worktree_cargo_config, list_workspace_entries_with_tracked_paths,
         path_is_projected_out_for_workspace,
     },
     repository_pack_policy::{
@@ -80,7 +82,7 @@ mod raw_batch;
 pub use raw_batch::RawBlobBatchSession;
 mod raw_trees;
 pub use raw_trees::{RawTreeLocator, RawTreeSession};
-mod snapshot_authoring_support;
+mod commit_authoring_support;
 mod transaction_coordination;
 
 use self::path_authority_mapping::*;

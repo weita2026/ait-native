@@ -1,4 +1,5 @@
 use super::*;
+use crate::commit_store::normalize_commit_parent_set;
 use crate::json_support::{JsonCodec, JsonMap, JsonNumber, JsonValue};
 use crate::pack_substrate::{PackFormatKind, TreePackFormatKind};
 use crate::remote_sync_backend::{
@@ -10,7 +11,6 @@ use crate::repository_pack_policy::{
     RepositorySnapshotInventoryRow, RepositoryTreeLocatorInventoryRow,
     RepositoryTreePackInventoryRow, TreePackIndexEntryInventory, TreePackIndexInventory,
 };
-use crate::snapshot_store::normalize_snapshot_parent_set;
 use std::collections::BTreeSet;
 
 mod locator_projection;

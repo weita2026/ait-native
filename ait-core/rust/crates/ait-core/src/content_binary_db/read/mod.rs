@@ -7,7 +7,7 @@ pub use filters::{
     StaticBinaryTreeRootResolver,
 };
 pub(crate) use surface::BinaryBlobReadSession;
-pub use surface::{BinaryDbSnapshotReader, BinaryDbTreeReadCache};
+pub use surface::{BinaryDbCommitReader, BinaryDbSnapshotReader, BinaryDbTreeReadCache};
 pub use views::{
     BinaryBlobView, BinaryObjectPackMemberView, BinaryObjectPackView, BinarySnapshotView,
     BinaryTreeEntryView, BinaryTreePackView, BinaryTreeView,

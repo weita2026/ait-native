@@ -61,11 +61,6 @@ impl PerfettoRange {
         range
     }
 
-    #[cfg(test)]
-    pub(crate) fn for_test(name: &'static str, path: PathBuf) -> Self {
-        Self::with_path(name, Some(path))
-    }
-
     fn with_path(name: &'static str, path: Option<PathBuf>) -> Self {
         let mut session_started = None;
         let started_ns = path

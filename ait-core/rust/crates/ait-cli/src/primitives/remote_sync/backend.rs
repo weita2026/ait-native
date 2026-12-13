@@ -1,9 +1,9 @@
 use super::super::{http_task_remote, normalized_text, remote_context as parent_remote_context};
 use super::sync::{
-    pull_line_with_task_remote_and_capabilities,
-    push_line_to_remote_with_task_remote_and_capabilities,
-    sync_patchset_revision_snapshot_with_task_remote,
-    upload_snapshot_chain_to_remote_with_task_remote_and_capabilities,
+    pull_branch_with_task_remote_and_capabilities,
+    push_branch_to_remote_with_task_remote_and_capabilities,
+    sync_patchset_revision_commit_with_task_remote,
+    upload_commit_chain_to_remote_with_task_remote_and_capabilities,
 };
 use crate::remote_repository::read_remote_repository_authority;
 use crate::runtime::{RemoteRow, RepoRuntime};
@@ -58,7 +58,7 @@ pub(in crate::primitives) trait RemoteSyncBackend {
         line_name: &str,
     ) -> Result<JsonValue, String>;
 
-    fn upload_snapshot_chain(
+    fn upload_commit_chain(
         &mut self,
         repo: &RepoRuntime,
         remote_row: &RemoteRow,
@@ -106,7 +106,7 @@ impl RemoteSyncBackend for HttpRemoteSyncBackend {
             read_remote_repository_authority(repo, &mut task_remote, repo_name)?;
         let remote_sync_capabilities =
             RemoteSyncCapabilities::from_server_payload(Some(&remote_repository));
-        let mut payload = pull_line_with_task_remote_and_capabilities(
+        let mut payload = pull_branch_with_task_remote_and_capabilities(
             repo,
             &mut task_remote,
             &remote_row.name,
@@ -142,7 +142,7 @@ impl RemoteSyncBackend for HttpRemoteSyncBackend {
             read_remote_repository_authority(repo, &mut task_remote, repo_name)?;
         let remote_sync_capabilities =
             RemoteSyncCapabilities::from_server_payload(Some(&remote_repository));
-        let mut payload = push_line_to_remote_with_task_remote_and_capabilities(
+        let mut payload = push_branch_to_remote_with_task_remote_and_capabilities(
             repo,
             &mut task_remote,
             &remote_row.name,
@@ -163,7 +163,7 @@ impl RemoteSyncBackend for HttpRemoteSyncBackend {
         Ok(payload)
     }
 
-    fn upload_snapshot_chain(
+    fn upload_commit_chain(
         &mut self,
         repo: &RepoRuntime,
         remote_row: &RemoteRow,
@@ -177,7 +177,7 @@ impl RemoteSyncBackend for HttpRemoteSyncBackend {
             read_remote_repository_authority(repo, &mut task_remote, repo_name)?;
         let remote_sync_capabilities =
             RemoteSyncCapabilities::from_server_payload(Some(&remote_repository));
-        let mut payload = upload_snapshot_chain_to_remote_with_task_remote_and_capabilities(
+        let mut payload = upload_commit_chain_to_remote_with_task_remote_and_capabilities(
             repo,
             &mut task_remote,
             repo_name,
@@ -221,7 +221,7 @@ impl RemoteSyncBackend for HttpRemoteSyncBackend {
         base_line: &str,
     ) -> Result<JsonValue, String> {
         let mut task_remote = http_task_remote(repo, remote_row)?;
-        sync_patchset_revision_snapshot_with_task_remote(
+        sync_patchset_revision_commit_with_task_remote(
             repo,
             &mut task_remote,
             &remote_row.name,

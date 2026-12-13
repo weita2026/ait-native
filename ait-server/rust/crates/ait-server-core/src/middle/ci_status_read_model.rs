@@ -302,9 +302,9 @@ fn repo_rerun_command(
             parts.extend(["--suite".to_string(), suite_id]);
         }
     }
-    if let Some(target_line) = object_text(payload, "target_line") {
-        if target_line != "main" {
-            parts.extend(["--target-line".to_string(), target_line]);
+    if let Some(target_branch) = object_text(payload, "target_line") {
+        if target_branch != "main" {
+            parts.extend(["--target-line".to_string(), target_branch]);
         }
     }
     for (flag, field) in [

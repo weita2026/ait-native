@@ -1,41 +1,41 @@
 use super::*;
 
-pub fn land_freshness_result(
-    target_line: &str,
+pub fn finish_freshness_result(
+    target_branch: &str,
     patchset: &JsonMap<String, JsonValue>,
-    target_line_head: Option<&str>,
+    target_branch_head: Option<&str>,
     alignment: Option<&JsonMap<String, JsonValue>>,
     checked_at: &str,
 ) -> JsonMap<String, JsonValue> {
-    let normalized_target = target_line_head
+    let normalized_target = target_branch_head
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned);
-    let expected_base_snapshot_id = patchset
+    let expected_base_commit_id = patchset
         .get("base_snapshot_id")
         .and_then(JsonValue::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned);
-    let revision_snapshot_id = patchset
+    let revision_commit_id = patchset
         .get("revision_snapshot_id")
         .and_then(JsonValue::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned);
 
-    let fallback_target_matches_revision_snapshot = normalized_target.as_deref().is_some()
-        && revision_snapshot_id.as_deref().is_some()
-        && normalized_target == revision_snapshot_id;
-    let target_matches_revision_snapshot = alignment_bool_or_fallback(
+    let fallback_target_matches_revision_commit = normalized_target.as_deref().is_some()
+        && revision_commit_id.as_deref().is_some()
+        && normalized_target == revision_commit_id;
+    let target_matches_revision_commit = alignment_bool_or_fallback(
         alignment,
         "target_matches_revision_snapshot",
-        fallback_target_matches_revision_snapshot,
+        fallback_target_matches_revision_commit,
     );
     let target_matches_revision_tree = alignment_bool_or_fallback(
         alignment,
         "target_matches_revision_tree",
-        target_matches_revision_snapshot,
+        target_matches_revision_commit,
     );
 
     let mut result = JsonMap::new();
@@ -45,7 +45,7 @@ pub fn land_freshness_result(
     );
     result.insert(
         "target_line".to_string(),
-        JsonValue::String(target_line.to_string()),
+        JsonValue::String(target_branch.to_string()),
     );
     result.insert(
         "target_line_head".to_string(),
@@ -56,14 +56,14 @@ pub fn land_freshness_result(
     );
     result.insert(
         "expected_base_snapshot_id".to_string(),
-        expected_base_snapshot_id
+        expected_base_commit_id
             .clone()
             .map(JsonValue::String)
             .unwrap_or(JsonValue::Null),
     );
     result.insert(
         "revision_snapshot_id".to_string(),
-        revision_snapshot_id
+        revision_commit_id
             .clone()
             .map(JsonValue::String)
             .unwrap_or(JsonValue::Null),
@@ -72,13 +72,13 @@ pub fn land_freshness_result(
         "base_is_fresh".to_string(),
         JsonValue::Bool(
             normalized_target.as_deref().is_some()
-                && expected_base_snapshot_id.as_deref().is_some()
-                && normalized_target == expected_base_snapshot_id,
+                && expected_base_commit_id.as_deref().is_some()
+                && normalized_target == expected_base_commit_id,
         ),
     );
     result.insert(
         "target_matches_revision_snapshot".to_string(),
-        JsonValue::Bool(target_matches_revision_snapshot),
+        JsonValue::Bool(target_matches_revision_commit),
     );
     result.insert(
         "target_matches_revision_tree".to_string(),
@@ -91,17 +91,17 @@ pub fn land_freshness_result(
     result
 }
 
-pub fn land_snapshot_alignment(
-    target_line_head: Option<&str>,
-    revision_snapshot_id: Option<&str>,
+pub fn finish_commit_alignment(
+    target_branch_head: Option<&str>,
+    revision_commit_id: Option<&str>,
     target_manifest_hash: Option<&str>,
     revision_manifest_hash: Option<&str>,
     target_root_tree_id: Option<&str>,
     revision_root_tree_id: Option<&str>,
 ) -> JsonMap<String, JsonValue> {
-    let normalized_target = normalize_optional_text(target_line_head);
-    let normalized_revision = normalize_optional_text(revision_snapshot_id);
-    let target_matches_revision_snapshot = normalized_target.as_deref().is_some()
+    let normalized_target = normalize_optional_text(target_branch_head);
+    let normalized_revision = normalize_optional_text(revision_commit_id);
+    let target_matches_revision_commit = normalized_target.as_deref().is_some()
         && normalized_revision.as_deref().is_some()
         && normalized_target == normalized_revision;
 
@@ -110,7 +110,7 @@ pub fn land_snapshot_alignment(
         normalized_revision_manifest_hash,
         normalized_target_root_tree_id,
         normalized_revision_root_tree_id,
-    ) = if target_matches_revision_snapshot {
+    ) = if target_matches_revision_commit {
         (None, None, None, None)
     } else {
         (
@@ -125,7 +125,7 @@ pub fn land_snapshot_alignment(
         && normalized_target_root_tree_id == normalized_revision_root_tree_id;
     let target_matches_revision_tree = normalized_target.as_deref().is_some()
         && normalized_revision.as_deref().is_some()
-        && (target_matches_revision_snapshot || root_trees_match);
+        && (target_matches_revision_commit || root_trees_match);
 
     JsonMap::from_iter([
         (
@@ -154,7 +154,7 @@ pub fn land_snapshot_alignment(
         ),
         (
             "target_matches_revision_snapshot".to_string(),
-            JsonValue::Bool(target_matches_revision_snapshot),
+            JsonValue::Bool(target_matches_revision_commit),
         ),
         (
             "target_matches_revision_tree".to_string(),

@@ -7,7 +7,7 @@
       "plane": "patchset",
       "default_blocking": true,
       "mode": "gate",
-      "purpose": "Run the bounded ait-server core/server library and seam contract gate before remote land; full workspace validation belongs to repo/all CI.",
+      "purpose": "Run the bounded ait-server core/server library and seam contract gate before remote finish; full workspace validation belongs to repo/all CI.",
       "runner": {
         "kind": "test_discovery_sharded",
         "adapter": "cargo",
@@ -30,19 +30,6 @@
           "--features",
           "ait-server-core/patch-ci-harness",
           "--message-format=json"
-        ],
-        "checks": [
-          {
-            "kind": "forbid_files",
-            "check_id": "no_python_boundary",
-            "file_name_suffix": ".py",
-            "exclude_dirs": [
-              ".git",
-              ".ait",
-              ".cargo",
-              "target"
-            ]
-          }
         ]
       },
       "artifacts": {

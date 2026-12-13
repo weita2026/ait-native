@@ -16,12 +16,12 @@ use std::sync::{Arc, Barrier};
 
 #[test]
 fn native_repository_pack_storage_projects_empty_and_committed_inventory() {
-    let db = native_line_binary_db("repository-pack-inventory");
+    let db = native_branch_binary_db("repository-pack-inventory");
     let service = BinaryDbNativeRepositoryService::new(db);
     let empty = service
         .create_repository(RepositoryCreateRequest {
             repo_name: "repo-bin".to_string(),
-            default_line: "main".to_string(),
+            default_branch: "main".to_string(),
             policy: json!({}),
             id_namespace_prefix: None,
         })
@@ -42,16 +42,16 @@ fn native_repository_pack_storage_projects_empty_and_committed_inventory() {
 }
 
 #[test]
-fn native_line_binary_db_list_get_update_and_close_without_postgres() {
-    let db = native_line_binary_db("line-crud");
-    seed_native_binary_snapshot(&db, "SNP-000000000001");
+fn native_branch_binary_db_list_get_update_and_close_without_postgres() {
+    let db = native_branch_binary_db("line-crud");
+    seed_native_binary_commit(&db, "SNP-000000000001");
     let authority_db = db.clone();
     let service = BinaryDbNativeRepositoryService::new(db);
 
     let repo = service
         .create_repository(RepositoryCreateRequest {
             repo_name: "repo-bin".to_string(),
-            default_line: "main".to_string(),
+            default_branch: "main".to_string(),
             policy: json!({}),
             id_namespace_prefix: None,
         })
@@ -60,12 +60,12 @@ fn native_line_binary_db_list_get_update_and_close_without_postgres() {
     assert_eq!(repo["pack_storage"]["zstd_only_verified"], true);
 
     let main = service
-        .update_line(
+        .update_branch(
             "repo-bin",
             "main",
-            LineUpdateRequest {
-                head_snapshot_id: Some("SNP-000000000001".to_string()),
-                expected_head_snapshot_id: None,
+            BranchUpdateRequest {
+                head_commit_id: Some("SNP-000000000001".to_string()),
+                expected_head_commit_id: None,
             },
         )
         .expect("main line should update");
@@ -75,10 +75,10 @@ fn native_line_binary_db_list_get_update_and_close_without_postgres() {
         "physical index zero is a valid Line identity"
     );
     service
-        .ensure_default_line()
+        .ensure_default_branch()
         .expect("repeated default-Line ensure should be idempotent");
     let preserved_main = service
-        .get_line("repo-bin", "main")
+        .get_branch("repo-bin", "main")
         .expect("existing main Line should remain readable");
     assert_eq!(
         preserved_main["head_snapshot_id"], "SNP-000000000001",
@@ -86,37 +86,37 @@ fn native_line_binary_db_list_get_update_and_close_without_postgres() {
     );
 
     let feature = service
-        .update_line(
+        .update_branch(
             "repo-bin",
             "feature/native-line",
-            LineUpdateRequest {
-                head_snapshot_id: Some("SNP-000000000001".to_string()),
-                expected_head_snapshot_id: None,
+            BranchUpdateRequest {
+                head_commit_id: Some("SNP-000000000001".to_string()),
+                expected_head_commit_id: None,
             },
         )
         .expect("feature line should create");
     assert_eq!(feature["line_name"], "feature/native-line");
     assert_eq!(feature["status"], "active");
     assert_eq!(feature["line_id"], "LNE-00000002");
-    let projected = service.list_lines("repo-bin").unwrap();
+    let projected = service.list_branches("repo-bin").unwrap();
     assert_eq!(projected[0]["line_id"], feature["line_id"]);
     assert_eq!(projected[1]["line_id"], main["line_id"]);
 
     let listed = service
-        .list_lines("repo-bin")
+        .list_branches("repo-bin")
         .expect("lines should list")
         .as_array()
         .expect("lines response should be an array")
         .iter()
-        .map(|line| line["line_name"].as_str().unwrap().to_string())
+        .map(|branch| branch["line_name"].as_str().unwrap().to_string())
         .collect::<Vec<_>>();
     assert_eq!(listed, vec!["feature/native-line", "main"]);
 
     let closed = service
-        .close_line(
+        .close_branch(
             "repo-bin",
             "feature/native-line",
-            LineCloseRequest {
+            BranchCloseRequest {
                 status: "archived".to_string(),
             },
         )
@@ -145,12 +145,12 @@ fn native_line_binary_db_list_get_update_and_close_without_postgres() {
     }
 
     let err = service
-        .update_line(
+        .update_branch(
             "repo-bin",
             "feature/native-line",
-            LineUpdateRequest {
-                head_snapshot_id: Some("SNP-000000000001".to_string()),
-                expected_head_snapshot_id: Some("SNP-000000000001".to_string()),
+            BranchUpdateRequest {
+                head_commit_id: Some("SNP-000000000001".to_string()),
+                expected_head_commit_id: Some("SNP-000000000001".to_string()),
             },
         )
         .expect_err("archived line should not move");
@@ -158,10 +158,10 @@ fn native_line_binary_db_list_get_update_and_close_without_postgres() {
     assert!(err.message.contains("archived"));
 
     let err = service
-        .close_line(
+        .close_branch(
             "repo-bin",
             "main",
-            LineCloseRequest {
+            BranchCloseRequest {
                 status: "archived".to_string(),
             },
         )
@@ -171,50 +171,50 @@ fn native_line_binary_db_list_get_update_and_close_without_postgres() {
 }
 
 #[test]
-fn native_line_binary_db_rejects_unknown_snapshot_and_stale_head() {
-    let db = native_line_binary_db("line-cas");
-    seed_native_binary_snapshot(&db, "SNP-000000000002");
-    seed_native_binary_snapshot(&db, "SNP-000000000003");
+fn native_branch_binary_db_rejects_unknown_commit_and_stale_head() {
+    let db = native_branch_binary_db("line-cas");
+    seed_native_binary_commit(&db, "SNP-000000000002");
+    seed_native_binary_commit(&db, "SNP-000000000003");
     let service = BinaryDbNativeRepositoryService::new(db);
     service
         .create_repository(RepositoryCreateRequest {
             repo_name: "repo-bin".to_string(),
-            default_line: "main".to_string(),
+            default_branch: "main".to_string(),
             policy: json!({}),
             id_namespace_prefix: None,
         })
         .expect("binary repository should be creatable");
 
     let missing = service
-        .update_line(
+        .update_branch(
             "repo-bin",
             "main",
-            LineUpdateRequest {
-                head_snapshot_id: Some("SNP-00000000FFFF".to_string()),
-                expected_head_snapshot_id: None,
+            BranchUpdateRequest {
+                head_commit_id: Some("SNP-00000000FFFF".to_string()),
+                expected_head_commit_id: None,
             },
         )
         .expect_err("unknown snapshot should fail closed");
     assert_eq!(missing.kind, NativeRepositoryErrorKind::NotFound);
 
     service
-        .update_line(
+        .update_branch(
             "repo-bin",
             "main",
-            LineUpdateRequest {
-                head_snapshot_id: Some("SNP-000000000002".to_string()),
-                expected_head_snapshot_id: None,
+            BranchUpdateRequest {
+                head_commit_id: Some("SNP-000000000002".to_string()),
+                expected_head_commit_id: None,
             },
         )
         .expect("main should move to first snapshot");
 
     let stale = service
-        .update_line(
+        .update_branch(
             "repo-bin",
             "main",
-            LineUpdateRequest {
-                head_snapshot_id: Some("SNP-000000000003".to_string()),
-                expected_head_snapshot_id: Some("SNP-00000000FFFE".to_string()),
+            BranchUpdateRequest {
+                head_commit_id: Some("SNP-000000000003".to_string()),
+                expected_head_commit_id: Some("SNP-00000000FFFE".to_string()),
             },
         )
         .expect_err("stale expected head should fail");
@@ -222,18 +222,18 @@ fn native_line_binary_db_rejects_unknown_snapshot_and_stale_head() {
     assert!(stale.message.contains("head advanced"));
     assert_eq!(
         service
-            .get_line("repo-bin", "main")
+            .get_branch("repo-bin", "main")
             .expect("line should remain on first snapshot")["head_snapshot_id"],
         "SNP-000000000002"
     );
 
     let denied = service
-        .update_line(
+        .update_branch(
             "repo-bin",
             "main",
-            LineUpdateRequest {
-                head_snapshot_id: Some("SNP-000000000003".to_string()),
-                expected_head_snapshot_id: Some("SNP-000000000002".to_string()),
+            BranchUpdateRequest {
+                head_commit_id: Some("SNP-000000000003".to_string()),
+                expected_head_commit_id: Some("SNP-000000000002".to_string()),
             },
         )
         .expect_err("matching expected head does not authorize public advancement");
@@ -242,12 +242,12 @@ fn native_line_binary_db_rejects_unknown_snapshot_and_stale_head() {
         .message
         .contains("GOVERNED_TARGET_LINE_REQUIRES_LAND"));
     assert_eq!(
-        service.get_line("repo-bin", "main").unwrap()["head_snapshot_id"],
+        service.get_branch("repo-bin", "main").unwrap()["head_snapshot_id"],
         "SNP-000000000002"
     );
 }
 
-fn public_line_authority_bytes(db: &FilesystemServerRemoteBinaryDb) -> BTreeMap<String, Vec<u8>> {
+fn public_branch_authority_bytes(db: &FilesystemServerRemoteBinaryDb) -> BTreeMap<String, Vec<u8>> {
     fs::read_dir(ServerRemoteBinaryDb::authority_root(db).as_path())
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -265,67 +265,67 @@ fn public_line_authority_bytes(db: &FilesystemServerRemoteBinaryDb) -> BTreeMap<
 }
 
 #[test]
-fn public_line_updates_reject_initialized_heads_for_all_names() {
-    let db = native_line_binary_db("public-line-authority");
-    seed_native_binary_snapshot(&db, "SNP-000000000002");
-    seed_native_binary_snapshot(&db, "SNP-000000000003");
+fn public_branch_updates_reject_initialized_heads_for_all_names() {
+    let db = native_branch_binary_db("public-line-authority");
+    seed_native_binary_commit(&db, "SNP-000000000002");
+    seed_native_binary_commit(&db, "SNP-000000000003");
     let service = BinaryDbNativeRepositoryService::new(db.clone());
     create_native_binary_repository(&service);
     for name in ["main", "branch-a", "feature/rt-0001"] {
         service
-            .update_line(
+            .update_branch(
                 "repo-bin",
                 name,
-                LineUpdateRequest {
-                    head_snapshot_id: None,
-                    expected_head_snapshot_id: None,
+                BranchUpdateRequest {
+                    head_commit_id: None,
+                    expected_head_commit_id: None,
                 },
             )
             .unwrap();
         service
-            .update_line(
+            .update_branch(
                 "repo-bin",
                 name,
-                LineUpdateRequest {
-                    head_snapshot_id: Some("SNP-000000000002".into()),
-                    expected_head_snapshot_id: None,
+                BranchUpdateRequest {
+                    head_commit_id: Some("SNP-000000000002".into()),
+                    expected_head_commit_id: None,
                 },
             )
             .unwrap();
-        let before = public_line_authority_bytes(&db);
+        let before = public_branch_authority_bytes(&db);
         let replay = service
-            .update_line(
+            .update_branch(
                 "repo-bin",
                 name,
-                LineUpdateRequest {
-                    head_snapshot_id: Some("SNP-000000000002".into()),
-                    expected_head_snapshot_id: Some("SNP-000000000002".into()),
+                BranchUpdateRequest {
+                    head_commit_id: Some("SNP-000000000002".into()),
+                    expected_head_commit_id: Some("SNP-000000000002".into()),
                 },
             )
             .unwrap();
         assert_eq!(replay["head_snapshot_id"], "SNP-000000000002");
-        assert_eq!(public_line_authority_bytes(&db), before);
+        assert_eq!(public_branch_authority_bytes(&db), before);
         for requested in [Some("SNP-000000000003".into()), None] {
             let error = service
-                .update_line(
+                .update_branch(
                     "repo-bin",
                     name,
-                    LineUpdateRequest {
-                        head_snapshot_id: requested,
-                        expected_head_snapshot_id: Some("SNP-000000000002".into()),
+                    BranchUpdateRequest {
+                        head_commit_id: requested,
+                        expected_head_commit_id: Some("SNP-000000000002".into()),
                     },
                 )
                 .unwrap_err();
             assert_eq!(error.kind, NativeRepositoryErrorKind::Conflict);
             assert!(error.message.contains("GOVERNED_TARGET_LINE_REQUIRES_LAND"));
-            assert_eq!(public_line_authority_bytes(&db), before);
+            assert_eq!(public_branch_authority_bytes(&db), before);
         }
     }
 }
 
 #[test]
-fn bulk_line_updates_reject_initialized_heads_before_ingesting_content() {
-    let db = native_line_binary_db("bulk-line-authority");
+fn bulk_branch_updates_reject_initialized_heads_before_ingesting_content() {
+    let db = native_branch_binary_db("bulk-line-authority");
     let service = BinaryDbNativeRepositoryService::new(db.clone());
     create_native_binary_repository(&service);
     let content = seed_native_binary_content(&service, "bulk-line-authority");
@@ -341,45 +341,45 @@ fn bulk_line_updates_reject_initialized_heads_before_ingesting_content() {
     baseline["snapshots"][0]["line_name"] = json!("main");
     service.commit_zstd_bulk("repo-bin", baseline).unwrap();
     service
-        .update_line(
+        .update_branch(
             "repo-bin",
             "branch-a",
-            LineUpdateRequest {
-                head_snapshot_id: Some("SNP-000000000002".into()),
-                expected_head_snapshot_id: None,
+            BranchUpdateRequest {
+                head_commit_id: Some("SNP-000000000002".into()),
+                expected_head_commit_id: None,
             },
         )
         .unwrap();
-    let before = public_line_authority_bytes(&db);
+    let before = public_branch_authority_bytes(&db);
     let error = service
         .commit_zstd_bulk("repo-bin", request.clone())
         .unwrap_err();
     assert_eq!(error.kind, NativeRepositoryErrorKind::Conflict);
     assert!(error.message.contains("GOVERNED_TARGET_LINE_REQUIRES_LAND"));
-    assert_eq!(public_line_authority_bytes(&db), before);
+    assert_eq!(public_branch_authority_bytes(&db), before);
     request["line_update"] = JsonValue::Null;
     assert_eq!(
         service.commit_zstd_bulk("repo-bin", request).unwrap()["upserted_snapshots"],
         1
     );
     assert_eq!(
-        service.get_line("repo-bin", "branch-a").unwrap()["head_snapshot_id"],
+        service.get_branch("repo-bin", "branch-a").unwrap()["head_snapshot_id"],
         "SNP-000000000002"
     );
 
-    let before = public_line_authority_bytes(&db);
+    let before = public_branch_authority_bytes(&db);
     service.commit_zstd_bulk("repo-bin", json!({"actor_key_index":0,"contract":"ait.remote_sync.zstd_bulk.commit.v1","line_update":{"line_name":"branch-a","head_snapshot_id":"SNP-000000000002"}})).unwrap();
-    assert_eq!(public_line_authority_bytes(&db), before);
+    assert_eq!(public_branch_authority_bytes(&db), before);
     service.commit_zstd_bulk("repo-bin", json!({"actor_key_index":0,"contract":"ait.remote_sync.zstd_bulk.commit.v1","line_update":{"line_name":"branch-b","head_snapshot_id":"SNP-000000000002"}})).unwrap();
     assert_eq!(
-        service.get_line("repo-bin", "branch-b").unwrap()["head_snapshot_id"],
+        service.get_branch("repo-bin", "branch-b").unwrap()["head_snapshot_id"],
         "SNP-000000000002"
     );
 }
 
 #[test]
-fn native_snapshot_binary_db_uses_schema_tree_entries_for_export_and_materialization() {
-    let db = native_line_binary_db("snapshot-json");
+fn native_commit_binary_db_uses_schema_tree_entries_for_export_and_materialization() {
+    let db = native_branch_binary_db("snapshot-json");
     let authority_db = db.clone();
     let service = BinaryDbNativeRepositoryService::new(db);
     create_native_binary_repository(&service);
@@ -418,10 +418,10 @@ fn native_snapshot_binary_db_uses_schema_tree_entries_for_export_and_materializa
     assert_eq!(committed["upserted_snapshots"], 1);
 
     let exists = service
-        .snapshot_existence(
+        .commit_existence(
             "repo-bin",
-            SnapshotExistsRequest {
-                snapshot_ids: vec![
+            CommitExistsRequest {
+                commit_ids: vec![
                     "SNP-000000000010".to_string(),
                     "SNP-00000000FFFF".to_string(),
                 ],
@@ -432,11 +432,7 @@ fn native_snapshot_binary_db_uses_schema_tree_entries_for_export_and_materializa
     assert_eq!(exists["missing"], json!(["SNP-00000000FFFF"]));
 
     let exported = service
-        .export_snapshot(
-            "repo-bin",
-            "SNP-000000000010",
-            SnapshotExportQuery::default(),
-        )
+        .export_commit("repo-bin", "SNP-000000000010", CommitExportQuery::default())
         .expect("metadata bundle should export");
     assert_eq!(exported["snapshot_id"], "SNP-000000000010");
     assert_eq!(exported["content_included"], false);
@@ -451,7 +447,7 @@ fn native_snapshot_binary_db_uses_schema_tree_entries_for_export_and_materializa
         fs::remove_dir_all(&destination).unwrap();
     }
     let materialized = service
-        .materialize_snapshot("repo-bin", "SNP-000000000010", &destination)
+        .materialize_commit("repo-bin", "SNP-000000000010", &destination)
         .expect("schema-defined snapshot should materialize");
     assert_eq!(materialized["file_count"], 1);
     assert_eq!(
@@ -489,7 +485,7 @@ fn native_snapshot_binary_db_uses_schema_tree_entries_for_export_and_materializa
 
 #[test]
 fn binary_zstd_import_manifest_expands_every_selected_tree_pack_member() {
-    let db = native_line_binary_db("zstd-reachable-closure");
+    let db = native_branch_binary_db("zstd-reachable-closure");
     let service = BinaryDbNativeRepositoryService::new(db);
     create_native_binary_repository(&service);
     let fixture_root = env::temp_dir().join(format!(
@@ -1052,7 +1048,7 @@ fn binary_zstd_import_manifest_expands_every_selected_tree_pack_member() {
 
 #[test]
 fn binary_zstd_pull_catalog_ignores_unreachable_physical_only_tree_pack() {
-    let db = native_line_binary_db("zstd-physical-only-tree-pack");
+    let db = native_branch_binary_db("zstd-physical-only-tree-pack");
     let authority_db = db.clone();
     let service = BinaryDbNativeRepositoryService::new(db);
     create_native_binary_repository(&service);
@@ -1218,7 +1214,7 @@ fn binary_zstd_pull_catalog_ignores_unreachable_physical_only_tree_pack() {
 }
 
 #[test]
-fn binary_zstd_pull_manifest_reads_snapshot_authority_once_for_a_long_chain() {
+fn binary_zstd_pull_manifest_reads_commit_authority_once_for_a_long_chain() {
     let root = env::temp_dir().join(format!(
         "ait-server-core-zstd-pull-snapshot-catalog-{}",
         std::process::id()
@@ -1252,7 +1248,7 @@ fn binary_zstd_pull_manifest_reads_snapshot_authority_once_for_a_long_chain() {
     create_native_binary_repository(&service);
     let content = seed_native_binary_content(&service, "zstd-pull-snapshot-catalog");
     let created_at = "2026-08-14T00:00:00Z";
-    let first_snapshot_id = "SNP-000000000001";
+    let first_commit_id = "SNP-000000000001";
     service
         .commit_zstd_bulk(
             "repo-bin",
@@ -1263,7 +1259,7 @@ fn binary_zstd_pull_manifest_reads_snapshot_authority_once_for_a_long_chain() {
                 "blob_locators": [],
                 "tree_locators": [],
                 "snapshots": [{
-                    "snapshot_id": first_snapshot_id,
+                    "snapshot_id": first_commit_id,
                     "repo_name": "repo-bin",
                     "line_name": "main",
                     "message": "catalog chain root",
@@ -1284,26 +1280,26 @@ fn binary_zstd_pull_manifest_reads_snapshot_authority_once_for_a_long_chain() {
         )
         .expect("pull catalog root snapshot should commit");
 
-    let snapshots =
+    let commits =
         ServerBinaryDbSnapshotStore::<_, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(db.clone());
     let read = BinaryDbReadTxn::new_bounded_for_scope(&db, BinaryDbReadScope::CONTENT);
-    let (_, template) = snapshots
-        .snapshot_by_id(&read, first_snapshot_id)
+    let (_, template) = commits
+        .snapshot_by_id(&read, first_commit_id)
         .expect("root snapshot lookup should succeed")
         .expect("root snapshot should exist");
     drop(read);
     let mut previous_index = 0_u32;
-    let mut head_snapshot_id = first_snapshot_id.to_string();
+    let mut head_commit_id = first_commit_id.to_string();
     for ordinal in 2_u32..=96 {
-        head_snapshot_id = format!("SNP-{ordinal:012X}");
+        head_commit_id = format!("SNP-{ordinal:012X}");
         let mut record = template.clone();
-        record.snapshot_hash48 = server_snapshot_hash48_from_id(&head_snapshot_id)
+        record.snapshot_hash48 = server_snapshot_hash48_from_id(&head_commit_id)
             .expect("chain snapshot ID should be canonical");
         record.parent_snapshot_index_plus1 = previous_index + 1;
         record.created_at_s += u64::from(ordinal);
-        previous_index = snapshots
+        previous_index = commits
             .append_snapshot(
-                &head_snapshot_id,
+                &head_commit_id,
                 record,
                 &ServerBinarySnapshotPayload {
                     line_name: "main".to_string(),
@@ -1319,17 +1315,17 @@ fn binary_zstd_pull_manifest_reads_snapshot_authority_once_for_a_long_chain() {
             "repo-bin",
             json!({
                 "contract": REMOTE_SYNC_ZSTD_PULL_MANIFEST_REQUEST_CONTRACT_V1,
-                "head_snapshot_id": head_snapshot_id,
+                "head_snapshot_id": head_commit_id,
                 "have_snapshot_ids": [],
             }),
         )
         .expect("long-chain pull manifest should build");
-    let snapshot_rows = manifest["snapshots"]
+    let commit_rows = manifest["snapshots"]
         .as_array()
         .expect("pull manifest snapshots should be an array");
-    assert_eq!(snapshot_rows.len(), 96);
-    assert_eq!(snapshot_rows[0]["snapshot_id"], first_snapshot_id);
-    assert_eq!(snapshot_rows[95]["snapshot_id"], head_snapshot_id);
+    assert_eq!(commit_rows.len(), 96);
+    assert_eq!(commit_rows[0]["snapshot_id"], first_commit_id);
+    assert_eq!(commit_rows[95]["snapshot_id"], head_commit_id);
 
     let events = db.file_store().events();
     let events = &events[event_offset..];
@@ -1351,29 +1347,29 @@ fn binary_zstd_pull_manifest_reads_snapshot_authority_once_for_a_long_chain() {
         0,
         "pull ancestry must not perform one full Snapshot ID index read per Snapshot"
     );
-    let maximum_linear_reads = snapshot_rows.len() * 2 + 12;
-    let snapshot_reads =
+    let maximum_linear_reads = commit_rows.len() * 2 + 12;
+    let commit_reads =
         operation_count(BinaryDbTestStorageOperation::ReadRange, SERVER_SNAPSHOT_BIN);
     let parent_edge_reads = operation_count(
         BinaryDbTestStorageOperation::ReadRange,
         SERVER_SNAPSHOT_PARENT_EDGE_BIN,
     );
     assert!(
-        snapshot_reads <= maximum_linear_reads,
-        "Snapshot fixed-authority reads must remain linear, got {snapshot_reads} for {} Snapshots",
-        snapshot_rows.len()
+        commit_reads <= maximum_linear_reads,
+        "Snapshot fixed-authority reads must remain linear, got {commit_reads} for {} Snapshots",
+        commit_rows.len()
     );
     assert!(
         parent_edge_reads <= maximum_linear_reads,
         "Snapshot parent-edge reads must remain linear, got {parent_edge_reads} for {} Snapshots",
-        snapshot_rows.len()
+        commit_rows.len()
     );
     for file_name in ["tree_pack.bin", "tree.bin"] {
         let reads = operation_count(BinaryDbTestStorageOperation::ReadRange, file_name);
         assert!(
             reads <= 8,
             "pull manifest must project {file_name} once per request, got {reads} fixed-authority reads for {} Snapshots",
-            snapshot_rows.len()
+            commit_rows.len()
         );
     }
 
@@ -1384,7 +1380,7 @@ fn binary_zstd_pull_manifest_reads_snapshot_authority_once_for_a_long_chain() {
             "repo-bin",
             json!({
                 "contract": REMOTE_SYNC_ZSTD_PULL_MANIFEST_REQUEST_CONTRACT_V1,
-                "head_snapshot_id": head_snapshot_id,
+                "head_snapshot_id": head_commit_id,
                 "have_snapshot_ids": [],
             }),
         )
@@ -1416,14 +1412,14 @@ fn binary_zstd_pull_manifest_reads_snapshot_authority_once_for_a_long_chain() {
         .map(|_| {
             let service = service.clone();
             let barrier = barrier.clone();
-            let head_snapshot_id = head_snapshot_id.clone();
+            let head_commit_id = head_commit_id.clone();
             std::thread::spawn(move || {
                 barrier.wait();
                 service.get_zstd_pull_manifest(
                     "repo-bin",
                     json!({
                         "contract": REMOTE_SYNC_ZSTD_PULL_MANIFEST_REQUEST_CONTRACT_V1,
-                        "head_snapshot_id": head_snapshot_id,
+                        "head_snapshot_id": head_commit_id,
                         "have_snapshot_ids": [],
                     }),
                 )
@@ -1446,7 +1442,7 @@ fn binary_zstd_pull_manifest_reads_snapshot_authority_once_for_a_long_chain() {
         "a concurrent cold miss must build exactly one shared catalog"
     );
 
-    let mutated_head_snapshot_id = "SNP-000000000061";
+    let mutated_head_commit_id = "SNP-000000000061";
     service
         .commit_zstd_bulk(
             "repo-bin",
@@ -1457,10 +1453,10 @@ fn binary_zstd_pull_manifest_reads_snapshot_authority_once_for_a_long_chain() {
                 "blob_locators": [],
                 "tree_locators": [],
                 "snapshots": [{
-                    "snapshot_id": mutated_head_snapshot_id,
+                    "snapshot_id": mutated_head_commit_id,
                     "repo_name": "repo-bin",
                     "line_name": "main",
-                    "parent_snapshot_id": head_snapshot_id,
+                    "parent_snapshot_id": head_commit_id,
                     "message": "catalog mutation",
                     "root_tree_pack_id": content.tree_pack_id,
                     "root_entry_ordinal": 0,
@@ -1483,7 +1479,7 @@ fn binary_zstd_pull_manifest_reads_snapshot_authority_once_for_a_long_chain() {
             "repo-bin",
             json!({
                 "contract": REMOTE_SYNC_ZSTD_PULL_MANIFEST_REQUEST_CONTRACT_V1,
-                "head_snapshot_id": mutated_head_snapshot_id,
+                "head_snapshot_id": mutated_head_commit_id,
                 "have_snapshot_ids": [],
             }),
         )
@@ -1491,7 +1487,7 @@ fn binary_zstd_pull_manifest_reads_snapshot_authority_once_for_a_long_chain() {
     assert_eq!(mutated_manifest["snapshots"].as_array().unwrap().len(), 97);
     assert_eq!(
         mutated_manifest["snapshots"][96]["snapshot_id"],
-        mutated_head_snapshot_id
+        mutated_head_commit_id
     );
     assert_eq!(
         service.zstd_pull_catalog_build_count_for_test(),
@@ -1512,7 +1508,7 @@ fn binary_zstd_pull_manifest_reads_snapshot_authority_once_for_a_long_chain() {
             "repo-bin",
             json!({
                 "contract": REMOTE_SYNC_ZSTD_PULL_MANIFEST_REQUEST_CONTRACT_V1,
-                "head_snapshot_id": mutated_head_snapshot_id,
+                "head_snapshot_id": mutated_head_commit_id,
                 "have_snapshot_ids": [],
             }),
         )
@@ -1525,7 +1521,7 @@ fn binary_zstd_pull_manifest_reads_snapshot_authority_once_for_a_long_chain() {
                 "repo-bin",
                 json!({
                     "contract": REMOTE_SYNC_ZSTD_PULL_MANIFEST_REQUEST_CONTRACT_V1,
-                    "head_snapshot_id": mutated_head_snapshot_id,
+                    "head_snapshot_id": mutated_head_commit_id,
                     "have_snapshot_ids": [],
                 }),
             )
@@ -1538,7 +1534,7 @@ fn binary_zstd_pull_manifest_reads_snapshot_authority_once_for_a_long_chain() {
 
 #[test]
 fn binary_content_pack_relocation_reuses_identical_ids_and_rejects_tree_collision() {
-    let db = native_line_binary_db("content-relocation");
+    let db = native_branch_binary_db("content-relocation");
     let authority_db = db.clone();
     let service = BinaryDbNativeRepositoryService::new(db);
     create_native_binary_repository(&service);
@@ -1791,7 +1787,7 @@ fn binary_content_pack_relocation_reuses_identical_ids_and_rejects_tree_collisio
 
 #[test]
 fn binary_content_tree_pack_derives_unselected_physical_member_from_pack_index() {
-    let db = native_line_binary_db("overlapping-tree-pack");
+    let db = native_branch_binary_db("overlapping-tree-pack");
     let authority_db = db.clone();
     let service = BinaryDbNativeRepositoryService::new(db);
     create_native_binary_repository(&service);
@@ -1990,7 +1986,7 @@ fn binary_content_tree_pack_derives_unselected_physical_member_from_pack_index()
 
 #[test]
 fn binary_content_object_pack_derives_unselected_physical_member_from_pack_index() {
-    let db = native_line_binary_db("overlapping-object-pack");
+    let db = native_branch_binary_db("overlapping-object-pack");
     let authority_db = db.clone();
     let service = BinaryDbNativeRepositoryService::new(db);
     create_native_binary_repository(&service);
@@ -2164,7 +2160,7 @@ fn binary_content_readers_accept_historical_chain_beyond_writer_depth() {
         DEFAULT_MAX_DELTA_CHAIN_DEPTH, MAX_DELTA_CHAIN_READ_DEPTH, PACK_FORMAT_ZSTD_CHUNKED_V1,
     };
 
-    let db = native_line_binary_db("historical-delta-read-depth");
+    let db = native_branch_binary_db("historical-delta-read-depth");
     let authority_db = db.clone();
     let service = BinaryDbNativeRepositoryService::new(db);
     create_native_binary_repository(&service);
@@ -2519,7 +2515,7 @@ fn same_textual_pack_id_is_repository_local_and_never_cross_resolved() {
 
 #[test]
 fn concurrent_same_repository_pack_id_never_overwrites_different_bytes() {
-    let db = native_line_binary_db("same-repo-pack-race");
+    let db = native_branch_binary_db("same-repo-pack-race");
     let service = BinaryDbNativeRepositoryService::new(db);
     create_native_binary_repository(&service);
 
@@ -2724,7 +2720,7 @@ fn write_staged_pack(upload: &mut NativeZstdPackUpload, bytes: &[u8]) -> (u64, S
 
 #[test]
 fn staged_pack_upload_publishes_idempotently_and_conflicts_without_full_file_materialization() {
-    let db = native_line_binary_db("staged-pack-publication");
+    let db = native_branch_binary_db("staged-pack-publication");
     let root = ServerRemoteBinaryDb::authority_root(&db)
         .as_path()
         .to_path_buf();
@@ -2785,7 +2781,7 @@ fn staged_pack_upload_publishes_idempotently_and_conflicts_without_full_file_mat
 
 #[test]
 fn invalid_and_abandoned_staged_pack_uploads_are_removed() {
-    let db = native_line_binary_db("staged-pack-cleanup");
+    let db = native_branch_binary_db("staged-pack-cleanup");
     let service = BinaryDbNativeRepositoryService::new(db);
     create_native_binary_repository(&service);
 

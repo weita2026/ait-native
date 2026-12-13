@@ -31,7 +31,7 @@ pub fn workflow_ready_tests_state(
     tests_state
 }
 
-pub fn workflow_landed_facts(state: &JsonValue) -> Result<JsonValue, String> {
+pub fn workflow_finished_facts(state: &JsonValue) -> Result<JsonValue, String> {
     let state = require_object(Some(state), "state")?;
     let change = payload_dict(state.get("change"));
     let task = payload_dict(state.get("task"));
@@ -76,7 +76,7 @@ pub fn workflow_landed_facts(state: &JsonValue) -> Result<JsonValue, String> {
     }))
 }
 
-pub fn workflow_land_full_facts(state: &JsonValue) -> Result<JsonValue, String> {
+pub fn workflow_task_finish_full_facts(state: &JsonValue) -> Result<JsonValue, String> {
     let state = require_object(Some(state), "state")?;
     let change = payload_dict(state.get("change"));
     let task = payload_dict(state.get("task"));
@@ -170,7 +170,7 @@ pub fn workflow_ready_facts(state: &JsonValue) -> Result<JsonValue, String> {
     }))
 }
 
-pub fn workflow_land_phase_facts(
+pub fn workflow_task_finish_phase_facts(
     state: &JsonValue,
     ready_state: &JsonValue,
 ) -> Result<JsonValue, String> {
@@ -261,3 +261,8 @@ fn require_object<'a>(
         _ => Err(format!("`{field_name}` must be an object.")),
     }
 }
+
+// Released Rust entry points retain the same operation.
+pub use workflow_finished_facts as workflow_landed_facts;
+pub use workflow_task_finish_full_facts as workflow_land_full_facts;
+pub use workflow_task_finish_phase_facts as workflow_land_phase_facts;

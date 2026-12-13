@@ -8,6 +8,11 @@ use crate::binary_db::{
     BinaryDbIndexAppender, BinaryDbReadTxn, BinaryDbWriteTxn, BinaryFileId, BinaryIndexId,
     BinaryPayloadFileId, PayloadRange, StorePath, StoreResult,
 };
+use crate::commit_json::CommitJson;
+use crate::commit_store::{
+    compatibility_parent_projections, validate_commit_parent_set, CommitParentLink,
+    CommitParentLinkPage, CommitRecord, CommitStore, CommitStoreResult,
+};
 use crate::content_store::{
     BlobRecord, BlobStore, ContentStoreResult, EnsureBlobInput, ObjectPackLocator,
     ObjectPackMemberRecord, ObjectPackRecord, ObjectPackStore, RecordObjectPackInput,
@@ -15,17 +20,12 @@ use crate::content_store::{
     TreeRecord, TreeStore,
 };
 use crate::line_binary_db::binary_line_name_at;
-use crate::local_snapshot::{
-    LocalSnapshotTreeReadStore, SnapshotFileRow, SnapshotPathBlobRow, SnapshotPathDelta,
-    SnapshotTreeRootLocator,
+use crate::local_commit::{
+    CommitFileRow, CommitPathBlobRow, CommitPathDelta, CommitTreeRootLocator,
+    LocalCommitTreeReadStore,
 };
-use crate::object_diff_ports::{BlobReader, SnapshotReader};
+use crate::object_diff_ports::{BlobReader, CommitReader};
 use crate::pack_substrate::TreePackEntryArchive;
-use crate::snapshot_json::SnapshotJson;
-use crate::snapshot_store::{
-    compatibility_parent_projections, validate_snapshot_parent_set, SnapshotParentLink,
-    SnapshotParentLinkPage, SnapshotRecord, SnapshotStore, SnapshotStoreResult,
-};
 
 use super::filters::{
     BinaryTreeRootLocator, BinaryTreeRootReadResolver, BinaryTreeRootResolver,
@@ -174,18 +174,18 @@ content_record_decoder!(
 );
 mod blob_surface;
 pub(crate) use blob_surface::BinaryBlobReadSession;
+mod commit_reader;
 mod index_lookup;
-mod local_snapshot_adapter;
+mod local_commit_adapter;
 mod pack_surface;
-mod snapshot_reader;
 mod snapshot_surface;
 mod tree_surface;
 
 use self::blob_surface::*;
+pub use self::commit_reader::*;
 use self::index_lookup::*;
-use self::local_snapshot_adapter::*;
+use self::local_commit_adapter::*;
 use self::pack_surface::*;
-pub use self::snapshot_reader::*;
 use self::snapshot_surface::*;
 pub use self::tree_surface::BinaryDbTreeReadCache;
 use self::tree_surface::*;

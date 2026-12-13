@@ -534,7 +534,7 @@ where
     let pack_seed = format!("{generation_key}|{root_tree_id}|{}", tree_ids.join("|"));
     let pack_id = format!(
         "TPK-{}",
-        &sha256_hex(pack_seed.as_bytes())[..12].to_ascii_uppercase()
+        sha256_hex(pack_seed.as_bytes())[..12].to_ascii_uppercase()
     );
     let pack_rel_path = default_tree_pack_relative_path(&pack_id);
     let pack_path = repo_root.join(&pack_rel_path);
@@ -735,7 +735,7 @@ pub(super) fn materialize_plan_sync_tree(
     )
     .map_err(String::from)?;
     let digest = sha256_hex(serialized_entries_json.as_bytes());
-    let tree_id = format!("TRE-{}", &digest[..20].to_ascii_uppercase());
+    let tree_id = format!("TRE-{}", digest[..20].to_ascii_uppercase());
     tree_rows
         .entry(tree_id.clone())
         .or_insert_with(|| json!({"tree_id": tree_id, "entry_count": serialized_entries.len()}));

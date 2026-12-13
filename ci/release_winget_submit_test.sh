@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# The pre-RC workflow calls this script directly and needs both suites.
+# Only the Native suite runner selects the submission-only lane.
+case "$#:${1-}" in
+  0:) run_pre_review=true ;;
+  1:--submit-only) run_pre_review=false ;;
+  *)
+    printf '%s\n' 'usage: release_winget_submit_test.sh [--submit-only]' >&2
+    exit 64
+    ;;
+esac
+
 repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 temporary_parent=$(CDPATH='' cd -- "${TMPDIR:-/tmp}" && pwd)
 temporary_root=$(mktemp -d "${temporary_parent}/ait-release-winget.XXXXXX")
@@ -371,5 +382,7 @@ if PATH="${temporary_root}/bin:${PATH}" node "${repo_root}/ci/release_winget_sub
   exit 1
 fi
 
-node "${repo_root}/ci/release_winget_pre_review_test.mjs"
+if [[ ${run_pre_review} == true ]]; then
+  node "${repo_root}/ci/release_winget_pre_review_test.mjs"
+fi
 printf 'release WinGet submission tests passed\n'

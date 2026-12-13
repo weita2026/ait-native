@@ -5,8 +5,8 @@ use crate::plan_preferences::{detect_language, PlanPreferences, DEFAULT_STYLE};
 use crate::runtime::{RepoBinaryDbStoreFactory, RepoRuntime, SNAPSHOT_BINARY_DB_WRITE_LAYOUT};
 use crate::task_worktree_layout::detect_init_task_worktree_defaults;
 use ait_core::binary_db::{AuthorityId, LocalStateScope};
+use ait_core::branch_store::BranchStore;
 use ait_core::json_support::{json, JsonMap, JsonValue};
-use ait_core::line_store::LineStore;
 use ait_core::policy::{
     parse_policy_yaml, POLICY_AUTHOR_CLASSES, POLICY_CONTENT_CLASSES, POLICY_REQUIREMENT_FLAGS,
 };
@@ -33,8 +33,8 @@ const WORKSPACE_IGNORE_TEMPLATE: &str = "\
 # local-output/
 # local-cache/
 # Do not broadly exclude source data, datasets, checkpoints or test fixtures.
-# New rules can exclude paths present in earlier commits from new commits;
-# they do not erase old history or delete working files.
+# New user ignore rules do not untrack files. Remove a tracked file explicitly
+# to record its deletion. Old commit history remains intact.
 ";
 const REPOSITORY_DIRECTORIES: &[&str] = &[
     "objects/manifests",
@@ -130,10 +130,17 @@ fn init_repo_impl(request: &InitRequest, scaffold_workspace: bool) -> Result<Jso
                     ait_dir.display()
                 ));
             }
-            if scaffold_workspace {
-                regular_file_state(&root.join(".aitignore"), "workspace ignore file")?;
-            }
+            let traces = scaffold_workspace
+                && (regular_file_state(&root.join(".aitignore"), "workspace ignore file")?
+                    || crate::agent_harness::has_managed_workflow_guidance(&root));
             initialize_fresh_repo(&root, &ait_dir, &validated)?;
+            if traces && ait_core::diagnostics::is_scoped() {
+                ait_core::native_diagnostic!(
+                    "warning",
+                    "init_history",
+                    "AIT workspace files were present without a .ait directory. This initialization starts a new history. If you intended to recover earlier commits, consult a retained repository or backup."
+                );
+            }
             if scaffold_workspace {
                 create_workspace_ignore_if_absent(&root)?;
             }
@@ -284,7 +291,7 @@ fn initialize_binary_db(
     );
     let lines = stores.lines();
     let now = now_string();
-    let existing_head = read_line_ref(ait_dir, default_line)?;
+    let existing_head = read_branch_ref(ait_dir, default_line)?;
     if lines.line_by_name(default_line)?.is_none() {
         lines.create_line(default_line, existing_head.as_deref(), &now)?;
     }
@@ -472,7 +479,7 @@ fn prepare_existing_init(
         prepare_existing_config(root, ait_dir, existing_config, existing_policy, request)?;
     let repo_name = required_config_text(&config, "repo_name")?;
     let default_line = required_config_text(&config, "default_line")?;
-    read_line_ref(ait_dir, &default_line)?;
+    read_branch_ref(ait_dir, &default_line)?;
     let binary_directory_missing = missing_directories.contains(&BINARY_DB_DIR);
     let line_missing = if binary_directory_missing {
         true
@@ -1116,15 +1123,15 @@ fn encode_ref_name(name: &str) -> String {
     out
 }
 
-fn line_ref_path(ait_dir: &Path, line_name: &str) -> PathBuf {
+fn branch_ref_path(ait_dir: &Path, line_name: &str) -> PathBuf {
     ait_dir
         .join("refs")
         .join("lines")
         .join(encode_ref_name(line_name))
 }
 
-fn read_line_ref(ait_dir: &Path, line_name: &str) -> Result<Option<String>, String> {
-    let path = line_ref_path(ait_dir, line_name);
+fn read_branch_ref(ait_dir: &Path, line_name: &str) -> Result<Option<String>, String> {
+    let path = branch_ref_path(ait_dir, line_name);
     if !regular_file_state(&path, "Line reference")? {
         return Ok(None);
     }

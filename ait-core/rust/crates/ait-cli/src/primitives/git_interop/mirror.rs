@@ -1223,7 +1223,7 @@ fn apply_inbound_deletions(repo: &RepoRuntime, states: &[MirrorRefState]) -> Res
                 )
             })?;
         } else {
-            super::super::line::line_delete_local_unlocked(repo, &state.ait_name, true)?;
+            super::super::branch::line_delete_local_unlocked(repo, &state.ait_name, true)?;
         }
     }
     Ok(())
@@ -1351,7 +1351,7 @@ mod tests {
         .expect("initialize AIT mirror source");
         fs::write(source.path().join("native.txt"), "mirror root\n").expect("write mirror content");
         let repo = RepoRuntime::discover_from_path(source.path()).expect("discover source");
-        let snapshot = crate::primitives::workspace::snapshot_create_in_current_workspace(
+        let snapshot = crate::primitives::workspace::commit_create_in_current_workspace(
             &repo,
             Some("mirror root"),
         )
@@ -1412,12 +1412,8 @@ mod tests {
         git_output(&target, &["fsck", "--full", "--no-dangling"]);
     }
 
-    #[test]
-    fn mirror_delete_process_child() {
-        let Some(root) = std::env::var_os("AIT_GIT_MIRROR_DELETE_TEST_ROOT") else {
-            return;
-        };
-        let root = PathBuf::from(root);
+    #[cfg(unix)]
+    fn run_mirror_delete_child(root: &Path) -> ! {
         let repo = RepoRuntime::discover_from_path(&root.join("ait")).unwrap();
         git_mirror(
             &repo,
@@ -1433,6 +1429,9 @@ mod tests {
     #[test]
     fn mirror_sigkill_deletion_and_full_set_checkpoint_replay_preserves_tag_slot() {
         use std::os::unix::process::ExitStatusExt;
+        if let Some(root) = std::env::var_os("AIT_GIT_MIRROR_DELETE_TEST_ROOT") {
+            run_mirror_delete_child(Path::new(&root));
+        }
         struct Child(std::process::Child);
         impl Drop for Child {
             fn drop(&mut self) {
@@ -1500,7 +1499,7 @@ mod tests {
                 Command::new(std::env::current_exe().unwrap())
                     .args([
                         "--exact",
-                        "primitives::git_interop::mirror::tests::mirror_delete_process_child",
+                        "primitives::git_interop::mirror::tests::mirror_sigkill_deletion_and_full_set_checkpoint_replay_preserves_tag_slot",
                         "--nocapture",
                     ])
                     .env("AIT_GIT_MIRROR_DELETE_TEST_ROOT", temp.path())

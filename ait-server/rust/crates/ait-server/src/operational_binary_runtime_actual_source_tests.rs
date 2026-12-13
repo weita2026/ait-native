@@ -287,15 +287,15 @@ fn actual_source_metadata_conversion_normal_startup_and_reopen() {
             fs::read(directory.join("task.bin")).unwrap(),
             expected_tasks[&entry.repository_index]
         );
-        let lands = rows(&directory, "land.bin", 48);
-        let actual = lands
+        let finishes = rows(&directory, "land.bin", 48);
+        let actual = finishes
             .iter()
             .filter(|row| row[0] & (LAND_TOMBSTONE | LAND_STATUS_MASK) == LAND_STATUS_SUCCEEDED)
             .map(|row| u32::from_le_bytes(row[4..8].try_into().unwrap()))
             .collect::<BTreeSet<_>>();
         totals[0] += rows(&directory, "change.bin", 68).len();
-        totals[1] += lands.len();
-        totals[2] += lands
+        totals[1] += finishes.len();
+        totals[2] += finishes
             .iter()
             .filter(|row| row[0] & LAND_TOMBSTONE != 0)
             .count();

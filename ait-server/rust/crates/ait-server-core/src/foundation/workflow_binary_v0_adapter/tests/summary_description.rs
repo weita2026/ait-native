@@ -30,7 +30,7 @@ fn files(db: &TestDb) -> BTreeMap<&'static str, Vec<u8>> {
 #[test]
 fn summary_publish_preserves_original_bytes_and_native_index() {
     let (db, store) = fixture("summary-original-bytes");
-    let original = "  Original 原始描述\n";
+    let original = include_str!("../../../../tests/fixtures/unicode/original-description.txt");
     let published = publish(&store, original).unwrap();
     assert_eq!(published["summary"], original);
     assert_eq!(published["patchset_index"], 0);
@@ -81,10 +81,11 @@ fn summary_publish_rejects_json_before_effects_including_candidate_retry() {
 fn legacy_summary_readback_recovers_text_without_rewriting_stored_envelope() {
     let (db, store) = fixture("summary-legacy-readback");
     publish(&store, "Initial description").unwrap();
+    let description = include_str!("../../../../tests/fixtures/unicode/actual-description.txt");
     for (envelope, expected) in [
         (
-            json!({"display_summary":"  Actual 原始說明\n","entries":[]}),
-            json!("  Actual 原始說明\n"),
+            json!({"display_summary":description,"entries":[]}),
+            json!(description),
         ),
         (
             json!({"display_summary":null,"entries":[]}),

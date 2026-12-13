@@ -437,10 +437,10 @@ fn parse_family_package_input(
     }
     let created_at = required_string_field(&build, "created_at")?;
     let epoch = created_at.parse::<u64>().map_err(|_| {
-        "Frozen family build created_at must be a decimal Unix-second Snapshot time.".to_string()
+        "Frozen family build created_at must be a decimal Unix-second Commit time.".to_string()
     })?;
     u32::try_from(epoch).map_err(|_| {
-        "Frozen family Snapshot time exceeds deterministic gzip timestamp range.".to_string()
+        "Frozen family Commit time exceeds deterministic gzip timestamp range.".to_string()
     })?;
     Ok(FamilyPackageInput {
         release_id: release_id.to_string(),
@@ -1683,7 +1683,7 @@ fn debian_copyright(
                 if snapshot != &component.source_snapshot || license != &component.license =>
             {
                 return Err(format!(
-                    "apt source repository {:?} has conflicting Snapshot or license authority.",
+                    "apt source repository {:?} has conflicting Commit or license authority.",
                     component.source_repository
                 ));
             }
@@ -1700,7 +1700,7 @@ fn debian_copyright(
             let component_source_url =
                 public_source_subtree_url(input, &component.source_repository)?;
             text.push_str(&format!(
-                "Files: usr/bin/{command}\nCopyright: 2026 Weita and contributors\nLicense: {}\nComment: Source: {component_source_url} ; AIT Snapshot: {}\n\n",
+                "Files: usr/bin/{command}\nCopyright: 2026 Weita and contributors\nLicense: {}\nComment: Source: {component_source_url} ; AIT Commit: {}\n\n",
                 component.license,
                 component.source_snapshot
             ));
@@ -1709,7 +1709,7 @@ fn debian_copyright(
     for (repository, (snapshot, license)) in &repositories {
         let repository_source_url = public_source_subtree_url(input, repository)?;
         text.push_str(&format!(
-            "Files: usr/share/doc/{package_name}/licenses/{repository}/*\nCopyright: 2026 Weita and contributors\nLicense: {license}\nComment: Exact upstream legal material from {repository_source_url} ; AIT Snapshot: {snapshot}\n\n"
+            "Files: usr/share/doc/{package_name}/licenses/{repository}/*\nCopyright: 2026 Weita and contributors\nLicense: {license}\nComment: Exact upstream legal material from {repository_source_url} ; AIT Commit: {snapshot}\n\n"
         ));
     }
     let mut package_owned_files = vec![

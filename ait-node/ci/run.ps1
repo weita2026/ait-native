@@ -107,6 +107,7 @@ try {
     }
     Invoke-NativeCommand -FilePath $node -ArgumentList @("scripts/native-build.mjs", "verify-source")
     Invoke-NativeCommand -FilePath $node -ArgumentList @("scripts/sync-manifests.mjs", "--check")
+    Invoke-NativeCommand -FilePath $node -ArgumentList @("scripts/generate-cli-frontend.mjs", "--check")
     Invoke-NativeCommand -FilePath $npm -ArgumentList @("run", "native:build")
     Invoke-NativeCommand -FilePath $npm -ArgumentList @("test")
     Invoke-NativeCommand -FilePath $npm -ArgumentList @("run", "check")

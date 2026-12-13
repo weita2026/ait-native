@@ -301,9 +301,6 @@ fn target(
     {
         return Err("Newton and Einstein retain their fixed responsibilities".into());
     }
-    if role_index == 2 && !registered(repo)? {
-        return Err("Reviewer is pending ait-server registration".into());
-    }
     let role = roles::load(repo, role_index)?;
     Ok((before, role))
 }
@@ -729,9 +726,6 @@ pub(super) fn verify_bound_caller(
     index: u32,
     agent: &Agent,
 ) -> Result<(), String> {
-    if agent.role == Some(2) && !registered(repo)? {
-        return Err("Reviewer is pending ait-server registration".into());
-    }
     let root = repo.authoritative_repo_root();
     if fs::read_to_string(host_path(&root, index)).ok().as_deref() != Some(&caller.host.scope()) {
         return Err("Original OpenCode caller host evidence is missing or stale".into());

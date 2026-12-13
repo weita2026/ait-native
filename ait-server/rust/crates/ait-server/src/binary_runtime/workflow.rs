@@ -1,6 +1,6 @@
 use super::repositories::RoutedBinaryNativeRepositoryService;
 use ait_server_core::foundation::server_workflow_store::{
-    ServerWorkflowAttestationStore, ServerWorkflowChangeStore, ServerWorkflowLandStore,
+    ServerWorkflowAttestationStore, ServerWorkflowChangeStore, ServerWorkflowFinishStore,
     ServerWorkflowPatchsetStore, ServerWorkflowPolicyStore, ServerWorkflowReviewStore,
     ServerWorkflowStore, ServerWorkflowTaskStore,
 };
@@ -200,10 +200,10 @@ impl ServerWorkflowTaskStore for RoutedBinaryWorkflowStore {
         &self,
         repo_name: &str,
         task_ref: &str,
-        target_line: &str,
+        target_branch: &str,
     ) -> Result<JsonValue, String> {
         let (repo_name, store) = self.store_for_repo(repo_name)?;
-        store.read_task_audit(&repo_name, task_ref, target_line)
+        store.read_task_audit(&repo_name, task_ref, target_branch)
     }
 }
 
@@ -334,17 +334,17 @@ impl ServerWorkflowPolicyStore for RoutedBinaryWorkflowStore {
     }
 }
 
-impl ServerWorkflowLandStore for RoutedBinaryWorkflowStore {
-    fn resolve_task_land_change_ref(&self, task_or_change_ref: &str) -> Result<String, String> {
+impl ServerWorkflowFinishStore for RoutedBinaryWorkflowStore {
+    fn resolve_task_finish_change_ref(&self, task_or_change_ref: &str) -> Result<String, String> {
         let store = if task_or_change_ref.contains("/C-") {
             self.store_for_change(task_or_change_ref)?
         } else {
             self.store_for_task(task_or_change_ref)?
         };
-        store.resolve_task_land_change_ref(task_or_change_ref)
+        store.resolve_task_finish_change_ref(task_or_change_ref)
     }
 
-    fn submit_task_land(
+    fn submit_task_finish(
         &self,
         task_or_change_ref: &str,
         payload: &JsonValue,
@@ -354,22 +354,26 @@ impl ServerWorkflowLandStore for RoutedBinaryWorkflowStore {
         } else {
             self.store_for_task(task_or_change_ref)?
         };
-        store.submit_task_land(task_or_change_ref, payload)
+        store.submit_task_finish(task_or_change_ref, payload)
     }
 
-    fn submit_land(&self, change_id: &str, payload: &JsonValue) -> Result<JsonValue, String> {
+    fn submit_finish(&self, change_id: &str, payload: &JsonValue) -> Result<JsonValue, String> {
         self.store_for_change(change_id)?
-            .submit_land(change_id, payload)
+            .submit_finish(change_id, payload)
     }
 
-    fn get_land(&self, repo_name: Option<&str>, submission_id: &str) -> Result<JsonValue, String> {
+    fn get_finish(
+        &self,
+        repo_name: Option<&str>,
+        submission_id: &str,
+    ) -> Result<JsonValue, String> {
         match repo_name {
             Some(repo_name) => {
                 let (repo_name, store) = self.store_for_repo(repo_name)?;
-                store.get_land(Some(&repo_name), submission_id)
+                store.get_finish(Some(&repo_name), submission_id)
             }
             None => self.search_json(&format!("land {submission_id}"), |store| {
-                store.get_land(None, submission_id)
+                store.get_finish(None, submission_id)
             }),
         }
     }

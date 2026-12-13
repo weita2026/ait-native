@@ -81,7 +81,7 @@ pub(super) fn convert_if_current(
             task: read_header("task.bin")?,
             change: read_header("change.bin")?,
             snapshot: read_header("snapshot.bin")?,
-            land: read_header("land.bin")?,
+            finish: read_header("land.bin")?,
         };
         let this = if workflow_profile == Some(WorkflowProfile::Legacy) {
             if headers
@@ -91,7 +91,7 @@ pub(super) fn convert_if_current(
                     task: 1,
                     change: 1,
                     snapshot: 1,
-                    land: 1,
+                    finish: 1,
                 })
             {
                 return Err(

@@ -159,7 +159,7 @@ mod tests {
                 idempotency_key: action.into(), actor_key_index: actor-1,
                 expected_identity: PackageExpectedIdentity {
                     repository_index: 0, package_hash: "00".repeat(32), worker_job_index: 0,
-                    base_snapshot_id: "SNP-000000000001".into(), revision_snapshot_id: "SNP-000000000002".into(),
+                    base_commit_id: "SNP-000000000001".into(), revision_commit_id: "SNP-000000000002".into(),
                 },
                 payload: json!({"reviewer":reviewer,"reviewer_kind":kind,"action":action,"blocking":blocking}).as_object().unwrap().clone(),
             }, actor_index_plus1: actor, recorded_at_s: 1,

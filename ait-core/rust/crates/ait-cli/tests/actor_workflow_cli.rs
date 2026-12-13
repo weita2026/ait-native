@@ -19,6 +19,26 @@ use tiny_http::{Response, Server};
 
 type RecordedRequests = Arc<Mutex<Vec<(String, String, Value)>>>;
 
+fn legacy_handshake() -> Value {
+    json!({
+        "ready": true,
+        "authority_backend": "binary_v0",
+        "repository_identity": "repository_index",
+        "contract_version": "ait.agent_server_protocol.v2",
+        "package_version": "1.2.3",
+        "operational_capabilities": {
+            "contract": ait_core::server_operational::SERVER_OPERATIONAL_CAPABILITY_CONTRACT,
+        },
+    })
+}
+
+fn request_paths(requests: &[(String, String, Value)]) -> Vec<(&str, &str)> {
+    requests
+        .iter()
+        .map(|(method, path, _)| (method.as_str(), path.as_str()))
+        .collect()
+}
+
 struct Fixture {
     url: String,
     requests: RecordedRequests,
@@ -57,6 +77,7 @@ impl Fixture {
                     "repository_name":"Exact remote authority", "namespace":"R",
                     "policy_flags":17, "tombstoned":false});
                 let (status, payload) = match (method.as_str(), path.as_str()) {
+                    ("GET", "/v1/handshake") => (200, legacy_handshake()),
                     ("GET", "/v1/native/repository-authorities/7") => {
                         (200, json!({"repository":repository}))
                     }
@@ -164,6 +185,20 @@ fn cli_resolves_each_configured_actor_and_preserves_change_readback() {
         );
     }
     let recorded = server.requests.lock().unwrap();
+    assert_eq!(
+        request_paths(&recorded),
+        [
+            ("GET", "/v1/handshake"),
+            ("GET", "/v1/native/repository-authorities/7"),
+            ("GET", "/v1/handshake"),
+            ("POST", "/v1/native/repository-authorities"),
+            (
+                "POST",
+                "/v1/native/repository-authorities/7/changes/RT-1%2FC-01:close",
+            ),
+        ]
+        .repeat(2)
+    );
     let requests = recorded
         .iter()
         .filter(|(method, path, _)| {
@@ -202,12 +237,22 @@ fn cli_missing_identity_keeps_reads_available_and_blocks_mutation_before_http() 
         .map(result_reader::data)
         .unwrap()["actor_key_index"]
         .is_null());
+    let read_requests = server.requests.lock().unwrap().clone();
+    assert_eq!(
+        request_paths(&read_requests),
+        [
+            ("GET", "/v1/handshake"),
+            (
+                "GET",
+                "/v1/native/repository-authorities/7/changes/RT-1%2FC-01",
+            ),
+        ]
+    );
     let result = run(repo.path(), "close");
     assert!(!result.status.success());
     assert!(result_reader::error_text(&result).contains("user_name"));
     let requests = server.requests.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].0, "GET");
+    assert_eq!(*requests, read_requests);
 }
 
 #[test]
@@ -217,5 +262,14 @@ fn cli_rejects_registration_actor_overflow_before_domain_mutation() {
     let result = run(repo.path(), "close");
     assert!(!result.status.success());
     assert!(result_reader::error_text(&result).contains("plus-one bounds"));
-    assert_eq!(server.requests.lock().unwrap().len(), 2);
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(
+        request_paths(&requests),
+        [
+            ("GET", "/v1/handshake"),
+            ("GET", "/v1/native/repository-authorities/7"),
+            ("GET", "/v1/handshake"),
+            ("POST", "/v1/native/repository-authorities"),
+        ]
+    );
 }

@@ -1302,7 +1302,7 @@ mod tests {
             )))
         }
 
-        fn validate_snapshot_index(&self, snapshot_index: u32) -> StoreResult<()> {
+        fn validate_commit_index(&self, snapshot_index: u32) -> StoreResult<()> {
             Err(invalid(format!(
                 "unexpected test Snapshot index {snapshot_index}"
             )))
@@ -1406,9 +1406,9 @@ mod tests {
             },
             Sha256::digest(b"sealed package").into(),
             PreparedCiTarget {
-                target_line: "main".into(),
-                base_snapshot_id: "SNP-000000000001".into(),
-                revision_snapshot_id: "SNP-000000000002".into(),
+                target_branch: "main".into(),
+                base_commit_id: "SNP-000000000001".into(),
+                revision_commit_id: "SNP-000000000002".into(),
             },
         )
         .unwrap();

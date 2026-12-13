@@ -178,7 +178,7 @@ pub fn task_workflow_snapshot_diff(
         options.include_text.unwrap_or(false),
         native_count(
             options.max_bytes,
-            ait_core::object_diff::DEFAULT_SNAPSHOT_DIFF_MAX_BYTES,
+            ait_core::object_diff::DEFAULT_COMMIT_DIFF_MAX_BYTES,
             "max_bytes",
         )?,
     )
@@ -207,7 +207,7 @@ pub fn snapshot_diff(
         options.include_text.unwrap_or(false),
         native_count(
             options.max_bytes,
-            ait_core::object_diff::DEFAULT_SNAPSHOT_DIFF_MAX_BYTES,
+            ait_core::object_diff::DEFAULT_COMMIT_DIFF_MAX_BYTES,
             "max_bytes",
         )?,
     )

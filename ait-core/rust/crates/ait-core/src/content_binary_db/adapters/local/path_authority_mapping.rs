@@ -86,7 +86,7 @@ impl<const WRITE_LAYOUT: u32> LocalContentBinaryDb<WRITE_LAYOUT> {
     ) -> Result<JsonValue, String> {
         let snapshot_reader =
             BinaryDbSnapshotReader::with_root_resolver(self.trees.clone(), self.snapshots.clone());
-        crate::object_diff::snapshot_diff_from_readers(
+        crate::object_diff::commit_diff_from_readers(
             &snapshot_reader,
             Some(&self.blobs),
             Some(old_snapshot_id),
@@ -97,7 +97,7 @@ impl<const WRITE_LAYOUT: u32> LocalContentBinaryDb<WRITE_LAYOUT> {
     }
 }
 
-pub(super) fn snapshot_file_entry_json(entry: &SnapshotFileEntry) -> JsonValue {
+pub(super) fn commit_file_entry_json(entry: &CommitFileEntry) -> JsonValue {
     json!({
         "path": entry.path,
         "blob_id": entry.blob_id,

@@ -8,7 +8,9 @@ import { runInNewContext } from "node:vm";
 
 import { runTerminal as runFrontend, terminalExitCode, reportTerminalError, emitCliCompletion } from "../src/terminal.js";
 import { NativeResolutionError } from "../src/errors.js";
+import { PACKAGE_VERSION } from "../src/contract.js";
 import { terminalHelp, terminalHelpPaths } from "../src/terminal-help.js";
+import { PARSER_COMMANDS, SCALAR_ARGUMENTS, COMMAND_SYNTAX } from "../src/terminal-generated.js";
 import { NativeRuntime, cliAddonExports, readCliCapture } from "../src/index.js";
 import { loadCliMetadata, validateCliMetadata, cliCommandDescriptor, cliCanonicalPath, cliHelpCompletion, cliVersionCompletion, cliUsageCompletion } from "../src/cli-metadata.js";
 
@@ -364,17 +366,19 @@ const nativeCommands = loadCliMetadata().commands.filter((row) => row.facade?.av
 test("the actual JavaScript parser inventory classifies every Core path and retained option", () => {
   const source = readFileSync(new URL("../src/terminal.js", import.meta.url), "utf8")
     .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
-  const { commands, aliases } = runInNewContext(`${source}\n({ commands: COMMANDS, aliases: PUBLIC_OPTION_INPUTS })`, {}, { timeout: 1000 });
-  const internalPath = ({ path: [program, head, ...rest] }) => [
-    head === "branch" ? "line" : head === "commit" && rest.length ? "snapshot" : head, ...rest,
-  ].join(" ");
+  const { commands, syntax } = runInNewContext(`${source}\n({ commands: COMMANDS, syntax: COMMAND_SYNTAX })`, { PARSER_COMMANDS, SCALAR_ARGUMENTS, COMMAND_SYNTAX }, { timeout: 1000 });
+  const internalPath = ({ path: [program, ...rest] }) => rest.join(" ");
   const leaves = loadCliMetadata().commands.filter((row) => row.facade);
   assert.deepEqual(Object.keys(commands).sort(), [...new Set(leaves.map(internalPath))].sort());
   for (const row of nativeCommands) {
     const name = internalPath(row);
-    const expected = row.args.filter((arg) => arg.long && !["Help", "Version"].includes(arg.action)).map((arg) => aliases[name]?.[arg.long] ?? arg.long);
+    const expected = row.args.filter((arg) => arg.long && !["Help", "Version"].includes(arg.action)).map((arg) => arg.long);
     assert.deepEqual(Object.keys(commands[name].options).sort(), expected.sort(), name);
     assert.equal(commands[name].positional.length, row.args.filter((arg) => arg.index).length, name);
+    if (["branch", "commit"].includes(row.path[1])) {
+      assert.deepEqual(Array.from(syntax[name].groups, (group) => group.key.slice(1)).sort(),
+        row.groups.map((group) => group.id).sort(), `${name}: diagnostic groups`);
+    }
   }
 });
 
@@ -444,7 +448,7 @@ test("removed flags require explicit literal values and remain positional values
   for (const flag of ["--json", "--full", "--include-text"]) {
     for (const tail of [[`--message=${flag}`], [`-m${flag}`]]) {
       let received;
-      runTerminal(["snapshot", "create", "LNT-0007", ...tail], {
+      runTerminal(["commit", "LNT-0007", ...tail], {
         runtime: { cliCommitCreate(...parameters) { received = parameters; return completion("commit.create"); } }, write: () => {},
       });
       assert.equal(received[1].message, flag);
@@ -456,7 +460,7 @@ test("removed flags require explicit literal values and remain positional values
       assert.equal(result.data.operation_started, false);
     }
     let received;
-    runTerminal(["snapshot", "show", "--", flag], { runtime: {
+    runTerminal(["commit", "show", "--", flag], { runtime: {
       cliCommitShow(...parameters) { received = parameters; return completion("commit.show"); },
     }, write: () => {} });
     assert.equal(received[1].commit_id, flag);
@@ -568,8 +572,8 @@ test("boolean values and duplicate options preserve Core structured arguments", 
   }
 });
 
-test("canonical and compatibility branch names share native explicit help paths", () => {
-  for (const name of ["branch", "line"]) {
+test("canonical branch commands preserve native explicit help paths", () => {
+  for (const name of ["branch"]) {
     for (const [tail, target] of [
       [["help", "help"], ["branch"]], [["help", "list"], ["branch", "list"]],
     ]) {
@@ -617,7 +621,7 @@ test("workflow ready keeps summary optional and delegates fresh publication and 
   for (const entry of cases) {
     const native = completion("workflow.ready", {}, entry.exit, entry.outcome);
     if (entry.outcome === "error") native.result.error = { code: "native.operation_failed", message: "Native description validation refused publication." };
-    const args = ["workflow", "ready", "LNT-0007", ...(entry.apply ? ["--apply", "--snapshot-message", "Never use this as the description"] : []),
+    const args = ["workflow", "ready", "LNT-0007", ...(entry.apply ? ["--apply", "--commit-message", "Never use this as the description"] : []),
       ...(entry.expected ? ["--expected-identity", entry.expected] : []),
       ...(entry.summary !== undefined ? ["--summary", entry.summary] : [])];
     let calls = 0;
@@ -639,17 +643,17 @@ test("workflow ready keeps summary optional and delegates fresh publication and 
   }
 });
 
-test("Snapshot diff forwards its independent byte bound and Snapshot show has no presentation parameter", () => {
+test("Commit diff forwards its independent byte bound and Commit show has no presentation parameter", () => {
   for (const bound of [undefined, "128000", "18446744073709551615"]) {
     let received;
-    runTerminal(["snapshot", "diff", "SNP-OLD", "SNP-NEW", ...(bound ? ["--max-bytes", bound] : [])], {
+    runTerminal(["commit", "diff", "SNP-OLD", "SNP-NEW", ...(bound ? ["--max-bytes", bound] : [])], {
       runtime: { cliCommitDiff(...parameters) { received = parameters; return completion("commit.diff", { files: [{ path: "a", diff: "-old\n+new\n" }] }); } }, write: () => {},
     });
     assert.deepEqual(received.slice(1), [{ old_commit_id: "SNP-OLD", new_commit_id: "SNP-NEW", max_bytes: bound ? BigInt(bound) > BigInt(Number.MAX_SAFE_INTEGER) ? BigInt(bound) : Number(bound) : undefined }]);
   }
   for (const tail of [[], ["--files"]]) {
     let received;
-    runTerminal(["snapshot", "show", "SNP-EXACT", ...tail], { runtime: {
+    runTerminal(["commit", "show", "SNP-EXACT", ...tail], { runtime: {
       cliCommitShow(...parameters) { received = parameters; return completion("commit.show"); },
     }, write: () => {} });
     assert.equal(received.length, 2);
@@ -669,8 +673,8 @@ test("Task admission delegates an omitted target to native main", () => {
   assert.equal(Object.hasOwn(received[1], "target_branch"), false);
 });
 
-test("Task admission passes explicit canonical and legacy branch options once without changing their value", () => {
-  for (const flag of ["--target-branch", "--target-line"]) {
+test("Task admission passes the canonical branch option once without changing its value", () => {
+  for (const flag of ["--target-branch"]) {
     const calls = [];
     const exportName = "cliTaskStart";
     runTerminal(["task", "start", "--title", "literal snapshot line", "--intent", "Bind the branch", flag, "snapshot-line"], {
@@ -687,6 +691,75 @@ test("Task admission passes explicit canonical and legacy branch options once wi
     const declaration = Object.values(loadCliMetadata().native_requests.napi).find((entry) => entry.export === exportName);
     assertRequestSchema({ root: calls[0][0], request: calls[0][1] }, declaration.request_schema, exportName);
   }
+});
+
+test("retired VCS options reject before native entry and canonical options retain their values", () => {
+  const commit = "CMT-0123456789AB";
+  const cases = [
+    [["pull"], [], "line", "branch", "topic", "pull", "branch_name"],
+    [["push"], [], "line", "branch", "topic", "push", "branch_name"],
+    [["blame"], ["file.txt"], "snapshot", "commit", commit, "blame", "commit_id"],
+    [["branch", "create"], ["topic"], "from-snapshot", "from-commit", commit, "branch.create", "from_commit_id"],
+    [["workflow", "ready"], ["LNT-7", "--apply"], "snapshot-message", "commit-message", "Message", "workflow.ready", "commit_message"],
+    [["task", "start"], ["--title", "Work", "--intent", "Scope"], "target-line", "target-branch", "topic", "task.start", "target_branch"],
+    [["change", "create"], ["LNT-7", "--title", "Change"], "base-line", "base-branch", "topic", "change.create", "base_branch"],
+    [["change", "create"], ["LNT-7", "--title", "Change"], "fork-snapshot", "fork-commit", commit, "change.create", "fork_commit_id"],
+    [["worktree", "status"], [], "snapshot", "commit", commit, "worktree.status", "commit_id"],
+    [["worktree", "status"], [], "line", "branch", "topic", "worktree.status", "branch_name"],
+    [["worktree", "restore"], [], "snapshot", "commit", commit, "worktree.restore", "commit_id"],
+    [["worktree", "restore"], [], "line", "branch", "topic", "worktree.restore", "branch_name"],
+    [["worktree", "sync"], [], "line", "branch", "topic", "worktree.sync", "branch_name"],
+    [["tag", "create"], ["v-test", "--message", "Tag"], "snapshot", "commit", commit, "tag.create", "commit_id"],
+    [["release", "adapter", "check"], ["--version", PACKAGE_VERSION], "line", "branch", "topic", "release.adapter.check", "lineName", 2],
+    [["release", "adapter", "build"], ["--version", PACKAGE_VERSION], "line", "branch", "topic", "release.adapter.build", "lineName", 2],
+    [["release", "candidate", "create"], ["--version", PACKAGE_VERSION], "line", "branch", "topic", "release.candidate.create", "lineName", 2],
+  ];
+  for (const [path, required, retired, canonical, value, operation, field, requestIndex = 1] of cases) {
+    const calls = [];
+    const runtime = new Proxy({}, { get(_target, key) {
+      if (typeof key === "string" && key.startsWith("cli")) return (...parameters) => {
+        calls.push({ key, parameters });
+        return completion(operation);
+      };
+      return undefined;
+    } });
+    for (const option of [[`--${retired}`, value], [`--${retired}=${value}`]]) {
+      const rejected = usage([...path, ...required, ...option], runtime);
+      assert.equal(rejected.exit, 2);
+      assert.equal(rejected.result.error.details.kind, "unknown_option");
+      assert.equal(rejected.result.error.details.argument, `--${retired}`);
+      assert.equal(rejected.result.data.operation_started, false);
+      assert.deepEqual(calls, [], [...path, ...option].join(" "));
+    }
+    runTerminal([...path, ...required, `--${canonical}`, value], { runtime, write: () => {} });
+    assert.equal(calls.length, 1, [...path, canonical].join(" "));
+    assert.equal(calls[0].parameters[requestIndex][field], value, `${operation}: ${field}`);
+  }
+});
+
+test("canonical Commit and Branch entrypoints retain file-line selectors and literal option text", () => {
+  for (const legacy of ["snapshot", "line"]) {
+    for (const tail of [[], ["list"], ["--help"]]) {
+      const rejected = usage([legacy, ...tail]);
+      assert.equal(rejected.exit, 2);
+      assert.equal(rejected.result.error.details.kind, "unknown_command");
+      assert.equal(rejected.result.data.operation_started, false);
+    }
+  }
+  let request;
+  runTerminal(["blame", "file.txt", "--line", "7"], { runtime: {
+    cliBlame(_root, value) { request = value; return completion("blame"); },
+  }, write: () => {} });
+  assert.equal(request.line, 7);
+  runTerminal(["commit", "restore-lines", "SNP-0123456789AB", "file.txt", "--line", "7"], { runtime: {
+    cliCommitRestoreLines(_root, value) { request = value; return completion("commit.restore-lines"); },
+  }, write: () => {} });
+  assert.equal(request.line, 7);
+  assert.equal(request.commit_id, "SNP-0123456789AB");
+  runTerminal(["blame", "--", "--snapshot"], { runtime: {
+    cliBlame(_root, value) { request = value; return completion("blame"); },
+  }, write: () => {} });
+  assert.equal(request.path, "--snapshot");
 });
 
 test("task Quick is absent from live help and rejects before native entry", () => {
@@ -765,9 +838,9 @@ test("industry selection forwards signed native integers and leaves profile vali
   assert.equal(key, "industry");
 });
 
-test("semantic all selectors retain their scope and aliases retain canonical native dispatch", () => {
+test("semantic all selectors and exact Change references retain canonical native dispatch", () => {
   for (const [path, facade, operation] of [[["task", "list"], "cliTaskList", "task.list"], [["change", "list"], "cliChangeList", "change.list"],
-    [["snapshot", "list"], "cliCommitList", "commit.list"], [["branch", "list"], "cliBranchList", "branch.list"]]) {
+    [["commit", "list"], "cliCommitList", "commit.list"], [["branch", "list"], "cliBranchList", "branch.list"]]) {
     for (const all of [false, true]) {
       let received;
       runTerminal([...path, ...(all ? ["--all"] : [])], { runtime: {
@@ -776,7 +849,7 @@ test("semantic all selectors retain their scope and aliases retain canonical nat
       assert.equal(received[1].all ?? false, all);
     }
   }
-  for (const path of [["snapshot", "create"], ["commit"]]) {
+  for (const path of [["commit"]]) {
     let received;
     runTerminal([...path, "LNT-0007/C-01", "--resume", "SNP-EXACT"], { runtime: {
       cliCommitCreate(...parameters) { received = parameters; return completion("commit.create"); },
@@ -839,22 +912,16 @@ test("CLI diagnostics use public commit and branch labels while preserving file-
   for (const [args, expected] of [
     [["pull", "--branch"], "--branch <BRANCH>"],
     [["push", "--branch"], "--branch <BRANCH>"],
-    [["pull", "--line"], "--branch <BRANCH>"],
-    [["push", "--line"], "--branch <BRANCH>"],
     [["release", "adapter", "check", "--branch"], "--branch <BRANCH_NAME>"],
     [["release", "adapter", "build", "--branch"], "--branch <BRANCH_NAME>"],
     [["release", "candidate", "create", "--branch"], "--branch <BRANCH_NAME>"],
-    [["release", "adapter", "check", "--line"], "--branch <BRANCH_NAME>"],
-    [["release", "adapter", "build", "--line"], "--branch <BRANCH_NAME>"],
-    [["release", "candidate", "create", "--line"], "--branch <BRANCH_NAME>"],
     [["commit", "replay", "CMT-0123456789AB", "--onto"], "--onto <BRANCH>"],
-    [["snapshot", "replay", "CMT-0123456789AB", "--onto"], "--onto <BRANCH>"],
     [["change", "replay", "LNT-1", "--onto"], "--onto <BRANCH>"],
     [["worktree", "rebase", "--onto"], "--onto <BRANCH_NAME>"],
-    [["blame", "file.txt", "--snapshot"], "--commit <COMMIT_ID>"],
+    [["blame", "file.txt", "--commit"], "--commit <COMMIT_ID>"],
     [["blame", "file.txt", "--via-parent"], "--via-parent <VIA_PARENT_COMMIT_ID>"],
-    [["workflow", "ready", "LNT-1", "--snapshot-message"], "--commit-message <COMMIT_MESSAGE>"],
-    [["snapshot", "restore-lines", "CMT-0123456789AB", "file.txt", "--line", "zero"], "--line <LINE>"],
+    [["workflow", "ready", "LNT-1", "--commit-message"], "--commit-message <COMMIT_MESSAGE>"],
+    [["commit", "restore-lines", "CMT-0123456789AB", "file.txt", "--line", "zero"], "--line <LINE>"],
     [["spanshot"], "unrecognized subcommand 'spanshot'"],
     [["land", "LNT-1"], "unrecognized subcommand 'land'"],
   ]) {
@@ -878,7 +945,7 @@ test("bootstrap failures preserve pre-entry versus uncertain entry and redact cr
 });
 
 test("a failed output write retains its native completion and emits no replacement stdout", () => {
-  const native = completion("task.finish", { accepted: true, result_snapshot_id: "SNP-ACCEPTED" });
+  const native = completion("task.finish", { accepted: true, result_commit_id: "CMT-ACCEPTED" });
   let received;
   assert.throws(() => runTerminal(["task", "finish", "LNT-0007"], { runtime: { cliTaskFinish: () => native },
     write() { throw new Error("EPIPE"); },
@@ -932,20 +999,20 @@ test("unknown flags and invalid terminal values do not reach native code", () =>
   }
 });
 
-test("Task and snapshot syntax conflicts fail before mutation", () => {
+test("Task and commit syntax conflicts fail before mutation", () => {
   for (const args of [
     ["task", "start", "--title", "work", "--from", "card.md#ref", "--intent", "repair"],
     ["task", "start", "--intent", "repair"],
     ["task", "quick", "--title", "work"],
     ["task", "quick", "--intent", "one", "--intent", "two"],
     ["task", "finish", "LNT-0007", "--full"],
-    ["snapshot", "create", "LNT-0007", "--resume", "SNP-EXACT", "-m", "replace"],
+    ["commit", "LNT-0007", "--resume", "SNP-EXACT", "-m", "replace"],
   ]) {
     assert.throws(() => runTerminal(args), (error) => terminalExitCode(error) === 2);
   }
 });
 
-test("Line parser guards fail before reaching Rust mutations", () => {
+test("Branch parser guards fail before reaching Rust mutations", () => {
   for (const args of [
     ["list", "--all", "--archived"],
     ["switch", "feature", "--force"],
@@ -955,7 +1022,7 @@ test("Line parser guards fail before reaching Rust mutations", () => {
     ["merge", "--continue", "--abort"],
     ["merge", "--abort", "--message", "message"],
     ["cleanup", "--limit", "18446744073709551616"],
-  ]) assert.throws(() => runTerminal(["line", ...args]), (error) => terminalExitCode(error) === 2);
+  ]) assert.throws(() => runTerminal(["branch", ...args]), (error) => terminalExitCode(error) === 2);
 });
 
 test("repository Job syntax rejects conflicts, invalid state and invalid bounds before native calls", () => {
@@ -972,7 +1039,7 @@ test("repository Job syntax rejects conflicts, invalid state and invalid bounds 
   ]) assert.throws(() => runTerminal(["repo", "jobs", ...args]), (error) => terminalExitCode(error) === 2);
 });
 
-test("Snapshot mutation syntax is checked before native calls", () => {
+test("Commit mutation syntax is checked before native calls", () => {
   for (const args of [
     ["diff", "old", "new", "--max-bytes", "0"],
     ["diff", "old", "new", "--max-bytes", "18446744073709551616"],
@@ -980,7 +1047,7 @@ test("Snapshot mutation syntax is checked before native calls", () => {
     ["restore-lines", "SNP-X", "file.txt", "--start", "1"],
     ["restore-lines", "SNP-X", "file.txt", "--end", "2"],
     ["restore-lines", "SNP-X", "file.txt", "--line", "0"],
-  ]) assert.throws(() => runTerminal(["snapshot", ...args]), (error) => terminalExitCode(error) === 2);
+  ]) assert.throws(() => runTerminal(["commit", ...args]), (error) => terminalExitCode(error) === 2);
 });
 
 test("nested Review syntax retains required and repeatable flags", () => {
@@ -1004,8 +1071,8 @@ test("Blame syntax enforces only the frozen argument relationships and bounds", 
     ["--line", "1", "--start", "1", "--end", "2"],
     ["--start", "1"], ["--end", "2"],
     ["--line", "0"], ["--line", "18446744073709551616"],
-    ["--snapshot", "SNP-X", "--patchset", "LNT-7/P-01"],
-    ["--snapshot", "SNP-X", "--plan-id", "PR-7"],
+    ["--commit", "SNP-X", "--patchset", "LNT-7/P-01"],
+    ["--commit", "SNP-X", "--plan-id", "PR-7"],
     ["--patchset", "LNT-7/P-01", "--plan-ref", "plan/ref"],
     ["--plan-id", "PR-7", "--plan-ref", "plan/ref"],
     ["--remote", "secondary"], ["--via-parent", "SNP-PARENT"],
@@ -1062,7 +1129,7 @@ test("typed scalar failures preserve invalid values and token order in structure
       "error: invalid value '' for '--task-worktree-main-seed-ram-max-bytes <TASK_WORKTREE_MAIN_SEED_RAM_MAX_BYTES>': cannot parse integer from empty string\n"],
     [["blame", "--line=x", "--unknown"],
       "error: invalid value 'x' for '--line <LINE>': line number must be a positive integer\n"],
-    [["snapshot", "ancestry", "head", "--limit=0"],
+    [["commit", "ancestry", "head", "--limit=0"],
       "error: invalid value '0' for '--limit <COUNT>': value must be 1 or greater\n"],
     [["repo", "jobs", "--state=zzzz", "--help"],
       "error: invalid value 'zzzz' for '--state <STATE>'\n  [possible values: queued, running, succeeded, failed]\n"],
@@ -1110,14 +1177,14 @@ test("unknown arguments, duplicates and flag values produce structured usage", (
 
 test("required flags, conditional inputs and dependency failures retain structured details", () => {
   const cases = [
-    [["line", "switch", "--force"],
-      "  --restore\n  <NAME>", "ait line switch --restore --force <NAME>"],
-    [["line", "delete"], "  --yes\n  <NAME>", "ait line delete --yes <NAME>"],
+    [["branch", "switch", "--force"],
+      "  --restore\n  <NAME>", "ait branch switch --restore --force <NAME>"],
+    [["branch", "delete"], "  --yes\n  <NAME>", "ait branch delete --yes <NAME>"],
     [["review", "team", "request", "T"], "  --group <REVIEWER_GROUPS>", "ait review team request --group <REVIEWER_GROUPS> <TASK_ID>"],
     [["release", "candidate", "create", "--public-source-root", "dir"],
       "  --version <VERSION>", "ait release candidate create --version <VERSION>"],
-    [["snapshot", "restore-lines", "S", "file"],
-      "  <--line <LINE>|--start <START_LINE>>", "ait snapshot restore-lines <SNAPSHOT_ID> <PATH> (--line <N> | --start <N> --end <N>) [--yes] [--json]"],
+    [["commit", "restore-lines", "S", "file"],
+      "  <--line <LINE>|--start <START_LINE>>", "ait commit restore-lines <COMMIT_ID> <PATH> (--line <N> | --start <N> --end <N>) [--yes]"],
   ];
   for (const [args, missing, usage] of cases) {
     let output = "";
@@ -1141,8 +1208,8 @@ test("conflict diagnostics follow input order and retain surviving dependencies"
       "the argument '--force' cannot be used with '--merge'", "ait pull --restore --force"],
     [["diff", "--stat", "--name-only"],
       "the argument '--stat' cannot be used with '--name-only'", "ait diff --stat [PATH]..."],
-    [["line", "merge", "source", "--continue"],
-      "the argument '[SOURCE]' cannot be used with '--continue'", "ait line merge <SOURCE>"],
+    [["branch", "merge", "source", "--continue"],
+      "the argument '[SOURCE]' cannot be used with '--continue'", "ait branch merge <SOURCE>"],
   ];
   for (const [args, message, usage] of cases) {
     let output = "";

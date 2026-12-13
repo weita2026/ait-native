@@ -162,7 +162,7 @@ fn active_task_queue_filters_changes_to_selected_tasks_before_hydration() {
 }
 
 #[test]
-fn all_changes_inventory_excludes_landed_and_archived_server_side() {
+fn all_changes_inventory_excludes_finished_and_archived_server_side() {
     let value = summary(json!({
         "repo_name": "ait",
         "status": "active",

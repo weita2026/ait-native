@@ -92,21 +92,6 @@ try {
     Set-Location -LiteralPath $repoRoot
     Invoke-Checked "cargo" @("fmt", "--manifest-path", "rust/Cargo.toml", "--all", "--", "--check")
 
-    $pythonFile = Get-ChildItem -LiteralPath $repoRoot -Recurse -File -Filter "*.py" |
-        Where-Object {
-            $relative = $_.FullName.Substring($repoRoot.Length).TrimStart([char[]]@("\", "/")).Replace("\", "/")
-            -not (
-                $relative.StartsWith(".ait/") -or
-                $relative.StartsWith(".ait-runtime/") -or
-                $relative.StartsWith(".ait-external/") -or
-                $relative.StartsWith("rust/target/")
-            )
-        } |
-        Select-Object -First 1
-    if ($null -ne $pythonFile) {
-        throw "Python source is forbidden in ait-server: $($pythonFile.FullName)"
-    }
-
     switch ($Mode) {
         "patchset" {
             Invoke-PatchsetGate

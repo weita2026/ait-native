@@ -12,8 +12,8 @@ use tower::ServiceExt;
 
 static TEST_DIRECTORY_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
-#[path = "tests/snapshot_capture.rs"]
-mod snapshot_capture;
+#[path = "tests/commit_capture.rs"]
+mod commit_capture;
 
 #[path = "tests/actor_plan.rs"]
 mod actor_plan;
@@ -31,6 +31,8 @@ mod workflow_upgrade;
 
 #[path = "tests/repository_scope.rs"]
 mod repository_scope;
+#[path = "tests/vcs_vocabulary.rs"]
+mod vcs_vocabulary;
 #[path = "tests/workflow_package.rs"]
 mod workflow_package;
 
@@ -252,7 +254,10 @@ async fn fresh_install_serves_fixed_numeric_repository_authorities() {
         .expect("handshake response");
     assert_eq!(handshake.status(), StatusCode::OK);
     let handshake = response_json(handshake).await;
-    assert_eq!(handshake["package_version"], json!("1.2.1"));
+    assert_eq!(
+        handshake["package_version"],
+        json!(env!("CARGO_PKG_VERSION"))
+    );
     assert_eq!(
         handshake["operational_capabilities"]["review_actor_identity_v1"],
         true
@@ -365,7 +370,7 @@ async fn fresh_install_serves_fixed_numeric_repository_authorities() {
     assert_eq!(repository["pack_storage"]["zstd_only_verified"], true);
     assert_eq!(repository["pack_storage"]["validation"]["state"], "valid");
 
-    let default_line = router
+    let default_branch = router
         .clone()
         .oneshot(
             Request::builder()
@@ -375,13 +380,13 @@ async fn fresh_install_serves_fixed_numeric_repository_authorities() {
         )
         .await
         .expect("fresh Repository default-Line response");
-    assert_eq!(default_line.status(), StatusCode::OK);
-    let default_line = response_json(default_line).await;
-    assert_eq!(default_line["line_name"], "main");
-    assert_eq!(default_line["status"], "active");
-    assert!(default_line["head_snapshot_id"].is_null());
+    assert_eq!(default_branch.status(), StatusCode::OK);
+    let default_branch = response_json(default_branch).await;
+    assert_eq!(default_branch["line_name"], "main");
+    assert_eq!(default_branch["status"], "active");
+    assert!(default_branch["head_snapshot_id"].is_null());
 
-    let snapshot_existence = router
+    let commit_existence = router
         .clone()
         .oneshot(post_json(
             "/v1/native/repository-authorities/1/snapshots:exists",
@@ -389,15 +394,15 @@ async fn fresh_install_serves_fixed_numeric_repository_authorities() {
         ))
         .await
         .expect("numeric Snapshot existence response");
-    let snapshot_existence_status = snapshot_existence.status();
-    let snapshot_existence = response_json(snapshot_existence).await;
+    let snapshot_existence_status = commit_existence.status();
+    let commit_existence = response_json(commit_existence).await;
     assert_eq!(
         snapshot_existence_status,
         StatusCode::OK,
-        "{snapshot_existence}"
+        "{commit_existence}"
     );
-    assert_eq!(snapshot_existence["repository_index"], 1);
-    assert_eq!(snapshot_existence["missing"], json!(["SNP-000000000000"]));
+    assert_eq!(commit_existence["repository_index"], 1);
+    assert_eq!(commit_existence["missing"], json!(["SNP-000000000000"]));
 
     for path in [
         "/v1/native/repository-authorities/ait-server",
@@ -453,7 +458,7 @@ async fn repository_registration_is_numeric_live_and_namespace_idempotent() {
     assert_eq!(created["repository"]["repository_index"], 4);
     assert_eq!(created["repository"]["namespace"], "R");
 
-    let default_line = router
+    let default_branch = router
         .clone()
         .oneshot(
             Request::builder()
@@ -463,11 +468,11 @@ async fn repository_registration_is_numeric_live_and_namespace_idempotent() {
         )
         .await
         .expect("registered Repository default-Line response");
-    assert_eq!(default_line.status(), StatusCode::OK);
-    let default_line = response_json(default_line).await;
-    assert_eq!(default_line["line_name"], "main");
-    assert_eq!(default_line["status"], "active");
-    assert!(default_line["head_snapshot_id"].is_null());
+    assert_eq!(default_branch.status(), StatusCode::OK);
+    let default_branch = response_json(default_branch).await;
+    assert_eq!(default_branch["line_name"], "main");
+    assert_eq!(default_branch["status"], "active");
+    assert!(default_branch["head_snapshot_id"].is_null());
 
     let repeated = router
         .clone()
@@ -510,7 +515,11 @@ async fn repository_registration_is_numeric_live_and_namespace_idempotent() {
         .expect("Repository namespace conflict response");
     assert_eq!(conflict.status(), StatusCode::CONFLICT);
 
-    for namespace in ["R!", "RUN", "測"] {
+    for namespace in [
+        "R!",
+        "RUN",
+        include_str!("tests/fixtures/unicode/invalid-namespace.txt"),
+    ] {
         let malformed = router
             .clone()
             .oneshot(post_json(

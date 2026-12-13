@@ -120,7 +120,7 @@ const PUBLIC_SOURCE_IDENTITY = "weita2026/ait-native";
 const PRODUCT_DESCRIPTION =
   "AIT is AI-native version control for agent teams: every agent delivery is verifiable and traceable.";
 const README_POSITIONING =
-  "**AIT is AI-native version control for agent teams.** From coding agents to work orders across industries, every agent delivery is verifiable and traceable. In public single-agent coding benchmarks, it also used fewer tokens.";
+  "**ait is AI-native version control for agent teams.** From coding agents writing code to industry work orders, every delivery by an agent team is verifiable and traceable. In single-agent coding experiments, ait also used fewer tokens.";
 const OFFICIAL_WEBSITE = "https://ait-native.dev/";
 const WINDOWS_MSVC_TARGETS = new Set([
   "aarch64-pc-windows-msvc",
@@ -1154,6 +1154,9 @@ export async function validatePublicGovernanceExclusion(rootDir = ROOT) {
     if (GOVERNANCE_DOC_REFERENCE_PATTERN.test(contents)) {
       fail(`public Markdown ${publicDoc} references internal governance document`);
     }
+    if (publicDoc === "docs/distribution.md" && /\[(?:plan-ref|ref):/u.test(contents)) {
+      fail(`public Markdown ${publicDoc} contains an internal Plan binding`);
+    }
   }
 }
 
@@ -1162,16 +1165,21 @@ async function validatePublicReadme(family) {
   const contractPath = path.join(ROOT, "release", "readme-contract.json");
   await regularFile(contractPath, "public README contract");
   const contract = await readJson(contractPath, "public README contract");
-  const { published, locales, language_links: languageLinks, stale_guidance: staleGuidance } = contract;
+  const { published, locales, manual_version: manualVersion,
+    language_links: languageLinks, stale_guidance: staleGuidance } = contract;
   const stableVersion = published?.version;
-  const priorVersion = published?.prior_version;
   const releaseDate = published?.date;
+  const pythonVersion = published?.python_version ?? stableVersion;
+  const npmVersion = published?.node_version ?? stableVersion;
   const versionPattern = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u;
   const stringList = value => Array.isArray(value) && value.length > 0 &&
     value.every(item => typeof item === "string" && item.length > 0);
   if (typeof stableVersion !== "string" || !versionPattern.test(stableVersion) ||
-      typeof priorVersion !== "string" || !versionPattern.test(priorVersion) ||
+      typeof manualVersion !== "string" || !versionPattern.test(manualVersion) ||
+      typeof pythonVersion !== "string" || !versionPattern.test(pythonVersion) ||
+      typeof npmVersion !== "string" || !versionPattern.test(npmVersion) ||
       typeof releaseDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(releaseDate) ||
+      (Object.hasOwn(published, "server_version") && !versionPattern.test(published.server_version)) ||
       !Number.isSafeInteger(published.winget_pr) || published.winget_pr < 1 ||
       !stringList(languageLinks) || languageLinks.length !== localeFiles.length || !stringList(staleGuidance) ||
       typeof contract.obsolete_upgrade_pattern !== "string" || !contract.obsolete_upgrade_pattern ||
@@ -1180,7 +1188,8 @@ async function validatePublicReadme(family) {
         return typeof locale?.manual_prefix === "string" &&
           typeof locale.stable_notice === "string" && locale.stable_notice.includes("@VERSION@") &&
           locale.stable_notice.includes("@DATE@") && typeof locale.source_tag_prefix === "string" &&
-          stringList(locale.required);
+          stringList(locale.required) &&
+          (!locale.required.some(pattern => pattern.includes("@AIT_PUBLISHED_SERVER@")) || typeof published.server_version === "string");
       })) {
     fail("public README contract is invalid");
   }
@@ -1191,26 +1200,20 @@ async function validatePublicReadme(family) {
   await regularFile(readmePath, "public agent-first README");
   const readme = await readFile(readmePath, "utf8");
   for (const required of [
-    "Why I Built AIT (the six problems behind AIT)",
+    "Why I Built ait (the six problems behind ait)",
     "AI agents often produce one giant update that hides intent.",
     README_POSITIONING,
-    "**Every change your agent makes can be reviewed first, traced, and undone.**",
-    "**Every agent deliverable has a work order, an owner, and a traceable source.**",
     "## Quick Start (Ask Your Agent—No Terminal Commands Needed)",
-    "**You do not have to operate a CLI—not even for setup.**",
+    "Ask your AI agent to install `ait-native` and run `ait init` in the project.",
     "Codex",
     "Claude",
     "Gemini",
     "OpenCode",
     "separate workspace",
-    "## How AIT Works for You",
+    "## How ait Works for You",
     "### Built for Three Ways People Work with AI Agents",
-    "Coding-Agent Developers & Maintainers",
-    "Vibe Coding Users",
-    "White-Collar Agent Teams",
-    "**Ship parallel coding-agent work with zero integration guesswork: every change stays bound to intent, independently reviewed, and traceable via `ait blame`.**",
-    "**Pain solved**",
-    "8 starting industry templates and 82 role templates",
+    "| Comparison | Separate conversations, separate work orders | Coding-Agent Developers and Project Maintainers | White-Collar Agent Teams |",
+    "default + 8 industries / 82 roles",
     "## Three Core Values",
     "## What `ait-native` Ships",
     "flowchart LR",
@@ -1227,7 +1230,7 @@ async function validatePublicReadme(family) {
     stableNotice(locales["README.md"]),
     `PR ${published.winget_pr}`,
     `Install routes and package contents (${stableVersion})`,
-    `Upgrading from ${priorVersion} to ${stableVersion} & ${stableVersion} technical manuals`,
+    `Current commands and ${manualVersion} manuals`,
     "ait task start",
     "ait blame",
     "ait commit",
@@ -1237,8 +1240,8 @@ async function validatePublicReadme(family) {
     "34.95%",
     "36.28%",
     "benchmark-sprint-on-20260829",
-    "Do not expect fewer tokens from multi-agent teams",
-    "AIT never detects project languages",
+    "3. **Fewer tokens — measured in single-agent coding benchmarks.**",
+    "ait never detects project languages",
     "package-owned `native/ait_napi.node`",
     "does not locate or launch a child executable",
     "non-publishable",
@@ -1251,9 +1254,6 @@ async function validatePublicReadme(family) {
     if (!readme.includes(required)) {
       fail(`public README is missing the agent-first contract: ${JSON.stringify(required)}`);
     }
-  }
-  if (!readme.startsWith("# AIT\n")) {
-    fail("public README title must be # AIT");
   }
   for (const forbidden of [
     "mkdir -p docs/sprints",
@@ -1294,23 +1294,26 @@ async function validatePublicReadme(family) {
     }
     const locale = locales[name];
     for (const required of [
-      ...locale.required, stableNotice(locale), "## License Map",
+      ...locale.required.map(pattern => pattern.replaceAll("@AIT_PUBLISHED_SERVER@", published.server_version ?? "")),
+      stableNotice(locale), "## License Map",
       `${locale.source_tag_prefix}**${family.family.tag}**`,
-      `releases/tag/v${stableVersion}`, `ait-native==${stableVersion}`, `@wa120/ait-native@${stableVersion}`,
+      `releases/tag/v${stableVersion}`, `ait-native==${pythonVersion}`, `@wa120/ait-native@${npmVersion}`,
       "PyO3", "Node-API",
     ]) {
       if (!text.includes(required)) fail(`${name} is missing published ${stableVersion} availability guidance`);
     }
-    const manualRoot = `${OFFICIAL_WEBSITE}${locale.manual_prefix}technical/${stableVersion}/`;
+    if (!text.startsWith("# ait\n")) fail(`${name} title must be # ait`);
+    const manualRoot = `${OFFICIAL_WEBSITE}${locale.manual_prefix}technical/${manualVersion}/`;
     for (const suffix of ["", "cli/reference/", "cli/reference/ait/", "integrations/python/", "integrations/node/", "agent-teams/", "#user-manual-pdf", "#command-manual-pdf", "#agent-teams-pdf"]) {
-      if (!text.includes(manualRoot + suffix)) fail(`${name} is missing a planned ${stableVersion} manual link: ${suffix}`);
+      if (!text.includes(manualRoot + suffix)) fail(`${name} is missing a ${manualVersion} manual link: ${suffix}`);
     }
-    if (text.includes(`/technical/v${stableVersion}/`)) fail(`${name} uses a reserved historical manual route`);
+    if (text.includes(`/technical/v${manualVersion}/`)) fail(`${name} uses a reserved historical manual route`);
     // Dated historical release links remain valid. Current install selectors
     // and availability claims must describe the actually published version.
     for (const stale of staleGuidance) {
       if (text.includes(stale)) fail(`${name} contains stale prepublication availability guidance`);
     }
+    if (/(?<![A-Za-z0-9_])AIT(?![A-Za-z0-9_])/u.test(text)) fail(`${name} must use lowercase ait branding`);
     if (obsoleteUpgrade.test(text)) {
       fail(`${name} contains obsolete 0.x upgrade guidance`);
     }
@@ -2004,7 +2007,7 @@ async function validateBuildInputs(expectedGitCommit) {
   await validateProtectedWorkflows();
   const pythonManifest = await readFile(path.join(ROOT, "ait-python", "pyproject.toml"), "utf8");
   const { pythonUsesDynamicVersion, pythonReleaseDefinition, readComponentSourceManifestVersion,
-    readCoreBindingPackageVersion, validateRunnerDependencySource } = await importRunnerDependencyModule();
+    readCoreBindingPackageVersion, requiresSelectedCargoVersions, validateComponentSourceVersion, validateRunnerDependencySource } = runnerDep;
   const coreRoot = path.join(ROOT, "ait-core");
   const coreBinding = family.components.find(component => component.source_repository === "ait-core");
   const pythonRoot = path.join(ROOT, "ait-python");
@@ -2013,9 +2016,18 @@ async function validateBuildInputs(expectedGitCommit) {
     coreCommit: coreBinding.source_commit ?? coreBinding.source_snapshot,
   };
   const pythonDefinition = pythonUsesDynamicVersion(pythonRoot) ? pythonReleaseDefinition(pythonRoot, pythonAuthority).adapter : undefined;
-  validateRunnerDependencySource(path.join(ROOT, "ait-runner"), coreRoot);
+  const recordedRunnerCore = mapping.subtrees.find(row => row.source_repository === "ait-runner").core_dependency;
+  validateRunnerDependencySource(path.join(ROOT, "ait-runner"), coreRoot, mapping,
+    recordedRunnerCore === undefined ? undefined : runnerDep.publicRunnerExecutableMode(ROOT));
   for (const repository of EXPECTED_REPOSITORIES) {
     const bomVersion = familyRepositoryVersion(family, repository);
+    if (repository === "ait-node" ||
+        (requiresSelectedCargoVersions(family.family.version) && !(repository === "ait-python" && pythonDefinition))) {
+      validateComponentSourceVersion(path.join(ROOT, repository), repository, bomVersion, {
+        ...pythonAuthority, familyVersion: family.family.version, requireNodeCargo: coreBinding.source_commit !== undefined,
+      });
+      continue;
+    }
     const manifestVersion = repository === "ait-python" && pythonDefinition ? pythonDefinition.package.version
       : readComponentSourceManifestVersion(path.join(ROOT, repository), repository);
     if (manifestVersion !== null && manifestVersion !== bomVersion) {
@@ -2025,9 +2037,8 @@ async function validateBuildInputs(expectedGitCommit) {
   const nodeVersion = familyRepositoryVersion(family, "ait-node");
   if (coreBinding.source_commit !== undefined) {
     const pythonCargoVersion = readCoreBindingPackageVersion(coreRoot, "ait-py").replace("-rc.", "rc");
-    const nodeCargoVersion = readCoreBindingPackageVersion(coreRoot, "ait-napi");
-    if (familyRepositoryVersion(family, "ait-python") !== pythonCargoVersion || nodeVersion !== nodeCargoVersion) {
-      fail("Python or Node package version differs from its selected Core Cargo package");
+    if (familyRepositoryVersion(family, "ait-python") !== pythonCargoVersion) {
+      fail("Python package version differs from its selected Core Cargo package");
     }
   }
   if (
@@ -2117,6 +2128,7 @@ async function validateBuildInputs(expectedGitCommit) {
     if (gitCommit !== expectedGitCommit) {
       fail(`checked-out Git commit ${gitCommit} differs from requested ${expectedGitCommit}`);
     }
+    if (recordedRunnerCore !== undefined) runnerDep.verifyPublicRunnerDependencyCommit(ROOT, ROOT, gitCommit);
   }
   return { family, mapping, gitCommit, pythonDefinition, pythonAuthority };
 }

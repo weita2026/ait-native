@@ -164,6 +164,7 @@ where
         remote_name,
         expected,
         None,
+        None,
         apply,
         options,
         ci_wait_hook,
@@ -180,6 +181,7 @@ pub(super) fn workflow_package_ready_impl<C>(
     remote_name: Option<&str>,
     expected: Option<&PackageWorkflowExpectedIdentity>,
     target: Option<&WorkflowTargetIdentity>,
+    preview: Option<&preview::PackagePreviewIdentity>,
     apply: bool,
     options: PackageReadyOptions<'_>,
     mut ci_wait_hook: Option<C>,
@@ -223,7 +225,7 @@ where
             }
             (identity.clone(), None)
         } else {
-            if !apply {
+            if !apply && options.summary.is_none() {
                 return Ok(state(
                 reference,
                 None,
@@ -232,19 +234,39 @@ where
             ));
             }
             guard_no_planning_only_artifact_drift(repo, "ait workflow ready")?;
-            let prepared = prepare_source_history(
-                repo,
-                &remote,
-                reference,
-                options.author_mode,
-                options.summary,
-            )?;
+            let prepared = if let Some(pin) = preview {
+                preview::verify(repo, &remote, reference, pin, &options)?
+            } else if apply {
+                prepare_source_history(
+                    repo,
+                    &remote,
+                    reference,
+                    options.author_mode,
+                    options.summary,
+                )?
+            } else {
+                prepare_source_history_with_mode(
+                    repo,
+                    &remote,
+                    reference,
+                    options.author_mode,
+                    options.summary,
+                    PreparationMode::Preview,
+                )?
+            };
             if prepared.mappings.is_empty() {
                 return Err("Prepared package has no exact source Task inventory".into());
             }
+            if !apply {
+                return preview::create(repo, &remote, reference, &prepared);
+            }
+            sealed_source_history = Some(source::source_history_from_manifest(&prepared.manifest)?);
             target_identity = Some(prepared.remote_target.ok_or(
                 "TARGET_BINDING_UNAVAILABLE: preparation has no original Server target identity",
             )?);
+            let attempt = preview
+                .map(|pin| preview::begin_upload(repo, pin))
+                .transpose()?;
             let response = client
                 .prepare_workflow_package(&prepared.manifest, &prepared.package, None)
                 .map_err(|error| error.to_string())?;
@@ -257,10 +279,21 @@ where
             {
                 return Err("Prepare response selected another package candidate".into());
             }
-            sealed_source_history = Some(source::source_history_from_manifest(&prepared.manifest)?);
+            if let Some(path) = attempt {
+                if let Err(error) = preview::selected(
+                    &path,
+                    &identity,
+                    target_identity.as_ref().expect("prepared target"),
+                ) {
+                    return Ok(state(reference, Some(&identity), "retain_package_identity", &format!("Upload selected this exact Job, but its local acknowledgement could not be recorded: {error}. Retain the returned identity for recovery; do not upload again.")));
+                }
+            }
             (identity, Some(prepared.manifest.author_mode))
         };
         let (mut result, retained_check) = read_execution(&mut client, reference, &identity);
+        if apply && expected.is_some() && retained_check && ci_wait_hook.is_some() {
+            return Ok(state(reference, Some(&identity), "execution_unknown", "The explicit one-shot fallback retains the original package Job. Its execution is unavailable; inspect that Job without preparing a replacement."));
+        }
         if apply && expected.is_some() && retained_check {
             sealed_author_mode = ready_author_mode(&result, None, options.author_mode)?;
             if options.author_mode.is_some() && sealed_author_mode.is_none() {
@@ -295,6 +328,7 @@ where
             return Ok(state(reference, Some(&identity), "author_mode_required_action", "The original Job has no verified sealed author mode. This Server may not expose it, or its sealed source is unavailable. Keep the same package and Job; an explicit --author-mode or current default cannot replace that evidence."));
         }
         if apply && result["next_action"]["code"].as_str() == Some("waiting_for_ci") {
+            result["resolved_remote_name"] = json!(remote.name);
             let wait = if let Some(hook) = ci_wait_hook.as_mut() {
                 hook(&mut result)?
             } else {
@@ -302,7 +336,9 @@ where
             };
             if wait {
                 result = workflow_wait_for_pending_state(repo, &result, "waiting_for_ci", || {
-                    Ok(read_execution(&mut client, reference, &identity).0)
+                    let mut observed = read_execution(&mut client, reference, &identity).0;
+                    observed["resolved_remote_name"] = json!(remote.name);
+                    Ok(observed)
                 })?;
                 author_mode = ready_author_mode(
                     &result,
@@ -354,7 +390,7 @@ where
     target::project_process_identity(&mut result, target_identity.as_ref())?;
     if let Some(history) = sealed_source_history {
         result["source_history"] = history;
-    } else {
+    } else if !result["package_preview"].is_object() {
         source_history_unavailable(&mut result);
     }
     Ok(result)

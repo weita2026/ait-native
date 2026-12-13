@@ -112,7 +112,12 @@ impl Conversion {
         require_rows(&change_bytes, 68)?;
         let change_payload = read_source("change_payload.bin")?;
         let mut changes = Vec::new();
-        for row in change_bytes[4..].chunks_exact(68) {
+        for row in change_bytes[4..]
+            .as_chunks::<68>()
+            .0
+            .iter()
+            .map(|row| row.as_slice())
+        {
             let change = LocalChangeRecord::decode(row).map_err(|e| e.to_string())?;
             if change.task_index as usize >= task_count {
                 return Err("Legacy Change Task reference is missing".into());
@@ -231,7 +236,13 @@ impl Conversion {
         lands[..4].copy_from_slice(&2u32.to_le_bytes());
         let mut task_lands = vec![[0; 8]; task_count];
         let mut change_lands = vec![[0; 8]; kept as usize];
-        for (index, row) in lands[4..].chunks_exact_mut(44).enumerate() {
+        for (index, row) in lands[4..]
+            .as_chunks_mut::<44>()
+            .0
+            .iter_mut()
+            .map(|row| row.as_mut_slice())
+            .enumerate()
+        {
             let old = u32_at(row, 4) as usize;
             let change = changes
                 .get(old)
@@ -276,7 +287,13 @@ impl Conversion {
         let mut change_links = vec![[0; 8]; kept as usize];
         let mut source_change_links = vec![0u32; changes.len()];
         let mut live_snapshots = BTreeSet::new();
-        for (index, raw) in source_links[4..].chunks_exact(40).enumerate() {
+        for (index, raw) in source_links[4..]
+            .as_chunks::<40>()
+            .0
+            .iter()
+            .map(|row| row.as_slice())
+            .enumerate()
+        {
             let old = LegacySnapshotLink::decode(raw).map_err(|e| e.to_string())?;
             if old.meta & 0x80 == 0 && !live_snapshots.insert(old.snapshot) {
                 return Err("Local Snapshot has multiple live ownership links".into());

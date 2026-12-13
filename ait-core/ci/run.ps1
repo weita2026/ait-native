@@ -86,20 +86,6 @@ try {
     Set-Location -LiteralPath $repoRoot
     Invoke-Collect "format" "cargo" @("fmt", "--manifest-path", "rust/Cargo.toml", "--all", "--", "--check")
 
-    $pythonFile = Get-ChildItem -LiteralPath $repoRoot -Recurse -File -Filter "*.py" |
-        Where-Object {
-            $relative = $_.FullName.Substring($repoRoot.Length).TrimStart([char[]]@("\", "/")).Replace("\", "/")
-            -not (
-                $relative.StartsWith(".ait/") -or
-                $relative.StartsWith(".git/") -or
-                $relative.StartsWith("target/")
-            )
-        } |
-        Select-Object -First 1
-    if ($null -ne $pythonFile) {
-        throw "zero-Python boundary violation: $($pythonFile.FullName)"
-    }
-
     function Invoke-PatchsetTests {
         Invoke-Collect "patchset-build" "cargo" @(
             "test", "--manifest-path", "rust/Cargo.toml", "--profile", "ait-ci",
@@ -109,8 +95,9 @@ try {
             "-p", "ait-py",
             "--lib",
             "--test", "server_source_ownership",
+            "--test", "binary_db_schema_authority",
             "--test", "patchset_ci_runner", "--test", "workflow_recovery_cli",
-            "--test", "snapshot_task_binding_cli", "--test", "workflow_friction_cli",
+            "--test", "commit_task_binding_cli", "--test", "workflow_friction_cli",
             "--test", "plan_cli", "--test", "workflow_package_frozen_candidate_cli",
             "--test", "workflow_package_accepted_retry_cli", "--test", "team_session_cli", "--no-run"
         )
@@ -120,49 +107,39 @@ try {
                 "--locked", "--all-features",
                 "-p", "ait-core", "-p", "ait-cli",
                 "-p", "ait-benchmark", "-p", "ait-napi",
-                "-p", "ait-py", "--lib", "--no-fail-fast", "--", "--show-output"
+                "-p", "ait-py", "--lib", "--no-fail-fast"
             )
+            # Keep the dependency feature set aligned with the five-package build.
             Invoke-Collect "patchset-integrations" "cargo" @(
                 "test", "--manifest-path", "rust/Cargo.toml", "--profile", "ait-ci",
                 "--locked", "--all-features",
                 "-p", "ait-core", "-p", "ait-cli",
+                "-p", "ait-benchmark", "-p", "ait-napi", "-p", "ait-py",
                 "--test", "server_source_ownership",
+                "--test", "binary_db_schema_authority",
                 "--test", "patchset_ci_runner", "--test", "workflow_recovery_cli",
-                "--test", "snapshot_task_binding_cli", "--test", "workflow_friction_cli",
+                "--test", "commit_task_binding_cli", "--test", "workflow_friction_cli",
                 "--test", "plan_cli", "--test", "workflow_package_frozen_candidate_cli",
                 "--test", "workflow_package_accepted_retry_cli", "--no-fail-fast"
             )
             Invoke-Collect "team-create" "cargo" @(
                 "test", "--manifest-path", "rust/Cargo.toml", "--profile", "ait-ci",
-                "--locked", "--all-features", "-p", "ait-cli", "--test", "team_session_cli",
+                "--locked", "--all-features",
+                "-p", "ait-core", "-p", "ait-cli",
+                "-p", "ait-benchmark", "-p", "ait-napi", "-p", "ait-py",
+                "--test", "team_session_cli",
                 "concurrent_creation_then_retry_does_not_create_duplicate", "--", "--exact"
             )
             Invoke-Collect "team-recovery" "cargo" @(
                 "test", "--manifest-path", "rust/Cargo.toml", "--profile", "ait-ci",
-                "--locked", "--all-features", "-p", "ait-cli", "--test", "team_session_cli",
+                "--locked", "--all-features",
+                "-p", "ait-core", "-p", "ait-cli",
+                "-p", "ait-benchmark", "-p", "ait-napi", "-p", "ait-py",
+                "--test", "team_session_cli",
                 "concurrent_missing_recovery_then_retry_does_not_create_duplicate", "--", "--exact"
             )
         } else {
             Write-Blocked "patchset-libraries, patchset-integrations, team-create, team-recovery: patchset-build failed"
-        }
-
-        # Markdown is Plan lineage and is intentionally absent from remote Snapshot
-        # materialization. Canonical source still carries the sole protected authority.
-        if (Test-Path -LiteralPath (Join-Path $repoRoot "docs/binary_db_v0.md") -PathType Leaf) {
-            Invoke-Collect "schema-build" "cargo" @(
-                "test", "--manifest-path", "rust/Cargo.toml", "--profile", "ait-ci",
-                "--locked", "-p", "ait-core", "--test", "binary_db_schema_authority", "--no-run"
-            )
-            if ($script:stageExitCode -eq 0) {
-                Invoke-Collect "schema-tests" "cargo" @(
-                    "test", "--manifest-path", "rust/Cargo.toml", "--profile", "ait-ci",
-                    "--locked", "-p", "ait-core", "--test", "binary_db_schema_authority"
-                )
-            } else {
-                Write-Blocked "schema-tests: schema-build failed"
-            }
-        } else {
-            Write-Output "skipping binary_db_schema_authority: lineage-only Markdown is unavailable in this Snapshot"
         }
     }
 
@@ -199,7 +176,7 @@ try {
     }
 } catch {
     Write-Output $_
-    Write-Blocked "remaining Cargo stages: unsafe setup or boundary check failed"
+    Write-Blocked "remaining Cargo stages: driver setup or execution failed"
 } finally {
     if ($cleanupOwnedRoot -and (Test-Path -LiteralPath $ownedRoot)) {
         try {

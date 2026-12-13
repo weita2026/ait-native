@@ -75,7 +75,7 @@ jq -e --slurpfile endpoint "${endpoint_config}" '
   exit 65
 }
 jq -e --slurpfile endpoint "${endpoint_config}" '
-  (if $endpoint[0].release.version == "1.2.0" and $endpoint[0].release.channel == "stable" and $endpoint[0].release.tag == "v1.2.0" then 24 else 32 end) as $required_rows |
+  $endpoint[0].pre_tag_qualification.clean_host_rows as $required_rows |
   .contract == "ait.release.clean-host.aggregate/v1" and
   .status == "qualified" and
   .release.id == $endpoint[0].release.id and
@@ -131,7 +131,7 @@ jq -e --slurpfile endpoint "${endpoint_config}" '
     aggregate_artifact_id: ($endpoint[0].pre_tag_qualification.aggregate_artifact_id | tostring),
     aggregate_artifact_digest: $endpoint[0].pre_tag_qualification.aggregate_artifact_digest,
     aggregate_status_sha256: $endpoint[0].pre_tag_qualification.aggregate_status_sha256,
-    clean_host_rows: (if $endpoint[0].release.version == "1.2.0" and $endpoint[0].release.channel == "stable" and $endpoint[0].release.tag == "v1.2.0" then 24 else 32 end),
+    clean_host_rows: $endpoint[0].pre_tag_qualification.clean_host_rows,
     tag_state_at_closeout: "absent"
   } and
   .authorization.required == true and .authorization.granted == true and
@@ -205,7 +205,7 @@ jq -S -n \
         candidate_artifact_digest: $candidate_artifact_digest,
         aggregate_artifact_digest: $aggregate_artifact_digest,
         aggregate_status_sha256: $aggregate_status_sha256,
-        clean_host_rows: (if $config[0].release.version == "1.2.0" and $config[0].release.channel == "stable" and $config[0].release.tag == "v1.2.0" then 24 else 32 end),
+        clean_host_rows: $config[0].pre_tag_qualification.clean_host_rows,
         payload_rebuilt: false
       },
       checks: {

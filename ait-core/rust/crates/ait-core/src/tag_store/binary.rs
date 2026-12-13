@@ -111,21 +111,41 @@ impl BinaryDbTagStore {
         }
         Ok(found)
     }
-    pub fn ensure_imported_tag(&self, record: &TagRecord) -> TagStoreResult<u32> {
-        if let Some(existing) = self.tag_by_name(&record.name)? {
-            if existing.snapshot_id != record.snapshot_id {
-                return Err(format!(
-                    "Git import refuses to replace AIT tag {}: immutable binding differs",
-                    record.name
-                ));
+    /// Check immutable binding and capacity without creating a Tag.
+    pub fn preflight_imported_tag(&self, record: &TagRecord) -> TagStoreResult<Option<u32>> {
+        if let Some(index) = self.tag_index_by_name(&record.name)? {
+            let (deleted, existing) = self.row(index)?;
+            if !deleted {
+                if existing.snapshot_id != record.snapshot_id {
+                    return Err(format!(
+                        "Git import refuses to replace AIT tag {}: immutable binding differs",
+                        record.name
+                    ));
+                }
+                return Ok(Some(index));
             }
-        } else {
-            self.create_tag(record)?;
         }
+        tag_payload_lengths(record)?;
+        Ok(None)
+    }
+
+    pub fn ensure_imported_tag(&self, record: &TagRecord) -> TagStoreResult<u32> {
+        if let Some(index) = self.preflight_imported_tag(record)? {
+            return Ok(index);
+        }
+        self.create_tag(record)?;
         self.tag_index_by_name(&record.name)?
             .ok_or_else(|| "created native Tag index absent".into())
     }
 }
+
+fn tag_payload_lengths(record: &TagRecord) -> TagStoreResult<(u16, u16)> {
+    let name_len = u16::try_from(record.name.len()).map_err(|_| "Tag name too large")?;
+    let payload_len = u16::try_from(2 + record.name.len() + record.message.len())
+        .map_err(|_| "Tag payload too large")?;
+    Ok((name_len, payload_len))
+}
+
 impl TagStore for BinaryDbTagStore {
     fn create_tag(&self, record: &TagRecord) -> TagStoreResult<TagRecord> {
         let record = validate_record(record)?;
@@ -140,11 +160,10 @@ impl TagStore for BinaryDbTagStore {
             .get_snapshot_view(&read, &record.snapshot_id)?
             .ok_or("Tag Snapshot absent")?;
         drop(read);
-        let name_len = u16::try_from(record.name.len()).map_err(|_| "Tag name too large")?;
+        let (name_len, data_len) = tag_payload_lengths(&record)?;
         let mut data = name_len.to_le_bytes().to_vec();
         data.extend_from_slice(record.name.as_bytes());
         data.extend_from_slice(record.message.as_bytes());
-        let data_len = u16::try_from(data.len()).map_err(|_| "Tag payload too large")?;
         let mut write = BinaryDbWriteTxn::begin(self.content.db(), BinaryDbCommandScope::General)?;
         let key = line_name_hash64(record.name.as_bytes()).to_le_bytes();
         let mut existing = None;

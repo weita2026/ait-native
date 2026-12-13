@@ -146,34 +146,25 @@ fn integrated_clean_rebase_fixture(
     let task_a = start(&root, &a, "Integrate accepted B change");
     let task_b = start(&root, &b, "Submit B change");
     fs::write(b.join("shared.txt"), "base\nb\n").unwrap();
-    let submitted = json(
-        &b,
-        &[
-            "snapshot",
-            "create",
-            &task_b,
-            "--message",
-            "B submitted change",
-        ],
-    );
+    let submitted = json(&b, &["commit", &task_b, "--message", "B submitted change"]);
     let old = submitted["commit_id"].as_str().unwrap().to_string();
     let line_b = json(&b, &["status"])["current_branch"]
         .as_str()
         .unwrap()
         .to_string();
     fs::write(a.join("shared.txt"), "base\na\n").unwrap();
-    json(
-        &a,
-        &["snapshot", "create", &task_a, "--message", "A change"],
-    );
+    json(&a, &["commit", &task_a, "--message", "A change"]);
     if include_b {
-        let merged = json(&a, &["line", "merge", &line_b, "--message", "Integrate B"]);
+        let merged = json(
+            &a,
+            &["branch", "merge", &line_b, "--message", "Integrate B"],
+        );
         assert_eq!(merged["status"].as_str(), Some("conflicted"), "{merged}");
         fs::write(a.join("shared.txt"), "base\na\nb\n").unwrap();
         json(
             &a,
             &[
-                "line",
+                "branch",
                 "merge",
                 "--continue",
                 "--message",
@@ -188,7 +179,28 @@ fn integrated_clean_rebase_fixture(
             .map(result_reader::data)
             .unwrap();
     let target = accepted["result_commit_id"].as_str().unwrap().to_string();
-    let rebased = json(&b, &["worktree", "rebase", "--onto", "main"]);
+    let conflict = run(&b, &["worktree", "rebase", "--onto", "main"]);
+    assert_eq!(conflict.status.code(), Some(1), "{}", text(&conflict));
+    let envelope: JsonValue =
+        JsonCodec::parse_slice_with_error_prefix(&conflict.stdout, "rebase result").unwrap();
+    assert_eq!(envelope["outcome"], "blocked");
+    let rebased = &envelope["data"];
+    let history = json(&b, &["commit", "list", "--all"]);
+    let markers = fs::read(b.join("shared.txt")).unwrap();
+    let rejected = run(&b, &["commit", &task_b, "--message", "Unresolved"]);
+    assert_eq!(rejected.status.code(), Some(1), "{}", text(&rejected));
+    assert!(text(&rejected).contains("conflicted rebase"));
+    assert_eq!(fs::read(b.join("shared.txt")).unwrap(), markers);
+    assert_eq!(json(&b, &["worktree", "show"])["head_commit_id"], old);
+    assert_eq!(json(&b, &["commit", "list", "--all"]), history);
+    if !include_b {
+        let aborted = json(&b, &["worktree", "rebase", "--abort"]);
+        assert_eq!(aborted["head_commit_id"], old);
+        assert_eq!(aborted["rebase_state"], "idle");
+        assert_eq!(fs::read(b.join("shared.txt")).unwrap(), b"base\nb\n");
+        let retry = run(&b, &["worktree", "rebase", "--onto", "main"]);
+        assert_eq!(retry.status.code(), Some(1), "{}", text(&retry));
+    }
     assert_eq!(
         rebased["rebase"]["status"].as_str(),
         Some("conflicted"),
@@ -199,7 +211,7 @@ fn integrated_clean_rebase_fixture(
         &[
             "worktree",
             "restore",
-            "--snapshot",
+            "--commit",
             &target,
             "--path",
             "shared.txt",
@@ -215,7 +227,7 @@ fn integrated_clean_rebase_fixture(
             target.as_str(),
             "integrated rebase must retain Task-owned lineage"
         );
-        let snapshot = json(&b, &["snapshot", "show", receipt]);
+        let snapshot = json(&b, &["commit", "show", receipt]);
         assert_eq!(
             snapshot["parent_commit_id"].as_str(),
             Some(target.as_str()),
@@ -230,8 +242,7 @@ fn integrated_clean_rebase_fixture(
         let unchanged = run(
             &b,
             &[
-                "snapshot",
-                "create",
+                "commit",
                 &task_b,
                 "--message",
                 "ordinary unchanged checkpoint",
@@ -474,7 +485,7 @@ fn integrated_clean_rebase_finishes_once_without_reintegrating_or_losing_edits()
         Some("completed")
     );
     // Preserve the immutable submitted Snapshot and make repeated finish safe.
-    json(&root, &["snapshot", "show", &old]);
+    json(&root, &["commit", "show", &old]);
     let repeated = finish(&root, &task, None);
     assert!(repeated.status.success(), "{}", text(&repeated));
     assert_eq!(
@@ -510,7 +521,7 @@ fn clean_rebase_refuses_closeout_when_target_does_not_include_submitted_change()
         json(&root, &["status",])["head_commit_id"].as_str(),
         Some(target.as_str())
     );
-    json(&root, &["snapshot", "show", &old]);
+    json(&root, &["commit", "show", &old]);
 }
 
 #[test]
@@ -589,10 +600,7 @@ fn native_lifecycle_preserves_content_history_and_cleanup_without_git() {
     let card = started["plan_source"]["artifact_path"].as_str().unwrap();
     assert_no_git(&edit);
     fs::write(edit.join("native.txt"), "first checkpoint\n").unwrap();
-    let checkpoint = fixture.json(
-        &edit,
-        &["snapshot", "create", task, "--message", "first checkpoint"],
-    );
+    let checkpoint = fixture.json(&edit, &["commit", task, "--message", "first checkpoint"]);
     assert_eq!(checkpoint["task_id"], task);
     assert!(checkpoint["change_id"].is_null());
     fs::write(edit.join("native.txt"), "first checkpoint\nfinal change\n").unwrap();
@@ -605,7 +613,7 @@ fn native_lifecycle_preserves_content_history_and_cleanup_without_git() {
     );
     assert_no_git(root);
     assert_no_git(&edit);
-    let baseline = fixture.json(root, &["line", "show", "main"])["head_commit_id"].clone();
+    let baseline = fixture.json(root, &["branch", "show", "main"])["head_commit_id"].clone();
     let context = FinishContext {
         task,
         root,
@@ -653,11 +661,7 @@ fn native_lifecycle_preserves_content_history_and_cleanup_without_git() {
     }
     fixture.json(
         root,
-        &[
-            "snapshot",
-            "show",
-            checkpoint["commit_id"].as_str().unwrap(),
-        ],
+        &["commit", "show", checkpoint["commit_id"].as_str().unwrap()],
     );
     let receipts = fs::read(root.join(".ait/binary-db/land.bin")).unwrap();
     fixture.json(root, &["task", "finish", task, "--local"]);
@@ -666,7 +670,7 @@ fn native_lifecycle_preserves_content_history_and_cleanup_without_git() {
         receipts
     );
     assert_eq!(
-        fixture.json(root, &["line", "show", "main",])["head_commit_id"],
+        fixture.json(root, &["branch", "show", "main",])["head_commit_id"],
         finished["result_commit_id"]
     );
     if windows_recovery {
@@ -748,13 +752,7 @@ fn four_process_tasks_preserve_ownership_through_overlapping_finish_and_retry() 
                     i,
                     request(
                         &edits[i],
-                        &[
-                            "snapshot",
-                            "create",
-                            &tasks[i],
-                            "--message",
-                            "author checkpoint",
-                        ],
+                        &["commit", &tasks[i], "--message", "author checkpoint"],
                     ),
                 )
             })
@@ -764,7 +762,7 @@ fn four_process_tasks_preserve_ownership_through_overlapping_finish_and_retry() 
         assert_eq!(checkpoint["task_id"], tasks[i]);
         checkpoints[i] = checkpoint["commit_id"].clone();
     }
-    let baseline = cli_json(root, &["line", "show", "main"])["head_commit_id"].clone();
+    let baseline = cli_json(root, &["branch", "show", "main"])["head_commit_id"].clone();
     let attempts = workers.together(
         (0..4)
             .map(|i| {
@@ -850,7 +848,7 @@ fn four_process_tasks_preserve_ownership_through_overlapping_finish_and_retry() 
         let newer = finish_closeout(&context, value, &identity, None);
         accepted.push(i);
         assert_eq!(
-            cli_json(root, &["line", "show", "main",])["head_commit_id"],
+            cli_json(root, &["branch", "show", "main",])["head_commit_id"],
             newer["result_commit_id"]
         );
         for &owner in &accepted {
@@ -860,7 +858,7 @@ fn four_process_tasks_preserve_ownership_through_overlapping_finish_and_retry() 
             );
         }
     }
-    let head = cli_json(root, &["line", "show", "main"])["head_commit_id"].clone();
+    let head = cli_json(root, &["branch", "show", "main"])["head_commit_id"].clone();
     let receipts = fs::read(root.join(".ait/binary-db/land.bin")).unwrap();
     for (_, reply) in workers.together(
         (0..4)
@@ -874,7 +872,7 @@ fn four_process_tasks_preserve_ownership_through_overlapping_finish_and_retry() 
         receipts
     );
     assert_eq!(
-        cli_json(root, &["line", "show", "main",])["head_commit_id"],
+        cli_json(root, &["branch", "show", "main",])["head_commit_id"],
         head
     );
     for i in 0..4 {

@@ -113,12 +113,14 @@ impl<'a> QueueIndex<'a> {
             }
         }
         for row in input.refs.iter() {
-            if let (Some(repo_name), Some(line_name), Some(head)) = (
+            if let (Some(repo_name), Some(branch_name), Some(head)) = (
                 object_text(row, "repo_name"),
                 object_text(row, "line_name"),
                 object_text(row, "head_snapshot_id"),
             ) {
-                index.refs_by_repo_line.insert((repo_name, line_name), head);
+                index
+                    .refs_by_repo_line
+                    .insert((repo_name, branch_name), head);
             }
         }
         for row in input.ci_statuses.iter() {

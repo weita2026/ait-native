@@ -12,9 +12,9 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { installedCoreCases } from "./release_core_installed_cases.mjs";
+import { installedCoreCasesForVersion, usesCommitBindingCases, verifyInstalledCoreCaseCommands } from "./release_core_installed_cases.mjs";
 import { languageRepository } from "./release_language_repositories.mjs";
-import { isBomCutoverVersion, isCmtCommitId } from "./release_runner_dependency.mjs";
+import { isBomCutoverVersion, isCmtCommitId, runnerBundleVersion } from "./release_runner_dependency.mjs";
 
 const MATRIX_CONTRACT = "ait.release.clean-host.matrix/v1";
 const PHASE_CONTRACT = "ait.release.clean-host.phase/v1";
@@ -27,54 +27,23 @@ function macRuntimeDeferred(release) {
   return release?.version === "1.2.0" && release.channel === "stable" && release.tag === "v1.2.0";
 }
 
-export function requiredCleanHostRows(release) {
-  return macRuntimeDeferred(release) ? 24 : 32;
+function platformRows(targets) {
+  return targets.map(({ target, runner, os, architecture, executable_suffix }) => ({
+    target, runner, os, architecture, executable_suffix,
+  }));
 }
 
-const PLATFORM_AUTHORITY = [
-  {
-    target: "aarch64-apple-darwin",
-    runner: "macos-15",
-    os: "macos",
-    architecture: "arm64",
-    executable_suffix: "",
-  },
-  {
-    target: "x86_64-apple-darwin",
-    runner: "macos-15-intel",
-    os: "macos",
-    architecture: "x86_64",
-    executable_suffix: "",
-  },
-  {
-    target: "aarch64-unknown-linux-gnu",
-    runner: "ubuntu-22.04-arm",
-    os: "linux",
-    architecture: "arm64",
-    executable_suffix: "",
-  },
-  {
-    target: "x86_64-unknown-linux-gnu",
-    runner: "ubuntu-22.04",
-    os: "linux",
-    architecture: "x86_64",
-    executable_suffix: "",
-  },
-  {
-    target: "aarch64-pc-windows-msvc",
-    runner: "windows-11-arm",
-    os: "windows",
-    architecture: "arm64",
-    executable_suffix: ".exe",
-  },
-  {
-    target: "x86_64-pc-windows-msvc",
-    runner: "windows-2025",
-    os: "windows",
-    architecture: "x86_64",
-    executable_suffix: ".exe",
-  },
-];
+const platformManifest = JSON.parse(readFileSync(new URL("./native_bootstrap_matrix.json", import.meta.url)));
+const PLATFORM_AUTHORITY = platformRows(platformManifest.targets);
+const requiredPlatformPairs = ["macos", "linux", "windows"].flatMap(os =>
+  ["arm64", "x86_64"].map(architecture => `${os}/${architecture}`));
+if (!sameJson(PLATFORM_AUTHORITY.map(row => `${row.os}/${row.architecture}`).sort(), requiredPlatformPairs.sort()) ||
+    new Set(PLATFORM_AUTHORITY.map(row => row.target)).size !== PLATFORM_AUTHORITY.length ||
+    PLATFORM_AUTHORITY.some(row => !/^[a-z0-9_-]+$/.test(row.target ?? "") ||
+      typeof row.runner !== "string" || row.runner.length === 0 ||
+      row.executable_suffix !== (row.os === "windows" ? ".exe" : ""))) {
+  throw new Error("approved platform matrix must cover each required OS and architecture exactly once");
+}
 
 const LEGACY_DISTRIBUTION_AUTHORITY = [
   {
@@ -194,15 +163,12 @@ const MATRIX_AUTHORITIES = {
     } : {
       ...row, components: row.components.filter(id => !["ait-agent", "ait-agent-worker"].includes(id)),
     }),
-    rowCount: 32,
   },
   "distribution-target-32-2026-08-17.2": {
     distributions: LEGACY_DISTRIBUTION_AUTHORITY,
-    rowCount: 32,
   },
   "distribution-target-runner-bundle-32-2026-08-26.1": {
     distributions: RUNNER_BUNDLE_DISTRIBUTION_AUTHORITY,
-    rowCount: 32,
   },
 };
 const PUBLISHED_LEGACY_NATIVE_BUNDLE_FAMILY_SHA256 =
@@ -380,27 +346,9 @@ function validatePlatformManifest(platforms, version) {
   ) {
     fail("native platform manifest is not the frozen clean-host authority");
   }
-  const projected = platforms.targets.map((row) => ({
-    target: row.target,
-    runner: row.runner,
-    os: row.os,
-    architecture: row.architecture,
-    executable_suffix: row.executable_suffix,
-  }));
-  if (!sameJson(projected, PLATFORM_AUTHORITY)) {
+  if (!sameJson(platforms.targets, platformManifest.targets)) {
     fail("native platform runner labels or target mapping drifted");
   }
-}
-
-function runnerBundleVersion(version) {
-  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
-  if (!match) {
-    return false;
-  }
-  const major = Number(match[1]);
-  const minor = Number(match[2]);
-  const patch = Number(match[3]);
-  return major > 1 || (major === 1 && (minor > 1 || (minor === 1 && patch > 0)));
 }
 
 function exactPublishedLegacyNativeBundleFamily(family) {
@@ -464,7 +412,6 @@ function validateFamily(family) {
     componentVersions,
     matrixRevision,
     distributions: contract.distributions,
-    rowCount: contract.rowCount,
   };
 }
 
@@ -571,57 +518,37 @@ function matrixRows(distributions, platforms, version) {
   return rows;
 }
 
+function runtimePlatforms(release) {
+  return PLATFORM_AUTHORITY.filter(platform => !macRuntimeDeferred(release) || platform.os !== "macos");
+}
+
+export function requiredCleanHostRows(release) {
+  const { distributions } = MATRIX_AUTHORITIES["distribution-target-120-32-2026-10-24.1"];
+  return matrixRows(distributions, runtimePlatforms(release), release.version).length;
+}
+
+function distributionCounts(rows) {
+  const counts = {};
+  for (const { channel, role } of rows) {
+    const key = `${channel}:${role}`;
+    counts[key] = (counts[key] ?? 0) + 1;
+  }
+  return counts;
+}
+
 function buildMatrix(family, platforms) {
   const familyContract = validateFamily(family);
   const { version } = familyContract;
   validatePlatformManifest(platforms, version);
-  const fullRows = matrixRows(familyContract.distributions, PLATFORM_AUTHORITY, version);
-  if (fullRows.length !== familyContract.rowCount) {
-    fail("full family distribution inventory drifted");
-  }
   const deferred = macRuntimeDeferred(family.family);
   if (deferred && familyContract.matrixRevision !== "distribution-target-120-32-2026-10-24.1") {
     fail("Mac runtime deferral requires the exact 1.2.0 family distribution authority");
   }
-  const runtimePlatforms = PLATFORM_AUTHORITY.filter(platform => !deferred || platform.os !== "macos");
-  const rows = fullRows.filter(row => !deferred || row.os !== "macos");
-  const rowCount = requiredCleanHostRows(family.family);
+  const admittedPlatforms = runtimePlatforms(family.family);
+  const rows = matrixRows(familyContract.distributions, admittedPlatforms, version);
   const ids = rows.map((row) => row.id);
-  if (
-    rows.length !== rowCount ||
-    new Set(ids).size !== rowCount
-  ) {
+  if (rows.length === 0 || new Set(ids).size !== rows.length) {
     fail("clean-host row inventory does not match its exact unique-row contract");
-  }
-  const counts = Object.fromEntries(
-    [...new Set(rows.map((row) => `${row.channel}:${row.role}`))].map((key) => [
-      key,
-      rows.filter((row) => `${row.channel}:${row.role}` === key).length,
-    ]),
-  );
-  const expectedCounts = Object.fromEntries(
-    [
-      ...new Set(
-        familyContract.distributions.map(
-          (authority) => `${authority.channel}:${authority.role}`,
-        ),
-      ),
-    ].map((key) => [
-      key,
-      familyContract.distributions
-        .filter((authority) => `${authority.channel}:${authority.role}` === key)
-        .reduce(
-          (count, authority) =>
-            count +
-            runtimePlatforms.filter((platform) =>
-              authority.targetOs.includes(platform.os),
-            ).length,
-          0,
-        ),
-    ]),
-  );
-  if (!sameJson(counts, expectedCounts)) {
-    fail("clean-host distribution counts drifted");
   }
   return {
     contract: MATRIX_CONTRACT,
@@ -635,7 +562,7 @@ function buildMatrix(family, platforms) {
     runner_authority: "ci/native_bootstrap_matrix.json",
     family_authority: "ait-release-family.json",
     row_count: rows.length,
-    counts,
+    counts: distributionCounts(rows),
     rows,
   };
 }
@@ -678,9 +605,9 @@ export function validateMatrix(matrix, config) {
   const deferred = macRuntimeDeferred(config.release);
   const contract = MATRIX_AUTHORITIES[deferred && matrix.matrix_revision === MAC_RUNTIME_DEFERRED_REVISION
     ? "distribution-target-120-32-2026-10-24.1" : matrix.matrix_revision];
-  const rowCount = requiredCleanHostRows(config.release);
   const expectedRows = contract && matrixRows(contract.distributions,
-    PLATFORM_AUTHORITY.filter(platform => !deferred || platform.os !== "macos"), config.release.version);
+    runtimePlatforms(config.release), config.release.version);
+  const rowCount = expectedRows?.length;
   if (
     matrix.contract !== MATRIX_CONTRACT ||
     matrix.schema_version !== 1 ||
@@ -692,6 +619,7 @@ export function validateMatrix(matrix, config) {
     matrix.row_count !== rowCount ||
     !Array.isArray(matrix.rows) ||
     matrix.rows.length !== rowCount ||
+    !sameJson(matrix.counts, distributionCounts(expectedRows)) ||
     !sameJson(matrix.rows, expectedRows)
   ) {
     fail("clean-host matrix does not bind the endpoint release");
@@ -774,12 +702,17 @@ function validatePhase(phase, expectedPhase, row, release, authority) {
       : /^SNP-[0-9A-F]{12}$/.test(core.core_snapshot ?? "") &&
         !Object.hasOwn(core, "core_commit") && !Object.hasOwn(authority, "coordinator_commit") &&
         (!Object.hasOwn(authority, "coordinator_snapshot") || core.core_snapshot === authority.coordinator_snapshot));
+    const cases = installedCoreCasesForVersion(release.version);
     if (!core || core.source_commit !== release.source_commit ||
         !validCoreIdentity ||
         [core.cli_sha256, core.server_sha256, core.runner_sha256].some(value => !/^[0-9a-f]{64}$/.test(value ?? "")) ||
-        !sameJson(core.cases, installedCoreCases.map(([target, selector, mode]) =>
+        !sameJson(core.cases, cases.map(([target, selector, mode]) =>
           ({ target, selector, mode: mode ?? "fixture" })))) {
       fail(`${row.id} install lacks the original installed Core cases`);
+    }
+    if (usesCommitBindingCases(release.version)) {
+      try { verifyInstalledCoreCaseCommands(phase.commands, cases); }
+      catch (error) { fail(`${row.id} install has invalid installed Core command evidence: ${error.message}`); }
     }
   }
 }

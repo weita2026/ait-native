@@ -87,7 +87,7 @@ fn create_with_fork(
         let task_store = repo.task_store()?;
         let change_store = repo.change_store()?;
         let local_task = task_local_read_with_task_store(&task_store, task_id)?;
-        let line_row = local_line_row(repo, &resolved_base_line)?;
+        let line_row = local_branch_row(repo, &resolved_base_line)?;
         let fork =
             normalized_text(fork_snapshot).or_else(|| string_field(&line_row, "head_snapshot_id"));
         if let Some(reviewed) = normalized_text(fork_snapshot) {
@@ -95,7 +95,7 @@ fn create_with_fork(
                 .as_bool()
                 .unwrap_or(false)
             {
-                return Err("Create the revision Change from its reviewed Snapshot before editing the workspace".into());
+                return Err("Create the revision Change from its reviewed Commit before editing the workspace".into());
             }
             let owners = task_store
                 .snapshot_ownership_rows(std::slice::from_ref(&reviewed))
@@ -104,7 +104,7 @@ fn create_with_fork(
                 .iter()
                 .any(|owner| string_field(owner, "task_id").as_deref() == Some(task_id))
             {
-                return Err("Reviewed fork Snapshot is not owned by this Task".into());
+                return Err("Reviewed fork Commit is not owned by this Task".into());
             }
         }
         let repo_name = repo.repo_name();
@@ -128,8 +128,11 @@ fn create_with_fork(
     let (remote_row, repo_name) = remote_context(repo, remote_name, None)?;
     guard_capture_publication_target(repo, &remote_row)?;
     let mut task_remote = http_task_remote(repo, &remote_row)?;
-    let target_head =
-        change_base_line_head_with_task_remote(&mut task_remote, &repo_name, &resolved_base_line)?;
+    let target_head = change_base_branch_head_with_task_remote(
+        &mut task_remote,
+        &repo_name,
+        &resolved_base_line,
+    )?;
     guard_current_worktree_retarget(
         repo,
         &resolved_base_line,
@@ -155,7 +158,7 @@ fn remote_revision_current_candidate(
     task_id: &str,
 ) -> Result<Option<String>, String> {
     if task["status"].as_str() != Some("active")
-        || ait_core::land_json::LandJson::stateless()
+        || ait_core::finish_json::FinishJson::stateless()
             .task_successful_receipt(task, task_id, None)?
             .is_some()
     {
@@ -184,7 +187,7 @@ pub(in crate::primitives) fn change_create_remote_revision_with_remotes<T, C>(
 where
     T: TaskWorkflowRemoteTaskReader
         + TaskWorkflowRemoteChangeCreator
-        + TaskWorkflowLineReader
+        + TaskWorkflowBranchReader
         + TaskWorkflowLineagePayloadBuilder
         + ?Sized,
     C: TaskWorkflowPatchsetReader + ?Sized,
@@ -213,7 +216,7 @@ where
         if normalized_text(explicit_fork).is_some_and(|fork| fork != expected.revision_snapshot_id)
         {
             return Err(
-                "Explicit fork Snapshot differs from the exact current Task candidate revision"
+                "Explicit fork Commit differs from the exact current Task candidate revision"
                     .into(),
             );
         }
@@ -223,13 +226,13 @@ where
     };
     let (line, mut lineage) =
         change_create_remote_lineage_with_task_remote(task_remote, repo_name, base_line)?;
-    let target_head = change_base_line_head_from_row(&line, repo_name, base_line)?;
+    let target_head = change_base_branch_head_from_row(&line, repo_name, base_line)?;
     if expected_target_head.is_some_and(|head| head != target_head)
         || expected
             .as_ref()
             .is_some_and(|identity| identity.base_snapshot_id != target_head)
     {
-        return Err("Remote target Line advanced before revision creation".into());
+        return Err("Remote target Branch advanced before revision creation".into());
     }
     let fork = expected
         .as_ref()
@@ -260,9 +263,10 @@ where
         (None, None) => {}
         _ => return Err("Current Task candidate changed before revision creation".into()),
     }
-    let refreshed_head = change_base_line_head_with_task_remote(task_remote, repo_name, base_line)?;
+    let refreshed_head =
+        change_base_branch_head_with_task_remote(task_remote, repo_name, base_line)?;
     if refreshed_head != target_head {
-        return Err("Remote target Line advanced before revision creation".into());
+        return Err("Remote target Branch advanced before revision creation".into());
     }
     let created = change_create_with_task_remote(
         task_remote,
@@ -277,9 +281,7 @@ where
         .as_deref()
         .is_some_and(|fork| created["fork_snapshot_id"].as_str() != Some(fork))
     {
-        return Err(
-            "Created revision readback differs from its exact reviewed fork Snapshot".into(),
-        );
+        return Err("Created revision readback differs from its exact reviewed fork Commit".into());
     }
     Ok(created)
 }
@@ -295,7 +297,7 @@ pub(in crate::primitives) fn change_create_remote_flow_with_task_remote<R>(
 ) -> Result<JsonValue, String>
 where
     R: TaskWorkflowRemoteChangeCreator
-        + TaskWorkflowLineReader
+        + TaskWorkflowBranchReader
         + TaskWorkflowLineagePayloadBuilder
         + ?Sized,
 {
@@ -318,9 +320,9 @@ pub(in crate::primitives) fn change_create_remote_lineage_with_task_remote<R>(
     base_line: &str,
 ) -> Result<(JsonValue, JsonValue), String>
 where
-    R: TaskWorkflowLineReader + TaskWorkflowLineagePayloadBuilder + ?Sized,
+    R: TaskWorkflowBranchReader + TaskWorkflowLineagePayloadBuilder + ?Sized,
 {
-    let line_row = change_base_line_read_with_task_remote(task_remote, repo_name, base_line)?;
+    let line_row = change_base_branch_read_with_task_remote(task_remote, repo_name, base_line)?;
     let lineage_payload = task_remote.change_lineage_payload(base_line, Some(&line_row))?;
     Ok((line_row, lineage_payload))
 }
@@ -483,19 +485,20 @@ where
     ChangeJson::stateless().normalize_remote_change_payload(&change, None)
 }
 
-pub(in crate::primitives) fn change_base_line_head_with_task_remote<R>(
+pub(in crate::primitives) fn change_base_branch_head_with_task_remote<R>(
     task_remote: &mut R,
     repo_name: &str,
     base_line: &str,
 ) -> Result<String, String>
 where
-    R: TaskWorkflowLineReader + ?Sized,
+    R: TaskWorkflowBranchReader + ?Sized,
 {
-    let base_line_row = change_base_line_read_with_task_remote(task_remote, repo_name, base_line)?;
-    change_base_line_head_from_row(&base_line_row, repo_name, base_line)
+    let base_line_row =
+        change_base_branch_read_with_task_remote(task_remote, repo_name, base_line)?;
+    change_base_branch_head_from_row(&base_line_row, repo_name, base_line)
 }
 
-fn change_base_line_head_from_row(
+fn change_base_branch_head_from_row(
     base_line_row: &JsonValue,
     repo_name: &str,
     base_line: &str,
@@ -506,35 +509,35 @@ fn change_base_line_head_from_row(
             .is_some_and(|name| name.as_str() != Some(repo_name))
     {
         return Err(
-            "Remote target Line authority differs from the selected Repository/Line".into(),
+            "Remote target Branch authority differs from the selected Repository/Branch".into(),
         );
     }
     let head = required_string_field(base_line_row, "head_snapshot_id")?;
     if base_line_row["head_snapshot_id"].as_str() != Some(head.as_str()) {
-        return Err("Malformed Remote target Line head".into());
+        return Err("Malformed Remote target Branch head".into());
     }
     Ok(head)
 }
 
-pub(in crate::primitives) fn change_base_line_read_with_task_remote<R>(
+pub(in crate::primitives) fn change_base_branch_read_with_task_remote<R>(
     task_remote: &mut R,
     repo_name: &str,
     base_line: &str,
 ) -> Result<JsonValue, String>
 where
-    R: TaskWorkflowLineReader + ?Sized,
+    R: TaskWorkflowBranchReader + ?Sized,
 {
     task_remote
         .get_line(repo_name, base_line)
         .map_err(|err| err.to_string())
 }
 
-fn snapshot_store(repo: &RepoRuntime) -> Result<impl SnapshotStore, String> {
+fn snapshot_store(repo: &RepoRuntime) -> Result<impl CommitStore, String> {
     let workspace_root = repo.workspace_root();
     repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&workspace_root)
 }
 
-fn change_revision_snapshot_id(
+fn change_revision_commit_id(
     repo: &RepoRuntime,
     change: &JsonValue,
     local: bool,
@@ -582,35 +585,35 @@ fn change_revision_snapshot_id(
     required_string_field(&patchset, "revision_snapshot_id")
 }
 
-pub(in crate::primitives) fn change_snapshot_lineage_with_snapshot_store<S>(
+pub(in crate::primitives) fn change_commit_lineage_with_commit_store<S>(
     snapshot_store: &S,
     change_id: &str,
     latest_snapshot_id: &str,
     fork_snapshot_id: &str,
 ) -> Result<Vec<String>, String>
 where
-    S: SnapshotStore + ?Sized,
+    S: CommitStore + ?Sized,
 {
     if !snapshot_store.snapshot_exists(latest_snapshot_id)? {
         return Err(format!(
-            "Latest recorded change snapshot is not available locally: {latest_snapshot_id}"
+            "Latest recorded change Commit is not available locally: {latest_snapshot_id}"
         ));
     }
     if !snapshot_store.snapshot_exists(fork_snapshot_id)? {
         return Err(format!(
-            "Change fork snapshot is not available locally: {fork_snapshot_id}"
+            "Change fork Commit is not available locally: {fork_snapshot_id}"
         ));
     }
-    let latest_lineage = snapshot_ancestor_closure(
+    let latest_lineage = commit_ancestor_closure(
         snapshot_store,
         &[latest_snapshot_id.to_string()],
         &BTreeSet::new(),
-        SnapshotParentMode::AllParents,
-        SnapshotDagLimits::default(),
+        CommitParentMode::AllParents,
+        CommitDagLimits::default(),
     )?;
     if !latest_lineage.contains(fork_snapshot_id) {
         return Err(format!(
-            "Change {change_id} fork snapshot {fork_snapshot_id} is not an ancestor of latest recorded change snapshot {latest_snapshot_id}."
+            "Change {change_id} fork Commit {fork_snapshot_id} is not an ancestor of latest recorded change Commit {latest_snapshot_id}."
         ));
     }
     Ok(latest_lineage.topological_snapshot_ids)
@@ -629,20 +632,20 @@ pub fn change_revert(
     let change = change_show(repo, change_id, local, remote_name, repo_name_override)?;
     let resolved_change_id = required_string_field(&change, "change_id")?;
     let latest_snapshot_id =
-        change_revision_snapshot_id(repo, &change, local, remote_name, repo_name_override)?;
+        change_revision_commit_id(repo, &change, local, remote_name, repo_name_override)?;
     let fork_snapshot_id = string_field(&change, "fork_snapshot_id").ok_or_else(|| {
         format!(
-            "Change {resolved_change_id} is missing its fork Snapshot history, so `ait change revert` cannot determine a safe base."
+            "Change {resolved_change_id} is missing its fork Commit history, so `ait change revert` cannot determine a safe base."
         )
     })?;
     let snapshot_store = snapshot_store(repo)?;
-    change_snapshot_lineage_with_snapshot_store(
+    change_commit_lineage_with_commit_store(
         &snapshot_store,
         &resolved_change_id,
         &latest_snapshot_id,
         &fork_snapshot_id,
     )?;
-    let (current_line_name, current_head_snapshot_id) = current_line_head_snapshot_id(repo)?;
+    let (current_line_name, current_head_snapshot_id) = current_branch_head_commit_id(repo)?;
     let result = apply_workspace_replay_range(
         repo,
         &latest_snapshot_id,
@@ -710,21 +713,21 @@ pub fn change_replay(
     let change = change_show(repo, change_id, local, remote_name, repo_name_override)?;
     let resolved_change_id = required_string_field(&change, "change_id")?;
     let latest_snapshot_id =
-        change_revision_snapshot_id(repo, &change, local, remote_name, repo_name_override)?;
+        change_revision_commit_id(repo, &change, local, remote_name, repo_name_override)?;
     let fork_snapshot_id = string_field(&change, "fork_snapshot_id").ok_or_else(|| {
         format!(
-            "Change {resolved_change_id} is missing its fork Snapshot history, so `ait change replay` cannot determine a safe base."
+            "Change {resolved_change_id} is missing its fork Commit history, so `ait change replay` cannot determine a safe base."
         )
     })?;
     let snapshot_store = snapshot_store(repo)?;
-    change_snapshot_lineage_with_snapshot_store(
+    change_commit_lineage_with_commit_store(
         &snapshot_store,
         &resolved_change_id,
         &latest_snapshot_id,
         &fork_snapshot_id,
     )?;
     let (current_line_name, current_head_snapshot_id) =
-        require_current_line_target(repo, onto_line, "change replay")?;
+        require_current_branch_target(repo, onto_line, "change replay")?;
     let result = apply_workspace_replay_range(
         repo,
         &fork_snapshot_id,

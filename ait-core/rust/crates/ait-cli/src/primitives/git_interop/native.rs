@@ -10,7 +10,7 @@ pub(super) mod migration;
 mod mirror_baseline;
 pub(super) use mirror_baseline::{latest_mirror_baseline, record_mirror_baseline};
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn root(repo: &RepoRuntime) -> PathBuf {
     InteropStore::new(repo).root.join("binary-v0")
 }
@@ -40,13 +40,13 @@ fn stores(repo: &RepoRuntime) -> Result<exports::Bundle, String> {
 fn read_stores(repo: &RepoRuntime) -> Result<exports::Bundle, String> {
     stores_mode(repo, false)
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn read_native_file(repo: &RepoRuntime, name: &str) -> Vec<u8> {
     let bundle =
         GitInteropBundle::open_for_recovery(&repo.authoritative_repo_root(), false).unwrap();
     fs::read(bundle.decoded_root().join(name)).unwrap()
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn mutate_native_files(repo: &RepoRuntime, edit: impl FnOnce(&Path)) {
     let canonical = repo.authoritative_repo_root();
     let bundle = GitInteropBundle::open_for_recovery(&canonical, true).unwrap();
@@ -565,8 +565,29 @@ pub(super) fn import(repo: &RepoRuntime, input: ImportPlan<'_>) -> Result<JsonVa
         )?;
     }
     let lines = repo.binary_db_stores::<1>().lines();
-    let mut imported_lines = Vec::new();
-    for (ref_index, head) in heads.iter().enumerate() {
+    // Immutable source mappings can be resumed. Check every destination before
+    // publishing the first Line or Tag, including conflicts late in the selection.
+    let refs = history.refs()?;
+    let frozen_ref = |name: &str| {
+        refs.iter()
+            .find(|(_, n, r)| n == name && r.generation_index == generation && r.meta & 12 == 0)
+            .map(|(_, _, row)| row.clone())
+            .ok_or_else(|| format!("frozen Git ref absent: {name}"))
+    };
+    let is_bound = |name: &str| {
+        refs.iter()
+            .any(|(_, n, r)| n == name && r.generation_index == generation && r.meta & 4 != 0)
+    };
+    struct LineUpdate<'a> {
+        source: &'a str,
+        name: &'a str,
+        previous: Option<ait_core::line_store::LineRecord>,
+        snapshot_id: String,
+        binding: GitRefMappingRecord,
+    }
+    let mut line_updates = Vec::with_capacity(heads.len());
+    let mut line_sources = BTreeMap::new();
+    for head in heads {
         let mapping = mapped
             .get(&head.object_id)
             .ok_or("branch lacks native mapping")?;
@@ -574,18 +595,28 @@ pub(super) fn import(repo: &RepoRuntime, input: ImportPlan<'_>) -> Result<JsonVa
         let name = head
             .source_name
             .strip_prefix("refs/heads/")
-            .unwrap_or("git-head");
+            .unwrap_or("git-head")
+            .trim();
+        // Match the Line store's destination key, keeping the exact Git name
+        // for the frozen mapping and diagnostics.
+        if name.is_empty() || name.len() > usize::from(u16::MAX) {
+            return Err(format!(
+                "Invalid AIT Branch name for Git ref {:?}",
+                head.source_name
+            ));
+        }
+        if let Some(other) = line_sources.insert(name, &head.source_name) {
+            return Err(format!(
+                "Git refs {other:?} and {:?} map to the same AIT Branch {name:?}",
+                head.source_name
+            ));
+        }
         let previous = lines.line_by_name(name)?;
-        let line = match previous {
-            None => lines.create_line(name, Some(&view.snapshot_id), &system_event_timestamp())?,
-            Some(line) if line.head_snapshot_id.as_deref() == Some(&view.snapshot_id) => line,
-            Some(line) if line.head_snapshot_id.is_none() => lines.compare_and_swap_line_head(
-                name,
-                None,
-                Some(&view.snapshot_id),
-                &system_event_timestamp(),
-            )?,
-            Some(line) => {
+        if let Some(current) = previous
+            .as_ref()
+            .and_then(|line| line.head_snapshot_id.as_deref())
+        {
+            if current != view.snapshot_id {
                 let previous = previous_refs.iter().rev().find(|(_, n, r)| {
                     n == &head.source_name
                         && r.generation_index != generation
@@ -598,62 +629,30 @@ pub(super) fn import(repo: &RepoRuntime, input: ImportPlan<'_>) -> Result<JsonVa
                     .map(|(_, _, r)| snapshot(&content, r.snapshot_index_plus1 - 1))
                     .transpose()?
                     .map(|v| v.snapshot_id);
-                if expected.as_deref() != line.head_snapshot_id.as_deref() || expected.is_none() {
+                if expected.as_deref() != Some(current) {
                     return Err(format!(
-                        "Git import refuses to overwrite advanced AIT Line {name}"
+                        "Git import refuses to overwrite advanced AIT Branch {name}"
                     ));
                 }
-                lines.compare_and_swap_line_head(
-                    name,
-                    line.head_snapshot_id.as_deref(),
-                    Some(&view.snapshot_id),
-                    &system_event_timestamp(),
-                )?
             }
-        };
-        imported_lines.push(json!({"git_ref_name":head.source_name,"line_id":line.line_id,"line_name":line.line_name,"snapshot_id":view.snapshot_id}));
-        let planned_row = history
-            .refs()?
-            .into_iter()
-            .find(|(_, n, r)| {
-                n == &head.source_name && r.generation_index == generation && r.meta & 12 == 0
-            })
-            .ok_or("planned branch absent")?
-            .2;
-        if !history.refs()?.iter().any(|(_, n, r)| {
-            n == &head.source_name && r.generation_index == generation && r.meta & 4 != 0
-        }) {
-            let mut bound = planned_row;
-            bound.meta |= 12;
-            bound.target_index_plus1 = ait_core::line_binary_db::binary_line_index_by_name(
-                &BinaryDbReadTxn::new(content.db()),
-                name,
-            )?
-            .ok_or("imported Line ordinal absent")?
-            .checked_add(1)
-            .ok_or("Line ordinal overflow")?;
-            bound.snapshot_index_plus1 = mapping
-                .snapshot_index
-                .checked_add(1)
-                .ok_or("snapshot overflow")?;
-            history.append_ref(&head.source_name, bound)?;
         }
-        checkpoint(
-            &history,
-            generation,
-            operation_hash,
-            plan_hash,
-            0,
-            commits
-                .len()
-                .try_into()
-                .map_err(|_| "commit cursor overflow")?,
-            (ref_index + 1)
-                .try_into()
-                .map_err(|_| "ref cursor overflow")?,
-        )?;
+        let mut binding = frozen_ref(&head.source_name)?;
+        binding.snapshot_index_plus1 = mapping
+            .snapshot_index
+            .checked_add(1)
+            .ok_or("snapshot overflow")?;
+        line_updates.push(LineUpdate {
+            source: &head.source_name,
+            name,
+            previous,
+            snapshot_id: view.snapshot_id,
+            binding,
+        });
     }
-    for (ref_index, tag) in tags.iter().enumerate() {
+    let mut tag_updates = Vec::with_capacity(tags.len());
+    let mut tag_sources = BTreeMap::new();
+    for tag in tags {
+        let mut update = None;
         let name = tag
             .source_name
             .strip_prefix("refs/tags/")
@@ -687,53 +686,83 @@ pub(super) fn import(repo: &RepoRuntime, input: ImportPlan<'_>) -> Result<JsonVa
                     .filter(|v| !v.is_empty())
                     .map(str::to_string)
                     .unwrap_or_else(|| format!("Imported Git tag {name}"));
-                let frozen_tag_time = history
-                    .refs()?
-                    .into_iter()
-                    .find(|(_, n, r)| {
-                        n == &tag.source_name
-                            && r.generation_index == generation
-                            && r.meta & 12 == 0
-                    })
-                    .ok_or("frozen tag absent")?
-                    .2
-                    .created_at_s;
+                let frozen = frozen_ref(&tag.source_name)?;
+                let frozen_tag_time = frozen.created_at_s;
                 let tag_created = DateTime::<Utc>::from_timestamp(
                     i64::try_from(frozen_tag_time).map_err(|_| "Tag timestamp overflow")?,
                     0,
                 )
                 .ok_or("Tag timestamp out of range")?
                 .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-                let tag_index = tag_store.ensure_imported_tag(&new_tag_record(
-                    name,
-                    &view.snapshot_id,
-                    &message,
-                    &tag_created,
-                )?)?;
-                let refs = history.refs()?;
-                if !refs.iter().any(|(_, n, r)| {
-                    n == &tag.source_name && r.generation_index == generation && r.meta & 4 != 0
-                }) {
-                    let mut bound = refs
-                        .into_iter()
-                        .find(|(_, n, r)| {
-                            n == &tag.source_name
-                                && r.generation_index == generation
-                                && r.meta & 12 == 0
-                        })
-                        .ok_or("frozen tag absent")?
-                        .2;
-                    bound.meta |= 12;
-                    bound.target_index_plus1 =
-                        tag_index.checked_add(1).ok_or("Tag ordinal overflow")?;
-                    bound.snapshot_index_plus1 = mapping
-                        .snapshot_index
-                        .checked_add(1)
-                        .ok_or("tag Snapshot overflow")?;
-                    history.append_ref(&tag.source_name, bound)?;
+                let record = new_tag_record(name, &view.snapshot_id, &message, &tag_created)?;
+                if let Some(other) = tag_sources.insert(record.name.clone(), &tag.source_name) {
+                    return Err(format!(
+                        "Git refs {other:?} and {:?} map to the same AIT Tag {:?}",
+                        tag.source_name, record.name
+                    ));
                 }
+                tag_store.preflight_imported_tag(&record)?;
+                update = Some((record, mapping.snapshot_index, frozen));
             }
             break;
+        }
+        // Non-commit tags consume a cursor position without a native Tag.
+        tag_updates.push((tag, update));
+    }
+
+    let mut imported_lines = Vec::new();
+    for (ref_index, update) in line_updates.into_iter().enumerate() {
+        let name = update.name;
+        let snapshot_id = update.snapshot_id;
+        let line = match update.previous {
+            None => lines.create_line(name, Some(&snapshot_id), &system_event_timestamp())?,
+            Some(line) if line.head_snapshot_id.as_deref() == Some(&snapshot_id) => line,
+            Some(line) => lines.compare_and_swap_line_head(
+                name,
+                line.head_snapshot_id.as_deref(),
+                Some(&snapshot_id),
+                &system_event_timestamp(),
+            )?,
+        };
+        imported_lines.push(json!({"git_ref_name":update.source,"line_id":line.line_id,"line_name":line.line_name,"snapshot_id":snapshot_id}));
+        if !is_bound(update.source) {
+            let mut bound = update.binding;
+            bound.meta |= 12;
+            bound.target_index_plus1 = ait_core::line_binary_db::binary_line_index_by_name(
+                &BinaryDbReadTxn::new(content.db()),
+                name,
+            )?
+            .ok_or("imported Branch ordinal absent")?
+            .checked_add(1)
+            .ok_or("Branch ordinal overflow")?;
+            history.append_ref(update.source, bound)?;
+        }
+        checkpoint(
+            &history,
+            generation,
+            operation_hash,
+            plan_hash,
+            0,
+            commits
+                .len()
+                .try_into()
+                .map_err(|_| "commit cursor overflow")?,
+            (ref_index + 1)
+                .try_into()
+                .map_err(|_| "ref cursor overflow")?,
+        )?;
+    }
+    for (ref_index, (tag, update)) in tag_updates.into_iter().enumerate() {
+        if let Some((record, snapshot_index, mut bound)) = update {
+            let tag_index = tag_store.ensure_imported_tag(&record)?;
+            if !is_bound(&tag.source_name) {
+                bound.meta |= 12;
+                bound.target_index_plus1 =
+                    tag_index.checked_add(1).ok_or("Tag ordinal overflow")?;
+                bound.snapshot_index_plus1 =
+                    snapshot_index.checked_add(1).ok_or("tag Commit overflow")?;
+                history.append_ref(&tag.source_name, bound)?;
+            }
         }
         checkpoint(
             &history,
@@ -838,7 +867,7 @@ fn select(
                     != 1))
     {
         return Err(
-            "choose one exact imported --generation; Snapshot aliases do not select Git history"
+            "choose one exact imported --generation; Commit aliases do not select Git history"
                 .into(),
         );
     }

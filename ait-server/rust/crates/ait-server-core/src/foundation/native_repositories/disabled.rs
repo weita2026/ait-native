@@ -1,7 +1,7 @@
 use super::api::{
-    LineCloseRequest, LineUpdateRequest, NativeRepositoryError, NativeRepositoryService,
-    RepositoryCreateRequest, RetireRepositoryRequest, SnapshotExistsRequest, SnapshotExportQuery,
-    SnapshotManifestFileEntry,
+    BranchCloseRequest, BranchUpdateRequest, CommitExistsRequest, CommitExportQuery,
+    CommitManifestFileEntry, NativeRepositoryError, NativeRepositoryService,
+    RepositoryCreateRequest, RetireRepositoryRequest,
 };
 use serde_json::Value as JsonValue;
 use std::path::{Path, PathBuf};
@@ -43,32 +43,32 @@ impl NativeRepositoryService for DisabledNativeRepositoryService {
         Err(self.disabled())
     }
 
-    fn list_lines(&self, _repo_name: &str) -> Result<JsonValue, NativeRepositoryError> {
+    fn list_branches(&self, _repo_name: &str) -> Result<JsonValue, NativeRepositoryError> {
         Err(self.disabled())
     }
 
-    fn get_line(
+    fn get_branch(
         &self,
         _repo_name: &str,
-        _line_name: &str,
+        _branch_name: &str,
     ) -> Result<JsonValue, NativeRepositoryError> {
         Err(self.disabled())
     }
 
-    fn update_line(
+    fn update_branch(
         &self,
         _repo_name: &str,
-        _line_name: &str,
-        _request: LineUpdateRequest,
+        _branch_name: &str,
+        _request: BranchUpdateRequest,
     ) -> Result<JsonValue, NativeRepositoryError> {
         Err(self.disabled())
     }
 
-    fn close_line(
+    fn close_branch(
         &self,
         _repo_name: &str,
-        _line_name: &str,
-        _request: LineCloseRequest,
+        _branch_name: &str,
+        _request: BranchCloseRequest,
     ) -> Result<JsonValue, NativeRepositoryError> {
         Err(self.disabled())
     }
@@ -81,10 +81,10 @@ impl NativeRepositoryService for DisabledNativeRepositoryService {
         Err(self.disabled())
     }
 
-    fn snapshot_existence(
+    fn commit_existence(
         &self,
         _repo_name: &str,
-        _request: SnapshotExistsRequest,
+        _request: CommitExistsRequest,
     ) -> Result<JsonValue, NativeRepositoryError> {
         Err(self.disabled())
     }
@@ -134,7 +134,7 @@ impl NativeRepositoryService for DisabledNativeRepositoryService {
     fn get_zstd_import_manifest(
         &self,
         _repo_name: &str,
-        _snapshot_id: &str,
+        _commit_id: &str,
     ) -> Result<JsonValue, NativeRepositoryError> {
         Err(self.disabled())
     }
@@ -147,40 +147,40 @@ impl NativeRepositoryService for DisabledNativeRepositoryService {
         Err(self.disabled())
     }
 
-    fn export_snapshot(
+    fn export_commit(
         &self,
         _repo_name: &str,
-        _snapshot_id: &str,
-        _query: SnapshotExportQuery,
+        _commit_id: &str,
+        _query: CommitExportQuery,
     ) -> Result<JsonValue, NativeRepositoryError> {
         Err(self.disabled())
     }
 
-    fn materialize_snapshot(
+    fn materialize_commit(
         &self,
         _repo_name: &str,
-        _snapshot_id: &str,
+        _commit_id: &str,
         _destination: &Path,
     ) -> Result<JsonValue, NativeRepositoryError> {
         Err(self.disabled())
     }
 
-    fn materialize_snapshot_paths(
+    fn materialize_commit_paths(
         &self,
         _repo_name: &str,
-        _snapshot_id: &str,
+        _commit_id: &str,
         _destination: &Path,
         _relative_paths: &[PathBuf],
     ) -> Result<JsonValue, NativeRepositoryError> {
         Err(self.disabled())
     }
 
-    fn materialize_snapshot_manifest_entries(
+    fn materialize_commit_manifest_entries(
         &self,
         _repo_name: &str,
-        _snapshot_id: &str,
+        _commit_id: &str,
         _destination: &Path,
-        _entries: &[SnapshotManifestFileEntry],
+        _entries: &[CommitManifestFileEntry],
     ) -> Result<JsonValue, NativeRepositoryError> {
         Err(self.disabled())
     }

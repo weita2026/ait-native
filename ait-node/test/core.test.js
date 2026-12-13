@@ -19,6 +19,7 @@ import {
 
 const ENTRYPOINT = fileURLToPath(new URL("../bin/ait.mjs", import.meta.url));
 const UNICODE_FIXTURE = JSON.parse(await readFile(new URL("./fixtures/unicode.json", import.meta.url), "utf8"));
+const LEGACY_READY_HANDSHAKE = JSON.parse(await readFile(new URL("./fixtures/native-ready-handshake.json", import.meta.url), "utf8"));
 
 async function repository(context) {
   const temporary = await realpath(await mkdtemp(path.join(os.tmpdir(), "ait-node-direct-core-")));
@@ -102,7 +103,7 @@ test("real CLI Task admission preserves native main and independent branch bindi
   for (const [index, [target, planBound, flag]] of [
     [undefined, false, undefined],
     ["Node-A", false, "--target-branch"],
-    ["Node-A", true, "--target-line"],
+    ["Node-A", true, "--target-branch"],
   ].entries()) {
     runtime.taskWorkflowConfigSet(root, { sprint: planBound ? "on" : "off" });
     runtime.taskWorkflowLineSwitch(root, "Node-B");
@@ -140,14 +141,20 @@ test("real CLI Task admission preserves native main and independent branch bindi
     assert.equal(captured.status, 0, runtime.encodeJson(captured.document));
     const finished = cli(editRoot, "task", "finish", taskId, "--local");
     assert.ok(["ok", "partial"].includes(finished.document.outcome), runtime.encodeJson(finished.document));
-    const landed = runtime.lineShow(root, target ?? "main").head_snapshot_id;
-    assert.equal(landed.slice(4), captured.document.data.commit_id.slice(4));
+    const receipt = finished.document.data.local_finish;
+    assert.equal(receipt.status, "succeeded");
+    assert.equal(receipt.task_id, taskId);
+    assert.equal(receipt.target_branch, target ?? "main");
+    assert.equal(receipt.result_commit_id, captured.document.data.commit_id);
+    const resultHead = runtime.lineShow(root, target ?? "main").head_snapshot_id;
+    assert.equal(resultHead.slice(4), receipt.result_commit_id.slice(4));
     assert.equal(runtime.taskWorkflowTaskShow(root, taskId, { local: true }).status, "completed");
     if (target) assert.equal(runtime.lineShow(root, "main").head_snapshot_id, mainBefore);
     assert.equal(runtime.lineShow(root, "Node-B").head_snapshot_id, otherHead);
     const retry = cli(root, "task", "finish", taskId, "--local");
     assert.ok(["ok", "partial"].includes(retry.document.outcome), runtime.encodeJson(retry.document));
-    assert.equal(runtime.lineShow(root, target ?? "main").head_snapshot_id, landed);
+    assert.deepEqual(retry.document.data.local_finish, receipt);
+    assert.equal(runtime.lineShow(root, target ?? "main").head_snapshot_id, resultHead);
     if (target) assert.equal(runtime.lineShow(root, "main").head_snapshot_id, mainBefore);
   }
 
@@ -297,7 +304,7 @@ test("real Task worktree supports capture, binary blobs, Stash and Tag selectors
     assert.match(runtime.encodeJson(blamed), /fixture\.txt/);
     const blameText = runtime.formatBlame(blamed);
     assert.ok(blameText.length > 0);
-    const blameCli = cli(editRoot, "blame", "fixture.txt", "--snapshot", secondSnapshot, "--line", "1");
+    const blameCli = cli(editRoot, "blame", "fixture.txt", "--commit", secondSnapshot, "--line", "1");
     assert.equal(blameCli.status, 0, blameCli.stderr);
     const nativeBlame = runtime.cliBlame(editRoot, { path: "fixture.txt", commit_id: secondSnapshot, line: 1 });
     assert.deepEqual(blameCli.document, nativeBlame.result);
@@ -305,7 +312,7 @@ test("real Task worktree supports capture, binary blobs, Stash and Tag selectors
     const snapshotDiff = runtime.snapshotDiff(editRoot, "node-first-tag", "node-second-tag", { includeText: true, maxBytes: 1000 });
     assert.match(runtime.encodeJson(snapshotDiff), /fixture\.txt/);
     assert.ok(runtime.formatSnapshotDiff(snapshotDiff).length > 0);
-    const diffCli = cli(editRoot, "snapshot", "diff", "node-first-tag", "node-second-tag", "--max-bytes", "1000");
+    const diffCli = cli(editRoot, "commit", "diff", "node-first-tag", "node-second-tag", "--max-bytes", "1000");
     const nativeDiff = runtime.cliCommitDiff(editRoot, {
       old_commit_id: "node-first-tag", new_commit_id: "node-second-tag", max_bytes: 1000,
     });
@@ -315,7 +322,7 @@ test("real Task worktree supports capture, binary blobs, Stash and Tag selectors
     assert.ok(runtime.encodeJson(runtime.taskWorkflowSnapshotChain(editRoot, secondSnapshot)).includes(firstSnapshot));
     assert.ok(runtime.encodeJson(runtime.snapshotAncestry(editRoot, "node-second-tag")).includes(firstSnapshot));
     assert.equal(runtime.snapshotIsAncestor(editRoot, "node-first-tag", "node-second-tag").exitCode, 0);
-    const falseAncestor = cli(editRoot, "snapshot", "is-ancestor", "node-second-tag", "node-first-tag");
+    const falseAncestor = cli(editRoot, "commit", "is-ancestor", "node-second-tag", "node-first-tag");
     const nativeFalse = runtime.cliCommitIsAncestor(editRoot, {
       older_commit_id: "node-second-tag", newer_commit_id: "node-first-tag",
     });
@@ -443,7 +450,7 @@ test("real concrete repository APIs inspect remote state and preserve missing-re
   assert.throws(() => runtime.repositoryShow(root), nativeFailure);
   const remoteRepository = { repository: { repository_index: 7, repository_name: path.basename(root), tombstoned: false } };
   const server = await planHttpFixture(context, {
-    "GET /v1/handshake": { body: "{}" },
+    "GET /v1/handshake": { body: runtime.encodeJson(LEGACY_READY_HANDSHAKE) },
     "GET /v1/native/repository-authorities/7": { body: runtime.encodeJson(remoteRepository) },
   });
   const configPath = path.join(root, ".ait", "config.json");
@@ -451,7 +458,7 @@ test("real concrete repository APIs inspect remote state and preserve missing-re
   await writeFile(configPath, runtime.encodeJson({ ...config, repository_index: 7, default_remote: "origin",
     remotes: { origin: { url: server.baseUrl, repo_name: path.basename(root) } } }));
   const shown = runtime.repositoryShow(root);
-  assert.deepEqual(shown, remoteRepository);
+  assert.deepEqual(shown, { ...remoteRepository, operational_capabilities: LEGACY_READY_HANDSHAKE.operational_capabilities });
   assert.ok(runtime.formatRepositoryShow(shown).length > 0);
   for (const invoke of [
     () => runtime.repositoryShow(root, "missing-remote"),
@@ -547,7 +554,7 @@ test("real Snapshot operations retain missing-selector and workspace guards", as
     () => runtime.snapshotReplay(root, "missing-tag", undefined, { dryRun: true }),
     () => runtime.taskWorkflowSnapshotRestoreLines(root, "SNP-000000000000", "missing.txt", { line: 1 }),
   ]) assert.throws(invoke, nativeFailure);
-  const diff = cli(root, "snapshot", "diff", "missing-old-tag", "missing-new-tag");
+  const diff = cli(root, "commit", "diff", "missing-old-tag", "missing-new-tag");
   assert.equal(diff.status, runtime.domainErrorExitCode());
   const failure = readCliCapture(runtime.decodeJson(diff.stdout), { v2Command: "commit.diff" });
   assert.equal(failure.outcome, "error");
@@ -1371,6 +1378,7 @@ test("real task HTTP adapter retains lineage, Task/Line reads, binary downloads 
   const line = { line_name: "main", head_snapshot_id: "SNP-000000000001" };
   const bytes = [0, 255, 128, 10, 13];
   const server = await planHttpFixture(context, {
+    "GET /v1/handshake": { body: runtime.encodeJson(LEGACY_READY_HANDSHAKE) },
     [`GET ${prefix}/lines/main`]: { body: runtime.encodeJson(line) },
     [`GET ${prefix}/tasks/LNT-0007`]: { body: runtime.encodeJson(task) },
     [`GET ${prefix}/tasks`]: { body: runtime.encodeJson([task]) },
@@ -1400,11 +1408,43 @@ test("real task HTTP adapter retains lineage, Task/Line reads, binary downloads 
     () => remote.putRemoteZstdTreePack("fixture", "TPK-NODE", Buffer.from(bytes)),
     () => remote.commitRemoteZstdBulk("fixture", {}),
   ]) assert.throws(invoke, (error) => { nativeFailure(error); assert.match(error.message, /Actor registration/); return true; });
-  assert.equal((await server.requests()).length, 6);
+  const requests = await server.requests();
+  assert.equal(requests.length, 7);
+  assert.equal(requests.filter((request) => request.url === "/v1/handshake").length, 1);
   const closed = remote.closeClient();
   assert.equal(closed.closed, true);
   assert.deepEqual(remote.closeClient(), closed);
   assert.throws(() => remote.getTask("LNT-0007", "fixture"), (error) => { nativeFailure(error); assert.match(error.message, /closed/); return true; });
+});
+
+test("real VCS HTTP negotiation preserves SDK values and refuses invalid handshakes before reads", { timeout: 15000 }, async (context) => {
+  const runtime = new NativeRuntime();
+  const prefix = "/v1/native/repository-authorities/7";
+  const canonical = { branch_name: "main", head_commit_id: "CMT-0123456789AB" };
+  const server = await planHttpFixture(context, {
+    "GET /v1/handshake": { body: runtime.encodeJson({ ...LEGACY_READY_HANDSHAKE,
+      operational_capabilities: { ...LEGACY_READY_HANDSHAKE.operational_capabilities, vcs_vocabulary_v1: true } }) },
+    [`GET ${prefix}/branches/main`]: { body: runtime.encodeJson(canonical) },
+  });
+  const remote = new HttpTaskRemote(server.baseUrl, { repositoryIndex: 7, timeoutMs: 2000 }, runtime);
+  context.after(() => remote.closeClient());
+  assert.deepEqual(remote.getLine("fixture", "main"), { line_name: "main", head_snapshot_id: "SNP-0123456789AB" });
+  assert.deepEqual((await server.requests()).map((request) => `${request.method} ${request.url}`), [
+    "GET /v1/handshake", `GET ${prefix}/branches/main`,
+  ]);
+  for (const handshake of [{}, { ...LEGACY_READY_HANDSHAKE, ready: false },
+    { ...LEGACY_READY_HANDSHAKE, operational_capabilities: { ...LEGACY_READY_HANDSHAKE.operational_capabilities, vcs_vocabulary_v1: "true" } }]) {
+    const refused = await planHttpFixture(context, {
+      "GET /v1/handshake": { body: runtime.encodeJson(handshake) },
+      [`GET ${prefix}/branches/main`]: { body: runtime.encodeJson(canonical) },
+    });
+    const client = new HttpTaskRemote(refused.baseUrl, { repositoryIndex: 7, timeoutMs: 2000 }, runtime);
+    context.after(() => client.closeClient());
+    assert.throws(() => client.getLine("fixture", "main"), (error) => {
+      nativeFailure(error); assert.match(error.message, /handshake|capability|vocabulary/i); return true;
+    });
+    assert.deepEqual((await refused.requests()).map((request) => `${request.method} ${request.url}`), ["GET /v1/handshake"]);
+  }
 });
 
 test("real closeout HTTP adapter preserves receipt filtering, compact statement errors and lifecycle", () => {
@@ -2696,7 +2736,7 @@ test("real retained release SDK preserves native validation and unsupported Loca
     [() => runtime.updateWorkflowRelease(root, "REL-SDK", { metadataSet: true, metadataJson: "{" }), /metadata_json/],
     [() => runtime.updateWorkflowRelease(root, "REL-SDK", { formulaSet: true, formulaJson: "{" }), /formula_json/],
     [() => runtime.taskWorkflowReleaseCandidateCreate(root, "1.2.0", "main", "unknown-profile"), /profile/],
-    [() => runtime.taskWorkflowReleaseCandidateCreate(root, "1.2.0", "main", "local-cli"), /head snapshot/],
+    [() => runtime.taskWorkflowReleaseCandidateCreate(root, "1.2.0", "main", "local-cli"), /head Commit/],
     [() => runtime.taskWorkflowReleaseShow(root, "absent", "missing-remote"), /missing-remote/],
   ]) assert.throws(invoke, (error) => {
     nativeFailure(error); assert.match(error.message, message); return true;
@@ -2996,7 +3036,7 @@ test("real Snapshot authoring scalar preserves native validation without reposit
   }
   for (const value of ["", "C-01", "SNP-123456789ABC", "invalid"]) {
     assert.throws(() => runtime.parseSnapshotAuthoringReference(value), (error) => {
-      nativeFailure(error); assert.equal(error.message, "Snapshot creation requires a Task ID."); return true;
+      nativeFailure(error); assert.equal(error.message, "Commit creation requires a Task ID."); return true;
     });
   }
 });
@@ -3015,6 +3055,7 @@ test("real remote head preview walks ancestry without opening damaged local auth
         tree_pack_checksum: "checksum", created_at: "2026-10-26T00:00:00Z" }], line_update: null };
   }
   const server = await planHttpFixture(context, {
+    "GET /v1/handshake": { body: runtime.encodeJson(LEGACY_READY_HANDSHAKE) },
     [`GET ${prefix}/lines/main`]: { body: runtime.encodeJson({ repo_name: "fixture", line_name: "main", head_snapshot_id: "SNP-0123456789AB" }) },
     [`GET ${prefix}/remote-sync/zstd-bulk/import-manifests/SNP-0123456789AB`]: { body: runtime.encodeJson(manifest("SNP-0123456789AB", ["SNP-0123456789AC"])) },
     [`GET ${prefix}/remote-sync/zstd-bulk/import-manifests/SNP-0123456789AC`]: { body: runtime.encodeJson(manifest("SNP-0123456789AC", [])) },
@@ -3046,7 +3087,8 @@ test("real remote head preview walks ancestry without opening damaged local auth
   for (const jobs of [0, 65, -1, 18446744073709551615n]) assert.throws(() => runtime.remoteRecoverHead(root, { jobs }), nativeFailure);
   assert.throws(() => runtime.remoteRecoverHead(root, { remoteName: "absent" }), nativeFailure);
   const calls = await server.requests();
-  assert.equal(calls.length, 6);
+  assert.equal(calls.length, 8);
+  assert.equal(calls.filter((request) => request.url === "/v1/handshake").length, 2);
   assert.ok(calls.every((request) => request.method === "GET"));
 });
 

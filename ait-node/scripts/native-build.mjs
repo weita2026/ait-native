@@ -96,14 +96,14 @@ function assertLockedNode(lock, coreBinding) {
     materialize_to: ".ait-external/ait-core",
     license: "Apache-2.0",
   };
-  const { snapshot: lockSnapshot } = resolveDualCommit(lock.node, {
+  const { commit: lockCommit } = resolveDualCommit(lock.node, {
     label: "ait-external.lock node",
   });
   const lockBranch = resolveDualBranch(lock.node, {
     label: "ait-external.lock node",
   });
-  if (!sameSourceCommit(lockSnapshot, coreBinding.commit)) {
-    fail(`ait-external.lock node.snapshot must identify ${coreBinding.commit}`);
+  if (!sameSourceCommit(lockCommit, coreBinding.commit)) {
+    fail(`ait-external.lock node commit must identify ${coreBinding.commit}`);
   }
   if (coreBinding.branch !== null && lockBranch !== coreBinding.branch) {
     fail(`ait-external.lock node branch ${JSON.stringify(lockBranch)} differs from ${JSON.stringify(coreBinding.branch)}`);
@@ -124,7 +124,7 @@ function assertLockedNode(lock, coreBinding) {
       fail(`ait-external.lock binding.${field} must be ${JSON.stringify(expected)}`);
     }
   }
-  return { snapshot: lockSnapshot, branch: lockBranch };
+  return { commit: lockCommit, branch: lockBranch };
 }
 
 async function validateInternalCore(manifestPath, rootDir) {
@@ -138,11 +138,11 @@ async function validateInternalCore(manifestPath, rootDir) {
     path.join(internalCoreRoot, ".ait-external-marker.json"),
     "external materialization marker",
   );
-  const { snapshot: markerSnapshot } = resolveDualCommit(marker, {
+  const { commit: markerCommit } = resolveDualCommit(marker, {
     label: "external materialization marker",
   });
-  if (!sameSourceCommit(markerSnapshot, lockMeta.snapshot)) {
-    fail("external marker field snapshot does not match ait-external.lock");
+  if (!sameSourceCommit(markerCommit, lockMeta.commit)) {
+    fail("external marker commit does not match ait-external.lock");
   }
   const markerBranch = resolveDualBranch(marker, {
     required: false,
@@ -225,7 +225,7 @@ async function validatePublicCore(manifestPath, rootDir) {
   if (
     rows.size !== 5 ||
     core?.path !== "ait-core" ||
-    !sameSourceCommit(corePin.snapshot, coreBinding.commit) ||
+    !sameSourceCommit(corePin.commit, coreBinding.commit) ||
     core?.license !== "Apache-2.0" ||
     node?.path !== "ait-node" ||
     node?.license !== "Apache-2.0" ||
@@ -250,7 +250,7 @@ async function validatePublicCore(manifestPath, rootDir) {
       component?.id === "ait-agent" || component?.id === "ait-agent-worker"
     )
   ) {
-    fail("public family Snapshots differ from the source mapping");
+    fail("public family commits differ from the source mapping");
   }
   const familyNodePin = resolveDualCommit(nodeComponents[0], {
     commitKey: "source_commit",
@@ -263,10 +263,10 @@ async function validatePublicCore(manifestPath, rootDir) {
     label: "public family ait-core",
   });
   if (
-    !sameSourceCommit(familyNodePin.snapshot, nodePin.snapshot) ||
-    !sameSourceCommit(familyCorePin.snapshot, corePin.snapshot)
+    !sameSourceCommit(familyNodePin.commit, nodePin.commit) ||
+    !sameSourceCommit(familyCorePin.commit, corePin.commit)
   ) {
-    fail("public family Snapshots differ from the source mapping");
+    fail("public family commits differ from the source mapping");
   }
   const canonicalExpected = await realpath(
     path.join(publicRoot, "ait-core", MANIFEST_RELATIVE),
@@ -294,7 +294,7 @@ export async function resolveNativeManifest(rootDir = ROOT) {
   return { layout: "public-monorepo", manifestPath: publicManifest };
 }
 
-async function selectedCliMetadata(manifestPath) {
+export async function selectedCliMetadata(manifestPath) {
   const coreRoot = path.resolve(path.dirname(manifestPath), "..", "..", "..");
   const source = path.join(coreRoot, "rust", "crates", "ait-cli", "tests", "fixtures", "language_cli_inventory.json");
   await regularFile(source, "selected Core CLI metadata");

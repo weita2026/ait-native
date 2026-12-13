@@ -300,13 +300,7 @@ fn explicit_remote_start_pins_before_first_capture_with_same_numbered_server_aut
         candidate,
         &selected_edit,
         &home,
-        &[
-            "snapshot",
-            "create",
-            task,
-            "--message",
-            "first Task capture",
-        ],
+        &["commit", task, "--message", "first Task capture"],
     );
     assert_eq!(captured["task_id"].as_str(), Some(task));
     assert!(captured["change_id"].is_null());
@@ -355,20 +349,14 @@ fn explicit_remote_start_pins_before_first_capture_with_same_numbered_server_aut
         candidate,
         &selected_edit,
         &home,
-        &["snapshot", "list", "--all"],
+        &["commit", "list", "--all"],
     );
     inject_configured_url(&selected, &a.url);
     let wrong = run(
         candidate,
         &selected_edit,
         &home,
-        &[
-            "snapshot",
-            "create",
-            task,
-            "--message",
-            "must reject changed endpoint",
-        ],
+        &["commit", task, "--message", "must reject changed endpoint"],
     );
     assert!(!wrong.status.success());
     assert_eq!(
@@ -376,7 +364,7 @@ fn explicit_remote_start_pins_before_first_capture_with_same_numbered_server_aut
             candidate,
             &selected_edit,
             &home,
-            &["snapshot", "list", "--all",]
+            &["commit", "list", "--all",]
         ),
         snapshots_before
     );

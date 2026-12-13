@@ -45,7 +45,7 @@ impl<const WRITE_LAYOUT: u32> LocalContentBinaryDb<WRITE_LAYOUT> {
             parent_snapshot_ids,
             message,
             is_worktree,
-            SnapshotAuthoringOptions::default(),
+            CommitAuthoringOptions::default(),
         )
     }
 
@@ -56,7 +56,7 @@ impl<const WRITE_LAYOUT: u32> LocalContentBinaryDb<WRITE_LAYOUT> {
         parent_snapshot_ids: &[String],
         message: Option<&str>,
         is_worktree: bool,
-        options: SnapshotAuthoringOptions,
+        options: CommitAuthoringOptions,
     ) -> Result<JsonValue, String> {
         self.create_snapshot_content_with_workflow_binding(
             repo_name,
@@ -80,8 +80,35 @@ impl<const WRITE_LAYOUT: u32> LocalContentBinaryDb<WRITE_LAYOUT> {
         parent_snapshot_ids: &[String],
         message: Option<&str>,
         is_worktree: bool,
-        options: SnapshotAuthoringOptions,
+        options: CommitAuthoringOptions,
         binding: Option<(&crate::workflow_binary_db::SnapshotWorkflowBinding, &str)>,
+    ) -> Result<JsonValue, String> {
+        self.create_snapshot_content_with_preflight(
+            repo_name,
+            line_name,
+            parent_snapshot_ids,
+            message,
+            is_worktree,
+            options,
+            binding,
+            None,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "keeps the capture inputs together with the pre-publication check"
+    )]
+    pub fn create_snapshot_content_with_preflight(
+        &self,
+        repo_name: &str,
+        line_name: &str,
+        parent_snapshot_ids: &[String],
+        message: Option<&str>,
+        is_worktree: bool,
+        options: CommitAuthoringOptions,
+        binding: Option<(&crate::workflow_binary_db::SnapshotWorkflowBinding, &str)>,
+        preflight: Option<crate::local_commit::CommitCapturePreflight<'_>>,
     ) -> Result<JsonValue, String> {
         self.capture_workspace(
             repo_name,
@@ -92,6 +119,7 @@ impl<const WRITE_LAYOUT: u32> LocalContentBinaryDb<WRITE_LAYOUT> {
             options,
             binding,
             false,
+            preflight,
         )
     }
 
@@ -114,11 +142,12 @@ impl<const WRITE_LAYOUT: u32> LocalContentBinaryDb<WRITE_LAYOUT> {
             &[parent.to_owned()],
             Some(message),
             true,
-            SnapshotAuthoringOptions {
+            CommitAuthoringOptions {
                 allow_unchanged_tree: true,
             },
             Some((binding, namespace)),
             true,
+            None,
         )
     }
 
@@ -133,9 +162,10 @@ impl<const WRITE_LAYOUT: u32> LocalContentBinaryDb<WRITE_LAYOUT> {
         parent_snapshot_ids: &[String],
         message: Option<&str>,
         is_worktree: bool,
-        options: SnapshotAuthoringOptions,
+        options: CommitAuthoringOptions,
         binding: Option<(&crate::workflow_binary_db::SnapshotWorkflowBinding, &str)>,
         require_parent_tree: bool,
+        preflight: Option<crate::local_commit::CommitCapturePreflight<'_>>,
     ) -> Result<JsonValue, String> {
         if let Some((binding, namespace)) = binding {
             if !is_worktree || binding.line_name != line_name {
@@ -161,7 +191,7 @@ impl<const WRITE_LAYOUT: u32> LocalContentBinaryDb<WRITE_LAYOUT> {
         let normalized_repo_name = require_non_empty(repo_name, "repo_name")?;
         let normalized_line_name = require_non_empty(line_name, "line_name")?;
         let (normalized_parent_snapshot_ids, normalized_primary_parent_snapshot_id, _) =
-            normalize_snapshot_parent_set(None, Some(parent_snapshot_ids.to_vec()), None, None)?;
+            normalize_commit_parent_set(None, Some(parent_snapshot_ids.to_vec()), None, None)?;
         for parent_snapshot_id in &normalized_parent_snapshot_ids {
             if !self.snapshots.snapshot_exists(parent_snapshot_id)? {
                 return Err(format!(
@@ -172,12 +202,19 @@ impl<const WRITE_LAYOUT: u32> LocalContentBinaryDb<WRITE_LAYOUT> {
         let normalized_message = normalize_optional_text(message);
         let runtime_root = active_workspace_runtime_root(&repo_root);
         let visible_list_started = Instant::now();
+        let tracked_paths = self
+            .snapshots
+            .snapshot_tree_file_rows(normalized_primary_parent_snapshot_id.as_deref())?
+            .into_iter()
+            .map(|row| row.path)
+            .collect::<Vec<_>>();
         let visible_entries = {
             let _range = crate::perfetto_range!("ait.core.snapshot.workspace_scan");
-            list_visible_workspace_entries(
+            list_workspace_entries_with_tracked_paths(
                 repo_root.to_string_lossy().as_ref(),
                 None,
                 runtime_root.as_deref(),
+                &tracked_paths,
             )
             .map_err(|err| format!("{err:?}"))?
         };
@@ -251,7 +288,7 @@ impl<const WRITE_LAYOUT: u32> LocalContentBinaryDb<WRITE_LAYOUT> {
                     .and_then(|cache| cache.entries.get(&rel_path))
                     .filter(|entry| entry.fingerprint == fingerprint_before)
                 {
-                    file_entries.push(SnapshotFileEntry {
+                    file_entries.push(CommitFileEntry {
                         path: rel_path,
                         blob_id: cached_entry.blob_id.clone(),
                         size_bytes: cached_entry.size_bytes as i64,
@@ -302,7 +339,7 @@ impl<const WRITE_LAYOUT: u32> LocalContentBinaryDb<WRITE_LAYOUT> {
                     permission_bits
                 };
                 let mode = format!("{:#o}", mode_bits);
-                file_entries.push(SnapshotFileEntry {
+                file_entries.push(CommitFileEntry {
                     path: rel_path,
                     blob_id,
                     size_bytes: data.len() as i64,
@@ -321,6 +358,19 @@ impl<const WRITE_LAYOUT: u32> LocalContentBinaryDb<WRITE_LAYOUT> {
             &repo_root,
             &mut file_entries,
         )?;
+        if let Some(preflight) = preflight {
+            let rows = file_entries
+                .iter()
+                .map(|entry| CommitFileRow {
+                    path: entry.path.clone(),
+                    blob_id: entry.blob_id.clone(),
+                    sha256: entry.sha256.clone(),
+                    size_bytes: entry.size_bytes,
+                    mode: entry.mode.clone(),
+                })
+                .collect::<Vec<_>>();
+            preflight(&rows)?;
+        }
         let projection_elapsed = elapsed_ms(projection_started);
         phase_timings_ms.insert(
             "workspace_projection_filter".to_string(),
@@ -387,7 +437,7 @@ impl<const WRITE_LAYOUT: u32> LocalContentBinaryDb<WRITE_LAYOUT> {
                 }
             }
         }
-        let (snapshot_id, revision_hash) = build_snapshot_id_with_parents(
+        let (snapshot_id, revision_hash) = build_commit_id_with_parents(
             &normalized_repo_name,
             &normalized_line_name,
             &normalized_parent_snapshot_ids,
@@ -424,7 +474,7 @@ impl<const WRITE_LAYOUT: u32> LocalContentBinaryDb<WRITE_LAYOUT> {
                     entry.blob_id, entry.path
                 ));
             }
-            if !entry.path.trim().is_empty() {
+            if !entry.path.is_empty() {
                 new_blob_paths.insert(entry.path.clone());
             }
             blob_candidates.push(PackCandidate {
@@ -459,7 +509,7 @@ impl<const WRITE_LAYOUT: u32> LocalContentBinaryDb<WRITE_LAYOUT> {
             #[cfg(feature = "perfetto-tracing")]
             drop(_delta_lookup_range);
             blob_delta_lookup_elapsed = elapsed_ms(blob_delta_lookup_started);
-            let pack_id = build_snapshot_object_pack_id(&snapshot_id, &blob_candidates)?;
+            let pack_id = build_commit_object_pack_id(&snapshot_id, &blob_candidates)?;
             let pack_rel_path = default_object_pack_relative_path(&pack_id);
             let pack_abs = pack_root.join(&pack_rel_path);
             let blob_pack_started = Instant::now();
@@ -736,7 +786,7 @@ impl<const WRITE_LAYOUT: u32> LocalContentBinaryDb<WRITE_LAYOUT> {
 
         let mut files = file_entries
             .iter()
-            .map(snapshot_file_entry_json)
+            .map(commit_file_entry_json)
             .collect::<Vec<_>>();
         files.sort_by(|left, right| {
             left.get("path")

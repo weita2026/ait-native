@@ -42,16 +42,21 @@ pub(crate) fn configured_repository_authority_path_segment(
         })
 }
 
+mod credentials;
+pub use credentials::{
+    with_project_credential_provider, ProjectCredentialProvider, ProjectCredentialTrustAnchor,
+    ProjectCredentialValue, ProjectScope as ProjectCredentialScope,
+};
+mod finish_vocabulary;
 mod request_specs;
 mod response;
 mod transport;
 mod transport_ports;
+mod vcs_vocabulary;
 mod workflow_package_endpoints;
 
 pub use self::request_specs::*;
-use self::response::{
-    parse_any_payload, parse_json_bytes_payload, parse_list_payload, parse_object_payload,
-};
+use self::response::{parse_any_payload, parse_list_payload, parse_object_payload};
 pub(crate) use self::transport::build_request_spec as build_plan_http_request_spec;
 pub use self::transport::{
     close_with_plan_http_client_lifecycle, execute_bytes_with_plan_http_transport,
@@ -82,3 +87,19 @@ pub use self::task_endpoints::*;
 
 #[cfg(test)]
 mod tests;
+
+/// Normalize ordinary Task receipt models once; retained package evidence stays opaque.
+pub(crate) fn normalize_task_finish_model(value: &Value) -> Result<Value, String> {
+    let value = finish_vocabulary::translate(value.clone(), false, false, false)
+        .map_err(|error| error.to_string())?;
+    let mut value =
+        vcs_vocabulary::translate(value, vcs_vocabulary::Surface::Workflow, false, false)
+            .map_err(|error| error.to_string())?;
+    crate::finish_json::project_finish_read_model(
+        &mut value,
+        crate::finish_json::FinishReadModel::Task,
+        false,
+        false,
+    )?;
+    Ok(value)
+}

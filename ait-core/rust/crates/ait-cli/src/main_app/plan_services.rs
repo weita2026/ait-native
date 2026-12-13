@@ -67,10 +67,15 @@ pub(crate) fn plan_inspect_service(
     repo: &RepoRuntime,
     request: &crate::binding_services::PlanSelection,
 ) -> Result<JsonValue, String> {
-    execute_plan_inspect_command_request_json(&build_show_request(
-        repo,
-        &plan_selection_args(request),
-    )?)
+    let payload = build_show_request(repo, &plan_selection_args(request))?;
+    if matches!(
+        resolve_plan_scope(repo, request.scope.local, request.scope.remote_name.as_deref())?,
+        ResolvedPlanScope::Local
+    ) {
+        crate::primitives::local_plan_ownership::inspect(repo, &parse_value_error_string(&payload)?)
+    } else {
+        execute_plan_inspect_command_request_json(&payload)
+    }
 }
 
 pub(crate) fn plan_candidates_service(

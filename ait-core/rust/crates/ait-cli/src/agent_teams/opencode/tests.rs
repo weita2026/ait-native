@@ -210,8 +210,15 @@ fn register_fixture(fixture: &mut Fixture) {
 
 #[test]
 fn opencode_reviewer_resolves_the_verified_member_seat_and_rejects_borrowed_evidence() {
+    let local = Fixture::new();
+    assert!(!registered(&local.repo).unwrap());
+    check_opencode_reviewer(local);
     let mut fixture = Fixture::new();
     register_fixture(&mut fixture);
+    check_opencode_reviewer(fixture);
+}
+
+fn check_opencode_reviewer(fixture: Fixture) {
     let pm = caller(&fixture, "ses_original");
     process_role(&fixture, &pm, 0, 0);
     let mut ids = Vec::new();
@@ -224,8 +231,14 @@ fn opencode_reviewer_resolves_the_verified_member_seat_and_rejects_borrowed_evid
     let primary = sessions::current(&fixture.repo, 1).unwrap();
     let extra = sessions::current(&fixture.repo, 3).unwrap();
     let dev = sessions::current(&fixture.repo, 2).unwrap();
+    let primary_caller = caller(&fixture, &ids[0]);
+    assert_eq!(
+        calling_actor_name(&fixture.repo, &primary_caller, None, true).unwrap(),
+        Some(primary.name.clone())
+    );
     let extra_caller = caller(&fixture, &ids[1]);
     let dev_caller = caller(&fixture, &ids[2]);
+    assert!(calling_actor_name(&fixture.repo, &dev_caller, None, true).is_err());
     assert_eq!(
         reviewer_name(&fixture.repo, &extra_caller, None).unwrap(),
         extra.name

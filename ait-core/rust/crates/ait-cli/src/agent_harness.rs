@@ -33,7 +33,7 @@ authorized REST/API development for other services. Report a command's precise
 failure and repair the supported command; PM approval, urgency and AI-only mode
 do not authorize a bypass.";
 const REBASE_GUIDANCE: &str = "\
-Rebase as needed when main or the target Line advances, preserving others'
+Rebase as needed when main or the target Branch advances, preserving others'
 accepted changes. With teams disabled, the current executor rebases and resolves
 in-scope conflicts. With teams enabled, Developer does this work and Reviewer
 verifies the integration before finish. Ordinary advancement and in-scope rebase
@@ -44,8 +44,8 @@ const WORKSPACE_IGNORE_GUIDANCE: &str = "\
 Before the first build/test or commit-producing finish, review `.aitignore`
 in `edit_root`. AIT does not automatically load `.gitignore`. Exclude only
 confirmed generated/cache/local-secret paths, not broad data categories.
-New rules can exclude previously committed paths from new commits;
-inspect affected paths before capture. Old commit history remains intact.";
+New user ignore rules do not untrack files. Remove a tracked file explicitly
+to record its deletion. Old commit history remains intact.";
 /// General rules for every ait-managed repository, in both audiences.
 const REPOSITORY_ROUTER_RULES: &str = "\
 ### Repository rules
@@ -108,6 +108,17 @@ const LEGACY_CLAUDE_POINTER_BODIES: [&str; 2] = [
 enum GuidanceAudience {
     Agents,
     Claude,
+}
+
+pub(crate) fn has_managed_workflow_guidance(root: &Path) -> bool {
+    [AGENT_HARNESS_PATH, CLAUDE_HARNESS_PATH]
+        .iter()
+        .any(|name| {
+            read_optional_regular_text(&root.join(name), name)
+                .ok()
+                .flatten()
+                .is_some_and(|body| body.contains(MANAGED_START) && body.contains(MANAGED_END))
+        })
 }
 
 pub fn refresh_agent_workflow_harness(repo: &RepoRuntime) -> Result<JsonValue, String> {
@@ -531,8 +542,6 @@ retain the returned Task ID and verify that its `edit_root` is the selected path
 
 ### Conditional references
 
-- Read `docs/plan.md` Current Priorities only for product-scope, release, or
-  public-contract changes.
 - For a regression, use `ait blame <path>` before choosing a repair.
 {markdown_sync_rule}
 - A commit is a checkpoint, not a substitute for the listed closeout.
@@ -842,10 +851,7 @@ mod tests {
                 assert!(!rendered.contains("ait install"));
                 assert!(!rendered.contains("regenerate this authoritative block"));
                 assert!(!rendered.contains("Read `docs/plan.md` when it exists"));
-                assert_eq!(
-                    rendered.contains("Read `docs/plan.md` Current Priorities only"),
-                    !lean_local_sprint_off
-                );
+                assert!(!rendered.contains("Read `docs/plan.md`"));
                 assert!(rendered.contains("ait blame <path>"));
                 assert!(!rendered.contains("workflow tier"));
                 assert!(!rendered.contains("--profile quick"));
@@ -985,6 +991,7 @@ mod tests {
 
                 let claude = render_claude_workflow_block(&repo(teams, sprint)).unwrap();
                 for guidance in [&rendered, &claude] {
+                    assert!(!guidance.contains("Read `docs/plan.md`"));
                     assert!(!guidance.contains("ait task quick"));
                     assert_eq!(guidance.matches(WORKSPACE_IGNORE_GUIDANCE).count(), 1);
                     assert_eq!(guidance.matches(GUIDANCE_REUSE).count(), 1);
@@ -1004,7 +1011,7 @@ mod tests {
                     assert!(guidance.contains("review `.aitignore`\nin `edit_root`"));
                     assert!(guidance.contains("first build/test or commit-producing finish"));
                     assert!(guidance.contains("does not automatically load `.gitignore`"));
-                    assert!(guidance.contains("previously committed paths from new commits"));
+                    assert!(guidance.contains("New user ignore rules do not untrack files"));
                     assert!(guidance.contains("not broad data categories"));
                 }
                 assert!(claude
@@ -1022,10 +1029,8 @@ mod tests {
                     shared_guidance.push("### Worktree and recovery rules");
                     shared_guidance.push("do not search parent directories");
                     assert!(!claude.contains("### Conditional references"));
-                    assert!(!claude.contains("Read `docs/plan.md` Current Priorities only"));
                 } else {
                     shared_guidance.push("### Conditional references");
-                    shared_guidance.push("Read `docs/plan.md` Current Priorities only");
                 }
                 for shared in shared_guidance {
                     assert!(claude.contains(shared), "missing shared guidance: {shared}");

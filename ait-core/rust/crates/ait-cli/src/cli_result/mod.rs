@@ -1,5 +1,6 @@
 //! The bounded commit/branch revision of the shared CLI result contract.
-//! Raw SDK and protocol objects keep their original definitions.
+//! Versioned protocol evidence keeps its native definitions. Canonical Task
+//! Finish SDK results use the same owned projection as the CLI.
 use crate::runtime::RepoRuntime;
 use ait_core::json_support::{json, JsonValue};
 
@@ -262,32 +263,32 @@ pub fn cli_format_result_with_options(
         .or_else(|| native["task"]["task_id"].as_str())
         .unwrap_or_default();
     let text = match command {
-        CommitCreate => output::format_snapshot_capture(&native),
-        CommitList => output::format_snapshot_list(&native["items"], options.all),
-        CommitShow => output::format_snapshot_show(
+        CommitCreate => output::format_commit_capture(&native),
+        CommitList => output::format_commit_list(&native["items"], options.all),
+        CommitShow => output::format_commit_show(
             &json!({"payload":native,"delta":native.get("delta").cloned().unwrap_or(JsonValue::Null)}),
             options.files,
         ),
-        CommitDiff => output::format_snapshot_diff(&native),
-        CommitRestoreLines => output::format_snapshot_restore_lines(&native),
-        CommitRevert => output::format_snapshot_revert(&native),
-        CommitReplay => output::format_snapshot_replay(&native),
-        CommitAncestry => output::format_snapshot_ancestry(&native, options.all),
-        CommitIsAncestor => output::format_snapshot_is_ancestor(&native),
-        CommitMergeBase => output::format_snapshot_merge_base(&native),
-        BranchList => output::format_line_list(
+        CommitDiff => output::format_commit_diff(&native),
+        CommitRestoreLines => output::format_commit_restore_lines(&native),
+        CommitRevert => output::format_commit_revert(&native),
+        CommitReplay => output::format_commit_replay(&native),
+        CommitAncestry => output::format_commit_ancestry(&native, options.all),
+        CommitIsAncestor => output::format_commit_is_ancestor(&native),
+        CommitMergeBase => output::format_commit_merge_base(&native),
+        BranchList => output::format_branch_list(
             &json!({"payload":native["items"],"current_line":native["current_line"]}),
             options.all,
             options.remote_name.as_deref(),
         ),
-        BranchShow => output::format_line_show(&native),
-        BranchCreate => output::format_line_create(&native),
-        BranchSwitch => output::format_line_switch(&native),
-        BranchArchive => output::format_line_archive(&native),
-        BranchRename => output::format_line_rename(&native),
-        BranchDelete => output::format_line_delete(&native),
-        BranchMerge => output::format_line_merge(&native),
-        BranchCleanup => output::format_line_cleanup(
+        BranchShow => output::format_branch_show(&native),
+        BranchCreate => output::format_branch_create(&native),
+        BranchSwitch => output::format_branch_switch(&native),
+        BranchArchive => output::format_branch_archive(&native),
+        BranchRename => output::format_branch_rename(&native),
+        BranchDelete => output::format_branch_delete(&native),
+        BranchMerge => output::format_branch_merge(&native),
+        BranchCleanup => output::format_branch_cleanup(
             &native,
             options.all,
             options.include_protected,
@@ -376,6 +377,7 @@ pub fn cli_format_result_with_options(
         PatchsetSelect => output::format_patchset_select(&native),
         PatchsetCiStatus => output::format_patchset_ci_status(&native),
         PatchsetRerunCi => output::format_patchset_rerun_ci(&native),
+        PolicyShow => output::format_policy_show(&native),
         QueueSummary => output::format_queue_summary(&native),
         _ => return Err("This operation has no compatibility text formatter".into()),
     }?;

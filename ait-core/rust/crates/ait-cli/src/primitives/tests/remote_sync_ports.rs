@@ -41,16 +41,15 @@ fn snapshot_publication_distinguishes_historical_rows_from_fresh_capture() {
     .unwrap();
     let id = required_string_field(&snapshot, "snapshot_id").unwrap();
     let mut remote = FakeLineSnapshotRemote::default();
-    let historical =
-        remote_sync::upload_snapshot_chain_to_remote_with_task_remote_and_capabilities(
-            &repo,
-            &mut remote,
-            "fixture-ait",
-            &id,
-            None,
-            &zstd_only_capabilities(),
-        )
-        .unwrap();
+    let historical = remote_sync::upload_commit_chain_to_remote_with_task_remote_and_capabilities(
+        &repo,
+        &mut remote,
+        "fixture-ait",
+        &id,
+        None,
+        &zstd_only_capabilities(),
+    )
+    .unwrap();
     assert_eq!(historical["uploaded_snapshots"], json!(1));
     assert!(remote.zstd_commit_requests[0]["capture_binding"].is_null());
     assert!(remote.zstd_commit_requests[0]["snapshots"][0]
@@ -67,7 +66,7 @@ fn snapshot_publication_distinguishes_historical_rows_from_fresh_capture() {
             line_name: "main".into(),
         },
     };
-    remote_sync::upload_snapshot_capture(
+    remote_sync::upload_commit_capture(
         &repo,
         &mut remote,
         "fixture-ait",
@@ -89,7 +88,7 @@ fn snapshot_publication_distinguishes_historical_rows_from_fresh_capture() {
     );
 
     remote.remote_snapshots.get_mut(&id).unwrap()["actor_key_index"] = json!(7);
-    let reused = remote_sync::upload_snapshot_chain_to_remote_with_task_remote_and_capabilities(
+    let reused = remote_sync::upload_commit_chain_to_remote_with_task_remote_and_capabilities(
         &repo,
         &mut remote,
         "fixture-ait",
@@ -221,7 +220,7 @@ fn remote_sync_pull_defensively_validates_workspace_options_before_remote_access
     );
 
     let mut remote = FakeLineSnapshotRemote::default();
-    let err = remote_sync::pull_line_with_task_remote_and_capabilities(
+    let err = remote_sync::pull_branch_with_task_remote_and_capabilities(
         &repo,
         &mut remote,
         "origin",
@@ -346,7 +345,7 @@ fn remote_sync_snapshot_ordering_reads_through_local_snapshot_source_trait_objec
         ],
     };
 
-    let ordered = remote_sync::local_repo_snapshot_ids_topological_with_source(&source, &repo)
+    let ordered = remote_sync::local_repo_commit_ids_topological_with_source(&source, &repo)
         .expect("snapshot order");
 
     assert_eq!(ordered, ["SNP-PARENT", "SNP-CHILD"]);
@@ -384,10 +383,10 @@ fn remote_sync_snapshot_ordering_reports_cycle_from_local_snapshot_source() {
         ],
     };
 
-    let err = remote_sync::local_repo_snapshot_ids_topological_with_source(&source, &repo)
+    let err = remote_sync::local_repo_commit_ids_topological_with_source(&source, &repo)
         .expect_err("cycle should fail");
 
-    assert_eq!(err, "Cycle detected in Snapshot DAG at SNP-A.");
+    assert_eq!(err, "Cycle detected in Commit DAG at SNP-A.");
 }
 
 #[test]
@@ -413,7 +412,7 @@ fn remote_sync_multi_parent_capability_guard_fails_before_remote_mutation() {
             parent_snapshot_id: Some("SNP-LEFT".to_string()),
         }],
     };
-    let error = remote_sync::require_snapshot_dag_upload_capability_with_source(
+    let error = remote_sync::require_commit_dag_upload_capability_with_source(
         &source,
         &repo,
         &["SNP-26314E300736".to_string()],
@@ -440,14 +439,14 @@ fn remote_sync_multi_parent_capability_guard_fails_before_remote_mutation() {
         format!("Error: {public}")
     );
 
-    remote_sync::require_snapshot_dag_upload_capability_with_source(
+    remote_sync::require_commit_dag_upload_capability_with_source(
         &source,
         &repo,
         &["SNP-26314E300736".to_string()],
         &RemoteSyncCapabilities::with_zstd_pack_bulk().with_snapshot_dag_v2(),
     )
     .expect("DAG-capable remote accepts multi-parent snapshot metadata");
-    remote_sync::require_snapshot_dag_upload_capability_with_source(
+    remote_sync::require_commit_dag_upload_capability_with_source(
         &source,
         &repo,
         &["SNP-UNRELATED".to_string()],
@@ -482,7 +481,7 @@ fn remote_sync_inventory_reads_through_local_inventory_source_trait_object() {
         });
     let snapshot_ids = vec!["SNP-A".to_string(), "SNP-B".to_string()];
 
-    let inventory = remote_sync::local_remote_sync_inventory_for_snapshots_with_source(
+    let inventory = remote_sync::local_remote_sync_inventory_for_commits_with_source(
         &source,
         &repo,
         &snapshot_ids,
@@ -969,7 +968,7 @@ impl remote_sync::RemoteSyncBackend for FakeRemoteSyncBackend {
         }))
     }
 
-    fn upload_snapshot_chain(
+    fn upload_commit_chain(
         &mut self,
         _repo: &RepoRuntime,
         remote_row: &RemoteRow,
@@ -1038,7 +1037,7 @@ fn remote_sync_mutation_dispatch_accepts_substitute_backend() {
     .expect("dispatch push to fake backend");
     assert_eq!(pushed["dispatch"], json!("push_line"));
 
-    let uploaded = remote_sync::upload_snapshot_chain_with_remote_sync_backend(
+    let uploaded = remote_sync::upload_commit_chain_with_remote_sync_backend(
         &mut backend,
         &repo,
         Some("backup"),
@@ -1057,7 +1056,7 @@ fn remote_sync_mutation_dispatch_accepts_substitute_backend() {
         url: "https://ait.example".to_string(),
         repo_name: Some("fixture-ait".to_string()),
     };
-    let synced = remote_sync::sync_patchset_revision_snapshot_with_remote_sync_backend(
+    let synced = remote_sync::sync_patchset_revision_commit_with_remote_sync_backend(
         &mut backend,
         &repo,
         &remote_row,
@@ -1104,7 +1103,7 @@ fn remote_sync_snapshot_chain_upload_accepts_line_and_snapshot_remote_traits() {
     let repo = RepoRuntime::discover_from_path(repo_root).expect("repo runtime");
     let mut remote = FakeLineSnapshotRemote::default();
 
-    let uploaded = remote_sync::upload_snapshot_chain_to_remote_with_task_remote_and_capabilities(
+    let uploaded = remote_sync::upload_commit_chain_to_remote_with_task_remote_and_capabilities(
         &repo,
         &mut remote,
         "fixture-ait",
@@ -1135,7 +1134,7 @@ fn remote_sync_snapshot_chain_upload_accepts_line_and_snapshot_remote_traits() {
             "snapshot_id": snapshot_id,
         }),
     );
-    let skipped = remote_sync::upload_snapshot_chain_to_remote_with_task_remote_and_capabilities(
+    let skipped = remote_sync::upload_commit_chain_to_remote_with_task_remote_and_capabilities(
         &repo,
         &mut remote,
         "fixture-ait",
@@ -1159,7 +1158,7 @@ fn remote_sync_snapshot_chain_upload_accepts_line_and_snapshot_remote_traits() {
         "head_snapshot_id": snapshot_id
     })];
     let already_current =
-        remote_sync::upload_snapshot_chain_to_remote_with_task_remote_and_capabilities(
+        remote_sync::upload_commit_chain_to_remote_with_task_remote_and_capabilities(
             &repo,
             &mut remote,
             "fixture-ait",
@@ -1206,7 +1205,7 @@ fn remote_sync_push_line_accepts_line_and_snapshot_remote_traits() {
     let repo = RepoRuntime::discover_from_path(repo_root).expect("repo runtime");
     let mut remote = FakeLineSnapshotRemote::default();
 
-    let pushed = remote_sync::push_line_to_remote_with_task_remote_and_capabilities(
+    let pushed = remote_sync::push_branch_to_remote_with_task_remote_and_capabilities(
         &repo,
         &mut remote,
         "origin",
@@ -1237,7 +1236,7 @@ fn remote_sync_push_line_accepts_line_and_snapshot_remote_traits() {
     assert_eq!(remote.uploaded_zstd_object_packs.len(), 1);
     assert_eq!(remote.uploaded_zstd_tree_packs.len(), 1);
 
-    let no_op = remote_sync::push_line_to_remote_with_task_remote_and_capabilities(
+    let no_op = remote_sync::push_branch_to_remote_with_task_remote_and_capabilities(
         &repo,
         &mut remote,
         "origin",
@@ -1278,7 +1277,7 @@ fn remote_sync_push_missing_feature_line_with_present_head_uses_line_update_only
     .expect("create snapshot");
     let snapshot_id = required_string_field(&snapshot, "snapshot_id").expect("snapshot id");
     let repo = RepoRuntime::discover_from_path(repo_root).expect("repo runtime");
-    remote_sync::set_or_create_local_line_head(&repo, "feature/rt-1", Some(&snapshot_id))
+    remote_sync::set_or_create_local_branch_head(&repo, "feature/rt-1", Some(&snapshot_id))
         .expect("create local feature line");
     let mut remote = FakeLineSnapshotRemote {
         remote_snapshots: BTreeMap::from([(
@@ -1291,7 +1290,7 @@ fn remote_sync_push_missing_feature_line_with_present_head_uses_line_update_only
         ..FakeLineSnapshotRemote::default()
     };
 
-    let pushed = remote_sync::push_line_to_remote_with_task_remote_and_capabilities(
+    let pushed = remote_sync::push_branch_to_remote_with_task_remote_and_capabilities(
         &repo,
         &mut remote,
         "origin",
@@ -1362,7 +1361,7 @@ fn remote_sync_push_blocks_initialized_feature_advance_even_when_content_is_pres
     let feature_snapshot_id =
         required_string_field(&feature_snapshot, "snapshot_id").expect("feature snapshot id");
     let repo = RepoRuntime::discover_from_path(repo_root).expect("repo runtime");
-    remote_sync::set_or_create_local_line_head(&repo, "feature/rt-1", Some(&feature_snapshot_id))
+    remote_sync::set_or_create_local_branch_head(&repo, "feature/rt-1", Some(&feature_snapshot_id))
         .expect("create local feature line");
     let mut remote = FakeLineSnapshotRemote {
         lines: vec![json!({
@@ -1381,7 +1380,7 @@ fn remote_sync_push_blocks_initialized_feature_advance_even_when_content_is_pres
         ..FakeLineSnapshotRemote::default()
     };
 
-    let error = remote_sync::push_line_to_remote_with_task_remote_and_capabilities(
+    let error = remote_sync::push_branch_to_remote_with_task_remote_and_capabilities(
         &repo,
         &mut remote,
         "origin",
@@ -1390,7 +1389,7 @@ fn remote_sync_push_blocks_initialized_feature_advance_even_when_content_is_pres
         &zstd_only_capabilities(),
     )
     .expect_err("content presence does not authorize initialized branch advancement");
-    assert!(error.contains("target Line `feature/rt-1`"));
+    assert!(error.contains("target Branch `feature/rt-1`"));
     assert_eq!(remote.lines[0]["head_snapshot_id"], json!(base_snapshot_id));
     assert_eq!(remote.line_update_calls, 0);
     assert_eq!(remote.zstd_plan_requests.len(), 0);
@@ -1398,7 +1397,7 @@ fn remote_sync_push_blocks_initialized_feature_advance_even_when_content_is_pres
     assert_eq!(remote.uploaded_zstd_object_packs.len(), 0);
     assert_eq!(remote.uploaded_zstd_tree_packs.len(), 0);
     remote.lines[0]["head_snapshot_id"] = json!(feature_snapshot_id);
-    let same_head = remote_sync::push_line_to_remote_with_task_remote_and_capabilities(
+    let same_head = remote_sync::push_branch_to_remote_with_task_remote_and_capabilities(
         &repo,
         &mut remote,
         "origin",
@@ -1456,7 +1455,7 @@ fn remote_sync_local_push_rejects_initialized_default_line_advance() {
         ..FakeLineSnapshotRemote::default()
     };
 
-    let error = remote_sync::push_line_to_remote_with_task_remote_and_capabilities(
+    let error = remote_sync::push_branch_to_remote_with_task_remote_and_capabilities(
         &repo,
         &mut remote,
         "origin",
@@ -1466,8 +1465,8 @@ fn remote_sync_local_push_rejects_initialized_default_line_advance() {
     )
     .expect_err("solo-local push must not advance an initialized remote default Line");
 
-    assert!(error.contains("Refusing to advance initialized remote `origin` target Line `main`"));
-    assert!(error.contains("only authoritative remote Task finish may move this governed Line"));
+    assert!(error.contains("Refusing to advance initialized remote `origin` target Branch `main`"));
+    assert!(error.contains("only authoritative remote Task finish may move this governed Branch"));
     assert!(error.contains("ait workflow ready <task-id> --apply --remote origin"));
     assert!(error.contains(&base_snapshot_id));
     assert!(error.contains(&head_snapshot_id));
@@ -1542,14 +1541,14 @@ fn remote_sync_local_push_rejects_null_default_line_initialization() {
             std::slice::from_ref(&base_snapshot_id),
             Some("completed local head fixture"),
             true,
-            ait_core::local_snapshot::SnapshotAuthoringOptions {
+            ait_core::local_commit::CommitAuthoringOptions {
                 allow_unchanged_tree: false,
             },
             Some((&binding, repo.id_namespace_prefix().as_str())),
         )
         .expect("create frozen local revision Snapshot");
     let head_snapshot_id = required_string_field(&head, "snapshot_id").expect("head snapshot id");
-    workflow_local_change_land_with_change_store(
+    workflow_local_change_finish_with_change_store(
         &change_store,
         &change_ref,
         "main",
@@ -1569,7 +1568,7 @@ fn remote_sync_local_push_rejects_null_default_line_initialization() {
         ..FakeLineSnapshotRemote::default()
     };
 
-    let error = remote_sync::push_line_to_remote_with_task_remote_and_capabilities(
+    let error = remote_sync::push_branch_to_remote_with_task_remote_and_capabilities(
         &repo,
         &mut remote,
         "origin",
@@ -1579,8 +1578,8 @@ fn remote_sync_local_push_rejects_null_default_line_initialization() {
     )
     .expect_err("solo-local push must not initialize a null remote default Line");
 
-    assert!(error.contains("Refusing to initialize null remote `origin` target Line `main`"));
-    assert!(error.contains("only authoritative remote Task finish may move this governed Line"));
+    assert!(error.contains("Refusing to initialize null remote `origin` target Branch `main`"));
+    assert!(error.contains("only authoritative remote Task finish may move this governed Branch"));
     assert!(error.contains("ait workflow ready <task-id> --apply --remote origin"));
     assert!(error.contains("none"));
     assert!(error.contains(&head_snapshot_id));
@@ -1615,8 +1614,8 @@ fn remote_sync_local_push_rejects_null_branch_task_only_receipt_without_change()
     .unwrap();
     let base = required_string_field(&base, "snapshot_id").unwrap();
     let repo = RepoRuntime::discover_from_path(temp.path()).unwrap();
-    remote_sync::set_or_create_local_line_head(&repo, "A", Some(&base)).unwrap();
-    remote_sync::set_or_create_local_line_head(&repo, "feature/source", Some(&base)).unwrap();
+    remote_sync::set_or_create_local_branch_head(&repo, "A", Some(&base)).unwrap();
+    remote_sync::set_or_create_local_branch_head(&repo, "feature/source", Some(&base)).unwrap();
     let tasks = repo.task_store().unwrap();
     let task = ait_core::task_store::TaskStore::create_task(
         &tasks,
@@ -1645,7 +1644,7 @@ fn remote_sync_local_push_rejects_null_branch_task_only_receipt_without_change()
             std::slice::from_ref(&base),
             Some("Task-only source"),
             true,
-            ait_core::local_snapshot::SnapshotAuthoringOptions::default(),
+            ait_core::local_commit::CommitAuthoringOptions::default(),
             Some((&binding, "")),
         )
         .unwrap();
@@ -1659,7 +1658,7 @@ fn remote_sync_local_push_rejects_null_branch_task_only_receipt_without_change()
         ],
         ..Default::default()
     };
-    let error = remote_sync::push_line_to_remote_with_task_remote_and_capabilities(
+    let error = remote_sync::push_branch_to_remote_with_task_remote_and_capabilities(
         &repo,
         &mut remote,
         "origin",
@@ -1674,7 +1673,7 @@ fn remote_sync_local_push_rejects_null_branch_task_only_receipt_without_change()
     assert!(remote.zstd_plan_requests.is_empty());
     assert!(remote.zstd_commit_requests.is_empty());
     assert_eq!(
-        local_line_head_snapshot_id(&repo, "main").unwrap(),
+        local_branch_head_commit_id(&repo, "main").unwrap(),
         Some(base)
     );
 }
@@ -2290,7 +2289,7 @@ fn zstd_only_snapshot_hydration_uses_zstd_pack_download_or_fails_explicitly() {
     let (_target_tmp, target_repo) = create_empty_fixture_repo();
     let mut legacy_remote =
         remote_with_zstd_manifests(&source_repo, std::slice::from_ref(&snapshot_id));
-    let err = remote_sync::hydrate_remote_snapshot_chain_with_task_remote_and_capabilities(
+    let err = remote_sync::hydrate_remote_commit_chain_with_task_remote_and_capabilities(
         &target_repo,
         &mut legacy_remote,
         "origin",
@@ -2307,7 +2306,7 @@ fn zstd_only_snapshot_hydration_uses_zstd_pack_download_or_fails_explicitly() {
 
     let (_target_tmp, target_repo) = create_empty_fixture_repo();
     let mut remote = remote_with_zstd_manifests(&source_repo, std::slice::from_ref(&snapshot_id));
-    let hydrated = remote_sync::hydrate_remote_snapshot_chain_with_task_remote_and_capabilities(
+    let hydrated = remote_sync::hydrate_remote_commit_chain_with_task_remote_and_capabilities(
         &target_repo,
         &mut remote,
         "origin",
@@ -2356,7 +2355,7 @@ fn zstd_pull_walks_parent_manifests_until_local_ancestor() {
         "head_snapshot_id": fixture.child_id,
     })];
 
-    let pulled = remote_sync::pull_line_with_task_remote_and_capabilities(
+    let pulled = remote_sync::pull_branch_with_task_remote_and_capabilities(
         &target_repo,
         &mut remote,
         "origin",
@@ -2394,7 +2393,7 @@ fn zstd_pull_uses_one_deduplicated_manifest_and_stages_pack_batches() {
     })];
     let capabilities = zstd_only_download_capabilities().with_zstd_pull_manifest();
 
-    let pulled = remote_sync::pull_line_with_task_remote_and_capabilities(
+    let pulled = remote_sync::pull_branch_with_task_remote_and_capabilities(
         &target_repo,
         &mut remote,
         "origin",
@@ -2453,7 +2452,7 @@ fn zstd_pull_trusts_committed_boundary_without_descendant_pack_scan() {
 
     let mut parent_remote =
         remote_with_zstd_manifests(&fixture.repo, std::slice::from_ref(&fixture.parent_id));
-    remote_sync::hydrate_remote_snapshot_chain_with_task_remote_and_capabilities(
+    remote_sync::hydrate_remote_commit_chain_with_task_remote_and_capabilities(
         &target_repo,
         &mut parent_remote,
         "origin",
@@ -2485,7 +2484,7 @@ fn zstd_pull_trusts_committed_boundary_without_descendant_pack_scan() {
 
     assert!(snapshot_exists_in_repo(&target_repo, &fixture.parent_id));
     assert!(
-        remote_sync::remote_sync_snapshot_content_complete_for_repo(
+        remote_sync::remote_sync_commit_content_complete_for_repo(
             &target_repo,
             &fixture.parent_id,
         )
@@ -2531,7 +2530,7 @@ fn zstd_pull_trusts_committed_boundary_without_descendant_pack_scan() {
         "head_snapshot_id": fixture.child_id,
     })];
 
-    let pulled = remote_sync::pull_line_with_task_remote_and_capabilities(
+    let pulled = remote_sync::pull_branch_with_task_remote_and_capabilities(
         &target_repo,
         &mut remote,
         "origin",
@@ -2550,12 +2549,12 @@ fn zstd_pull_trusts_committed_boundary_without_descendant_pack_scan() {
         .contains(&fixture.parent_id));
     assert_eq!(pulled["imported_snapshot_ids"], json!([fixture.child_id]));
     assert!(!target_tmp.path().join(parent_object_pack_path).is_file());
-    assert!(remote_sync::remote_sync_snapshot_content_complete_for_repo(
+    assert!(remote_sync::remote_sync_commit_content_complete_for_repo(
         &target_repo,
         &fixture.parent_id,
     )
     .expect("committed parent boundary"));
-    assert!(remote_sync::remote_sync_snapshot_content_complete_for_repo(
+    assert!(remote_sync::remote_sync_commit_content_complete_for_repo(
         &target_repo,
         &fixture.child_id,
     )
@@ -2577,7 +2576,7 @@ fn zstd_pull_imports_collected_manifests_parent_before_child() {
         "head_snapshot_id": fixture.child_id,
     })];
 
-    let pulled = remote_sync::pull_line_with_task_remote_and_capabilities(
+    let pulled = remote_sync::pull_branch_with_task_remote_and_capabilities(
         &target_repo,
         &mut remote,
         "origin",
@@ -2618,7 +2617,7 @@ fn zstd_pull_imports_complete_diamond_parent_closure_before_merge() {
         "head_snapshot_id": fixture.merge_id,
     })];
 
-    let pulled = remote_sync::pull_line_with_task_remote_and_capabilities(
+    let pulled = remote_sync::pull_branch_with_task_remote_and_capabilities(
         &target_repo,
         &mut remote,
         "origin",
@@ -2701,7 +2700,7 @@ fn zstd_import_manifest_pack_rows_match_full_downloaded_pack_indexes() {
         .expect("parent manifest")
         .clone();
 
-    let hydrated = remote_sync::hydrate_remote_snapshot_chain_with_task_remote_and_capabilities(
+    let hydrated = remote_sync::hydrate_remote_commit_chain_with_task_remote_and_capabilities(
         &target_repo,
         &mut remote,
         "origin",
@@ -2793,7 +2792,7 @@ fn zstd_import_does_not_upsert_extra_pack_members_without_manifest_locators() {
     let parent_blob_ids = snapshot_blob_ids(&fixture.repo, &fixture.parent_id);
     let child_blob_ids = snapshot_blob_ids(&fixture.repo, &fixture.child_id);
 
-    remote_sync::hydrate_remote_snapshot_chain_with_task_remote_and_capabilities(
+    remote_sync::hydrate_remote_commit_chain_with_task_remote_and_capabilities(
         &target_repo,
         &mut remote,
         "origin",
@@ -2851,7 +2850,7 @@ fn zstd_import_reuses_same_pack_across_collected_manifests_with_matching_index()
         "head_snapshot_id": fixture.child_id,
     })];
 
-    let pulled = remote_sync::pull_line_with_task_remote_and_capabilities(
+    let pulled = remote_sync::pull_branch_with_task_remote_and_capabilities(
         &target_repo,
         &mut remote,
         "origin",
@@ -2904,7 +2903,7 @@ fn converted_zstd_repository_stress_covers_push_hydrate_pull_land_materialize_ma
         fail_zstd_object_pack_upload_for: Some(interrupted_pack_id),
         ..FakeLineSnapshotRemote::default()
     };
-    let interrupted = remote_sync::push_line_to_remote_with_task_remote_and_capabilities(
+    let interrupted = remote_sync::push_branch_to_remote_with_task_remote_and_capabilities(
         &fixture.repo,
         &mut interrupted_remote,
         "origin",
@@ -2934,7 +2933,7 @@ fn converted_zstd_repository_stress_covers_push_hydrate_pull_land_materialize_ma
         })),
         ..FakeLineSnapshotRemote::default()
     };
-    let pushed = remote_sync::push_line_to_remote_with_task_remote_and_capabilities(
+    let pushed = remote_sync::push_branch_to_remote_with_task_remote_and_capabilities(
         &fixture.repo,
         &mut remote,
         "origin",
@@ -2954,7 +2953,7 @@ fn converted_zstd_repository_stress_covers_push_hydrate_pull_land_materialize_ma
     assert!(!remote.uploaded_zstd_object_packs.is_empty());
     assert!(!remote.uploaded_zstd_tree_packs.is_empty());
 
-    let idempotent_push = remote_sync::push_line_to_remote_with_task_remote_and_capabilities(
+    let idempotent_push = remote_sync::push_branch_to_remote_with_task_remote_and_capabilities(
         &fixture.repo,
         &mut remote,
         "origin",
@@ -2976,7 +2975,7 @@ fn converted_zstd_repository_stress_covers_push_hydrate_pull_land_materialize_ma
     );
 
     let (_hydration_tmp, hydration_repo) = create_empty_fixture_repo();
-    let hydrated = remote_sync::hydrate_remote_snapshot_chain_with_task_remote_and_capabilities(
+    let hydrated = remote_sync::hydrate_remote_commit_chain_with_task_remote_and_capabilities(
         &hydration_repo,
         &mut remote,
         "origin",
@@ -2995,7 +2994,7 @@ fn converted_zstd_repository_stress_covers_push_hydrate_pull_land_materialize_ma
     assert_repo_pack_metadata_zstd_only(&hydration_repo);
 
     let (_target_tmp, target_repo) = create_empty_fixture_repo();
-    let pulled = remote_sync::pull_line_with_task_remote_and_capabilities(
+    let pulled = remote_sync::pull_branch_with_task_remote_and_capabilities(
         &target_repo,
         &mut remote,
         "origin",
@@ -3030,7 +3029,7 @@ fn converted_zstd_repository_stress_covers_push_hydrate_pull_land_materialize_ma
     assert_repo_pack_metadata_zstd_only(&target_repo);
 
     let manifest_reads_before_idempotent_pull = remote.zstd_import_manifest_reads.len();
-    let idempotent_pull = remote_sync::pull_line_with_task_remote_and_capabilities(
+    let idempotent_pull = remote_sync::pull_branch_with_task_remote_and_capabilities(
         &target_repo,
         &mut remote,
         "origin",
@@ -3048,14 +3047,14 @@ fn converted_zstd_repository_stress_covers_push_hydrate_pull_land_materialize_ma
         manifest_reads_before_idempotent_pull
     );
 
-    remote_sync::set_or_create_local_line_head(
+    remote_sync::set_or_create_local_branch_head(
         &fixture.repo,
         "feature/stress-land",
         Some(&fixture.child_id),
     )
     .expect("create land-bound feature line");
     let commit_count_before_land_sync = remote.zstd_commit_requests.len();
-    let land_sync = remote_sync::sync_patchset_revision_snapshot_with_task_remote(
+    let land_sync = remote_sync::sync_patchset_revision_commit_with_task_remote(
         &fixture.repo,
         &mut remote,
         "origin",
@@ -3131,7 +3130,7 @@ fn external_hydration_imports_one_verified_remote_head_boundary() {
     let mut remote =
         remote_with_zstd_manifests(&fixture.repo, std::slice::from_ref(&fixture.child_id));
 
-    let hydrated = remote_sync::hydrate_remote_snapshot_boundary_with_task_remote_and_capabilities(
+    let hydrated = remote_sync::hydrate_remote_commit_boundary_with_task_remote_and_capabilities(
         &target_repo,
         &mut remote,
         "origin",
@@ -3188,7 +3187,7 @@ fn external_hydration_accepts_an_empty_root_tree_boundary() {
     let (_target_tmp, target_repo) = create_empty_fixture_repo();
     let mut remote = remote_with_zstd_manifests(&source_repo, std::slice::from_ref(&snapshot_id));
 
-    remote_sync::hydrate_remote_snapshot_boundary_with_task_remote_and_capabilities(
+    remote_sync::hydrate_remote_commit_boundary_with_task_remote_and_capabilities(
         &target_repo,
         &mut remote,
         "origin",
@@ -3199,11 +3198,10 @@ fn external_hydration_accepts_an_empty_root_tree_boundary() {
     .expect("empty root boundary hydration");
 
     assert!(snapshot_exists_in_repo(&target_repo, &snapshot_id));
-    assert!(remote_sync::remote_sync_snapshot_content_complete_for_repo(
-        &target_repo,
-        &snapshot_id
-    )
-    .expect("empty root boundary completeness"));
+    assert!(
+        remote_sync::remote_sync_commit_content_complete_for_repo(&target_repo, &snapshot_id)
+            .expect("empty root boundary completeness")
+    );
 }
 
 #[test]
@@ -3264,7 +3262,7 @@ fn external_hydration_reuses_cross_pack_tree_collision_and_remains_materializabl
     }));
 
     let mut remote = remote_with_zstd_manifests(&source_repo, std::slice::from_ref(&child_id));
-    remote_sync::hydrate_remote_snapshot_boundary_with_task_remote_and_capabilities(
+    remote_sync::hydrate_remote_commit_boundary_with_task_remote_and_capabilities(
         &target_repo,
         &mut remote,
         "origin",
@@ -3277,7 +3275,7 @@ fn external_hydration_reuses_cross_pack_tree_collision_and_remains_materializabl
     assert!(!snapshot_exists_in_repo(&target_repo, &parent_id));
     assert!(snapshot_exists_in_repo(&target_repo, &child_id));
     assert!(
-        remote_sync::remote_sync_snapshot_content_complete_for_repo(&target_repo, &child_id,)
+        remote_sync::remote_sync_commit_content_complete_for_repo(&target_repo, &child_id,)
             .expect("boundary content completeness")
     );
 }
@@ -3294,7 +3292,7 @@ fn zstd_import_manifest_requires_pack_and_locator_resolution() {
         .expect("parent manifest");
     manifest.blob_locators[0].pack_entry_name = Some("blobs/missing-entry".to_string());
 
-    let err = remote_sync::hydrate_remote_snapshot_chain_with_task_remote_and_capabilities(
+    let err = remote_sync::hydrate_remote_commit_chain_with_task_remote_and_capabilities(
         &target_repo,
         &mut remote,
         "origin",
@@ -3347,7 +3345,7 @@ fn remote_sync_inventory_uses_pack_metadata_without_expanding_tree_payloads() {
         .expect("read Binary DB tree pack path");
     corrupt_first_zstd_data_chunk_preserving_index(&repo_root.join(tree_pack_rel_path));
 
-    let inventory = remote_sync::local_remote_sync_inventory_for_snapshots(
+    let inventory = remote_sync::local_remote_sync_inventory_for_commits(
         &repo,
         std::slice::from_ref(&snapshot_id),
     )
@@ -3390,7 +3388,7 @@ fn remote_sync_push_line_selects_zstd_backend_when_capability_is_advertised() {
     let repo = RepoRuntime::discover_from_path(repo_root).expect("repo runtime");
     let mut remote = FakeLineSnapshotRemote::default();
 
-    let pushed = remote_sync::push_line_to_remote_with_task_remote_and_capabilities(
+    let pushed = remote_sync::push_branch_to_remote_with_task_remote_and_capabilities(
         &repo,
         &mut remote,
         "origin",
@@ -3452,7 +3450,7 @@ fn remote_sync_zstd_bulk_push_plans_only_requested_lineage() {
     .expect("create main head snapshot");
     let main_head_id = required_string_field(&main_head, "snapshot_id").expect("snapshot id");
     let repo = RepoRuntime::discover_from_path(repo_root).expect("repo runtime");
-    remote_sync::set_or_create_local_line_head(&repo, "feature/zstd", Some(&main_base_id))
+    remote_sync::set_or_create_local_branch_head(&repo, "feature/zstd", Some(&main_base_id))
         .expect("create feature line from main base");
     fs::write(repo_root.join("src.txt"), "feature head").expect("fixture file");
     let feature_head = create_local_snapshot(
@@ -3484,7 +3482,7 @@ fn remote_sync_zstd_bulk_push_plans_only_requested_lineage() {
     let repo = RepoRuntime::discover_from_path(repo_root).expect("repo runtime");
     let mut remote = FakeLineSnapshotRemote::default();
 
-    let pushed = remote_sync::push_line_to_remote_with_task_remote_and_capabilities(
+    let pushed = remote_sync::push_branch_to_remote_with_task_remote_and_capabilities(
         &repo,
         &mut remote,
         "origin",
@@ -3582,7 +3580,7 @@ fn remote_sync_zstd_bulk_content_upload_excludes_bounded_ancestors_without_advan
     .expect("create main head snapshot");
     let main_head_id = required_string_field(&main_head, "snapshot_id").expect("snapshot id");
     let repo = RepoRuntime::discover_from_path(repo_root).expect("repo runtime");
-    remote_sync::set_or_create_local_line_head(&repo, "feature/zstd", Some(&main_base_id))
+    remote_sync::set_or_create_local_branch_head(&repo, "feature/zstd", Some(&main_base_id))
         .expect("create feature line from main base");
     fs::write(repo_root.join("src.txt"), "feature head").expect("fixture file");
     let feature_head = create_local_snapshot(
@@ -3608,7 +3606,7 @@ fn remote_sync_zstd_bulk_content_upload_excludes_bounded_ancestors_without_advan
         .cloned()
         .collect::<BTreeSet<_>>();
     assert!(!boundary_only_blob_ids.is_empty());
-    remote_sync::set_or_create_local_line_head(&repo, "feature/bounded", Some(&main_head_id))
+    remote_sync::set_or_create_local_branch_head(&repo, "feature/bounded", Some(&main_head_id))
         .unwrap();
     let mut remote = FakeLineSnapshotRemote {
         lines: vec![json!({
@@ -3627,7 +3625,7 @@ fn remote_sync_zstd_bulk_content_upload_excludes_bounded_ancestors_without_advan
         ..Default::default()
     };
 
-    let pushed = remote_sync::upload_snapshot_chain_to_remote_with_task_remote_and_capabilities(
+    let pushed = remote_sync::upload_commit_chain_to_remote_with_task_remote_and_capabilities(
         &repo,
         &mut remote,
         "fixture-ait",
@@ -3700,7 +3698,7 @@ fn remote_sync_push_requires_current_zstd_capability() {
     let repo = RepoRuntime::discover_from_path(repo_root).expect("repo runtime");
     let mut remote = FakeLineSnapshotRemote::default();
 
-    let err = remote_sync::push_line_to_remote_with_task_remote_and_capabilities(
+    let err = remote_sync::push_branch_to_remote_with_task_remote_and_capabilities(
         &repo,
         &mut remote,
         "origin",
@@ -3747,7 +3745,7 @@ fn remote_sync_upload_chain_requires_current_zstd_capability() {
     let repo = RepoRuntime::discover_from_path(repo_root).expect("repo runtime");
     let mut remote = FakeLineSnapshotRemote::default();
 
-    let err = remote_sync::upload_snapshot_chain_to_remote_with_task_remote_and_capabilities(
+    let err = remote_sync::upload_commit_chain_to_remote_with_task_remote_and_capabilities(
         &repo,
         &mut remote,
         "fixture-ait",
@@ -3818,7 +3816,7 @@ fn remote_sync_zstd_skips_present_packs_and_commits_missing_snapshot() {
         ..FakeLineSnapshotRemote::default()
     };
 
-    let pushed = remote_sync::push_line_to_remote_with_task_remote_and_capabilities(
+    let pushed = remote_sync::push_branch_to_remote_with_task_remote_and_capabilities(
         &repo,
         &mut remote,
         "origin",
@@ -3907,7 +3905,7 @@ fn remote_sync_zstd_backend_rejects_wrong_format_pack_before_upload() {
     corrupt_first_zstd_data_chunk_preserving_index(&repo_root.join(object_pack_rel_path));
     let mut remote = FakeLineSnapshotRemote::default();
 
-    let err = remote_sync::push_line_to_remote_with_task_remote_and_capabilities(
+    let err = remote_sync::push_branch_to_remote_with_task_remote_and_capabilities(
         &repo,
         &mut remote,
         "origin",
@@ -3970,7 +3968,7 @@ fn remote_sync_zstd_partial_pack_failure_does_not_commit_line_update() {
         ..FakeLineSnapshotRemote::default()
     };
 
-    let err = remote_sync::push_line_to_remote_with_task_remote_and_capabilities(
+    let err = remote_sync::push_branch_to_remote_with_task_remote_and_capabilities(
         &repo,
         &mut remote,
         "origin",
@@ -4013,7 +4011,7 @@ fn remote_sync_push_rejects_missing_zstd_capability_before_line_update() {
     let repo = RepoRuntime::discover_from_path(repo_root).expect("repo runtime");
     let mut remote = FakeLineSnapshotRemote::default();
 
-    let err = remote_sync::push_line_to_remote_with_task_remote_and_capabilities(
+    let err = remote_sync::push_branch_to_remote_with_task_remote_and_capabilities(
         &repo,
         &mut remote,
         "origin",
@@ -4072,7 +4070,7 @@ fn remote_sync_patchset_revision_snapshot_accepts_line_and_snapshot_remote_trait
         ..FakeLineSnapshotRemote::default()
     };
 
-    let base_sync = remote_sync::sync_patchset_revision_snapshot_with_task_remote(
+    let base_sync = remote_sync::sync_patchset_revision_commit_with_task_remote(
         &repo,
         &mut remote,
         "origin",
@@ -4113,7 +4111,7 @@ fn remote_sync_patchset_revision_snapshot_accepts_line_and_snapshot_remote_trait
         "status": "active",
         "head_snapshot_id": snapshot_id,
     }));
-    let default_line_sync = remote_sync::sync_patchset_revision_snapshot_with_task_remote(
+    let default_line_sync = remote_sync::sync_patchset_revision_commit_with_task_remote(
         &repo,
         &mut remote,
         "origin",
@@ -4135,9 +4133,9 @@ fn remote_sync_patchset_revision_snapshot_accepts_line_and_snapshot_remote_trait
     assert_eq!(remote.zstd_plan_requests.len(), 1);
     assert_eq!(remote.zstd_commit_requests.len(), 1);
 
-    remote_sync::set_or_create_local_line_head(&repo, "feature/sync", Some(&snapshot_id))
+    remote_sync::set_or_create_local_branch_head(&repo, "feature/sync", Some(&snapshot_id))
         .expect("create feature line");
-    let feature_sync = remote_sync::sync_patchset_revision_snapshot_with_task_remote(
+    let feature_sync = remote_sync::sync_patchset_revision_commit_with_task_remote(
         &repo,
         &mut remote,
         "origin",
@@ -4212,7 +4210,7 @@ fn remote_sync_patchset_revision_snapshot_uses_remote_zstd_capabilities() {
         ..FakeLineSnapshotRemote::default()
     };
 
-    let base_sync = remote_sync::sync_patchset_revision_snapshot_with_task_remote(
+    let base_sync = remote_sync::sync_patchset_revision_commit_with_task_remote(
         &repo,
         &mut remote,
         "origin",
@@ -4251,7 +4249,7 @@ fn remote_sync_line_read_accepts_line_remote_trait() {
         ..Default::default()
     };
 
-    let remote_line = remote_sync::remote_sync_line_read_with_task_remote(
+    let remote_line = remote_sync::remote_sync_branch_read_with_task_remote(
         &mut remote,
         "fixture-ait",
         "feature/demo",
@@ -4259,7 +4257,7 @@ fn remote_sync_line_read_accepts_line_remote_trait() {
     .expect("remote line read");
     assert_eq!(remote_line["head_snapshot_id"], json!("SNP-REMOTE"));
 
-    let err = remote_sync::remote_sync_line_read_with_task_remote(
+    let err = remote_sync::remote_sync_branch_read_with_task_remote(
         &mut remote,
         "other-repo",
         "feature/demo",
@@ -4280,7 +4278,7 @@ fn remote_sync_line_head_read_accepts_line_remote_trait() {
         ..Default::default()
     };
 
-    let existing = remote_sync::remote_sync_line_head_with_task_remote(
+    let existing = remote_sync::remote_sync_branch_head_with_task_remote(
         &mut remote,
         "fixture-ait",
         "feature/demo",
@@ -4288,7 +4286,7 @@ fn remote_sync_line_head_read_accepts_line_remote_trait() {
     .expect("read existing remote line head");
     assert_eq!(existing.as_deref(), Some("SNP-REMOTE"));
 
-    let missing = remote_sync::remote_sync_line_head_with_task_remote(
+    let missing = remote_sync::remote_sync_branch_head_with_task_remote(
         &mut remote,
         "fixture-ait",
         "feature/missing",
@@ -4303,7 +4301,7 @@ fn remote_sync_line_head_read_accepts_line_remote_trait() {
         })],
         ..Default::default()
     };
-    let legacy = remote_sync::remote_sync_line_head_with_task_remote(
+    let legacy = remote_sync::remote_sync_branch_head_with_task_remote(
         &mut legacy_remote,
         "fixture-ait",
         "feature/legacy",
@@ -4311,7 +4309,7 @@ fn remote_sync_line_head_read_accepts_line_remote_trait() {
     .expect("legacy remote line head read");
     assert_eq!(legacy.as_deref(), Some("SNP-LEGACY"));
 
-    let err = remote_sync::remote_sync_line_head_with_task_remote(
+    let err = remote_sync::remote_sync_branch_head_with_task_remote(
         &mut remote,
         "other-repo",
         "feature/demo",
@@ -4323,7 +4321,7 @@ fn remote_sync_line_head_read_accepts_line_remote_trait() {
 #[test]
 fn remote_sync_line_helpers_accept_single_capability_ports() {
     let mut line_reader = FakeLineReader;
-    let remote_line = remote_sync::remote_sync_line_read_with_task_remote(
+    let remote_line = remote_sync::remote_sync_branch_read_with_task_remote(
         &mut line_reader,
         "fixture-ait",
         "feature/demo",
@@ -4332,7 +4330,7 @@ fn remote_sync_line_helpers_accept_single_capability_ports() {
     assert_eq!(remote_line["head_snapshot_id"], json!("SNP-REMOTE"));
 
     let mut head_reader = FakeLineReader;
-    let head = remote_sync::remote_sync_line_head_with_task_remote(
+    let head = remote_sync::remote_sync_branch_head_with_task_remote(
         &mut head_reader,
         "fixture-ait",
         "feature/demo",
@@ -4341,7 +4339,7 @@ fn remote_sync_line_helpers_accept_single_capability_ports() {
     assert_eq!(head.as_deref(), Some("SNP-REMOTE"));
 
     let mut head_updater = FakeLineHeadUpdater;
-    let updated = remote_sync::remote_sync_line_update_with_task_remote(
+    let updated = remote_sync::remote_sync_branch_update_with_task_remote(
         &mut head_updater,
         "fixture-ait",
         "feature/demo",
@@ -4375,7 +4373,7 @@ fn remote_sync_snapshot_metadata_read_accepts_metadata_reader_trait() {
         ..Default::default()
     };
 
-    let snapshot = remote_sync::remote_sync_snapshot_metadata_read_with_task_remote(
+    let snapshot = remote_sync::remote_sync_commit_metadata_read_with_task_remote(
         &mut remote,
         "fixture-ait",
         "SNP-REMOTE",
@@ -4383,7 +4381,7 @@ fn remote_sync_snapshot_metadata_read_accepts_metadata_reader_trait() {
     .expect("remote snapshot metadata read");
     assert_eq!(snapshot["parent_snapshot_id"], json!("SNP-PARENT"));
 
-    let err = remote_sync::remote_sync_snapshot_metadata_read_with_task_remote(
+    let err = remote_sync::remote_sync_commit_metadata_read_with_task_remote(
         &mut remote,
         "fixture-ait",
         "SNP-WRONG-REPO",
@@ -4391,7 +4389,7 @@ fn remote_sync_snapshot_metadata_read_accepts_metadata_reader_trait() {
     .expect_err("repo mismatch should fail");
     assert!(err.contains("unexpected repository"));
 
-    let err = remote_sync::remote_sync_snapshot_metadata_read_with_task_remote(
+    let err = remote_sync::remote_sync_commit_metadata_read_with_task_remote(
         &mut remote,
         "fixture-ait",
         "SNP-MISSING",
@@ -4425,7 +4423,7 @@ fn remote_sync_present_snapshot_ids_accepts_existence_reader_trait() {
         "SNP-C".to_string(),
     ];
 
-    let present = remote_sync::remote_sync_present_snapshot_ids_with_task_remote(
+    let present = remote_sync::remote_sync_present_commit_ids_with_task_remote(
         &mut remote,
         "fixture-ait",
         &snapshot_ids,
@@ -4437,7 +4435,7 @@ fn remote_sync_present_snapshot_ids_accepts_existence_reader_trait() {
     );
 
     let empty_snapshot_ids: Vec<String> = Vec::new();
-    let empty = remote_sync::remote_sync_present_snapshot_ids_with_task_remote(
+    let empty = remote_sync::remote_sync_present_commit_ids_with_task_remote(
         &mut remote,
         "fixture-ait",
         &empty_snapshot_ids,
@@ -4452,7 +4450,7 @@ fn snapshot_read_helpers_accept_single_capability_ports() {
         snapshots: BTreeMap<String, JsonValue>,
     }
 
-    impl TaskWorkflowSnapshotMetadataReader for FakeSnapshotMetadataReader {
+    impl TaskWorkflowCommitMetadataReader for FakeSnapshotMetadataReader {
         fn get_remote_snapshot(
             &mut self,
             repo_name: &str,
@@ -4482,7 +4480,7 @@ fn snapshot_read_helpers_accept_single_capability_ports() {
 
     struct FakeSnapshotExistenceReader;
 
-    impl TaskWorkflowSnapshotExistenceReader for FakeSnapshotExistenceReader {
+    impl TaskWorkflowCommitExistenceReader for FakeSnapshotExistenceReader {
         fn get_remote_snapshots_existence(
             &mut self,
             repo_name: &str,
@@ -4512,7 +4510,7 @@ fn snapshot_read_helpers_accept_single_capability_ports() {
             ),
         ]),
     };
-    let metadata = remote_sync::remote_sync_snapshot_metadata_read_with_task_remote(
+    let metadata = remote_sync::remote_sync_commit_metadata_read_with_task_remote(
         &mut metadata_reader,
         "fixture-ait",
         "SNP-CHILD",
@@ -4521,7 +4519,7 @@ fn snapshot_read_helpers_accept_single_capability_ports() {
     assert_eq!(metadata["parent_snapshot_id"], json!("SNP-PARENT"));
 
     let snapshot_ids = vec!["SNP-CHILD".to_string(), "SNP-MISSING".to_string()];
-    let present = remote_sync::remote_sync_present_snapshot_ids_with_task_remote(
+    let present = remote_sync::remote_sync_present_commit_ids_with_task_remote(
         &mut FakeSnapshotExistenceReader,
         "fixture-ait",
         &snapshot_ids,
@@ -4542,7 +4540,7 @@ fn remote_sync_line_update_accepts_line_remote_trait() {
         ..Default::default()
     };
 
-    let updated = remote_sync::remote_sync_line_update_with_task_remote(
+    let updated = remote_sync::remote_sync_branch_update_with_task_remote(
         &mut remote,
         "fixture-ait",
         "feature/demo",
@@ -4552,7 +4550,7 @@ fn remote_sync_line_update_accepts_line_remote_trait() {
     .expect("update remote line head");
     assert_eq!(updated["head_snapshot_id"], json!("SNP-NEW"));
 
-    let cleared = remote_sync::remote_sync_line_update_with_task_remote(
+    let cleared = remote_sync::remote_sync_branch_update_with_task_remote(
         &mut remote,
         "fixture-ait",
         "feature/demo",
@@ -4562,7 +4560,7 @@ fn remote_sync_line_update_accepts_line_remote_trait() {
     .expect("clear remote line head");
     assert!(cleared["head_snapshot_id"].is_null());
 
-    let err = remote_sync::remote_sync_line_update_with_task_remote(
+    let err = remote_sync::remote_sync_branch_update_with_task_remote(
         &mut remote,
         "fixture-ait",
         "feature/demo",

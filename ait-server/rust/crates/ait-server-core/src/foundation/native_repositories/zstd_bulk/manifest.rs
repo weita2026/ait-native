@@ -106,36 +106,36 @@ pub(in crate::foundation::native_repositories) fn binary_zstd_import_manifest_tr
     }))
 }
 
-pub(in crate::foundation::native_repositories) fn binary_zstd_import_manifest_snapshot_row(
+pub(in crate::foundation::native_repositories) fn binary_zstd_import_manifest_commit_row(
     value: &JsonValue,
 ) -> Result<JsonValue, NativeRepositoryError> {
-    let snapshot_id = binary_snapshot_id(value).ok_or_else(|| {
-        NativeRepositoryError::internal("Binary DB zstd snapshot payload is missing snapshot_id")
+    let commit_id = binary_commit_id(value).ok_or_else(|| {
+        NativeRepositoryError::internal("Binary DB zstd Commit payload is missing snapshot_id")
     })?;
-    let parent_snapshot_id = value
+    let parent_commit_id = value
         .get("parent_snapshot_id")
         .cloned()
         .unwrap_or(JsonValue::Null);
-    let parent_snapshot_ids = value
+    let parent_commit_ids = value
         .get("parent_snapshot_ids")
         .cloned()
-        .unwrap_or_else(|| match parent_snapshot_id.as_str() {
+        .unwrap_or_else(|| match parent_commit_id.as_str() {
             Some(parent) => json!([parent]),
             None => json!([]),
         });
     Ok(json!({
-        "snapshot_id": snapshot_id,
-        "parent_snapshot_ids": parent_snapshot_ids,
+        "snapshot_id": commit_id,
+        "parent_snapshot_ids": parent_commit_ids,
         "primary_parent_snapshot_id": value
             .get("primary_parent_snapshot_id")
             .cloned()
-            .unwrap_or_else(|| parent_snapshot_id.clone()),
-        "parent_snapshot_id": parent_snapshot_id,
+            .unwrap_or_else(|| parent_commit_id.clone()),
+        "parent_snapshot_id": parent_commit_id,
         "root_tree_pack_id": binary_json_text(value, "root_tree_pack_id").unwrap_or_default(),
         "root_entry_ordinal": value.get("root_entry_ordinal").and_then(JsonValue::as_i64).unwrap_or(0),
         "manifest_hash": binary_json_text(value, "manifest_hash").unwrap_or_default(),
         "message": value.get("message").cloned().unwrap_or(JsonValue::Null),
-        "line_name": value.get("line_name").cloned().unwrap_or_else(|| json!(default_main_line())),
+        "line_name": value.get("line_name").cloned().unwrap_or_else(|| json!(default_main_branch())),
         "snapshot_kind": binary_json_text(value, "snapshot_kind").unwrap_or_else(|| "line".to_string()),
         "file_count": value.get("file_count").and_then(JsonValue::as_i64).unwrap_or(0),
         "total_bytes": value.get("total_bytes").and_then(JsonValue::as_i64).unwrap_or(0),

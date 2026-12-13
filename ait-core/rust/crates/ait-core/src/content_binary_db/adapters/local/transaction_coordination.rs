@@ -31,7 +31,7 @@ impl<const WRITE_LAYOUT: u32> LocalContentBinaryDb<WRITE_LAYOUT> {
 }
 
 pub(super) fn object_pack_member_inputs(
-    file_entries: &[SnapshotFileEntry],
+    file_entries: &[CommitFileEntry],
     members: &[ObjectPackWriteMember],
     created_at: &str,
 ) -> Result<Vec<BinaryDbObjectPackMemberWriteInput>, String> {
@@ -81,7 +81,7 @@ pub(super) fn tree_rows_json(rows: &[TreeRow]) -> JsonValue {
 
 pub(super) fn tree_entry_rows_json(
     rows: &[TreeEntryRow],
-    file_entries: &[SnapshotFileEntry],
+    file_entries: &[CommitFileEntry],
 ) -> JsonValue {
     let size_by_blob_id = file_entries
         .iter()

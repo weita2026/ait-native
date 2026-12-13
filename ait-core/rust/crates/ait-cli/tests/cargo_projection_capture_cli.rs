@@ -4,7 +4,7 @@ mod native_home;
 mod result_reader;
 
 use ait_cli::runtime::RepoRuntime;
-use ait_core::local_snapshot::{LocalSnapshotBlobReadStore, LocalSnapshotTreeReadStore};
+use ait_core::local_commit::{LocalCommitBlobReadStore, LocalCommitTreeReadStore};
 use serde_json::Value;
 use std::{
     fs,
@@ -77,13 +77,7 @@ fn capture(edit: &Path, task: &str, marker: &str) -> String {
     fs::write(edit.join("capture.txt"), marker).unwrap();
     let result = json(
         edit,
-        &[
-            "snapshot",
-            "create",
-            task,
-            "--message",
-            "Verify Cargo source bytes",
-        ],
+        &["commit", task, "--message", "Verify Cargo source bytes"],
     );
     result["commit_id"].as_str().unwrap().into()
 }

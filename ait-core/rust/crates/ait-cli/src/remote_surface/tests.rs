@@ -101,7 +101,7 @@ fn spawn_repository_authority_server(
     let handle = thread::spawn(move || {
         let mut observed = Vec::new();
         for _ in 0..request_count {
-            let mut request = server.recv().unwrap();
+            let mut request = crate::test_http::recv(&server).unwrap();
             let mut body = String::new();
             request.as_reader().read_to_string(&mut body).unwrap();
             observed.push((
@@ -269,9 +269,9 @@ fn remote_add_rejects_conflicting_or_malformed_authority_before_actor_effects() 
             // key so the old candidate reaches its late namespace rejection.
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             loop {
-                let Some(mut request) = server
-                    .recv_timeout(std::time::Duration::from_millis(100))
-                    .unwrap()
+                let Some(mut request) =
+                    crate::test_http::recv_timeout(&server, std::time::Duration::from_millis(100))
+                        .unwrap()
                 else {
                     if handler_finished.load(std::sync::atomic::Ordering::Acquire) {
                         break;

@@ -49,7 +49,7 @@ fn patchset_ci_spec(
 fn repo_ci_spec(
     repo_name: &str,
     suite_id: &str,
-    snapshot_id: &str,
+    commit_id: &str,
     policy: &SchedulerPolicy,
 ) -> ait_server_core::foundation::scheduler::SchedulerJobSpec {
     scheduler_job_spec_from_async_job_with_policy(
@@ -58,7 +58,7 @@ fn repo_ci_spec(
             "repo_name": repo_name,
             "suite_ids": [suite_id],
             "plane": "nightly",
-            "snapshot_id": snapshot_id
+            "snapshot_id": commit_id
         })),
         policy,
     )
@@ -380,7 +380,7 @@ fn scheduled_executor_allows_three_ten_token_full_tests_on_large_host() {
     let pool = scheduled_pool(policy.clone());
     let mut releases = Vec::new();
 
-    for (job_id, repo_name, snapshot_id) in [
+    for (job_id, repo_name, commit_id) in [
         ("full-a", "ait-a", "SNP-A"),
         ("full-b", "ait-b", "SNP-B"),
         ("full-c", "ait-c", "SNP-C"),
@@ -390,7 +390,7 @@ fn scheduled_executor_allows_three_ten_token_full_tests_on_large_host() {
         match pool
             .submit_scheduled(
                 job_id,
-                repo_ci_spec(repo_name, "full", snapshot_id, &policy),
+                repo_ci_spec(repo_name, "full", commit_id, &policy),
                 job,
             )
             .expect("full-test submission should not fail")

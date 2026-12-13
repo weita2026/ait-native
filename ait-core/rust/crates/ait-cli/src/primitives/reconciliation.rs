@@ -137,7 +137,7 @@ fn reconciliation_local_head_containment(
         .filter_map(|change| {
             let target_line = string_field(change, "target_line")
                 .or_else(|| string_field(change, "base_line"))?;
-            let landed_snapshot = landed_snapshot_id(change)?;
+            let landed_snapshot = landed_commit_id(change)?;
             if remote_heads.get(&target_line) != Some(&landed_snapshot) {
                 return None;
             }
@@ -145,7 +145,7 @@ fn reconciliation_local_head_containment(
             if local_head == landed_snapshot {
                 return None;
             }
-            snapshot_distance_if_ancestor(repo, Some(&landed_snapshot), Some(&local_head))
+            commit_distance_if_ancestor(repo, Some(&landed_snapshot), Some(&local_head))
                 .ok()
                 .flatten()
                 .map(|_| (landed_snapshot, local_head))
@@ -165,7 +165,7 @@ fn nested_string_field(row: &JsonValue, path: &[&str]) -> Option<String> {
         .map(ToString::to_string)
 }
 
-fn landed_snapshot_id(row: &JsonValue) -> Option<String> {
+fn landed_commit_id(row: &JsonValue) -> Option<String> {
     string_field(row, "landed_snapshot_id")
         .or_else(|| nested_string_field(row, &["landing_summary", "result", "landed_snapshot_id"]))
         .or_else(|| {
@@ -177,7 +177,7 @@ fn landed_snapshot_id(row: &JsonValue) -> Option<String> {
         .or_else(|| nested_string_field(row, &["landing_summary", "result", "target_line_head"]))
 }
 
-fn land_base_snapshot_id(row: &JsonValue) -> Option<String> {
+fn land_base_commit_id(row: &JsonValue) -> Option<String> {
     string_field(row, "base_snapshot_id")
         .or_else(|| string_field(row, "base_line_head_snapshot_id"))
         .or_else(|| {
@@ -258,18 +258,17 @@ fn local_land_closeout_evidence(
         })
         .cloned()
         .collect::<Vec<_>>();
-    let landed_snapshot_id = landed_snapshot_id(local_change);
+    let landed_commit_id = landed_commit_id(local_change);
     let pre_land_target_snapshot_id = string_field(local_change, "pre_land_target_snapshot_id");
     let landed_at = string_field(local_change, "landed_at");
-    if landed_snapshot_id.is_some() || pre_land_target_snapshot_id.is_some() || landed_at.is_some()
-    {
+    if landed_commit_id.is_some() || pre_land_target_snapshot_id.is_some() || landed_at.is_some() {
         evidence.push(json!({
             "scope": "local",
             "object_kind": "change",
             "object_id": local_change_ref,
             "receipt_kind": "local_land_payload",
             "receipt": {
-                "landed_snapshot_id": landed_snapshot_id,
+                "landed_snapshot_id": landed_commit_id,
                 "pre_land_target_snapshot_id": pre_land_target_snapshot_id,
                 "landed_at": landed_at,
             },
@@ -826,7 +825,7 @@ fn change_status_is_open(status: Option<&str>) -> bool {
     status.is_some_and(|status| !change_status_is_terminal(Some(status)))
 }
 
-fn task_id_from_feature_line(line_name: &str) -> Option<String> {
+fn task_id_from_feature_branch(line_name: &str) -> Option<String> {
     let suffix = line_name.strip_prefix("feature/")?;
     let token = suffix.split('/').next()?.trim();
     let uppercase = token.to_ascii_uppercase();
@@ -944,7 +943,7 @@ fn finding_matches_task_filter(
         .any(|identity| tasks.matches_filter(Some(&filter), Some(&identity)))
 }
 
-fn line_rows_by_name(rows: &[JsonValue]) -> BTreeMap<String, JsonValue> {
+fn branch_rows_by_name(rows: &[JsonValue]) -> BTreeMap<String, JsonValue> {
     rows.iter()
         .filter_map(|row| string_field(row, "line_name").map(|name| (name, row.clone())))
         .collect()
@@ -976,8 +975,8 @@ fn build_reconciliation_inventory(
     }
     let tasks = joined_task_rows(&input)?;
     let changes = joined_change_rows(&input, &tasks)?;
-    let local_lines = line_rows_by_name(&input.local_lines);
-    let remote_lines = line_rows_by_name(&input.remote_lines);
+    let local_lines = branch_rows_by_name(&input.local_lines);
+    let remote_lines = branch_rows_by_name(&input.remote_lines);
     let remote_task_inventory_complete = !remote_source_failed(&input, "tasks");
     let remote_change_inventory_complete = !remote_source_failed(&input, "changes");
     let remote_line_inventory_complete = !remote_source_failed(&input, "lines");
@@ -1573,7 +1572,7 @@ fn build_reconciliation_inventory(
     }
 
     for (line_name, line) in &local_lines {
-        let Some(task_id) = task_id_from_feature_line(line_name) else {
+        let Some(task_id) = task_id_from_feature_branch(line_name) else {
             continue;
         };
         if !tasks.matches_filter(input.task_filter.as_deref(), Some(&task_id)) {
@@ -1718,7 +1717,7 @@ fn build_reconciliation_inventory(
                         "remote_change_status": remote_status,
                         "remote_landed_at": remote.get("landed_at").cloned().unwrap_or(JsonValue::Null),
                         "remote_target_line": string_field(remote, "target_line"),
-                        "remote_landed_snapshot_id": landed_snapshot_id(remote),
+                        "remote_landed_snapshot_id": landed_commit_id(remote),
                         "local_land_evidence": local_land_evidence,
                     }),
                     "audit_local_closeout_without_complete_land_payload",
@@ -1734,7 +1733,7 @@ fn build_reconciliation_inventory(
             let remote_status = string_field(remote, "status");
             let target_line =
                 string_field(remote, "target_line").or_else(|| string_field(remote, "base_line"));
-            let landed_snapshot = landed_snapshot_id(remote);
+            let landed_snapshot = landed_commit_id(remote);
             if remote_status.as_deref() == Some("landed")
                 && remote_line_inventory_complete
                 && !change.publication_mapping_blocked
@@ -1757,7 +1756,7 @@ fn build_reconciliation_inventory(
                             .contains(&(landed_snapshot.clone(), local_head.clone()))
                     })
                 {
-                    let expected_previous_head = land_base_snapshot_id(remote);
+                    let expected_previous_head = land_base_commit_id(remote);
                     let cas_precondition_holds = expected_previous_head.is_some()
                         && local_target_head == expected_previous_head;
                     push_finding(
@@ -1799,15 +1798,16 @@ fn build_reconciliation_inventory(
                             )
                         } else {
                             format!(
-                                "ait pull --line {target_line}{} --dry-run",
+                                "ait branch show '{}'{}",
+                                target_line.replace('\'', "'\\''"),
                                 input
                                     .remote_name
                                     .as_ref()
-                                    .map(|name| format!(" --remote {name}"))
+                                    .map(|name| format!(" --remote '{}'", name.replace('\'', "'\\''")))
                                     .unwrap_or_default()
                             )
                         },
-                        "Remote finish moved the authoritative target line, but local target-line synchronization did not finish. Automatic repair requires the recorded compare-and-swap base head.",
+                        "Remote finish moved the authoritative target branch, but local branch synchronization did not finish. Automatic repair requires the recorded compare-and-swap base head.",
                     );
                 }
             }
@@ -2527,6 +2527,11 @@ mod tests {
             .expect("diverged target sync finding");
         assert_eq!(finding["disposition"], json!("manual_resolution"));
         assert_eq!(finding["evidence"]["cas_precondition_holds"], json!(false));
+        assert_eq!(finding["recommended_action"]["automatic"], json!(false));
+        assert_eq!(
+            finding["recommended_action"]["command"],
+            "ait branch show 'main' --remote 'origin'"
+        );
 
         let mut contained_input = fixture_input();
         contained_input.remote_errors.clear();
@@ -2623,34 +2628,37 @@ mod tests {
     #[test]
     fn feature_line_owner_recognizes_empty_one_and_two_byte_task_namespaces() {
         assert_eq!(
-            task_id_from_feature_line("feature/rct-42/extra").as_deref(),
+            task_id_from_feature_branch("feature/rct-42/extra").as_deref(),
             Some("RCT-42")
         );
         assert_eq!(
-            task_id_from_feature_line("feature/lct-100").as_deref(),
+            task_id_from_feature_branch("feature/lct-100").as_deref(),
             Some("LCT-100")
         );
         assert_eq!(
-            task_id_from_feature_line("feature/rt-7").as_deref(),
+            task_id_from_feature_branch("feature/rt-7").as_deref(),
             Some("RT-7")
         );
         assert_eq!(
-            task_id_from_feature_line("feature/lt-3").as_deref(),
+            task_id_from_feature_branch("feature/lt-3").as_deref(),
             Some("LT-3")
         );
         assert_eq!(
-            task_id_from_feature_line("feature/lwtt-0006").as_deref(),
+            task_id_from_feature_branch("feature/lwtt-0006").as_deref(),
             Some("LWTT-0006")
         );
         assert_eq!(
-            task_id_from_feature_line("feature/rwtt-9").as_deref(),
+            task_id_from_feature_branch("feature/rwtt-9").as_deref(),
             Some("RWTT-9")
         );
-        assert_eq!(task_id_from_feature_line("feature/manual"), None);
-        assert_eq!(task_id_from_feature_line("feature/laitt-1"), None);
-        assert_eq!(task_id_from_feature_line("feature/wtt-1"), None);
-        assert_eq!(task_id_from_feature_line("feature/lwtt-not-a-number"), None);
-        assert_eq!(task_id_from_feature_line("feature/lwtt-1-extra"), None);
+        assert_eq!(task_id_from_feature_branch("feature/manual"), None);
+        assert_eq!(task_id_from_feature_branch("feature/laitt-1"), None);
+        assert_eq!(task_id_from_feature_branch("feature/wtt-1"), None);
+        assert_eq!(
+            task_id_from_feature_branch("feature/lwtt-not-a-number"),
+            None
+        );
+        assert_eq!(task_id_from_feature_branch("feature/lwtt-1-extra"), None);
         assert!(change_status_is_terminal(Some("archived")));
         assert!(!change_status_is_open(Some("archived")));
     }

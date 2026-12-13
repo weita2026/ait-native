@@ -10,6 +10,13 @@ fn repository() -> JsonValue {
         "namespace":"R", "policy_flags":17, "tombstoned":false})
 }
 
+fn handshake() -> JsonValue {
+    json!({"ready":true,"contract_version":"ait.agent_server_protocol.v2",
+        "package_version":"1.2.3","authority_backend":"binary_v0",
+        "repository_identity":"repository_index","operational_capabilities":{
+            "contract":crate::server_operational::SERVER_OPERATIONAL_CAPABILITY_CONTRACT}})
+}
+
 type RecordedRequests = Vec<(String, String, JsonValue)>;
 
 fn fixture(
@@ -114,7 +121,9 @@ fn effective_config_identity_trims_without_case_or_byte_folding() {
 #[test]
 fn existing_repository_resolves_zero_actor_and_all_plan_mutations_carry_it() {
     let mut responses = vec![
+        (200, handshake()),
         (200, json!({"repository":repository()})),
+        (200, handshake()),
         (200, json!({"repository":repository(), "actor_key_index":0})),
     ];
     responses.extend((0..4).map(|_| (200, json!({"plan_id":"PR-0"}))));
@@ -167,23 +176,25 @@ fn existing_repository_resolves_zero_actor_and_all_plan_mutations_carry_it() {
     assert_eq!(read["head_revision"]["actor_key_index"], 0);
     let requests = server.join().unwrap();
     assert_eq!(
-        (&*requests[0].0, &*requests[0].1),
+        (&*requests[1].0, &*requests[1].1),
         ("GET", "/v1/native/repository-authorities/0")
     );
     assert_eq!(
-        requests[1].2,
+        requests[3].2,
         json!({"repository_index":0,
         "repository_name":"exact Existing Name", "namespace":"R", "policy_flags":17,
         "user_name":"Alice", "user_email":"A@Example"})
     );
-    for request in &requests[2..6] {
+    assert_eq!(requests[0].1, "/v1/handshake");
+    assert_eq!(requests[2].1, "/v1/handshake");
+    for request in &requests[4..8] {
         assert_eq!(request.2["actor_key_index"], 0);
     }
     assert_eq!(
-        requests[4].2["expected_head_revision_id"],
+        requests[6].2["expected_head_revision_id"],
         "plan-revision:0"
     );
-    assert_eq!(requests[2].2["artifact_body"], "# title\n");
+    assert_eq!(requests[4].2["artifact_body"], "# title\n");
 }
 
 #[test]
@@ -203,7 +214,9 @@ fn unsupported_peer_or_invalid_key_cannot_mutate_plan() {
             response["actor_key_index"] = key;
         }
         let (mut client, server) = fixture(vec![
+            (200, handshake()),
             (200, json!({"repository":repository()})),
+            (200, handshake()),
             (200, response),
         ]);
         let identity = RemoteActorIdentity::new("Alice", "a@example").unwrap();
@@ -211,27 +224,36 @@ fn unsupported_peer_or_invalid_key_cannot_mutate_plan() {
             .ensure_repository_with_actor("repo", "main", None, None, &identity)
             .is_err());
         assert!(client.update_plan_status("PR-0", "archived").is_err());
-        assert_eq!(server.join().unwrap().len(), 2);
+        assert_eq!(server.join().unwrap().len(), 4);
     }
 }
 
 #[test]
 fn missing_existing_repository_never_falls_back_to_registration() {
-    let (mut client, server) = fixture(vec![(404, json!({"detail":"missing repository"}))]);
+    let (mut client, server) = fixture(vec![
+        (200, handshake()),
+        (404, json!({"detail":"missing repository"})),
+    ]);
     let identity = RemoteActorIdentity::new("Alice", "a@example").unwrap();
     assert!(client
         .ensure_repository_with_actor("repo", "main", None, None, &identity)
         .is_err());
     assert!(client.require_actor_key_index().is_err());
-    assert_eq!(server.join().unwrap().len(), 1);
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|request| request.0 == "GET"));
 }
 
 #[test]
 fn failed_identity_reresolution_discards_previous_request_key() {
     let (mut client, server) = fixture(vec![
+        (200, handshake()),
         (200, json!({"repository":repository()})),
+        (200, handshake()),
         (200, json!({"repository":repository(), "actor_key_index":0})),
+        (200, handshake()),
         (200, json!({"repository":repository()})),
+        (200, handshake()),
         (409, json!({"detail":"authority changed"})),
     ]);
     let alice = RemoteActorIdentity::new("Alice", "a@example").unwrap();
@@ -244,9 +266,9 @@ fn failed_identity_reresolution_discards_previous_request_key() {
         .is_err());
     assert!(client.update_plan_status("PR-0", "archived").is_err());
     let requests = server.join().unwrap();
-    assert_eq!(requests[1].2["user_name"], "Alice");
-    assert_eq!(requests[3].2["user_name"], "Bob");
-    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[3].2["user_name"], "Alice");
+    assert_eq!(requests[7].2["user_name"], "Bob");
+    assert_eq!(requests.len(), 8);
 }
 
 #[test]
@@ -255,11 +277,14 @@ fn composite_boundary_uses_registered_actor_and_preserves_nested_identity() {
     // the Repository Actor key returned for each effective config identity.
     for (name, actor) in [("Alice", 0), ("Bob", 9)] {
         let (mut client, server) = fixture(vec![
+            (200, handshake()),
             (200, json!({"repository":repository()})),
+            (200, handshake()),
             (
                 200,
                 json!({"repository":repository(), "actor_key_index":actor}),
             ),
+            (200, handshake()),
             (200, json!({"task_id":"RT-1", "plan":{"actor_key_index":0}})),
         ]);
         let identity = RemoteActorIdentity::new(name, "user@example").unwrap();
@@ -275,13 +300,13 @@ fn composite_boundary_uses_registered_actor_and_preserves_nested_identity() {
         assert_eq!(response["plan"]["actor_key_index"], 0);
         let requests = server.join().unwrap();
         assert_eq!(
-            requests[2].1,
+            requests[5].1,
             "/v1/native/repository-authorities/0/task-start"
         );
         let mut expected = payload;
         expected["actor_key_index"] = json!(actor);
-        assert_eq!(requests[2].2, expected);
-        assert!(requests[2].2["plan"].get("actor_key_index").is_none());
+        assert_eq!(requests[5].2, expected);
+        assert!(requests[5].2["plan"].get("actor_key_index").is_none());
     }
     let (mut client, server) = fixture(vec![]);
     assert!(client
@@ -293,10 +318,14 @@ fn composite_boundary_uses_registered_actor_and_preserves_nested_identity() {
 #[test]
 fn lazy_workflow_registration_precedes_mutation_and_keeps_exact_request_fields() {
     let mut responses = vec![
+        (200, handshake()),
         (200, json!({"repository":repository()})),
+        (200, handshake()),
         (200, json!({"repository":repository(),"actor_key_index":0})),
+        (200, json!({"actor_key_index":0})),
+        (200, handshake()),
     ];
-    responses.extend((0..7).map(|_| (200, json!({"actor_key_index":0}))));
+    responses.extend((0..6).map(|_| (200, json!({"actor_key_index":0}))));
     let (mut client, server) = fixture(responses);
     client.set_actor_registration(
         "repo",
@@ -324,7 +353,7 @@ fn lazy_workflow_registration_precedes_mutation_and_keeps_exact_request_fields()
         revision_snapshot_id: "SNP-000000000002".into(),
     };
     client
-        .submit_task_land_guarded(
+        .submit_task_finish_guarded(
             "RT-1",
             Some("main"),
             "direct",
@@ -334,25 +363,29 @@ fn lazy_workflow_registration_precedes_mutation_and_keeps_exact_request_fields()
         )
         .unwrap();
     client
-        .submit_land("RT-1/C-01", Some("RT-1/P-01"), "main", "direct", None)
+        .submit_finish("RT-1/C-01", Some("RT-1/P-01"), "main", "direct", None)
         .unwrap();
     let requests = server.join().unwrap();
-    assert_eq!(requests.len(), 9);
+    assert_eq!(requests.len(), 12);
     assert_eq!(
-        (&*requests[0].0, &*requests[0].1),
+        (&*requests[1].0, &*requests[1].1),
         ("GET", "/v1/native/repository-authorities/0")
     );
     assert_eq!(
-        (&*requests[1].0, &*requests[1].1),
+        (&*requests[3].0, &*requests[3].1),
         ("POST", "/v1/native/repository-authorities")
     );
-    for (_, _, body) in &requests[2..] {
+    for (_, path, body) in &requests[4..] {
+        if path == "/v1/handshake" {
+            assert!(body.is_null());
+            continue;
+        }
         assert_eq!(body["actor_key_index"], 0);
     }
-    assert_eq!(requests[6].2["idempotency_key"], "history-key");
-    assert_eq!(requests[7].2["idempotency_key"], "exact-retry");
+    assert_eq!(requests[9].2["idempotency_key"], "history-key");
+    assert_eq!(requests[10].2["idempotency_key"], "exact-retry");
     assert_eq!(
-        requests[7].2["expected_identity"]["revision_snapshot_id"],
+        requests[10].2["expected_identity"]["revision_snapshot_id"],
         "SNP-000000000002"
     );
 }
@@ -360,6 +393,7 @@ fn lazy_workflow_registration_precedes_mutation_and_keeps_exact_request_fields()
 #[test]
 fn missing_identity_preserves_reads_and_select_probes_but_rejects_writes() {
     let (mut client, server) = fixture(vec![
+        (200, handshake()),
         (200, json!({"task_id":"RT-1","actor_key_index":null})),
         (200, json!({"patchset_id":"RT-1/P-01"})),
         (200, json!({})),
@@ -383,7 +417,7 @@ fn missing_identity_preserves_reads_and_select_probes_but_rejects_writes() {
         .put_remote_zstd_object_pack("repo", "PCK-test", &[])
         .is_err());
     let requests = server.join().unwrap();
-    assert_eq!(requests.len(), 3);
+    assert_eq!(requests.len(), 4);
     assert!(requests
         .iter()
         .all(|(_, _, body)| body.get("actor_key_index").is_none()));

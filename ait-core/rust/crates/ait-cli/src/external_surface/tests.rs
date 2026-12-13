@@ -8,7 +8,8 @@ use std::os::windows::fs::symlink_dir;
 use ait_core::json_support::json;
 use ait_core::json_support::JsonMap;
 
-use crate::runtime::create_binary_test_snapshot as create_local_snapshot;
+use crate::runtime::create_binary_test_commit as create_local_snapshot;
+use ait_core::branch_store::BranchStore;
 use ait_core::external::link::EXTERNAL_LINKS_FILE;
 use ait_core::external::manifest::{ExternalBindingSet, ExternalDeclaration, ExternalManifest};
 use ait_core::external::resolver::{
@@ -18,16 +19,15 @@ use ait_core::external::update::{
     ExternalUpdateOptions, ExternalUpdateSelection, FilesystemExternalUpdateStore,
 };
 use ait_core::external::ExternalResult;
-use ait_core::line_store::LineStore;
-use ait_core::local_snapshot::LocalSnapshotWriteStore;
+use ait_core::local_commit::LocalCommitWriteStore;
 
 use crate::init_surface::{init_repo, InitRequest};
 use crate::runtime::RepoRuntime;
 
 use super::{
-    external_doctor, external_link, external_status, external_unlink, external_update,
-    freeze_staged_external_update_selection, hydrate_external_update_selection_with_ports,
-    line_head_from_remote_rows, materialize_locked_external_release_sources,
+    branch_head_from_remote_rows, external_doctor, external_link, external_status, external_unlink,
+    external_update, freeze_staged_external_update_selection,
+    hydrate_external_update_selection_with_ports, materialize_locked_external_release_sources,
     render_external_doctor_text, render_external_link_text, render_external_status_text,
     render_external_text, render_external_unlink_text, render_external_update_text,
     ExternalRemoteLineHeadSource, ExternalUpdateHydrationPorts,
@@ -764,7 +764,7 @@ fn staged_latest_validation_freezes_the_resolved_snapshot_for_the_visible_update
 #[test]
 fn external_update_latest_remote_row_reader_accepts_line_name_or_name() {
     assert_eq!(
-        line_head_from_remote_rows(
+        branch_head_from_remote_rows(
             &[json!({
                 "line_name": "main",
                 "head_snapshot_id": "SNP-MAIN"
@@ -775,7 +775,7 @@ fn external_update_latest_remote_row_reader_accepts_line_name_or_name() {
         Some("SNP-MAIN")
     );
     assert_eq!(
-        line_head_from_remote_rows(
+        branch_head_from_remote_rows(
             &[json!({
                 "name": "trunk",
                 "head_snapshot_id": "SNP-TRUNK"

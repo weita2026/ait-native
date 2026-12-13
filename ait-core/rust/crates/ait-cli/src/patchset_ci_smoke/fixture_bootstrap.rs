@@ -5,8 +5,8 @@ use ait_core::binary_db_generation::{
     activate_binary_db_generation, capture_binary_db_generation,
     BinaryDbGenerationActivationOptions, CaptureBinaryDbGenerationOptions,
 };
+use ait_core::branch_store::BranchStore;
 use ait_core::content_binary_db::{BinaryDbContentWriteCoordinator, BinaryDbSnapshotWriteInput};
-use ait_core::line_store::LineStore;
 
 struct LocalLandHistory {
     task_ids: Vec<String>,
@@ -25,9 +25,15 @@ fn assert_local_package_contract(count: usize, empty_remote: bool) -> Result<(),
     let mut remote = spawn_fake_remote();
     let temp = init_local_fixture_repo_unactivated(&remote.base_url)?;
     let root = temp.path();
+    activate_fixture_binary_db_generation(root)?;
     if !empty_remote {
-        remote.state.lock().unwrap().remote_head_snapshot_id =
-            Some(FIXTURE_BASE_SNAPSHOT_ID.into());
+        json_output(root, &["push", "--remote", "origin", "--branch", "main"])?;
+        let state = remote.state.lock().unwrap();
+        if state.remote_head_snapshot_id.as_deref() != Some(FIXTURE_BASE_SNAPSHOT_ID)
+            || !state.snapshots.contains_key(FIXTURE_BASE_SNAPSHOT_ID)
+        {
+            return Err("existing Remote base fixture lacks its published Commit metadata".into());
+        }
     }
     let history = create_local_lands(root, count)?;
     let task = history.task_ids.last().ok_or("history has no final Task")?;
@@ -191,7 +197,6 @@ fn assert_local_package_contract(count: usize, empty_remote: bool) -> Result<(),
 }
 
 fn create_local_lands(root: &Path, local_land_count: usize) -> Result<LocalLandHistory, String> {
-    activate_fixture_binary_db_generation(root)?;
     let mut task_ids = Vec::new();
     let mut final_snapshot_id = None;
     for ordinal in 1..=local_land_count {
@@ -221,8 +226,7 @@ fn create_local_lands(root: &Path, local_land_count: usize) -> Result<LocalLandH
         let snapshot = json_output(
             &worktree_path,
             &[
-                "snapshot",
-                "create",
+                "commit",
                 &task_id,
                 "--message",
                 &format!("local history snapshot {ordinal}"),
@@ -245,7 +249,7 @@ fn create_local_lands(root: &Path, local_land_count: usize) -> Result<LocalLandH
     Ok(LocalLandHistory {
         task_ids,
         final_snapshot_id: final_snapshot_id
-            .ok_or_else(|| "local history did not create a final Snapshot".to_string())?,
+            .ok_or_else(|| "local history did not create a final Commit".to_string())?,
     })
 }
 
@@ -318,7 +322,7 @@ fn init_fixture_repo_unactivated(base_url: &str) -> Result<TempDir, String> {
     binary_stores(root)
         .lines()
         .create_line("main", None, "2026-06-08T00:00:00Z")?;
-    seed_snapshot_head(root, "main", FIXTURE_BASE_SNAPSHOT_ID)?;
+    seed_commit_head(root, "main", FIXTURE_BASE_SNAPSHOT_ID)?;
     Ok(temp)
 }
 
@@ -370,7 +374,7 @@ pub(super) fn write_file(path: &Path, content: &str) -> Result<(), String> {
     fs::write(path, content).map_err(|err| err.to_string())
 }
 
-pub(super) fn seed_snapshot_head(
+pub(super) fn seed_commit_head(
     root: &Path,
     line_name: &str,
     snapshot_id: &str,

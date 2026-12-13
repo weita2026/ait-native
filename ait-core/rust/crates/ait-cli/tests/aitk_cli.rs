@@ -1,5 +1,5 @@
 use ait_cli::runtime::{RepoRuntime, SNAPSHOT_BINARY_DB_WRITE_LAYOUT};
-use ait_core::local_snapshot::LocalSnapshotWriteStore;
+use ait_core::local_commit::LocalCommitWriteStore;
 use assert_cmd::Command;
 use predicates::prelude::*;
 use serde_json::Value;

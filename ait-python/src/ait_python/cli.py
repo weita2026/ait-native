@@ -186,25 +186,33 @@ class BindingCommand:
     argument_validators: tuple[tuple[str, str], ...] = ()
     requires_any: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
+    def native_options(self, export: str) -> tuple[tuple[str, str], ...]:
+        # Keep public SDK keyword compatibility at this boundary. Prefer the
+        # canonical parameter when the selected Core declares it.
+        compatibility = {
+            "commit_id": "snapshot_id", "via_parent_commit_id": "via_parent_snapshot_id",
+            "commit_message": "snapshot_message", "branch_name": "line_name",
+            "from_commit_id": "from_snapshot", "base_branch": "base_line",
+            "fork_commit_id": "fork_snapshot", "commit_selector": "snapshot",
+            "resume_commit_id": "resume_snapshot_id", "onto_branch": "onto_line",
+        }
+        parameters = metadata()["native_requests"]["python"].get(export, {}).get("parameters", ())
+        return tuple((public, compatibility[native]
+                      if native not in parameters and compatibility.get(native) in parameters else native)
+                     for public, native in self.options)
+
     def invoke(self, export: str, args: argparse.Namespace, runtime: NativeRuntime, repo_root: str) -> Any:
         positional = [repo_root] if self.repository else []
         positional.extend(getattr(args, name) for name in self.positional)
         options = {
             native: getattr(args, public)
-            for public, native in self.options
+            for public, native in self.native_options(export)
             if getattr(args, public) is not None
         }
         if self.payload:
             options["payload"] = {native: getattr(args, public) for public, native in self.payload
                                   if getattr(args, public) is not None}
         return runtime.call(export, *positional, **options)
-
-
-def _compatibility_option(container: argparse._ActionsContainer, canonical: str, alias: str, **kwargs: Any) -> None:
-    action = container.add_argument(canonical, **kwargs)
-    # Register the same action for parsing so repetition and conflicts use the
-    # canonical option. Keep only its public spelling in help and diagnostics.
-    container._option_string_actions[alias] = action
 
 
 def _scope(parser: argparse.ArgumentParser) -> None:
@@ -295,11 +303,11 @@ def _patchset_reference(text: str) -> str:
 
 def _option_label(name: str) -> str:
     return {"abort_merge": "--abort", "continue_merge": "--continue",
-            "start_line": "--start", "end_line": "--end", "snapshot_id": "--commit",
+            "start_line": "--start", "end_line": "--end", "commit_id": "--commit",
             "patchset_id": "--patchset", "remote_name": "--remote",
-            "via_parent_snapshot_id": "--via-parent", "snapshot": "--to",
-            "snapshot_message": "--commit-message", "line_name": "--branch",
-            "base_line": "--base-branch", "fork_snapshot": "--fork-commit", "from_snapshot": "--from-commit",
+            "via_parent_commit_id": "--via-parent", "commit_selector": "--to",
+            "commit_message": "--commit-message", "branch_name": "--branch",
+            "base_branch": "--base-branch", "fork_commit_id": "--fork-commit", "from_commit_id": "--from-commit",
             "name": "NAME"}.get(name, "--" + name.replace("_", "-"))
 
 
@@ -333,7 +341,7 @@ def build_parser() -> argparse.ArgumentParser:
     completion(status, "status", "cli_status", ())
 
     for verb in ("pull", "push"):
-        options = (("remote_name", "remote_name"), ("line_name", "line_name"))
+        options = (("remote_name", "remote_name"), ("branch_name", "branch_name"))
         if verb == "pull":
             options += (("merge", "merge"), ("restore", "restore"), ("force", "force"))
         item = command(commands, verb, BindingCommand(
@@ -341,12 +349,12 @@ def build_parser() -> argparse.ArgumentParser:
             requires=(("merge", "restore"), ("force", "restore")) if verb == "pull" else (),
             conflicts=(("force", "merge"),) if verb == "pull" else ()))
         item.add_argument("--remote", dest="remote_name")
-        _compatibility_option(item, "--branch", "--line", dest="line_name", metavar="BRANCH")
+        item.add_argument("--branch", dest="branch_name", metavar="BRANCH")
         if verb == "pull":
             item.add_argument("--merge", action="store_true")
             item.add_argument("--restore", action="store_true")
             item.add_argument("--force", action="store_true")
-        request = (("remote_name", "remote_name"), ("line_name", "branch_name")) + options[2:]
+        request = (("remote_name", "remote_name"), ("branch_name", "branch_name")) + options[2:]
         completion(item, verb, "cli_" + verb, request)
 
     diff = command(commands, "diff", BindingCommand(("paths",)), intermixed=True)
@@ -355,25 +363,25 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--name-only", action="store_true")
     mode.add_argument("--stat", action="store_true")
     completion(diff, "diff", "cli_diff", identity_fields("paths"))
-    blame_options = ("line", "start_line", "end_line", "snapshot_id", "via_parent_snapshot_id",
+    blame_options = ("line", "start_line", "end_line", "commit_id", "via_parent_commit_id",
                      "patchset_id", "remote_name", "plan_id", "plan_ref")
     blame = command(commands, "blame", BindingCommand(("path",), tuple((field, field) for field in blame_options), requires=(("start_line", "end_line"), ("end_line", "start_line"),
-        ("via_parent_snapshot_id", "snapshot_id"), ("remote_name", "patchset_id")), conflicts=(("line", "end_line"),), argument_validators=(("patchset_id", "validate_public_patchset_argument"),)))
+        ("via_parent_commit_id", "commit_id"), ("remote_name", "patchset_id")), conflicts=(("line", "end_line"),), argument_validators=(("patchset_id", "validate_public_patchset_argument"),)))
     blame.add_argument("path", metavar="PATH")
     selection = blame.add_mutually_exclusive_group()
     selection.add_argument("--line", type=_positive_usize)
     selection.add_argument("--start", dest="start_line", type=_positive_usize)
     blame.add_argument("--end", dest="end_line", type=_positive_usize)
     baseline = blame.add_mutually_exclusive_group()
-    _compatibility_option(baseline, "--commit", "--snapshot", dest="snapshot_id", metavar="COMMIT_ID")
+    baseline.add_argument("--commit", dest="commit_id", metavar="COMMIT_ID")
     baseline.add_argument("--patchset", dest="patchset_id")
     baseline.add_argument("--plan-id")
     baseline.add_argument("--plan-ref")
-    blame.add_argument("--via-parent", dest="via_parent_snapshot_id", metavar="VIA_PARENT_COMMIT_ID")
+    blame.add_argument("--via-parent", dest="via_parent_commit_id", metavar="VIA_PARENT_COMMIT_ID")
     blame.add_argument("--remote", dest="remote_name")
     completion(blame, "blame", "cli_blame",
                identity_fields("path", "line", "start_line", "end_line", "patchset_id", "remote_name", "plan_id", "plan_ref")
-               + (("snapshot_id", "commit_id"), ("via_parent_snapshot_id", "via_parent_commit_id")))
+               + (("commit_id", "commit_id"), ("via_parent_commit_id", "via_parent_commit_id")))
 
     git = commands.add_parser("git", allow_abbrev=False).add_subparsers(required=True)
     migrate = command(git, "migrate", BindingCommand(("staging_root",), (("apply", "apply"),)))
@@ -494,15 +502,15 @@ def build_parser() -> argparse.ArgumentParser:
     releases = commands.add_parser("release", allow_abbrev=False).add_subparsers(required=True)
     adapters = releases.add_parser("adapter", allow_abbrev=False).add_subparsers(required=True)
     for verb in ("check", "build"):
-        item = command(adapters, verb, BindingCommand(("version",), (("line_name", "line_name"), ("target", "target"))))
+        item = command(adapters, verb, BindingCommand(("version",), (("branch_name", "branch_name"), ("target", "target"))))
         item.add_argument("--version", required=True)
-        _compatibility_option(item, "--branch", "--line", dest="line_name", metavar="BRANCH_NAME", default="main")
+        item.add_argument("--branch", dest="branch_name", metavar="BRANCH_NAME", default="main")
         item.add_argument("--target")
     candidates = releases.add_parser("candidate", allow_abbrev=False).add_subparsers(required=True)
     candidate = command(candidates, "create", BindingCommand(("version",), tuple((field, field) for field in
-        ("line_name", "profile", "channel", "public_source_root"))))
+        ("branch_name", "profile", "channel", "public_source_root"))))
     candidate.add_argument("--version", required=True)
-    _compatibility_option(candidate, "--branch", "--line", dest="line_name", metavar="BRANCH_NAME", default="main")
+    candidate.add_argument("--branch", dest="branch_name", metavar="BRANCH_NAME", default="main")
     candidate.add_argument("--profile")
     candidate.add_argument("--channel", choices=("rc", "stable"))
     candidate.add_argument("--public-source-root", help=argparse.SUPPRESS)
@@ -587,16 +595,16 @@ def build_parser() -> argparse.ArgumentParser:
     doctor = command(externals, "doctor", BindingCommand(options=(("fail_on_blocking", "fail_on_blocking"),)))
     doctor.add_argument("--fail-on-blocking", action="store_true")
     update = command(externals, "update", BindingCommand(options=tuple((field, field) for field in
-        ("name", "snapshot", "latest", "locked", "validate", "no_recursive")), requires=(("snapshot", "name"), ("latest", "name")), requires_any=(("name", ("snapshot", "latest")),), conflicts=(("locked", "name"), ("locked", "snapshot"), ("locked", "latest"))))
+        ("name", "commit_selector", "latest", "locked", "validate", "no_recursive")), requires=(("commit_selector", "name"), ("latest", "name")), requires_any=(("name", ("commit_selector", "latest")),), conflicts=(("locked", "name"), ("locked", "commit_selector"), ("locked", "latest"))))
     update.add_argument("name", nargs="?")
     selection = update.add_mutually_exclusive_group()
-    selection.add_argument("--to", dest="snapshot", metavar="COMMIT")
+    selection.add_argument("--to", dest="commit_selector", metavar="COMMIT")
     selection.add_argument("--latest", action="store_true")
     update.add_argument("--locked", action="store_true")
     update.add_argument("--validate", action="store_true")
     update.add_argument("--no-recursive", action="store_true")
     completion(update, "external.update", "cli_external_update",
-               identity_fields("name", "latest", "locked", "validate", "no_recursive") + (("snapshot", "commit_id"),))
+               identity_fields("name", "latest", "locked", "validate", "no_recursive") + (("commit_selector", "commit_id"),))
     link = command(externals, "link", BindingCommand(("name", "path")))
     link.add_argument("name")
     link.add_argument("path")
@@ -682,7 +690,7 @@ def build_parser() -> argparse.ArgumentParser:
     for verb in ("ready", "finish"):
         operation_options = (("apply", "apply"), ("remote_name", "remote_name"),
                              ("expected_identity", "expected_identity_path"))
-        apply_fields = (("snapshot_message", "summary", "tests", "lint", "security", "license", "author_mode", "model", "run_ci_once")
+        apply_fields = (("commit_message", "summary", "tests", "lint", "security", "license", "author_mode", "model", "run_ci_once")
                         if verb == "ready" else ("reviewer", "review_message"))
         binding = BindingCommand(
             ("task_id",),
@@ -697,12 +705,11 @@ def build_parser() -> argparse.ArgumentParser:
             options = {"action": "store_true"} if field == "run_ci_once" else {}
             if field == "author_mode":
                 options["choices"] = AUTHOR_MODES
-            if field == "snapshot_message":
-                _compatibility_option(item, "--commit-message", "--snapshot-message", dest=field, metavar="COMMIT_MESSAGE")
+            if field == "commit_message":
+                item.add_argument("--commit-message", dest=field, metavar="COMMIT_MESSAGE")
             else:
                 item.add_argument("--" + field.replace("_", "-"), dest=field, **options)
-        request_fields = tuple((field, "commit_message" if field == "snapshot_message" else field)
-                               for field in apply_fields)
+        request_fields = identity_fields(*apply_fields)
         completion(item, "workflow." + verb, "cli_workflow_" + verb,
                    (("task_id", "task_id"),) + operation_options + request_fields)
     reconcile = command(workflows, "reconcile", BindingCommand(options=(("remote_name", "remote_name"), ("task_id", "task_id"),
@@ -718,30 +725,30 @@ def build_parser() -> argparse.ArgumentParser:
     guide = command(workflows, "guide", BindingCommand(("topic",)))
     guide.add_argument("topic", nargs="?")
 
-    line = commands.add_parser("branch", allow_abbrev=False)
-    lines = line.add_subparsers(required=True)
-    listing = command(lines, "list", BindingCommand(options=(
+    branch = commands.add_parser("branch", allow_abbrev=False)
+    branches = branch.add_subparsers(required=True)
+    listing = command(branches, "list", BindingCommand(options=(
         ("all", "include_all"), ("archived", "archived"), ("remote_name", "remote_name"))))
-    line_scope = listing.add_mutually_exclusive_group()
-    line_scope.add_argument("--all", action="store_true")
-    line_scope.add_argument("--archived", action="store_true")
+    branch_scope = listing.add_mutually_exclusive_group()
+    branch_scope.add_argument("--all", action="store_true")
+    branch_scope.add_argument("--archived", action="store_true")
     listing.add_argument("--remote", dest="remote_name")
     completion(listing, "branch.list", "cli_branch_list",
                (("all", "all"), ("archived", "archived"), ("remote_name", "remote_name")))
-    create = command(lines, "create", BindingCommand(
+    create = command(branches, "create", BindingCommand(
         ("name",),
-        (("from_snapshot", "from_snapshot"), ("switch", "switch"))))
+        (("from_commit_id", "from_commit_id"), ("switch", "switch"))))
     create.add_argument("name")
-    _compatibility_option(create, "--from-commit", "--from-snapshot", dest="from_snapshot", metavar="COMMIT")
+    create.add_argument("--from-commit", dest="from_commit_id", metavar="COMMIT")
     create.add_argument("--switch", action="store_true")
     completion(create, "branch.create", "cli_branch_create",
-               (("name", "name"), ("from_snapshot", "from_commit_id"), ("switch", "switch")))
-    show = command(lines, "show", BindingCommand(options=(
+               (("name", "name"), ("from_commit_id", "from_commit_id"), ("switch", "switch")))
+    show = command(branches, "show", BindingCommand(options=(
         ("name", "name"), ("remote_name", "remote_name"))))
     show.add_argument("name", nargs="?")
     show.add_argument("--remote", dest="remote_name")
     completion(show, "branch.show", "cli_branch_show", (("name", "name"), ("remote_name", "remote_name")))
-    switch = command(lines, "switch", BindingCommand(
+    switch = command(branches, "switch", BindingCommand(
         ("name",),
         (("restore", "restore"), ("force", "force")),
         requires=(("force", "restore"),)))
@@ -755,7 +762,7 @@ def build_parser() -> argparse.ArgumentParser:
         options = (("remote_name", "remote_name"),)
         if verb == "delete":
             options += (("yes", "confirm"),)
-        item = command(lines, verb, BindingCommand(positions, options))
+        item = command(branches, verb, BindingCommand(positions, options))
         for name in positions:
             item.add_argument(name)
         item.add_argument("--remote", dest="remote_name")
@@ -768,7 +775,7 @@ def build_parser() -> argparse.ArgumentParser:
         else:
             completion(item, "branch.rename", "cli_branch_rename",
                        (("old_name", "old_name"), ("new_name", "new_name"), ("remote_name", "remote_name")))
-    merge = command(lines, "merge", BindingCommand(options=(
+    merge = command(branches, "merge", BindingCommand(options=(
         ("source", "source"), ("message", "message"), ("continue_merge", "continue_merge"),
         ("abort_merge", "abort_merge")), conflicts=(("abort_merge", "message"),)))
     selection = merge.add_mutually_exclusive_group()
@@ -779,7 +786,7 @@ def build_parser() -> argparse.ArgumentParser:
     completion(merge, "branch.merge", "cli_branch_merge",
                (("source", "source"), ("message", "message"),
                 ("continue_merge", "continue_merge"), ("abort_merge", "abort_merge")))
-    cleanup = command(lines, "cleanup", BindingCommand(options=(
+    cleanup = command(branches, "cleanup", BindingCommand(options=(
         ("idle_for", "idle_for"), ("cleanup_kind", "cleanup_kind"), ("limit", "limit"),
         ("include_protected", "include_protected"), ("yes", "apply"))))
     cleanup.add_argument("--idle-for", default="7d")
@@ -802,7 +809,7 @@ def build_parser() -> argparse.ArgumentParser:
     source.add_argument("--from", dest="source")
     start.add_argument("--intent", required=True)
     start.add_argument("--edit-root")
-    _compatibility_option(start, "--target-branch", "--target-line", dest="target_branch")
+    start.add_argument("--target-branch", dest="target_branch")
     _scope(start)
     start.set_defaults(human_progress=False)
     completion(start, "task.start", "cli_task_start",
@@ -828,12 +835,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     worktrees = commands.add_parser("worktree", allow_abbrev=False).add_subparsers(required=True)
     status = command(worktrees, "status", BindingCommand(
-        options=(("name", "name"), ("snapshot_id", "snapshot_id"), ("line_name", "line_name"))))
+        options=(("name", "name"), ("commit_id", "commit_id"), ("branch_name", "branch_name"))))
     status.add_argument("name", nargs="?")
-    _compatibility_option(status, "--commit", "--snapshot", dest="snapshot_id", metavar="COMMIT")
-    _compatibility_option(status, "--branch", "--line", dest="line_name", metavar="BRANCH")
+    status.add_argument("--commit", dest="commit_id", metavar="COMMIT")
+    status.add_argument("--branch", dest="branch_name", metavar="BRANCH")
     status.add_argument("--verbose", action="store_true")
-    worktree_selection = (("name", "name"), ("snapshot_id", "commit_id"), ("line_name", "branch_name"))
+    worktree_selection = (("name", "name"), ("commit_id", "commit_id"), ("branch_name", "branch_name"))
     completion(status, "worktree.status", "cli_worktree_status", worktree_selection)
     show = command(worktrees, "show", BindingCommand(options=(("name", "name"),)))
     show.add_argument("name", nargs="?")
@@ -848,10 +855,10 @@ def build_parser() -> argparse.ArgumentParser:
         item.add_argument("--refresh", dest="refresh_status", action="store_true")
         completion(item, "worktree." + verb, "cli_worktree_" + verb, (("refresh_status", "refresh"),))
     restore = command(worktrees, "restore", BindingCommand(options=tuple((field, field) for field in
-        ("name", "snapshot_id", "line_name", "paths", "force", "dry_run"))))
+        ("name", "commit_id", "branch_name", "paths", "force", "dry_run"))))
     restore.add_argument("name", nargs="?")
-    _compatibility_option(restore, "--commit", "--snapshot", dest="snapshot_id", metavar="COMMIT")
-    _compatibility_option(restore, "--branch", "--line", dest="line_name", metavar="BRANCH")
+    restore.add_argument("--commit", dest="commit_id", metavar="COMMIT")
+    restore.add_argument("--branch", dest="branch_name", metavar="BRANCH")
     restore.add_argument("--path", dest="paths", action="append", default=[])
     restore.add_argument("--force", action="store_true")
     restore.add_argument("--dry-run", action="store_true")
@@ -879,14 +886,14 @@ def build_parser() -> argparse.ArgumentParser:
     completion(prune, "worktree.prune-stale", "cli_worktree_prune_stale",
                (("dry_run", "dry_run"), ("yes", "apply")))
     sync = command(worktrees, "sync", BindingCommand(options=tuple((field, field) for field in
-        ("name", "line_name", "all_worktrees", "force", "dry_run"))))
+        ("name", "branch_name", "all_worktrees", "force", "dry_run"))))
     sync.add_argument("name", nargs="?")
-    _compatibility_option(sync, "--branch", "--line", dest="line_name", metavar="BRANCH")
+    sync.add_argument("--branch", dest="branch_name", metavar="BRANCH")
     sync.add_argument("--all", dest="all_worktrees", action="store_true")
     sync.add_argument("--force", action="store_true")
     sync.add_argument("--dry-run", action="store_true")
     completion(sync, "worktree.sync", "cli_worktree_sync",
-               identity_fields("name", "all_worktrees", "force", "dry_run") + (("line_name", "branch_name"),))
+               identity_fields("name", "all_worktrees", "force", "dry_run") + (("branch_name", "branch_name"),))
     for verb in ("recreate", "restore-owned-head"):
         operation = verb.replace("-", "_")
         item = command(worktrees, verb, BindingCommand(options=(("name", "name"), ("dry_run", "dry_run"))))
@@ -903,14 +910,14 @@ def build_parser() -> argparse.ArgumentParser:
     completion(recover, "worktree.recover-task", "cli_worktree_recover_task",
                identity_fields("task_id", "change_ref", "remote_name", "dry_run"))
     rebase = command(worktrees, "rebase", BindingCommand(options=tuple((field, field) for field in
-        ("name", "onto_line", "continue_rebase", "abort_rebase", "dry_run"))))
+        ("name", "onto_branch", "continue_rebase", "abort_rebase", "dry_run"))))
     rebase.add_argument("name", nargs="?")
-    rebase.add_argument("--onto", dest="onto_line", metavar="BRANCH_NAME")
+    rebase.add_argument("--onto", dest="onto_branch", metavar="BRANCH_NAME")
     rebase.add_argument("--continue", dest="continue_rebase", action="store_true")
     rebase.add_argument("--abort", dest="abort_rebase", action="store_true")
     rebase.add_argument("--dry-run", action="store_true")
     completion(rebase, "worktree.rebase", "cli_worktree_rebase",
-               identity_fields("name", "continue_rebase", "abort_rebase", "dry_run") + (("onto_line", "onto_branch"),))
+               identity_fields("name", "onto_branch", "continue_rebase", "abort_rebase", "dry_run"))
     remove = command(worktrees, "remove", BindingCommand(("names",), options=tuple((field, field) for field in
         ("all_stale", "delete_path", "force", "dry_run", "yes"))), intermixed=True)
     remove.add_argument("names", nargs="*", metavar="NAME")
@@ -925,15 +932,15 @@ def build_parser() -> argparse.ArgumentParser:
     changes = commands.add_parser("change", allow_abbrev=False).add_subparsers(required=True)
     create = command(changes, "create", BindingCommand(
         ("task_id", "title"),
-        SCOPE_OPTIONS + (("base_line", "base_line"), ("fork_snapshot", "fork_snapshot"))))
+        SCOPE_OPTIONS + (("base_branch", "base_branch"), ("fork_commit_id", "fork_commit_id"))))
     create.add_argument("task_id")
     create.add_argument("--title", required=True)
-    _compatibility_option(create, "--base-branch", "--base-line", dest="base_line", metavar="BRANCH")
-    _compatibility_option(create, "--fork-commit", "--fork-snapshot", dest="fork_snapshot", metavar="COMMIT")
+    create.add_argument("--base-branch", dest="base_branch", metavar="BRANCH")
+    create.add_argument("--fork-commit", dest="fork_commit_id", metavar="COMMIT")
     _scope(create)
     completion(create, "change.create", "cli_change_create",
                identity_fields("task_id", "title") + SCOPE_OPTIONS
-               + (("base_line", "base_branch"), ("fork_snapshot", "fork_commit_id")))
+               + (("base_branch", "base_branch"), ("fork_commit_id", "fork_commit_id")))
     listing = command(changes, "list", BindingCommand(options=SCOPE_OPTIONS))
     listing.add_argument("--all", action="store_true")
     _scope(listing)
@@ -1078,12 +1085,12 @@ def build_parser() -> argparse.ArgumentParser:
         completion(item, "stash." + verb, "cli_stash_" + verb, identity_fields("stash_id") + options)
 
     tags = commands.add_parser("tag", allow_abbrev=False).add_subparsers(required=True)
-    create = command(tags, "create", BindingCommand(("name", "message"), (("snapshot_id", "snapshot_id"),)))
+    create = command(tags, "create", BindingCommand(("name", "message"), (("commit_id", "commit_id"),)))
     create.add_argument("name", metavar="NAME")
     create.add_argument("--message", required=True)
-    _compatibility_option(create, "--commit", "--snapshot", dest="snapshot_id", metavar="COMMIT")
+    create.add_argument("--commit", dest="commit_id", metavar="COMMIT")
     completion(create, "tag.create", "cli_tag_create",
-               identity_fields("name", "message") + (("snapshot_id", "commit_id"),))
+               identity_fields("name", "message") + (("commit_id", "commit_id"),))
     listing = command(tags, "list", BindingCommand())
     completion(listing, "tag.list", "cli_tag_list", ())
     for verb in ("show", "delete"):
@@ -1093,7 +1100,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     capture_binding = BindingCommand(
         ("reference",),
-        (("message", "message"), ("resume_snapshot_id", "resume_snapshot_id")),
+        (("message", "message"), ("resume_commit_id", "resume_commit_id")),
         argument_validators=(("reference", "parse_snapshot_authoring_reference"),))
 
     def capture_options(item: argparse.ArgumentParser, *, reference: bool = True) -> None:
@@ -1101,7 +1108,7 @@ def build_parser() -> argparse.ArgumentParser:
             item.add_argument("reference", metavar="TASK_ID")
         capture = item.add_mutually_exclusive_group()
         capture.add_argument("-m", "--message")
-        capture.add_argument("--resume", dest="resume_snapshot_id", metavar="COMMIT_ID")
+        capture.add_argument("--resume", dest="resume_commit_id", metavar="COMMIT_ID")
 
     commits = commands.add_parser(
         "commit", allow_abbrev=False,
@@ -1113,10 +1120,10 @@ def build_parser() -> argparse.ArgumentParser:
     capture.set_defaults(binding=capture_binding)
     capture_options(capture)
     completion(capture, "commit.create", "cli_commit_create",
-               (("reference", "task_ref"), ("message", "message"), ("resume_snapshot_id", "resume_commit_id")))
+               (("reference", "task_ref"), ("message", "message"), ("resume_commit_id", "resume_commit_id")))
     commits._capture_parser = capture
-    snapshots = commits.add_subparsers(prog="ait commit", required=True)
-    ancestry = command(snapshots, "ancestry", BindingCommand(("selector",), (("descendants", "descendants"), ("first_parent", "first_parent"),
+    commit_commands = commits.add_subparsers(prog="ait commit", required=True)
+    ancestry = command(commit_commands, "ancestry", BindingCommand(("selector",), (("descendants", "descendants"), ("first_parent", "first_parent"),
          ("max_depth", "max_depth"), ("limit", "limit"))))
     ancestry.add_argument("selector", metavar="COMMIT_OR_TAG")
     direction = ancestry.add_mutually_exclusive_group()
@@ -1129,25 +1136,25 @@ def build_parser() -> argparse.ArgumentParser:
     completion(ancestry, "commit.ancestry", "cli_commit_ancestry",
                (("selector", "commit_id"), ("descendants", "descendants"), ("first_parent", "first_parent"),
                 ("max_depth", "max_depth"), ("limit", "limit")))
-    ancestor = command(snapshots, "is-ancestor", BindingCommand(("older", "newer")))
+    ancestor = command(commit_commands, "is-ancestor", BindingCommand(("older", "newer")))
     ancestor.add_argument("older", metavar="OLDER_COMMIT_OR_TAG")
     ancestor.add_argument("newer", metavar="NEWER_COMMIT_OR_TAG")
     completion(ancestor, "commit.is-ancestor", "cli_commit_is_ancestor",
                (("older", "older_commit_id"), ("newer", "newer_commit_id")))
-    base = command(snapshots, "merge-base", BindingCommand(("left", "right"), (("all", "all"),)))
+    base = command(commit_commands, "merge-base", BindingCommand(("left", "right"), (("all", "all"),)))
     base.add_argument("left", metavar="LEFT_COMMIT_OR_TAG")
     base.add_argument("right", metavar="RIGHT_COMMIT_OR_TAG")
     base.add_argument("--all", action="store_true")
     completion(base, "commit.merge-base", "cli_commit_merge_base",
                (("left", "left_commit_id"), ("right", "right_commit_id"), ("all", "all")))
-    listing = command(snapshots, "list", BindingCommand())
+    listing = command(commit_commands, "list", BindingCommand())
     listing.add_argument("--all", action="store_true")
     completion(listing, "commit.list", "cli_commit_list", (("all", "all"),))
-    show = command(snapshots, "show", BindingCommand(("selector",)))
+    show = command(commit_commands, "show", BindingCommand(("selector",)))
     show.add_argument("selector", metavar="COMMIT_OR_TAG")
     show.add_argument("--files", action="store_true")
     completion(show, "commit.show", "cli_commit_show", (("selector", "commit_id"), ("files", "files")))
-    diff = command(snapshots, "diff", BindingCommand())
+    diff = command(commit_commands, "diff", BindingCommand())
     diff.add_argument("older", metavar="OLD_COMMIT_OR_TAG")
     diff.add_argument("newer", metavar="NEW_COMMIT_OR_TAG")
     diff.add_argument("--max-bytes", type=_positive_usize)
@@ -1157,7 +1164,7 @@ def build_parser() -> argparse.ArgumentParser:
         options = (("force", "force"), ("dry_run", "dry_run"))
         if verb == "replay":
             options += (("onto", "onto"),)
-        item = command(snapshots, verb, BindingCommand(("selector",), options))
+        item = command(commit_commands, verb, BindingCommand(("selector",), options))
         item.add_argument("selector", metavar="COMMIT_OR_TAG")
         item.add_argument("--force", action="store_true")
         item.add_argument("--dry-run", action="store_true")
@@ -1169,12 +1176,12 @@ def build_parser() -> argparse.ArgumentParser:
             completion(item, "commit.replay", "cli_commit_replay", fields)
         else:
             completion(item, "commit.revert", "cli_commit_revert", fields)
-    restore_lines = command(snapshots, "restore-lines", BindingCommand(
-        ("snapshot_id", "path"),
+    restore_lines = command(commit_commands, "restore-lines", BindingCommand(
+        ("commit_id", "path"),
         (("line", "line"), ("start_line", "start_line"), ("end_line", "end_line"), ("yes", "yes")),
         requires=(("start_line", "end_line"), ("end_line", "start_line")),
         conflicts=(("line", "end_line"),)))
-    restore_lines.add_argument("snapshot_id", metavar="COMMIT_ID")
+    restore_lines.add_argument("commit_id", metavar="COMMIT_ID")
     restore_lines.add_argument("path", metavar="PATH")
     selection = restore_lines.add_mutually_exclusive_group(required=True)
     selection.add_argument("--line", type=_positive_usize)
@@ -1182,17 +1189,8 @@ def build_parser() -> argparse.ArgumentParser:
     restore_lines.add_argument("--end", dest="end_line", type=_positive_usize)
     restore_lines.add_argument("--yes", action="store_true")
     completion(restore_lines, "commit.restore-lines", "cli_commit_restore_lines",
-               (("snapshot_id", "commit_id"), ("path", "path"), ("line", "line"),
+               (("commit_id", "commit_id"), ("path", "path"), ("line", "line"),
                 ("start_line", "start_line"), ("end_line", "end_line"), ("yes", "apply")))
-    # Keep compatibility inputs out of the parent choice list. The chooser
-    # still resolves them through its registered parsers.
-    commands.metavar = "{" + ",".join(commands.choices) + "}"
-    commands.choices["line"] = line
-    legacy = commands.add_parser("snapshot", prog="ait commit", allow_abbrev=False)
-    legacy._help_target = commits
-    legacy_snapshots = legacy.add_subparsers(required=True, metavar="COMMAND")
-    legacy_snapshots.choices.update(snapshots.choices)
-    legacy_snapshots.choices["create"] = capture
     return parser
 
 
@@ -1242,7 +1240,7 @@ def _retired_option(parser: _ArgumentParser, arguments: Sequence[str], start: in
     syntax = parser._capture_parser or parser
     if syntax._help_commands and start < len(arguments) and not arguments[start].startswith("-"):
         return None
-    command = parser.command_path if start and arguments[0] == "snapshot" else arguments[:start]
+    command = arguments[:start]
     corrected = ["ait", *command]
     retired = None
     for index in range(start, len(arguments)):
@@ -1269,7 +1267,11 @@ def _validate_control_prefix(parser: _ArgumentParser, arguments: Sequence[str]) 
     for argument in arguments:
         if argument == "--":
             return
-        if argument in {"-h", "--help", "-V", "--version"} or (
+        action = current._option_string_actions.get(argument)
+        version_control = argument in {"-V", "--version"} and (
+            action is None or isinstance(action, _ShowVersion)
+        )
+        if argument in {"-h", "--help"} or version_control or (
             argument == "help" and "help" in current._help_commands
         ):
             break

@@ -1,9 +1,9 @@
+use crate::finish_json::FinishJson;
 use crate::json_support::{JsonMap as Map, JsonValue};
-use crate::land_json::LandJson;
 use crate::policy_json::PolicyJson;
 
 pub(crate) fn workflow_task_has_successful_receipt(task: &Map<String, JsonValue>) -> bool {
-    LandJson::stateless().task_has_successful_receipt(&JsonValue::Object(task.clone()))
+    FinishJson::stateless().task_has_successful_receipt(&JsonValue::Object(task.clone()))
 }
 
 pub(crate) trait JsonLookup {
@@ -38,38 +38,40 @@ pub(crate) fn command_hint_json(commands: &JsonValue, key: &str) -> JsonValue {
         .unwrap_or(JsonValue::Null)
 }
 
-pub(crate) fn workflow_land_policy_has_checks(policy: Option<&Map<String, JsonValue>>) -> bool {
-    PolicyJson::stateless().workflow_land_policy_has_checks(policy)
+pub(crate) fn workflow_task_finish_policy_has_checks(
+    policy: Option<&Map<String, JsonValue>>,
+) -> bool {
+    PolicyJson::stateless().workflow_task_finish_policy_has_checks(policy)
 }
 
-pub(crate) fn workflow_land_submission_status(
+pub(crate) fn workflow_task_finish_submission_status(
     landing_summary: Option<&Map<String, JsonValue>>,
 ) -> String {
-    LandJson::stateless().landing_summary_status(landing_summary)
+    FinishJson::stateless().finish_summary_status(landing_summary)
 }
 
-pub(crate) fn workflow_land_submission_id(
+pub(crate) fn workflow_task_finish_submission_id(
     landing_summary: Option<&Map<String, JsonValue>>,
 ) -> Option<String> {
-    LandJson::stateless().landing_summary_submission_id(landing_summary)
+    FinishJson::stateless().finish_summary_submission_id(landing_summary)
 }
 
-pub(crate) fn workflow_land_result(
+pub(crate) fn workflow_task_finish_result(
     landing_summary: Option<&Map<String, JsonValue>>,
 ) -> Map<String, JsonValue> {
-    LandJson::stateless().landing_summary_result(landing_summary)
+    FinishJson::stateless().finish_summary_result(landing_summary)
 }
 
-pub(crate) fn workflow_land_result_blocker_class(result: &Map<String, JsonValue>) -> String {
-    LandJson::stateless().landing_result_blocker_class(result)
+pub(crate) fn workflow_task_finish_result_blocker_class(result: &Map<String, JsonValue>) -> String {
+    FinishJson::stateless().finish_result_blocker_class(result)
 }
 
-pub(crate) fn workflow_land_stale_policy_blocker_cleared(
+pub(crate) fn workflow_task_finish_stale_policy_blocker_cleared(
     landing_status: &str,
     landing_blocker_class: &str,
     policy_decision: &str,
 ) -> bool {
-    LandJson::stateless().stale_policy_blocker_cleared(
+    FinishJson::stateless().stale_policy_blocker_cleared(
         landing_status,
         landing_blocker_class,
         policy_decision,
@@ -121,12 +123,12 @@ pub(crate) fn external_readiness_blocker_detail(
     }
 }
 
-pub(crate) fn workflow_land_policy_blocker_detail(
+pub(crate) fn workflow_task_finish_policy_blocker_detail(
     policy: Option<&Map<String, JsonValue>>,
     landing_submission_id: Option<&str>,
     fallback_decision: Option<&str>,
 ) -> String {
-    PolicyJson::stateless().workflow_land_policy_blocker_detail(
+    PolicyJson::stateless().workflow_task_finish_policy_blocker_detail(
         policy,
         landing_submission_id,
         fallback_decision,

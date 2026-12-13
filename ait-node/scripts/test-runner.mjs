@@ -1,19 +1,9 @@
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { ROUTINE_SELECTION } from "./test-selection.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const REQUIRED_SUITES = Object.freeze([
-  "test/runtime.test.js",
-  "test/core.test.js",
-  "test/api-boundary.test.js",
-  "test/package-inventory.test.js",
-  "test/terminal.test.js",
-  "test/test-runner.test.js",
-  "test/package.test.js",
-  "test/payload-package.test.js",
-  "test/release-adapter.test.js",
-]);
 
 // TAP escapes literal backslashes and Node's displayed control sequences.
 const TAP_LABEL_ESCAPES = Object.freeze({
@@ -32,9 +22,18 @@ export function runRequiredSuites(files, {
   arguments: testArguments = [],
   writeOut = (text) => process.stdout.write(text),
   writeError = (text) => process.stderr.write(text),
+  requiredFiles = files,
+  requiredCases = {},
 } = {}) {
   if (!Array.isArray(files) || files.length === 0) {
     writeError("required test suite list is empty\n");
+    return 1;
+  }
+  const normalized = files.map((file) => path.resolve(cwd, file));
+  const expected = requiredFiles.map((file) => path.resolve(cwd, file));
+  if (new Set(normalized).size !== normalized.length || new Set(expected).size !== expected.length
+      || normalized.length !== expected.length || normalized.some((file) => !expected.includes(file))) {
+    writeError("required suite membership differs: missing, duplicate or unexpected suite\n");
     return 1;
   }
   let status = 0;
@@ -54,6 +53,7 @@ export function runRequiredSuites(files, {
     const tests = count(result.stdout, "tests");
     const skipped = count(result.stdout, "skipped");
     const todo = count(result.stdout, "todo");
+    const failed = count(result.stdout, "fail");
     const fileNames = new Set([
       file, path.resolve(cwd, file), path.basename(file),
       pathToFileURL(path.resolve(cwd, file)).href,
@@ -67,11 +67,31 @@ export function runRequiredSuites(files, {
       writeError(`required suite executed zero tests: ${file}\n`);
       status = 1;
     }
+    const required = requiredCases[file] ?? [];
+    if (new Set(required).size !== required.length) {
+      writeError(`duplicate required case declaration: ${file}\n`);
+      status = 1;
+    }
+    const lines = result.stdout.split(/\r?\n/);
+    for (const name of required) {
+      const label = name.replace(/[\b\f\t\n\r\v\\#]/g, (character) => TAP_LABEL_ESCAPES[character]);
+      const declarations = lines.filter((line) => line === `# Subtest: ${label}`).length;
+      const successes = lines.filter((line) => /^ok \d+ - /.test(line) && line.replace(/^ok \d+ - /, "") === label).length;
+      if (declarations !== 1 || successes !== 1) {
+        writeError(`required case did not execute exactly once successfully: ${file}: ${name}\n`);
+        status = 1;
+      }
+    }
+    if (failed === null || failed !== 0) status = 1;
     if (result.status !== 0) status = 1;
   }
   return status;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  process.exitCode = runRequiredSuites(REQUIRED_SUITES, { arguments: process.argv.slice(2) });
+  const files = ROUTINE_SELECTION.map((suite) => suite.file);
+  process.exitCode = runRequiredSuites(files, {
+    arguments: process.argv.slice(2), requiredFiles: files,
+    requiredCases: Object.fromEntries(ROUTINE_SELECTION.map((suite) => [suite.file, suite.cases])),
+  });
 }

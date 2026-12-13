@@ -1,14 +1,16 @@
 use crate::json_support::{json, JsonValue};
 
-use crate::workflow_closeout_decision::{workflow_land_next_action, workflow_ready_next_action};
+use crate::workflow_closeout_decision::{
+    workflow_ready_next_action, workflow_task_finish_next_action,
+};
 use crate::workflow_closeout_model_support::{
     bool_field, clone_field, clone_obj_field, field_obj, insert_json, int_field,
     optional_string_field,
 };
 use crate::workflow_closeout_projection::{
-    workflow_land_full_steps, workflow_land_phase_steps, workflow_land_suggested_commands,
-    workflow_landed_steps_and_suggested_commands, workflow_ready_steps,
-    workflow_ready_suggested_commands,
+    workflow_finished_steps_and_suggested_commands, workflow_ready_steps,
+    workflow_ready_suggested_commands, workflow_task_finish_full_steps,
+    workflow_task_finish_phase_steps, workflow_task_finish_suggested_commands,
 };
 
 fn projected_change_with_effective_land(facts: &JsonValue) -> JsonValue {
@@ -50,11 +52,11 @@ fn projected_native_target(mut projected: JsonValue, facts: &JsonValue) -> JsonV
     projected
 }
 
-pub fn project_workflow_landed_read_model(
+pub fn project_workflow_finished_read_model(
     facts: &JsonValue,
     command_hints: &JsonValue,
 ) -> Result<JsonValue, String> {
-    let next_action = workflow_land_next_action(
+    let next_action = workflow_task_finish_next_action(
         facts,
         command_hints,
         false,
@@ -66,7 +68,7 @@ pub fn project_workflow_landed_read_model(
         None,
         true,
     );
-    let steps = workflow_landed_steps_and_suggested_commands(facts, &next_action);
+    let steps = workflow_finished_steps_and_suggested_commands(facts, &next_action);
     Ok(projected_native_target(
         json!({
             "change": projected_change_with_effective_land(facts),
@@ -118,7 +120,7 @@ pub fn project_workflow_landed_read_model(
     ))
 }
 
-pub fn project_workflow_land_full_read_model(
+pub fn project_workflow_finish_full_read_model(
     facts: &JsonValue,
     command_hints: &JsonValue,
     task_review_config: &JsonValue,
@@ -130,7 +132,7 @@ pub fn project_workflow_land_full_read_model(
     } else {
         None
     };
-    let next_action = workflow_land_next_action(
+    let next_action = workflow_task_finish_next_action(
         facts,
         command_hints,
         apply_owned_continuation,
@@ -146,13 +148,13 @@ pub fn project_workflow_land_full_read_model(
         crate::workflow_closeout_model_support::optional_obj_field(facts, "landing_summary"),
         task_review_enabled,
     );
-    let suggested_commands = workflow_land_suggested_commands(
+    let suggested_commands = workflow_task_finish_suggested_commands(
         facts,
         command_hints,
         &next_action,
         apply_owned_continuation,
     );
-    let steps = workflow_land_full_steps(
+    let steps = workflow_task_finish_full_steps(
         facts,
         command_hints,
         task_review_enabled,
@@ -261,13 +263,13 @@ pub fn project_workflow_ready_read_model(
     Ok(JsonValue::Object(result))
 }
 
-pub fn project_workflow_land_phase_read_model(facts: &JsonValue) -> Result<JsonValue, String> {
+pub fn project_workflow_finish_phase_read_model(facts: &JsonValue) -> Result<JsonValue, String> {
     let ready_done = bool_field(facts, "ready_done");
     let mut result = clone_obj_field(facts, "payload_seed");
     insert_json(
         &mut result,
         "steps",
-        JsonValue::Array(workflow_land_phase_steps(facts)),
+        JsonValue::Array(workflow_task_finish_phase_steps(facts)),
     );
     insert_json(
         &mut result,
@@ -303,3 +305,8 @@ pub fn project_workflow_land_phase_read_model(facts: &JsonValue) -> Result<JsonV
 
 #[cfg(test)]
 mod tests;
+
+// Released Rust names delegate to the same Finish operation.
+pub use project_workflow_finish_full_read_model as project_workflow_land_full_read_model;
+pub use project_workflow_finish_phase_read_model as project_workflow_land_phase_read_model;
+pub use project_workflow_finished_read_model as project_workflow_landed_read_model;

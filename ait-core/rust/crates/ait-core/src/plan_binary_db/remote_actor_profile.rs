@@ -60,12 +60,22 @@ pub fn convert_remote_plan_metadata(
         RemotePlanMetadataProfile::Actor => Ok((plan.to_vec(), revisions.to_vec())),
         RemotePlanMetadataProfile::Legacy => {
             let mut target_plan = REMOTE_PLAN_LAYOUT_ID.to_le_bytes().to_vec();
-            for bytes in plan[4..].chunks_exact(PLAN_RECORD_SIZE as usize) {
+            for bytes in plan[4..]
+                .as_chunks::<{ PLAN_RECORD_SIZE as usize }>()
+                .0
+                .iter()
+                .map(|row| row.as_slice())
+            {
                 let record = PlanCodec::<1>::decode_record(bytes)?;
                 target_plan.extend(PlanCodec::<2>::encode_record(&record)?);
             }
             let mut target_revisions = REMOTE_PLAN_LAYOUT_ID.to_le_bytes().to_vec();
-            for bytes in revisions[4..].chunks_exact(PLAN_REVISION_RECORD_SIZE as usize) {
+            for bytes in revisions[4..]
+                .as_chunks::<{ PLAN_REVISION_RECORD_SIZE as usize }>()
+                .0
+                .iter()
+                .map(|row| row.as_slice())
+            {
                 let record = PlanRevisionCodec::<1>::decode_record(bytes)?;
                 target_revisions.extend(PlanRevisionCodec::<2>::encode_record(&record)?);
             }

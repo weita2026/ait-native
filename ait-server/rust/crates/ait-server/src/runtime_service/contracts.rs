@@ -1,7 +1,7 @@
 use super::*;
 
 pub trait ServerRuntimeService: Send + Sync {
-    fn complete_post_land_delivery(&self, _land: &mut JsonValue) {}
+    fn complete_post_finish_delivery(&self, _finish: &mut JsonValue) {}
 
     fn run_repo_ci(
         &self,
@@ -127,7 +127,7 @@ pub trait ServerRuntimeService: Send + Sync {
     fn get_repository_zstd_import_manifest(
         &self,
         repository_index: &str,
-        _snapshot_id: &str,
+        _commit_id: &str,
     ) -> Result<JsonValue, String> {
         Err(format!(
             "Repository authority {repository_index} does not support numeric zstd import manifests"

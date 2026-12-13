@@ -335,7 +335,7 @@ mod tests {
         ));
         let args = vec![
             "-c".to_string(),
-            "head -c 4194304 /dev/zero | tr '\\000' x; printf stderr-marker >&2".to_string(),
+            "head -c 4194304 /dev/zero; printf stderr-marker >&2".to_string(),
         ];
         let report = run_process(
             "large_output",

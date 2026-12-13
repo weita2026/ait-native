@@ -35,12 +35,12 @@ pub fn cli_commit_create(
     }
     execute(root, Command::CommitCreate, |repo| {
         let _range = crate::perfetto_range!("ait.cli.snapshot_create.lock_and_author");
-        value(services::capture_snapshot(
+        value(services::capture_commit(
             repo,
-            &services::SnapshotCaptureRequest {
+            &services::CommitCaptureRequest {
                 reference: request.task_ref,
                 message: request.message,
-                resume_snapshot_id: request.resume_commit_id,
+                resume_commit_id: request.resume_commit_id,
             },
         )?)
     })
@@ -49,10 +49,10 @@ pub fn cli_commit_list(
     root: impl AsRef<std::path::Path>,
     request: CommitListRequest,
 ) -> CliCompletion {
-    let _command_range = crate::perfetto_range!("ait.cli.snapshot_list.command");
+    let _command_range = crate::perfetto_range!("ait.cli.commit_list.command");
     execute(root, Command::CommitList, |repo| {
-        let _range = crate::perfetto_range!("ait.cli.snapshot_list.load");
-        let (mut result, exit_code) = collection(primitives::snapshot_list(repo)?, request.all)?;
+        let _range = crate::perfetto_range!("ait.cli.commit_list.load");
+        let (mut result, exit_code) = collection(primitives::commit_list(repo)?, request.all)?;
         if result["completeness"] == "bounded" {
             let remaining = result["total"].as_u64().unwrap() - result["shown"].as_u64().unwrap();
             result["omitted_scope"] = json!({"selection":"all","remaining":remaining});
@@ -67,7 +67,7 @@ pub fn cli_commit_show(
     request: CommitShowRequest,
 ) -> CliCompletion {
     execute(root, Command::CommitShow, |repo| {
-        let inspection = services::inspect_snapshot(repo, &request.commit_id, true)?;
+        let inspection = services::inspect_commit(repo, &request.commit_id, true)?;
         let mut payload = inspection["payload"].clone();
         if let Some(delta) = inspection.get("delta") {
             payload["delta"] = delta.clone();
@@ -84,7 +84,7 @@ pub fn cli_commit_diff(
         return CliCompletion::invalid_request(Command::CommitDiff, "max_bytes must be positive");
     }
     execute(root, Command::CommitDiff, |repo| {
-        value(services::diff_snapshot_selectors(
+        value(services::diff_commit_selectors(
             repo,
             &request.old_commit_id,
             &request.new_commit_id,
@@ -98,10 +98,10 @@ pub fn cli_commit_restore_lines(
     request: CommitRestoreLinesRequest,
 ) -> CliCompletion {
     execute(root, Command::CommitRestoreLines, |repo| {
-        value(crate::snapshot_restore_surface::snapshot_restore_lines(
+        value(crate::commit_restore_surface::commit_restore_lines(
             repo,
-            &crate::snapshot_restore_surface::SnapshotRestoreLinesRequest {
-                snapshot_id: request.commit_id,
+            &crate::commit_restore_surface::CommitRestoreLinesRequest {
+                commit_id: request.commit_id,
                 path: request.path,
                 line: request.line,
                 start_line: request.start_line,
@@ -116,7 +116,7 @@ pub fn cli_commit_revert(
     request: CommitRevertRequest,
 ) -> CliCompletion {
     execute(root, Command::CommitRevert, |repo| {
-        value(services::revert_snapshot_selector(
+        value(services::revert_commit_selector(
             repo,
             &request.commit_id,
             request.force,
@@ -129,7 +129,7 @@ pub fn cli_commit_replay(
     request: CommitReplayRequest,
 ) -> CliCompletion {
     execute(root, Command::CommitReplay, |repo| {
-        value(services::replay_snapshot_selector(
+        value(services::replay_commit_selector(
             repo,
             &request.commit_id,
             request.onto_branch.as_deref(),
@@ -149,9 +149,9 @@ pub fn cli_commit_ancestry(
         );
     }
     execute(root, Command::CommitAncestry, |repo| {
-        value(services::query_snapshot_ancestry(
+        value(services::query_commit_ancestry(
             repo,
-            &services::SnapshotAncestryRequest {
+            &services::CommitAncestryRequest {
                 selector: request.commit_id,
                 descendants: request.descendants,
                 first_parent: request.first_parent,
@@ -166,7 +166,7 @@ pub fn cli_commit_is_ancestor(
     request: CommitIsAncestorRequest,
 ) -> CliCompletion {
     execute(root, Command::CommitIsAncestor, |repo| {
-        let result = services::query_snapshot_is_ancestor(
+        let result = services::query_commit_is_ancestor(
             repo,
             &request.older_commit_id,
             &request.newer_commit_id,
@@ -179,7 +179,7 @@ pub fn cli_commit_merge_base(
     request: CommitMergeBaseRequest,
 ) -> CliCompletion {
     execute(root, Command::CommitMergeBase, |repo| {
-        let result = services::query_snapshot_merge_base(
+        let result = services::query_commit_merge_base(
             repo,
             &request.left_commit_id,
             &request.right_commit_id,
@@ -196,7 +196,7 @@ pub fn cli_branch_list(
         return CliCompletion::invalid_request(Command::BranchList, "all conflicts with archived");
     }
     execute(root, Command::BranchList, |repo| {
-        let inventory = services::line_inventory(
+        let inventory = services::branch_inventory(
             repo,
             request.all,
             request.archived,
@@ -215,7 +215,7 @@ pub fn cli_branch_show(
     request: BranchShowRequest,
 ) -> CliCompletion {
     execute(root, Command::BranchShow, |repo| {
-        value(services::show_line(
+        value(services::show_branch(
             repo,
             request.name.as_deref(),
             request.remote_name.as_deref(),
@@ -227,7 +227,7 @@ pub fn cli_branch_create(
     request: BranchCreateRequest,
 ) -> CliCompletion {
     execute(root, Command::BranchCreate, |repo| {
-        value(primitives::line_create(
+        value(primitives::branch_create(
             repo,
             &request.name,
             request.from_commit_id.as_deref(),
@@ -240,7 +240,7 @@ pub fn cli_branch_switch(
     request: BranchSwitchRequest,
 ) -> CliCompletion {
     execute(root, Command::BranchSwitch, |repo| {
-        value(primitives::line_switch(
+        value(primitives::branch_switch(
             repo,
             &request.name,
             request.restore,
@@ -253,7 +253,7 @@ pub fn cli_branch_archive(
     request: BranchArchiveRequest,
 ) -> CliCompletion {
     execute(root, Command::BranchArchive, |repo| {
-        value(primitives::line_archive(
+        value(primitives::branch_archive(
             repo,
             &request.name,
             request.remote_name.as_deref(),
@@ -265,7 +265,7 @@ pub fn cli_branch_rename(
     request: BranchRenameRequest,
 ) -> CliCompletion {
     execute(root, Command::BranchRename, |repo| {
-        value(primitives::line_rename(
+        value(primitives::branch_rename(
             repo,
             &request.old_name,
             &request.new_name,
@@ -284,7 +284,7 @@ pub fn cli_branch_delete(
         );
     }
     execute(root, Command::BranchDelete, |repo| {
-        value(primitives::line_delete(
+        value(primitives::branch_delete(
             repo,
             &request.name,
             request.remote_name.as_deref(),
@@ -305,7 +305,7 @@ pub fn cli_branch_merge(
         );
     }
     execute(root, Command::BranchMerge, |repo| {
-        value(primitives::line_merge(
+        value(primitives::branch_merge(
             repo,
             request.source.as_deref(),
             request.message.as_deref(),
@@ -319,7 +319,7 @@ pub fn cli_branch_cleanup(
     request: BranchCleanupRequest,
 ) -> CliCompletion {
     execute(root, Command::BranchCleanup, |repo| {
-        value(primitives::line_cleanup(
+        value(primitives::branch_cleanup(
             repo,
             Some(&request.idle_for),
             request.kind.as_deref(),

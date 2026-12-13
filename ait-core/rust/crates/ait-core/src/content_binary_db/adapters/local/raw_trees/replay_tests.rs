@@ -1,6 +1,6 @@
 use super::*;
+use crate::commit_rebase::{plan_commit_history_rebase, CommitHistoryBoundary};
 use crate::line_store::LineStore;
-use crate::snapshot_rebase::{plan_snapshot_history_rebase, SnapshotHistoryBoundary};
 use crate::task_store::TaskStore;
 use crate::workflow_binary_db::{BinaryDbWorkflowStore, SnapshotWorkflowBinding};
 use tempfile::TempDir;
@@ -31,7 +31,7 @@ fn completed_replay_materializes_blob_trees_without_workspace_changes_and_reuses
                 parents,
                 Some(message),
                 binding.is_some(),
-                SnapshotAuthoringOptions::default(),
+                CommitAuthoringOptions::default(),
                 binding.map(|owner| (owner, "C")),
             )
             .unwrap()["snapshot_id"]
@@ -86,7 +86,7 @@ fn completed_replay_materializes_blob_trees_without_workspace_changes_and_reuses
             .map(|row| (row.path.clone(), row))
             .collect()
     };
-    let boundaries = [SnapshotHistoryBoundary {
+    let boundaries = [CommitHistoryBoundary {
         base_snapshot_id: base.clone(),
         snapshot_id: source,
         owner: owner.clone(),
@@ -98,7 +98,7 @@ fn completed_replay_materializes_blob_trees_without_workspace_changes_and_reuses
         ),
         metadata: (),
     }];
-    let mut steps = plan_snapshot_history_rebase(&target, &file_map(&target), &boundaries).unwrap();
+    let mut steps = plan_commit_history_rebase(&target, &file_map(&target), &boundaries).unwrap();
     let before_count = content.snapshots().list_line_snapshots().unwrap().len();
     steps[0].reuse_snapshot_id = Some(&boundaries[0].snapshot_id);
     assert!(content

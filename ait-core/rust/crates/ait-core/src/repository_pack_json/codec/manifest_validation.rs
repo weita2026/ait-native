@@ -509,7 +509,7 @@ pub(crate) fn validate_zstd_import_manifest_snapshot_row(
     row: &ZstdBulkSnapshotRow,
 ) -> Result<(), String> {
     validate_nonempty(&row.snapshot_id, "snapshot id")?;
-    crate::snapshot_store::validate_snapshot_parent_set(
+    crate::commit_store::validate_commit_parent_set(
         Some(&row.snapshot_id),
         &row.parent_snapshot_ids,
         row.primary_parent_snapshot_id.as_deref(),

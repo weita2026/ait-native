@@ -3,7 +3,7 @@ use super::*;
 fn workflow_wait_hint_cache_key(kind: &str) -> Option<&'static str> {
     match kind {
         "ready" => Some(WORKFLOW_READY_POLL_SECONDS_KEY),
-        "land" => Some(WORKFLOW_LAND_POLL_SECONDS_KEY),
+        "land" => Some(WORKFLOW_FINISH_POLL_SECONDS_KEY),
         _ => None,
     }
 }

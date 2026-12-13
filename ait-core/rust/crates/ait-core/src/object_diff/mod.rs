@@ -1,5 +1,5 @@
+use crate::commit_json::CommitJson;
 use crate::json_support::JsonValue;
-use crate::snapshot_json::SnapshotJson;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
@@ -7,46 +7,58 @@ mod diff_impl;
 
 #[cfg(test)]
 use self::diff_impl::{
-    coerce_snapshot_manifest, maybe_add_text_diff_from_blob_bytes, safe_decode_text, to_mode_int,
+    coerce_commit_manifest, maybe_add_text_diff_from_blob_bytes, safe_decode_text, to_mode_int,
 };
 pub use self::diff_impl::{
-    diff_snapshot_manifests, snapshot_diff_from_manifests, snapshot_diff_from_object_reader,
-    snapshot_diff_from_readers, workspace_diff_from_entries,
+    commit_diff_from_manifests, commit_diff_from_object_reader, commit_diff_from_readers,
+    diff_commit_manifests, workspace_diff_from_entries,
+};
+// Preserve public Rust entry points used by existing native consumers.
+pub use self::diff_impl::{
+    commit_diff_from_manifests as snapshot_diff_from_manifests,
+    commit_diff_from_object_reader as snapshot_diff_from_object_reader,
+    commit_diff_from_readers as snapshot_diff_from_readers,
+    diff_commit_manifests as diff_snapshot_manifests,
 };
 pub(crate) use self::diff_impl::{
-    diff_snapshot_manifests_impl, snapshot_diff_from_manifests_impl,
-    snapshot_diff_from_object_reader_impl, snapshot_diff_from_readers_impl,
-    snapshot_manifest_from_object_reader_impl,
+    commit_diff_from_manifests_impl, commit_diff_from_object_reader_impl,
+    commit_diff_from_readers_impl, commit_manifest_from_object_reader_impl,
+    diff_commit_manifests_impl,
 };
 
-pub const DEFAULT_SNAPSHOT_DIFF_MAX_BYTES: usize = 128_000;
+pub const DEFAULT_COMMIT_DIFF_MAX_BYTES: usize = 128_000;
+pub use self::DEFAULT_COMMIT_DIFF_MAX_BYTES as DEFAULT_SNAPSHOT_DIFF_MAX_BYTES;
 
 pub use crate::object_diff_ports::{BlobReader, ObjectReader, SnapshotReader};
+// Both spellings identify the existing port; legacy implementations stay valid.
+pub use crate::object_diff_ports::CommitReader;
 
-pub struct ObjectBackedSnapshotReader<R> {
+pub struct ObjectBackedCommitReader<R> {
     object_reader: R,
 }
 
-impl<R> ObjectBackedSnapshotReader<R> {
+pub type ObjectBackedSnapshotReader<R> = ObjectBackedCommitReader<R>;
+
+impl<R> ObjectBackedCommitReader<R> {
     pub fn new(object_reader: R) -> Self {
         Self { object_reader }
     }
 }
 
-impl<R: ObjectReader> SnapshotReader for ObjectBackedSnapshotReader<R> {
-    fn read_snapshot_manifest(&self, snapshot_id: &str) -> Result<JsonValue, String> {
-        snapshot_manifest_from_object_reader_impl(&self.object_reader, snapshot_id)
+impl<R: ObjectReader> CommitReader for ObjectBackedCommitReader<R> {
+    fn read_snapshot_manifest(&self, commit_id: &str) -> Result<JsonValue, String> {
+        commit_manifest_from_object_reader_impl(&self.object_reader, commit_id)
     }
 
-    fn read_snapshot_payload(&self, snapshot_id: &str) -> Result<Option<JsonValue>, String> {
-        self.object_reader.read_object_json(snapshot_id)
+    fn read_snapshot_payload(&self, commit_id: &str) -> Result<Option<JsonValue>, String> {
+        self.object_reader.read_object_json(commit_id)
     }
 
     fn read_snapshot_root_tree_payload(
         &self,
-        snapshot_id: &str,
+        commit_id: &str,
     ) -> Result<Option<JsonValue>, String> {
-        let Some(payload) = self.read_snapshot_payload(snapshot_id)? else {
+        let Some(payload) = self.read_commit_payload(commit_id)? else {
             return Ok(None);
         };
         let Some(payload_obj) = payload.as_object() else {
@@ -65,7 +77,7 @@ impl<R: ObjectReader> SnapshotReader for ObjectBackedSnapshotReader<R> {
 }
 
 #[derive(Clone, Debug)]
-struct SnapshotFileRow {
+struct CommitFileRow {
     path: String,
     blob_id: Option<String>,
     size_bytes: Option<i64>,
@@ -74,7 +86,7 @@ struct SnapshotFileRow {
 }
 
 #[derive(Clone, Debug)]
-struct SnapshotTreeEntry {
+struct CommitTreeEntry {
     entry_type: String,
     target_id: String,
     size_bytes: Option<i64>,
@@ -83,9 +95,9 @@ struct SnapshotTreeEntry {
 }
 
 #[derive(Default)]
-struct SnapshotTreeDiffState {
-    old_rows: BTreeMap<String, SnapshotFileRow>,
-    new_rows: BTreeMap<String, SnapshotFileRow>,
+struct CommitTreeDiffState {
+    old_rows: BTreeMap<String, CommitFileRow>,
+    new_rows: BTreeMap<String, CommitFileRow>,
     added: Vec<String>,
     deleted: Vec<String>,
     modified: Vec<String>,
@@ -132,12 +144,14 @@ pub fn artifact_blob_id(markdown: &str) -> String {
     format!("BLB-{prefix}")
 }
 
-pub fn snapshot_manifest_from_object_reader<R: ObjectReader + ?Sized>(
+pub fn commit_manifest_from_object_reader<R: ObjectReader + ?Sized>(
     object_reader: &R,
-    snapshot_id: &str,
+    commit_id: &str,
 ) -> Result<JsonValue, String> {
-    SnapshotJson::stateless().snapshot_manifest_from_object_reader(object_reader, snapshot_id)
+    CommitJson::stateless().commit_manifest_from_object_reader(object_reader, commit_id)
 }
+
+pub use self::commit_manifest_from_object_reader as snapshot_manifest_from_object_reader;
 
 #[cfg(test)]
 mod tests;

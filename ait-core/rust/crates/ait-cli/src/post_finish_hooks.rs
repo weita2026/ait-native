@@ -4,7 +4,7 @@
 //! root after a successful local `ait task finish` apply. Hooks never change
 //! the applied finish; a `fail` policy only changes the process exit code.
 
-use crate::task_land_contract::task_land_exit_code;
+use crate::task_finish_contract::task_finish_exit_code as contract_task_finish_exit_code;
 use ait_core::json_support::{json, JsonMap, JsonValue};
 use std::path::Path;
 use std::process::Command;
@@ -415,7 +415,7 @@ pub fn run_post_finish_hooks(
                 "reason": "head_moved",
                 "finished_snapshot_id": context.finished_snapshot_id,
                 "current_head_snapshot_id": context.current_head_snapshot_id,
-                "detail": "The default Line head advanced past this finish before the hook ran; the finish that owns the current head runs it.",
+                "detail": "The default Branch head advanced past this finish before the hook ran; the finish that owns the current head runs it.",
             }));
             continue;
         }
@@ -515,7 +515,7 @@ pub fn post_finish_hooks_failed(payload: &JsonValue) -> bool {
 /// Task finish exit code: the closeout contract decides first, then a
 /// `fail` hook failure maps to a distinct non-zero code.
 pub fn task_finish_exit_code(payload: &JsonValue) -> u8 {
-    let base = task_land_exit_code(payload);
+    let base = contract_task_finish_exit_code(payload);
     if base != 0 {
         return base;
     }

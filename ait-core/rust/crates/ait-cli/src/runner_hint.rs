@@ -1,10 +1,9 @@
 //! Best-effort guidance when Patchset CI waits with no runner claiming work.
 //!
-//! The server does not expose runner liveness. Queued Worker Jobs with zero
-//! running Worker Jobs is the observable signal that no `ait-runner` is
-//! serving this repository, so the CLI derives an exact one-shot runner
-//! command from it. Listing failures are ignored: the hint is advice, never a
-//! gate.
+//! The server does not expose runner liveness. Report the observed queue and
+//! running counts without inferring whether a Worker is installed or alive.
+//! An operator may explicitly choose a scoped local one-shot Runner. Listing
+//! failures are ignored: the hint is advice, never a gate.
 
 use crate::runtime::RepoRuntime;
 use ait_core::json_support::{json, JsonValue};
@@ -12,11 +11,12 @@ use ait_core::plan_http_client::{PlanHttpClientConfig, PlanHttpClientManager};
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+mod attempt;
+mod exact_job;
 
 pub const RUNNER_HINT_PAYLOAD_KEY: &str = "runner_hint";
 pub const RUNNER_HINT_CODE: &str = "no_runner_claiming_ci";
 pub const CI_RUNNER_ONCE_PAYLOAD_KEY: &str = "ci_runner_once";
-const WORKER_JOB_LIST_LIMIT: u32 = 100;
 
 fn job_state(job: &JsonValue) -> String {
     for key in ["state", "diagnostic_status"] {
@@ -41,18 +41,18 @@ fn worker_jobs(payload: &JsonValue) -> Vec<&JsonValue> {
         .unwrap_or_default()
 }
 
-/// Exact runner command for the observed server and repository.
+/// Compatibility template. An executable fallback also requires the exact Job.
 pub fn runner_once_command(server_url: &str, repository_index: Option<u32>) -> String {
     let repository_index = repository_index
         .map(|value| value.to_string())
         .unwrap_or_else(|| "<repository-index>".to_string());
     format!(
-        "ait-runner serve --server {server_url} --worker-id <worker-name> --repository-index {repository_index} --once --attempt-root <fresh-empty-dir>"
+        "ait-runner run-job --server {server_url} --repository-index {repository_index} --worker-job-index <worker-job-index> --attempt-root <fresh-empty-dir>"
     )
 }
 
-/// Derive the hint from a Worker Job listing. `None` when a runner is
-/// active (a running job exists) or nothing is queued.
+/// Derive the hint from a Worker Job listing. `None` when a running Job is
+/// observed or nothing is queued.
 pub fn derive_runner_hint(
     jobs_payload: &JsonValue,
     server_url: &str,
@@ -74,9 +74,10 @@ pub fn derive_runner_hint(
         "server_url": server_url,
         "repository_index": repository_index,
         "detail": format!(
-            "{queued} queued Worker Job(s) and no running Worker Job: no ait-runner is claiming CI for this repository, so Patchset CI will stay pending until one runs."
+            "{queued} queued Worker Job(s) and no running Worker Job are currently reported. CI remains pending. A configured resident Worker normally claims CI; the submit/query client does not need ait-runner. The resident command below is an optional operator action on a host with the separate native Runner bundle. This queue summary does not select a Job for one-shot execution."
         ),
-        "command": runner_once_command(server_url, repository_index),
+        // This is resident-Worker advice, never an executable one-shot selector.
+        "command": format!("ait-runner serve --server {server_url} --worker-id <worker-name> --attempt-root <fresh-empty-dir>"),
     }))
 }
 
@@ -99,27 +100,40 @@ pub fn attach_runner_hint_best_effort(
     remote_name: Option<&str>,
     payload: &mut JsonValue,
 ) {
-    if !payload_waits_for_ci(payload) {
+    let pending = payload_waits_for_ci(payload);
+    let package_without_patchset =
+        payload["mode"] == "workflow_package" && crate::ci_guidance::patchset_id(payload).is_none();
+    if !pending && !package_without_patchset {
         return;
     }
     let Ok(remote_row) = repo.remote_row(remote_name) else {
         return;
     };
-    let Some(repository_index) = repo.repository_index() else {
+    if let Some(command) = crate::ci_guidance::inspection_command(payload, Some(&remote_row.name)) {
+        if let Some(next) = payload
+            .get_mut("next_action")
+            .and_then(JsonValue::as_object_mut)
+        {
+            // The producer may already provide a guarded apply or recovery
+            // command. Read-only inspection supplements a missing next step.
+            let has_command = next
+                .get("command")
+                .and_then(JsonValue::as_str)
+                .is_some_and(|command| !command.trim().is_empty());
+            if !has_command {
+                next.insert("command".to_string(), json!(command));
+            }
+        }
+    }
+    if !pending {
         return;
-    };
-    let Ok(mut client) = PlanHttpClientManager::new(PlanHttpClientConfig {
-        base_url: remote_row.url.clone(),
-        repository_index: Some(repository_index),
-        headers: repo.auth_headers(),
-        ..PlanHttpClientConfig::default()
-    }) else {
-        return;
-    };
-    let Ok(jobs) = client.list_worker_jobs(repository_index, None, WORKER_JOB_LIST_LIMIT) else {
-        return;
-    };
-    if let Some(hint) = derive_runner_hint(&jobs, &remote_row.url, Some(repository_index.get())) {
+    }
+    if let Ok(hint) = exact_job::hint(repo, payload, Some(&remote_row.name)) {
+        if hint["eligible"].as_bool() != Some(true)
+            || attempt::was_dispatched(repo, &hint).unwrap_or(true)
+        {
+            return;
+        }
         if let Some(object) = payload.as_object_mut() {
             object.insert(RUNNER_HINT_PAYLOAD_KEY.to_string(), hint);
         }
@@ -132,8 +146,17 @@ pub fn runner_hint_text(payload: &JsonValue) -> Option<String> {
         .get(RUNNER_HINT_PAYLOAD_KEY)
         .and_then(JsonValue::as_object)?;
     let detail = hint.get("detail").and_then(JsonValue::as_str)?;
-    let command = hint.get("command").and_then(JsonValue::as_str)?;
-    Some(format!("runner: {detail}\nRun `{command}`"))
+    Some(match hint.get("command").and_then(JsonValue::as_str) {
+        Some(command) => {
+            let label = if hint.get("worker_job_index").is_some() {
+                "Optional exact Job fallback"
+            } else {
+                "Resident Worker"
+            };
+            format!("runner: {detail}\n{label}: `{command}`")
+        }
+        None => format!("runner: {detail}"),
+    })
 }
 
 pub fn ci_diagnostic_text(payload: &JsonValue) -> Option<String> {
@@ -164,42 +187,41 @@ pub fn ci_diagnostic_text(payload: &JsonValue) -> Option<String> {
         .pointer("/patchset/revision_snapshot_id")
         .and_then(JsonValue::as_str)
         .unwrap_or("unknown");
-    Some(format!(
-        "CI: {status}\n- Patchset: {patchset}; revision: {revision}"
-    ))
+    let mut text = format!("CI: {status}\n- Patchset: {patchset}; revision: {revision}");
+    if let Some(notice) = crate::ci_guidance::terminal_worker_notice(ci) {
+        text.push_str(&format!("\n- {notice}"));
+    }
+    Some(text)
 }
 
 /// Absence of an advisory hint says nothing about whether CI was queued.
 pub fn no_runner_hint_outcome(payload: &JsonValue, remote_name: Option<&str>) -> JsonValue {
     let pending = payload_waits_for_ci(payload);
-    let patchset = payload
-        .pointer("/patchset/patchset_id")
-        .and_then(JsonValue::as_str);
-    let command = patchset.map(|id| {
-        let parts = id.split('/').collect::<Vec<_>>();
-        let public_id = match parts.as_slice() {
-            [task, change, patch] if change.starts_with("C-") && patch.starts_with("P-") => {
-                format!("{task}/{patch}")
-            }
-            _ => id.to_string(),
-        };
-        format!(
-            "ait patchset ci-status {public_id}{}",
-            remote_name
-                .map(|name| format!(" --remote {name}"))
-                .unwrap_or_default(),
-        )
-    });
+    let command = pending
+        .then(|| crate::ci_guidance::inspection_command(payload, remote_name))
+        .flatten();
     json!({
         "status": "skipped",
         "reason": if pending { "no_runner_hint" } else { "no_pending_ci" },
         "detail": if pending {
-            "CI remains pending. No one-shot runner hint could be resolved; a worker may already be running or job metadata may be unavailable. Inspect the exact Patchset CI status before retrying; no CI result or readiness is inferred."
+            "CI remains pending. No one-shot runner hint could be resolved; a Worker may already be running or Job metadata may be unavailable. Inspect the known Task, package Job or Patchset in its original remote scope. No new publication, CI run or readiness is inferred."
         } else {
             "The selected workflow is not waiting for CI; no one-shot runner was started."
         },
         "command": command,
     })
+}
+
+pub(crate) fn no_runner_hint_for_repository(
+    repo: &RepoRuntime,
+    payload: &JsonValue,
+    remote_name: Option<&str>,
+) -> JsonValue {
+    let remote = repo.remote_row(remote_name).ok();
+    no_runner_hint_outcome(
+        payload,
+        remote.as_ref().map(|row| row.name.as_str()).or(remote_name),
+    )
 }
 
 /// Locate `ait-runner`: a sibling of the running `ait` executable first, then
@@ -229,32 +251,90 @@ fn output_tail(bytes: &[u8]) -> String {
     }
 }
 
-/// Run one scoped `ait-runner serve --once` for the repository named by a
-/// runner hint. Never returns an error: the caller re-applies ready afterwards
-/// and the authoritative CI state decides what happened.
+/// Run one exact Job. Only its authoritative CI state can establish success.
 pub fn run_ci_once(hint: &JsonValue) -> JsonValue {
+    run_ci_once_with_executable(hint, None)
+}
+
+fn run_ci_once_with_executable(hint: &JsonValue, executable: Option<PathBuf>) -> JsonValue {
+    run_ci_once_with_executable_outcome(hint, executable).0
+}
+
+fn run_ci_once_with_executable_outcome(
+    hint: &JsonValue,
+    executable: Option<PathBuf>,
+) -> (JsonValue, Option<std::io::ErrorKind>) {
     let Some(server_url) = hint.get("server_url").and_then(JsonValue::as_str) else {
-        return json!({"status": "skipped", "reason": "hint_missing_server_url"});
+        return (
+            json!({"status": "skipped", "reason": "hint_missing_server_url"}),
+            None,
+        );
     };
     let Some(repository_index) = hint.get("repository_index").and_then(JsonValue::as_u64) else {
-        return json!({"status": "skipped", "reason": "hint_missing_repository_index"});
+        return (
+            json!({"status": "skipped", "reason": "hint_missing_repository_index"}),
+            None,
+        );
     };
+    let Some(worker_job_index) = hint.get("worker_job_index").and_then(JsonValue::as_u64) else {
+        return (
+            json!({"status":"skipped","reason":"hint_missing_worker_job_index"}),
+            None,
+        );
+    };
+    let Some(task_id) = hint["task_id"]
+        .as_str()
+        .filter(|task| !task.trim().is_empty())
+    else {
+        return (
+            json!({"status":"skipped","reason":"hint_missing_task_id"}),
+            None,
+        );
+    };
+    let package_bound =
+        ait_core::workflow_expected_identity::PackageWorkflowExpectedIdentity::from_value(
+            &hint["expected_identity"],
+        )
+        .is_ok_and(|identity| {
+            u64::from(identity.repository_index) == repository_index
+                && u64::from(identity.worker_job_index) == worker_job_index
+        });
+    let patchset_bound =
+        ait_core::workflow_expected_identity::WorkflowExpectedIdentity::from_value(
+            &hint["expected_identity"],
+        )
+        .is_ok_and(|identity| {
+            u64::from(identity.repository_index) == repository_index
+                && hint["patchset_index"]
+                    .as_u64()
+                    .is_some_and(|index| u32::try_from(index).is_ok())
+                && hint["ci_run_seq"].as_u64().is_some_and(|seq| seq > 0)
+        });
+    if u32::try_from(repository_index).is_err()
+        || u32::try_from(worker_job_index).is_err()
+        || hint["eligible"].as_bool() != Some(true)
+        || (!package_bound && !patchset_bound)
+    {
+        return (
+            json!({"status":"skipped","reason":"original_job_not_eligible","observed_job":hint["observed_job"]}),
+            None,
+        );
+    }
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|value| value.as_millis())
         .unwrap_or_default();
     let worker_id = format!("ait-ready-once-{}-{stamp}", std::process::id());
     let attempt_root = std::env::temp_dir().join(format!("ait-runner-once-{worker_id}"));
-    let executable = resolve_runner_executable();
+    let executable = executable.unwrap_or_else(resolve_runner_executable);
     let argv = vec![
-        "serve".to_string(),
+        "run-job".to_string(),
         "--server".to_string(),
         server_url.to_string(),
-        "--worker-id".to_string(),
-        worker_id.clone(),
         "--repository-index".to_string(),
         repository_index.to_string(),
-        "--once".to_string(),
+        "--worker-job-index".to_string(),
+        worker_job_index.to_string(),
         "--attempt-root".to_string(),
         attempt_root.to_string_lossy().to_string(),
     ];
@@ -263,23 +343,95 @@ pub fn run_ci_once(hint: &JsonValue) -> JsonValue {
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let command_text = format!("{} {}", executable.display(), argv.join(" "));
     match outcome {
-        Ok(output) => json!({
-            "status": if output.status.success() { "succeeded" } else { "failed" },
-            "exit_code": output.status.code(),
-            "worker_id": worker_id,
-            "attempt_root": attempt_root.to_string_lossy().to_string(),
-            "command": command_text,
-            "duration_ms": duration_ms,
-            "stdout_tail": output_tail(&output.stdout),
-            "stderr_tail": output_tail(&output.stderr),
-        }),
-        Err(error) => json!({
-            "status": "spawn_failed",
-            "error": format!("{}: {error}", executable.display()),
-            "command": command_text,
-            "detail": "ait-runner was not found beside `ait` or on PATH. Install the runner, or run the hinted command from a host that has it.",
-        }),
+        Ok(output) => (
+            json!({
+                "status": if output.status.success() { "succeeded" } else { "failed" },
+                "exit_code": output.status.code(),
+                "server_url":server_url,"repository_index":repository_index,"worker_job_index":worker_job_index,
+                "task_id":task_id,"expected_identity":hint["expected_identity"],
+                "attempt_root": attempt_root.to_string_lossy().to_string(),
+                "command": command_text,
+                "duration_ms": duration_ms,
+                "stdout_tail": output_tail(&output.stdout),
+                "stderr_tail": output_tail(&output.stderr),
+            }),
+            None,
+        ),
+        Err(error) => (
+            json!({
+                "status": "spawn_failed",
+                "server_url":server_url,"repository_index":repository_index,"worker_job_index":worker_job_index,
+                "task_id":task_id,"expected_identity":hint["expected_identity"],
+                "error": format!("{}: {error}", executable.display()),
+                "command": command_text,
+                "detail": if error.kind() == std::io::ErrorKind::NotFound {
+                    "The explicitly requested local one-shot could not find ait-runner beside `ait` or on PATH. Use the separately shipped native Runner bundle on the chosen Worker host; PyPI does not include Runner. Normal remote CI is claimed by its configured Worker, so the submit/query client does not need to install Runner. CI remains pending."
+                } else {
+                    "The explicitly requested local one-shot Runner could not be launched. Inspect the launch error on the chosen Worker host. Normal remote CI is claimed by its configured Worker; the submit/query client does not need to install Runner. No readiness is inferred from this launch failure."
+                },
+            }),
+            Some(error.kind()),
+        ),
     }
+}
+
+pub(crate) fn run_ci_once_for_repository(
+    repo: &RepoRuntime,
+    state: &JsonValue,
+    remote_name: Option<&str>,
+) -> JsonValue {
+    let mut outcome = match exact_job::hint(repo, state, remote_name) {
+        Ok(hint) => {
+            let mut outcome = if hint["eligible"].as_bool() != Some(true) {
+                run_ci_once(&hint)
+            } else {
+                match attempt::reserve(repo, &hint) {
+                    Ok(Some(reservation)) => {
+                        let (mut outcome, error) = run_ci_once_with_executable_outcome(&hint, None);
+                        // NotFound establishes that no executable was started.
+                        // Every child exit, interruption or uncertain I/O keeps
+                        // the reservation, even if Server still reports queued/0.
+                        if error == Some(std::io::ErrorKind::NotFound) {
+                            if let Err(error) = reservation.release_missing_executable() {
+                                let detail = outcome["detail"].as_str().unwrap_or_default();
+                                outcome["detail"] = json!(format!("{detail} Local one-shot reservation could not be released: {error}. Inspect the original Job; no further launch is authorized."));
+                            }
+                        }
+                        outcome
+                    }
+                    Ok(None) => json!({"status":"skipped","reason":"one_shot_already_attempted",
+                        "detail":"An earlier explicit one-shot for this exact Job has already been dispatched or has an uncertain outcome. Observe the original Job; do not launch or enqueue it again."}),
+                    Err(error) => {
+                        json!({"status":"skipped","reason":"one_shot_reservation_unavailable",
+                        "detail":format!("The exact one-shot attempt could not be reserved safely: {error}. Observe the original Job without launching or enqueueing.")})
+                    }
+                }
+            };
+            for key in [
+                "server_url",
+                "repository_index",
+                "worker_job_index",
+                "task_id",
+                "expected_identity",
+                "patchset_index",
+                "ci_run_seq",
+            ] {
+                if !hint[key].is_null() {
+                    outcome[key] = hint[key].clone();
+                }
+            }
+            outcome
+        }
+        Err(error) => json!({"status":"skipped","reason":"original_job_unverified","detail":error}),
+    };
+    exact_job::observe_after_attempt(repo, state, remote_name, &mut outcome);
+    if matches!(
+        outcome["reason"].as_str(),
+        Some("one_shot_already_attempted" | "one_shot_reservation_unavailable")
+    ) {
+        outcome["wait_for_ci"] = json!(false);
+    }
+    outcome
 }
 
 /// Text line for a `ci_runner_once` result; none when absent.
@@ -310,7 +462,7 @@ pub fn ci_runner_once_text(payload: &JsonValue) -> Option<String> {
             if lower.contains("inspect repository ci entrypoint")
                 && (lower.contains("no such file") || lower.contains("not found"))
             {
-                line.push_str("\nMissing repository CI entrypoint: include executable ci/run.sh (Unix) or ci/run.ps1 (Windows) in the candidate Snapshot. ci/patch_ci.json alone does not supply the executable entrypoint. CI remains failed; prepare a corrected candidate before requesting CI again.");
+                line.push_str("\nMissing repository CI entrypoint: include executable ci/run.sh (Unix) or ci/run.ps1 (Windows) in the candidate Commit. ci/patch_ci.json alone does not supply the executable entrypoint. CI remains failed; prepare a corrected candidate before requesting CI again.");
             }
         }
         if let Some(detail) = result.get("detail").and_then(JsonValue::as_str) {
@@ -333,7 +485,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn queued_without_running_yields_exact_command() {
+    fn queue_advice_describes_resident_runner_without_selecting_a_job() {
         let jobs = json!({"jobs": [
             {"worker_job_index": 1, "state": "queued"},
             {"worker_job_index": 2, "state": "succeeded"}
@@ -343,7 +495,7 @@ mod tests {
         assert_eq!(hint["queued_jobs"], json!(1));
         assert_eq!(
             hint["command"],
-            json!("ait-runner serve --server http://127.0.0.1:8088 --worker-id <worker-name> --repository-index 7 --once --attempt-root <fresh-empty-dir>")
+            json!("ait-runner serve --server http://127.0.0.1:8088 --worker-id <worker-name> --attempt-root <fresh-empty-dir>")
         );
         let text = runner_hint_text(&json!({RUNNER_HINT_PAYLOAD_KEY: hint})).unwrap();
         assert!(text.starts_with("runner: 1 queued Worker Job(s)"), "{text}");
@@ -371,10 +523,10 @@ mod tests {
         let jobs = json!([{"diagnostic_status": "Queued"}]);
         let hint = derive_runner_hint(&jobs, "http://x", None).unwrap();
         assert_eq!(hint["repository_index"], JsonValue::Null);
-        assert!(hint["command"]
+        assert!(!hint["command"]
             .as_str()
             .unwrap()
-            .contains("--repository-index <repository-index>"));
+            .contains("--repository-index"));
     }
 
     #[test]
@@ -398,6 +550,82 @@ mod tests {
             "ci runner once: failed (exit 2)\nci runner output: boom"
         );
         assert!(ci_runner_once_text(&json!({})).is_none());
+    }
+
+    #[test]
+    fn missing_optional_runner_explains_remote_ci_without_changing_readiness() {
+        let temp = tempfile::tempdir().unwrap();
+        let hint = json!({"server_url":"http://127.0.0.1:1","repository_index":0,"task_id":"LT-0001",
+            "worker_job_index":0,"eligible":true,"expected_identity":{"repository_index":0,
+                "worker_job_index":0,"package_hash":"ab".repeat(32),
+                "base_snapshot_id":"SNP-000000000001","revision_snapshot_id":"SNP-000000000002"}});
+        let result = run_ci_once_with_executable(&hint, Some(temp.path().join("missing-runner")));
+        assert_eq!(result["status"], "spawn_failed");
+        let detail = result["detail"].as_str().unwrap();
+        assert!(detail.contains("explicitly requested local one-shot"));
+        assert!(detail.contains("native Runner bundle"));
+        assert!(detail.contains("PyPI does not include Runner"));
+        assert!(detail.contains("submit/query client does not need to install Runner"));
+        assert!(detail.contains("CI remains pending"));
+        assert!(!temp.path().join("missing-runner").exists());
+        let completion = crate::cli_result::complete_native(
+            Some("workflow.ready"),
+            Some(
+                json!({"apply_status":"stopped","next_action":{"code":"waiting_for_ci"},
+                CI_RUNNER_ONCE_PAYLOAD_KEY:result}),
+            ),
+            0,
+            None,
+        );
+        assert_eq!(completion.result["outcome"], "blocked");
+        assert_eq!(completion.exit_code, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn one_shot_uses_only_the_exact_pair_and_skips_existing_attempts() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let executable = temp.path().join("argv-only-runner");
+        // Observe process arguments only; this does not claim a Job or supply CI.
+        std::fs::write(&executable, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut hint = json!({"server_url":"http://127.0.0.1:1","repository_index":0,
+            "worker_job_index":19,"task_id":"LT-0001","eligible":true,"expected_identity":{
+                "repository_index":0,"worker_job_index":19,"package_hash":"ab".repeat(32),
+                "base_snapshot_id":"SNP-000000000001","revision_snapshot_id":"SNP-000000000002"}});
+        let result = run_ci_once_with_executable(&hint, Some(executable.clone()));
+        assert_eq!(result["status"], "succeeded");
+        let args = result["stdout_tail"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>();
+        assert_eq!(
+            &args[..7],
+            [
+                "run-job",
+                "--server",
+                "http://127.0.0.1:1",
+                "--repository-index",
+                "0",
+                "--worker-job-index",
+                "19"
+            ]
+        );
+        assert_eq!(args[7], "--attempt-root");
+        assert_eq!(args.len(), 9);
+        hint["eligible"] = json!(false);
+        assert_eq!(
+            run_ci_once_with_executable(&hint, Some(executable))["status"],
+            "skipped"
+        );
+        hint["eligible"] = json!(true);
+        hint["expected_identity"]["repository_index"] = json!(1);
+        assert_eq!(
+            run_ci_once_with_executable(&hint, None)["status"],
+            "skipped"
+        );
     }
 
     #[test]
@@ -427,7 +655,7 @@ mod tests {
         let internal = json!({"next_action":{"code":"waiting_for_ci"},"patchset":{"patchset_id":"RT-1/C-01/P-02"}});
         assert_eq!(
             no_runner_hint_outcome(&internal, None)["command"],
-            json!("ait patchset ci-status RT-1/P-02")
+            JsonValue::Null
         );
         assert_eq!(
             no_runner_hint_outcome(&json!({"apply_status":"done"}), None)["reason"],

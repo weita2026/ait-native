@@ -790,7 +790,7 @@ pub(super) fn run_one_command_bundle_shard(
 pub(super) fn prepared_command_bundle_shards(
     config: &PatchsetCiRuntimeConfig,
 ) -> Result<Vec<CommandBundleShard>, String> {
-    let Some(materialization) = &config.snapshot_materialization_result else {
+    let Some(materialization) = &config.commit_materialization_result else {
         return Ok(Vec::new());
     };
     let shard_values = materialization

@@ -1,8 +1,8 @@
 use super::*;
 #[cfg(test)]
 use ait_core::task_workflow_store::{
-    close_task_with_task_workflow_task_store, land_change_with_task_workflow_change_store,
-    TaskWorkflowChangeLander,
+    close_task_with_task_workflow_task_store, finish_change_with_task_workflow_change_store,
+    TaskWorkflowChangeFinisher,
 };
 use ait_core::task_workflow_store::{
     get_change_with_task_workflow_change_store, get_task_with_task_workflow_task_store,
@@ -30,21 +30,21 @@ where
 }
 
 #[cfg(test)]
-pub(in crate::primitives) fn workflow_local_change_land_with_change_store<S>(
+pub(in crate::primitives) fn workflow_local_change_finish_with_change_store<S>(
     change_store: &S,
     change_id: &str,
     target_line: &str,
-    landed_snapshot_id: &str,
+    landed_commit_id: &str,
     pre_land_target_snapshot_id: Option<&str>,
 ) -> Result<JsonValue, String>
 where
-    S: TaskWorkflowChangeLander + ?Sized,
+    S: TaskWorkflowChangeFinisher + ?Sized,
 {
-    land_change_with_task_workflow_change_store(
+    finish_change_with_task_workflow_change_store(
         change_store,
         change_id,
         target_line,
-        landed_snapshot_id,
+        landed_commit_id,
         pre_land_target_snapshot_id,
     )
     .map_err(|err| err.to_string())
@@ -73,12 +73,12 @@ where
         .map_err(|err| err.to_string())
 }
 
-pub(in crate::primitives) fn workflow_projected_land_state(
+pub(in crate::primitives) fn workflow_projected_finish_state(
     repo: &RepoRuntime,
     change_id: &str,
     remote_name: Option<&str>,
 ) -> Result<JsonValue, String> {
-    workflow_projected_land_state_with_workspace_mode(
+    workflow_projected_finish_state_with_workspace_mode(
         repo,
         change_id,
         remote_name,
@@ -93,7 +93,7 @@ pub(in crate::primitives) fn workflow_projected_ready_state(
     change_id: &str,
     remote_name: Option<&str>,
 ) -> Result<JsonValue, String> {
-    workflow_projected_land_state_with_workspace_mode(
+    workflow_projected_finish_state_with_workspace_mode(
         repo,
         change_id,
         remote_name,
@@ -103,12 +103,12 @@ pub(in crate::primitives) fn workflow_projected_ready_state(
     )
 }
 
-pub(in crate::primitives) fn workflow_projected_ready_task_land_state(
+pub(in crate::primitives) fn workflow_projected_ready_task_finish_state(
     repo: &RepoRuntime,
     change_id: &str,
     remote_name: Option<&str>,
 ) -> Result<JsonValue, String> {
-    workflow_projected_land_state_with_workspace_mode(
+    workflow_projected_finish_state_with_workspace_mode(
         repo,
         change_id,
         remote_name,
@@ -118,7 +118,7 @@ pub(in crate::primitives) fn workflow_projected_ready_task_land_state(
     )
 }
 
-fn workflow_preserve_land_workspace_mode(
+fn workflow_preserve_finish_workspace_mode(
     mut projected: JsonValue,
     state: &JsonValue,
     ignore_workspace_authoring: bool,
@@ -146,7 +146,7 @@ fn workflow_preserve_land_workspace_mode(
     projected
 }
 
-fn workflow_projected_land_state_with_workspace_mode(
+fn workflow_projected_finish_state_with_workspace_mode(
     repo: &RepoRuntime,
     change_id: &str,
     remote_name: Option<&str>,
@@ -154,7 +154,7 @@ fn workflow_projected_land_state_with_workspace_mode(
     patchset_is_authoritative: bool,
     include_landing_detail: bool,
 ) -> Result<JsonValue, String> {
-    let state = workflow_hydrate_land_state(
+    let state = workflow_hydrate_finish_state(
         repo,
         Some(change_id),
         None,
@@ -170,13 +170,13 @@ fn workflow_projected_land_state_with_workspace_mode(
     let base_line_name =
         string_field(&state, "base_line_name").unwrap_or_else(|| "main".to_string());
     let target_line = string_field(&state, "target_line").unwrap_or_else(|| base_line_name.clone());
-    let landed_facts = workflow_landed_facts(&state)?;
+    let landed_facts = workflow_finished_facts(&state)?;
     if landed_facts
         .get("landed")
         .and_then(JsonValue::as_bool)
         .unwrap_or(false)
     {
-        let command_hints = workflow_land_command_hints(
+        let command_hints = workflow_task_finish_command_hints(
             repo,
             resolved_change_ref.as_str(),
             remote_name,
@@ -188,9 +188,9 @@ fn workflow_projected_land_state_with_workspace_mode(
             0,
             false,
         );
-        return project_workflow_landed_read_model(&landed_facts, &command_hints).map(
+        return project_workflow_finished_read_model(&landed_facts, &command_hints).map(
             |projected| {
-                workflow_preserve_land_workspace_mode(
+                workflow_preserve_finish_workspace_mode(
                     projected,
                     &state,
                     ignore_workspace_authoring,
@@ -199,8 +199,8 @@ fn workflow_projected_land_state_with_workspace_mode(
             },
         );
     }
-    let facts = workflow_land_full_facts(&state)?;
-    let command_hints = workflow_land_command_hints(
+    let facts = workflow_task_finish_full_facts(&state)?;
+    let command_hints = workflow_task_finish_command_hints(
         repo,
         resolved_change_ref.as_str(),
         remote_name,
@@ -219,9 +219,9 @@ fn workflow_projected_land_state_with_workspace_mode(
             .unwrap_or(false),
     );
     let task_review_config = workflow_effective_task_review(repo);
-    project_workflow_land_full_read_model(&facts, &command_hints, &task_review_config, false).map(
+    project_workflow_finish_full_read_model(&facts, &command_hints, &task_review_config, false).map(
         |projected| {
-            workflow_preserve_land_workspace_mode(
+            workflow_preserve_finish_workspace_mode(
                 projected,
                 &state,
                 ignore_workspace_authoring,

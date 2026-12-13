@@ -284,7 +284,7 @@ impl CurrentBuilder<'_> {
             .map(|a| a.record.object_id)
             .collect::<BTreeSet<_>>();
         if unique.len() > 1 {
-            return Err(format!("source anchor ambiguity at Snapshot ordinal {index}; select an exact imported generation and Git commit"));
+            return Err(format!("source anchor ambiguity at Commit ordinal {index}; select an exact imported generation and Git commit"));
         }
         Ok(candidates.first().cloned())
     }
@@ -313,13 +313,13 @@ impl CurrentBuilder<'_> {
             return Ok(built.clone());
         }
         if !self.visiting.insert(id.into()) {
-            return Err("native Snapshot DAG cycle".into());
+            return Err("native Commit DAG cycle".into());
         }
         let view = self
             .content
             .snapshots()
             .get_snapshot_view(&BinaryDbReadTxn::new(self.content.db()), id)?
-            .ok_or_else(|| format!("Unknown AIT Snapshot: {id}"))?;
+            .ok_or_else(|| format!("Unknown AIT Commit: {id}"))?;
         let exact = match &preferred {
             Some(a) if a.record.snapshot_index == view.snapshot_index => Some(a.clone()),
             Some(_) => None,
@@ -351,10 +351,10 @@ impl CurrentBuilder<'_> {
             for row in self.content.snapshot_tree_file_rows(Some(id))? {
                 validate_git_artifact_path(&row.path)?;
                 if is_markdown_path(&row.path) {
-                    return Err("code Snapshot unexpectedly contains Markdown".into());
+                    return Err("code Commit unexpectedly contains Markdown".into());
                 }
                 let body = self.content.read_blob_bytes(&row.blob_id)?;
-                let git_mode = snapshot_mode_to_git_mode(&row.mode)?;
+                let git_mode = commit_mode_to_git_mode(&row.mode)?;
                 self.add_file(&env, &row.path, git_mode, &body)?;
                 paths.insert(row.path);
             }
@@ -362,7 +362,7 @@ impl CurrentBuilder<'_> {
                 let (_, _, documents, _) = self.bundle.ok_or("DocSet without native authority")?;
                 for (path, mode, body) in documents.document_set_files(docset)? {
                     if !paths.insert(path.clone()) {
-                        return Err("source Markdown collides with code Snapshot".into());
+                        return Err("source Markdown collides with code Commit".into());
                     }
                     self.add_file(
                         &env,
@@ -716,7 +716,7 @@ fn current_with_publication_control(
     }
     let selected = selected_export_refs(repo)?;
     if selected.is_empty() {
-        return Err("Git export selected no AIT lines or tags with Snapshot heads.".into());
+        return Err("Git export selected no AIT branches or tags with Commit heads.".into());
     }
     for r in &selected {
         run_git(["check-ref-format", &r.git_ref_name], &[], None)?;
@@ -915,7 +915,7 @@ fn current_with_publication_control(
         let view = content
             .snapshots()
             .get_snapshot_view(&BinaryDbReadTxn::new(content.db()), &r.snapshot_id)?
-            .ok_or("selected Snapshot absent")?;
+            .ok_or("selected Commit absent")?;
         let target_index = selected_ordinals[&r.git_ref_name];
         let (oid, object_kind) = if r.ait_kind == "tag" {
             let reusable = if let Some((a, row)) = anchor {
@@ -1661,12 +1661,8 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), invalid);
     }
 
-    #[test]
-    fn publication_crash_child() {
-        let Some(root) = std::env::var_os("AIT_GIT_PUBLICATION_TEST_ROOT") else {
-            return;
-        };
-        let root = PathBuf::from(root);
+    #[cfg(unix)]
+    fn run_publication_crash_child(root: &Path) -> ! {
         let repo = RepoRuntime::discover_from_path(&root.join("ait")).unwrap();
         current_with_publication_control(
             &repo,
@@ -1685,6 +1681,9 @@ mod tests {
     #[test]
     fn publication_resumes_after_process_kill_between_refs_and_head() {
         use std::os::unix::process::ExitStatusExt;
+        if let Some(root) = std::env::var_os("AIT_GIT_PUBLICATION_TEST_ROOT") {
+            run_publication_crash_child(Path::new(&root));
+        }
         struct ChildGuard(std::process::Child);
         impl Drop for ChildGuard {
             fn drop(&mut self) {
@@ -1709,7 +1708,7 @@ mod tests {
             Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    "primitives::git_interop::native::exports::tests::publication_crash_child",
+                    "primitives::git_interop::native::exports::tests::publication_resumes_after_process_kill_between_refs_and_head",
                     "--nocapture",
                 ])
                 .env("AIT_GIT_PUBLICATION_TEST_ROOT", root.path())
@@ -1766,7 +1765,7 @@ mod tests {
         git(&target, &["update-ref", "refs/heads/foreign", &old]);
         git(&target, &["symbolic-ref", "HEAD", "refs/heads/foreign"]);
         fs::write(root.path().join("ait/native.txt"), b"new native work\n").unwrap();
-        crate::primitives::workspace::snapshot_create_in_current_workspace(
+        crate::primitives::workspace::commit_create_in_current_workspace(
             &repo,
             Some("native advance"),
         )

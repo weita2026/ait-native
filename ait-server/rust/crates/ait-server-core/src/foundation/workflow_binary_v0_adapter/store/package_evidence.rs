@@ -88,11 +88,11 @@ where
             .as_deref()
             .map(|id| self.task_index_for_id(&read, id))
             .transpose()?;
-        let snapshots = ServerBinaryDbSnapshotStore::<D, 1>::new(self.db.clone());
+        let commits = ServerBinaryDbSnapshotStore::<D, 1>::new(self.db.clone());
         let mut indices = BTreeSet::new();
-        for snapshot in &entry.snapshots {
-            if let Some((index, _)) = snapshots
-                .snapshot_by_id(&read, &snapshot.snapshot_id)
+        for snapshot in &entry.commits {
+            if let Some((index, _)) = commits
+                .snapshot_by_id(&read, &snapshot.commit_id)
                 .map_err(|e| e.to_string())?
             {
                 indices.insert(index);

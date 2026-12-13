@@ -152,8 +152,8 @@ async fn native_core_suffix_only_package_preserves_accepted_prefix_and_change_ow
     assert_eq!(suffix.manifest.history_entries.len(), 1);
     assert_eq!(suffix.manifest.history_entries[0].changes.len(), 1);
     assert_eq!(
-        suffix.manifest.base_snapshot_id,
-        prefix.manifest.revision_snapshot_id
+        suffix.manifest.base_commit_id,
+        prefix.manifest.revision_commit_id
     );
     assert!(prefix
         .manifest
@@ -189,15 +189,15 @@ async fn native_core_suffix_only_package_preserves_accepted_prefix_and_change_ow
     seed.as_object_mut().unwrap().remove("line_update");
     seed["actor_key_index"] = json!(0);
     seed["contract"] = json!("ait.remote_sync.zstd_bulk.commit.v1");
-    seed["snapshots"] = json!(prefix
-        .manifest
-        .content
-        .snapshots
-        .iter()
-        .filter(
-            |snapshot| snapshot["snapshot_id"].as_str() == Some(&prefix.manifest.base_snapshot_id)
-        )
-        .collect::<Vec<_>>());
+    seed["snapshots"] =
+        json!(prefix
+            .manifest
+            .content
+            .commits
+            .iter()
+            .filter(|snapshot| snapshot["snapshot_id"].as_str()
+                == Some(&prefix.manifest.base_commit_id))
+            .collect::<Vec<_>>());
     let (status, result) = call(
         &app,
         "POST",
@@ -209,7 +209,7 @@ async fn native_core_suffix_only_package_preserves_accepted_prefix_and_change_ow
     let (_, db) = state.operational_binary.repository_db(0).unwrap();
     let read = BinaryDbReadTxn::new(&db);
     let base = ait_server_core::foundation::server_content_binary_db::ServerBinaryDbSnapshotStore::<_, 1>::new(db.clone())
-        .snapshot_by_id(&read, &prefix.manifest.base_snapshot_id).unwrap().unwrap().0;
+        .snapshot_by_id(&read, &prefix.manifest.base_commit_id).unwrap().unwrap().0;
     drop(read);
     ServerBinaryDbLineStore::<_, 1>::new(db.clone())
         .set_line_head("main", base + 1, 1_786_000_001)
@@ -228,12 +228,10 @@ async fn native_core_suffix_only_package_preserves_accepted_prefix_and_change_ow
                 mapping["local_task_id"].as_str() == Some(source.local_task_id.as_str())
             })
             .unwrap();
-        for snapshot in &source.snapshots {
+        for snapshot in &source.commits {
             assert!(snapshot.local_change_ref.is_none());
             assert_eq!(
-                workflow
-                    .snapshot_workflow_owner(&snapshot.snapshot_id)
-                    .unwrap(),
+                workflow.commit_workflow_owner(&snapshot.commit_id).unwrap(),
                 json!({"task_id":mapping["remote_task_id"],"change_ref":null})
             );
         }
@@ -270,16 +268,14 @@ async fn native_core_suffix_only_package_preserves_accepted_prefix_and_change_ow
         suffix.manifest.history_entries[0].changes[0].change["fork_snapshot_id"]
     );
     let source = &suffix.manifest.history_entries[0];
-    assert!(source.snapshots.len() >= 2);
-    for snapshot in &source.snapshots {
+    assert!(source.commits.len() >= 2);
+    for snapshot in &source.commits {
         assert_eq!(
             snapshot.local_change_ref.as_deref(),
             Some(source.changes[0].local_change_ref.as_str())
         );
         assert_eq!(
-            workflow
-                .snapshot_workflow_owner(&snapshot.snapshot_id)
-                .unwrap(),
+            workflow.commit_workflow_owner(&snapshot.commit_id).unwrap(),
             json!({"task_id":task,"change_ref":format!("{task}/C-01")})
         );
     }

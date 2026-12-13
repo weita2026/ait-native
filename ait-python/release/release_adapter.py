@@ -154,7 +154,10 @@ def release_metadata() -> dict[str, object]:
     """Resolve the adapter template from Cargo rather than a caller's version."""
     version = cargo_release_metadata()["python_version"]
     template = json.loads((ROOT / "ait-release.json").read_text(encoding="utf-8"))
-    template["package"]["version"] = version
+    package = template.get("package")
+    if not isinstance(package, dict) or package.get("version") != "$AIT_RELEASE_VERSION":
+        raise ReleaseAdapterError("Package version differs from the required Cargo-derived placeholder")
+    package["version"] = version
     for artifact in template["components"][0]["artifacts"]:
         expected = "dist/wheels/" + expected_wheel_name(artifact["target"], version)
         if artifact["path"].replace("$AIT_RELEASE_VERSION", version) != expected:
@@ -170,21 +173,21 @@ def resolve_release_version(requested: str) -> str:
     return metadata["python_version"]
 
 
-def snapshot_id(value: object) -> str | None:
-    """Return the native identity for a typed release or dependency reference."""
+def normalize_commit_id(value: object) -> str | None:
+    """Normalize a typed release or dependency reference to its canonical CMT ID."""
     if (
         isinstance(value, str)
         and len(value) == 16
         and value.startswith(("SNP-", "CMT-"))
         and all(character in "0123456789ABCDEF" for character in value[4:])
     ):
-        return "SNP-" + value[4:]
+        return "CMT-" + value[4:]
     return None
 
 
 def _canonical_commit_id(value: object) -> str | None:
     if isinstance(value, str) and value.startswith("CMT-"):
-        return snapshot_id(value)
+        return normalize_commit_id(value)
     return None
 
 
@@ -197,7 +200,7 @@ def _resolve_commit_field(
     has_canonical = canonical_key in mapping
     has_legacy = legacy_key in mapping
     canonical_val = _canonical_commit_id(mapping.get(canonical_key)) if has_canonical else None
-    legacy_val = snapshot_id(mapping.get(legacy_key)) if has_legacy else None
+    legacy_val = normalize_commit_id(mapping.get(legacy_key)) if has_legacy else None
     if has_canonical and has_legacy and (
         canonical_val is None or legacy_val is None or canonical_val != legacy_val
     ):
@@ -211,19 +214,19 @@ def _resolve_commit_field(
 
 def _resolve_branch_field(mapping: dict[str, object], label: str) -> tuple[str | None, str]:
     has_branch = "branch" in mapping
-    has_line = "line" in mapping
+    has_legacy_branch = "line" in mapping
     branch_val = mapping.get("branch") if has_branch else None
-    line_val = mapping.get("line") if has_line else None
+    legacy_branch = mapping.get("line") if has_legacy_branch else None
     if has_branch and (not isinstance(branch_val, str) or not branch_val.strip()):
         raise ReleaseAdapterError(f"{label} has invalid 'branch'")
-    if has_line and (not isinstance(line_val, str) or not line_val.strip()):
+    if has_legacy_branch and (not isinstance(legacy_branch, str) or not legacy_branch.strip()):
         raise ReleaseAdapterError(f"{label} has invalid 'line'")
-    if has_branch and has_line and branch_val != line_val:
+    if has_branch and has_legacy_branch and branch_val != legacy_branch:
         raise ReleaseAdapterError(f"{label} has conflicting 'branch' and 'line'")
     if has_branch:
         return branch_val, "branch"
-    if has_line:
-        return line_val, "line"
+    if has_legacy_branch:
+        return legacy_branch, "line"
     return None, "line"
 
 
@@ -258,7 +261,7 @@ def rows_by_repository(mapping: dict[str, object]) -> dict[str, dict[str, object
     return rows
 
 
-def component_snapshot(
+def component_commit_id(
     family: dict[str, object], component_id: str, repository: str
 ) -> str:
     components = family.get("components")
@@ -281,7 +284,7 @@ def component_snapshot(
     )
     if selected is None:
         raise ReleaseAdapterError(
-            f"public family component {component_id!r} has invalid Snapshot authority"
+            f"public family component {component_id!r} has invalid commit authority"
         )
     return selected
 
@@ -332,14 +335,14 @@ def validate_public_monorepo_authority(
         for row in components
     ):
         raise ReleaseAdapterError("public family contains retired chat components")
-    core_snapshot, _ = _resolve_commit_field(
+    core_commit_id, _ = _resolve_commit_field(
         core_row, "source_commit", "source_snapshot", "public core subtree"
     )
-    python_snapshot, _ = _resolve_commit_field(
+    python_commit_id, _ = _resolve_commit_field(
         python_row, "source_commit", "source_snapshot", "public python subtree"
     )
-    if core_snapshot is None or python_snapshot is None:
-        raise ReleaseAdapterError("public Python/core Snapshot mapping is invalid")
+    if core_commit_id is None or python_commit_id is None:
+        raise ReleaseAdapterError("public Python/core commit mapping is invalid")
     public_source = family.get("public_source")
     if not isinstance(public_source, dict) or (
         public_source.get("model") != "release-monorepo"
@@ -361,12 +364,12 @@ def validate_public_monorepo_authority(
     ] != [expected_transform]:
         raise ReleaseAdapterError("public Python core-path transform is invalid")
     if (
-        component_snapshot(family, "ait", "ait-core") != core_snapshot
-        or component_snapshot(family, "ait-python", "ait-python")
-        != python_snapshot
+        component_commit_id(family, "ait", "ait-core") != core_commit_id
+        or component_commit_id(family, "ait-python", "ait-python")
+        != python_commit_id
     ):
         raise ReleaseAdapterError(
-            "public family component Snapshots differ from the source mapping"
+            "public family component commits differ from the source mapping"
         )
 
 
@@ -690,6 +693,14 @@ def validate_canonical_sbom(sbom: object) -> None:
         raise ReleaseAdapterError(
             "wheel CycloneDX SBOM lacks the expected ait-core path references"
         )
+
+
+def validate_sbom_cargo_identity(sbom: object, cargo: dict[str, str]) -> None:
+    metadata = sbom.get("metadata") if isinstance(sbom, dict) else None
+    component = metadata.get("component") if isinstance(metadata, dict) else None
+    if (not isinstance(component, dict) or component.get("name") != cargo["package"]
+            or component.get("version") != cargo["cargo_version"]):
+        raise ReleaseAdapterError("wheel CycloneDX SBOM root differs from the selected ait-py Cargo identity")
 
 
 def normalize_sbom_bytes(data: bytes, timestamp: datetime) -> bytes:
@@ -1390,6 +1401,7 @@ def verify_wheel(wheel: Path, target: str, version: str, *, distribution: str = 
                 "wheel CycloneDX SBOM must contain valid UTF-8 JSON"
             ) from error
         validate_canonical_sbom(sbom)
+        validate_sbom_cargo_identity(sbom, cargo_release_metadata())
         validate_language_cli_payload(archive, dist_info)
     required_metadata = (
         f"Name: {distribution}",

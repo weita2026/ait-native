@@ -21,10 +21,10 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { validateMatrix } from "./release_clean_host.mjs";
-import { runInstalledCoreCases } from "./release_core_installed_cases.mjs";
+import { runInstalledCoreCases, shellCommandText } from "./release_core_installed_cases.mjs";
 import { languageRepository, languageRepositoryNames, runLanguageRepository, seedLanguageRepository, verifyLanguageRepository } from "./release_language_repositories.mjs";
 import { cliCollectionRows, cliResultData, localFinishReceipt, localFinishResultReceipt, parseNativeCliResult, readVocabularyResult, taskShowData } from "./release_native_workflow.mjs";
-import { nativeCommitId } from "./release_runner_dependency.mjs";
+import { nativeCommitId, runnerBundleVersion } from "./release_runner_dependency.mjs";
 
 const PHASE_CONTRACT = "ait.release.clean-host.phase/v1";
 const MATRIX_CONTRACT = "ait.release.clean-host.matrix/v1";
@@ -278,12 +278,6 @@ function tail(value, size = 4096) {
   return text.length <= size ? text : text.slice(text.length - size);
 }
 
-function shellCommandText(command, args) {
-  return [command, ...args]
-    .map((value) => (/^[A-Za-z0-9_./:@%+=,-]+$/.test(value) ? value : JSON.stringify(value)))
-    .join(" ");
-}
-
 class Recorder {
   constructor() {
     this.commands = [];
@@ -314,7 +308,7 @@ class Recorder {
       ...(error ? { spawn_error: { code: error.code ?? null, message: error.message } } : {}),
       stdout_sha256: sha256Bytes(stdout),
       stderr_sha256: sha256Bytes(stderr),
-      stdout_tail: tail(stdout, options.captureLimit ?? 4096),
+      stdout_tail: options.captureFullStdout ? stdout : tail(stdout, options.captureLimit ?? 4096),
       stderr_tail: tail(stderr, options.captureLimit ?? 4096),
     });
     const allowed = options.allowed ?? [0];
@@ -2298,17 +2292,6 @@ async function homebrewContext(
 
 function debianVersion(version) {
   return version.replace(/-rc\.([1-9]\d*)$/, "~rc.$1");
-}
-
-function runnerBundleVersion(version) {
-  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version);
-  if (!match) {
-    return false;
-  }
-  const major = Number(match[1]);
-  const minor = Number(match[2]);
-  const patch = Number(match[3]);
-  return major > 1 || (major === 1 && (minor > 1 || (minor === 1 && patch > 0)));
 }
 
 function packageRowForVersion(row, version) {

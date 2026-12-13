@@ -756,7 +756,7 @@ fn finish_common(
             (
                 "/execution_status",
                 json!(if recovery {
-                    "already_landed"
+                    "already_finished"
                 } else {
                     "applied"
                 }),
@@ -797,6 +797,7 @@ fn finish_common(
         "change_ref",
         "change_status",
         "task_land_contract",
+        "task_finish_contract",
     ] {
         if value.get(field).is_some() {
             return Err(format!("finish repeats inapplicable {field}"));
@@ -805,7 +806,7 @@ fn finish_common(
     if value["task"].get("local_finish").is_some() {
         return Err("finish repeats the local receipt inside Task metadata".into());
     }
-    if identity.receipt["land_ordinal"].as_u64().is_none() {
+    if identity.receipt["finish_ordinal"].as_u64().is_none() {
         return Err("finish receipt has no valid ordinal".into());
     }
     if !recovery || value.get("post_finish_hooks").is_some() {
@@ -1051,7 +1052,7 @@ pub fn finish_reply(context: &FinishContext<'_>, reply: &Value) -> Option<(Value
         .unwrap_or_else(|error| panic!("{error}\n{}", diagnostic()));
     if result.is_none() {
         let task = cli_json(context.root, &["task", "show", context.task, "--local"]);
-        let head = cli_json(context.root, &["line", "show", "main"]);
+        let head = cli_json(context.root, &["branch", "show", "main"]);
         assert!(
             task["task_id"] == context.task
                 && task["status"].as_str().is_some()
@@ -1194,8 +1195,8 @@ pub fn finish_guard_controls(
         ("/task_id", json!("LT-9999")),
         ("/result_commit_id", json!("wrong-snapshot")),
         (
-            "/local_finish/land_ordinal",
-            json!(identity.receipt["land_ordinal"].as_u64().unwrap() + 1),
+            "/local_finish/finish_ordinal",
+            json!(identity.receipt["finish_ordinal"].as_u64().unwrap() + 1),
         ),
         ("/local_finish/target_branch", json!("other")),
         ("/target_branch", json!("other")),
@@ -1244,7 +1245,7 @@ pub fn finish_guard_controls(
     assert!(finish_windows_partial(context, identity, &unrelated).is_err());
 
     let mut recovered = first.clone();
-    recovered["execution_status"] = json!("already_landed");
+    recovered["execution_status"] = json!("already_finished");
     recovered["auto_commit"] = Value::Null;
     recovered["closeout_status"] = json!("complete");
     recovered["closeout_recovery"] = Value::Null;

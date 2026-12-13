@@ -40,7 +40,7 @@ fn patchset_ci_execution_profile_fails_closed_for_unknown_values() {
 }
 
 #[test]
-fn job_payloads_are_shaped_from_patchset_change_and_land_rows() {
+fn job_payloads_are_shaped_from_patchset_change_and_finish_rows() {
     let patchset = json!({
         "patchset_id": "RP-1",
         "repo_id": "repo-id-1",
@@ -86,7 +86,7 @@ fn job_payloads_are_shaped_from_patchset_change_and_land_rows() {
         json!("workflow_ready_foreground")
     );
 
-    let land = run(
+    let finish = run(
         "land-job-payload",
         json!({
             "land": {
@@ -103,9 +103,9 @@ fn job_payloads_are_shaped_from_patchset_change_and_land_rows() {
             }
         }),
     );
-    assert_eq!(land["payload"]["submission_id"], json!("LAND-1"));
-    assert_eq!(land["payload"]["patchset_id"], json!("RP-1"));
-    assert_eq!(land["payload"]["land_seq"], json!(3));
+    assert_eq!(finish["payload"]["submission_id"], json!("LAND-1"));
+    assert_eq!(finish["payload"]["patchset_id"], json!("RP-1"));
+    assert_eq!(finish["payload"]["land_seq"], json!(3));
 }
 
 #[test]

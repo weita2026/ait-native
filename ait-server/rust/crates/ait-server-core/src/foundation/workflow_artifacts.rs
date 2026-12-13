@@ -25,7 +25,7 @@ mod suites;
 pub use contract::{
     workflow_artifacts_json, WORKFLOW_ARTIFACTS_CONTRACT, WORKFLOW_ARTIFACTS_REFERENCE_MODULE,
 };
-pub use ids::{attestation_id_for_patchset, land_submission_id_for_change};
+pub use ids::{attestation_id_for_patchset, finish_submission_id_for_change};
 pub use patchset::{dedupe_text_values, patchset_changed_paths, requires_code_review_summary};
 pub use policy::{effective_policy_status, policy_status_view};
 pub use release::{

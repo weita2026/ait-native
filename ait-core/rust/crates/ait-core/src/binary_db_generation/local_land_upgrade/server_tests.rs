@@ -392,7 +392,10 @@ fn server_appended_revisions_remap_receipts_links_and_dirty_cursors() {
     admit_local_receipt_upgrade(&f.repo, &f.db, "ait-server").unwrap();
     let bytes = fs::read(f.db.join("change.bin")).unwrap();
     let changes = bytes[4..]
-        .chunks_exact(68)
+        .as_chunks::<68>()
+        .0
+        .iter()
+        .map(|row| row.as_slice())
         .map(|raw| LocalChangeRecord::decode(raw).unwrap())
         .collect::<Vec<_>>();
     assert_eq!(
@@ -423,7 +426,10 @@ fn server_appended_revisions_remap_receipts_links_and_dirty_cursors() {
     let links = fs::read(f.db.join("snapshot_link.bin")).unwrap();
     assert_eq!(
         links[4..]
-            .chunks_exact(22)
+            .as_chunks::<22>()
+            .0
+            .iter()
+            .map(|row| row.as_slice())
             .map(|raw| SnapshotLinkRecord::decode(raw).unwrap().change_plus1)
             .collect::<Vec<_>>(),
         [1, 2, 4, 3]
@@ -619,7 +625,13 @@ fn known_native_format_admits_twenty_tasks_without_repository_or_count_approval(
         assert_eq!(&target_receipts[4..], &receipts[4..]);
         let links = fs::read(f.db.join("snapshot_link.bin")).unwrap();
         assert_eq!(links.len(), 4 + 20 * 22);
-        for (index, raw) in links[4..].chunks_exact(22).enumerate() {
+        for (index, raw) in links[4..]
+            .as_chunks::<22>()
+            .0
+            .iter()
+            .map(|row| row.as_slice())
+            .enumerate()
+        {
             let link = SnapshotLinkRecord::decode(raw).unwrap();
             assert_eq!(
                 (link.task, link.change_plus1, link.snapshot, link.ordinal),

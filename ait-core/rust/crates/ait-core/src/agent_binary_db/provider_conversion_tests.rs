@@ -47,7 +47,12 @@ fn declared_legacy_conversion_preserves_keys_payloads_and_archived_bindings() {
     single_team::assign(&db, 0, &agents[0], 1, "same").unwrap();
     let mut exact = before[0].clone();
     exact[..4].copy_from_slice(&2u32.to_le_bytes());
-    for row in exact[4..].chunks_exact_mut(16) {
+    for row in exact[4..]
+        .as_chunks_mut::<16>()
+        .0
+        .iter_mut()
+        .map(|row| row.as_mut_slice())
+    {
         if row[1] == 3 {
             row[1] = 2;
         }

@@ -65,7 +65,10 @@ fn spawn_queue_summary_fallback_remote() -> (
                 url: url.clone(),
                 body,
             });
-            let payload = if method == "GET"
+            let payload = if method == "GET" && url == "/v1/handshake" {
+                assert!(body_bytes.is_empty());
+                handshake_payload()
+            } else if method == "GET"
                 && url.starts_with("/v1/native/repository-authorities/7/read/queue-summary?")
                 && url.contains("status=active")
             {
@@ -344,7 +347,8 @@ fn spawn_closeout_recovery_remote(
             let handler = thread::Builder::new()
                 .name(format!("closeout-{fixture_seed:#x}"))
                 .spawn(move || {
-                    let response = response_for_closeout_recovery(&method, &url, &body, &request_state);
+                    let response =
+                        response_for_closeout_recovery(&method, &url, &body, &request_state);
                     let _ = request.respond(response);
                 })
                 .unwrap();
@@ -424,9 +428,14 @@ fn handshake_payload() -> JsonValue {
     json!({
         "ready": true,
         "authority_backend": "binary_v0",
+        "repository_identity": "repository_index",
+        "package_version": "1.2.3",
         "contract_version": "ait.agent_server_protocol.v2",
         "supported_async_job_types": ["patchset.ci"],
-        "operational_capabilities": {"review_actor_identity_v1":true},
+        "operational_capabilities": {
+            "contract": ait_core::server_operational::SERVER_OPERATIONAL_CAPABILITY_CONTRACT,
+            "review_actor_identity_v1":true
+        },
         "ci_capabilities": {
             "patchset_run_ci_route": true,
             "repository_pack_storage": {
@@ -646,7 +655,7 @@ fn fake_landing_summary(guard: &FakeRemoteState, selected_patchset_id: &str) -> 
 fn fake_atomic_task_land_response(
     request: &JsonValue,
     replayed: bool,
-    landed_snapshot_id: &str,
+    landed_commit_id: &str,
     state: &FakeRemoteState,
 ) -> JsonValue {
     let patchset_id = state.selected_patchset_id.as_deref().unwrap_or("RT-1/P-01");
@@ -665,13 +674,13 @@ fn fake_atomic_task_land_response(
     let land = json!({"repository_index":7,"task_id":"RT-1","submission_id":"RT-1/L-01",
         "change_id":null,"change_ref":null,"patchset_id":patchset_id,"status":"succeeded",
         "base_snapshot_id":base,"revision_snapshot_id":revision,"target_line":target,"target_line_index":0,
-        "pre_land_target_snapshot_id":state.remote_head_snapshot_id,"landed_snapshot_id":landed_snapshot_id,"mode":mode,
+        "pre_land_target_snapshot_id":state.remote_head_snapshot_id,"landed_snapshot_id":landed_commit_id,"mode":mode,
         "created_at":"2026-10-26T00:00:00Z","updated_at":"2026-10-26T00:00:01Z",
-        "result":{"target_line":target,"line_action":if replayed {"already_landed"} else {"moved"},"landed_snapshot_id":landed_snapshot_id}});
+        "result":{"target_line":target,"line_action":if replayed {"already_finished"} else {"moved"},"landed_snapshot_id":landed_commit_id}});
     json!({"contract":request["contract"],"repo_name":"fixture-ait","repository_index":7,
         "idempotency_key":request["idempotency_key"],"expected_identity":request["expected_identity"],"replayed":replayed,
         "status":"succeeded","task_id":"RT-1","task_status":"completed","change":null,"change_id":null,"change_ref":null,"change_status":null,
-        "patchset_id":patchset_id,"patchset":patchset,"target_line":target,"landed_snapshot_id":landed_snapshot_id,
+        "patchset_id":patchset_id,"patchset":patchset,"target_line":target,"landed_snapshot_id":landed_commit_id,
         "task":{"task_id":"RT-1","status":"completed","current_patchset_id":patchset_id,"successful_land":land},"land":land})
 }
 
@@ -896,8 +905,13 @@ fn response_for(
     let payload = match (method, url) {
         ("GET", "/healthz") | ("GET", "/v1/handshake") => {
             let mut payload = handshake_payload();
-            if state.lock().unwrap().unsupported_review_actor_identity {
+            let state = state.lock().unwrap();
+            if state.unsupported_review_actor_identity {
                 payload["operational_capabilities"] = json!({});
+            }
+            if state.omit_snapshot_dag {
+                payload["ci_capabilities"]["remote_sync_capabilities"]
+                    .as_object_mut().unwrap().remove("snapshot_dag_v2");
             }
             payload
         }
@@ -909,7 +923,12 @@ fn response_for(
             })
         }
         ("GET", "/v1/native/repository-authorities/7") => {
-            repository_payload("fixture-ait")
+            let mut payload = repository_payload("fixture-ait");
+            if state.lock().unwrap().omit_snapshot_dag {
+                payload["ci_capabilities"]["remote_sync_capabilities"]
+                    .as_object_mut().unwrap().remove("snapshot_dag_v2");
+            }
+            payload
         }
         _ if method == "GET"
             && url.starts_with("/v1/native/repository-authorities/7/worker-jobs") =>
@@ -980,15 +999,15 @@ fn response_for(
                 // Another accepted writer moved the target before this atomic boundary.
                 guard.remote_head_snapshot_id = Some(selected_revision_snapshot_id.clone());
             }
-            let landed_snapshot_id = match (guard.remote_head_snapshot_id.as_deref(), guard.selected_patchset_base_snapshot_id.as_deref()) {
+            let landed_commit_id = match (guard.remote_head_snapshot_id.as_deref(), guard.selected_patchset_base_snapshot_id.as_deref()) {
                 (Some(head), Some(base)) if head != base && head != selected_revision_snapshot_id => head.to_string(),
                 _ => selected_revision_snapshot_id,
             };
-            let accepted = fake_atomic_task_land_response(&request, false, &landed_snapshot_id, &guard);
+            let accepted = fake_atomic_task_land_response(&request, false, &landed_commit_id, &guard);
             guard.accepted_atomic = Some(accepted.clone());
             guard.land_submitted = true;
             guard.task_completed = true;
-            guard.remote_head_snapshot_id = Some(landed_snapshot_id);
+            guard.remote_head_snapshot_id = Some(landed_commit_id);
             accepted
         }
         ("GET", "/v1/native/repository-authorities/7/patchsets/RT-1%2FP-01") => {
@@ -1640,7 +1659,7 @@ fn response_for(
         }
         ("POST", "/v1/native/repository-authorities/7/changes/RC-1:submit") => {
             let parsed: JsonValue = parse_json(body);
-            let landed_snapshot_id = {
+            let landed_commit_id = {
                 let mut guard = state.lock().unwrap();
                 if guard.land_submit_base_stale_converged {
                     guard.base_stale_converged_submitted = true;
@@ -1684,7 +1703,7 @@ fn response_for(
                 "result":{
                     "target_line":"main",
                     "line_action":"moved",
-                    "landed_snapshot_id": landed_snapshot_id
+                    "landed_snapshot_id": landed_commit_id
                 }
             })
         }
@@ -1952,7 +1971,7 @@ fn response_for_closeout_recovery(
         ("POST", "/v1/native/repository-authorities/7/task-land") => {
             let request = parse_json(body);
             let guarded = request["contract"].as_str()
-                == Some(ait_core::workflow_expected_identity::GUARDED_TASK_LAND_CONTRACT);
+                == Some(ait_core::workflow_expected_identity::GUARDED_TASK_FINISH_CONTRACT);
             assert!(guarded || request["contract"].as_str() == Some("task-land-atomic/v2"));
             assert!(matches!(
                 request
@@ -2109,10 +2128,27 @@ fn response_for_closeout_recovery(
             let mut response = accepted_response.expect("actual atomic acceptance");
             response["replayed"] = json!(replayed);
             response["idempotency_key"] = request["idempotency_key"].clone();
+            // Corrupt only this reply; the actual stored receipt remains authoritative.
+            match state.lock().unwrap().finish_response_fault {
+                Some(FinishResponseFault::TargetBranch) => {
+                    response["target_line"] = json!("foreign");
+                    response["land"]["target_line"] = json!("foreign");
+                    response["task"]["successful_land"]["target_line"] = json!("foreign");
+                }
+                Some(FinishResponseFault::Mode) => {
+                    let wrong = if response["land"]["mode"] == "direct" { "merge" } else { "direct" };
+                    response["land"]["mode"] = json!(wrong);
+                    response["task"]["successful_land"]["mode"] = json!(wrong);
+                }
+                Some(FinishResponseFault::MissingReplayed) => {
+                    response.as_object_mut().unwrap().remove("replayed");
+                }
+                None => {}
+            }
             json_response(200, &response)
         }
         ("POST", "/v1/native/repository-authorities/7/changes/RC-1:submit") => {
-            let (boundary, response_delay, fixture_seed, landed_snapshot_id) = {
+            let (boundary, response_delay, fixture_seed, landed_commit_id) = {
                 let mut guard = state.lock().unwrap();
                 guard.land_submit_attempts += 1;
                 let boundary = guard.land_boundary;
@@ -2150,7 +2186,7 @@ fn response_for_closeout_recovery(
                     "result":{
                         "target_line":"main",
                         "line_action":"moved",
-                        "landed_snapshot_id": landed_snapshot_id
+                        "landed_snapshot_id": landed_commit_id
                     }
                 }),
             )
@@ -2309,7 +2345,7 @@ fn response_for_closeout_recovery(
         ("GET", "/v1/native/repository-authorities/7/lines/main") => {
             let guard = state.lock().unwrap();
             let submitted = guard.land_submitted;
-            let landed_snapshot_id = guard
+            let landed_commit_id = guard
                 .patchset_revision_snapshot_id
                 .clone()
                 .unwrap_or_else(|| FIXTURE_BASE_SNAPSHOT_ID.to_string());
@@ -2317,13 +2353,13 @@ fn response_for_closeout_recovery(
                 200,
                 &json!({
                     "line_name":"main",
-                    "head_snapshot_id": if submitted { landed_snapshot_id } else { FIXTURE_BASE_SNAPSHOT_ID.to_string() }
+                    "head_snapshot_id": if submitted { landed_commit_id } else { FIXTURE_BASE_SNAPSHOT_ID.to_string() }
                 }),
             )
         }
         ("GET", "/v1/native/repository-authorities/7/lines") => {
             let guard = state.lock().unwrap();
-            let landed_snapshot_id = guard
+            let landed_commit_id = guard
                 .patchset_revision_snapshot_id
                 .clone()
                 .unwrap_or_else(|| FIXTURE_BASE_SNAPSHOT_ID.to_string());
@@ -2333,14 +2369,14 @@ fn response_for_closeout_recovery(
                     {
                         "line_name":"main",
                         "head_snapshot_id": if guard.land_submitted {
-                            landed_snapshot_id.clone()
+                            landed_commit_id.clone()
                         } else {
                             FIXTURE_BASE_SNAPSHOT_ID.to_string()
                         }
                     },
                     {
                         "line_name":"feature/rt-1",
-                        "head_snapshot_id": landed_snapshot_id
+                        "head_snapshot_id": landed_commit_id
                     }
                 ]),
             )

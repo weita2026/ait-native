@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn native_line_binary_db(label: &str) -> FilesystemServerRemoteBinaryDb {
+pub(super) fn native_branch_binary_db(label: &str) -> FilesystemServerRemoteBinaryDb {
     let root = env::temp_dir().join(format!(
         "ait-server-core-native-line-binary-db-{label}-{}",
         std::process::id()
@@ -41,19 +41,19 @@ pub(super) fn native_line_binary_db(label: &str) -> FilesystemServerRemoteBinary
     db
 }
 
-pub(super) fn seed_native_binary_snapshot(db: &FilesystemServerRemoteBinaryDb, snapshot_id: &str) {
-    let snapshots =
+pub(super) fn seed_native_binary_commit(db: &FilesystemServerRemoteBinaryDb, commit_id: &str) {
+    let commits =
         ServerBinaryDbSnapshotStore::<_, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(db.clone());
-    snapshots
+    commits
         .append_snapshot(
-            snapshot_id,
+            commit_id,
             ServerBinarySnapshotRecord {
                 actor_index_plus1: 0,
                 snapshot_meta: 0,
                 history_flags: 0,
                 payload_len: 0,
                 payload_offset: 0,
-                snapshot_hash48: server_snapshot_hash48_from_id(snapshot_id)
+                snapshot_hash48: server_snapshot_hash48_from_id(commit_id)
                     .expect("snapshot id should be canonical"),
                 parent_snapshot_index_plus1: 0,
                 root_tree_pack_index_plus1: 0,
@@ -90,7 +90,7 @@ where
     service
         .create_repository(RepositoryCreateRequest {
             repo_name: "repo-bin".to_string(),
-            default_line: "main".to_string(),
+            default_branch: "main".to_string(),
             policy: json!({}),
             id_namespace_prefix: None,
         })

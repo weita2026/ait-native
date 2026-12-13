@@ -99,13 +99,19 @@ ait-native/
   Published historical receipts keep their original source identifiers.
 - Root `ci/` contains only the reviewed release controls projected from the
   coordinator; they are never overlaid into `ait-core/`.
-- The export contains no Git submodule, operational state, or task worktree. Its
-  sole `.ait-external` source exception is Runner's declared immutable Core
-  dependency at `ait-runner/.ait-external/ait-core`.
+- The export contains no Git submodule, operational state, or task worktree.
+  Runner's declared immutable Core dependency is the sole `.ait-external`
+  source exception when the export needs a separate tree.
 - Only two declared source rewrites are permitted:
   1. `runner-core-path/v1` rewrites `ait-runner/Cargo.toml` to
-     `../ait-core/rust/crates/ait-core` only when source-byte and executable-mode
-     equivalence holds; otherwise Runner retains `.ait-external/ait-core/rust/crates/ait-core`.
+     `../ait-core/rust/crates/ait-core` when the verified repository and commit
+     match and all exported relative paths, bytes, and executable modes are
+     identical. The export contains one Core tree and retains the Runner receipt
+     at `ait-runner/source-cache.evidence.json`. A distinct verified pin or a
+     differing exported tree, including a version overlay, keeps the immutable
+     dependency and its receipt under `ait-runner/.ait-external/ait-core` and
+     preserves the declared Cargo path. The Runner source map records the
+     layout, receipt digest, and dependency inventory digest.
   2. The Python rewrite updates `ait-python/pyproject.toml` to
      `../ait-core/rust/crates/ait-py/Cargo.toml`.
   Any missing, repeated, already-transformed, or undeclared rewrite fails closed.

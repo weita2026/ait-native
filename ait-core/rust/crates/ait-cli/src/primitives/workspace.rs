@@ -1,11 +1,19 @@
 use super::*;
 use crate::runtime::{LocalPlanHeadArtifact, SNAPSHOT_BINARY_DB_WRITE_LAYOUT};
-use ait_core::local_snapshot::{
-    LocalSnapshotBlobReadStore, LocalSnapshotReadStore, LocalSnapshotTreeReadStore,
+use ait_core::commit_store::CommitStore;
+use ait_core::local_commit::{
+    LocalCommitBlobReadStore, LocalCommitReadStore, LocalCommitTreeReadStore,
 };
-use ait_core::snapshot_store::SnapshotStore;
 #[cfg(test)]
 use ait_core::task_workflow_store::get_task_with_task_workflow_task_store;
+
+// Preserve the established public Rust capture entry points.
+pub use commit_create as snapshot_create;
+pub use commit_create_explicit as snapshot_create_explicit;
+pub use commit_create_for_change as snapshot_create_for_change;
+pub use commit_create_for_reference as snapshot_create_for_reference;
+pub use commit_create_for_task as snapshot_create_for_task;
+pub use resume_remote_commit_capture as resume_remote_snapshot_capture;
 
 pub(super) mod remote_capture;
 
@@ -33,7 +41,7 @@ pub(super) fn guard_capture_publication_target_name(
 }
 
 pub(super) fn guard_current_worktree_merge_capture(repo: &RepoRuntime) -> Result<(), String> {
-    let (_, local) = current_worktree_snapshot_binding(repo)?;
+    let (_, local) = current_worktree_commit_binding(repo)?;
     if !local {
         remote_capture::require_merge_capability(repo)?;
     }
@@ -95,7 +103,7 @@ pub(super) fn require_remote_capture_authority(
     Ok(())
 }
 
-fn snapshot_remote_name(repo: &RepoRuntime) -> Result<String, String> {
+fn commit_remote_name(repo: &RepoRuntime) -> Result<String, String> {
     let current = current_worktree_metadata(repo)?
         .ok_or("Remote capture requires its registered Task worktree")?;
     let metadata = load_worktree_metadata(repo, &current.name)?;
@@ -118,23 +126,23 @@ pub(super) fn verify_registered_task_worktree(
     verified_task_scoped_worktree_repo(repo, task, matching[0], "verify remote capture authority")
 }
 
-pub fn snapshot_create(repo: &RepoRuntime, message: Option<&str>) -> Result<JsonValue, String> {
-    let binding = current_worktree_snapshot_binding(repo)?;
-    snapshot_create_with_binding(repo, message, Some(binding))
+pub fn commit_create(repo: &RepoRuntime, message: Option<&str>) -> Result<JsonValue, String> {
+    let binding = current_worktree_commit_binding(repo)?;
+    commit_create_with_binding(repo, message, Some(binding), None)
 }
 
 /// Internal operations without a Change argument continue the exact owned
 /// head, or the Task's sole writable Change. Initial worktree hints are not
 /// evidence that a sibling Change owns the current edits.
-pub(super) fn current_worktree_snapshot_binding(
+pub(super) fn current_worktree_commit_binding(
     repo: &RepoRuntime,
 ) -> Result<(ait_core::workflow_binary_db::SnapshotWorkflowBinding, bool), String> {
     let metadata = current_worktree_metadata(repo)?
-        .ok_or("Snapshot creation requires an active Task worktree")?;
+        .ok_or("Commit creation requires an active Task worktree")?;
     let task_id = metadata
         .bound_task_id
         .as_deref()
-        .ok_or("Snapshot Task binding is missing")?;
+        .ok_or("Commit Task binding is missing")?;
     let namespace = ait_core::workflow_primitives::workflow_origin_namespace_prefix(
         "L",
         Some(&repo.id_namespace_prefix()),
@@ -143,7 +151,7 @@ pub(super) fn current_worktree_snapshot_binding(
     let remote = if local {
         None
     } else {
-        Some(snapshot_remote_name(repo)?)
+        Some(commit_remote_name(repo)?)
     };
     let changes = if local {
         json!(repo
@@ -167,9 +175,9 @@ pub(super) fn current_worktree_snapshot_binding(
         .filter_map(|change| string_field(change, "change_id"))
         .collect::<Vec<_>>();
     if writable.is_empty() {
-        return validated_snapshot_binding(repo, task_id, "");
+        return validated_commit_binding(repo, task_id, "");
     }
-    if let Some(head) = current_line_head_snapshot_id(repo)?.1 {
+    if let Some(head) = current_branch_head_commit_id(repo)?.1 {
         let owners = if local {
             repo.task_store()?
                 .snapshot_ownership_rows(&[head])
@@ -183,17 +191,17 @@ pub(super) fn current_worktree_snapshot_binding(
             .filter_map(|owner| string_field(owner, "change_id"))
             .find(|change_id| writable.contains(change_id))
         {
-            return validated_snapshot_binding(repo, task_id, &change_id);
+            return validated_commit_binding(repo, task_id, &change_id);
         }
     }
     if writable.len() != 1 {
-        return Err(format!("Task {task_id} has no unambiguous writable work record for this Snapshot. Inspect `ait task audit {task_id}` before creating a checkpoint."));
+        return Err(format!("Task {task_id} has no unambiguous writable work record for this Commit. Inspect `ait task audit {task_id}` before creating a checkpoint."));
     }
-    validated_snapshot_binding(repo, task_id, &writable[0])
+    validated_commit_binding(repo, task_id, &writable[0])
 }
 
-pub(crate) fn parse_snapshot_change_reference(change_ref: &str) -> Result<String, String> {
-    let required_reference = "Snapshot creation requires a Task ID.";
+pub(crate) fn parse_commit_change_reference(change_ref: &str) -> Result<String, String> {
+    let required_reference = "Commit creation requires a Task ID.";
     let change_ref = normalized_text(Some(change_ref)).ok_or(required_reference)?;
     let (task_id, change_id) = change_ref.rsplit_once('/').ok_or(required_reference)?;
     if task_id.is_empty() || task_id.contains('/') || !is_short_change_id(change_id) {
@@ -202,30 +210,44 @@ pub(crate) fn parse_snapshot_change_reference(change_ref: &str) -> Result<String
     Ok(change_ref)
 }
 
-pub(crate) fn parse_snapshot_authoring_reference(reference: &str) -> Result<String, String> {
+pub(crate) fn parse_commit_authoring_reference(reference: &str) -> Result<String, String> {
     let reference =
-        normalized_text(Some(reference)).ok_or("Snapshot creation requires a Task ID.")?;
+        normalized_text(Some(reference)).ok_or("Commit creation requires a Task ID.")?;
     if is_task_id(&reference) {
         return Ok(reference);
     }
-    parse_snapshot_change_reference(&reference)
-        .map_err(|_| "Snapshot creation requires a Task ID.".to_string())
+    parse_commit_change_reference(&reference)
+        .map_err(|_| "Commit creation requires a Task ID.".to_string())
 }
 
-pub fn snapshot_create_for_reference(
+pub fn commit_create_for_reference(
     repo: &RepoRuntime,
     reference: &str,
     message: Option<&str>,
 ) -> Result<JsonValue, String> {
-    let reference = parse_snapshot_authoring_reference(reference)?;
+    commit_create_for_reference_with_preflight(repo, reference, message, None)
+}
+
+pub(super) fn commit_create_for_reference_with_preflight(
+    repo: &RepoRuntime,
+    reference: &str,
+    message: Option<&str>,
+    preflight: Option<ait_core::local_commit::CommitCapturePreflight<'_>>,
+) -> Result<JsonValue, String> {
+    let reference = parse_commit_authoring_reference(reference)?;
     if !is_task_id(&reference) {
-        return snapshot_create_for_change(repo, &reference, message);
+        let (task_id, _) = reference
+            .rsplit_once('/')
+            .expect("validated Change reference");
+        let (binding, local) = validated_commit_binding(repo, task_id, &reference)?;
+        return commit_create_with_binding(repo, message, Some((binding, local)), preflight);
     }
-    let metadata = current_worktree_metadata(repo)?
-        .ok_or("Snapshot creation requires an active Task worktree; repository-root authoring is forbidden.")?;
+    let metadata = current_worktree_metadata(repo)?.ok_or(
+        "Commit creation requires an active Task worktree; repository-root authoring is forbidden.",
+    )?;
     if metadata.bound_task_id.as_deref() != Some(reference.as_str()) {
         return Err(format!(
-            "Snapshot expected Task {reference} does not match the current worktree binding."
+            "Commit expected Task {reference} does not match the current worktree binding."
         ));
     }
     let namespace = ait_core::workflow_primitives::workflow_origin_namespace_prefix(
@@ -236,67 +258,68 @@ pub fn snapshot_create_for_reference(
     let remote = if local {
         None
     } else {
-        Some(snapshot_remote_name(repo)?)
+        Some(commit_remote_name(repo)?)
     };
     let rows = change_list(repo, local, remote.as_deref())?;
     let rows = rows.as_array().ok_or("Change inventory must be an array")?;
     let change = select_task_change_reference(rows, &reference, TaskChangeSelection::Author)?
         .unwrap_or_default();
-    snapshot_create_for_task(repo, &reference, &change, message)
+    let (binding, local) = validated_commit_binding(repo, &reference, &change)?;
+    commit_create_with_binding(repo, message, Some((binding, local)), preflight)
 }
 
-pub fn snapshot_create_for_change(
+pub fn commit_create_for_change(
     repo: &RepoRuntime,
     change_ref: &str,
     message: Option<&str>,
 ) -> Result<JsonValue, String> {
-    let change_ref = parse_snapshot_change_reference(change_ref)?;
+    let change_ref = parse_commit_change_reference(change_ref)?;
     let (task_id, _) = change_ref
         .rsplit_once('/')
-        .ok_or("Validated Snapshot Change reference is missing its Task owner")?;
-    snapshot_create_for_task(repo, task_id, &change_ref, message)
+        .ok_or("Validated Commit Change reference is missing its Task owner")?;
+    commit_create_for_task(repo, task_id, &change_ref, message)
 }
 
-pub fn snapshot_create_for_task(
+pub fn commit_create_for_task(
     repo: &RepoRuntime,
     task_id: &str,
     change_id: &str,
     message: Option<&str>,
 ) -> Result<JsonValue, String> {
-    let (binding, local) = validated_snapshot_binding(repo, task_id, change_id)?;
-    snapshot_create_with_binding(repo, message, Some((binding, local)))
+    let (binding, local) = validated_commit_binding(repo, task_id, change_id)?;
+    commit_create_with_binding(repo, message, Some((binding, local)), None)
 }
 
-pub(super) fn current_worktree_snapshot_store(
+pub(super) fn current_worktree_commit_store(
     repo: &RepoRuntime,
 ) -> Result<
-    crate::runtime::RepoBinaryDbLocalSnapshotOperationStore<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>,
+    crate::runtime::RepoBinaryDbLocalCommitOperationStore<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>,
     String,
 > {
     let mut store = repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(
         &repo.workspace_root(),
     )?;
     if current_worktree_metadata(repo)?.is_some() {
-        let (binding, local) = current_worktree_snapshot_binding(repo)?;
+        let (binding, local) = current_worktree_commit_binding(repo)?;
         if local {
             store = store.with_workflow_binding(binding, repo.id_namespace_prefix());
         } else {
             remote_capture::context(repo)?;
-            store = store.with_deferred_line_advance();
+            store = store.with_deferred_branch_advance();
         }
     }
     Ok(store)
 }
 
-pub(super) fn validated_snapshot_binding(
+pub(super) fn validated_commit_binding(
     repo: &RepoRuntime,
     task_id: &str,
     change_id: &str,
 ) -> Result<(ait_core::workflow_binary_db::SnapshotWorkflowBinding, bool), String> {
-    let task_id = normalized_text(Some(task_id)).ok_or("Snapshot Task ID must not be empty")?;
+    let task_id = normalized_text(Some(task_id)).ok_or("Commit Task ID must not be empty")?;
     if let Some((owner, _)) = change_id.split_once('/') {
         if owner != task_id {
-            return Err("Snapshot Change reference belongs to a different Task".to_string());
+            return Err("Commit Change reference belongs to a different Task".to_string());
         }
     }
     let change_id = if change_id.trim().is_empty() {
@@ -305,11 +328,11 @@ pub(super) fn validated_snapshot_binding(
         canonical_change_id(change_id)?
     };
     let metadata = current_worktree_metadata(repo)?.ok_or_else(|| {
-        "Snapshot creation requires an active Task and Change in their bound worktree; repository-root authoring is forbidden, including before the first Task.".to_string()
+        "Commit creation requires an active Task and Change in their bound worktree; repository-root authoring is forbidden, including before the first Task.".to_string()
     })?;
     if metadata.bound_task_id.as_deref() != Some(task_id.as_str()) {
         return Err(format!(
-            "Snapshot expected Task {task_id} does not match the current worktree binding."
+            "Commit expected Task {task_id} does not match the current worktree binding."
         ));
     }
     let bindings = task_scoped_worktree_bindings(repo)?;
@@ -319,7 +342,7 @@ pub(super) fn validated_snapshot_binding(
         .collect::<Vec<_>>();
     if matches.len() != 1 {
         return Err(
-            "Snapshot creation requires exactly one registered worktree for its Task".to_string(),
+            "Commit creation requires exactly one registered worktree for its Task".to_string(),
         );
     }
     let verified =
@@ -330,7 +353,7 @@ pub(super) fn validated_snapshot_binding(
             != canonical_existing_path(&verified.workspace_root(), "registered worktree root")?
         || repo.current_line_name()? != verified.current_line_name()?
     {
-        return Err("Snapshot current workspace, Line, or overlay identity disagrees with its registered Task/Change".to_string());
+        return Err("Commit current workspace, Branch, or overlay identity disagrees with its registered Task/Change".to_string());
     }
     let namespace = ait_core::workflow_primitives::workflow_origin_namespace_prefix(
         "L",
@@ -340,7 +363,7 @@ pub(super) fn validated_snapshot_binding(
     let remote_name = if local {
         None
     } else {
-        Some(snapshot_remote_name(repo)?)
+        Some(commit_remote_name(repo)?)
     };
     if local {
         repo.task_store()?
@@ -369,7 +392,7 @@ pub(super) fn validated_snapshot_binding(
     if string_field(&task, "task_id").as_deref() != Some(task_id.as_str())
         || string_field(&task, "status").as_deref() != Some("active")
     {
-        return Err("Snapshot creation requires the exact active Task; completed or canceled Tasks cannot author".to_string());
+        return Err("Commit creation requires the exact active Task; completed or canceled Tasks cannot author".to_string());
     }
     if let Some(change) = change.as_ref() {
         if string_field(change, "change_id").as_deref() != Some(change_id.as_str())
@@ -380,7 +403,7 @@ pub(super) fn validated_snapshot_binding(
             )
         {
             return Err(
-                "Snapshot creation requires a writable Change belonging to the expected Task"
+                "Commit creation requires a writable Change belonging to the expected Task"
                     .to_string(),
             );
         }
@@ -402,32 +425,45 @@ pub(super) fn validated_snapshot_binding(
 /// Reserved for callers that already own the authoring boundary (fixtures and
 /// internal orchestration); the public command path stays fail-closed.
 #[cfg(test)]
-pub(in crate::primitives) fn snapshot_create_in_current_workspace(
+pub(in crate::primitives) fn commit_create_in_current_workspace(
     repo: &RepoRuntime,
     message: Option<&str>,
 ) -> Result<JsonValue, String> {
-    snapshot_create_with_binding(repo, message, None)
+    commit_create_with_binding(repo, message, None, None)
 }
 
-fn snapshot_create_with_binding(
+fn guard_commit_creation(repo: &RepoRuntime) -> Result<(), String> {
+    if let Some(metadata) = current_worktree_metadata(repo)? {
+        if metadata.rebase_state == "conflicted" {
+            return Err(format!(
+                "Worktree {} has a conflicted rebase. Run `ait worktree rebase --continue` or `ait worktree rebase --abort` before creating a commit.",
+                metadata.name
+            ));
+        }
+    }
+    guard_no_active_line_merge(repo, None, "creating a Commit")
+}
+
+fn commit_create_with_binding(
     repo: &RepoRuntime,
     message: Option<&str>,
     binding: Option<(ait_core::workflow_binary_db::SnapshotWorkflowBinding, bool)>,
+    preflight: Option<ait_core::local_commit::CommitCapturePreflight<'_>>,
 ) -> Result<JsonValue, String> {
     let mut target_binding = binding
         .as_ref()
         .filter(|(_, local)| *local)
         .map(|(binding, _)| local_task_target_binding(repo, &binding.task_id))
         .transpose()?;
-    guard_no_active_line_merge(repo, None, "creating a Snapshot")?;
+    guard_commit_creation(repo)?;
     guard_no_planning_only_artifact_drift(repo, "ait commit")?;
     let workspace_root = repo.workspace_root();
     let line_name = repo.current_line_name()?;
-    let expected_head = local_line_head_snapshot_id(repo, &line_name)?;
+    let expected_head = local_branch_head_commit_id(repo, &line_name)?;
     let mut snapshot_store =
         repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&workspace_root)?;
     let mut remote = if binding.as_ref().is_some_and(|(_, local)| !local) {
-        snapshot_store = snapshot_store.with_deferred_line_advance();
+        snapshot_store = snapshot_store.with_deferred_branch_advance();
         Some(remote_capture::context(repo)?)
     } else {
         None
@@ -436,11 +472,12 @@ fn snapshot_create_with_binding(
         snapshot_store =
             snapshot_store.with_workflow_binding(binding.clone(), repo.id_namespace_prefix());
     }
-    let mut snapshot = snapshot_store.create_snapshot(
+    let mut snapshot = snapshot_store.create_commit_with_preflight(
         &repo.repo_name(),
         &line_name,
         message,
         repo.is_worktree(),
+        preflight,
     )?;
     if let Some((binding, _)) = binding {
         if let Some(context) = remote.as_mut() {
@@ -448,7 +485,7 @@ fn snapshot_create_with_binding(
                 remote_capture::remember_head(repo, &snapshot, expected_head.as_deref(), &binding)?;
             }
             let receipt = remote_capture::commit(repo, context, &snapshot, &binding)?;
-            advance_remote_snapshot_head(repo, &snapshot)?;
+            advance_remote_commit_head(repo, &snapshot)?;
             snapshot["capture_binding"] = receipt;
         }
         if let Some(output) = snapshot.as_object_mut() {
@@ -471,7 +508,7 @@ fn snapshot_create_with_binding(
     Ok(snapshot)
 }
 
-fn advance_remote_snapshot_head(repo: &RepoRuntime, snapshot: &JsonValue) -> Result<(), String> {
+fn advance_remote_commit_head(repo: &RepoRuntime, snapshot: &JsonValue) -> Result<(), String> {
     let id = required_string_field(snapshot, "snapshot_id")?;
     let line = required_string_field(snapshot, "line_name")?;
     let store = repo.line_store()?;
@@ -491,14 +528,14 @@ fn advance_remote_snapshot_head(repo: &RepoRuntime, snapshot: &JsonValue) -> Res
 }
 
 /// Resume only an existing server-acknowledged capture; never create/backfill ownership.
-pub fn resume_remote_snapshot_capture(
+pub fn resume_remote_commit_capture(
     repo: &RepoRuntime,
     reference: &str,
     id: &str,
 ) -> Result<JsonValue, String> {
-    let reference = parse_snapshot_authoring_reference(reference)?;
+    let reference = parse_commit_authoring_reference(reference)?;
     let (task_id, change_ref) = if is_task_id(&reference) {
-        let rows = change_list(repo, false, Some(&snapshot_remote_name(repo)?))?;
+        let rows = change_list(repo, false, Some(&commit_remote_name(repo)?))?;
         let selected = select_task_change_reference(
             rows.as_array().ok_or("Change inventory must be an array")?,
             &reference,
@@ -514,23 +551,23 @@ pub fn resume_remote_snapshot_capture(
             .to_string();
         (task, reference)
     };
-    let (binding, local) = validated_snapshot_binding(repo, &task_id, &change_ref)?;
+    let (binding, local) = validated_commit_binding(repo, &task_id, &change_ref)?;
     if local {
-        return Err("Snapshot capture resume requires a remote Task".to_string());
+        return Err("Commit capture resume requires a remote Task".to_string());
     }
     let mut context = remote_capture::context(repo)?;
     remote_capture::verify_existing(repo, &mut context, id, &binding)?;
     let mut snapshot = repo
         .local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&repo.workspace_root())?
         .get_snapshot(id)?;
-    let pending_merge = super::line_merge::validate_resumed_line_merge_capture(repo, id)?;
-    advance_remote_snapshot_head(repo, &snapshot)?;
+    let pending_merge = super::branch_merge::validate_resumed_line_merge_capture(repo, id)?;
+    advance_remote_commit_head(repo, &snapshot)?;
     repo.set_worktree_materialized_snapshot(Some(id))
         .map_err(|e| {
             format!("SNAPSHOT_CAPTURE_PARTIAL: remote {id} committed; cursor update failed: {e}")
         })?;
     if let Some(name) = pending_merge {
-        super::line_merge::clear_line_merge_state(repo, &name).map_err(|e| {
+        super::branch_merge::clear_line_merge_state(repo, &name).map_err(|e| {
             format!("SNAPSHOT_CAPTURE_PARTIAL: remote {id} committed; merge closeout failed: {e}")
         })?;
     }
@@ -541,36 +578,36 @@ pub fn resume_remote_snapshot_capture(
     Ok(snapshot)
 }
 
-pub(super) fn finalize_current_worktree_snapshot_capture(
+pub(super) fn finalize_current_worktree_commit_capture(
     repo: &RepoRuntime,
     snapshot: &JsonValue,
 ) -> Result<(), String> {
-    let (binding, local) = current_worktree_snapshot_binding(repo)?;
+    let (binding, local) = current_worktree_commit_binding(repo)?;
     if !local {
         let mut context = remote_capture::context(repo)?;
-        let expected = local_line_head_snapshot_id(repo, &binding.line_name)?;
+        let expected = local_branch_head_commit_id(repo, &binding.line_name)?;
         if snapshot["newly_created"].as_bool() == Some(true) {
             remote_capture::remember_head(repo, snapshot, expected.as_deref(), &binding)?;
         }
         remote_capture::commit(repo, &mut context, snapshot, &binding)?;
-        advance_remote_snapshot_head(repo, snapshot)?;
+        advance_remote_commit_head(repo, snapshot)?;
         remote_capture::clear_pending(repo)?;
     }
     Ok(())
 }
 
-pub(super) fn create_remote_snapshot_with_parent(
+pub(super) fn create_remote_commit_with_parent(
     repo: &RepoRuntime,
     message: &str,
     parent: &str,
     allow_unchanged_tree: bool,
 ) -> Result<JsonValue, String> {
-    let (binding, local) = current_worktree_snapshot_binding(repo)?;
+    let (binding, local) = current_worktree_commit_binding(repo)?;
     if local {
         return Err("Remote capture requires a remote Task".to_string());
     }
     let mut context = remote_capture::context(repo)?;
-    let expected = local_line_head_snapshot_id(repo, &binding.line_name)?;
+    let expected = local_branch_head_commit_id(repo, &binding.line_name)?;
     let content = repo
         .binary_db_stores::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>()
         .content_for_root(repo.workspace_root());
@@ -580,7 +617,7 @@ pub(super) fn create_remote_snapshot_with_parent(
         &[parent.to_string()],
         Some(message),
         repo.is_worktree(),
-        ait_core::local_snapshot::SnapshotAuthoringOptions {
+        ait_core::local_commit::CommitAuthoringOptions {
             allow_unchanged_tree,
         },
         None,
@@ -605,7 +642,7 @@ pub(super) fn create_remote_snapshot_with_parent(
             &[parent.to_string()],
             Some(&retry_message),
             repo.is_worktree(),
-            ait_core::local_snapshot::SnapshotAuthoringOptions {
+            ait_core::local_commit::CommitAuthoringOptions {
                 allow_unchanged_tree,
             },
             None,
@@ -615,7 +652,7 @@ pub(super) fn create_remote_snapshot_with_parent(
         remote_capture::remember_head(repo, &snapshot, expected.as_deref(), &binding)?;
     }
     snapshot["capture_binding"] = remote_capture::commit(repo, &mut context, &snapshot, &binding)?;
-    advance_remote_snapshot_head(repo, &snapshot)?;
+    advance_remote_commit_head(repo, &snapshot)?;
     // The rebase caller owns its cursor and metadata closeout.
     remote_capture::clear_pending(repo)?;
     Ok(snapshot)
@@ -625,7 +662,7 @@ pub(super) fn create_remote_snapshot_with_parent(
     clippy::too_many_arguments,
     reason = "arguments mirror the explicit snapshot creation command contract"
 )]
-pub fn snapshot_create_explicit(
+pub fn commit_create_explicit(
     repo: &RepoRuntime,
     repo_name: &str,
     line_name: &str,
@@ -635,19 +672,19 @@ pub fn snapshot_create_explicit(
     touch_line: bool,
     record_workflow_metadata: bool,
 ) -> Result<JsonValue, String> {
-    let (binding, local) = current_worktree_snapshot_binding(repo)?;
+    let (binding, local) = current_worktree_commit_binding(repo)?;
     if repo_name != repo.repo_name() || line_name != binding.line_name {
         return Err(
-            "Explicit Snapshot repository or Line differs from its Task worktree".to_string(),
+            "Explicit Commit repository or Branch differs from its Task worktree".to_string(),
         );
     }
-    guard_no_active_line_merge(repo, None, "creating a Snapshot")?;
+    guard_commit_creation(repo)?;
     guard_no_planning_only_artifact_drift(repo, "ait commit")?;
     let workspace_root = repo.workspace_root();
     let line_name =
         normalized_text(Some(line_name)).ok_or_else(|| "line_name is required".to_string())?;
-    let previous_head_snapshot_id = local_line_head_snapshot_id(repo, &line_name)?;
-    let previous_line_updated_at = local_line_updated_at(repo, &line_name)?;
+    let previous_head_snapshot_id = local_branch_head_commit_id(repo, &line_name)?;
+    let previous_line_updated_at = local_branch_updated_at(repo, &line_name)?;
     let parent_snapshot_id = normalized_text(parent_snapshot_id);
     if !local {
         let mut context = remote_capture::context(repo)?;
@@ -664,7 +701,7 @@ pub fn snapshot_create_explicit(
             &parents,
             message,
             repo.is_worktree(),
-            ait_core::local_snapshot::SnapshotAuthoringOptions::default(),
+            ait_core::local_commit::CommitAuthoringOptions::default(),
             None,
         )?;
         let id = required_string_field(&snapshot, "snapshot_id")?;
@@ -679,10 +716,10 @@ pub fn snapshot_create_explicit(
         snapshot["capture_binding"] =
             remote_capture::commit(repo, &mut context, &snapshot, &binding)?;
         if update_line_ref {
-            advance_remote_snapshot_head(repo, &snapshot)?;
+            advance_remote_commit_head(repo, &snapshot)?;
         }
         if !touch_line {
-            restore_local_line_updated_at(repo, &line_name, previous_line_updated_at.as_deref())?;
+            restore_local_branch_updated_at(repo, &line_name, previous_line_updated_at.as_deref())?;
         }
         if record_workflow_metadata {
             repo.set_worktree_materialized_snapshot(Some(&id))
@@ -699,15 +736,16 @@ pub fn snapshot_create_explicit(
         snapshot_store = snapshot_store.with_workflow_binding(binding, repo.id_namespace_prefix());
     }
     if let Some(parent_snapshot_id) = parent_snapshot_id.as_deref() {
-        set_local_line_head(repo, &line_name, Some(parent_snapshot_id))?;
+        set_local_branch_head(repo, &line_name, Some(parent_snapshot_id))?;
     }
     let snapshot = snapshot_store
         .create_snapshot(repo_name, &line_name, message, repo.is_worktree())
         .inspect_err(|_| {
             if parent_snapshot_id.is_some() {
-                let _ = set_local_line_head(repo, &line_name, previous_head_snapshot_id.as_deref());
+                let _ =
+                    set_local_branch_head(repo, &line_name, previous_head_snapshot_id.as_deref());
                 if !touch_line {
-                    let _ = restore_local_line_updated_at(
+                    let _ = restore_local_branch_updated_at(
                         repo,
                         &line_name,
                         previous_line_updated_at.as_deref(),
@@ -717,10 +755,10 @@ pub fn snapshot_create_explicit(
         })?;
     let snapshot_id = string_field(&snapshot, "snapshot_id");
     if !update_line_ref {
-        set_local_line_head(repo, &line_name, previous_head_snapshot_id.as_deref())?;
+        set_local_branch_head(repo, &line_name, previous_head_snapshot_id.as_deref())?;
     }
     if !touch_line {
-        restore_local_line_updated_at(repo, &line_name, previous_line_updated_at.as_deref())?;
+        restore_local_branch_updated_at(repo, &line_name, previous_line_updated_at.as_deref())?;
     }
     if record_workflow_metadata {
         repo.set_worktree_materialized_snapshot(snapshot_id.as_deref())?;
@@ -815,7 +853,7 @@ pub(super) fn guard_current_worktree_retarget(
         .unwrap_or_else(|| base_line.to_string());
     let target_base_snapshot_id = match normalized_text(authoritative_target_base_snapshot_id) {
         Some(snapshot_id) => Some(snapshot_id),
-        None => local_line_head_snapshot_id(repo, &target_base_line)?,
+        None => local_branch_head_commit_id(repo, &target_base_line)?,
     };
     let fork_snapshot_id = match metadata.fork_snapshot_id.clone() {
         Some(value) => Some(value),
@@ -824,12 +862,12 @@ pub(super) fn guard_current_worktree_retarget(
                 Some(value) => Some(value.to_string()),
                 None => {
                     let current_line_name = repo.current_line_name()?;
-                    local_line_head_snapshot_id(repo, &current_line_name)?
+                    local_branch_head_commit_id(repo, &current_line_name)?
                 }
             };
             match revision_snapshot_id {
                 Some(value) => {
-                    latest_common_snapshot(repo, &value, target_base_snapshot_id.as_deref())?
+                    latest_common_commit(repo, &value, target_base_snapshot_id.as_deref())?
                 }
                 None => None,
             }
@@ -855,7 +893,7 @@ pub(super) fn guard_patchset_revision_scope(
     _line_name: &str,
     remote_name: &str,
 ) -> Result<(), String> {
-    let lineage_snapshot_ids = local_snapshot_chain_segment(
+    let lineage_snapshot_ids = local_commit_chain_segment(
         repo,
         base_snapshot_id,
         revision_snapshot_id,
@@ -879,7 +917,7 @@ pub(super) fn guard_patchset_revision_scope(
         })
         .ok_or("Publication requires an exact Task owner")?;
     let ownership_rows = if expected_task_id.starts_with('R') {
-        resolved_remote_snapshot_ownership_rows(repo, &lineage_snapshot_ids, Some(remote_name))?
+        resolved_remote_commit_ownership_rows(repo, &lineage_snapshot_ids, Some(remote_name))?
     } else {
         snapshot_ownership_rows(repo, &lineage_snapshot_ids)?
     };
@@ -901,10 +939,10 @@ pub(super) fn guard_patchset_revision_scope(
         let owner_task_id = string_field(ownership, "task_id");
         let immutable = snapshots
             .snapshot_by_id(snapshot_id)?
-            .ok_or("Publication Snapshot is missing")?;
+            .ok_or("Publication Commit is missing")?;
         if ownership["line_name"].as_str() != Some(immutable.line_name.as_str()) {
             ownership_issues.push(format!(
-                "{snapshot_id} (authoring Line differs from immutable content)"
+                "{snapshot_id} (authoring Branch differs from immutable content)"
             ));
             continue;
         }
@@ -915,7 +953,7 @@ pub(super) fn guard_patchset_revision_scope(
                     != Some("durable_remote_snapshot_binding"))
         {
             ownership_issues.push(format!(
-                "{snapshot_id} (missing exact durable Task/Change/immutable-Line ownership)"
+                "{snapshot_id} (missing exact durable Task/Change/immutable-Branch ownership)"
             ));
             continue;
         }
@@ -937,7 +975,7 @@ pub(super) fn guard_patchset_revision_scope(
         .collect::<Vec<_>>()
         .join(", ");
     Err(format!(
-        "Current Line head `{revision_snapshot_id}` includes Snapshots that are not owned by bound Task `{expected_task_id}` between base `{base_snapshot_id}` and the current head: {issue_sample}. Restore or reopen the correct Task worktree before publishing Change `{change_id}`."
+        "Current Branch head `{revision_snapshot_id}` includes Commits that are not owned by bound Task `{expected_task_id}` between base `{base_snapshot_id}` and the current head: {issue_sample}. Restore or reopen the correct Task worktree before publishing Change `{change_id}`."
     ))
 }
 
@@ -954,7 +992,7 @@ pub(super) fn ensure_patchset_not_empty(
     ))
 }
 
-pub(super) fn local_snapshot_chain_segment(
+pub(super) fn local_commit_chain_segment(
     repo: &RepoRuntime,
     base_snapshot_id: &str,
     revision_snapshot_id: &str,
@@ -964,24 +1002,24 @@ pub(super) fn local_snapshot_chain_segment(
         return Ok(Vec::new());
     }
     let store = snapshot_store(repo)?;
-    let revision_lineage = snapshot_ancestor_closure(
+    let revision_lineage = commit_ancestor_closure(
         &store,
         &[revision_snapshot_id.to_string()],
         &BTreeSet::new(),
-        SnapshotParentMode::AllParents,
-        SnapshotDagLimits::default(),
+        CommitParentMode::AllParents,
+        CommitDagLimits::default(),
     )?;
     if !revision_lineage.contains(base_snapshot_id) {
         return Err(format!(
             "Current branch head `{revision_snapshot_id}` does not descend from selected base `{base_snapshot_id}`. Rebase, restore, or retarget the bound worktree before running `ait {command_name}`."
         ));
     }
-    let base_lineage = snapshot_ancestor_closure(
+    let base_lineage = commit_ancestor_closure(
         &store,
         &[base_snapshot_id.to_string()],
         &BTreeSet::new(),
-        SnapshotParentMode::AllParents,
-        SnapshotDagLimits::default(),
+        CommitParentMode::AllParents,
+        CommitDagLimits::default(),
     )?
     .parent_snapshot_ids
     .into_keys()
@@ -993,7 +1031,7 @@ pub(super) fn local_snapshot_chain_segment(
         .collect())
 }
 
-pub(super) fn latest_common_snapshot(
+pub(super) fn latest_common_commit(
     repo: &RepoRuntime,
     left_snapshot_id: &str,
     right_snapshot_id: Option<&str>,
@@ -1002,35 +1040,35 @@ pub(super) fn latest_common_snapshot(
         return Ok(None);
     };
     let store = snapshot_store(repo)?;
-    Ok(snapshot_merge_bases(
+    Ok(commit_merge_bases(
         &store,
         left_snapshot_id,
         right_snapshot_id,
-        SnapshotDagLimits::default(),
+        CommitDagLimits::default(),
     )?
     .into_iter()
     .next())
 }
 
-pub(super) fn local_line_head_snapshot_id(
+pub(super) fn local_branch_head_commit_id(
     repo: &RepoRuntime,
     line_name: &str,
 ) -> Result<Option<String>, String> {
-    match local_line_row(repo, line_name) {
+    match local_branch_row(repo, line_name) {
         Ok(line) => Ok(string_field(&line, "head_snapshot_id")),
         Err(err) if err.contains("Unknown line") => Ok(None),
         Err(err) => Err(err),
     }
 }
 
-pub(super) fn local_line_row(repo: &RepoRuntime, line_name: &str) -> Result<JsonValue, String> {
+pub(super) fn local_branch_row(repo: &RepoRuntime, line_name: &str) -> Result<JsonValue, String> {
     let workspace_root = repo.workspace_root();
     let store =
         repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&workspace_root)?;
     store.get_line(line_name)
 }
 
-pub(super) fn local_line_updated_at(
+pub(super) fn local_branch_updated_at(
     repo: &RepoRuntime,
     line_name: &str,
 ) -> Result<Option<String>, String> {
@@ -1039,7 +1077,7 @@ pub(super) fn local_line_updated_at(
         .line_updated_at(line_name)
 }
 
-pub(super) fn restore_local_line_updated_at(
+pub(super) fn restore_local_branch_updated_at(
     repo: &RepoRuntime,
     line_name: &str,
     updated_at: Option<&str>,
@@ -1049,7 +1087,7 @@ pub(super) fn restore_local_line_updated_at(
         .set_line_updated_at(line_name, updated_at)
 }
 
-fn snapshot_store(repo: &RepoRuntime) -> Result<impl SnapshotStore, String> {
+fn snapshot_store(repo: &RepoRuntime) -> Result<impl CommitStore, String> {
     let workspace_root = repo.workspace_root();
     repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&workspace_root)
 }
@@ -1104,17 +1142,7 @@ pub(super) fn worktree_metadata_from_payload(
         fork_snapshot_id: string_field(payload, "fork_snapshot_id"),
         target_base_line: string_field(payload, "target_base_line"),
         rebase_state: string_field(payload, "rebase_state").unwrap_or_else(|| "idle".to_string()),
-        rebase_conflict_paths: payload
-            .get("rebase_conflict_paths")
-            .and_then(JsonValue::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(JsonValue::as_str)
-                    .filter_map(|value| normalized_text(Some(value)))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default(),
+        rebase_conflict_paths: json_path_list(payload.get("rebase_conflict_paths")),
     }
 }
 
@@ -1161,7 +1189,7 @@ pub(super) fn bound_task_worktree_retarget_error(
             metadata.name, sample, operation
         )));
     }
-    let target_base_snapshot_id = local_line_head_snapshot_id(repo, &target_base_line)?;
+    let target_base_snapshot_id = local_branch_head_commit_id(repo, &target_base_line)?;
     if let (Some(fork_snapshot_id), Some(target_base_snapshot_id)) =
         (metadata.fork_snapshot_id.clone(), target_base_snapshot_id)
     {
@@ -1591,7 +1619,7 @@ fn guard_repo_root_control_surface_clean(
         return Ok(());
     }
     let status = workflow_workspace_status(repo, None, None)?;
-    let changed_paths = json_string_list(status.get("changed_paths"));
+    let changed_paths = json_path_list(status.get("changed_paths"));
     if changed_paths.is_empty() {
         return Ok(());
     }
@@ -1662,7 +1690,7 @@ fn verified_task_scoped_worktree_repo(
         .and_then(|value| normalized_text(Some(value)))
         .ok_or_else(|| {
             format!(
-                "Refusing to route `{operation}` because worktree `{}` has no registered Line.",
+                "Refusing to route `{operation}` because worktree `{}` has no registered Branch.",
                 binding.registry_name
             )
         })?;
@@ -1720,7 +1748,7 @@ fn verified_task_scoped_worktree_repo(
         || binding.metadata.bound_task_id.as_deref() != Some(task_id)
     {
         return Err(format!(
-            "Refusing to route `{operation}` because worktree `{}` no longer exactly matches its registered Task, path, Repository, or Line binding.",
+            "Refusing to route `{operation}` because worktree `{}` no longer exactly matches its registered Task, path, Repository, or Branch binding.",
             binding.registry_name
         ));
     }
@@ -2414,7 +2442,7 @@ pub(crate) fn snapshot_ownership_rows(
     Ok(durable)
 }
 
-pub(super) fn filtered_snapshot_tree_delta(
+pub(super) fn filtered_commit_tree_delta(
     repo: &RepoRuntime,
     old_snapshot_id: Option<&str>,
     new_snapshot_id: Option<&str>,
@@ -2432,13 +2460,6 @@ pub(super) fn filtered_snapshot_tree_delta(
         if path_is_projected_out_for_workspace(&workspace_root_text, &path, repo.is_worktree()) {
             continue;
         }
-        if ignore_matcher
-            .as_ref()
-            .map(|matcher| workspace_relative_path_is_ignored_with_matcher(&path, matcher))
-            .unwrap_or(false)
-        {
-            continue;
-        }
         if path == WORKTREE_CARGO_CONFIG_RELATIVE_PATH {
             let row_snapshot_id = if status == "deleted" {
                 old_snapshot_id
@@ -2451,7 +2472,7 @@ pub(super) fn filtered_snapshot_tree_delta(
             let Some(row) = store.snapshot_tree_path_row(row_snapshot_id, &path)? else {
                 continue;
             };
-            if !snapshot_row_visible(repo, &row, ignore_matcher.as_ref())? {
+            if !commit_row_visible(repo, &row, ignore_matcher.as_ref())? {
                 continue;
             }
         }
@@ -2461,12 +2482,12 @@ pub(super) fn filtered_snapshot_tree_delta(
     Ok((affected_paths, status_by_path))
 }
 
-pub(super) fn read_snapshot_blob_text(repo: &RepoRuntime, blob_id: &str) -> Result<String, String> {
-    let bytes = read_selected_snapshot_blob_bytes(repo, blob_id)?;
+pub(super) fn read_commit_blob_text(repo: &RepoRuntime, blob_id: &str) -> Result<String, String> {
+    let bytes = read_selected_commit_blob_bytes(repo, blob_id)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-pub(super) fn read_selected_snapshot_blob_bytes(
+pub(super) fn read_selected_commit_blob_bytes(
     repo: &RepoRuntime,
     blob_id: &str,
 ) -> Result<Vec<u8>, String> {
@@ -2476,7 +2497,7 @@ pub(super) fn read_selected_snapshot_blob_bytes(
     snapshot_store.read_blob_bytes(blob_id)
 }
 
-pub(super) fn read_selected_snapshot_blob_bytes_batch(
+pub(super) fn read_selected_commit_blob_bytes_batch(
     repo: &RepoRuntime,
     blob_ids: &[String],
 ) -> Result<BTreeMap<String, Vec<u8>>, String> {
@@ -2486,7 +2507,7 @@ pub(super) fn read_selected_snapshot_blob_bytes_batch(
     snapshot_store.read_blob_bytes_batch(blob_ids)
 }
 
-pub(super) fn current_line_head_snapshot_id(
+pub(super) fn current_branch_head_commit_id(
     repo: &RepoRuntime,
 ) -> Result<(String, Option<String>), String> {
     let current_line_name = repo.current_line_name()?;
@@ -2500,12 +2521,12 @@ pub(super) fn current_line_head_snapshot_id(
     ))
 }
 
-pub(super) fn require_current_line_head_snapshot(
+pub(super) fn require_current_branch_head_commit(
     repo: &RepoRuntime,
     expected_snapshot_id: &str,
     command_name: &str,
 ) -> Result<(String, String), String> {
-    let (current_line_name, current_head_snapshot_id) = current_line_head_snapshot_id(repo)?;
+    let (current_line_name, current_head_snapshot_id) = current_branch_head_commit_id(repo)?;
     let Some(current_head_snapshot_id) = current_head_snapshot_id else {
         return Err(format!(
             "Current branch {current_line_name} has no head snapshot to revert from."
@@ -2519,12 +2540,12 @@ pub(super) fn require_current_line_head_snapshot(
     Ok((current_line_name, current_head_snapshot_id))
 }
 
-pub(super) fn require_current_line_target(
+pub(super) fn require_current_branch_target(
     repo: &RepoRuntime,
     onto_line: &str,
     command_name: &str,
 ) -> Result<(String, Option<String>), String> {
-    let (current_line_name, current_head_snapshot_id) = current_line_head_snapshot_id(repo)?;
+    let (current_line_name, current_head_snapshot_id) = current_branch_head_commit_id(repo)?;
     if current_line_name != onto_line {
         return Err(format!(
             "`{command_name}` currently replays only onto the current branch workspace. Current branch is {current_line_name}, not {onto_line}."
@@ -2587,8 +2608,8 @@ pub(super) fn apply_workspace_replay_range(
     dry_run: bool,
 ) -> Result<JsonValue, String> {
     let snapshot_rules_text =
-        snapshot_rules_state_from_snapshot_id(repo, Some(source_head_snapshot_id))?.text;
-    let (affected_paths, delta_status_by_path) = filtered_snapshot_tree_delta(
+        commit_rules_state_from_commit_id(repo, Some(source_head_snapshot_id))?.text;
+    let (affected_paths, delta_status_by_path) = filtered_commit_tree_delta(
         repo,
         Some(source_base_snapshot_id),
         Some(source_head_snapshot_id),
@@ -2598,19 +2619,19 @@ pub(super) fn apply_workspace_replay_range(
     let dirty =
         workspace_delta_payload(repo, baseline_snapshot_id, snapshot_rules_text.as_deref())?;
     let workspace_files = workspace_state(repo, effective_ignore_rules.as_deref())?;
-    let source_head_entries = filtered_snapshot_path_rows(
+    let source_head_entries = filtered_commit_path_rows(
         repo,
         Some(source_head_snapshot_id),
         &affected_paths,
         snapshot_rules_text.as_deref(),
     )?;
-    let source_base_entries = filtered_snapshot_path_rows(
+    let source_base_entries = filtered_commit_path_rows(
         repo,
         Some(source_base_snapshot_id),
         &affected_paths,
         snapshot_rules_text.as_deref(),
     )?;
-    let dirty_changed_paths = json_string_list(dirty.get("changed_paths"));
+    let dirty_changed_paths = json_path_list(dirty.get("changed_paths"));
     let requested_set = affected_paths.iter().cloned().collect::<BTreeSet<_>>();
     let dirty_selected_paths = dirty_changed_paths
         .iter()
@@ -2643,8 +2664,8 @@ pub(super) fn apply_workspace_replay_range(
             conflicts.insert(rel.clone(), "path_type".to_string());
             continue;
         }
-        let decode = |value: &JsonValue| -> Result<SnapshotFileRow, String> {
-            Ok(SnapshotFileRow {
+        let decode = |value: &JsonValue| -> Result<CommitFileRow, String> {
+            Ok(CommitFileRow {
                 path: rel.clone(),
                 blob_id: required_string_field(value, "blob_id")?,
                 sha256: required_string_field(value, "sha256")?,
@@ -2652,7 +2673,7 @@ pub(super) fn apply_workspace_replay_range(
                 size_bytes: value
                     .get("size_bytes")
                     .and_then(JsonValue::as_i64)
-                    .ok_or_else(|| format!("Snapshot file {rel} is missing its size"))?,
+                    .ok_or_else(|| format!("Commit file {rel} is missing its size"))?,
             })
         };
         let base = source_base_entries.get(rel).map(decode).transpose()?;
@@ -2668,7 +2689,7 @@ pub(super) fn apply_workspace_replay_range(
                 .find(|row| row.sha256 == state.sha256)
                 .map(|row| row.blob_id.clone())
                 .unwrap_or_else(|| format!("workspace:{}", state.sha256));
-            SnapshotFileRow {
+            CommitFileRow {
                 path: rel.clone(),
                 blob_id,
                 sha256: state.sha256.clone(),
@@ -2676,18 +2697,18 @@ pub(super) fn apply_workspace_replay_range(
                 size_bytes: current_bytes.as_ref().map_or(0, |bytes| bytes.len() as i64),
             }
         });
-        let read = |row: &SnapshotFileRow| {
+        let read = |row: &CommitFileRow| {
             if target
                 .as_ref()
                 .is_some_and(|target| target.blob_id == row.blob_id)
             {
                 Ok(current_bytes.clone().unwrap_or_default())
             } else {
-                read_selected_snapshot_blob_bytes(repo, &row.blob_id)
+                read_selected_commit_blob_bytes(repo, &row.blob_id)
             }
         };
-        use super::line_merge::MergePathAction;
-        let action = super::line_merge::classify_merge_path_with_reader(
+        use super::branch_merge::MergePathAction;
+        let action = super::branch_merge::classify_merge_path_with_reader(
             base.as_ref(),
             target.as_ref(),
             source.as_ref(),
@@ -2792,7 +2813,7 @@ pub(super) fn apply_workspace_replay_range(
     }
     for rel in sort_paths(write_paths.clone()) {
         let (bytes, mode) = &writes[&rel];
-        super::line_merge::write_workspace_bytes(repo, &rel, bytes, mode)?;
+        super::branch_merge::write_workspace_bytes(repo, &rel, bytes, mode)?;
     }
     result
         .as_object_mut()
@@ -2802,6 +2823,190 @@ pub(super) fn apply_workspace_replay_range(
         repo.set_worktree_materialized_snapshot(None)?;
     }
     Ok(result)
+}
+
+type RestoreFileFingerprints = BTreeMap<String, (String, String)>;
+
+fn restore_file_fingerprints(
+    rows: impl IntoIterator<Item = (String, JsonValue)>,
+) -> RestoreFileFingerprints {
+    rows.into_iter()
+        .map(|(path, row)| {
+            let sha256 = file_map_row_sha256(&row).unwrap_or_default();
+            let mode = file_map_row_mode(&row).unwrap_or_default();
+            (path, (sha256, mode))
+        })
+        .collect()
+}
+
+pub(super) fn preflight_workspace_restore(
+    repo: &RepoRuntime,
+    baseline: Option<&str>,
+    candidate: &str,
+    paths: &[String],
+) -> Result<(), String> {
+    let baseline_rows = filtered_commit_path_rows(repo, baseline, paths, None)?;
+    let rules = commit_rules_state_from_commit_id(repo, Some(candidate))?.text;
+    let candidate_rows = filtered_commit_path_rows(repo, Some(candidate), paths, rules.as_deref())?;
+    check_restore_paths(
+        repo,
+        paths,
+        &restore_file_fingerprints(baseline_rows),
+        &restore_file_fingerprints(candidate_rows),
+    )
+}
+
+pub(super) fn preflight_workspace_capture(
+    repo: &RepoRuntime,
+    baseline: Option<&str>,
+    entries: &[CommitFileRow],
+) -> Result<(), String> {
+    let baseline_rows = filtered_commit_rows_json(repo, baseline, None)?;
+    let baseline = restore_file_fingerprints(
+        baseline_rows
+            .into_iter()
+            .filter_map(|row| Some((commit_row_path(&row)?, row))),
+    );
+    let candidate = entries
+        .iter()
+        .map(|row| (row.path.clone(), (row.sha256.clone(), row.mode.clone())))
+        .collect::<RestoreFileFingerprints>();
+    let paths = baseline
+        .keys()
+        .chain(candidate.keys())
+        .filter(|path| baseline.get(*path) != candidate.get(*path))
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    check_restore_paths(repo, &paths, &baseline, &candidate)
+}
+
+fn check_restore_paths(
+    repo: &RepoRuntime,
+    paths: &[String],
+    baseline: &RestoreFileFingerprints,
+    candidate: &RestoreFileFingerprints,
+) -> Result<(), String> {
+    let root = repo.workspace_root();
+    let root_text = root.to_string_lossy();
+    let planned_removals = paths
+        .iter()
+        .filter(|path| baseline.contains_key(*path) && !candidate.contains_key(*path))
+        .map(|path| Path::new(path.as_str()))
+        .collect::<BTreeSet<_>>();
+    let mut blocked = BTreeSet::new();
+    for path in paths {
+        let relative = normalize_workspace_restore_path(path)?;
+        if path_is_projected_out_for_workspace(&root_text, &relative, repo.is_worktree()) {
+            continue;
+        }
+        let path = Path::new(&relative);
+        let target = candidate.get(&relative);
+        let original = baseline.get(&relative);
+        // Never inspect or write a selected child through a substituted parent.
+        let mut ancestors = path
+            .ancestors()
+            .skip(1)
+            .filter(|p| !p.as_os_str().is_empty())
+            .collect::<Vec<_>>();
+        ancestors.reverse();
+        let mut missing = false;
+        for ancestor in ancestors {
+            match fs::symlink_metadata(root.join(ancestor)) {
+                Ok(meta) if meta.is_dir() => {}
+                Ok(_) => {
+                    blocked.insert(ancestor.to_string_lossy().into_owned());
+                    missing = true;
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    missing = true;
+                    break;
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "Failed to inspect canonical path {}: {error}",
+                        ancestor.display()
+                    ))
+                }
+            }
+        }
+        let metadata = if missing {
+            None
+        } else {
+            match fs::symlink_metadata(root.join(path)) {
+                Ok(metadata) => Some(metadata),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => {
+                    return Err(format!(
+                        "Failed to inspect canonical path {relative}: {error}"
+                    ))
+                }
+            }
+        };
+        let current = match metadata {
+            Some(metadata) if metadata.is_dir() => {
+                // A removal at this path leaves a real directory in place.
+                // Check selected descendants individually.
+                if target.is_some()
+                    && !directory_contains_only_removals(&root, path, &planned_removals)?
+                {
+                    blocked.insert(relative.clone());
+                }
+                None
+            }
+            Some(metadata) => {
+                let current = workspace_file_state_for_entry(&root.join(path), &metadata).map_err(
+                    |error| format!("Failed to inspect canonical path {relative}: {error}"),
+                )?;
+                if current.is_none() {
+                    blocked.insert(relative.clone());
+                }
+                current.map(|state| (state.sha256, state.mode))
+            }
+            None => None,
+        };
+        if current.as_ref() != target && current.as_ref() != original {
+            blocked.insert(relative);
+        }
+    }
+    if !blocked.is_empty() {
+        return Err(format!(
+            "Local finish would overwrite uncommitted changes in the canonical workspace: {}",
+            blocked.into_iter().collect::<Vec<_>>().join(", ")
+        ));
+    }
+    Ok(())
+}
+
+fn directory_contains_only_removals(
+    root: &Path,
+    relative: &Path,
+    removals: &BTreeSet<&Path>,
+) -> Result<bool, String> {
+    let mut has_entries = false;
+    let inspect_error = |error| {
+        format!(
+            "Failed to inspect canonical path {}: {error}",
+            relative.display()
+        )
+    };
+    for entry in fs::read_dir(root.join(relative)).map_err(inspect_error)? {
+        let entry = entry.map_err(inspect_error)?;
+        has_entries = true;
+        let child = relative.join(entry.file_name());
+        let removable = if entry.file_type().map_err(inspect_error)?.is_dir() {
+            directory_contains_only_removals(root, &child, removals)?
+        } else {
+            // Preserve literal backslashes and non-UTF-8 names in physical paths.
+            removals.contains(child.as_path())
+        };
+        if !removable {
+            return Ok(false);
+        }
+    }
+    Ok(has_entries)
 }
 
 pub(super) fn restore_workspace_paths_selected(
@@ -2816,15 +3021,15 @@ pub(super) fn restore_workspace_paths_selected(
         .iter()
         .map(|path| normalize_workspace_restore_path(path))
         .collect::<Result<Vec<_>, _>>()?;
-    let snapshot_rules_text = snapshot_rules_state_from_snapshot_id(repo, target_snapshot_id)?.text;
-    let target_entries = filtered_snapshot_path_rows(
+    let snapshot_rules_text = commit_rules_state_from_commit_id(repo, target_snapshot_id)?.text;
+    let target_entries = filtered_commit_path_rows(
         repo,
         target_snapshot_id,
         &requested_paths,
         snapshot_rules_text.as_deref(),
     )?;
     let baseline_entries =
-        filtered_snapshot_path_rows(repo, baseline_snapshot_id, &requested_paths, None)?;
+        filtered_commit_path_rows(repo, baseline_snapshot_id, &requested_paths, None)?;
     let workspace_files = workspace_state_for_exact_paths(repo, &requested_paths)?;
     let dirty_selected_paths = requested_paths
         .iter()
@@ -2917,27 +3122,27 @@ pub(super) fn restore_workspace_paths_selected(
     for rel in &sorted_write_paths {
         let target = target_entries
             .get(rel.as_str())
-            .ok_or_else(|| format!("Snapshot row is missing `{rel}`."))?;
+            .ok_or_else(|| format!("Commit row is missing `{rel}`."))?;
         let blob_id = file_map_row_blob_id(target)
-            .ok_or_else(|| format!("Snapshot row is missing blob_id for `{rel}`."))?;
+            .ok_or_else(|| format!("Commit row is missing blob_id for `{rel}`."))?;
         write_blob_ids.push(blob_id);
     }
-    let blob_bytes_by_id = read_selected_snapshot_blob_bytes_batch(repo, &write_blob_ids)?;
+    let blob_bytes_by_id = read_selected_commit_blob_bytes_batch(repo, &write_blob_ids)?;
     for rel in sorted_write_paths {
         let target = target_entries
             .get(rel.as_str())
-            .ok_or_else(|| format!("Snapshot row is missing `{rel}`."))?;
+            .ok_or_else(|| format!("Commit row is missing `{rel}`."))?;
         let blob_id = file_map_row_blob_id(target)
-            .ok_or_else(|| format!("Snapshot row is missing blob_id for `{rel}`."))?;
+            .ok_or_else(|| format!("Commit row is missing blob_id for `{rel}`."))?;
         let abs_path = workspace_root.join(&rel);
         if let Some(parent) = abs_path.parent() {
             fs::create_dir_all(parent).map_err(|err| err.to_string())?;
         }
         let data = blob_bytes_by_id
             .get(&blob_id)
-            .ok_or_else(|| format!("Snapshot blob payload is missing for `{rel}` ({blob_id})."))?;
+            .ok_or_else(|| format!("Commit blob payload is missing for `{rel}` ({blob_id})."))?;
         let mode = parse_mode_bits(file_map_row_mode(target).as_deref())?;
-        write_snapshot_file(&abs_path, data, mode)?;
+        write_commit_file(&abs_path, data, mode)?;
     }
     result
         .as_object_mut()
@@ -2958,18 +3163,49 @@ pub(super) fn restore_workspace_all(
     // Each Blob read still performs the selected store's object integrity checks.
     let snapshot_store =
         repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&workspace_root)?;
-    let snapshot_rules_text = snapshot_rules_state_from_snapshot_id(repo, target_snapshot_id)?.text;
+    let snapshot_rules_text = commit_rules_state_from_commit_id(repo, target_snapshot_id)?.text;
     let target_rows =
-        filtered_snapshot_rows_json(repo, target_snapshot_id, snapshot_rules_text.as_deref())?;
+        filtered_commit_rows_json(repo, target_snapshot_id, snapshot_rules_text.as_deref())?;
     let total_target_row_count = target_rows.len();
     let effective_ignore_rules = effective_ignore_rules_text(repo, snapshot_rules_text.as_deref())?;
     let dirty =
         workspace_delta_payload(repo, baseline_snapshot_id, snapshot_rules_text.as_deref())?;
-    let mut workspace_files = workspace_state(repo, effective_ignore_rules.as_deref())?;
-
+    let baseline_rows = snapshot_store
+        .snapshot_tree_file_rows(baseline_snapshot_id)?
+        .into_iter()
+        .map(|row| (row.path.clone(), row))
+        .collect::<BTreeMap<_, _>>();
+    let target_paths = target_rows
+        .iter()
+        .filter_map(commit_row_path)
+        .collect::<BTreeSet<_>>();
+    let tracked_paths = baseline_rows
+        .keys()
+        .cloned()
+        .chain(target_paths.iter().cloned())
+        .collect::<Vec<_>>();
+    let mut workspace_files = workspace_state_with_tracked_paths(
+        repo,
+        effective_ignore_rules.as_deref(),
+        &tracked_paths,
+    )?;
+    // The target may expose a previously untracked ignored destination. It
+    // still needs the same overwrite protection as visible user content.
+    let mut dirty_target_paths = workspace_files
+        .iter()
+        .filter_map(|(path, current)| {
+            if !target_paths.contains(path) {
+                return None;
+            }
+            let unchanged = baseline_rows
+                .get(path)
+                .is_some_and(|row| row.sha256 == current.sha256 && row.mode == current.mode);
+            (!unchanged).then(|| path.clone())
+        })
+        .collect::<Vec<_>>();
     let mut write_rows = Vec::new();
     for target_row in target_rows {
-        let rel = snapshot_row_path(&target_row)
+        let rel = commit_row_path(&target_row)
             .ok_or_else(|| "snapshot row is missing path".to_string())?;
         let current = workspace_files.remove(&rel);
         match current {
@@ -2982,15 +3218,59 @@ pub(super) fn restore_workspace_all(
     }
     let remove_paths =
         reverse_depth_sort_paths(workspace_files.keys().cloned().collect::<Vec<_>>());
+    let removed = remove_paths
+        .iter()
+        .map(|path| Path::new(path.as_str()))
+        .collect::<BTreeSet<_>>();
+    let mut blocked_directory_paths = Vec::new();
+    for (rel, _) in &write_rows {
+        let mut inspect_target = true;
+        let mut parents = Path::new(rel)
+            .ancestors()
+            .skip(1)
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .collect::<Vec<_>>();
+        parents.reverse();
+        for parent in parents {
+            if fs::symlink_metadata(workspace_root.join(parent))
+                .is_ok_and(|metadata| !metadata.is_dir())
+            {
+                if removed.contains(parent) {
+                    inspect_target = false;
+                    break;
+                }
+                return Err(format!("Cannot restore {rel}: parent {} is not a physical directory and is outside the removal plan", parent.display()));
+            }
+        }
+        // Planned child removals may prune a directory before this file is
+        // written. Any other directory must block the whole operation before
+        // an earlier write or removal can change the workspace.
+        if inspect_target
+            && fs::symlink_metadata(workspace_root.join(rel))
+                .is_ok_and(|metadata| metadata.is_dir())
+            && !directory_contains_only_removals(&workspace_root, Path::new(rel), &removed)?
+        {
+            blocked_directory_paths.push(rel.clone());
+        }
+    }
+    dirty_target_paths.extend(blocked_directory_paths.iter().cloned());
+    dirty_target_paths.sort();
+    dirty_target_paths.dedup();
+    let workspace_dirty = !dirty
+        .get("clean")
+        .and_then(JsonValue::as_bool)
+        .unwrap_or(false)
+        || !dirty_target_paths.is_empty();
     let result = json!({
         "target_snapshot_id": target_snapshot_id,
         "baseline_snapshot_id": baseline_snapshot_id,
         "force": force,
         "dry_run": dry_run,
         "applied": false,
-        "workspace_dirty": !dirty.get("clean").and_then(JsonValue::as_bool).unwrap_or(false),
-        "would_overwrite_workspace_changes": !dirty.get("clean").and_then(JsonValue::as_bool).unwrap_or(false),
+        "workspace_dirty": workspace_dirty,
+        "would_overwrite_workspace_changes": workspace_dirty,
         "dirty_workspace": dirty,
+        "dirty_target_paths": dirty_target_paths,
         "plan": {
             "write_count": write_rows.len(),
             "remove_count": remove_paths.len(),
@@ -2999,12 +3279,15 @@ pub(super) fn restore_workspace_all(
             "remove_paths": remove_paths.clone(),
         },
     });
-    let dirty_changed_paths = json_string_list(
+    let mut dirty_changed_paths = json_path_list(
         result
             .get("dirty_workspace")
             .and_then(JsonValue::as_object)
             .and_then(|payload| payload.get("changed_paths")),
     );
+    dirty_changed_paths.extend(dirty_target_paths);
+    dirty_changed_paths.sort();
+    dirty_changed_paths.dedup();
     if !dirty_changed_paths.is_empty() && !force && !dry_run {
         let baseline_label = crate::commit_identity::public_commit_id(
             baseline_snapshot_id.unwrap_or("empty workspace"),
@@ -3018,6 +3301,12 @@ pub(super) fn restore_workspace_all(
         return Ok(result);
     }
 
+    if !blocked_directory_paths.is_empty() {
+        return Err(format!(
+            "Cannot restore file over directory outside the removal plan: {}",
+            summarize_path_sample(&blocked_directory_paths)
+        ));
+    }
     for rel in &remove_paths {
         let abs_path = workspace_root.join(rel);
         if path_exists_or_directory_link(&abs_path) {
@@ -3028,14 +3317,14 @@ pub(super) fn restore_workspace_all(
     write_rows.sort_by(|left, right| left.0.cmp(&right.0));
     for (rel, target) in write_rows {
         let blob_id = file_map_row_blob_id(&target)
-            .ok_or_else(|| format!("Snapshot row is missing blob_id for `{rel}`."))?;
+            .ok_or_else(|| format!("Commit row is missing blob_id for `{rel}`."))?;
         let abs_path = workspace_root.join(&rel);
         if let Some(parent) = abs_path.parent() {
             fs::create_dir_all(parent).map_err(|err| err.to_string())?;
         }
         let data = snapshot_store.read_blob_bytes(&blob_id)?;
         let mode = parse_mode_bits(file_map_row_mode(&target).as_deref())?;
-        write_snapshot_file(&abs_path, &data, mode)?;
+        write_commit_file(&abs_path, &data, mode)?;
     }
     let mut applied = result;
     applied
@@ -3215,7 +3504,7 @@ pub fn workflow_workspace_status(
     } else {
         let resolved_line_name =
             normalized_text(line_name).unwrap_or_else(|| current_line_name.clone());
-        let baseline_line_row = local_line_row(repo, &resolved_line_name)?;
+        let baseline_line_row = local_branch_row(repo, &resolved_line_name)?;
         baseline_source = if resolved_line_name == current_line_name {
             "current_line_head".to_string()
         } else {
@@ -3261,7 +3550,7 @@ pub fn workspace_dirty_diff(
     max_bytes: usize,
 ) -> Result<JsonValue, String> {
     let current_line_name = repo.current_line_name()?;
-    let baseline_line_row = local_line_row(repo, &current_line_name)?;
+    let baseline_line_row = local_branch_row(repo, &current_line_name)?;
     let baseline_snapshot_id = string_field(&baseline_line_row, "head_snapshot_id");
     let effective_ignore_rules = effective_ignore_rules_text(repo, None)?;
     let ignore_rules_hash =
@@ -3299,7 +3588,7 @@ pub fn workspace_dirty_diff(
                     entries.push(WorkspaceDiffEntry {
                         path,
                         status: "missing".to_string(),
-                        old_bytes: Some(read_selected_snapshot_blob_bytes(repo, blob_id)?),
+                        old_bytes: Some(read_selected_commit_blob_bytes(repo, blob_id)?),
                         new_bytes: None,
                         old_mode: Some(row.mode.clone()),
                         new_mode: None,
@@ -3314,7 +3603,7 @@ pub fn workspace_dirty_diff(
                     entries.push(WorkspaceDiffEntry {
                         path: path.clone(),
                         status: "modified".to_string(),
-                        old_bytes: Some(read_selected_snapshot_blob_bytes(repo, blob_id)?),
+                        old_bytes: Some(read_selected_commit_blob_bytes(repo, blob_id)?),
                         new_bytes: Some(read_workspace_file_bytes(repo, &path)?),
                         old_mode: Some(row.mode.clone()),
                         new_mode: Some(current.mode),
@@ -3430,9 +3719,9 @@ pub fn workspace_restore_paths(
 #[cfg(test)]
 mod selected_binary_line_tests {
     use super::*;
-    use crate::primitives::workflow::workflow_repo_root_restore_after_land;
-    use ait_core::line_store::LineStore;
-    use ait_core::local_snapshot::LocalSnapshotWriteStore;
+    use crate::primitives::workflow::workflow_repo_root_restore_after_finish;
+    use ait_core::branch_store::BranchStore;
+    use ait_core::local_commit::LocalCommitWriteStore;
     use std::fs;
     use std::path::Path;
     use tempfile::TempDir;
@@ -3726,21 +4015,21 @@ mod selected_binary_line_tests {
         let snapshot_id = required_string_field(&snapshot, "snapshot_id").expect("snapshot id");
 
         assert_eq!(
-            local_line_head_snapshot_id(&repo, "main")
+            local_branch_head_commit_id(&repo, "main")
                 .expect("selected line head")
                 .as_deref(),
             Some(snapshot_id.as_str())
         );
 
-        set_local_line_head(&repo, "main", None).expect("clear selected line head");
+        set_local_branch_head(&repo, "main", None).expect("clear selected line head");
         assert_eq!(
-            local_line_head_snapshot_id(&repo, "main").expect("selected cleared line head"),
+            local_branch_head_commit_id(&repo, "main").expect("selected cleared line head"),
             None
         );
-        restore_local_line_updated_at(&repo, "main", Some("2026-07-08T00:10:00Z"))
+        restore_local_branch_updated_at(&repo, "main", Some("2026-07-08T00:10:00Z"))
             .expect("restore selected line updated_at");
         assert_eq!(
-            local_line_updated_at(&repo, "main").expect("selected line updated_at"),
+            local_branch_updated_at(&repo, "main").expect("selected line updated_at"),
             Some("2026-07-08T00:10:00Z".to_string())
         );
 
@@ -3786,6 +4075,86 @@ mod selected_binary_line_tests {
             "nested target\n"
         );
         assert!(!root.join("extra.txt").exists());
+    }
+
+    #[test]
+    fn restore_refuses_untracked_ignored_content_at_a_tracked_destination() {
+        let (_temp, repo) = binary_snapshot_repo();
+        let root = repo.workspace_root();
+        let store = repo
+            .local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&root)
+            .unwrap();
+        write_file(&root.join(".aitignore"), "");
+        write_file(&root.join("protected.txt"), "tracked content\n");
+        store
+            .create_snapshot("fixture-ait", "main", Some("track file"), false)
+            .unwrap();
+        write_file(&root.join(".aitignore"), "protected.txt\n");
+        let target = store
+            .create_snapshot("fixture-ait", "main", Some("ignore tracked file"), false)
+            .unwrap();
+        let target = required_string_field(&target, "snapshot_id").unwrap();
+        fs::remove_file(root.join("protected.txt")).unwrap();
+        let baseline = store
+            .create_snapshot("fixture-ait", "main", Some("delete tracked file"), false)
+            .unwrap();
+        let baseline = required_string_field(&baseline, "snapshot_id").unwrap();
+        write_file(&root.join("protected.txt"), "untracked user content\n");
+        assert_eq!(
+            workspace_delta_payload(&repo, Some(&baseline), None).unwrap()["clean"],
+            true
+        );
+        let preview =
+            restore_workspace_all(&repo, Some(&target), Some(&baseline), false, true).unwrap();
+        assert_eq!(preview["would_overwrite_workspace_changes"], true);
+        assert_eq!(preview["dirty_target_paths"], json!(["protected.txt"]));
+        let error =
+            restore_workspace_all(&repo, Some(&target), Some(&baseline), false, false).unwrap_err();
+        assert!(error.contains("protected.txt"), "{error}");
+        assert_eq!(
+            fs::read_to_string(root.join("protected.txt")).unwrap(),
+            "untracked user content\n"
+        );
+    }
+
+    #[test]
+    fn restore_preserves_ignored_parent_entries_even_with_force() {
+        let (_temp, repo) = binary_snapshot_repo();
+        let root = repo.workspace_root();
+        let store = repo
+            .local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&root)
+            .unwrap();
+        write_file(&root.join(".aitignore"), "");
+        write_file(&root.join("hidden/file.txt"), "tracked content\n");
+        store
+            .create_snapshot(
+                "fixture-ait",
+                "main",
+                Some("track directory content"),
+                false,
+            )
+            .unwrap();
+        write_file(&root.join(".aitignore"), ".aitignore\nhidden\n");
+        let target = store
+            .create_snapshot("fixture-ait", "main", Some("ignore directory"), false)
+            .unwrap();
+        let target = required_string_field(&target, "snapshot_id").unwrap();
+        fs::remove_file(root.join("hidden/file.txt")).unwrap();
+        fs::remove_dir(root.join("hidden")).unwrap();
+        write_file(&root.join("hidden"), "untracked parent\n");
+        for force in [false, true] {
+            let error =
+                restore_workspace_all(&repo, Some(&target), None, force, false).unwrap_err();
+            assert!(error.contains("parent hidden"), "{error}");
+            assert_eq!(
+                fs::read_to_string(root.join("hidden")).unwrap(),
+                "untracked parent\n"
+            );
+            assert_eq!(
+                fs::read_to_string(root.join(".aitignore")).unwrap(),
+                ".aitignore\nhidden\n"
+            );
+        }
     }
 
     #[test]
@@ -3920,13 +4289,13 @@ mod selected_binary_line_tests {
     }
 
     #[test]
-    #[ignore = "read-only phase comparison on one explicitly selected existing native Snapshot"]
+    #[ignore = "read-only phase comparison on one explicitly selected existing native Commit"]
     fn selected_native_restore_blob_phase_comparison() {
         use crate::runtime::admission_test_support::measure;
         use sha2::{Digest, Sha256};
         type BlobReader<'a> = Box<dyn FnMut(&str) -> Result<Vec<u8>, String> + 'a>;
         let id = std::env::var("AIT_TEST_RESTORE_SNAPSHOT_ID")
-            .expect("select the same existing Snapshot for both phases");
+            .expect("select the same existing Commit for both phases");
         let repo = RepoRuntime::discover_from_path(&std::env::current_dir().unwrap()).unwrap();
         let root = repo.workspace_root();
         let rows = repo
@@ -3951,7 +4320,7 @@ mod selected_binary_line_tests {
         let started = Instant::now();
         let (baseline_bytes, baseline) = measure(|| {
             read(Box::new(|blob| {
-                read_selected_snapshot_blob_bytes(&repo, blob)
+                read_selected_commit_blob_bytes(&repo, blob)
             }))
         });
         let baseline_time = started.elapsed();
@@ -3991,7 +4360,7 @@ mod selected_binary_line_tests {
         let target_id = required_string_field(&target, "snapshot_id").unwrap();
         fs::remove_file(root.join("alias")).unwrap();
         fs::remove_file(root.join("dangling")).unwrap();
-        workflow_repo_root_restore_after_land(&repo, "main", None, Some(&target_id)).unwrap();
+        workflow_repo_root_restore_after_finish(&repo, "main", None, Some(&target_id)).unwrap();
         assert_eq!(
             fs::read_link(root.join("alias")).unwrap(),
             Path::new("secret.txt")
@@ -4054,8 +4423,9 @@ mod selected_binary_line_tests {
         let target_id = required_string_field(&target, "snapshot_id").expect("target snapshot id");
 
         fs::remove_file(root.join("first-land.txt")).expect("simulate absent canonical file");
-        let restored = workflow_repo_root_restore_after_land(&repo, "main", None, Some(&target_id))
-            .expect("restore first landed snapshot");
+        let restored =
+            workflow_repo_root_restore_after_finish(&repo, "main", None, Some(&target_id))
+                .expect("restore first landed snapshot");
 
         assert_eq!(restored["landed_diff_paths"], json!(["first-land.txt"]));
         assert_eq!(restored["plan"]["write_paths"], json!(["first-land.txt"]));

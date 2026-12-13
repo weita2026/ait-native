@@ -622,15 +622,22 @@ fn ensure_locked(repo: &RepoRuntime, index: u32, role: Option<u32>) -> Result<Js
     if index == 0 && role.is_none_or(|role| role == 0) {
         if let Some(offer) = activation::pending(repo)? {
             let caller = activation::caller_session()?;
-            if caller.as_deref() == offer["session_id"].as_str() {
+            if let Some(caller) = caller.filter(|id| offer["session_id"] == *id) {
                 let mut host = CodexSessionHost::connect()?;
-                return activation::prepare(repo, &mut host, caller.as_deref());
+                return activation::prepare_explicit(repo, &mut host, &caller);
             }
             return Err("Caller activation is pending; continue in its original conversation before session ensure".into());
         }
     }
     let mut host = CodexSessionHost::connect()?;
     if let Ok(Some(caller)) = activation::caller_session() {
+        if index == 0 && role.is_none_or(|role| role == 0) {
+            if let Some(offer) =
+                activation::prepare_archived_recovery_if_needed(repo, &mut host, &caller)?
+            {
+                return Ok(offer);
+            }
+        }
         let agents = single_team::read(&repo.binary_db_stores::<1>().local_db())
             .map_err(|error| error.to_string())?;
         if agents.iter().any(|agent| {
@@ -685,7 +692,7 @@ pub fn directory(repo: &RepoRuntime) -> Result<JsonValue, String> {
             "loaded_role_revision_index":loaded_revision,
             "role_reload_status":if agent.session.is_empty(){"unbound"}else if loaded{"complete"}else{"pending"},
             "provider":claude_desktop::provider_name(agent),
-            "role_state":if role==Some(2)&&!registered{"pending_server_registration"}else{"active"},
+            "role_state":"active",
             "availability":if agent.session.is_empty(){"unbound"}else{"unknown"},"host_status":"unknown"}));
     }
     // Reserve identities are not members until their bindings are committed.

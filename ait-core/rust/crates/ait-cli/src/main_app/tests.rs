@@ -5,6 +5,13 @@ use std::fs;
 use std::path::Path;
 use tempfile::TempDir;
 
+fn parsed_commit_command(cli: Cli) -> CommitCommand {
+    let Commands::Commit(args) = cli.command else {
+        panic!("expected commit command");
+    };
+    commit_native_command(args).expect("valid commit operation")
+}
+
 #[test]
 fn embedded_entry_returns_help_and_parse_status_without_exiting() {
     assert_eq!(entry_with_args(Vec::new()), 0);
@@ -53,13 +60,7 @@ fn root_command_inventory_is_frozen() {
         .collect::<Vec<_>>();
     assert_eq!(
         hidden,
-        [
-            "binary-db",
-            "current-source-cache",
-            "auth",
-            "change",
-            "snapshot"
-        ]
+        ["binary-db", "current-source-cache", "auth", "change"]
     );
     let change_help = Cli::try_parse_from(["ait", "change", "--help"])
         .err()
@@ -119,7 +120,7 @@ fn every_identity_bearing_command_advertises_its_owning_resource() {
         &["change", "replay"],
         &["change", "close"],
         &["change", "publish"],
-        &["snapshot", "create"],
+        &["commit"],
         &["patchset", "publish"],
         &["patchset", "list"],
         &["review", "show"],
@@ -204,21 +205,21 @@ fn every_identity_bearing_command_advertises_its_owning_resource() {
     }
 
     let snapshot_commands: &[(&[&str], &[&str])] = &[
-        (&["snapshot", "show"], &["<COMMIT_OR_TAG>"]),
+        (&["commit", "show"], &["<COMMIT_OR_TAG>"]),
         (
-            &["snapshot", "diff"],
+            &["commit", "diff"],
             &["<OLD_COMMIT_OR_TAG>", "<NEW_COMMIT_OR_TAG>"],
         ),
-        (&["snapshot", "restore-lines"], &["<COMMIT_ID>", "<PATH>"]),
-        (&["snapshot", "revert"], &["<COMMIT_OR_TAG>"]),
-        (&["snapshot", "replay"], &["<COMMIT_OR_TAG>"]),
-        (&["snapshot", "ancestry"], &["<COMMIT_OR_TAG>"]),
+        (&["commit", "restore-lines"], &["<COMMIT_ID>", "<PATH>"]),
+        (&["commit", "revert"], &["<COMMIT_OR_TAG>"]),
+        (&["commit", "replay"], &["<COMMIT_OR_TAG>"]),
+        (&["commit", "ancestry"], &["<COMMIT_OR_TAG>"]),
         (
-            &["snapshot", "is-ancestor"],
+            &["commit", "is-ancestor"],
             &["<OLDER_COMMIT_OR_TAG>", "<NEWER_COMMIT_OR_TAG>"],
         ),
         (
-            &["snapshot", "merge-base"],
+            &["commit", "merge-base"],
             &["<LEFT_COMMIT_OR_TAG>", "<RIGHT_COMMIT_OR_TAG>"],
         ),
     ];
@@ -273,7 +274,7 @@ fn tag_parser_exposes_only_immutable_local_tag_contract() {
         "tag",
         "create",
         "stable/v1",
-        "--snapshot",
+        "--commit",
         "SNP-123",
         "--message",
         "stable release",
@@ -286,7 +287,7 @@ fn tag_parser_exposes_only_immutable_local_tag_contract() {
         panic!("expected tag create command");
     };
     assert_eq!(args.name, "stable/v1");
-    assert_eq!(args.snapshot.as_deref(), Some("SNP-123"));
+    assert_eq!(args.commit.as_deref(), Some("SNP-123"));
     assert_eq!(args.message, "stable release");
 
     let defaulted = Cli::try_parse_from([
@@ -304,7 +305,7 @@ fn tag_parser_exposes_only_immutable_local_tag_contract() {
     else {
         panic!("expected tag create command");
     };
-    assert_eq!(args.snapshot, None);
+    assert_eq!(args.commit, None);
 
     let root_help = Cli::try_parse_from(["ait-cli", "tag", "--help"])
         .err()
@@ -404,7 +405,7 @@ fn common_public_help_uses_user_actions_instead_of_internal_vocabulary() {
         &["--help"],
         &["status", "--help"],
         &["diff", "--help"],
-        &["line", "--help"],
+        &["branch", "--help"],
         &["git", "--help"],
         &["queue", "--help"],
         &["repo", "--help"],
@@ -413,7 +414,7 @@ fn common_public_help_uses_user_actions_instead_of_internal_vocabulary() {
         &["plan", "--help"],
         &["task", "--help"],
         &["change", "--help"],
-        &["snapshot", "--help"],
+        &["commit", "--help"],
         &["patchset", "--help"],
         &["attest", "--help"],
         &["policy", "--help"],
@@ -599,7 +600,7 @@ fn compact_agent_action_projections_keep_only_next_step_evidence() {
     assert!(started.get("worktree").is_none());
     assert!(started.get("automatic_reconciliation").is_none());
 
-    let snapshot = compact_snapshot_create_payload(&json!({
+    let snapshot = compact_commit_create_payload(&json!({
         "snapshot_id": "SNP-BBBB2222",
         "task_id": "LCT-1",
         "change_id": "LCT-1/C-01",
@@ -1323,7 +1324,7 @@ fn remote_add_text_explains_patch_ci_configuration() {
     assert!(rendered.contains("blocking_suites: python_unit"));
     assert!(rendered.contains("suites[].runner.commands"));
     assert!(rendered.contains("default_blocking: true"));
-    assert!(rendered.contains("create a new Snapshot"));
+    assert!(rendered.contains("create a new commit"));
     assert!(!rendered.contains("discarded_export"));
 }
 
@@ -1448,7 +1449,7 @@ fn workflow_tier_command_and_guide_topic_are_removed() {
 }
 
 #[test]
-fn workflow_land_local_command_is_removed() {
+fn workflow_task_finish_local_command_is_removed() {
     let parse_error = Cli::try_parse_from(["ait", "workflow", "land-local", "LCC-1"])
         .err()
         .expect("removed workflow finish-local command must be rejected")
@@ -1467,15 +1468,44 @@ fn workflow_land_local_command_is_removed() {
 }
 
 #[test]
+fn workflow_ready_parser_accepts_read_only_package_preview_inputs() {
+    for (options, summary, author_mode) in [
+        (&["--summary", "Summary"][..], Some("Summary"), None),
+        (
+            &["--author-mode", "human_only"][..],
+            None,
+            Some(ConfigAuthorModeArg::HumanOnly),
+        ),
+        (
+            &["--summary", "Summary", "--author-mode", "human_only"][..],
+            Some("Summary"),
+            Some(ConfigAuthorModeArg::HumanOnly),
+        ),
+    ] {
+        let mut argv = vec!["ait", "workflow", "ready", "RCC-1"];
+        argv.extend_from_slice(options);
+        let ready = Cli::try_parse_from(argv).expect("read-only package preview should parse");
+        let Commands::Workflow {
+            command: WorkflowCommand::Ready(args),
+        } = ready.command
+        else {
+            panic!("expected workflow ready command");
+        };
+        assert!(!args.apply);
+        assert_eq!(args.summary.as_deref(), summary);
+        assert_eq!(args.author_mode, author_mode);
+    }
+}
+
+#[test]
 fn workflow_ready_parser_requires_apply_for_every_mutation_input() {
     for (option, value) in [
-        ("--snapshot-message", "Snapshot"),
-        ("--summary", "Summary"),
+        ("--commit-message", "Commit"),
+        ("--commit-message", "Snapshot"),
         ("--tests", "pass"),
         ("--lint", "pass"),
         ("--security", "pass"),
         ("--license", "pass"),
-        ("--author-mode", "human_only"),
         ("--model", "gpt-5"),
     ] {
         let error = Cli::try_parse_from(["ait", "workflow", "ready", "RCC-1", option, value])
@@ -1484,6 +1514,11 @@ fn workflow_ready_parser_requires_apply_for_every_mutation_input() {
             .to_string();
         assert!(error.contains("--apply"), "{option}: {error}");
     }
+    let error = Cli::try_parse_from(["ait", "workflow", "ready", "RCC-1", "--run-ci-once"])
+        .err()
+        .expect("--run-ci-once must require --apply")
+        .to_string();
+    assert!(error.contains("--apply"), "{error}");
 
     let ready = Cli::try_parse_from([
         "ait",
@@ -1491,7 +1526,8 @@ fn workflow_ready_parser_requires_apply_for_every_mutation_input() {
         "ready",
         "RCC-1",
         "--apply",
-        "--snapshot-message",
+        "--run-ci-once",
+        "--commit-message",
         "Snapshot",
         "--summary",
         "Summary",
@@ -1518,6 +1554,7 @@ fn workflow_ready_parser_requires_apply_for_every_mutation_input() {
         panic!("expected workflow ready command");
     };
     assert!(args.apply);
+    assert!(args.run_ci_once);
     assert_eq!(
         args.author_mode,
         Some(ConfigAuthorModeArg::HumanWithAiAssist)
@@ -1834,9 +1871,9 @@ fn agent_list_json_payload_honors_bounded_and_complete_history_modes() {
 }
 
 #[test]
-fn snapshot_create_rejects_removed_options_and_accepts_a_change_reference() {
+fn commit_create_rejects_removed_options_and_accepts_a_change_reference() {
     for option in ["--profile", "--intent", "--validation"] {
-        let error = Cli::try_parse_from(["ait", "snapshot", "create", option, "removed-value"])
+        let error = Cli::try_parse_from(["ait", "commit", option, "removed-value"])
             .err()
             .expect("removed quick Snapshot option must be rejected")
             .to_string();
@@ -1846,17 +1883,13 @@ fn snapshot_create_rejects_removed_options_and_accepts_a_change_reference() {
 
     let plain = Cli::try_parse_from([
         "ait",
-        "snapshot",
-        "create",
+        "commit",
         "LT-0001/C-01",
         "--message",
         "Normal task Snapshot",
     ])
     .expect("plain Snapshot should remain compatible");
-    let Commands::Snapshot {
-        command: SnapshotCommand::Create(plain),
-    } = plain.command
-    else {
+    let CommitCommand::Create(plain) = parsed_commit_command(plain) else {
         panic!("expected plain snapshot create command");
     };
     assert_eq!(plain.message.as_deref(), Some("Normal task Snapshot"));
@@ -1864,8 +1897,9 @@ fn snapshot_create_rejects_removed_options_and_accepts_a_change_reference() {
 }
 
 #[test]
-fn snapshot_and_commit_require_one_positional_reference_and_reject_split_flags() {
-    for prefix in [vec!["ait", "snapshot", "create"], vec!["ait", "commit"]] {
+fn commit_requires_one_positional_reference_and_rejects_split_flags() {
+    {
+        let prefix = vec!["ait", "commit"];
         let error = Cli::try_parse_from(prefix.clone())
             .err()
             .expect("missing reference must fail");
@@ -1898,25 +1932,27 @@ fn snapshot_and_commit_require_one_positional_reference_and_reject_split_flags()
 }
 
 #[test]
-fn public_vocabulary_legacy_inputs_reuse_the_native_grammar() {
+fn public_vocabulary_capture_flags_and_branch_option_compatibility_share_native_grammar() {
     let canonical = Cli::try_parse_from([
         "ait",
-        "snapshot",
-        "create",
+        "commit",
         "LT-0001/C-01",
         "-m",
-        "Alias Snapshot",
+        "Literal snapshot and line",
     ])
-    .expect("snapshot create should accept the shared -m spelling");
-    let Commands::Snapshot {
-        command: SnapshotCommand::Create(canonical),
-    } = canonical.command
-    else {
+    .expect("commit should accept the shared message spelling");
+    let CommitCommand::Create(canonical) = parsed_commit_command(canonical) else {
         panic!("expected snapshot create command");
     };
 
-    let alias = Cli::try_parse_from(["ait", "commit", "LT-0001/C-01", "-m", "Alias Snapshot"])
-        .expect("commit should parse as the Snapshot creation alias");
+    let alias = Cli::try_parse_from([
+        "ait",
+        "commit",
+        "LT-0001/C-01",
+        "--message",
+        "Literal snapshot and line",
+    ])
+    .expect("commit should parse as the Snapshot creation alias");
     let Commands::Commit(alias) = alias.command else {
         panic!("expected commit command");
     };
@@ -1932,19 +1968,19 @@ fn public_vocabulary_legacy_inputs_reuse_the_native_grammar() {
         "branch",
         "create",
         "feature/example",
-        "--from-snapshot",
+        "--from-commit",
         "SNP-EXAMPLE",
         "--switch",
     ])
     .expect("branch should accept the complete Line subcommand grammar");
-    let Commands::Line {
-        command: LineCommand::Create(branch),
+    let Commands::Branch {
+        command: BranchCommand::Create(branch),
     } = branch.command
     else {
         panic!("expected branch alias to parse as line create");
     };
     assert_eq!(branch.name, "feature/example");
-    assert_eq!(branch.from_snapshot.as_deref(), Some("SNP-EXAMPLE"));
+    assert_eq!(branch.from_commit.as_deref(), Some("SNP-EXAMPLE"));
     assert!(branch.switch);
 
     let commit_help = Cli::try_parse_from(["ait", "commit", "--help"])
@@ -1995,7 +2031,7 @@ fn public_vocabulary_legacy_inputs_reuse_the_native_grammar() {
 #[test]
 fn commit_diff_parser_retains_positive_text_byte_bounds_without_an_output_selector() {
     for (extra, expected) in [
-        (vec![], DEFAULT_SNAPSHOT_DIFF_MAX_BYTES),
+        (vec![], DEFAULT_COMMIT_DIFF_MAX_BYTES),
         (vec!["--max-bytes", "4096"], 4096),
     ] {
         let args = [
@@ -2035,37 +2071,31 @@ fn commit_diff_parser_retains_positive_text_byte_bounds_without_an_output_select
 }
 
 #[test]
-fn snapshot_replay_defaults_to_current_line_and_retains_hidden_onto_compatibility() {
-    let parsed = Cli::try_parse_from(["ait-cli", "snapshot", "replay", "SNP-REVISION"])
+fn commit_replay_defaults_to_current_line_and_retains_hidden_onto_compatibility() {
+    let parsed = Cli::try_parse_from(["ait-cli", "commit", "replay", "SNP-REVISION"])
         .expect("snapshot replay should default to the current Line");
-    let Commands::Snapshot {
-        command: SnapshotCommand::Replay(args),
-    } = parsed.command
-    else {
+    let CommitCommand::Replay(args) = parsed_commit_command(parsed) else {
         panic!("expected snapshot replay command");
     };
     assert_eq!(args.onto, None);
 
     let compatible = Cli::try_parse_from([
         "ait-cli",
-        "snapshot",
+        "commit",
         "replay",
         "SNP-REVISION",
         "--onto",
         "main",
     ])
     .expect("legacy explicit current-Line assertion should remain parseable");
-    let Commands::Snapshot {
-        command: SnapshotCommand::Replay(args),
-    } = compatible.command
-    else {
+    let CommitCommand::Replay(args) = parsed_commit_command(compatible) else {
         panic!("expected compatible snapshot replay command");
     };
     assert_eq!(args.onto.as_deref(), Some("main"));
 }
 
 #[test]
-fn snapshot_help_explains_public_behavior_and_hides_compatibility_inputs() {
+fn commit_help_explains_public_behavior_and_hides_compatibility_inputs() {
     fn help(command: Option<&str>) -> String {
         let mut args = vec!["ait-cli", "commit"];
         if let Some(command) = command.filter(|command| *command != "create") {
@@ -2167,7 +2197,7 @@ fn blame_parser_freezes_the_read_only_selector_contract() {
         "src/lib.rs",
         "--line",
         "7",
-        "--snapshot",
+        "--commit",
         "SNP-MERGE",
         "--via-parent",
         "SNP-RIGHT",
@@ -2178,8 +2208,8 @@ fn blame_parser_freezes_the_read_only_selector_contract() {
     };
     assert_eq!(args.path, "src/lib.rs");
     assert_eq!(args.line, Some(7));
-    assert_eq!(args.snapshot_id.as_deref(), Some("SNP-MERGE"));
-    assert_eq!(args.via_parent_snapshot_id.as_deref(), Some("SNP-RIGHT"));
+    assert_eq!(args.commit_id.as_deref(), Some("SNP-MERGE"));
+    assert_eq!(args.via_parent_commit_id.as_deref(), Some("SNP-RIGHT"));
 
     let patchset = Cli::try_parse_from([
         "ait",
@@ -2238,7 +2268,7 @@ fn blame_parser_freezes_the_read_only_selector_contract() {
             "ait",
             "blame",
             "src/lib.rs",
-            "--snapshot",
+            "--commit",
             "SNP-A",
             "--patchset",
             "P-RCT-1/C-01-1",
@@ -2258,7 +2288,7 @@ fn blame_parser_freezes_the_read_only_selector_contract() {
             "docs/plan.md",
             "--plan-id",
             "PLN-1",
-            "--snapshot",
+            "--commit",
             "SNP-A",
         ],
     ] {
@@ -2287,10 +2317,10 @@ fn blame_parser_freezes_the_read_only_selector_contract() {
 }
 
 #[test]
-fn snapshot_restore_lines_parser_requires_one_complete_selection() {
+fn commit_restore_lines_parser_requires_one_complete_selection() {
     let parsed = Cli::try_parse_from([
         "ait",
-        "snapshot",
+        "commit",
         "restore-lines",
         "SNP-SOURCE",
         "src/lib.rs",
@@ -2299,20 +2329,17 @@ fn snapshot_restore_lines_parser_requires_one_complete_selection() {
         "--yes",
     ])
     .expect("single-line restore should parse");
-    let Commands::Snapshot {
-        command: SnapshotCommand::RestoreLines(args),
-    } = parsed.command
-    else {
+    let CommitCommand::RestoreLines(args) = parsed_commit_command(parsed) else {
         panic!("expected snapshot restore-lines command");
     };
-    assert_eq!(args.snapshot_id, "SNP-SOURCE");
+    assert_eq!(args.commit_id, "SNP-SOURCE");
     assert_eq!(args.path, "src/lib.rs");
     assert_eq!(args.line, Some(3));
     assert!(args.yes);
 
     let range = Cli::try_parse_from([
         "ait",
-        "snapshot",
+        "commit",
         "restore-lines",
         "SNP-SOURCE",
         "src/lib.rs",
@@ -2322,10 +2349,7 @@ fn snapshot_restore_lines_parser_requires_one_complete_selection() {
         "4",
     ])
     .expect("range preview should parse");
-    let Commands::Snapshot {
-        command: SnapshotCommand::RestoreLines(range),
-    } = range.command
-    else {
+    let CommitCommand::RestoreLines(range) = parsed_commit_command(range) else {
         panic!("expected snapshot restore-lines command");
     };
     assert_eq!(range.start_line, Some(2));
@@ -2333,16 +2357,10 @@ fn snapshot_restore_lines_parser_requires_one_complete_selection() {
     assert!(!range.yes);
 
     for invalid in [
+        vec!["ait", "commit", "restore-lines", "SNP-SOURCE", "src/lib.rs"],
         vec![
             "ait",
-            "snapshot",
-            "restore-lines",
-            "SNP-SOURCE",
-            "src/lib.rs",
-        ],
-        vec![
-            "ait",
-            "snapshot",
+            "commit",
             "restore-lines",
             "SNP-SOURCE",
             "src/lib.rs",
@@ -2351,7 +2369,7 @@ fn snapshot_restore_lines_parser_requires_one_complete_selection() {
         ],
         vec![
             "ait",
-            "snapshot",
+            "commit",
             "restore-lines",
             "SNP-SOURCE",
             "src/lib.rs",
@@ -2364,7 +2382,7 @@ fn snapshot_restore_lines_parser_requires_one_complete_selection() {
         ],
         vec![
             "ait",
-            "snapshot",
+            "commit",
             "restore-lines",
             "SNP-SOURCE",
             "src/lib.rs",
@@ -2378,7 +2396,7 @@ fn snapshot_restore_lines_parser_requires_one_complete_selection() {
         );
     }
 
-    let help = match Cli::try_parse_from(["ait", "snapshot", "restore-lines", "--help"]) {
+    let help = match Cli::try_parse_from(["ait", "commit", "restore-lines", "--help"]) {
         Ok(_) => panic!("--help should render Clap help"),
         Err(error) => error.to_string(),
     };
@@ -2505,11 +2523,11 @@ fn task_start_parser_keeps_manual_title_required_and_accepts_plan_source_mode() 
 }
 
 #[test]
-fn line_show_parser_accepts_remote_and_ready_parser_accepts_run_ci_once() {
+fn branch_show_parser_accepts_remote_and_ready_parser_accepts_run_ci_once() {
     let parsed =
-        Cli::try_parse_from(["ait-cli", "line", "show", "main", "--remote", "origin"]).unwrap();
-    let Commands::Line {
-        command: LineCommand::Show(args),
+        Cli::try_parse_from(["ait-cli", "branch", "show", "main", "--remote", "origin"]).unwrap();
+    let Commands::Branch {
+        command: BranchCommand::Show(args),
     } = parsed.command
     else {
         panic!("expected line show command");
@@ -3725,7 +3743,7 @@ fn change_command_parser_accepts_standalone_create() {
         "RCT-1",
         "--title",
         "Recover task",
-        "--base-line",
+        "--base-branch",
         "main",
         "--remote",
         "origin",
@@ -3739,7 +3757,7 @@ fn change_command_parser_accepts_standalone_create() {
     };
     assert_eq!(args.task_id, "RCT-1");
     assert_eq!(args.title, "Recover task");
-    assert_eq!(args.base_line.as_deref(), Some("main"));
+    assert_eq!(args.base_branch.as_deref(), Some("main"));
     assert_eq!(args.remote.as_deref(), Some("origin"));
 
     let defaulted = Cli::try_parse_from([
@@ -3758,7 +3776,7 @@ fn change_command_parser_accepts_standalone_create() {
     else {
         panic!("expected defaulted change create command");
     };
-    assert_eq!(args.base_line, None);
+    assert_eq!(args.base_branch, None);
     assert!(args.local);
 }
 
@@ -3921,10 +3939,10 @@ fn change_help_explains_retained_behavior_and_hides_compatibility_inputs() {
 }
 
 #[test]
-fn snapshot_ancestry_parser_freezes_direction_bounds_and_exit_help() {
+fn commit_ancestry_parser_freezes_direction_bounds_and_exit_help() {
     let parsed = Cli::try_parse_from([
         "ait-cli",
-        "snapshot",
+        "commit",
         "ancestry",
         "SNP-MERGE",
         "--descendants",
@@ -3936,13 +3954,10 @@ fn snapshot_ancestry_parser_freezes_direction_bounds_and_exit_help() {
         "--all",
     ])
     .expect("bounded descendant query should parse");
-    let Commands::Snapshot {
-        command: SnapshotCommand::Ancestry(args),
-    } = parsed.command
-    else {
+    let CommitCommand::Ancestry(args) = parsed_commit_command(parsed) else {
         panic!("expected snapshot ancestry command");
     };
-    assert_eq!(args.snapshot_id, "SNP-MERGE");
+    assert_eq!(args.commit_id, "SNP-MERGE");
     assert!(!args.ancestors);
     assert!(args.descendants);
     assert!(args.first_parent);
@@ -3952,7 +3967,7 @@ fn snapshot_ancestry_parser_freezes_direction_bounds_and_exit_help() {
 
     let conflict = match Cli::try_parse_from([
         "ait-cli",
-        "snapshot",
+        "commit",
         "ancestry",
         "SNP-MERGE",
         "--ancestors",
@@ -3966,20 +3981,13 @@ fn snapshot_ancestry_parser_freezes_direction_bounds_and_exit_help() {
     for args in [
         vec![
             "ait-cli",
-            "snapshot",
+            "commit",
             "ancestry",
             "SNP-MERGE",
             "--max-depth",
             "0",
         ],
-        vec![
-            "ait-cli",
-            "snapshot",
-            "ancestry",
-            "SNP-MERGE",
-            "--limit",
-            "0",
-        ],
+        vec!["ait-cli", "commit", "ancestry", "SNP-MERGE", "--limit", "0"],
     ] {
         let error = Cli::try_parse_from(args)
             .err()
@@ -3988,7 +3996,7 @@ fn snapshot_ancestry_parser_freezes_direction_bounds_and_exit_help() {
         assert!(error.to_string().contains("value must be 1 or greater"));
     }
 
-    let help = match Cli::try_parse_from(["ait-cli", "snapshot", "is-ancestor", "--help"]) {
+    let help = match Cli::try_parse_from(["ait-cli", "commit", "is-ancestor", "--help"]) {
         Ok(_) => panic!("--help should render clap help"),
         Err(error) => error.to_string(),
     };
@@ -3998,15 +4006,12 @@ fn snapshot_ancestry_parser_freezes_direction_bounds_and_exit_help() {
 
 #[test]
 fn decision_complete_detail_flags_parse_for_snapshot_plan_and_cleanup() {
-    let snapshot = Cli::try_parse_from(["ait-cli", "snapshot", "show", "SNP-DETAIL", "--files"])
+    let snapshot = Cli::try_parse_from(["ait-cli", "commit", "show", "SNP-DETAIL", "--files"])
         .expect("snapshot full-tree flag should parse");
-    let Commands::Snapshot {
-        command: SnapshotCommand::Show(snapshot),
-    } = snapshot.command
-    else {
+    let CommitCommand::Show(snapshot) = parsed_commit_command(snapshot) else {
         panic!("expected snapshot show command");
     };
-    assert_eq!(snapshot.snapshot_id, "SNP-DETAIL");
+    assert_eq!(snapshot.commit_id, "SNP-DETAIL");
     assert!(snapshot.files);
 
     let plan = Cli::try_parse_from(["ait-cli", "plan", "revisions", "PR-42", "--local", "--all"])
@@ -4023,7 +4028,7 @@ fn decision_complete_detail_flags_parse_for_snapshot_plan_and_cleanup() {
 
     let cleanup = Cli::try_parse_from([
         "ait-cli",
-        "line",
+        "branch",
         "cleanup",
         "--idle-for",
         "30d",
@@ -4035,8 +4040,8 @@ fn decision_complete_detail_flags_parse_for_snapshot_plan_and_cleanup() {
         "--all",
     ])
     .expect("complete Line cleanup evidence flag should parse");
-    let Commands::Line {
-        command: LineCommand::Cleanup(cleanup),
+    let Commands::Branch {
+        command: BranchCommand::Cleanup(cleanup),
     } = cleanup.command
     else {
         panic!("expected Line cleanup command");
@@ -4050,18 +4055,18 @@ fn decision_complete_detail_flags_parse_for_snapshot_plan_and_cleanup() {
 }
 
 #[test]
-fn line_merge_parser_freezes_start_continue_abort_and_conflicts() {
+fn branch_merge_parser_freezes_start_continue_abort_and_conflicts() {
     let parsed = Cli::try_parse_from([
         "ait-cli",
-        "line",
+        "branch",
         "merge",
         "feature/source",
         "--message",
         "Merge the bounded source",
     ])
     .expect("line merge start should parse");
-    let Commands::Line {
-        command: LineCommand::Merge(args),
+    let Commands::Branch {
+        command: BranchCommand::Merge(args),
     } = parsed.command
     else {
         panic!("expected line merge command");
@@ -4073,15 +4078,15 @@ fn line_merge_parser_freezes_start_continue_abort_and_conflicts() {
 
     let continued = Cli::try_parse_from([
         "ait-cli",
-        "line",
+        "branch",
         "merge",
         "--continue",
         "--message",
         "Resolved merge",
     ])
     .expect("line merge --continue should accept an optional message");
-    let Commands::Line {
-        command: LineCommand::Merge(args),
+    let Commands::Branch {
+        command: BranchCommand::Merge(args),
     } = continued.command
     else {
         panic!("expected line merge --continue command");
@@ -4090,10 +4095,10 @@ fn line_merge_parser_freezes_start_continue_abort_and_conflicts() {
     assert!(args.continue_merge);
     assert_eq!(args.message.as_deref(), Some("Resolved merge"));
 
-    let aborted = Cli::try_parse_from(["ait-cli", "line", "merge", "--abort"])
+    let aborted = Cli::try_parse_from(["ait-cli", "branch", "merge", "--abort"])
         .expect("line merge --abort should parse");
-    let Commands::Line {
-        command: LineCommand::Merge(args),
+    let Commands::Branch {
+        command: BranchCommand::Merge(args),
     } = aborted.command
     else {
         panic!("expected line merge --abort command");
@@ -4105,8 +4110,11 @@ fn line_merge_parser_freezes_start_continue_abort_and_conflicts() {
         vec!["--continue", "--abort"],
         vec!["--abort", "--message", "not allowed"],
     ] {
-        let result =
-            Cli::try_parse_from(["ait-cli", "line", "merge"].into_iter().chain(conflicting));
+        let result = Cli::try_parse_from(
+            ["ait-cli", "branch", "merge"]
+                .into_iter()
+                .chain(conflicting),
+        );
         let error = match result {
             Ok(_) => panic!("line merge mode conflict should be rejected"),
             Err(error) => error.to_string(),
@@ -4114,7 +4122,7 @@ fn line_merge_parser_freezes_start_continue_abort_and_conflicts() {
         assert!(error.contains("cannot be used with"), "{error}");
     }
 
-    let help = match Cli::try_parse_from(["ait-cli", "line", "merge", "--help"]) {
+    let help = match Cli::try_parse_from(["ait-cli", "branch", "merge", "--help"]) {
         Ok(_) => panic!("--help should render clap help"),
         Err(error) => error.to_string(),
     };
@@ -4125,7 +4133,7 @@ fn line_merge_parser_freezes_start_continue_abort_and_conflicts() {
 
     let removed = Cli::try_parse_from([
         "ait-cli",
-        "line",
+        "branch",
         "merge",
         "feature/source",
         "--into",
@@ -4141,31 +4149,31 @@ fn line_merge_parser_freezes_start_continue_abort_and_conflicts() {
 }
 
 #[test]
-fn line_create_keeps_selection_but_routes_workspace_restore_through_switch() {
+fn branch_create_keeps_selection_but_routes_workspace_restore_through_switch() {
     let parsed = Cli::try_parse_from([
         "ait-cli",
-        "line",
+        "branch",
         "create",
         "feature/example",
-        "--from-snapshot",
+        "--from-commit",
         "SNP-EXAMPLE",
         "--switch",
     ])
     .expect("line create selection should parse");
-    let Commands::Line {
-        command: LineCommand::Create(args),
+    let Commands::Branch {
+        command: BranchCommand::Create(args),
     } = parsed.command
     else {
         panic!("expected line create command");
     };
     assert_eq!(args.name, "feature/example");
-    assert_eq!(args.from_snapshot.as_deref(), Some("SNP-EXAMPLE"));
+    assert_eq!(args.from_commit.as_deref(), Some("SNP-EXAMPLE"));
     assert!(args.switch);
 
     for removed_option in ["--restore", "--force"] {
         let error = Cli::try_parse_from([
             "ait-cli",
-            "line",
+            "branch",
             "create",
             "feature/example",
             removed_option,
@@ -4177,7 +4185,7 @@ fn line_create_keeps_selection_but_routes_workspace_restore_through_switch() {
     }
 
     let force_without_restore =
-        Cli::try_parse_from(["ait-cli", "line", "switch", "main", "--force"])
+        Cli::try_parse_from(["ait-cli", "branch", "switch", "main", "--force"])
             .err()
             .expect("line switch --force must require --restore")
             .to_string();
@@ -4188,10 +4196,10 @@ fn line_create_keeps_selection_but_routes_workspace_restore_through_switch() {
 }
 
 #[test]
-fn line_lifecycle_parser_freezes_rename_and_confirmed_delete() {
+fn branch_lifecycle_parser_freezes_rename_and_confirmed_delete() {
     let parsed = Cli::try_parse_from([
         "ait-cli",
-        "line",
+        "branch",
         "rename",
         "topic/old",
         "topic/new",
@@ -4199,8 +4207,8 @@ fn line_lifecycle_parser_freezes_rename_and_confirmed_delete() {
         "origin",
     ])
     .expect("line rename should parse");
-    let Commands::Line {
-        command: LineCommand::Rename(args),
+    let Commands::Branch {
+        command: BranchCommand::Rename(args),
     } = parsed.command
     else {
         panic!("expected line rename command");
@@ -4209,10 +4217,10 @@ fn line_lifecycle_parser_freezes_rename_and_confirmed_delete() {
     assert_eq!(args.new, "topic/new");
     assert_eq!(args.remote.as_deref(), Some("origin"));
 
-    let parsed = Cli::try_parse_from(["ait-cli", "line", "delete", "topic/dead", "--yes"])
+    let parsed = Cli::try_parse_from(["ait-cli", "branch", "delete", "topic/dead", "--yes"])
         .expect("confirmed line delete should parse");
-    let Commands::Line {
-        command: LineCommand::Delete(args),
+    let Commands::Branch {
+        command: BranchCommand::Delete(args),
     } = parsed.command
     else {
         panic!("expected line delete command");
@@ -4220,7 +4228,7 @@ fn line_lifecycle_parser_freezes_rename_and_confirmed_delete() {
     assert_eq!(args.name, "topic/dead");
     assert!(args.yes);
 
-    let error = Cli::try_parse_from(["ait-cli", "line", "delete", "topic/dead"])
+    let error = Cli::try_parse_from(["ait-cli", "branch", "delete", "topic/dead"])
         .err()
         .expect("delete without --yes must fail")
         .to_string();
@@ -4373,7 +4381,7 @@ fn pull_parser_enforces_explicit_workspace_mutation_contract() {
         "pull",
         "--remote",
         "origin",
-        "--line",
+        "--branch",
         "feature/demo",
         "--merge",
         "--restore",
@@ -4383,13 +4391,13 @@ fn pull_parser_enforces_explicit_workspace_mutation_contract() {
         panic!("expected pull command");
     };
     assert_eq!(args.remote.as_deref(), Some("origin"));
-    assert_eq!(args.line.as_deref(), Some("feature/demo"));
+    assert_eq!(args.branch.as_deref(), Some("feature/demo"));
     assert!(args.merge);
     assert!(args.restore);
     assert!(!args.force);
 
     let merge_without_restore =
-        Cli::try_parse_from(["ait-cli", "pull", "--line", "feature/demo", "--merge"])
+        Cli::try_parse_from(["ait-cli", "pull", "--branch", "feature/demo", "--merge"])
             .err()
             .expect("pull merge must require explicit restore intent");
     assert_eq!(
@@ -4418,7 +4426,7 @@ fn pull_parser_enforces_explicit_workspace_mutation_contract() {
     let conflict = Cli::try_parse_from([
         "ait-cli",
         "pull",
-        "--line",
+        "--branch",
         "feature/demo",
         "--merge",
         "--restore",
@@ -5100,7 +5108,7 @@ fn release_adapter_parser_accepts_snapshot_derived_check_and_build() {
             subcommand,
             "--version",
             "1.2.3",
-            "--line",
+            "--branch",
             "main",
         ])
         .unwrap()
@@ -5114,7 +5122,7 @@ fn release_adapter_parser_accepts_snapshot_derived_check_and_build() {
                     ReleaseAdapterCommand::Check(args) | ReleaseAdapterCommand::Build(args) => args,
                 };
                 assert_eq!(args.version, "1.2.3");
-                assert_eq!(args.line_name, "main");
+                assert_eq!(args.branch_name, "main");
                 assert!(args.target.is_none());
             }
             _ => panic!("expected release adapter {subcommand} command"),
@@ -6102,7 +6110,7 @@ fn native_team_fields_survive_ready_and_finish_without_receipt_projection() {
 #[test]
 fn team_finish_log_is_visible_in_compact_and_text_output() {
     let mut payload = json!({"apply_status":"done","task_status":"completed","task_id":"RT-1","team_finish_log":{"status":"pending","error":"sync offline"}});
-    crate::task_land_contract::attach_task_land_contract(&mut payload, false);
+    crate::task_finish_contract::attach_task_finish_contract(&mut payload, false);
     assert_eq!(
         compact_task_finish_payload(&payload)["team_finish_log"]["status"],
         "pending"
@@ -6214,7 +6222,8 @@ fn public_vocabulary_history_dispatch_and_capture_are_unambiguous() {
         ("is-ancestor", vec!["SNP-000000000001", "SNP-000000000002"]),
         ("merge-base", vec!["SNP-000000000001", "SNP-000000000002"]),
     ] {
-        for namespace in ["commit", "snapshot"] {
+        {
+            let namespace = "commit";
             let argv = ["ait", namespace, operation]
                 .into_iter()
                 .chain(arguments.iter().copied())
@@ -6231,8 +6240,7 @@ fn public_vocabulary_history_dispatch_and_capture_are_unambiguous() {
     }
     let argv = [
         "ait",
-        "snapshot",
-        "create",
+        "commit",
         "LCT-0001",
         "-m",
         "literal snapshot and line",
@@ -6241,7 +6249,7 @@ fn public_vocabulary_history_dispatch_and_capture_are_unambiguous() {
     let Commands::Commit(args) = parse_cli_from(&argv).unwrap().command else {
         panic!("expected canonical capture");
     };
-    let SnapshotCommand::Create(args) = commit_native_command(args).unwrap() else {
+    let CommitCommand::Create(args) = commit_native_command(args).unwrap() else {
         panic!("expected one native capture");
     };
     assert_eq!(args.message.as_deref(), Some("literal snapshot and line"));
@@ -6256,17 +6264,18 @@ fn public_vocabulary_history_dispatch_and_capture_are_unambiguous() {
 
 #[test]
 fn public_vocabulary_branch_and_commit_flags_preserve_file_lines() {
-    for namespace in ["branch", "line"] {
-        for flag in ["--from-commit", "--from-snapshot"] {
-            let Commands::Line {
-                command: LineCommand::Create(args),
+    {
+        let namespace = "branch";
+        for id in ["CMT-000000000001", "SNP-000000000001"] {
+            let Commands::Branch {
+                command: BranchCommand::Create(args),
             } = Cli::try_parse_from([
                 "ait",
                 namespace,
                 "create",
                 "literal-line-snapshot",
-                flag,
-                "SNP-000000000001",
+                "--from-commit",
+                id,
             ])
             .unwrap()
             .command
@@ -6274,7 +6283,7 @@ fn public_vocabulary_branch_and_commit_flags_preserve_file_lines() {
                 panic!("expected branch creation");
             };
             assert_eq!(args.name, "literal-line-snapshot");
-            assert_eq!(args.from_snapshot.as_deref(), Some("SNP-000000000001"));
+            assert_eq!(args.from_commit.as_deref(), Some(id));
         }
     }
     let Commands::Blame(args) = Cli::try_parse_from([
@@ -6292,8 +6301,9 @@ fn public_vocabulary_branch_and_commit_flags_preserve_file_lines() {
         panic!("expected blame");
     };
     assert_eq!(args.line, Some(2));
-    assert_eq!(args.snapshot_id.as_deref(), Some("SNP-000000000001"));
-    for namespace in ["branch", "line"] {
+    assert_eq!(args.commit_id.as_deref(), Some("SNP-000000000001"));
+    {
+        let namespace = "branch";
         let help = Cli::try_parse_from(["ait", namespace, "create", "--help"])
             .err()
             .unwrap()

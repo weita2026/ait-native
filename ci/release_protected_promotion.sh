@@ -974,6 +974,14 @@ build_sha256=$(sha256_file "${build}")
 executable_mode_count=$(wc -l <"${expected_executables}" | tr -d '[:space:]')
 source_file_count=$(find "${archive_root}" -type f | wc -l | tr -d '[:space:]')
 
+clean_host_rows=$(node --input-type=module - "${control_root}/ci/release_clean_host.mjs" "${version}" "${AIT_RELEASE_CHANNEL}" "${AIT_RELEASE_TAG}" <<'NODE'
+import { pathToFileURL } from "node:url";
+const [modulePath, version, channel, tag] = process.argv.slice(2);
+const { requiredCleanHostRows } = await import(pathToFileURL(modulePath));
+process.stdout.write(String(requiredCleanHostRows({ version, channel, tag })));
+NODE
+)
+
 jq -n \
   --arg release_id "${AIT_RELEASE_ID}" \
   --arg version "${version}" \
@@ -997,6 +1005,7 @@ jq -n \
   --arg aggregate_artifact_id "${AIT_RELEASE_AGGREGATE_ARTIFACT_ID}" \
   --arg aggregate_artifact_digest "${AIT_RELEASE_AGGREGATE_ARTIFACT_DIGEST}" \
   --arg aggregate_status_sha256 "${AIT_RELEASE_AGGREGATE_STATUS_SHA256}" \
+  --argjson clean_host_rows "${clean_host_rows}" \
   --arg environment "${AIT_RELEASE_PROTECTED_ENVIRONMENT}" \
   --arg authorization_run_id "${AIT_RELEASE_AUTHORIZATION_RUN_ID}" \
   --arg authorization_run_attempt "${AIT_RELEASE_AUTHORIZATION_RUN_ATTEMPT}" \
@@ -1079,7 +1088,7 @@ jq -n \
         aggregate_artifact_id: $aggregate_artifact_id,
         aggregate_artifact_digest: $aggregate_artifact_digest,
         aggregate_status_sha256: $aggregate_status_sha256,
-        clean_host_rows: (if $version == "1.2.0" and $channel == "stable" and $tag == "v1.2.0" then 24 else 32 end),
+        clean_host_rows: $clean_host_rows,
         tag_state_at_closeout: "absent"
       },
       authorization: {

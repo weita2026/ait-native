@@ -2,7 +2,6 @@
   "contract": "ait-native-bootstrap-matrix/v1",
   "schema_version": 1,
   "matrix_revision": "six-target-2026-07-19.1",
-  "version": "1.2.2",
   "rust_toolchain": "1.96.0",
   "cargo_profile": "release",
   "package": "ait-cli",
@@ -65,5 +64,6 @@
       "minimum_platform": "17763",
       "executable_suffix": ".exe"
     }
-  ]
+  ],
+  "version": "1.2.2"
 }

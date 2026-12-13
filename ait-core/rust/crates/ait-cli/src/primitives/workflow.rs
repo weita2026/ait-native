@@ -12,11 +12,12 @@ pub use expected_identity::{
     validate_workflow_expected_identity, validate_workflow_process_expected_identity,
     workflow_identity_payload, WorkflowExpectedIdentity,
 };
-mod land_state;
+mod finish_state;
 mod local_completion;
 mod package_flow;
 pub(crate) use package_flow::workflow_package_accepted_retry;
 pub use package_flow::workflow_package_accepted_retry_with_target;
+pub(crate) use package_flow::{read_preview_identity, workflow_package_preview_ready};
 pub use package_flow::{
     workflow_package_abandon, workflow_package_abandon_with_target, workflow_package_finish,
     workflow_package_finish_with_target, workflow_package_ready,
@@ -24,15 +25,16 @@ pub use package_flow::{
     workflow_package_task_review, workflow_package_task_review_with_target, PackageReadyOptions,
 };
 mod ready_apply;
-mod task_land;
-mod task_line_closeout;
+mod task_branch_closeout;
+mod task_finish;
 mod wait_hint;
+mod wait_progress;
 
 #[cfg(test)]
 pub(crate) use apply_action::{
     review_message_required_error, review_summary_missing_sections_error,
 };
-pub(super) use apply_action::{workflow_land_apply_action, workflow_ready_apply_action};
+pub(super) use apply_action::{workflow_ready_apply_action, workflow_task_finish_apply_action};
 
 pub(super) use apply_support::{
     workflow_apply_phase_payload_json, workflow_current_ids, workflow_json_text,
@@ -42,33 +44,34 @@ pub(super) use apply_support::{
 
 #[cfg(test)]
 pub(super) use apply_action::{
-    workflow_land_evaluate_policy_with_closeout_remote,
-    workflow_land_record_attestation_with_closeout_remote,
-    workflow_land_record_code_review_summary_with_closeout_remote,
-    workflow_land_record_task_review_with_closeout_remote,
-    workflow_land_submit_action_with_task_and_closeout_remotes,
     workflow_publish_patchset_action_with_task_and_closeout_remotes,
     workflow_ready_record_attestation_with_closeout_remote,
     workflow_ready_run_patchset_ci_with_closeout_remote,
     workflow_record_attestation_action_with_closeout_remote,
     workflow_record_review_action_with_closeout_remote,
     workflow_run_patchset_ci_action_with_closeout_remote,
+    workflow_task_finish_evaluate_policy_with_closeout_remote,
+    workflow_task_finish_record_attestation_with_closeout_remote,
+    workflow_task_finish_record_code_review_summary_with_closeout_remote,
+    workflow_task_finish_record_task_review_with_closeout_remote,
+    workflow_task_finish_submit_action_with_task_and_closeout_remotes,
 };
 
-pub(super) use land_state::{
-    workflow_hydrate_land_state, workflow_land_patchset_read_with_closeout_remote,
+pub(super) use finish_state::{
+    workflow_hydrate_finish_state, workflow_task_finish_patchset_read_with_closeout_remote,
 };
 
 #[cfg(test)]
-pub(super) use land_state::{
-    workflow_land_attestation_read_with_closeout_remote,
-    workflow_land_base_line_read_with_task_remote,
-    workflow_land_change_detail_read_with_task_remote,
-    workflow_land_change_task_read_with_task_remote,
-    workflow_land_patchset_ci_status_read_with_closeout_remote,
-    workflow_land_policy_read_with_closeout_remote, workflow_land_remote_state_with_remotes,
-    workflow_land_review_summary_read_with_closeout_remote,
-    workflow_land_workspace_context_with_status_reader,
+pub(super) use finish_state::{
+    workflow_task_finish_attestation_read_with_closeout_remote,
+    workflow_task_finish_base_branch_read_with_task_remote,
+    workflow_task_finish_change_detail_read_with_task_remote,
+    workflow_task_finish_change_task_read_with_task_remote,
+    workflow_task_finish_patchset_ci_status_read_with_closeout_remote,
+    workflow_task_finish_policy_read_with_closeout_remote,
+    workflow_task_finish_remote_state_with_remotes,
+    workflow_task_finish_review_summary_read_with_closeout_remote,
+    workflow_task_finish_workspace_context_with_status_reader,
 };
 
 pub(super) use wait_hint::{
@@ -84,8 +87,8 @@ pub(super) use wait_hint::{
 };
 
 pub(super) use local_completion::{
-    workflow_final_snapshot_promotion_candidate, workflow_final_snapshot_promotion_preview,
-    workflow_final_snapshot_promotion_remote_change_id, workflow_prepare_final_snapshot_promotion,
+    workflow_final_commit_promotion_candidate, workflow_final_commit_promotion_preview,
+    workflow_final_commit_promotion_remote_change_id, workflow_prepare_final_commit_promotion,
 };
 
 pub use ready_apply::{
@@ -102,33 +105,36 @@ pub(super) use ready_apply::{
 
 #[cfg(test)]
 pub(super) use local_completion::{
-    workflow_final_snapshot_candidate_from_entry,
+    workflow_final_commit_candidate_from_entry,
     workflow_initialize_null_remote_base_with_task_remote, workflow_local_history_entries,
-    workflow_mark_history_published, workflow_same_head_remote_land_authority,
+    workflow_mark_history_published, workflow_same_head_remote_finish_authority,
     workflow_unique_history_plan_artifact_paths, workflow_unique_history_plan_publications,
 };
 
-pub use task_land::{
-    task_land_apply, task_land_apply_scoped, task_land_payload, task_land_payload_scoped,
+pub use task_finish::{
+    task_finish_apply, task_finish_apply_scoped, task_finish_payload, task_finish_payload_scoped,
 };
 
 #[cfg(test)]
-pub(super) use task_land::{
-    task_land_atomic_action_result, task_land_atomic_output, task_land_attach_cli_main_seed_sync,
-    task_land_attach_plan_checklist_closeout, task_land_defer_bound_cleanup,
-    task_land_exact_atomic_reference, task_land_local_change_id_with_change_store,
-    task_land_remote_change_id_with_task_remote, task_land_remote_change_read_with_task_remote,
-    task_land_remote_change_rows_with_task_remote, task_land_remote_task_read_with_task_remote,
+pub(super) use task_finish::{
+    task_finish_atomic_action_result, task_finish_atomic_output,
+    task_finish_attach_cli_main_seed_sync, task_finish_attach_plan_checklist_closeout,
+    task_finish_defer_bound_cleanup, task_finish_exact_atomic_reference,
+    task_finish_local_change_id_with_change_store, task_finish_remote_change_id_with_task_remote,
+    task_finish_remote_change_read_with_task_remote,
+    task_finish_remote_change_rows_with_task_remote, task_finish_remote_task_read_with_task_remote,
 };
 
-pub(super) use task_line_closeout::{
-    task_land_attach_bound_line_closeout, task_land_capture_bound_line,
+pub(super) use task_branch_closeout::{
+    task_finish_attach_bound_branch_closeout, task_finish_capture_bound_branch,
+    task_finish_registered_branch_users,
 };
 
 #[cfg(test)]
-pub(super) use task_line_closeout::{
-    task_land_archive_local_bound_line, task_land_archive_remote_bound_line_with_task_remote,
-    task_land_selected_patchset_revision_with_closeout_remote,
+pub(super) use task_branch_closeout::{
+    task_finish_archive_local_bound_branch,
+    task_finish_archive_remote_bound_branch_with_task_remote,
+    task_finish_selected_patchset_revision_with_closeout_remote,
 };
 
 mod bound_worktree;
@@ -241,7 +247,7 @@ pub fn workflow_ready_payload(
     let resolved_reference = workflow_task_change_reference(repo, change_id, remote_name)?;
     let change_id = resolved_reference.as_str();
     if let Some(candidate) =
-        workflow_final_snapshot_promotion_candidate(repo, change_id, remote_name)?
+        workflow_final_commit_promotion_candidate(repo, change_id, remote_name)?
     {
         let local_change = candidate
             .get("state")
@@ -249,7 +255,7 @@ pub fn workflow_ready_payload(
             .cloned()
             .unwrap_or(JsonValue::Null);
         if string_field(&local_change, "publication_state").as_deref() == Some("published") {
-            let remote_change_id = workflow_final_snapshot_promotion_remote_change_id(&candidate)?;
+            let remote_change_id = workflow_final_commit_promotion_remote_change_id(&candidate)?;
             let local_change_ref = workflow_completed_local_command_change_ref(&candidate)?;
             if let Ok(remote_state) =
                 workflow_ready_remote_payload_with_patchset_authority_and_command_ref(
@@ -269,7 +275,7 @@ pub fn workflow_ready_payload(
                 }
             }
         }
-        return workflow_final_snapshot_promotion_preview(&candidate);
+        return workflow_final_commit_promotion_preview(&candidate);
     }
     workflow_ready_remote_payload(repo, change_id, remote_name)
 }
@@ -308,7 +314,7 @@ fn workflow_ready_remote_payload_with_patchset_authority_and_command_ref(
     let mut full_state = {
         let _range = perfetto_range!("ait.workflow_ready.payload.land_state");
         if ready_patchset_is_authoritative {
-            workflow_projected_ready_task_land_state(repo, change_id, remote_name)?
+            workflow_projected_ready_task_finish_state(repo, change_id, remote_name)?
         } else {
             workflow_projected_ready_state(repo, change_id, remote_name)?
         }
@@ -447,9 +453,7 @@ fn workflow_completed_local_finish_authority(
         return Ok((None, false));
     }
     Ok((
-        Some(workflow_final_snapshot_promotion_remote_change_id(
-            candidate,
-        )?),
+        Some(workflow_final_commit_promotion_remote_change_id(candidate)?),
         true,
     ))
 }
@@ -468,7 +472,7 @@ fn workflow_completed_local_command_change_ref(candidate: &JsonValue) -> Result<
     change_reference_from_payload(change, Some(&local_change_id))
 }
 
-pub fn workflow_land_payload(
+pub fn workflow_task_finish_payload(
     repo: &RepoRuntime,
     change_id: &str,
     remote_name: Option<&str>,
@@ -476,15 +480,15 @@ pub fn workflow_land_payload(
     let resolved_reference = workflow_task_change_reference(repo, change_id, remote_name)?;
     let change_id = resolved_reference.as_str();
     let promotion_candidate =
-        workflow_final_snapshot_promotion_candidate(repo, change_id, remote_name)?;
+        workflow_final_commit_promotion_candidate(repo, change_id, remote_name)?;
     if let Some(candidate) = promotion_candidate.as_ref() {
         let (remote_change_id, patchset_is_authoritative) =
             workflow_completed_local_finish_authority(Some(candidate))?;
         let Some(remote_change_id) = remote_change_id else {
-            return workflow_final_snapshot_promotion_preview(candidate);
+            return workflow_final_commit_promotion_preview(candidate);
         };
         let local_change_ref = workflow_completed_local_command_change_ref(candidate)?;
-        return workflow_land_payload_with_workspace_mode(
+        return workflow_task_finish_payload_with_workspace_mode(
             repo,
             &remote_change_id,
             remote_name,
@@ -492,16 +496,16 @@ pub fn workflow_land_payload(
             Some(&local_change_ref),
         );
     }
-    workflow_land_payload_with_workspace_mode(repo, change_id, remote_name, false, None)
+    workflow_task_finish_payload_with_workspace_mode(repo, change_id, remote_name, false, None)
 }
 
-fn workflow_ready_task_land_payload_with_command_ref(
+fn workflow_ready_task_finish_payload_with_command_ref(
     repo: &RepoRuntime,
     change_id: &str,
     remote_name: Option<&str>,
     command_change_ref: Option<&str>,
 ) -> Result<JsonValue, String> {
-    workflow_land_payload_with_workspace_mode(
+    workflow_task_finish_payload_with_workspace_mode(
         repo,
         change_id,
         remote_name,
@@ -510,7 +514,7 @@ fn workflow_ready_task_land_payload_with_command_ref(
     )
 }
 
-fn workflow_land_payload_with_workspace_mode(
+fn workflow_task_finish_payload_with_workspace_mode(
     repo: &RepoRuntime,
     change_id: &str,
     remote_name: Option<&str>,
@@ -518,9 +522,9 @@ fn workflow_land_payload_with_workspace_mode(
     command_change_ref: Option<&str>,
 ) -> Result<JsonValue, String> {
     let mut full_state = if ready_patchset_is_authoritative {
-        workflow_projected_ready_task_land_state(repo, change_id, remote_name)?
+        workflow_projected_ready_task_finish_state(repo, change_id, remote_name)?
     } else {
-        workflow_projected_land_state(repo, change_id, remote_name)?
+        workflow_projected_finish_state(repo, change_id, remote_name)?
     };
     workflow_insert_external_readiness(repo, &mut full_state)?;
     let change = full_state.get("change").cloned().unwrap_or(JsonValue::Null);
@@ -557,8 +561,8 @@ fn workflow_land_payload_with_workspace_mode(
         ready_patchset_is_authoritative,
         false,
     )?;
-    let phase_facts = workflow_land_phase_facts(&full_state, &ready_state)?;
-    let phase_payload = project_workflow_land_phase_read_model(&phase_facts)?;
+    let phase_facts = workflow_task_finish_phase_facts(&full_state, &ready_state)?;
+    let phase_payload = project_workflow_finish_phase_read_model(&phase_facts)?;
     let mut payload = phase_payload
         .as_object()
         .cloned()
@@ -602,7 +606,7 @@ fn workflow_insert_external_readiness(
 }
 
 #[cfg(test)]
-pub(super) fn workflow_local_land_landed_snapshot_id_with_task_remote<R>(
+pub(super) fn workflow_local_finish_finished_commit_id_with_task_remote<R>(
     task_remote: &mut R,
     repo_name: &str,
     target_line: &str,
@@ -611,7 +615,7 @@ pub(super) fn workflow_local_land_landed_snapshot_id_with_task_remote<R>(
     base_stale_converged_snapshot_id: Option<String>,
 ) -> Option<String>
 where
-    R: TaskWorkflowLineReader + ?Sized,
+    R: TaskWorkflowBranchReader + ?Sized,
 {
     let _range = perfetto_range!("ait.task_land.local.resolve_landed_snapshot");
     string_field(result, "landed_snapshot_id")
@@ -626,7 +630,7 @@ where
 }
 
 #[cfg(test)]
-pub(super) fn workflow_local_land_task_id_with_task_remote<R>(
+pub(super) fn workflow_local_finish_task_id_with_task_remote<R>(
     task_remote: &mut R,
     repo_name: &str,
     change_id: &str,
@@ -642,7 +646,7 @@ where
 }
 
 #[cfg(test)]
-pub(super) fn workflow_attach_local_land_sync_with_task_remote<R>(
+pub(super) fn workflow_attach_local_finish_sync_with_task_remote<R>(
     repo: &RepoRuntime,
     task_remote: &mut R,
     repo_name: &str,
@@ -651,7 +655,7 @@ pub(super) fn workflow_attach_local_land_sync_with_task_remote<R>(
     patchset_revision_snapshot_id: Option<&str>,
 ) -> Result<JsonValue, String>
 where
-    R: TaskWorkflowRemoteChangeReader + TaskWorkflowLineReader + ?Sized,
+    R: TaskWorkflowRemoteChangeReader + TaskWorkflowBranchReader + ?Sized,
 {
     let _sync_range = perfetto_range!("ait.task_land.local.sync");
     let mut payload = land_result.clone();
@@ -665,7 +669,7 @@ where
         .unwrap_or_else(|| json!({}));
     let target_line = string_field(&result, "target_line").unwrap_or_else(|| "main".to_string());
     let base_stale_converged_snapshot_id = if status == "blocked" {
-        workflow_base_stale_converged_snapshot_id(land_result, patchset_revision_snapshot_id)
+        workflow_base_stale_converged_commit_id(land_result, patchset_revision_snapshot_id)
     } else {
         None
     };
@@ -674,7 +678,7 @@ where
     {
         return Ok(payload);
     }
-    let landed_snapshot_id = workflow_local_land_landed_snapshot_id_with_task_remote(
+    let landed_commit_id = workflow_local_finish_finished_commit_id_with_task_remote(
         task_remote,
         repo_name,
         &target_line,
@@ -685,12 +689,12 @@ where
     let task_hint = string_field(land_result, "task_id")
         .or_else(|| change_id.split_once('/').map(|(task, _)| task.to_string()))
         .or_else(|| is_task_id(change_id).then(|| change_id.to_string()));
-    let mut local_sync = workflow_sync_trusted_remote_snapshot(
+    let mut local_sync = workflow_sync_trusted_remote_commit(
         repo,
         &target_line,
-        landed_snapshot_id
+        landed_commit_id
             .as_deref()
-            .ok_or("Remote finish Snapshot is missing")?,
+            .ok_or("Remote finish Commit is missing")?,
         task_hint.as_deref(),
     )?;
     if base_stale_converged_snapshot_id.is_some() {
@@ -702,17 +706,18 @@ where
                 .get_mut("result")
                 .and_then(JsonValue::as_object_mut)
             {
-                if let Some(landed_snapshot_id) = landed_snapshot_id.as_deref() {
+                if let Some(landed_commit_id) = landed_commit_id.as_deref() {
                     result_obj.insert(
                         "landed_snapshot_id".to_string(),
-                        JsonValue::String(landed_snapshot_id.to_string()),
+                        JsonValue::String(landed_commit_id.to_string()),
                     );
                 }
                 result_obj.insert("base_stale_converged".to_string(), JsonValue::Bool(true));
             }
         }
     }
-    let task_id = workflow_local_land_task_id_with_task_remote(task_remote, repo_name, change_id)?;
+    let task_id =
+        workflow_local_finish_task_id_with_task_remote(task_remote, repo_name, change_id)?;
     let cleanup = json!({
         "status": "deferred",
         "reason": "task_land_main_seed_finalizer",
@@ -724,20 +729,16 @@ where
     Ok(payload)
 }
 
-pub(super) fn workflow_attach_local_land_sync_from_atomic_response(
+pub(super) fn workflow_attach_local_finish_sync_from_atomic_response(
     repo: &RepoRuntime,
     task_id: &str,
     land_result: &JsonValue,
     target_line: &str,
-    landed_snapshot_id: &str,
+    landed_commit_id: &str,
 ) -> Result<JsonValue, String> {
     let _sync_range = perfetto_range!("ait.task_land.local.atomic_response_sync");
-    let local_sync = workflow_sync_trusted_remote_snapshot(
-        repo,
-        target_line,
-        landed_snapshot_id,
-        Some(task_id),
-    )?;
+    let local_sync =
+        workflow_sync_trusted_remote_commit(repo, target_line, landed_commit_id, Some(task_id))?;
     let mut payload = land_result.clone();
     let mut result = payload
         .get("result")
@@ -745,7 +746,7 @@ pub(super) fn workflow_attach_local_land_sync_from_atomic_response(
         .cloned()
         .unwrap_or_default();
     result.insert("target_line".to_string(), json!(target_line));
-    result.insert("landed_snapshot_id".to_string(), json!(landed_snapshot_id));
+    result.insert("landed_snapshot_id".to_string(), json!(landed_commit_id));
     payload["result"] = JsonValue::Object(result);
     payload["local_sync"] = local_sync;
     payload["bound_worktree_cleanup"] = json!({
@@ -757,10 +758,10 @@ pub(super) fn workflow_attach_local_land_sync_from_atomic_response(
     Ok(payload)
 }
 
-fn workflow_sync_trusted_remote_snapshot(
+fn workflow_sync_trusted_remote_commit(
     repo: &RepoRuntime,
     target_line: &str,
-    landed_snapshot_id: &str,
+    landed_commit_id: &str,
     task_id: Option<&str>,
 ) -> Result<JsonValue, String> {
     let root_repo = workflow_root_repo(repo)?;
@@ -769,27 +770,27 @@ fn workflow_sync_trusted_remote_snapshot(
         "ait remote finish Local synchronization",
         || {
             let root_repo = workflow_root_repo(repo)?;
-            workflow_sync_trusted_remote_snapshot_locked(
+            workflow_sync_trusted_remote_commit_locked(
                 repo,
                 &root_repo,
                 target_line,
-                landed_snapshot_id,
+                landed_commit_id,
                 task_id,
             )
         },
     )
 }
 
-fn workflow_sync_trusted_remote_snapshot_locked(
+fn workflow_sync_trusted_remote_commit_locked(
     invoking_repo: &RepoRuntime,
     root_repo: &RepoRuntime,
     target_line: &str,
-    landed_snapshot_id: &str,
+    landed_commit_id: &str,
     task_id: Option<&str>,
 ) -> Result<JsonValue, String> {
     let previous_head_snapshot_id = {
         let _range = perfetto_range!("ait.task_land.local.target_line_read");
-        local_line_head_snapshot_id(root_repo, target_line)?
+        local_branch_head_commit_id(root_repo, target_line)?
     };
     let held = |detail: String| {
         json!({
@@ -798,7 +799,7 @@ fn workflow_sync_trusted_remote_snapshot_locked(
             "detail": detail,
             "line": target_line,
             "line_head_snapshot_id": previous_head_snapshot_id,
-            "landed_snapshot_id": landed_snapshot_id,
+            "landed_snapshot_id": landed_commit_id,
             "auto_rebase": false,
             "same_head": false,
             "local_head_contains_landed_snapshot": false,
@@ -809,26 +810,24 @@ fn workflow_sync_trusted_remote_snapshot_locked(
     let store = root_repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(
         &root_repo.workspace_root(),
     )?;
-    if snapshot_by_id_with_snapshot_store(&store, landed_snapshot_id)?.is_none() {
+    if commit_by_id_with_commit_store(&store, landed_commit_id)?.is_none() {
         return Ok(held(
-            "Accepted Remote Snapshot is absent from this Local authority.".into(),
+            "Accepted Remote Commit is absent from this Local authority.".into(),
         ));
     }
     let Some(previous) = previous_head_snapshot_id.as_deref() else {
-        return Ok(held(
-            "Local target has no provable Snapshot boundary.".into(),
-        ));
+        return Ok(held("Local target has no provable Commit boundary.".into()));
     };
-    if snapshot_by_id_with_snapshot_store(&store, previous)?.is_none() {
-        return Ok(held("Local target Snapshot is missing.".into()));
+    if commit_by_id_with_commit_store(&store, previous)?.is_none() {
+        return Ok(held("Local target Commit is missing.".into()));
     }
-    let same_head = previous_head_snapshot_id.as_deref() == Some(landed_snapshot_id);
+    let same_head = previous_head_snapshot_id.as_deref() == Some(landed_commit_id);
     let local_head_contains_landed_snapshot = if same_head {
         false
     } else {
-        snapshot_distance_if_ancestor(
+        commit_distance_if_ancestor(
             root_repo,
-            Some(landed_snapshot_id),
+            Some(landed_commit_id),
             previous_head_snapshot_id.as_deref(),
         )?
         .is_some()
@@ -845,8 +844,7 @@ fn workflow_sync_trusted_remote_snapshot_locked(
         return Ok(result);
     }
     if !preserve_local_head
-        && snapshot_distance_if_ancestor(root_repo, Some(previous), Some(landed_snapshot_id))?
-            .is_none()
+        && commit_distance_if_ancestor(root_repo, Some(previous), Some(landed_commit_id))?.is_none()
     {
         return Ok(held("Local and accepted Remote histories diverge; preserve pending Local work before the next batch.".into()));
     }
@@ -897,7 +895,7 @@ fn workflow_sync_trusted_remote_snapshot_locked(
             && root_repo.current_line_name()? != target_line
         {
             return Ok(held(
-                "Canonical workspace is selected on a different Line.".into(),
+                "Canonical workspace is selected on a different Branch.".into(),
             ));
         }
         let paths = if target_line == root_repo.default_line_name() {
@@ -905,7 +903,7 @@ fn workflow_sync_trusted_remote_snapshot_locked(
                 .local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(
                     &root_repo.workspace_root(),
                 )?
-                .snapshot_tree_path_delta(Some(previous), Some(landed_snapshot_id))?
+                .snapshot_tree_path_delta(Some(previous), Some(landed_commit_id))?
                 .affected_paths
                 .into_iter()
                 .collect::<Vec<_>>()
@@ -914,7 +912,7 @@ fn workflow_sync_trusted_remote_snapshot_locked(
         };
         let preview = restore_workspace_paths_selected(
             root_repo,
-            Some(landed_snapshot_id),
+            Some(landed_commit_id),
             &paths,
             Some(previous),
             false,
@@ -929,12 +927,12 @@ fn workflow_sync_trusted_remote_snapshot_locked(
         if let Err(error) = root_repo.line_store()?.compare_and_swap_line_head(
             target_line,
             Some(previous),
-            Some(landed_snapshot_id),
+            Some(landed_commit_id),
             &system_event_timestamp(),
         ) {
             let mut result = held(error);
             result["line_head_snapshot_id"] =
-                json!(local_line_head_snapshot_id(root_repo, target_line)?);
+                json!(local_branch_head_commit_id(root_repo, target_line)?);
             return Ok(result);
         }
     }
@@ -943,7 +941,7 @@ fn workflow_sync_trusted_remote_snapshot_locked(
             "status": "skipped",
             "reason": "already_at_trusted_local_landed_snapshot",
             "line": target_line,
-            "snapshot_id": landed_snapshot_id,
+            "snapshot_id": landed_commit_id,
         })
     } else if local_head_contains_landed_snapshot {
         json!({
@@ -951,7 +949,7 @@ fn workflow_sync_trusted_remote_snapshot_locked(
             "reason": "local_head_already_contains_landed_snapshot",
             "line": target_line,
             "snapshot_id": previous_head_snapshot_id,
-            "landed_snapshot_id": landed_snapshot_id,
+            "landed_snapshot_id": landed_commit_id,
         })
     } else {
         let _range = perfetto_range!("ait.task_land.local.workspace_restore");
@@ -959,7 +957,7 @@ fn workflow_sync_trusted_remote_snapshot_locked(
             root_repo,
             target_line,
             previous_head_snapshot_id.as_deref(),
-            Some(landed_snapshot_id),
+            Some(landed_commit_id),
         )?
     };
     let local_sync = json!({
@@ -973,11 +971,11 @@ fn workflow_sync_trusted_remote_snapshot_locked(
             "synced"
         },
         "line": target_line,
-        "landed_snapshot_id": landed_snapshot_id,
+        "landed_snapshot_id": landed_commit_id,
         "line_head_snapshot_id": if preserve_local_head {
             previous_head_snapshot_id.clone()
         } else {
-            Some(landed_snapshot_id.to_string())
+            Some(landed_commit_id.to_string())
         },
         "auto_rebase": !preserve_local_head,
         "same_head": same_head,
@@ -988,7 +986,7 @@ fn workflow_sync_trusted_remote_snapshot_locked(
     Ok(local_sync)
 }
 
-pub fn workflow_land_apply<F>(
+pub fn workflow_task_finish_apply<F>(
     repo: &RepoRuntime,
     change_id: &str,
     review_message: Option<&str>,
@@ -998,10 +996,10 @@ pub fn workflow_land_apply<F>(
 where
     F: FnMut(&JsonValue) -> Result<(), String>,
 {
-    workflow_land_apply_guarded(repo, change_id, review_message, remote_name, None, progress)
+    workflow_task_finish_apply_guarded(repo, change_id, review_message, remote_name, None, progress)
 }
 
-pub fn workflow_land_apply_guarded<F>(
+pub fn workflow_task_finish_apply_guarded<F>(
     repo: &RepoRuntime,
     change_id: &str,
     review_message: Option<&str>,
@@ -1097,7 +1095,7 @@ where
         .map(|(task_id, _)| task_id)
         .unwrap_or(change_id);
     let promotion_candidate =
-        workflow_final_snapshot_promotion_candidate(repo, change_id, remote_name)?;
+        workflow_final_commit_promotion_candidate(repo, change_id, remote_name)?;
     let (resolved_change_id, ready_patchset_is_authoritative, command_change_ref) = if let Some(
         candidate,
     ) =
@@ -1119,12 +1117,12 @@ where
     } else {
         (change_id.to_string(), false, None)
     };
-    workflow_land_apply_with_state_mode(
+    workflow_task_finish_apply_with_state_mode(
         repo,
         &resolved_change_id,
         review_message,
         remote_name,
-        WorkflowLandApplyStateMode {
+        WorkflowTaskFinishApplyStateMode {
             ready_patchset_is_authoritative,
             command_change_ref: command_change_ref.as_deref(),
             initial_state: None,
@@ -1136,7 +1134,7 @@ where
     )
 }
 
-struct WorkflowLandApplyStateMode<'a> {
+struct WorkflowTaskFinishApplyStateMode<'a> {
     ready_patchset_is_authoritative: bool,
     command_change_ref: Option<&'a str>,
     initial_state: Option<JsonValue>,
@@ -1154,14 +1152,14 @@ fn workflow_guarded_receipt_resume_state(
     let Some(expected) = expected else {
         return Ok(false);
     };
-    if !ait_core::land_json::LandJson::stateless().task_has_successful_receipt(&state["task"]) {
+    if !ait_core::finish_json::FinishJson::stateless().task_has_successful_receipt(&state["task"]) {
         return Ok(false);
     }
     let patchset_id = required_string_field(&state["task"]["successful_land"], "patchset_id")?;
     let task_id = required_string_field(&state["task"], "task_id")?;
     let (remote, repo_name) = remote_context(repo, remote_name, None)?;
     let mut closeout_remote = http_closeout_remote(repo, &remote)?;
-    let patchset = workflow_land_patchset_read_with_closeout_remote(
+    let patchset = workflow_task_finish_patchset_read_with_closeout_remote(
         &mut closeout_remote,
         &repo_name,
         &patchset_id,
@@ -1175,12 +1173,12 @@ fn workflow_guarded_receipt_resume_state(
     Ok(true)
 }
 
-fn workflow_land_apply_with_state_mode<F>(
+fn workflow_task_finish_apply_with_state_mode<F>(
     repo: &RepoRuntime,
     change_id: &str,
     review_message: Option<&str>,
     remote_name: Option<&str>,
-    mut state_mode: WorkflowLandApplyStateMode<'_>,
+    mut state_mode: WorkflowTaskFinishApplyStateMode<'_>,
     mut progress: Option<F>,
 ) -> Result<JsonValue, String>
 where
@@ -1207,14 +1205,14 @@ where
         let mut state = if let Some(state) = state_mode.initial_state.take() {
             state
         } else if state_mode.ready_patchset_is_authoritative {
-            workflow_ready_task_land_payload_with_command_ref(
+            workflow_ready_task_finish_payload_with_command_ref(
                 repo,
                 change_id,
                 remote_name,
                 state_mode.command_change_ref,
             )?
         } else {
-            workflow_land_payload(repo, change_id, remote_name)?
+            workflow_task_finish_payload(repo, change_id, remote_name)?
         };
         let receipt_resume = workflow_guarded_receipt_resume_state(
             repo,
@@ -1232,7 +1230,7 @@ where
             code = "submit_land".to_string();
         }
         if (code.is_empty() || code == "done" || code == "complete_task")
-            && workflow_done_state_needs_converged_land_submit(&state, &applied_actions)
+            && workflow_done_state_needs_converged_finish_submit(&state, &applied_actions)
         {
             code = "submit_land".to_string();
         }
@@ -1427,7 +1425,7 @@ where
             } else {
                 workflow_nested_text(&state, "task", "task_id").unwrap_or(resolved_change_ref)
             };
-            let atomic_output = task_land::task_land_apply_guarded(
+            let atomic_output = task_finish::task_finish_apply_guarded(
                 repo,
                 &atomic_change_ref,
                 remote_name,
@@ -1452,7 +1450,7 @@ where
                 None,
                 Some(&summary),
             )?;
-            return workflow_land_attach_atomic_task_land_history(
+            return workflow_task_finish_attach_atomic_task_finish_history(
                 atomic_output,
                 applied_actions,
                 mutation_receipts,
@@ -1472,7 +1470,7 @@ where
                 .name,
             );
         }
-        let action = workflow_land_apply_action(
+        let action = workflow_task_finish_apply_action(
             repo,
             &code,
             &state,
@@ -1550,7 +1548,7 @@ where
     }
 }
 
-fn workflow_land_attach_atomic_task_land_history(
+fn workflow_task_finish_attach_atomic_task_finish_history(
     mut output: JsonValue,
     mut reviewer_actions: Vec<JsonValue>,
     mut reviewer_receipts: Vec<JsonValue>,
@@ -1592,7 +1590,7 @@ fn workflow_land_attach_atomic_task_land_history(
     Ok(output)
 }
 
-fn workflow_done_state_needs_converged_land_submit(
+fn workflow_done_state_needs_converged_finish_submit(
     state: &JsonValue,
     applied_actions: &[JsonValue],
 ) -> bool {
@@ -1650,3 +1648,13 @@ fn workflow_done_state_needs_converged_land_submit(
                     .unwrap_or(false)
         })
 }
+
+// Released Rust entry points retain the same operation.
+pub use workflow_task_finish_apply as workflow_land_apply;
+pub use workflow_task_finish_apply_guarded as workflow_land_apply_guarded;
+pub use workflow_task_finish_payload as workflow_land_payload;
+
+// Released Rust entry points retain the same Task Finish operation.
+pub use task_finish::{
+    task_land_apply, task_land_apply_scoped, task_land_payload, task_land_payload_scoped,
+};

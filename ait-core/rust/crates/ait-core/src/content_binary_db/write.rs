@@ -5,6 +5,7 @@ use crate::binary_db::{
     BinaryDb, BinaryDbCommandScope, BinaryDbError, BinaryDbFsyncPolicy, BinaryDbIndexAppender,
     BinaryDbWriteTxn, StoreResult,
 };
+use crate::commit_store::{compatibility_parent_projections, validate_commit_parent_set};
 use crate::content_binary_db::{
     blob_id_from_sha256, blob_id_index_key, object_pack_hash48_from_id, object_pack_id_from_hash48,
     object_pack_id_index_key, object_pack_relative_path, snapshot_hash48_from_id,
@@ -19,7 +20,6 @@ use crate::content_binary_db::{
 };
 use crate::line_binary_db::binary_line_index_by_name_in_write;
 use crate::pack_substrate::{PackFormatKind, TreePackFormatKind};
-use crate::snapshot_store::{compatibility_parent_projections, validate_snapshot_parent_set};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BinaryDbObjectPackMemberWriteInput {
@@ -586,7 +586,7 @@ where
         let mut entry_counts_by_tree_id = BTreeMap::<String, usize>::new();
         for entry in entries {
             validate_non_empty(&entry.tree_id, "tree_id")?;
-            validate_non_empty(&entry.entry_name, "entry_name")?;
+            validate_literal_tree_entry_name(&entry.entry_name)?;
             validate_non_empty(&entry.entry_type, "entry_type")?;
             validate_non_empty(&entry.target_id, "target_id")?;
             match tree_entry_kind_byte(&entry.entry_type)? {
@@ -755,7 +755,7 @@ where
         let mut entries_by_tree_id = std::collections::BTreeMap::<String, Vec<_>>::new();
         for entry in entries {
             validate_non_empty(&entry.tree_id, "tree_id")?;
-            validate_non_empty(&entry.entry_name, "entry_name")?;
+            validate_literal_tree_entry_name(&entry.entry_name)?;
             validate_non_empty(&entry.entry_type, "entry_type")?;
             validate_non_empty(&entry.target_id, "target_id")?;
             match tree_entry_kind_byte(&entry.entry_type)? {
@@ -1063,7 +1063,7 @@ where
         let parent_snapshot_ids = input.parent_snapshot_ids.clone();
         let (primary_parent_snapshot_id, parent_snapshot_id) =
             compatibility_parent_projections(&parent_snapshot_ids);
-        validate_snapshot_parent_set(
+        validate_commit_parent_set(
             Some(&input.snapshot_id),
             &parent_snapshot_ids,
             primary_parent_snapshot_id.as_deref(),
@@ -1517,7 +1517,14 @@ fn parse_hex_array<const N: usize>(value: &str, label: &str) -> StoreResult<[u8;
         .into());
     }
     let mut out = [0_u8; N];
-    for (index, chunk) in trimmed.as_bytes().chunks_exact(2).enumerate() {
+    for (index, chunk) in trimmed
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|row| row.as_slice())
+        .enumerate()
+    {
         let hi = hex_nibble(chunk[0]).ok_or_else(|| format!("{label} contains invalid hex"))?;
         let lo = hex_nibble(chunk[1]).ok_or_else(|| format!("{label} contains invalid hex"))?;
         out[index] = (hi << 4) | lo;
@@ -1550,6 +1557,19 @@ fn u64_from_i64(value: i64, label: &str) -> StoreResult<u64> {
 fn validate_non_empty(value: &str, label: &str) -> StoreResult<()> {
     if value.trim().is_empty() {
         return Err(format!("{label} must not be empty").into());
+    }
+    Ok(())
+}
+
+fn validate_literal_tree_entry_name(name: &str) -> StoreResult<()> {
+    if name.is_empty() {
+        return Err("entry_name must not be empty".into());
+    }
+    if name.len() > u8::MAX as usize
+        || matches!(name, "." | "..")
+        || name.contains(['/', '\\', '\0'])
+    {
+        return Err(format!("Invalid Tree entry name: {name:?}").into());
     }
     Ok(())
 }

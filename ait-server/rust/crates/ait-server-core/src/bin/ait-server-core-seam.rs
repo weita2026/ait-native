@@ -30,7 +30,7 @@ use ait_server_core::foundation::test_shard_runtime::{
 };
 use ait_server_core::foundation::test_shards::ci_test_shard_plan_json;
 use ait_server_core::foundation::transport::{
-    async_job_contract, land_request_json, normalize_async_job_payload,
+    async_job_contract, finish_request_json, normalize_async_job_payload,
     retry_delay_seconds_for_job, supported_async_job_types,
 };
 use ait_server_core::foundation::workflow_artifacts::workflow_artifacts_json;

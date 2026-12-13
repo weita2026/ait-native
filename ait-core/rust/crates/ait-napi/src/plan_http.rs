@@ -5,6 +5,10 @@ use napi::{Error, Result};
 use napi_derive::napi;
 use std::collections::BTreeMap;
 
+#[cfg(test)]
+#[path = "plan_http_credential_tests.rs"]
+mod credential_tests;
+
 #[napi]
 pub fn join_path(base_url: String, path: String) -> String {
     sdk::join_path(&base_url, &path)

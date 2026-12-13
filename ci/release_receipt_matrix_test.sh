@@ -43,8 +43,11 @@ if [[ ${family} != /* || ! -f ${family} || -L ${family} ]]; then
   printf 'release family manifest must be an absolute regular file\n' >&2
   exit 66
 fi
-platforms="${repo_root}/ci/native_bootstrap_matrix.json"
-authorities="${repo_root}/ci/release_repository_authorities.json"
+platforms="${temporary_root}/native_bootstrap_matrix.json"
+authorities="${temporary_root}/release_repository_authorities.json"
+family_version=$(jq -er '.family.version' "${family}")
+jq --arg version "${family_version}" '.version = $version' "${repo_root}/ci/native_bootstrap_matrix.json" >"${platforms}"
+jq --arg version "${family_version}" '.family_version = $version' "${repo_root}/ci/release_repository_authorities.json" >"${authorities}"
 workflow="${repo_root}/.github/workflows/ait-release-component-receipts.yml"
 protected_verifier="${repo_root}/ci/release_protected_promotion.sh"
 projection="${temporary_root}/projection.json"
@@ -307,6 +310,21 @@ if grep -F 'contents: write' "${workflow}" >/dev/null; then
 fi
 
 project "${family}" "${platforms}" "${authorities}" >"${projection}"
+project "${family}" "${platforms}" "${authorities}" >"${temporary_root}/projection-second.json"
+cmp "${projection}" "${temporary_root}/projection-second.json"
+jq '.targets[0].runner = "private-approved-macos-arm64"' "${platforms}" >"${temporary_root}/changed-platforms.json"
+project "${family}" "${temporary_root}/changed-platforms.json" "${authorities}" >"${temporary_root}/changed-projection.json"
+jq -e --slurpfile baseline "${projection}" '
+  ($baseline[0].bootstrap.include[0].target) as $target |
+  .expected_receipt_count == $baseline[0].expected_receipt_count and
+  .bootstrap.include[0].runner == "private-approved-macos-arm64" and
+  all(.builds.include[] | select(.target == $target); .runner == "private-approved-macos-arm64") and
+  [.builds.include[] | select(.target != $target)] ==
+    [$baseline[0].builds.include[] | select(.target != $target)]
+' "${temporary_root}/changed-projection.json" >/dev/null
+jq '(.components[] | select(.id == "ait-python").artifacts[0].kind) = "native-executable"'   "${family}" >"${temporary_root}/wrong-artifact-kind.json"
+expect_failure wrong-artifact-kind project "${temporary_root}/wrong-artifact-kind.json" "${platforms}" "${authorities}"
+
 jq -e '
   .contract == "ait.release.receipt-matrix/v1" and
   .public_publish == false and
@@ -371,6 +389,9 @@ expect_projection_rejection wrong-family-version '.family.version = "0.0.0"'
 expect_projection_rejection wrong-source-count '.expected_source_count = 4'
 expect_projection_rejection wrong-receipt-count '.expected_receipt_count = 30'
 expect_projection_rejection incomplete-projection '.builds.include |= .[0:30]'
+expect_projection_rejection duplicate-receipt '.builds.include[0] = .builds.include[1]'
+expect_projection_rejection zero-jobs '.builds.include = [] | .expected_receipt_count = 0'
+
 
 check_record=${temporary_root}/hosted-family-check.json
 build_record=${temporary_root}/hosted-family-build.json

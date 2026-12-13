@@ -12,8 +12,8 @@ use ait_core::external::release::{
     external_release_closure_metadata_from_lockfile_bytes, EXTERNAL_RELEASE_LOCKFILE_PATH,
 };
 use ait_core::json_support::{json, JsonMap, JsonValue};
-use ait_core::local_snapshot::{
-    export_snapshot_source_manifest_with_store, LocalSnapshotBlobReadStore, LocalSnapshotReadStore,
+use ait_core::local_commit::{
+    export_commit_source_manifest_with_store, LocalCommitBlobReadStore, LocalCommitReadStore,
 };
 use ait_core::plan_http_client::{
     PlanHttpClientConfig, PlanHttpClientError, PlanHttpClientManager,

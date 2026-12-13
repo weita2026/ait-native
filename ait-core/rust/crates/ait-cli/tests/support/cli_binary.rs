@@ -21,9 +21,9 @@ pub fn select(cargo_binary: &Path, supplied: Option<&OsStr>) -> Result<PathBuf, 
     Ok(path)
 }
 
-pub fn selected(cargo_binary: &str) -> PathBuf {
+pub fn selected(cargo_binary: impl AsRef<Path>) -> PathBuf {
     select(
-        Path::new(cargo_binary),
+        cargo_binary.as_ref(),
         std::env::var_os("AIT_TEST_CLI_BIN").as_deref(),
     )
     .unwrap_or_else(|error| panic!("{error}; supplied input never falls back to Cargo or PATH"))

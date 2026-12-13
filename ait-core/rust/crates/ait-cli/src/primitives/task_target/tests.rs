@@ -25,10 +25,10 @@ impl Fixture {
         .unwrap();
         fs::write(root.join("shared.txt"), "base\n").unwrap();
         let repo = RepoRuntime::discover_from_path(&root).unwrap();
-        worktree::ensure_task_start_local_base_snapshot(&repo, "main").unwrap();
+        worktree::ensure_task_start_local_base_commit(&repo, "main").unwrap();
         let fork = head(&repo, "main");
-        worktree::create_local_line(&repo, "A", Some(&fork)).unwrap();
-        worktree::create_local_line(&repo, "B", Some(&fork)).unwrap();
+        worktree::create_local_branch(&repo, "A", Some(&fork)).unwrap();
+        worktree::create_local_branch(&repo, "B", Some(&fork)).unwrap();
         Self { temp, repo, fork }
     }
 
@@ -57,14 +57,14 @@ impl Fixture {
 }
 
 fn head(repo: &RepoRuntime, line: &str) -> String {
-    required_string_field(&local_line_row(repo, line).unwrap(), "head_snapshot_id").unwrap()
+    required_string_field(&local_branch_row(repo, line).unwrap(), "head_snapshot_id").unwrap()
 }
 
 fn capture(repo: &RepoRuntime, task: &str, path: &str, content: &str) -> String {
     let file = repo.workspace_root().join(path);
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(file, content).unwrap();
-    let result = snapshot_create_for_reference(repo, task, Some("Record selected work")).unwrap();
+    let result = commit_create_for_reference(repo, task, Some("Record selected work")).unwrap();
     assert_eq!(
         result["binding"]["source_snapshot_id"],
         result["snapshot_id"]
@@ -73,7 +73,7 @@ fn capture(repo: &RepoRuntime, task: &str, path: &str, content: &str) -> String 
 }
 
 fn finish(repo: &RepoRuntime, task: &str) -> Result<JsonValue, String> {
-    task_land_apply_scoped(
+    task_finish_apply_scoped(
         repo,
         task,
         true,
@@ -84,7 +84,7 @@ fn finish(repo: &RepoRuntime, task: &str) -> Result<JsonValue, String> {
 }
 
 fn ancestor(repo: &RepoRuntime, old: &str, new: &str) -> bool {
-    worktree::snapshot_distance_if_ancestor(repo, Some(old), Some(new))
+    worktree::commit_distance_if_ancestor(repo, Some(old), Some(new))
         .unwrap()
         .is_some()
 }
@@ -199,7 +199,7 @@ fn repo_status_never_uses_local_line_identity_for_remote_worktree_binding() {
     assert!(status["target_binding_error"]
         .as_str()
         .unwrap()
-        .contains("Local Line ID cannot replace"));
+        .contains("Local Branch ID cannot replace"));
     assert_eq!(
         status["binding"]["source_line"],
         edit.current_line_name().unwrap()
@@ -269,7 +269,7 @@ fn interleaved_tasks_finish_only_the_bound_line_and_retry_the_original_receipt()
     let b2_head = capture(&br2, &b2, "b2.txt", "b2\n");
     finish(&br2, &b2).unwrap();
     let retry = finish(&f.repo, &a1).unwrap();
-    assert_eq!(retry["execution_status"], "already_landed");
+    assert_eq!(retry["execution_status"], "already_finished");
     assert_eq!(retry["local_finish"], accepted_a["local_finish"]);
     assert_eq!(head(&f.repo, "A"), a2_head);
     assert_eq!(head(&f.repo, "B"), b2_head);
@@ -313,7 +313,7 @@ fn target_identity_survives_rename_and_rejects_archive_or_name_reuse() {
     let (task, edit) = f.start(Some("A"), "rename");
     let original_id = local_task_target_binding(&edit, &task).unwrap()["target_line_id"].clone();
     line_rename(&f.repo, "A", "renamed", None).unwrap();
-    worktree::create_local_line(&f.repo, "A", Some(&f.fork)).unwrap();
+    worktree::create_local_branch(&f.repo, "A", Some(&f.fork)).unwrap();
     let changed = capture(&edit, &task, "renamed.txt", "kept\n");
     let result = finish(&edit, &task).unwrap();
     assert_eq!(result["target_line"], "renamed");
@@ -337,7 +337,7 @@ fn target_identity_survives_rename_and_rejects_archive_or_name_reuse() {
         .unwrap()
         .delete_line("B", &system_event_timestamp())
         .unwrap();
-    worktree::create_local_line(&f.repo, "B", Some(&f.fork)).unwrap();
+    worktree::create_local_branch(&f.repo, "B", Some(&f.fork)).unwrap();
     assert!(finish(&rr, &reused)
         .unwrap_err()
         .contains("identity changed"));
@@ -361,7 +361,7 @@ fn integration_keeps_the_selected_source_frozen_and_preserves_advanced_main() {
     let (later, lr) = f.start(Some("A"), "later-a");
     let later_head = capture(&lr, &later, "later-a.txt", "later\n");
     finish(&lr, &later).unwrap();
-    worktree::create_local_line(&f.repo, "pinned-A", Some(&a_head)).unwrap();
+    worktree::create_local_branch(&f.repo, "pinned-A", Some(&a_head)).unwrap();
     let (ia, iar) = f.start(None, "integrate-a");
     line_merge(&iar, Some("pinned-A"), None, false, false).unwrap();
     fs::write(iar.workspace_root().join("shared.txt"), "main+A\n").unwrap();
@@ -396,8 +396,8 @@ fn integration_keeps_the_selected_source_frozen_and_preserves_advanced_main() {
     assert!(ancestor(&f.repo, &b_head, integrated_b));
     assert!(!ancestor(&f.repo, &later_head, integrated_b));
     assert_eq!(head(&f.repo, "B"), b_head);
-    assert_eq!(local_line_row(&f.repo, "A").unwrap()["status"], "active");
-    assert_eq!(local_line_row(&f.repo, "B").unwrap()["status"], "active");
+    assert_eq!(local_branch_row(&f.repo, "A").unwrap()["status"], "active");
+    assert_eq!(local_branch_row(&f.repo, "B").unwrap()["status"], "active");
 }
 
 #[test]
@@ -405,7 +405,7 @@ fn invalid_and_remote_non_main_admission_do_not_create_work() {
     let f = Fixture::new();
     let before = task_list(&f.repo, true, None).unwrap();
     for target in ["missing", "", " A", "A "] {
-        assert!(resolve_task_admission_target_line(&f.repo, Some(target), true).is_err());
+        assert!(resolve_task_admission_target_branch(&f.repo, Some(target), true).is_err());
     }
     let result = crate::binding_services::start_task_with_target(
         &f.repo,

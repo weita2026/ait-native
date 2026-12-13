@@ -254,7 +254,16 @@ validate_pretag_native_bundle() {
 }
 
 validate_release_coordinator() {
-  jq -e '
+  local canonical_required
+  canonical_required=$(node --input-type=module - "${repo_root}/ci/release_runner_dependency.mjs" "$1" <<'NODE'
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const { isBomCutoverVersion } = await import(pathToFileURL(process.argv[2]));
+const { version } = JSON.parse(readFileSync(process.argv[3], "utf8")).release;
+process.stdout.write(JSON.stringify(isBomCutoverVersion(version)));
+NODE
+  ) || fail 65 'release configuration has an invalid or conflicting coordinator identity'
+  jq -e --argjson canonical_required "${canonical_required}" '
     .release |
     (if has("coordinator_commit") then "coordinator_commit" else "coordinator_snapshot" end) as $key |
     (keys | sort) == ([
@@ -263,8 +272,18 @@ validate_release_coordinator() {
     ] | sort) and
     (if $key == "coordinator_commit" then
        (.[$key] | test("^CMT-[0-9A-F]{12}$"))
-     else .version != "1.2.2" and (.[$key] | test("^SNP-[0-9A-F]{12}$")) end)
+     else ($canonical_required | not) and (.[$key] | test("^SNP-[0-9A-F]{12}$")) end)
   ' "$1" >/dev/null || fail 65 'release configuration has an invalid or conflicting coordinator identity'
+}
+
+required_clean_host_rows() {
+  node --input-type=module - "${repo_root}/ci/release_clean_host.mjs" "$1" <<'NODE'
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const { requiredCleanHostRows } = await import(pathToFileURL(process.argv[2]));
+const { release } = JSON.parse(readFileSync(process.argv[3]));
+process.stdout.write(String(requiredCleanHostRows(release)));
+NODE
 }
 
 validate_endpoint_config() {
@@ -274,7 +293,9 @@ validate_endpoint_config() {
   require_regular_file "${config}" 'endpoint configuration'
   validate_defaults
   validate_release_coordinator "${config}"
-  if ! jq -e --slurpfile defaults "${defaults}" '
+  local required_rows
+  required_rows=$(required_clean_host_rows "${config}") || fail 65 'cannot resolve the required clean-host rows'
+  if ! jq -e --argjson required_rows "${required_rows}" --slurpfile defaults "${defaults}" '
     ($defaults[0]) as $d |
     .contract == "ait.release.family.endpoints/v1" and
     (.release.id | test("^REL-FAM-[0-9A-F]{16}$")) and
@@ -295,7 +316,7 @@ validate_endpoint_config() {
     (.pre_tag_qualification.aggregate_artifact_id | type == "number" and . > 0 and floor == .) and
     (.pre_tag_qualification.aggregate_artifact_digest | test("^sha256:[0-9a-f]{64}$")) and
     (.pre_tag_qualification.aggregate_status_sha256 | test("^[0-9a-f]{64}$")) and
-    .pre_tag_qualification.clean_host_rows == (if .release.version == "1.2.0" and .release.channel == "stable" and .release.tag == "v1.2.0" then 24 else 32 end) and
+    .pre_tag_qualification.clean_host_rows == $required_rows and
     .pre_tag_qualification.tag_state_at_closeout == "absent" and
     (.protected_authorization.workflow_run_id | type == "number" and . > 0 and floor == .) and
     (.protected_authorization.workflow_run_attempt | type == "number" and . > 0 and floor == .) and
@@ -1666,8 +1687,8 @@ case "${mode}" in
         --root "${aggregate_root}" --candidate-root "${candidate_root}" \
         --candidate-artifact-digest "${candidate_artifact_digest}" \
         --aggregate-sha256 "${aggregate_status_sha}" >/dev/null
-    jq -e --arg release_id "${release_id}" --slurpfile authority "${candidate_authority}" '
-      (if $authority[0].release.version == "1.2.0" and $authority[0].release.channel == "stable" and $authority[0].release.tag == "v1.2.0" then 24 else 32 end) as $required_rows |
+    required_rows=$(required_clean_host_rows "${candidate_authority}") || fail 65 'cannot resolve the required clean-host rows'
+    jq -e --arg release_id "${release_id}" --argjson required_rows "${required_rows}" '
       .contract == "ait.release.clean-host.aggregate/v1" and
       .status == "qualified" and .release.id == $release_id and
       .release.verification_stage == "pre_tag" and
@@ -1692,6 +1713,7 @@ case "${mode}" in
     control_commit=$(jq -er '.head_sha' "${run_record}")
     jq -S -n \
       --slurpfile receipts_record "${receipts}" \
+      --argjson required_rows "${required_rows}" \
       --argjson run_id "${run_id}" --argjson run_attempt "${run_attempt}" \
       --arg control_commit "${control_commit}" \
       --argjson candidate_artifact_id "${candidate_artifact_id}" \
@@ -1717,7 +1739,7 @@ case "${mode}" in
             aggregate_artifact_id: $aggregate_artifact_id,
             aggregate_artifact_digest: $aggregate_artifact_digest,
             aggregate_status_sha256: $aggregate_status_sha,
-            clean_host_rows: (if $r.release.version == "1.2.0" and $r.release.channel == "stable" and $r.release.tag == "v1.2.0" then 24 else 32 end),
+            clean_host_rows: $required_rows,
             tag_state_at_closeout: "absent"
           },
           tag: {created: false, verified: false},
@@ -1759,11 +1781,12 @@ case "${mode}" in
     source_root=$(canonical_directory "${source_root}")
     candidate=$(canonical_file "${candidate}")
     output=$(canonical_file "${output}")
-    jq -e '
+    required_rows=$(required_clean_host_rows "${candidate}") || fail 65 'cannot resolve the required clean-host rows'
+    jq -e --argjson required_rows "${required_rows}" '
       .contract == "ait.release.operator.pre-tag-candidate-binding/v1" and
       .status == "ready_for_immutable_tag" and
       (.release.id | test("^REL-FAM-[0-9A-F]{16}$")) and
-      .qualification.clean_host_rows == (if .release.version == "1.2.0" and .release.channel == "stable" and .release.tag == "v1.2.0" then 24 else 32 end) and
+      .qualification.clean_host_rows == $required_rows and
       .qualification.tag_state_at_closeout == "absent" and
       .tag == {created: false, verified: false} and
       ([.mutation[]] | all(. == false))
@@ -1880,12 +1903,13 @@ case "${mode}" in
     require_new_output "${output}" 'endpoint configuration output'
     receipts=$(canonical_file "${receipts}")
     output=$(canonical_file "${output}")
-    jq -e '
+    required_rows=$(required_clean_host_rows "${receipts}") || fail 65 'cannot resolve the required clean-host rows'
+    jq -e --argjson required_rows "${required_rows}" '
       .contract == "ait.release.operator.tag-binding/v1" and
       .status == "ready_for_protected_authorization" and
       (.release.id | test("^REL-FAM-[0-9A-F]{16}$")) and
       .tag == {created: true, verified: true, annotated: true} and
-      .qualification.clean_host_rows == (if .release.version == "1.2.0" and .release.channel == "stable" and .release.tag == "v1.2.0" then 24 else 32 end) and
+      .qualification.clean_host_rows == $required_rows and
       .qualification.tag_state_at_closeout == "absent" and
       ([.mutation[]] | all(. == false))
     ' "${receipts}" >/dev/null || fail 65 'receipt binding is not ready for protected authorization'
@@ -1965,7 +1989,7 @@ case "${mode}" in
           aggregate_artifact_id: ($r.qualification.aggregate_artifact_id | tostring),
           aggregate_artifact_digest: $r.qualification.aggregate_artifact_digest,
           aggregate_status_sha256: $r.qualification.aggregate_status_sha256,
-          clean_host_rows: (if $r.release.version == "1.2.0" and $r.release.channel == "stable" and $r.release.tag == "v1.2.0" then 24 else 32 end),
+          clean_host_rows: $r.qualification.clean_host_rows,
           tag_state_at_closeout: "absent"
         } and
         .authorization.required == true and .authorization.granted == true and
@@ -2186,7 +2210,7 @@ case "${mode}" in
       (.prepublication.candidate_artifact_digest | test("^sha256:[0-9a-f]{64}$")) and
       (.prepublication.aggregate_artifact_digest | test("^sha256:[0-9a-f]{64}$")) and
       (.prepublication.aggregate_status_sha256 | test("^[0-9a-f]{64}$")) and
-      .prepublication.clean_host_rows == (if $c.release.version == "1.2.0" and $c.release.channel == "stable" and $c.release.tag == "v1.2.0" then 24 else 32 end) and
+      .prepublication.clean_host_rows == $c.pre_tag_qualification.clean_host_rows and
       .mutation.artifact_rebuild == false and
       .mutation.component_rebuild == false and
       .mutation.registry_write == true and

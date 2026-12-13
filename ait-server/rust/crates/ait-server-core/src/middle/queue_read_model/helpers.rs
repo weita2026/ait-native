@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) const TASK_STATUS_ACTIVE: &str = "active";
-pub(super) const CHANGE_STATUS_LANDED: &str = "landed";
+pub(super) const CHANGE_STATUS_FINISHED: &str = "landed";
 pub(super) const CHANGE_STATUS_ARCHIVED: &str = "archived";
 pub(super) const REVIEWABLE_CHANGE_STATES: &[&str] =
     &["review", "gated", "approved", "landable", "blocked"];

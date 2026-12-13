@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 
+import { requiredCleanHostRows } from "./release_clean_host.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { OWNER_DEFERRED_WEB, ownerDeferredWeb } from "./release_product_acceptance.mjs";
-import { digest } from "./release_receipt_transaction.mjs";
+import { digest, hashFileBytes } from "./release_receipt_transaction.mjs";
 
 function fail(message, code = 65) {
   process.stderr.write(`${message}\n`);
@@ -133,7 +134,7 @@ function webDisposition(candidate) {
       if (
         !Number.isSafeInteger(action.run_id) || action.run_id <= 0 || workflow?.workflow_run_id !== action.run_id ||
         !Number.isSafeInteger(workflow.workflow_run_attempt) || workflow.workflow_run_attempt <= 0 ||
-        workflow.clean_host_rows !== 32 || workflow.tag_state_at_closeout !== "absent" ||
+        workflow.clean_host_rows !== requiredCleanHostRows(candidate.document.release) || workflow.tag_state_at_closeout !== "absent" ||
         !/^[0-9a-f]{40}$/.test(action.head_sha ?? "") || workflow.workflow_control_commit !== action.head_sha ||
         candidate.document.release.source_commit !== sourceHead || action.head_sha !== (reviewed?.head ?? sourceHead) ||
         (reviewed && action.run_attempt !== workflow.workflow_run_attempt) ||
@@ -150,6 +151,82 @@ function webDisposition(candidate) {
     fail("release closeout evidence is incomplete or inconsistent");
   }
   return { status: "admitted", evidence: [web] };
+}
+
+function latestAliasEvidence(release, cache, endpoints, status) {
+  const id = "promote-latest-aliases";
+  const workflow = "ait-release-latest-alias.yml";
+  const directory = path.join(recordsRoot, "latest-alias-cache");
+  const plan = readRecord("conductor-plan.json", "conductor plan");
+  const state = readRecord("conductor-state.json", "conductor state");
+  const checkpoint = readRecord(`conductor-checkpoints/${id}.json`, "latest-alias checkpoint");
+  const receipt = readRecord(`conductor-receipts/${id}.json`, "latest-alias binding receipt");
+  const run = readRecord("latest-alias-cache/run.json", "latest-alias workflow run");
+  const artifact = readRecord("latest-alias-cache/artifact.json", "latest-alias workflow artifact");
+  const apply = readRecord("latest-alias-cache/payload/apply.json", "latest-alias apply");
+  const readback = readRecord("latest-alias-cache/payload/readback.json", "latest-alias readback");
+  const actions = document => (document.phases ?? []).filter(phase => phase.id === "latest_alias")
+    .flatMap(phase => phase.actions).filter(action => action.id === id);
+  const [planned, extraPlan] = actions(plan.document);
+  const [completed, extraState] = actions(state.document);
+  const reviewed = plan.document.source?.reviewed_control;
+  const headFile = reviewed ? null : readEvidence("public-final/head.txt", "final source head");
+  const expectedHead = reviewed?.head ?? headFile?.bytes.toString("utf8").trim();
+  const boundRun = run.document;
+  const boundArtifact = artifact.document;
+  const archive = path.join(directory, "artifact.zip");
+  if (!existsSync(archive) || !lstatSync(archive).isFile()) fail("latest-alias workflow archive is missing", 66);
+  const cacheDigest = digest(directory);
+  const name = `ait-release-latest-alias-${release.id}`;
+  const started = Date.parse(boundRun.run_started_at);
+  const uploaded = Date.parse(boundArtifact.created_at);
+  const runId = completed?.run_id;
+  const artifactId = cache.document.artifact_id;
+
+  if (plan.document.contract !== "ait.release.conductor-plan/v1" || plan.document.records_root !== recordsRoot ||
+      !["version", "tag", "channel", "prior_version"].every(key => plan.document.release?.[key] === release[key]) ||
+      state.document.contract !== "ait.release.conductor-state/v1" || state.document.plan_sha256 !== plan.sha256 ||
+      !isDeepStrictEqual(state.document.release, plan.document.release) ||
+      extraPlan || extraState || planned?.type !== "github_workflow" || planned.workflow !== workflow ||
+      planned.repository !== release.repository || !isDeepStrictEqual(planned.bind?.outputs, [directory]) ||
+      (reviewed ? planned.head_sha !== expectedHead || reviewed.source !== release.source_commit :
+        planned.head_sha_path !== headFile.file || planned.head_sha !== undefined || expectedHead !== release.source_commit) ||
+      completed?.status !== "complete" || completed.head_sha !== expectedHead ||
+      !/^[0-9a-f]{40}$/.test(expectedHead ?? "") || !Number.isSafeInteger(runId) || runId <= 0 ||
+      !Number.isSafeInteger(completed.run_attempt) || completed.run_attempt <= 0 ||
+      !isDeepStrictEqual(completed.outputs, { [directory]: cacheDigest }) ||
+      checkpoint.document.plan_sha256 !== plan.sha256 || !isDeepStrictEqual(checkpoint.document.action, completed) ||
+      receipt.document.contract !== "ait.release.action-receipt/v1" || receipt.document.plan_sha256 !== plan.sha256 ||
+      !isDeepStrictEqual(receipt.document.release, plan.document.release) ||
+      receipt.document.bindings?.["{run_id}"] !== runId || receipt.document.bindings?.["{head_sha}"] !== expectedHead ||
+      receipt.document.outputs?.length !== 1 || receipt.document.outputs[0]?.path !== directory ||
+      receipt.document.outputs[0]?.sha256 !== cacheDigest) {
+    fail("release closeout must bind the completed latest-alias operation");
+  }
+  if (cache.document.repository !== release.repository || cache.document.workflow_run_id !== runId ||
+      cache.document.artifact_name !== name || !Number.isSafeInteger(artifactId) || artifactId <= 0 ||
+      boundRun.id !== runId || boundRun.run_attempt !== completed.run_attempt || boundRun.head_sha !== expectedHead ||
+      boundRun.head_branch !== (planned.head_branch ?? "main") || boundRun.path !== `.github/workflows/${workflow}` ||
+      boundRun.status !== "completed" || boundRun.conclusion !== "success" ||
+      boundArtifact.id !== artifactId || boundArtifact.name !== name || boundArtifact.expired !== false ||
+      boundArtifact.workflow_run?.id !== runId || boundArtifact.workflow_run?.head_sha !== expectedHead ||
+      !Number.isFinite(started) || !Number.isFinite(uploaded) || uploaded < started ||
+      !/^sha256:[0-9a-f]{64}$/.test(boundArtifact.digest ?? "") ||
+      boundArtifact.digest !== `sha256:${hashFileBytes(createHash("sha256"), archive).digest("hex")}`) {
+    fail("release closeout latest-alias workflow run or artifact differs");
+  }
+  const sameRelease = document => ["id", "version", "tag", "channel", "python_version", "source_commit"]
+    .every(key => document.release?.[key] === release[key]);
+  const tied = (record, expectedStatus) => record.document.contract === "ait.release.latest-alias/v1" &&
+    record.document.status === expectedStatus && sameRelease(record.document) &&
+    record.document.source_evidence?.endpoint_config_sha256 === endpoints.sha256 &&
+    record.document.source_evidence?.operator_status_sha256 === status.sha256;
+  if (typeof release.python_version !== "string" || !release.python_version ||
+      !sameRelease(endpoints.document) || !sameRelease(status.document) ||
+      !tied(apply, "promoted_and_read_back") || !tied(readback, "verified")) {
+    fail("release closeout latest-alias evidence differs from the published release");
+  }
+  return [plan, state, checkpoint, receipt, run, artifact, apply, readback, ...(headFile ? [headFile] : [])];
 }
 
 const candidate = readRecord("candidate.json", "candidate record");
@@ -209,6 +286,19 @@ if (
   latest.document.contract !== "ait.release.artifact-cache/v1" || latest.document.status !== "complete"
 ) fail("release closeout evidence is incomplete or inconsistent");
 
+const [major, minor, patch] = version.split(".").map(Number);
+const currentEvidence = major > 1 || (major === 1 && (minor > 2 || (minor === 2 && patch >= 3)));
+let aliasEvidence = [];
+if (currentEvidence) {
+  const release = candidate.document.release;
+  if (tag.document.contract !== "ait.release.public-source/v1" || release.tag !== `v${version}` ||
+      !/^REL-FAM-[0-9A-F]{16}$/.test(release.id ?? "") || !/^[^/]+\/[^/]+$/.test(release.repository ?? "") ||
+      !/^[0-9a-f]{40}$/.test(release.source_commit ?? "") || tag.document.head_sha !== release.source_commit) {
+    fail("release closeout tagged source differs from the qualified candidate");
+  }
+  aliasEvidence = latestAliasEvidence(release, latest, endpoints, status);
+}
+
 for (const relative of ["conductor-plan.json", "conductor-state.json"]) {
   const file = path.join(recordsRoot, relative);
   if (existsSync(file) && /[A-Z]+T-[0-9]{4}\/C-[0-9]{2}/.test(readFileSync(file, "utf8"))) {
@@ -216,7 +306,7 @@ for (const relative of ["conductor-plan.json", "conductor-state.json"]) {
   }
 }
 
-const records = [candidate, ...web.evidence, tag, endpoints, status, winget, wingetStatus, discovery, installation, latest];
+const records = [candidate, ...web.evidence, tag, endpoints, status, winget, wingetStatus, discovery, installation, latest, ...aliasEvidence];
 const closeout = {
   contract: "ait.release.closeout/v1",
   release: { id: releaseId, version, tag: `v${version}` },
@@ -231,7 +321,7 @@ const closeout = {
     pull_request: winget.document.pull_request,
   },
   public_cli_identity: { internal_change_references_in_plan_or_state: 0 },
-  evidence: records.map((row) => ({ path: row.relative, sha256: row.sha256 })),
+  evidence: [...new Map(records.map(row => [row.relative, { path: row.relative, sha256: row.sha256 }])).values()],
   completed_at: new Date().toISOString(),
 };
 writeFileSync(output, `${JSON.stringify(closeout, null, 2)}\n`, { mode: 0o600, flag: "wx" });

@@ -24,7 +24,7 @@ pub(super) fn augment(defs: &mut JsonValue) {
         "effective_on_target_change_count:i open_on_target_change_count:i stale_workflow_change_count:i ",
         "ready_to_complete:b effectively_complete_on_target:b stale_workflow_records:b ",
         "missing_remote_change_count:i line_evidence_change_count:i ambiguous_line_change_count:i ",
-        "verdict:s open_changes:i"
+        "verdict:s open_changes:i total_changes:i landed_changes:i"
     ));
     defs["AuditPatchset"] = object(
         "",
@@ -82,10 +82,11 @@ pub(super) fn augment(defs: &mut JsonValue) {
     );
     defs["CiJobPayload"] = object("", "patchset_id:s change_id:s repo_name:s target_line:s trigger:s execution_profile:s suite_ids:[s] change_seq:i patchset_number:i count:i window_days:i");
     defs["CiJobResult"] = object("", "contract:s status:s patchset_id:s change_id:s repo_name:s target_line:s trigger:s execution_profile:s tests_status:s stage:s selected_suite_ids:[s] blocking_failures:[s] suite_failures:[s] admitted_cpu_tokens:i runner_parallelism:i suite_result_count:i blocking_failure_count:i suite_results:[CiSuiteResult]");
-    defs["PatchsetCiSummary"] = object("", "overall_status:s lint_status:s tests_status:s blocking_failure_count:i ci_run_seq:i ci_worker_job_index:i ci_completed_at_s:i has_runnable_evidence:b suite_results:[CiSuiteResult] selected_suite_ids:[s]");
+    defs["PatchsetCiSummary"] = object("", "patchset_index:i overall_status:s lint_status:s tests_status:s selected_suite_count:i suite_result_count:i blocking_failure_count:i ci_run_seq:i ci_worker_job_index:i? ci_completed_at_s:i has_runnable_evidence:b suite_results:[CiSuiteResult] selected_suite_ids:[s]");
     fields(defs, "CiJob", concat!(
         "job_type:s? state:s? diagnostic_status:s? last_error:s? available_at:s? trigger:s? ",
         "created_at:s? updated_at:s? created_at_s:i updated_at_s:i repository_index:i ",
+        "job_kind:i state_kind:i outcome_kind:i error_kind:i available_at_s:i locked_at_s:i tombstoned:b ",
         "snapshot_index:i? attempt_count:i max_attempts:i attempts_remaining:i tests_status:s ",
         "selected_suite_ids:[s] blocking_failures:[s] suite_result_count:i blocking_failure_count:i ",
         "suite_results:[CiSuiteResult] rerun:CiRerun payload:CiJobPayload result:CiJobResult ",
@@ -95,7 +96,7 @@ pub(super) fn augment(defs: &mut JsonValue) {
         defs,
         "CiStatus",
         concat!(
-            "contract:s projection:s repo_name:s lint_status:s selected_suite_ids:[s] ",
+            "contract:s projection:s repo_name:s lint_status:s ci_completed_at_s:i? selected_suite_ids:[s] ",
             "suite_results:[CiSuiteResult] suite_result_count:i recent_limit_applied:i ",
             "recent_jobs:[CiJob] suites:[CiSuiteResult] failures:[CiFailure] queued:b trigger:s?"
         ),

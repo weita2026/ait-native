@@ -93,7 +93,13 @@ pub(super) fn response_for(
         ("GET", "/healthz") | ("GET", "/v1/handshake") => {
             json!({
                 "ready":true,"phase":null,"processed":null,"total":null,"last_progress_at":null,
-                "operational_capabilities":{"review_actor_identity_v1":true},
+                "contract_version":"ait.agent_server_protocol.v2",
+                "package_version":env!("CARGO_PKG_VERSION"),
+                "authority_backend":"binary_v0","repository_identity":"repository_index",
+                "operational_capabilities":{
+                    "contract":ait_core::server_operational::SERVER_OPERATIONAL_CAPABILITY_CONTRACT,
+                    "review_actor_identity_v1":true
+                },
                 "ci_capabilities": {
                     "patchset_run_ci_route": true,
                     "remote_sync_capabilities": {
@@ -191,7 +197,7 @@ pub(super) fn response_for(
                 .selected_patchset_id
                 .clone()
                 .unwrap_or_else(|| "RP-1".to_string());
-            let landed_snapshot_id = guard
+            let landed_commit_id = guard
                 .selected_patchset_revision_snapshot_id
                 .clone()
                 .unwrap_or_else(|| "SNP-REV".to_string());
@@ -202,7 +208,7 @@ pub(super) fn response_for(
                     "patchset_id": selected_patchset_id.clone(),
                     "target_line":"main",
                     "status":"landed",
-                    "result":{"landed_snapshot_id": landed_snapshot_id.clone()}
+                    "result":{"landed_snapshot_id": landed_commit_id.clone()}
                 })
             } else {
                 JsonValue::Null
@@ -215,7 +221,7 @@ pub(super) fn response_for(
                 "fork_snapshot_id":"SNP-000000000001",
                 "forked_from_line":"main",
                 "status": if submitted { "landed" } else { "active" },
-                "landed_snapshot_id": if submitted { JsonValue::String(landed_snapshot_id) } else { JsonValue::Null },
+                "landed_snapshot_id": if submitted { JsonValue::String(landed_commit_id) } else { JsonValue::Null },
                 "pre_land_target_snapshot_id": if submitted { JsonValue::String("SNP-000000000001".to_string()) } else { JsonValue::Null },
                 "publication_state":"published",
                 "published_remote_name":"origin",
@@ -231,7 +237,7 @@ pub(super) fn response_for(
                 .selected_patchset_id
                 .clone()
                 .unwrap_or_else(|| "RP-1".to_string());
-            let landed_snapshot_id = guard
+            let landed_commit_id = guard
                 .selected_patchset_revision_snapshot_id
                 .clone()
                 .unwrap_or_else(|| "SNP-REV".to_string());
@@ -242,7 +248,7 @@ pub(super) fn response_for(
                     "patchset_id": selected_patchset_id.clone(),
                     "target_line":"main",
                     "status":"landed",
-                    "result":{"landed_snapshot_id": landed_snapshot_id.clone()}
+                    "result":{"landed_snapshot_id": landed_commit_id.clone()}
                 })
             } else {
                 JsonValue::Null
@@ -251,7 +257,7 @@ pub(super) fn response_for(
                 "change_id":"RC-1",
                 "task_id":"RT-1",
                 "status": if submitted { "landed" } else { "active" },
-                "landed_snapshot_id": if submitted { JsonValue::String(landed_snapshot_id) } else { JsonValue::Null },
+                "landed_snapshot_id": if submitted { JsonValue::String(landed_commit_id) } else { JsonValue::Null },
                 "pre_land_target_snapshot_id": if submitted { JsonValue::String("SNP-000000000001".to_string()) } else { JsonValue::Null },
                 "selected_patchset_id": selected_patchset_id,
                 "landing_summary": landing_summary
@@ -427,11 +433,10 @@ pub(super) fn response_for(
                 .cloned()
                 .unwrap_or_default();
             let locked = state.lock().unwrap();
-            let (present, missing): (Vec<_>, Vec<_>) =
-                snapshot_ids.iter().cloned().partition(|id| {
-                    id.as_str()
-                        .is_some_and(|id| snapshot_is_present(&locked, id))
-                });
+            let (present, missing): (Vec<_>, Vec<_>) = snapshot_ids
+                .iter()
+                .cloned()
+                .partition(|id| id.as_str().is_some_and(|id| commit_is_present(&locked, id)));
             json!({
                 "repo_name":"fixture-ait",
                 "checked_snapshots": snapshot_ids.len(),
@@ -454,6 +459,16 @@ pub(super) fn response_for(
                 }))
                 .with_status_code(404);
             };
+            // Bulk rows omit metadata supplied by the native Snapshot read endpoint.
+            for (field, value) in [
+                ("repository_index", json!(7)),
+                ("repo_name", json!("fixture-ait")),
+                ("remote_head_history_boundary", json!(false)),
+            ] {
+                if snapshot.get(field).is_none() {
+                    snapshot[field] = value;
+                }
+            }
             snapshot["capture_binding"] = locked
                 .snapshot_capture_bindings
                 .get(snapshot_id)
@@ -1083,11 +1098,11 @@ pub(super) fn response_for(
             if let Ok(mut locked) = state.lock() {
                 locked.last_submitted_change_id = Some(change_id.to_string());
                 locked.last_submitted_patchset_id = patchset_id.as_str().map(ToString::to_string);
-                let landed_snapshot_id = locked
+                let landed_commit_id = locked
                     .selected_patchset_revision_snapshot_id
                     .clone()
                     .unwrap_or_else(|| "SNP-000000000002".to_string());
-                locked.remote_head_snapshot_id = Some(landed_snapshot_id);
+                locked.remote_head_snapshot_id = Some(landed_commit_id);
             }
             json!({
                 "submission_id":"LAND-1",
@@ -1098,7 +1113,7 @@ pub(super) fn response_for(
         }
         ("GET", "/v1/native/repository-authorities/7/lands/LAND-1")
         | ("GET", "/v1/native/repository-authorities/7/lands/1") => {
-            let (change_id, patchset_id, landed_snapshot_id) = state
+            let (change_id, patchset_id, landed_commit_id) = state
                 .lock()
                 .map(|locked| {
                     (
@@ -1135,8 +1150,8 @@ pub(super) fn response_for(
                 "result":{
                     "target_line":"main",
                     "base_snapshot_id":"SNP-000000000001",
-                    "selected_revision_snapshot_id": landed_snapshot_id.clone(),
-                    "landed_snapshot_id": landed_snapshot_id.clone(),
+                    "selected_revision_snapshot_id": landed_commit_id.clone(),
+                    "landed_snapshot_id": landed_commit_id.clone(),
                     "line_action":"moved",
                     "snapshot_action":"selected_patchset_revision",
                     "archived_lines":["feature/rt-1"],
@@ -1144,17 +1159,17 @@ pub(super) fn response_for(
                         "already_aligned_equivalent":true,
                         "base_is_fresh":false,
                         "target_line":"main",
-                        "target_line_head": landed_snapshot_id.clone(),
+                        "target_line_head": landed_commit_id.clone(),
                         "expected_base_snapshot_id":"SNP-000000000001",
-                        "revision_snapshot_id": landed_snapshot_id.clone(),
+                        "revision_snapshot_id": landed_commit_id.clone(),
                         "target_matches_revision_snapshot":true,
                         "target_matches_revision_tree":true,
                         "checked_at":"2026-06-08T00:00:00Z"
                     },
                     "phase_timings_ms":{"total_process_land":1.2}
                 },
-                "landed_snapshot_id": landed_snapshot_id.clone(),
-                "result_json": encode_value_or(&json!({"landed_snapshot_id": landed_snapshot_id}), "{}")
+                "landed_snapshot_id": landed_commit_id.clone(),
+                "result_json": encode_value_or(&json!({"landed_snapshot_id": landed_commit_id}), "{}")
             })
         }
         ("GET", "/v1/native/repository-authorities/7/tasks/RT-1") => {
@@ -1324,7 +1339,7 @@ fn atomic_task_land_response(
         .selected_patchset_id
         .clone()
         .unwrap_or_else(|| "RP-1".to_string());
-    let landed_snapshot_id = locked
+    let landed_commit_id = locked
         .selected_patchset_revision_snapshot_id
         .clone()
         .or_else(|| locked.remote_head_snapshot_id.clone())
@@ -1339,10 +1354,10 @@ fn atomic_task_land_response(
         .cloned()
         .collect::<Vec<_>>();
     locked.closed_task_ids.extend(history_task_ids);
-    locked.remote_head_snapshot_id = Some(landed_snapshot_id.clone());
+    locked.remote_head_snapshot_id = Some(landed_commit_id.clone());
     locked
         .line_head_snapshot_ids
-        .insert(requested_target.to_string(), landed_snapshot_id.clone());
+        .insert(requested_target.to_string(), landed_commit_id.clone());
     let history_promotion = locked.history_promotion.clone().unwrap_or(JsonValue::Null);
 
     Ok(json!({
@@ -1359,7 +1374,7 @@ fn atomic_task_land_response(
         "change_status": "landed",
         "patchset_id": patchset_id,
         "target_line": requested_target,
-        "landed_snapshot_id": landed_snapshot_id,
+        "landed_snapshot_id": landed_commit_id,
         "task": {
             "task_id": task_id,
             "status": "completed"
@@ -1373,13 +1388,13 @@ fn atomic_task_land_response(
         },
         "patchset": {
             "patchset_id": patchset_id,
-            "revision_snapshot_id": landed_snapshot_id
+            "revision_snapshot_id": landed_commit_id
         },
         "land": {
             "submission_id": format!("{change_ref}/L-01"),
             "status": "succeeded",
             "target_line": requested_target,
-            "landed_snapshot_id": landed_snapshot_id
+            "landed_snapshot_id": landed_commit_id
         },
         "history_promotion": history_promotion
     }))
@@ -1604,7 +1619,7 @@ fn completed_local_change_response(url: &str, state: &Arc<Mutex<FakeRemoteState>
         .selected_patchset_base_snapshot_id
         .clone()
         .unwrap_or_else(|| FIXTURE_BASE_SNAPSHOT_ID.to_string());
-    let landed_snapshot_id = locked
+    let landed_commit_id = locked
         .selected_patchset_revision_snapshot_id
         .clone()
         .unwrap_or_else(|| FIXTURE_FINAL_LOCAL_SNAPSHOT_ID.to_string());
@@ -1616,7 +1631,7 @@ fn completed_local_change_response(url: &str, state: &Arc<Mutex<FakeRemoteState>
         "fork_snapshot_id": base_snapshot_id,
         "forked_from_line":"main",
         "status": if submitted { "landed" } else { "active" },
-        "landed_snapshot_id": if submitted { JsonValue::String(landed_snapshot_id.clone()) } else { JsonValue::Null },
+        "landed_snapshot_id": if submitted { JsonValue::String(landed_commit_id.clone()) } else { JsonValue::Null },
         "pre_land_target_snapshot_id": if submitted { JsonValue::String(base_snapshot_id) } else { JsonValue::Null },
         "publication_state":"published",
         "published_remote_name":"origin",
@@ -1629,7 +1644,7 @@ fn completed_local_change_response(url: &str, state: &Arc<Mutex<FakeRemoteState>
                 "patchset_id": patchset_id,
                 "target_line":"main",
                 "status":"landed",
-                "result":{"landed_snapshot_id": landed_snapshot_id}
+                "result":{"landed_snapshot_id": landed_commit_id}
             })
         } else {
             JsonValue::Null
@@ -1648,12 +1663,12 @@ pub(super) fn zstd_bulk_ids(parsed: &JsonValue, field: &str, id_field: &str) -> 
         .collect()
 }
 
-fn snapshot_is_present(state: &FakeRemoteState, snapshot_id: &str) -> bool {
+fn commit_is_present(state: &FakeRemoteState, snapshot_id: &str) -> bool {
     state.snapshots.contains_key(snapshot_id)
         || state.remote_head_snapshot_id.as_deref() == Some(snapshot_id)
 }
 
-fn commit_snapshots(parsed: &JsonValue, state: &mut FakeRemoteState) -> Result<(), String> {
+fn ingest_commits(parsed: &JsonValue, state: &mut FakeRemoteState) -> Result<(), String> {
     let snapshots = parsed["snapshots"]
         .as_array()
         .ok_or("Snapshot rows are missing")?;
@@ -1688,7 +1703,7 @@ fn commit_snapshots(parsed: &JsonValue, state: &mut FakeRemoteState) -> Result<(
         {
             return Err("Capture requires its exact Snapshot and authoring Line".to_string());
         }
-        if snapshot_is_present(state, &binding.snapshot_id)
+        if commit_is_present(state, &binding.snapshot_id)
             && state.snapshot_capture_bindings.get(&binding.snapshot_id) != Some(&binding)
         {
             return Err(
@@ -1752,7 +1767,7 @@ pub(super) fn maybe_zstd_bulk_response(
             for snapshot_id in snapshot_ids {
                 let is_present = snapshot_id
                     .as_str()
-                    .is_some_and(|id| snapshot_is_present(&locked, id));
+                    .is_some_and(|id| commit_is_present(&locked, id));
                 if is_present {
                     present_snapshot_ids.push(snapshot_id);
                 } else {
@@ -1791,7 +1806,7 @@ pub(super) fn maybe_zstd_bulk_response(
                     );
                 }
             }
-            if let Err(error) = commit_snapshots(&parsed, &mut locked) {
+            if let Err(error) = ingest_commits(&parsed, &mut locked) {
                 return Some(json_response(&json!({"detail": error})).with_status_code(409));
             }
             let committed_snapshot_ids = zstd_bulk_ids(&parsed, "snapshots", "snapshot_id");

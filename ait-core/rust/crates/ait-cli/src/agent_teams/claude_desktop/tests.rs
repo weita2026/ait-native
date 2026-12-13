@@ -298,16 +298,20 @@ fn claude_pm_adopts_an_unused_identity_and_acknowledges_after_title_readback() {
 
 #[test]
 fn claude_pm_creates_a_member_that_binds_only_in_its_own_session() {
+    check_claude_member(3, 1, "［Curie］Developer·fixture");
+    check_claude_member(1, 2, "［Einstein］Reviewer·fixture");
+}
+
+fn check_claude_member(index: u32, role: u32, member_title: &str) {
     let (_temp, repo) = fixture();
     let title = "［Erwin Schrodinger］Project Manager·fixture";
     let offer = ensure(&repo, &desktop(PM, title), 9, Some(0)).unwrap();
     acknowledge(&repo, &desktop(PM, title), &token(&offer)).unwrap();
     let pm = desktop(PM, title);
 
-    let refused = ensure(&repo, &desktop(DEV, "x"), 3, Some(1)).unwrap_err();
+    let refused = ensure(&repo, &desktop(DEV, "x"), index, Some(role)).unwrap_err();
     assert!(refused.contains("Only the bound Claude PM"));
-    let member = ensure(&repo, &pm, 3, Some(1)).unwrap();
-    let member_title = "［Curie］Developer·fixture";
+    let member = ensure(&repo, &pm, index, Some(role)).unwrap();
     assert_eq!(member["action"], "member_offer");
     let start = &member["app_actions"][0];
     assert_eq!(start["tool"], "mcp__ccd_session__start_session");
@@ -317,7 +321,7 @@ fn claude_pm_creates_a_member_that_binds_only_in_its_own_session() {
         .unwrap()
         .contains(&token(&member)));
     assert_eq!(
-        ensure(&repo, &pm, 3, Some(1)).unwrap()["activation_token"],
+        ensure(&repo, &pm, index, Some(role)).unwrap()["activation_token"],
         member["activation_token"]
     );
 
@@ -328,12 +332,14 @@ fn claude_pm_creates_a_member_that_binds_only_in_its_own_session() {
     assert!(wrong_title.contains("Title readback differs"));
     let dev = desktop(DEV, member_title);
     let ready = acknowledge(&repo, &dev, &token(&member)).unwrap();
-    assert_eq!(ready["agent_index"], 3);
+    assert_eq!(ready["agent_index"], index);
     assert!(ready["role_instructions"]
         .as_str()
         .unwrap()
         .contains("Role MD"));
-    let bound = sessions::current(&repo, 3).unwrap();
+    let bound = sessions::current(&repo, index).unwrap();
+    assert_eq!(bound.role, Some(role));
+    assert!(!registered(&repo).unwrap());
     assert_eq!(
         (bound.provider, bound.session.as_str()),
         (SessionProvider::Claude, DEV)
@@ -341,12 +347,12 @@ fn claude_pm_creates_a_member_that_binds_only_in_its_own_session() {
     let late = acknowledge(&repo, &desktop(OTHER, member_title), &token(&member)).unwrap_err();
     assert!(late.contains("already acknowledged"));
 
-    let reload = ensure(&repo, &pm, 3, None).unwrap();
+    let reload = ensure(&repo, &pm, index, None).unwrap();
     assert_eq!(reload["action"], "member_reload");
     assert_eq!(reload["app_actions"][0]["tool"], "SendMessage");
     assert_eq!(reload["app_actions"][0]["arguments"]["to"], DEV);
     assert_eq!(
-        ensure(&repo, &dev, 3, None).unwrap()["action"],
+        ensure(&repo, &dev, index, None).unwrap()["action"],
         "reused_current"
     );
     let busy = ensure(&repo, &dev, 4, Some(1)).unwrap_err();

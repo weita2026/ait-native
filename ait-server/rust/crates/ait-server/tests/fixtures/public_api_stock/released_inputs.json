@@ -1,0 +1,19 @@
+{
+  "release": "https://github.com/weita2026/ait-native/releases/tag/v1.2.2",
+  "cli": {
+    "version": "1.2.2",
+    "source_commit": "CMT-162D9D438556",
+    "sha256": "cae032c5e9a5296927812f00c525ccc7737ee2042dc6dd2769b6314c4ae2afe3"
+  },
+  "server": {
+    "version": "1.2.1",
+    "source_commit": "CMT-ECF4E3D6C6F3",
+    "sha256": "f97c37bdbb51d6bb3ad1b385f523bd89f3e0ff658b448debad09de2d7203aeac"
+  },
+  "repeat_push_error": "Refusing to advance initialized remote",
+  "fresh_reader_restore_error": "Workspace has unsaved changes relative to empty workspace: .aitignore",
+  "projects": [
+    {"name": "stock-a", "namespace": "SA", "user_name": "Stock A", "user_email": "stock-a@example.invalid", "first": "project A, first native commit\n", "second": "project A, second native commit\n"},
+    {"name": "stock-b", "namespace": "SB", "user_name": "Stock B", "user_email": "stock-b@example.invalid", "first": "project B, first native commit\n", "second": "project B, second native commit\n"}
+  ]
+}

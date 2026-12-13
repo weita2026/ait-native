@@ -181,13 +181,13 @@ pub struct ManifestIdentityOptions {
     pub new_snapshot_id: Option<String>,
 }
 #[napi]
-pub fn diff_snapshot_manifests(
+pub fn diff_commit_manifests(
     old_files: JsonInput,
     new_files: JsonInput,
     options: Option<ManifestIdentityOptions>,
 ) -> Result<JsonValue> {
     let options = options.unwrap_or_default();
-    ait_core::object_diff::diff_snapshot_manifests(
+    ait_core::object_diff::diff_commit_manifests(
         &old_files,
         &new_files,
         options.old_snapshot_id.as_deref(),
@@ -206,7 +206,7 @@ pub struct ManifestTextDiffOptions {
     pub max_bytes: Option<JsonInput>,
 }
 #[napi]
-pub fn snapshot_diff_from_manifests(
+pub fn commit_diff_from_manifests(
     old_files: JsonInput,
     new_files: JsonInput,
     options: Option<ManifestTextDiffOptions>,
@@ -218,7 +218,7 @@ pub fn snapshot_diff_from_manifests(
         .into_iter()
         .map(|(id, bytes)| (id, bytes.to_vec()))
         .collect();
-    ait_core::object_diff::snapshot_diff_from_manifests(
+    ait_core::object_diff::commit_diff_from_manifests(
         &old_files,
         &new_files,
         &blobs,
@@ -226,7 +226,7 @@ pub fn snapshot_diff_from_manifests(
         options.new_snapshot_id.as_deref(),
         options.include_text.unwrap_or(false),
         optional_count(options.max_bytes, "maxBytes")?
-            .unwrap_or(ait_core::object_diff::DEFAULT_SNAPSHOT_DIFF_MAX_BYTES),
+            .unwrap_or(ait_core::object_diff::DEFAULT_COMMIT_DIFF_MAX_BYTES),
     )
     .map_err(Error::from_reason)
 }

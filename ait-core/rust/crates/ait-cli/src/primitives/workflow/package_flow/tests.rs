@@ -1,14 +1,15 @@
 use super::*;
 use crate::init_surface::{init_repo, InitRequest};
-use ait_core::line_store::LineStore;
-use ait_core::local_snapshot::SnapshotAuthoringOptions;
+use ait_core::branch_store::BranchStore;
+use ait_core::local_commit::CommitAuthoringOptions;
 use ait_core::task_store::TaskStore;
 use ait_core::task_workflow_http_adapter::{
-    TaskWorkflowHttpClientResult, TaskWorkflowSnapshotMetadataReader,
+    TaskWorkflowCommitMetadataReader, TaskWorkflowHttpClientResult,
 };
 use ait_core::workflow_package::PackageCompletion;
 
 mod authority;
+mod content_export;
 mod dependencies;
 mod finish_cleanup;
 mod noop;
@@ -20,7 +21,7 @@ struct AncestryRemote {
     reads: Vec<String>,
 }
 
-impl TaskWorkflowSnapshotMetadataReader for AncestryRemote {
+impl TaskWorkflowCommitMetadataReader for AncestryRemote {
     fn get_remote_snapshot(
         &mut self,
         repo_name: &str,
@@ -214,7 +215,7 @@ fn incomparable_bases_and_unmapped_secondary_dependencies_stop_before_capture() 
             &[fixture.original.clone(), fixture.target.clone()],
             Some("Original ordered merge"),
             true,
-            SnapshotAuthoringOptions::default(),
+            CommitAuthoringOptions::default(),
             Some((&owner, "")),
         )
         .unwrap();
@@ -301,7 +302,7 @@ fn owned_merge_preserves_ordered_parents_and_each_receipts_snapshot_membership()
             &[f.original.clone(), f.base.clone()],
             Some("Preserve both parents"),
             true,
-            SnapshotAuthoringOptions::default(),
+            CommitAuthoringOptions::default(),
             Some((&owner, "")),
         )
         .unwrap();
@@ -400,7 +401,7 @@ fn assert_mixed_main_package_noops(kind: u8) {
                 parents,
                 Some(message),
                 true,
-                SnapshotAuthoringOptions::default(),
+                CommitAuthoringOptions::default(),
                 Some((&owner, "")),
             )
             .unwrap();
@@ -635,7 +636,7 @@ fn projected_line_utf8_expansion_and_terminal_whole_batch_reject_before_replay()
             std::slice::from_ref(&fixture.original),
             Some("UTF-8 original"),
             true,
-            SnapshotAuthoringOptions::default(),
+            CommitAuthoringOptions::default(),
             Some((&owner, "")),
         )
         .unwrap();
@@ -659,7 +660,7 @@ fn projected_line_utf8_expansion_and_terminal_whole_batch_reject_before_replay()
     assert!(
         preflight_source_entries(&fixture.repo, &[entry.clone()], false)
             .unwrap_err()
-            .contains("projected Line bounds")
+            .contains("projected Branch bounds")
     );
     entry["task"]["published_task_id"] = json!("RT-1001");
     assert!(preflight_source_entries(&fixture.repo, &[entry], false)
@@ -683,8 +684,7 @@ fn resumed_ready_requires_verified_mode_even_with_an_explicit_override() {
         );
         let expected = identity.clone();
         let thread = std::thread::spawn(move || {
-            let request = server
-                .recv_timeout(Duration::from_secs(2))
+            let request = crate::test_http::recv_timeout(&server, Duration::from_secs(2))
                 .unwrap()
                 .unwrap();
             assert_eq!(request.method().as_str(), "GET");
@@ -743,8 +743,7 @@ fn package_alias_and_conflicting_origin_owners_stop_before_plan_sync_or_capture(
     let expected_id = originals[0].0.clone();
     let handle = std::thread::spawn(move || {
         loop {
-            let request = server
-                .recv_timeout(Duration::from_secs(2))
+            let request = crate::test_http::recv_timeout(&server, Duration::from_secs(2))
                 .unwrap()
                 .unwrap();
             assert_eq!(request.method().as_str(), "GET");
@@ -808,8 +807,7 @@ fn package_alias_and_conflicting_origin_owners_stop_before_plan_sync_or_capture(
             ..fixture.remote.clone()
         };
         let handle = std::thread::spawn(move || loop {
-            let request = server
-                .recv_timeout(Duration::from_secs(2))
+            let request = crate::test_http::recv_timeout(&server, Duration::from_secs(2))
                 .unwrap()
                 .unwrap();
             assert_eq!(request.method().as_str(), "GET");
@@ -897,7 +895,7 @@ fn fixture_with_target_and_authority(
                     parents,
                     Some(message),
                     binding.is_some(),
-                    SnapshotAuthoringOptions::default(),
+                    CommitAuthoringOptions::default(),
                     binding.map(|owner| (owner, namespace.unwrap_or(""))),
                 )
                 .unwrap(),
@@ -907,7 +905,7 @@ fn fixture_with_target_and_authority(
     };
     fs::write(temp.path().join("base.txt"), "base").unwrap();
     let base = capture("main", &[], "base", None);
-    set_local_line_head(&repo, "main", Some(&base)).unwrap();
+    set_local_branch_head(&repo, "main", Some(&base)).unwrap();
     let lines = repo.line_store().unwrap();
     if target_line != "main" {
         lines
@@ -953,7 +951,7 @@ fn fixture_with_target_and_authority(
         Some(&owner),
     );
     if self_boundary {
-        set_local_line_head(&repo, target_line, Some(&original)).unwrap();
+        set_local_branch_head(&repo, target_line, Some(&original)).unwrap();
     }
     tasks
         .finish_local_task(
@@ -1038,12 +1036,12 @@ fn null_remote_package_rejects_final_snapshot_without_an_earlier_boundary() {
             &[],
             Some("No earlier boundary"),
             true,
-            SnapshotAuthoringOptions::default(),
+            CommitAuthoringOptions::default(),
             Some((&owner, "")),
         )
         .unwrap();
     let root = required_string_field(&root, "snapshot_id").unwrap();
-    set_local_line_head(&fixture.repo, "main", Some(&root)).unwrap();
+    set_local_branch_head(&fixture.repo, "main", Some(&root)).unwrap();
     tasks
         .finish_local_task(&id, &root, "main", Some(&root), None, None)
         .unwrap();
@@ -1052,11 +1050,11 @@ fn null_remote_package_rejects_final_snapshot_without_an_earlier_boundary() {
         .unwrap();
     assert!(workflow_null_remote_base_from_entry(&fixture.repo, &entry)
         .unwrap_err()
-        .contains("one exact Snapshot parent"));
+        .contains("one exact Commit parent"));
     entry["state"]["local_finish"]["target_line"] = json!("feature");
     assert!(workflow_null_remote_base_from_entry(&fixture.repo, &entry)
         .unwrap_err()
-        .contains("configured default Line"));
+        .contains("configured default Branch"));
 }
 
 #[test]
@@ -1278,7 +1276,7 @@ fn package_selects_existing_snapshots_without_replaying_or_rewriting_receipts() 
         before_task
     );
     assert_eq!(
-        local_line_head_snapshot_id(&fixture.repo, "main")
+        local_branch_head_commit_id(&fixture.repo, "main")
             .unwrap()
             .as_deref(),
         Some(fixture.original.as_str())
@@ -1411,7 +1409,7 @@ fn completed_tasks_with_mixed_changes_keep_existing_snapshots_with_scoped_64_tas
                         &[capture_parent],
                         Some("batch source"),
                         true,
-                        SnapshotAuthoringOptions::default(),
+                        CommitAuthoringOptions::default(),
                         Some((&owner, "")),
                     )
                     .unwrap();
@@ -1529,8 +1527,7 @@ fn selected_ready_recovery_reads_only_original_job_without_rebase_upload_or_repl
     let expected = identity.clone();
     let handle = std::thread::spawn(move || {
         for ci in ["queued", "running", "failed"] {
-            let request = server
-                .recv_timeout(Duration::from_secs(5))
+            let request = crate::test_http::recv_timeout(&server, Duration::from_secs(5))
                 .unwrap()
                 .unwrap();
             assert_eq!(request.method().as_str(), "GET");
@@ -1646,7 +1643,7 @@ fn selected_ready_attestation_keeps_author_mode_requirements_and_original_source
                 std::slice::from_ref(&fixture.original),
                 Some("Later CLI correction"),
                 true,
-                SnapshotAuthoringOptions::default(),
+                CommitAuthoringOptions::default(),
                 Some((&owner, "")),
             )
             .unwrap();
@@ -1662,7 +1659,7 @@ fn selected_ready_attestation_keeps_author_mode_requirements_and_original_source
             )
             .unwrap();
         assert_eq!(
-            local_line_head_snapshot_id(&fixture.repo, "main")
+            local_branch_head_commit_id(&fixture.repo, "main")
                 .unwrap()
                 .as_deref(),
             Some(newer_snapshot.as_str())
@@ -1704,7 +1701,9 @@ fn selected_ready_attestation_keeps_author_mode_requirements_and_original_source
         let expected = identity.clone();
         let handle = std::thread::spawn(move || {
             let mut attestations = 0;
-            while let Some(mut request) = server.recv_timeout(Duration::from_secs(5)).unwrap() {
+            while let Some(mut request) =
+                crate::test_http::recv_timeout(&server, Duration::from_secs(5)).unwrap()
+            {
                 let path = request.url().to_string();
                 let method = request.method().as_str().to_string();
                 let response = match (method.as_str(), path.as_str()) {
@@ -1775,7 +1774,7 @@ fn selected_ready_attestation_keeps_author_mode_requirements_and_original_source
             vec![&fixture.id]
         );
         assert_eq!(
-            local_line_head_snapshot_id(&fixture.repo, "main")
+            local_branch_head_commit_id(&fixture.repo, "main")
                 .unwrap()
                 .as_deref(),
             Some(newer_snapshot.as_str())
@@ -1875,7 +1874,7 @@ fn non_main_package_retry_refuses_missing_or_conflicting_target_before_network_m
     assert_eq!(TaskStore::get_task(&tasks, &fixture.id).unwrap(), before);
     assert_eq!(snapshots.list_line_snapshots().unwrap(), before_snapshots);
     assert_eq!(
-        local_line_head_snapshot_id(&fixture.repo, "main").unwrap(),
+        local_branch_head_commit_id(&fixture.repo, "main").unwrap(),
         Some(fixture.base)
     );
 }
@@ -1897,7 +1896,7 @@ fn fresh_ready_requires_original_description_before_discovery_or_mutation() {
         )
         .unwrap();
     let before_snapshots = snapshots.list_line_snapshots().unwrap();
-    let before_head = local_line_head_snapshot_id(&fixture.repo, "main").unwrap();
+    let before_head = local_branch_head_commit_id(&fixture.repo, "main").unwrap();
     for summary in [
         None,
         Some("{}"),
@@ -1936,7 +1935,7 @@ fn fresh_ready_requires_original_description_before_discovery_or_mutation() {
     );
     assert_eq!(snapshots.list_line_snapshots().unwrap(), before_snapshots);
     assert_eq!(
-        local_line_head_snapshot_id(&fixture.repo, "main").unwrap(),
+        local_branch_head_commit_id(&fixture.repo, "main").unwrap(),
         before_head
     );
 }
@@ -1959,6 +1958,16 @@ fn assert_fresh_ready_pins_original_remote_target(target_line: &str) {
         Some("Publish completed fixture history"),
     )
     .unwrap();
+    let mut canonical_base = prepared.manifest.to_value().unwrap()["content"]["snapshots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["snapshot_id"] == fixture.base)
+        .unwrap()
+        .clone();
+    canonical_base["repo_name"] = json!("fixture");
+    canonical_base["repository_index"] = json!(0);
+    canonical_base["remote_head_history_boundary"] = json!(false);
     let identity = PackageWorkflowExpectedIdentity {
         repository_index: 0,
         worker_job_index: 0,
@@ -1977,8 +1986,7 @@ fn assert_fresh_ready_pins_original_remote_target(target_line: &str) {
     let handle = std::thread::spawn(move || {
         let mut uploads = 0;
         loop {
-            let mut request = server
-                .recv_timeout(Duration::from_secs(5))
+            let mut request = crate::test_http::recv_timeout(&server, Duration::from_secs(5))
                 .unwrap()
                 .unwrap();
             let path = request.url().to_string();
@@ -1986,6 +1994,14 @@ fn assert_fresh_ready_pins_original_remote_target(target_line: &str) {
             let response = if path.ends_with(&format!("/lines/{remote_line}")) {
                 assert_eq!(method, "GET");
                 json!({"repo_name":"fixture","line_name":remote_line,"line_id":"LNE-00000001","head_snapshot_id":target,"status":"active","archived_at":null})
+            } else if path
+                .split('?')
+                .next()
+                .unwrap()
+                .ends_with(&format!("/snapshots/{target}"))
+            {
+                assert_eq!(method, "GET");
+                canonical_base.clone()
             } else if path == "/v1/native/repository-authorities/0" {
                 json!({"repository_index":0,"repository_name":"fixture","namespace":"","policy_flags":0,"tombstoned":false})
             } else if path == "/v1/native/repository-authorities" {
@@ -2140,7 +2156,7 @@ fn assert_finish_response_failure_never_replays_or_writes_unproven_mappings(repl
     let mut fixture = fixture();
     let identity = pinned(&fixture);
     let before = TaskStore::get_task(&fixture.repo.task_store().unwrap(), &fixture.id).unwrap();
-    let before_head = local_line_head_snapshot_id(&fixture.repo, "main").unwrap();
+    let before_head = local_branch_head_commit_id(&fixture.repo, "main").unwrap();
     let snapshots = fixture
         .repo
         .local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(
@@ -2161,7 +2177,9 @@ fn assert_finish_response_failure_never_replays_or_writes_unproven_mappings(repl
         let mut bot_reviews = 0;
         let mut requests = Vec::new();
         loop {
-            let Some(mut request) = server.recv_timeout(Duration::from_secs(5)).unwrap() else {
+            let Some(mut request) =
+                crate::test_http::recv_timeout(&server, Duration::from_secs(5)).unwrap()
+            else {
                 break;
             };
             let path = request.url().to_string();
@@ -2406,7 +2424,7 @@ fn assert_finish_response_failure_never_replays_or_writes_unproven_mappings(repl
     }
     assert_eq!(after["local_finish"], before["local_finish"]);
     assert_eq!(
-        local_line_head_snapshot_id(&fixture.repo, "main").unwrap(),
+        local_branch_head_commit_id(&fixture.repo, "main").unwrap(),
         before_head
     );
     assert_eq!(snapshots.list_line_snapshots().unwrap(), before_snapshots);
@@ -2454,8 +2472,7 @@ fn assert_package_abandonment_preserves_original_identity(with_target: bool) {
         let mut previous = None;
         let mut requests = 0;
         loop {
-            let mut request = server
-                .recv_timeout(Duration::from_secs(5))
+            let mut request = crate::test_http::recv_timeout(&server, Duration::from_secs(5))
                 .unwrap()
                 .unwrap();
             let path = request.url().to_string();

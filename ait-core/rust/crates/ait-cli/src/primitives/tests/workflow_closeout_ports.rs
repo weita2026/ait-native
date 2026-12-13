@@ -62,7 +62,7 @@ fn workflow_review_action_helper_accepts_closeout_remote_trait() {
         .patchsets
         .insert("RCP-REVIEW-1".to_string(), patchset.clone());
 
-    let task_review = workflow_land_record_task_review_with_closeout_remote(
+    let task_review = workflow_task_finish_record_task_review_with_closeout_remote(
         &mut closeout_remote,
         &patchset,
         "RCC-REVIEW",
@@ -158,7 +158,7 @@ fn workflow_ready_remote_actions_accept_closeout_remote_trait() {
 }
 
 #[test]
-fn workflow_land_closeout_actions_accept_closeout_remote_trait() {
+fn workflow_task_finish_closeout_actions_accept_closeout_remote_trait() {
     let patchset = json!({
         "patchset_id": "RT-0001/P-01",
         "task_id":"RT-0001","change_id":null,"change_ref":null,"base_snapshot_id":"B","revision_snapshot_id":"R","author_mode":"ai_with_human_review",
@@ -169,7 +169,7 @@ fn workflow_land_closeout_actions_accept_closeout_remote_trait() {
         .patchsets
         .insert("RT-0001/P-01".to_string(), patchset.clone());
 
-    let attestation = workflow_land_record_attestation_with_closeout_remote(
+    let attestation = workflow_task_finish_record_attestation_with_closeout_remote(
         &mut closeout_remote,
         &patchset,
         Some("pass"),
@@ -183,7 +183,7 @@ fn workflow_land_closeout_actions_accept_closeout_remote_trait() {
     .expect("record land attestation through closeout remote trait");
     assert_eq!(attestation["result"]["verification_state"], json!("pass"));
 
-    let review = workflow_land_record_task_review_with_closeout_remote(
+    let review = workflow_task_finish_record_task_review_with_closeout_remote(
         &mut closeout_remote,
         &patchset,
         "RCC-LAND",
@@ -198,7 +198,7 @@ fn workflow_land_closeout_actions_accept_closeout_remote_trait() {
     );
     assert_eq!(closeout_remote.policy_evaluations.len(), 1);
 
-    let code_review = workflow_land_record_code_review_summary_with_closeout_remote(
+    let code_review = workflow_task_finish_record_code_review_summary_with_closeout_remote(
         &mut closeout_remote,
         &patchset,
         "RCC-LAND",
@@ -218,7 +218,7 @@ fn workflow_land_closeout_actions_accept_closeout_remote_trait() {
         )
     );
 
-    let policy = workflow_land_evaluate_policy_with_closeout_remote(
+    let policy = workflow_task_finish_evaluate_policy_with_closeout_remote(
         &mut closeout_remote,
         &patchset,
         "fixture-ait",

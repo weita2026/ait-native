@@ -68,13 +68,32 @@ pub(super) fn workspace_state(
     ignore_rules_text: Option<&str>,
 ) -> Result<BTreeMap<String, WorkspaceFileState>, String> {
     let workspace_root = repo.workspace_root();
+    let commit_id = local_branch_head_commit_id(repo, &repo.current_line_name()?)?;
+    let store =
+        repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&workspace_root)?;
+    let tracked_paths = store
+        .snapshot_tree_file_rows(commit_id.as_deref())?
+        .into_iter()
+        .map(|row| row.path)
+        .collect::<Vec<_>>();
+    workspace_state_with_tracked_paths(repo, ignore_rules_text, &tracked_paths)
+}
+
+pub(super) fn workspace_state_with_tracked_paths(
+    repo: &RepoRuntime,
+    ignore_rules_text: Option<&str>,
+    tracked_paths: &[String],
+) -> Result<BTreeMap<String, WorkspaceFileState>, String> {
+    let workspace_root = repo.workspace_root();
     let runtime_root = active_workspace_runtime_root(&workspace_root);
-    let visible_paths = list_visible_workspace_paths(
+    let visible_paths = list_workspace_entries_with_tracked_paths(
         workspace_root.to_string_lossy().as_ref(),
         ignore_rules_text,
         runtime_root.as_deref(),
+        tracked_paths,
     )
-    .map_err(|err| format!("{err:?}"))?;
+    .map_err(|err| format!("{err:?}"))?
+    .files;
     let mut state = BTreeMap::new();
     let workspace_root_text = workspace_root.to_string_lossy().to_string();
     for rel in visible_paths {
@@ -118,7 +137,7 @@ pub(super) fn workspace_state_for_status(
     repo: &RepoRuntime,
     snapshot_id: &str,
     _ignore_rules_hash: &str,
-    snapshot_index: &SnapshotTreeManifestIndex,
+    snapshot_index: &CommitTreeManifestIndex,
     ignore_rules_text: Option<&str>,
     supplied_cache: Option<&WorkspaceHashCacheLoad>,
 ) -> Result<WorkspaceStatusScan, String> {
@@ -137,10 +156,16 @@ pub(super) fn workspace_state_for_status(
     let runtime_root = active_workspace_runtime_root(&workspace_root);
     let entries = {
         let _range = perfetto_range!("ait.cli.status.workspace_walk");
-        list_visible_workspace_entries(
+        let tracked_paths = snapshot_index
+            .rows
+            .iter()
+            .map(|row| snapshot_index.row_path(row).map(str::to_string))
+            .collect::<Result<Vec<_>, _>>()?;
+        list_workspace_entries_with_tracked_paths(
             workspace_root.to_string_lossy().as_ref(),
             ignore_rules_text,
             runtime_root.as_deref(),
+            &tracked_paths,
         )
         .map_err(|err| format!("{err:?}"))?
     };
@@ -154,10 +179,10 @@ pub(super) fn workspace_state_for_status(
     for (row_index, row) in snapshot_index.rows.iter().enumerate() {
         let slot = authoritative_row_by_path_id
             .get_mut(row.path_id as usize)
-            .ok_or_else(|| format!("Snapshot manifest path id {} is out of range.", row.path_id))?;
+            .ok_or_else(|| format!("Commit manifest path id {} is out of range.", row.path_id))?;
         if slot.replace(row_index).is_some() {
             return Err(format!(
-                "Snapshot manifest contains duplicate path id {}.",
+                "Commit manifest contains duplicate path id {}.",
                 row.path_id
             ));
         }
@@ -207,7 +232,7 @@ pub(super) fn workspace_state_for_status(
             let projection_matches_baseline = if is_generated_regular_file {
                 if let Some(row) = baseline_row {
                     let blob_id = snapshot_index.row_blob_id(row)?;
-                    let source = read_selected_snapshot_blob_bytes(repo, blob_id)?;
+                    let source = read_selected_commit_blob_bytes(repo, blob_id)?;
                     std::str::from_utf8(&source).ok().is_some_and(|source| {
                         managed_cargo_projection_matches_baseline(
                             &workspace_root,
@@ -431,7 +456,7 @@ pub(super) fn repair_workspace_hash_cache_after_clean_status(
         let blob_id = baseline_manifest.index.row_blob_id(row)?;
         let size_bytes = u64::try_from(row.size_bytes).map_err(|_| {
             format!(
-                "Snapshot manifest entry {path} has negative size {}.",
+                "Commit manifest entry {path} has negative size {}.",
                 row.size_bytes
             )
         })?;
@@ -460,22 +485,21 @@ pub(super) fn repair_workspace_hash_cache_after_clean_status(
     .to_string())
 }
 
-fn status_snapshot_file_row_visible(
+fn status_commit_file_row_visible(
     repo: &RepoRuntime,
-    row: &SnapshotFileRow,
+    row: &CommitFileRow,
     ignore_matcher: Option<&WorkspaceIgnoreMatcher>,
 ) -> Result<bool, String> {
     if !repo.is_worktree() || row.path != WORKTREE_CARGO_CONFIG_RELATIVE_PATH {
-        return snapshot_file_row_visible(repo, row, ignore_matcher);
+        return commit_file_row_visible(repo, row, ignore_matcher);
     }
     let workspace_root = repo.workspace_root();
     let workspace_root_text = workspace_root.to_string_lossy().to_string();
-    if path_is_projected_out_for_workspace(&workspace_root_text, &row.path, true) {
-        return Ok(false);
-    }
-    Ok(!ignore_matcher
-        .map(|matcher| workspace_relative_path_is_ignored_with_matcher(&row.path, matcher))
-        .unwrap_or(false))
+    Ok(!path_is_projected_out_for_workspace(
+        &workspace_root_text,
+        &row.path,
+        true,
+    ))
 }
 
 pub(super) fn status_baseline_manifest(
@@ -486,7 +510,7 @@ pub(super) fn status_baseline_manifest(
 ) -> Result<StatusBaselineManifest, String> {
     let Some(snapshot_id) = snapshot_id.and_then(|value| normalized_text(Some(value))) else {
         return Ok(StatusBaselineManifest {
-            index: SnapshotTreeManifestIndex::from_file_rows(Vec::new())?,
+            index: CommitTreeManifestIndex::from_file_rows(Vec::new())?,
             source: "empty".to_string(),
             manifest_path: None,
             root_tree_id: None,
@@ -520,23 +544,23 @@ pub(super) fn status_baseline_manifest(
         {
             let size_bytes = i64::try_from(entry.size_bytes).map_err(|_| {
                 format!(
-                    "Workspace hash cache entry {} exceeds Snapshot size limits.",
+                    "Workspace hash cache entry {} exceeds Commit size limits.",
                     entry.path
                 )
             })?;
-            let row = SnapshotFileRow {
+            let row = CommitFileRow {
                 path: entry.path.clone(),
                 blob_id: entry.blob_id.clone(),
                 size_bytes,
                 mode: entry.mode.clone(),
                 sha256: entry.sha256.clone(),
             };
-            if status_snapshot_file_row_visible(repo, &row, ignore_matcher.as_ref())? {
+            if status_commit_file_row_visible(repo, &row, ignore_matcher.as_ref())? {
                 rows.push(row);
             }
         }
         return Ok(StatusBaselineManifest {
-            index: SnapshotTreeManifestIndex::from_file_rows(rows)?,
+            index: CommitTreeManifestIndex::from_file_rows(rows)?,
             source: "validated_workspace_hash_cache".to_string(),
             manifest_path: None,
             root_tree_id: Some(authoritative_root.root_tree_id),
@@ -545,7 +569,7 @@ pub(super) fn status_baseline_manifest(
     }
     if matches!(hash_cache, WorkspaceHashCacheLoad::Hit(_)) {
         hash_cache = WorkspaceHashCacheLoad::Invalid(
-            "Workspace hash cache root does not match the authoritative Snapshot root".to_string(),
+            "Workspace hash cache root does not match the authoritative Commit root".to_string(),
         );
     }
     let ignore_matcher = ignore_rules_text.map(parse_workspace_ignore_matcher);
@@ -553,7 +577,7 @@ pub(super) fn status_baseline_manifest(
         .snapshot_tree_file_rows(Some(snapshot_id.as_str()))?
         .into_iter()
         .filter_map(|row| {
-            match status_snapshot_file_row_visible(repo, &row, ignore_matcher.as_ref()) {
+            match status_commit_file_row_visible(repo, &row, ignore_matcher.as_ref()) {
                 Ok(true) => Some(Ok(row)),
                 Ok(false) => None,
                 Err(error) => Some(Err(error)),
@@ -561,7 +585,7 @@ pub(super) fn status_baseline_manifest(
         })
         .collect::<Result<Vec<_>, String>>()?;
     Ok(StatusBaselineManifest {
-        index: SnapshotTreeManifestIndex::from_file_rows(rows)?,
+        index: CommitTreeManifestIndex::from_file_rows(rows)?,
         source: "snapshot_binary_metadata".to_string(),
         manifest_path: None,
         root_tree_id: Some(authoritative_root.root_tree_id),
@@ -736,7 +760,7 @@ pub(super) fn lexical_normalize(path: &Path) -> PathBuf {
 }
 
 pub(super) fn normalize_workspace_restore_path(path: &str) -> Result<String, String> {
-    let text = path.replace('\\', "/").trim().to_string();
+    let text = path.replace('\\', "/");
     if text.is_empty() || text == "." || text.starts_with('/') {
         return Err(format!("Restore path must be workspace-relative: {path}"));
     }
@@ -764,7 +788,7 @@ pub(super) fn normalize_workspace_restore_path(path: &str) -> Result<String, Str
 pub(super) fn normalize_workspace_diff_paths(paths: &[String]) -> Result<Vec<String>, String> {
     let mut normalized = Vec::new();
     for path in paths {
-        let text = path.replace('\\', "/").trim().to_string();
+        let text = path.replace('\\', "/");
         if text.is_empty() || text == "." || text.starts_with('/') {
             return Err(format!("Diff path must be workspace-relative: {path}"));
         }

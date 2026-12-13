@@ -678,6 +678,7 @@ fn complete_native_with_intent(
                     error = Some(native_error);
                 }
             },
+            Some("worktree.rebase") if data["rebase"]["status"] == "conflicted" => exit_code = 1,
             Some("worktree.sync") if data["ok"] == false => exit_code = 2,
             Some("task.abandon")
                 if data["status"] == "abandoned"
@@ -805,6 +806,7 @@ fn classify(
         }
         Some("workflow.ready") if data["apply_status"] == "partial" => CliOutcome::Partial,
         _ if has_error => CliOutcome::Error,
+        Some("worktree.rebase") if data["rebase"]["status"] == "conflicted" => CliOutcome::Blocked,
         Some("branch.merge")
             if matches!(data["status"].as_str(), Some("conflicted" | "conflicts")) =>
         {
@@ -846,7 +848,7 @@ fn classify(
         {
             Some(
                 ExitPolicy::NativeResult
-                | ExitPolicy::SnapshotQuery
+                | ExitPolicy::CommitQuery
                 | ExitPolicy::PlanSync
                 | ExitPolicy::ConfigSet
                 | ExitPolicy::TaskFinish
@@ -1244,7 +1246,7 @@ mod tests {
             JsonValue::Null
         );
         assert_eq!(data["local_finish"]["target_branch_id"], "LNE-00000000");
-        assert_eq!(data["local_finish"]["land_ordinal"], 0);
+        assert_eq!(data["local_finish"]["finish_ordinal"], 0);
         assert!(data["task"].get("local_finish").is_none());
         assert_eq!(data["automatic_reconciliation"]["mutated"], false);
         assert!(data["automatic_reconciliation"].get("lease").is_none());

@@ -171,7 +171,7 @@ fn suite_entry(
     } else {
         (
             "optional_fail",
-            format!("Informational patchset suite `{suite_id}` failed; rollout keeps the red baseline visible without blocking land in the current phase."),
+            format!("Informational patchset suite `{suite_id}` failed; rollout keeps the red baseline visible without blocking finish in the current phase."),
         )
     };
     json!({

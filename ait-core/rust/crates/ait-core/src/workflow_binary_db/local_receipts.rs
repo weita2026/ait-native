@@ -240,11 +240,11 @@ impl<B: BinaryDb, const W: u32> BinaryDbWorkflowStore<B, W> {
                 )
                 .map_err(storage_error)?;
                 let detail = if line.head_snapshot_index_plus1 == candidate_index + 1 {
-                    "The current Line already matches the target; inspect and restore the complete reviewed Task work before finishing."
+                    "The current branch already matches the target; inspect and restore the complete reviewed Task work before finishing."
                 } else {
                     "Restore the complete reviewed Task candidate before finishing."
                 };
-                return Err(PlanStoreError::Invalid(format!("Task {task_id} selected revision `{selected}` is not incorporated in final Snapshot `{candidate}`. {detail}")));
+                return Err(PlanStoreError::Invalid(format!("Task {task_id} selected revision `{selected}` is not incorporated in final Commit `{candidate}`. {detail}")));
             }
         }
         let changes = self
@@ -269,12 +269,12 @@ impl<B: BinaryDb, const W: u32> BinaryDbWorkflowStore<B, W> {
                 {
                     Some(head) if !ancestry.contains(&head) => {
                         return Err(PlanStoreError::Invalid(format!(
-                            "Final Snapshot does not incorporate revision {reference}"
+                            "Final Commit does not incorporate revision {reference}"
                         )))
                     }
                     None => {
                         return Err(PlanStoreError::Invalid(format!(
-                            "Revision {reference} has no frozen Snapshot; resolve it before finish"
+                            "Revision {reference} has no Commit belonging to this revision; resolve it before Finish"
                         )))
                     }
                     _ => {}
@@ -580,7 +580,7 @@ impl<B: BinaryDb, const W: u32> BinaryDbWorkflowStore<B, W> {
                 Some(head) if !ancestry.contains(&head)=>{
                     return Err(PlanStoreError::Invalid("Successful receipt does not incorporate an unfinished revision; preserve it for recovery".into()));
                 }
-                None if receipt.change_ordinal_plus1!=ordinal=>return Err(PlanStoreError::Invalid("A later unfinished revision has no frozen Snapshot; resolve it explicitly before closeout recovery".into())),
+                None if receipt.change_ordinal_plus1!=ordinal=>return Err(PlanStoreError::Invalid("A later unfinished revision has no Commit belonging to it; resolve it explicitly before Finish closeout recovery".into())),
                 _=>{},
             }
             change.change_meta = if receipt.change_ordinal_plus1 == ordinal {
@@ -903,20 +903,31 @@ mod tests {
         .unwrap();
         assert_eq!(change["change_id"], "C-01");
         assert_eq!(change["fork_snapshot_id"], base);
-        assert!(store
+        let missing = store
             .finish_local_task(
                 &id,
                 &candidate,
                 "main",
                 Some(&base),
                 Some(&format!("{id}/C-01")),
-                None
+                None,
             )
-            .is_err());
+            .unwrap_err()
+            .to_string();
+        assert!(
+            missing.contains(&format!(
+                "Revision {id}/C-01 has no Commit belonging to this revision"
+            )),
+            "{missing}"
+        );
+        assert!(store.local_task_receipt(&id).unwrap().is_none());
         bind(&store, &id, "C-01", &candidate);
-        assert!(store
+        let ancestry = store
             .finish_local_task(&id, &base, "main", Some(&base), None, None)
-            .is_err());
+            .unwrap_err()
+            .to_string();
+        assert!(ancestry.contains("final Commit"), "{ancestry}");
+        assert!(store.local_task_receipt(&id).unwrap().is_none());
         let second = ChangeStore::create_change(
             &store,
             &id,

@@ -20,6 +20,7 @@ import { hostTarget, nativeBuild, TARGETS, verifyCliControlMetadata } from "../s
 import { spawnNpmSync } from "../scripts/npm-command.mjs";
 import { ADDON_FILES, assertPackageFiles, ENVELOPE_FILES } from "../scripts/package-inventory.mjs";
 import { npmTarballName, syncDerivedManifests } from "../scripts/sync-manifests.mjs";
+import { generateCliFrontend } from "../scripts/generate-cli-frontend.mjs";
 import { CORE_BINDING_COMMIT, PACKAGE_VERSION, sameSourceCommit, readBindingCommit } from "../src/contract.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -183,6 +184,7 @@ async function validateContract(target, version) {
   assert.equal(packageJson.version, version);
   assert.equal(packageJson.description, PRODUCT_DESCRIPTION);
   await syncDerivedManifests(ROOT, { checkOnly: true });
+  await generateCliFrontend(ROOT, { checkOnly: true });
   assert.equal(packageJson.homepage, OFFICIAL_WEBSITE);
   assert.equal(packageJson.license, "Apache-2.0");
   assert.deepEqual(packageJson.repository, PACKAGE_REPOSITORY);

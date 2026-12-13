@@ -98,11 +98,11 @@ pub fn build_tree_records(file_entries: &JsonValue) -> Result<JsonValue, String>
     }))
 }
 
-pub fn build_snapshot_id(payload: &JsonValue) -> Result<JsonValue, String> {
+pub fn build_commit_id(payload: &JsonValue) -> Result<JsonValue, String> {
     let obj = payload
         .as_object()
-        .ok_or_else(|| "snapshot id payload must be a JSON object".to_string())?;
-    let snapshot_kind =
+        .ok_or_else(|| "Commit ID payload must be a JSON object".to_string())?;
+    let commit_kind =
         optional_text_field(obj, "snapshot_kind")?.unwrap_or_else(|| "line".to_string());
     let canonical = json!({
         "repo_name": text_field(obj, "repo_name")?,
@@ -110,7 +110,7 @@ pub fn build_snapshot_id(payload: &JsonValue) -> Result<JsonValue, String> {
         "parent_snapshot_id": optional_text_field(obj, "parent_snapshot_id")?,
         "message": optional_text_field(obj, "message")?,
         "root_tree_id": text_field(obj, "root_tree_id")?,
-        "snapshot_kind": snapshot_kind,
+        "snapshot_kind": commit_kind,
     });
     let revision_hash = sha256_hex(
         serde_json::to_string(&canonical)

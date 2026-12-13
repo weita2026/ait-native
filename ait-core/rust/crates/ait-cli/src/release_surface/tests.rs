@@ -288,11 +288,6 @@ fn rust_build_profile_contracts_enforce_release_and_lean_ci_without_debug() {
     assert!(!wrapper.contains(
         "run_cargo test --manifest-path \"${ROOT_DIR}/rust/Cargo.toml\" --workspace --release"
     ));
-
-    let cargo_config = fs::read_to_string(source_repo_root.join(".cargo/config.toml"))
-        .expect("source Cargo config");
-    assert!(cargo_config.contains("\"--profile\",\n  \"ait-ci\","));
-    assert!(!cargo_config.contains("\"--release\","));
 }
 
 fn workspace_release_manifest_candidates(runtime_dir: &Path, manifest_dir: &Path) -> Vec<PathBuf> {

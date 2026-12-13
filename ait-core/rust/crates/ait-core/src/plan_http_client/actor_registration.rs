@@ -78,12 +78,9 @@ impl PlanHttpClientManager {
         self.require_actor_key_index()
     }
 
-    pub(super) fn attach_workflow_actor(
-        &mut self,
-        spec: &mut PlanHttpRequestSpec,
-    ) -> PlanHttpClientResult<()> {
+    fn requires_workflow_actor(&self, spec: &PlanHttpRequestSpec) -> bool {
         if matches!(spec.method.as_str(), "GET" | "HEAD") {
-            return Ok(());
+            return false;
         }
         let prefix = self
             .config
@@ -93,19 +90,44 @@ impl PlanHttpClientManager {
             .as_deref()
             .and_then(|prefix| spec.path.strip_prefix(prefix))
         else {
-            return Ok(());
+            return false;
         };
-        let affected = route == "tasks"
+        route == "tasks"
             || route == "task-start"
             || route.starts_with("tasks/")
             || route == "changes"
             || (route.starts_with("changes/") && !route.ends_with(":selectPatchset"))
             || matches!(
                 route,
-                "remote-sync/zstd-bulk/commit" | "history-promotion:prepare" | "task-land"
+                "remote-sync/zstd-bulk/commit"
+                    | "history-promotion:prepare"
+                    | "task-land"
+                    | "task-finish"
             )
-            || (route.starts_with("lands/") && route.ends_with(":retry"));
-        if !affected {
+            || (route.starts_with("lands/") && route.ends_with(":retry"))
+    }
+
+    pub(super) fn preflight_workflow_actor(
+        &self,
+        spec: &PlanHttpRequestSpec,
+    ) -> PlanHttpClientResult<()> {
+        if !self.requires_workflow_actor(spec) || self.require_actor_key_index().is_ok() {
+            return Ok(());
+        }
+        let registration = self.actor_registration.as_ref().ok_or_else(|| PlanHttpClientError::Invalid(
+            "Remote workflow mutation requires effective AIT config user_name/user_email Actor registration.".into()))?;
+        registration
+            .identity
+            .as_ref()
+            .map(|_| ())
+            .map_err(|error| PlanHttpClientError::Invalid(error.clone()))
+    }
+
+    pub(super) fn attach_workflow_actor(
+        &mut self,
+        spec: &mut PlanHttpRequestSpec,
+    ) -> PlanHttpClientResult<()> {
+        if !self.requires_workflow_actor(spec) {
             return Ok(());
         }
         let actor = self.ensure_request_actor()?;

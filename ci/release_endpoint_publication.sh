@@ -191,7 +191,7 @@ if [[ ${authority_mode} == protected ]]; then
     aggregate_artifact_id: ($config[0].pre_tag_qualification.aggregate_artifact_id | tostring),
     aggregate_artifact_digest: $config[0].pre_tag_qualification.aggregate_artifact_digest,
     aggregate_status_sha256: $config[0].pre_tag_qualification.aggregate_status_sha256,
-    clean_host_rows: (if $config[0].release.version == "1.2.0" and $config[0].release.channel == "stable" and $config[0].release.tag == "v1.2.0" then 24 else 32 end),
+    clean_host_rows: $config[0].pre_tag_qualification.clean_host_rows,
     tag_state_at_closeout: "absent"
   } and
   .dossier.pre_tag_admission_verified == true and

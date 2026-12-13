@@ -649,9 +649,10 @@ fn native_git_import_export_roundtrip_reuses_objects_and_preserves_git_semantics
     assert_eq!(imported["tag_count"], json!(3));
     assert_eq!(imported["head_symbolic_ref"], json!("refs/heads/main"));
     assert_eq!(imported["symbolic_head_mapped"], json!(true));
-    assert!(json_output(ait.path(), &["line", "show", "main",])["head_commit_id"].is_string());
+    assert!(json_output(ait.path(), &["branch", "show", "main",])["head_commit_id"].is_string());
     assert!(
-        json_output(ait.path(), &["line", "show", "feature/topic",])["head_commit_id"].is_string()
+        json_output(ait.path(), &["branch", "show", "feature/topic",])["head_commit_id"]
+            .is_string()
     );
     assert_eq!(
         json_output(ait.path(), &["tag", "list",])["items"]
@@ -711,6 +712,8 @@ fn native_git_import_export_roundtrip_reuses_objects_and_preserves_git_semantics
             "clone",
             "--config",
             "core.symlinks=true",
+            "--config",
+            "core.autocrlf=false",
             target.to_string_lossy().as_ref(),
             checkout.to_string_lossy().as_ref(),
         ],
@@ -828,7 +831,7 @@ fn native_git_import_automatically_resumes_the_same_immutable_plan() {
             "tag",
             "create",
             "lightweight",
-            "--snapshot",
+            "--commit",
             local_snapshot.as_str(),
             "--message",
             "local conflicting tag",
@@ -871,7 +874,8 @@ fn native_git_import_automatically_resumes_the_same_immutable_plan() {
     assert_eq!(interrupted_checkpoint[4], 0);
     assert_eq!(
         u32::from_le_bytes(interrupted_checkpoint[36..40].try_into().unwrap()),
-        2
+        0,
+        "a rejected selection must not advance the published ref cursor"
     );
     assert!(!ait.path().join(".ait/git-interop/v1/operations").exists());
     let mut mismatched_checkpoint = interrupted_checkpoint.clone();
@@ -910,7 +914,9 @@ fn native_git_import_automatically_resumes_the_same_immutable_plan() {
     assert_eq!(resumed["tag_count"], json!(2));
     let resumed_refs = native_git_bytes(ait.path(), refs_path);
     assert_eq!(&resumed_refs[..frozen_refs.len()], frozen_refs.as_slice());
-    assert!(json_output(ait.path(), &["line", "show", "git-main",])["head_commit_id"].is_string());
+    assert!(
+        json_output(ait.path(), &["branch", "show", "git-main",])["head_commit_id"].is_string()
+    );
     assert_eq!(
         json_output(ait.path(), &["tag", "list",])["items"]
             .clone()
@@ -1091,7 +1097,7 @@ fn native_git_import_fails_closed_for_replace_refs_and_submodules() {
         .unwrap()
         .iter()
         .any(|row| row["kind"] == json!("submodules")));
-    let blocked_line = json_output(submodule_ait.path(), &["line", "show", "main"]);
+    let blocked_line = json_output(submodule_ait.path(), &["branch", "show", "main"]);
     assert_eq!(blocked_line["head_commit_id"], JsonValue::Null);
 
     let submodule_blocked = command_output_with_env(
@@ -1106,9 +1112,9 @@ fn native_git_import_fails_closed_for_replace_refs_and_submodules() {
     );
     assert!(!submodule_blocked.status.success());
     assert!(cli_error_text(&submodule_blocked)
-        .contains("stopped before changing any AIT Snapshot or ref"));
+        .contains("stopped before changing any AIT Commit or ref"));
     assert_eq!(
-        json_output(submodule_ait.path(), &["line", "show", "main",])["head_commit_id"],
+        json_output(submodule_ait.path(), &["branch", "show", "main",])["head_commit_id"],
         JsonValue::Null
     );
     assert!(!submodule_ait
@@ -1144,7 +1150,7 @@ fn native_ait_snapshots_export_deterministically_and_roundtrip_back_through_ait(
             "tag",
             "create",
             "native/v2",
-            "--snapshot",
+            "--commit",
             second_snapshot.as_str(),
             "--message",
             "native deterministic tag",
@@ -1433,6 +1439,8 @@ fn native_git_roundtrip_golden_history_matrix_preserves_supported_semantics() {
             "clone",
             "--config",
             "core.symlinks=true",
+            "--config",
+            "core.autocrlf=false",
             target.to_string_lossy().as_ref(),
             checkout.to_string_lossy().as_ref(),
         ],
@@ -1571,11 +1579,11 @@ fn native_git_mirror_reconciles_one_sided_changes_and_stops_divergence() {
     assert_eq!(renamed["status"], json!("completed"));
     assert_eq!(renamed["state"], json!("equal"));
     assert!(
-        json_output(ait.path(), &["line", "show", "feature/renamed",])["head_commit_id"]
+        json_output(ait.path(), &["branch", "show", "feature/renamed",])["head_commit_id"]
             .is_string()
     );
     for removed in ["feature/topic", "doomed"] {
-        let output = command_output_with_env(ait.path(), &["line", "show", removed], &[]);
+        let output = command_output_with_env(ait.path(), &["branch", "show", removed], &[]);
         assert!(!output.status.success(), "{removed} should be tombstoned");
     }
 
@@ -1637,7 +1645,7 @@ fn native_git_mirror_reconciles_one_sided_changes_and_stops_divergence() {
     assert_eq!(outbound["state"], json!("equal"));
     let outbound_git_head = fixture_git(source.path(), &["rev-parse", "refs/heads/main"]);
     assert_eq!(
-        json_output(ait.path(), &["line", "show", "main",])["head_commit_id"],
+        json_output(ait.path(), &["branch", "show", "main",])["head_commit_id"],
         json!(public_id(&ait_outbound_snapshot))
     );
 
@@ -1670,7 +1678,7 @@ fn native_git_mirror_reconciles_one_sided_changes_and_stops_divergence() {
         divergent_git_head
     );
     assert_eq!(
-        json_output(ait.path(), &["line", "show", "main",])["head_commit_id"],
+        json_output(ait.path(), &["branch", "show", "main",])["head_commit_id"],
         json!(public_id(&divergent_ait_snapshot))
     );
 }

@@ -178,7 +178,7 @@ pub fn plan_patchset_ci_dispatch(
 ) -> Result<PatchsetCiDispatchPlan, String> {
     let plan = plan_patchset_ci(manifests)?;
     let patchset_id = required_text(request, "patchset_id")?;
-    let snapshot_id = optional_text(request, "revision_snapshot_id")
+    let commit_id = optional_text(request, "revision_snapshot_id")
         .or_else(|| optional_text(request, "snapshot_id"))
         .unwrap_or_else(|| "unknown-snapshot".to_string());
     let scope = optional_text(request, "scope").unwrap_or_else(|| {
@@ -198,7 +198,7 @@ pub fn plan_patchset_ci_dispatch(
             continue;
         }
         let payload = patchset_ci_job_payload(job, request)?;
-        let job_id = patchset_ci_dispatch_job_id(job, &patchset_id, &snapshot_id);
+        let job_id = patchset_ci_dispatch_job_id(job, &patchset_id, &commit_id);
         let missing_suite_ids = missing_aggregate_suite_results(job, &completed_suite_ids);
         if missing_suite_ids.is_empty() {
             queued_jobs.push(PatchsetCiDispatchJob {
@@ -566,19 +566,19 @@ fn patchset_ci_jobs_for_scope<'a>(
 fn patchset_ci_dispatch_job_id(
     job: &PatchsetCiJobPlan,
     patchset_id: &str,
-    snapshot_id: &str,
+    commit_id: &str,
 ) -> String {
     match job.job_type.as_str() {
         "patchset.ci" => format!(
-            "patchset.ci:{patchset_id}:{}:{snapshot_id}",
+            "patchset.ci:{patchset_id}:{}:{commit_id}",
             job.suite_id.as_deref().unwrap_or("unknown-suite")
         ),
         "patchset.ci.aggregate" => format!(
-            "patchset.ci.aggregate:{patchset_id}:{}:{}:{snapshot_id}",
+            "patchset.ci.aggregate:{patchset_id}:{}:{}:{commit_id}",
             job.stage.as_deref().unwrap_or("unknown-stage"),
             job.suite_ids.join("+")
         ),
-        _ => format!("{}:{patchset_id}:{snapshot_id}", job.job_type),
+        _ => format!("{}:{patchset_id}:{commit_id}", job.job_type),
     }
 }
 

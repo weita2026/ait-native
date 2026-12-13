@@ -104,12 +104,12 @@ try{
    write(specFile,spec);write(preparationFile,preparation);
    Object.assign(plan.source,{spec_sha256:sha(specFile),preparation_sha256:sha(preparationFile)});
  }
- function writeExecution(completed=action,webStatus='owner-deferred') {
+ function writeExecution(completed=action,webStatus='owner-deferred',alias) {
    write(planFile,plan);
    const planSha=sha(planFile);
    write('conductor-state.json',{contract:'ait.release.conductor-state/v1',release:plan.release,plan_sha256:planSha,
      phases:plan.phases.map(({id,actions})=>({id,status:id==='web_admission'?webStatus:'complete',
-       actions:actions.map(row=>row.id===qualification?completed:{id:row.id,status:'complete'})}))});
+       actions:actions.map(row=>row.id===qualification?completed:row.id===alias?.id?alias:{id:row.id,status:'complete'})}))});
    write(checkpointFile,{plan_sha256:planSha,action:completed});
    write(receiptFile,{contract:'ait.release.action-receipt/v1',plan_sha256:planSha,release:plan.release,
      bindings:{'{run_id}':completed.run_id,'{head_sha}':completed.head_sha},outputs:Object.entries(completed.outputs).map(([path,sha256])=>({path,sha256}))});
@@ -230,5 +230,121 @@ try{
  write('endpoints.json',{release:nextSelected,component_versions:bomComponentVersions,pre_tag_qualification:reviewedQualification});
  const reviewedCloseout=run(nextSelected.version);
  assert.equal(reviewedCloseout.status,0,reviewedCloseout.stderr);
- console.log('closeout pending, discovery and owner-deferred WT checks passed');
+ rmSync(output);
+ const current={...nextSelected,version:'1.2.3',prior_version:'1.2.2',tag:'v1.2.3',python_version:'1.2.3'};
+ const correctTag={contract:'ait.release.public-source/v1',kind:'tag',status:'complete',head_sha:head};
+ write('public-tag/receipt.json',correctTag);
+ write('operator-status.json',{release:current,status:'published_readback_complete'});
+ write('winget-submission.json',{contract:'ait.release.winget-submission/v1',version:current.version,status:'submitted',pull_request:{number:42}});
+ merge.version=current.version;merge.submission_sha256=sha('winget-submission.json');
+ write('winget-status.json',merge);
+ Object.assign(discovery,{version:current.version,submission_sha256:merge.submission_sha256});
+ write('winget-discovery-cache/payload/winget-discovery.json',discovery);
+ write('winget-discovery-cache/payload/winget-installation.json',{...installation,version:current.version,
+   submission_sha256:merge.submission_sha256,commands:installation.commands.map(row=>({...row,reported_version:`${row.name} ${current.version}`}))});
+
+ const aliasId='promote-latest-aliases', aliasRunId=5100, artifactId=7000, aliasAttempt=2;
+ const aliasWorkflow='ait-release-latest-alias.yml', cache='latest-alias-cache', cacheRoot=path.join(root,cache);
+ const aliasName=`ait-release-latest-alias-${current.id}`;
+ const makeReceipt=(runId,headSha,outputs)=>({contract:'ait.release.action-receipt/v1',plan_sha256:sha(planFile),
+   release:plan.release,bindings:{'{run_id}':runId,'{head_sha}':headSha},outputs});
+ accepted.release={version:current.version,channel:current.channel,prior_version:current.prior_version};
+ spec.release=accepted.release;
+ preparation.version=current.version;
+ plan.release={...accepted.release,tag:current.tag};
+ delete plan.source.reviewed_control;
+ delete plan.source.control_files;
+ writePrepared(accepted);
+ const plannedAlias={id:aliasId,type:'github_workflow',repository,workflow:aliasWorkflow,
+   head_sha_path:headPath,bind:{outputs:[cacheRoot]}};
+ const currentOrdinaryPhases=phaseIds.map(id=>({id,
+   actions:id==='clean_host_qualification'?[planned]:id==='web_admission'?[]:id==='latest_alias'?[plannedAlias]:[{id:id+'-recipe'}]}));
+ const aliasRelease={id:current.id,version:current.version,tag:current.tag,channel:current.channel,
+   python_version:current.python_version,source_commit:current.source_commit};
+ const runFile=`${cache}/run.json`, artifactFile=`${cache}/artifact.json`, cacheFile=`${cache}/cache.json`;
+ const applyFile=`${cache}/payload/apply.json`, readbackFile=`${cache}/payload/readback.json`;
+ const archiveFile=`${cache}/artifact.zip`, archivePath=path.join(root,archiveFile);
+ function writeArchive() {
+   rmSync(archivePath,{force:true});
+   const zip=spawnSync('zip',['-q','-j',archivePath,path.join(root,applyFile),path.join(root,readbackFile)],{encoding:'utf8'});
+   assert.equal(zip.status,0,zip.stderr);
+ }
+ for (const reviewed of [false,true]) {
+   const controlHead=reviewed?hostedHead:head;
+   if (reviewed) {
+     write(originalAccepted,{...accepted,records_root:originalPath});
+     write(originalSpec,{...spec,records_root:originalPath,values:{...spec.values,accepted_input_path:originalAcceptedPath,accepted_input_sha256:sha(originalAccepted)}});
+     write(originalPreparation,{...preparation,accepted_input:originalAcceptedPath,steps:{compile_accepted_input:{status:'pass',path:originalAcceptedPath,sha256:sha(originalAccepted)}}});
+     write(originalPlan,{...plan,records_root:originalPath,
+       phases:currentOrdinaryPhases,source:{...plan.source,spec_sha256:sha(originalSpec)}});
+     plan.source={...plan.source,spec_sha256:sha(originalSpec),preparation_sha256:sha(originalPreparation),
+       control_files:{[path.join(root,originalPlan)]:sha(originalPlan),[path.join(root,originalHead)]:sha(originalHead)},
+       reviewed_control:{head:controlHead,source:head,original_records_root:originalPath}};
+     plan.phases=[{id:'clean_host_qualification',actions:[{...planned,head_sha_path:undefined,head_sha:controlHead,
+       bind:{outputs:[candidatePath,...cachePaths]}}]}, {id:'web_admission',actions:[]},
+       {id:'latest_alias',actions:[{...plannedAlias,head_sha_path:undefined,head_sha:controlHead,head_branch:'main'}]}];
+   } else {
+     plan.phases=currentOrdinaryPhases;
+   }
+   const qualification={...reviewedQualification,workflow_control_commit:controlHead};
+   write('endpoints.json',{release:current,pre_tag_qualification:qualification});
+   write('candidate.json',{...candidate,release:current,qualification});
+   chmodSync(candidatePath,0o600);
+   const completed={...nextAction,head_sha:controlHead,run_attempt:1,outputs:{[candidatePath]:digest(candidatePath),
+     ...(reviewed ? Object.fromEntries(cachePaths.map(file=>[file,digest(file)])) : {})}};
+   const aliasRun={id:aliasRunId,run_attempt:aliasAttempt,path:`.github/workflows/${aliasWorkflow}`,head_branch:'main',
+     head_sha:controlHead,status:'completed',conclusion:'success',run_started_at:'2026-12-13T01:00:00Z'};
+   const publication={contract:'ait.release.latest-alias/v1',release:aliasRelease,
+     source_evidence:{endpoint_config_sha256:sha('endpoints.json'),operator_status_sha256:sha('operator-status.json')}};
+   const binding={contract:'ait.release.artifact-cache/v1',status:'complete',repository,artifact_name:aliasName,
+     artifact_id:artifactId,workflow_run_id:aliasRunId};
+   const artifact={id:artifactId,name:aliasName,expired:false,created_at:'2026-12-13T01:10:00Z',
+     workflow_run:{id:aliasRunId,head_sha:controlHead}};
+   const apply={...publication,status:'promoted_and_read_back'}, readback={...publication,status:'verified'};
+   const writeAlias=(cacheRecord=binding,runRecord=aliasRun,artifactFields={},readbackRecord=readback)=>{
+     write(cacheFile,cacheRecord);write(runFile,runRecord);
+     write(applyFile,apply);write(readbackFile,readbackRecord);
+     writeArchive();
+     write(artifactFile,{...artifact,digest:`sha256:${sha(archiveFile)}`,...artifactFields});
+   };
+   const sealAlias=()=>{
+     const alias={id:aliasId,status:'complete',run_id:aliasRunId,run_attempt:aliasAttempt,
+       head_sha:controlHead,outputs:{[cacheRoot]:digest(cacheRoot)}};
+     writeExecution(completed,'owner-deferred',alias);
+     write(`conductor-checkpoints/${aliasId}.json`,{plan_sha256:sha(planFile),action:alias});
+     write(`conductor-receipts/${aliasId}.json`,makeReceipt(aliasRunId,controlHead,[{path:cacheRoot,sha256:digest(cacheRoot)}]));
+   };
+   writeAlias();sealAlias();
+   const positive=run(current.version);
+   assert.equal(positive.status,0,positive.stderr);
+   const evidence=JSON.parse(readFileSync(output)).evidence;
+   assert.equal(evidence.find(row=>row.path===readbackFile)?.sha256,sha(readbackFile));
+   assert.equal(evidence.filter(row=>row.path===planFile).length,1);
+   rmSync(output);
+   write('public-tag/receipt.json',{...correctTag,head_sha:'f'.repeat(40)});
+   assert.match(run(current.version).stderr,/tagged source/);
+   write('public-tag/receipt.json',correctTag);
+   write(cacheFile,{...binding,artifact_id:artifactId+1});
+   assert.match(run(current.version).stderr,/completed latest-alias operation/);
+   for (const [cacheRecord,runRecord,artifactFields] of [
+     [{...binding,workflow_run_id:aliasRunId-1},aliasRun,{}],
+     [{...binding,artifact_name:'ait-release-latest-alias-REL-FAM-FFFFFFFFFFFFFFFF'},aliasRun,{}],
+     [binding,{...aliasRun,run_attempt:1},{}],
+     [binding,{...aliasRun,head_sha:'f'.repeat(40)},{}],
+     [binding,aliasRun,{created_at:'2026-12-13T00:10:00Z'}],
+     [binding,aliasRun,{digest:`sha256:${'0'.repeat(64)}`}],
+   ]) {
+     writeAlias(cacheRecord,runRecord,artifactFields);sealAlias();
+     assert.match(run(current.version).stderr,/latest-alias workflow run or artifact differs/);
+   }
+   const staleRelease={...aliasRelease,id:'REL-FAM-FFFFFFFFFFFFFFFF',version:'1.2.2',tag:'v1.2.2'};
+   for (const stale of [{...readback,release:staleRelease},
+     {...readback,source_evidence:{...readback.source_evidence,operator_status_sha256:'0'.repeat(64)}}]) {
+     writeAlias(binding,aliasRun,{},stale);sealAlias();
+     assert.match(run(current.version).stderr,/latest-alias evidence differs from the published release/);
+   }
+   rmSync(path.join(root,readbackFile));
+   assert.match(run(current.version).stderr,/latest-alias readback is missing/);
+ }
+ console.log('closeout pending, discovery, owner-deferred WT and exact current tag/latest-alias checks passed');
 }finally{rmSync(root,{recursive:true,force:true});}

@@ -1,7 +1,7 @@
 //! Shipped-default provenance is operational evidence; numbered Plans remain role authority.
 use super::*;
+use ait_core::commit_merge::{merge_utf8_text_bytes, TextMergeOutcome};
 use ait_core::plan_sync_execution::execute_plan_sync_command_request_json;
-use ait_core::snapshot_merge::{merge_utf8_text_bytes, TextMergeOutcome};
 use sha2::{Digest, Sha256};
 
 // Exact pre-upgrade defaults from SNP-3D8139A81A54. Never infer a managed
@@ -18,6 +18,7 @@ const PREVIOUS: [&[&str]; 4] = [
         "5ada87ebf8a4c4fada34c0503d4b47b4d76f72e265841a386ea83e71e93ec571",
         "7b53b58c1b0b99450da3c511a9fea68ff82428606336828ee9c014816ab1318a",
         "2aa9d8507a6ece68cb858572a4fb4cb433d8de039b75561df97e444fc265341b",
+        "67d0897c23e4ecd0c1b64ac0cb5e15955034a4209f1bc188f3360eb1253e25c2",
     ],
     &[
         "cf5ed32442b87dab09e8f0c3afa399a58bc2f076b68d75f99924fec1cbb02216",
@@ -33,6 +34,7 @@ const PREVIOUS: [&[&str]; 4] = [
         "aeb3c4cc8cf61dec7d70d743526c4c078eef173e16886bd674f8d190f933ef3a",
         "e1b70af94ff7167d5e74041a8d87210971697cb5a59eaf2d4d39339f6b2e2a0f",
         "e5750a56f1c02a1939afabda4d1ed9c8f72373f2d5b961eca73a7778acc638f1",
+        "4e71a6a23395f10ef9d43ce9dd57d9c24ea3780113b50a06d6ffcecf8f833281",
     ],
     &[
         "5c6679bc2fb6f26f356d2c052dda47f997f3d3e837a19016e95a6316d176f828",

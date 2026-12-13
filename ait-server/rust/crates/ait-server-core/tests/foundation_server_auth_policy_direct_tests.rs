@@ -1,5 +1,5 @@
 use ait_server_core::foundation::server_auth_policy::{
-    actor_from_headers, all_roles, evaluate_repo_action, line_update_required_action, role_set,
+    actor_from_headers, all_roles, branch_update_required_action, evaluate_repo_action, role_set,
     server_auth_policy_contract, server_auth_policy_json, SERVER_AUTH_POLICY_CONTRACT_VERSION,
     SERVER_AUTH_REFERENCE_MODULE,
 };
@@ -160,18 +160,18 @@ fn server_auth_policy_rejects_inactive_repository_writes_after_role_check() {
 #[test]
 fn server_auth_policy_maps_line_review_and_admin_actions() {
     assert_eq!(
-        line_update_required_action("main", "main"),
+        branch_update_required_action("main", "main"),
         (
             "land",
             "Updating default line main requires release or owner authority".to_string()
         )
     );
     assert_eq!(
-        line_update_required_action("feature", "main"),
+        branch_update_required_action("feature", "main"),
         ("contribute", String::new())
     );
 
-    let default_line = server_auth_policy_json(
+    let default_branch = server_auth_policy_json(
         "line-update",
         &json!({
             "auth_mode": "strict",
@@ -183,10 +183,10 @@ fn server_auth_policy_maps_line_review_and_admin_actions() {
         }),
     )
     .expect("default line decision");
-    assert_eq!(default_line["decision"]["allowed"], json!(false));
-    assert_eq!(default_line["decision"]["status"], json!(403));
+    assert_eq!(default_branch["decision"]["allowed"], json!(false));
+    assert_eq!(default_branch["decision"]["status"], json!(403));
     assert_eq!(
-        default_line["decision"]["detail"],
+        default_branch["decision"]["detail"],
         json!("Updating default line main requires release or owner authority")
     );
 

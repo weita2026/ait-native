@@ -68,7 +68,7 @@ impl RepoRuntime {
             .workflows())
     }
 
-    pub fn line_store(&self) -> Result<impl LineStore, String> {
+    pub fn line_store(&self) -> Result<impl BranchStore, String> {
         let workspace_root = self.workspace_root();
         self.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&workspace_root)
     }

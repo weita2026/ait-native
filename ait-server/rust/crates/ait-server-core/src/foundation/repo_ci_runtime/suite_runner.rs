@@ -205,7 +205,7 @@ pub(super) fn command_bundle_base_payload(
     );
     payload.insert("output_dir".to_string(), json!(path_string(&output_dir)));
     payload.insert("job_type".to_string(), json!("repo.ci"));
-    payload.insert("job_id".to_string(), json!(config.snapshot_id));
+    payload.insert("job_id".to_string(), json!(config.commit_id));
     if let Some(path) = &config.temp_dir {
         payload.insert("temp_dir".to_string(), json!(path_string(path)));
     }

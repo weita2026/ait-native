@@ -270,6 +270,24 @@ materialize_to = ".ait-external/ait-core"
     family_path.write_text(json.dumps(family), encoding="utf-8")
     assert validate_layout(public_path, python_root).resolve() == public_manifest
 
+    canonical_mapping = json.loads(json.dumps(mapping))
+    canonical_mapping["coordinator_commit"] = adapter["normalize_commit_id"](
+        canonical_mapping.pop("coordinator_snapshot")
+    )
+    canonical_family = json.loads(json.dumps(family))
+    for row in canonical_mapping["subtrees"] + canonical_family["components"]:
+        if "source_snapshot" in row:
+            row["source_commit"] = adapter["normalize_commit_id"](row.pop("source_snapshot"))
+    original_mapping = json.dumps(canonical_mapping)
+    original_family = json.dumps(canonical_family)
+    validate_authority = adapter["validate_public_monorepo_authority"]
+    validate_authority(canonical_mapping, canonical_family)
+    assert json.dumps(canonical_mapping) == original_mapping
+    assert json.dumps(canonical_family) == original_family
+    canonical_mapping["subtrees"][0]["source_commit"] = "invalid"
+    with pytest.raises(error_type, match="Python/core commit mapping is invalid"):
+        validate_authority(canonical_mapping, canonical_family)
+
     mapping["coordinator_snapshot"] = "CMT-AAAAAAAAAAAA"
     mapping["subtrees"][0]["source_snapshot"] = "CMT-BBBBBBBBBBBB"
     family["components"][1]["source_snapshot"] = "CMT-CCCCCCCCCCCC"
@@ -279,15 +297,26 @@ materialize_to = ".ait-external/ait-core"
 
     family["components"][0]["source_snapshot"] = "CMT-DDDDDDDDDDDD"
     family_path.write_text(json.dumps(family), encoding="utf-8")
-    with pytest.raises(error_type, match="Snapshots differ"):
+    with pytest.raises(error_type, match="commits differ"):
         validate_layout(public_path, python_root)
     family["components"][0]["source_snapshot"] = "SNP-BBBBBBBBBBBB"
     family["components"][1]["source_snapshot"] = "SNP-DDDDDDDDDDDD"
     family_path.write_text(json.dumps(family), encoding="utf-8")
-    with pytest.raises(error_type, match="Snapshots differ"):
+    with pytest.raises(error_type, match="commits differ"):
         validate_layout(public_path, python_root)
     with pytest.raises(error_type, match="not locked to ait-core"):
         validate_layout("../../unmapped/Cargo.toml", python_root)
+
+
+@pytest.mark.parametrize("field", ["source_commit", "source_snapshot"])
+def test_public_component_authority_uses_commit_diagnostics_without_rewriting_input(field: str) -> None:
+    adapter = release_adapter_namespace()
+    error_type = adapter["ReleaseAdapterError"]
+    family = {"components": [{"id": "ait", "source_repository": "ait-core", field: "invalid"}]}
+    original = json.dumps(family)
+    with pytest.raises(error_type, match="invalid commit authority"):
+        adapter["component_commit_id"](family, "ait", "ait-core")
+    assert json.dumps(family) == original
 
 
 def _write_external_lock_and_marker(

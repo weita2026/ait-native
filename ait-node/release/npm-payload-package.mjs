@@ -18,6 +18,7 @@ import { ADDON_FILES, assertAddonImage, assertPackageFiles } from "../scripts/pa
 import { CORE_BINDING_COMMIT, PACKAGE_VERSION, sameSourceCommit, readBindingCommit, bindingFieldKeys } from "../src/contract.js";
 import { cliAddonExports, detectRuntimeLibc, requiredAddonExports, requiredAddonConstants, requiredAddonStringConstants } from "../src/runtime.js";
 import { syncDerivedManifests } from "../scripts/sync-manifests.mjs";
+import { generateCliFrontend } from "../scripts/generate-cli-frontend.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const CONTRACT_PATH = path.join(ROOT, "lib", "npm-payload-contract.json");
@@ -487,6 +488,7 @@ async function main() {
   const packageJson = await readJson(PACKAGE_PATH, "npm source package");
   validateSourcePackage(packageJson, contract);
   await syncDerivedManifests(ROOT, { checkOnly: true });
+  await generateCliFrontend(ROOT, { checkOnly: true });
   const inputs = await validateInputs(contract, packageJson, options);
   if (action === "check") {
     process.stdout.write(

@@ -44,7 +44,7 @@ pub fn workspace_diff(root: String, paths: Option<Vec<String>>) -> Result<JsonVa
     ait_cli::primitives::workspace_dirty_diff(
         &repository(&root)?,
         &paths.unwrap_or_default(),
-        ait_core::object_diff::DEFAULT_SNAPSHOT_DIFF_MAX_BYTES,
+        ait_core::object_diff::DEFAULT_COMMIT_DIFF_MAX_BYTES,
     )
     .map_err(Error::from_reason)
 }

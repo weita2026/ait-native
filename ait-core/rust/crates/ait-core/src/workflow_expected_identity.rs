@@ -12,7 +12,7 @@ pub use process::{
     WorkflowProcessPatchsetExpectedIdentity, WorkflowTargetIdentity,
 };
 
-pub const GUARDED_TASK_LAND_CONTRACT: &str = "task-land-atomic-guarded/v2";
+pub const GUARDED_TASK_FINISH_CONTRACT: &str = "task-land-atomic-guarded/v2";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -164,6 +164,9 @@ impl WorkflowExpectedIdentity {
         Ok(())
     }
 }
+
+/// Released Rust name for the unchanged guarded atomic contract.
+pub use GUARDED_TASK_FINISH_CONTRACT as GUARDED_TASK_LAND_CONTRACT;
 
 #[cfg(test)]
 mod tests {

@@ -125,7 +125,7 @@ fn initialize_internal_repo(root: &Path, name: &str, default_line: &str) {
 // Package tests consume an imported coordinator Snapshot. Task authoring is
 // exercised by the public workflow tests, not by this release fixture seed.
 fn seed_release_snapshot(root: &Path, message: &str) {
-    use ait_core::local_snapshot::LocalSnapshotWriteStore;
+    use ait_core::local_commit::LocalCommitWriteStore;
     let repo = ait_cli::runtime::RepoRuntime::discover_from_path(root).unwrap();
     repo.local_snapshot_operation_store::<1>(&repo.workspace_root())
         .unwrap()
@@ -1026,6 +1026,8 @@ fn public_family_release_freezes_six_targets_and_emits_rc_handoff_without_releas
             "create",
             "--version",
             "1.0.0-rc.1",
+            "--branch",
+            "main",
             "--channel",
             "rc",
         ],
@@ -2955,7 +2957,7 @@ fn public_git_family_reconstructs_candidate_and_rejects_receipt_authority_drift(
     );
     assert!(!drifted_show.status.success());
     assert!(cli_result_contract::messages(&drifted_show)
-        .contains("does not match its immutable Snapshot manifest"));
+        .contains("does not match its immutable Commit manifest"));
     fs::write(&mapping_path, serde_json::to_vec_pretty(&mapping).unwrap()).unwrap();
 }
 

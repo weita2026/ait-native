@@ -186,7 +186,7 @@ impl<const WRITE_LAYOUT: u32> RepoRemoteSyncBinaryDbLocalStore<WRITE_LAYOUT> {
         }
     }
 
-    pub(crate) fn line_by_name(&self, line_name: &str) -> Result<Option<LineRecord>, String> {
+    pub(crate) fn line_by_name(&self, line_name: &str) -> Result<Option<BranchRecord>, String> {
         self.lines.line_by_name(line_name)
     }
 
@@ -198,7 +198,7 @@ impl<const WRITE_LAYOUT: u32> RepoRemoteSyncBinaryDbLocalStore<WRITE_LAYOUT> {
     ) -> Result<JsonValue, String> {
         self.lines
             .create_line(line_name, head_snapshot_id, created_at)
-            .map(|line| line_record_json(&line))
+            .map(|line| branch_record_json(&line))
     }
 
     pub(crate) fn set_line_head(
@@ -209,21 +209,21 @@ impl<const WRITE_LAYOUT: u32> RepoRemoteSyncBinaryDbLocalStore<WRITE_LAYOUT> {
     ) -> Result<JsonValue, String> {
         self.lines
             .set_line_head(line_name, head_snapshot_id, updated_at)
-            .map(|line| line_record_json(&line))
+            .map(|line| branch_record_json(&line))
     }
 
     #[cfg(test)]
-    pub(crate) fn snapshot_exists(&self, snapshot_id: &str) -> SnapshotStoreResult<bool> {
+    pub(crate) fn snapshot_exists(&self, snapshot_id: &str) -> CommitStoreResult<bool> {
         self.snapshots.snapshot_exists(snapshot_id)
     }
 
     #[cfg(test)]
-    pub(crate) fn snapshot_chain(&self, snapshot_id: &str) -> SnapshotStoreResult<Vec<String>> {
+    pub(crate) fn snapshot_chain(&self, snapshot_id: &str) -> CommitStoreResult<Vec<String>> {
         self.snapshots.snapshot_chain(snapshot_id)
     }
 }
 
-impl<const WRITE_LAYOUT: u32> RepoBinaryDbLocalSnapshotOperationStore<WRITE_LAYOUT> {
+impl<const WRITE_LAYOUT: u32> RepoBinaryDbLocalCommitOperationStore<WRITE_LAYOUT> {
     pub(super) fn from_content_and_lines(
         content: LocalContentBinaryDb<WRITE_LAYOUT>,
         lines: BinaryDbLineStore<LocalBinaryDbFs, WRITE_LAYOUT>,
@@ -266,7 +266,7 @@ impl<const WRITE_LAYOUT: u32> RepoBinaryDbLocalSnapshotOperationStore<WRITE_LAYO
     ) -> Result<JsonValue, String> {
         self.lines
             .set_line_head(line_name, head_snapshot_id, updated_at)
-            .map(|line| line_record_json(&line))
+            .map(|line| branch_record_json(&line))
     }
 
     pub(crate) fn line_updated_at(&self, line_name: &str) -> Result<Option<String>, String> {
@@ -462,10 +462,10 @@ impl RepoRuntime {
     pub fn local_snapshot_operation_store<const WRITE_LAYOUT: u32>(
         &self,
         workspace_root: &Path,
-    ) -> Result<RepoLocalSnapshotOperationStore<WRITE_LAYOUT>, String> {
+    ) -> Result<RepoLocalCommitOperationStore<WRITE_LAYOUT>, String> {
         let stores = self.binary_db_stores::<WRITE_LAYOUT>();
         Ok(
-            RepoBinaryDbLocalSnapshotOperationStore::from_content_and_lines(
+            RepoBinaryDbLocalCommitOperationStore::from_content_and_lines(
                 stores.content_for_root(workspace_root.to_path_buf()),
                 stores.lines(),
                 self.worktree_config_path.clone(),

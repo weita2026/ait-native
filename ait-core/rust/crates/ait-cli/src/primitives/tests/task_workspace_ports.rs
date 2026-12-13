@@ -151,7 +151,7 @@ fn task_remote_helpers_accept_single_capability_ports() {
     assert_eq!(task["task_id"], json!("RCT-READ"));
 
     let land_task =
-        task_land_remote_task_read_with_task_remote(&mut reader, "fixture-ait", "RCT-LAND")
+        task_finish_remote_task_read_with_task_remote(&mut reader, "fixture-ait", "RCT-LAND")
             .unwrap();
     assert_eq!(land_task["task_id"], json!("RCT-LAND"));
 
@@ -391,7 +391,7 @@ fn workflow_local_store_helpers_accept_task_and_change_store_traits() {
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0]["change_id"], json!("LCC-1"));
 
-    let landed = workflow_local_change_land_with_change_store(
+    let landed = workflow_local_change_finish_with_change_store(
         &change_store,
         "LCC-1",
         "main",
@@ -412,7 +412,7 @@ fn workflow_local_store_helpers_accept_task_and_change_store_traits() {
 }
 
 #[test]
-fn task_land_local_change_id_accepts_change_store_trait() {
+fn task_finish_local_change_id_accepts_change_store_trait() {
     let change_store = FakeChangeStore::default();
     change_local_create_with_change_store(
         &change_store,
@@ -425,17 +425,17 @@ fn task_land_local_change_id_accepts_change_store_trait() {
     )
     .expect("create direct local change");
     assert_eq!(
-        task_land_local_change_id_with_change_store(&change_store, "LCC-1")
+        task_finish_local_change_id_with_change_store(&change_store, "LCC-1")
             .expect("direct local change"),
         Some("LCC-1".to_string())
     );
     assert_eq!(
-        task_land_local_change_id_with_change_store(&change_store, "LCT-1")
+        task_finish_local_change_id_with_change_store(&change_store, "LCT-1")
             .expect("task local change"),
         Some("LCC-1".to_string())
     );
     assert_eq!(
-        task_land_local_change_id_with_change_store(&change_store, "LCC-MISSING")
+        task_finish_local_change_id_with_change_store(&change_store, "LCC-MISSING")
             .expect("missing explicit change"),
         None
     );
@@ -460,7 +460,7 @@ fn task_land_local_change_id_accepts_change_store_trait() {
         Some("SNP-BASE"),
     )
     .expect("create second task change");
-    let err = task_land_local_change_id_with_change_store(&change_store, "LCT-2")
+    let err = task_finish_local_change_id_with_change_store(&change_store, "LCT-2")
         .expect_err("multiple local changes should fail");
     assert!(err.contains("multiple internal finishable work records"));
     assert!(!err.contains("LCC-2"));
@@ -489,7 +489,7 @@ fn task_land_local_change_id_accepts_change_store_trait() {
     change_local_close_with_change_store(&change_store, "LCC-5", "archived")
         .expect("archive task change");
     assert_eq!(
-        task_land_local_change_id_with_change_store(&change_store, "LCT-3")
+        task_finish_local_change_id_with_change_store(&change_store, "LCT-3")
             .expect("archived rows ignored"),
         Some("LCC-4".to_string())
     );
@@ -673,7 +673,7 @@ fn task_audit_local_lines_accept_line_store_trait() {
     let store = FakeLocalLineStore::default();
     store.lines.borrow_mut().insert(
         "main".to_string(),
-        LineRecord {
+        BranchRecord {
             line_id: "LNE-FAKE-MAIN".to_string(),
             line_name: "main".to_string(),
             status: "active".to_string(),
@@ -684,7 +684,7 @@ fn task_audit_local_lines_accept_line_store_trait() {
         },
     );
 
-    let rows = local_task_audit_lines_with_line_store(&store).expect("list task audit lines");
+    let rows = local_task_audit_branches_with_branch_store(&store).expect("list task audit lines");
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0]["line_name"], json!("main"));
     assert_eq!(rows[0]["status"], json!("active"));
@@ -699,7 +699,7 @@ fn task_audit_target_info_accepts_line_and_snapshot_store_traits() {
     line_store.lines.borrow_mut().extend([
         (
             "main".to_string(),
-            LineRecord {
+            BranchRecord {
                 line_id: "LNE-FAKE-MAIN".to_string(),
                 line_name: "main".to_string(),
                 status: "active".to_string(),
@@ -711,7 +711,7 @@ fn task_audit_target_info_accepts_line_and_snapshot_store_traits() {
         ),
         (
             "empty".to_string(),
-            LineRecord {
+            BranchRecord {
                 line_id: "LNE-FAKE-EMPTY".to_string(),
                 line_name: "empty".to_string(),
                 status: "active".to_string(),

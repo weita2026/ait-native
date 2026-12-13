@@ -24,8 +24,9 @@ pub struct PackageHistoryChange {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct PackageHistorySnapshot {
-    pub snapshot_id: String,
+pub struct PackageHistoryCommit {
+    #[serde(rename = "snapshot_id")]
+    pub commit_id: String,
     pub created_at_s: u64,
     #[serde(deserialize_with = "required_nullable_string")]
     pub local_change_ref: Option<String>,
@@ -38,18 +39,24 @@ pub struct PackageHistoryEntry {
     #[serde(deserialize_with = "required_nullable_string")]
     pub expected_remote_task_id: Option<String>,
     pub task: Map<String, Value>,
-    pub pre_land_target_snapshot_id: String,
-    pub landed_snapshot_id: String,
-    pub landed_at_s: u64,
+    #[serde(rename = "pre_land_target_snapshot_id")]
+    pub pre_finish_target_commit_id: String,
+    #[serde(rename = "landed_snapshot_id")]
+    pub result_commit_id: String,
+    #[serde(rename = "landed_at_s")]
+    pub finished_at_s: u64,
     pub changes: Vec<PackageHistoryChange>,
-    pub snapshots: Vec<PackageHistorySnapshot>,
+    #[serde(rename = "snapshots")]
+    pub commits: Vec<PackageHistoryCommit>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct PackageSideHistory {
-    pub local_line_index: u32,
-    pub local_line_name: String,
+    #[serde(rename = "local_line_index")]
+    pub local_branch_index: u32,
+    #[serde(rename = "local_line_name")]
+    pub local_branch_name: String,
     pub history_entries: Vec<PackageHistoryEntry>,
 }
 
@@ -60,8 +67,10 @@ pub struct PackageContent {
     pub tree_packs: Vec<Value>,
     pub blob_locators: Vec<Value>,
     pub tree_locators: Vec<Value>,
-    pub snapshots: Vec<Value>,
-    pub line_update: Value,
+    #[serde(rename = "snapshots")]
+    pub commits: Vec<Value>,
+    #[serde(rename = "line_update")]
+    pub branch_update: Value,
     pub capture_binding: Value,
 }
 
@@ -70,9 +79,12 @@ pub struct PackageContent {
 pub struct WorkflowPackageManifest {
     pub contract: String,
     pub repository_index: u32,
-    pub target_line: String,
-    pub base_snapshot_id: String,
-    pub revision_snapshot_id: String,
+    #[serde(rename = "target_line")]
+    pub target_branch: String,
+    #[serde(rename = "base_snapshot_id")]
+    pub base_commit_id: String,
+    #[serde(rename = "revision_snapshot_id")]
+    pub revision_commit_id: String,
     pub author_mode: String,
     #[serde(
         default,
@@ -91,20 +103,20 @@ pub struct WorkflowPackageManifest {
 }
 
 /// The reserved destination namespace belongs only to package materialization.
-pub fn require_ordinary_remote_line(name: &str) -> Result<(), String> {
+pub fn require_ordinary_remote_branch(name: &str) -> Result<(), String> {
     if name.trim().starts_with("import/") {
-        Err("Reserved Remote import/ Line namespace".into())
+        Err("Reserved Remote import/ Branch namespace".into())
     } else {
         Ok(())
     }
 }
 
-/// Source labels use the existing trim-only Line normalization. Never shorten
+/// Source labels use the existing trim-only Branch normalization. Never shorten
 /// this injective encoding, including when checking a future Task's maximum ID.
-pub fn projected_package_line(task_id: &str, source: &str) -> Result<String, String> {
+pub fn projected_package_branch(task_id: &str, source: &str) -> Result<String, String> {
     let source = source.trim();
     if source.is_empty() {
-        return Err("Source base Line must not be empty".into());
+        return Err("Source base Branch must not be empty".into());
     }
     let hex = source
         .as_bytes()
@@ -112,7 +124,7 @@ pub fn projected_package_line(task_id: &str, source: &str) -> Result<String, Str
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
     let name = format!("import/{task_id}/base/{hex}");
-    u16::try_from(name.len()).map_err(|_| "Projected Line exceeds u16 UTF-8 byte capacity")?;
+    u16::try_from(name.len()).map_err(|_| "Projected Branch exceeds u16 UTF-8 byte capacity")?;
     Ok(name)
 }
 
@@ -154,7 +166,7 @@ impl WorkflowPackageManifest {
         let groups = match (self.format()?, self.side_history.as_deref()) {
             (PackageFormat::V1, None) => return Ok(()),
             (PackageFormat::V2, Some(groups))
-                if self.target_line == "main" && !groups.is_empty() =>
+                if self.target_branch == "main" && !groups.is_empty() =>
             {
                 groups
             }
@@ -167,33 +179,33 @@ impl WorkflowPackageManifest {
         let mut names = BTreeSet::new();
         let mut previous_index = None;
         for group in groups {
-            let name = group.local_line_name.as_str();
-            require_ordinary_remote_line(name)?;
+            let name = group.local_branch_name.as_str();
+            require_ordinary_remote_branch(name)?;
             if name.is_empty()
                 || name != name.trim()
                 || name == "main"
                 || !names.insert(name)
-                || previous_index.is_some_and(|index| index >= group.local_line_index)
+                || previous_index.is_some_and(|index| index >= group.local_branch_index)
                 || group.history_entries.is_empty()
             {
                 return Err("Package side groups require distinct original branches in source index order and nonempty receipts".into());
             }
-            previous_index = Some(group.local_line_index);
+            previous_index = Some(group.local_branch_index);
         }
         Ok(())
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if self.target_line.trim().is_empty()
+        if self.target_branch.trim().is_empty()
             || self.history_entries.is_empty()
-            || !self.content.line_update.is_null()
+            || !self.content.branch_update.is_null()
             || !self.content.capture_binding.is_null()
         {
             return Err(
                 "Package manifest contract, history, target or prepare-only content differs".into(),
             );
         }
-        require_ordinary_remote_line(&self.target_line)?;
+        require_ordinary_remote_branch(&self.target_branch)?;
         self.validate_side_history()?;
         let summary = self
             .summary
@@ -203,8 +215,8 @@ impl WorkflowPackageManifest {
         if self.publication_entries().count() > 64 {
             return Err("Package exceeds 64 source Tasks".into());
         }
-        for snapshot in [&self.base_snapshot_id, &self.revision_snapshot_id] {
-            server_snapshot_hash48_from_id(snapshot).map_err(|error| error.to_string())?;
+        for commit in [&self.base_commit_id, &self.revision_commit_id] {
+            server_snapshot_hash48_from_id(commit).map_err(|error| error.to_string())?;
         }
         if !matches!(
             self.author_mode.as_str(),
@@ -213,17 +225,14 @@ impl WorkflowPackageManifest {
             return Err("Package author_mode is unsupported".into());
         }
         let mut tasks = BTreeSet::new();
-        let mut snapshots = BTreeSet::new();
+        let mut commits = BTreeSet::new();
         for entry in self.publication_entries() {
-            for snapshot in [
-                &entry.pre_land_target_snapshot_id,
-                &entry.landed_snapshot_id,
-            ] {
-                server_snapshot_hash48_from_id(snapshot).map_err(|error| error.to_string())?;
+            for commit in [&entry.pre_finish_target_commit_id, &entry.result_commit_id] {
+                server_snapshot_hash48_from_id(commit).map_err(|error| error.to_string())?;
             }
             if entry.local_task_id.trim().is_empty()
                 || !tasks.insert(&entry.local_task_id)
-                || entry.landed_at_s == 0
+                || entry.finished_at_s == 0
             {
                 return Err("Package history requires distinct real completed source Tasks".into());
             }
@@ -238,8 +247,8 @@ impl WorkflowPackageManifest {
                 ],
                 &["title", "intent"],
             )?;
-            if entry.snapshots.len() > 64 || entry.changes.len() > 64 {
-                return Err("Source receipt exceeds its Snapshot64 or Change64 capacity".into());
+            if entry.commits.len() > 64 || entry.changes.len() > 64 {
+                return Err("Source receipt exceeds its Commit64 or Change64 capacity".into());
             }
             let mut change_refs = BTreeSet::new();
             let mut last_change = 0;
@@ -264,22 +273,22 @@ impl WorkflowPackageManifest {
                 server_snapshot_hash48_from_id(
                     change.change["fork_snapshot_id"]
                         .as_str()
-                        .ok_or("Change fork Snapshot must be a string")?,
+                        .ok_or("Change fork Commit must be a string")?,
                 )
                 .map_err(|error| error.to_string())?;
             }
-            for snapshot in &entry.snapshots {
-                server_snapshot_hash48_from_id(&snapshot.snapshot_id)
+            for commit in &entry.commits {
+                server_snapshot_hash48_from_id(&commit.commit_id)
                     .map_err(|error| error.to_string())?;
-                if snapshot.created_at_s == 0
-                    || !snapshots.insert(&snapshot.snapshot_id)
-                    || snapshot
+                if commit.created_at_s == 0
+                    || !commits.insert(&commit.commit_id)
+                    || commit
                         .local_change_ref
                         .as_ref()
                         .is_some_and(|owner| !change_refs.contains(owner.as_str()))
                 {
                     return Err(
-                        "Package Snapshot time, uniqueness or explicit Change owner differs".into(),
+                        "Package Commit time, uniqueness or explicit Change owner differs".into(),
                     );
                 }
             }
@@ -292,10 +301,10 @@ impl WorkflowPackageManifest {
         ] {
             ordered_ids(rows, key)?;
         }
-        validate_snapshot_order(&self.content.snapshots)?;
+        validate_commit_order(&self.content.commits)?;
         let rows = self
             .content
-            .snapshots
+            .commits
             .iter()
             .filter_map(|row| row["snapshot_id"].as_str().map(|id| (id, row)))
             .collect::<BTreeMap<_, _>>();
@@ -303,32 +312,31 @@ impl WorkflowPackageManifest {
             // Existing canonical content may be omitted from a delta. Validate
             // every entry whose parent metadata is supplied in this package.
             if let Some(owned) = entry
-                .snapshots
+                .commits
                 .iter()
-                .map(|snapshot| {
-                    rows.get(snapshot.snapshot_id.as_str())
+                .map(|commit| {
+                    rows.get(commit.commit_id.as_str())
                         .map(|row| (*row).clone())
                 })
                 .collect::<Option<Vec<_>>>()
             {
-                validate_snapshot_order(&owned)?;
+                validate_commit_order(&owned)?;
             }
         }
         Ok(())
     }
 
-    /// The lossless fixed-owner readback path needs at least one Snapshot for
+    /// The lossless fixed-owner readback path needs at least one Commit for
     /// each newly mapped Change. Known explicit mappings do not need inference.
     pub fn require_supported_change_readback(&self) -> Result<(), String> {
         for entry in self.publication_entries() {
             for change in &entry.changes {
                 if change.expected_remote_change_ref.is_none()
-                    && !entry.snapshots.iter().any(|snapshot| {
-                        snapshot.local_change_ref.as_deref()
-                            == Some(change.local_change_ref.as_str())
+                    && !entry.commits.iter().any(|commit| {
+                        commit.local_change_ref.as_deref() == Some(change.local_change_ref.as_str())
                     })
                 {
-                    return Err(format!("Source Change {} has no Snapshot or explicit mapping; publication requires an approved recoverable representation",change.local_change_ref));
+                    return Err(format!("Source Change {} has no Commit or explicit mapping; publication requires an approved recoverable representation",change.local_change_ref));
                 }
             }
         }
@@ -670,15 +678,15 @@ fn ordered_ids<'a>(rows: &'a [Value], key: &str) -> Result<Vec<&'a str>, String>
     }
     Ok(values)
 }
-pub(crate) fn validate_snapshot_order(rows: &[Value]) -> Result<(), String> {
+pub(crate) fn validate_commit_order(rows: &[Value]) -> Result<(), String> {
     let mut remaining = BTreeMap::new();
     for row in rows {
         let id = row
             .get("snapshot_id")
             .and_then(Value::as_str)
-            .ok_or("Package Snapshot row requires snapshot_id")?;
+            .ok_or("Package Commit row requires snapshot_id")?;
         if remaining.insert(id, row).is_some() {
-            return Err("Package Snapshot rows are duplicated".into());
+            return Err("Package Commit rows are duplicated".into());
         }
     }
     let all = remaining.keys().copied().collect::<BTreeSet<_>>();
@@ -702,11 +710,9 @@ pub(crate) fn validate_snapshot_order(rows: &[Value]) -> Result<(), String> {
                     .all(|parent| !all.contains(parent) || done.contains(parent))
             })
             .map(|(id, _)| *id)
-            .ok_or("Package Snapshot parents have a cycle")?;
+            .ok_or("Package Commit parents have a cycle")?;
         if row["snapshot_id"].as_str() != Some(next) {
-            return Err(
-                "Package Snapshots must be parent-first with Snapshot ID tie-breaking".into(),
-            );
+            return Err("Package Commits must be parent-first with Commit ID tie-breaking".into());
         }
         remaining.remove(next);
         done.insert(next);

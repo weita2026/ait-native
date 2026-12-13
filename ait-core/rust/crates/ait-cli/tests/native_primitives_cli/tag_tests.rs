@@ -47,7 +47,7 @@ fn native_tag_namespace_stores_message_and_resolves_snapshot_refs() {
     assert_eq!(listed["items"].as_array().unwrap().len(), 1);
     assert_eq!(listed["items"][0]["name"].as_str(), Some("stable/baseline"));
 
-    let snapshot = json_output(&worktree, &["snapshot", "show", "stable/baseline"]);
+    let snapshot = json_output(&worktree, &["commit", "show", "stable/baseline"]);
     assert_eq!(
         snapshot["commit_id"].as_str(),
         Some(public_id(FIXTURE_BASE_SNAPSHOT_ID).as_str())
@@ -60,8 +60,7 @@ fn native_tag_namespace_stores_message_and_resolves_snapshot_refs() {
     let next = json_output(
         &worktree,
         &[
-            "snapshot",
-            "create",
+            "commit",
             started["task_id"].as_str().unwrap(),
             "--message",
             "after baseline",
@@ -70,7 +69,7 @@ fn native_tag_namespace_stores_message_and_resolves_snapshot_refs() {
     let next_snapshot_id = next["commit_id"].as_str().unwrap();
     let diff = json_output(
         &worktree,
-        &["snapshot", "diff", "stable/baseline", next_snapshot_id],
+        &["commit", "diff", "stable/baseline", next_snapshot_id],
     );
     assert_eq!(
         diff_paths(&diff, "modified").as_array().unwrap()[0].as_str(),
@@ -112,7 +111,7 @@ fn native_tag_namespace_stores_message_and_resolves_snapshot_refs() {
             "tag",
             "create",
             "stable/baseline",
-            "--snapshot",
+            "--commit",
             next_snapshot_id,
             "--message",
             "updated regression baseline",
@@ -152,7 +151,7 @@ fn native_tag_namespace_stores_message_and_resolves_snapshot_refs() {
             "tag",
             "create",
             "stable/baseline",
-            "--snapshot",
+            "--commit",
             FIXTURE_BASE_SNAPSHOT_ID,
             "--message",
             "recreated",
@@ -177,7 +176,6 @@ fn native_tag_create_requires_single_line_message_and_existing_snapshot() {
             "stable/bad-message",
             "--message",
             "line one\nline two",
-            
         ])
         .output()
         .unwrap();
@@ -195,11 +193,10 @@ fn native_tag_create_requires_single_line_message_and_existing_snapshot() {
             "tag",
             "create",
             "stable/missing",
-            "--snapshot",
+            "--commit",
             "SNP-000000000000",
             "--message",
             "missing snapshot baseline",
-            
         ])
         .output()
         .unwrap();

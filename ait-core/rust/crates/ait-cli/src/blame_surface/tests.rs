@@ -1,11 +1,11 @@
 use super::*;
 use ait_core::binary_db::BinaryDbCommandScope;
+use ait_core::branch_store::BranchStore;
+use ait_core::commit_store::{CommitParentLink, CommitRecord, CommitStoreResult};
 use ait_core::content_binary_db::{
     snapshot_id_from_hash48, BinaryDbContentWriteCoordinator, BinaryDbSnapshotWriteInput,
 };
-use ait_core::line_store::LineStore;
-use ait_core::local_snapshot::LocalSnapshotWriteStore;
-use ait_core::snapshot_store::{SnapshotParentLink, SnapshotRecord, SnapshotStoreResult};
+use ait_core::local_commit::LocalCommitWriteStore;
 use std::cell::Cell;
 use std::fs;
 use tempfile::TempDir;
@@ -28,7 +28,7 @@ fn conflicting_remote_snapshot_owners_stay_unknown_independent_of_order() {
 }
 
 struct MetadataOnlySnapshotStore {
-    snapshot: SnapshotRecord,
+    snapshot: CommitRecord,
     metadata_reads: Cell<usize>,
 }
 
@@ -36,7 +36,7 @@ struct MemoryBlobStore {
     bytes_by_blob_id: BTreeMap<String, Vec<u8>>,
 }
 
-impl LocalSnapshotBlobReadStore for MemoryBlobStore {
+impl LocalCommitBlobReadStore for MemoryBlobStore {
     fn read_blob_bytes(&self, blob_id: &str) -> Result<Vec<u8>, String> {
         self.bytes_by_blob_id
             .get(blob_id)
@@ -133,11 +133,11 @@ fn current_line_header_prefers_the_selected_line_over_snapshot_authoring_line() 
         "resolved_snapshot_id": "SNP-LANDED",
     });
     let target = payload["target"].as_object().unwrap();
-    assert_eq!(current_line_target_name(&payload, target), "main");
+    assert_eq!(current_branch_target_name(&payload, target), "main");
 
     let legacy_payload = json!({"line_name": "legacy-line"});
     assert_eq!(
-        current_line_target_name(&legacy_payload, &JsonMap::new()),
+        current_branch_target_name(&legacy_payload, &JsonMap::new()),
         "legacy-line"
     );
 }
@@ -170,7 +170,7 @@ fn blame_request_validation_rejects_zero_in_every_line_selector() {
     }
 }
 
-impl ReverseSnapshotPathBlobStore for CountingReversePathStore {
+impl ReverseCommitPathBlobStore for CountingReversePathStore {
     fn visit_reverse_path_blobs(
         &self,
         snapshot_ids: &[String],
@@ -188,20 +188,20 @@ impl ReverseSnapshotPathBlobStore for CountingReversePathStore {
     }
 }
 
-fn selected_line_test_lineage() -> SnapshotBlameLineage<MemoryBlobStore> {
+fn selected_line_test_lineage() -> CommitBlameLineage<MemoryBlobStore> {
     let bytes_by_blob_id = BTreeMap::from([
         ("BLB-0".to_string(), b"old\nstable\n".to_vec()),
         ("BLB-1".to_string(), b"old\nstable\n".to_vec()),
         ("BLB-2".to_string(), b"new\nstable\n".to_vec()),
     ]);
-    SnapshotBlameLineage {
+    CommitBlameLineage {
         blob_store: MemoryBlobStore {
             bytes_by_blob_id: bytes_by_blob_id.clone(),
         },
         chain: vec!["S0".to_string(), "S1".to_string(), "S2".to_string()],
         path_timeline: CompactPathBlobTimeline::from_rows(
             3,
-            &[SnapshotPathBlobRow {
+            &[CommitPathBlobRow {
                 snapshot_index: 2,
                 blob_id: "BLB-2".to_string(),
             }],
@@ -219,43 +219,40 @@ fn selected_line_test_lineage() -> SnapshotBlameLineage<MemoryBlobStore> {
     }
 }
 
-impl SnapshotStore for MetadataOnlySnapshotStore {
-    fn snapshot_exists(&self, _snapshot_id: &str) -> SnapshotStoreResult<bool> {
+impl CommitStore for MetadataOnlySnapshotStore {
+    fn snapshot_exists(&self, _snapshot_id: &str) -> CommitStoreResult<bool> {
         panic!("blame metadata loading must use snapshot_by_id")
     }
 
     fn snapshot_parent_link(
         &self,
         _snapshot_id: &str,
-    ) -> SnapshotStoreResult<Option<SnapshotParentLink>> {
+    ) -> CommitStoreResult<Option<CommitParentLink>> {
         panic!("blame metadata loading must use snapshot_by_id")
     }
 
-    fn snapshot_by_id(&self, snapshot_id: &str) -> SnapshotStoreResult<Option<SnapshotRecord>> {
+    fn snapshot_by_id(&self, snapshot_id: &str) -> CommitStoreResult<Option<CommitRecord>> {
         self.metadata_reads.set(self.metadata_reads.get() + 1);
         Ok((snapshot_id == self.snapshot.snapshot_id).then(|| self.snapshot.clone()))
     }
 
-    fn list_line_snapshots(&self) -> SnapshotStoreResult<Vec<SnapshotRecord>> {
+    fn list_line_snapshots(&self) -> CommitStoreResult<Vec<CommitRecord>> {
         panic!("blame metadata loading must use snapshot_by_id")
     }
 
-    fn snapshot_total_bytes(&self, _snapshot_id: &str) -> SnapshotStoreResult<Option<i64>> {
+    fn snapshot_total_bytes(&self, _snapshot_id: &str) -> CommitStoreResult<Option<i64>> {
         panic!("blame metadata loading must use snapshot_by_id")
     }
 
-    fn snapshot_root_tree_pack_id(
-        &self,
-        _snapshot_id: &str,
-    ) -> SnapshotStoreResult<Option<String>> {
+    fn snapshot_root_tree_pack_id(&self, _snapshot_id: &str) -> CommitStoreResult<Option<String>> {
         panic!("blame metadata loading must use snapshot_by_id")
     }
 
-    fn snapshot_kind(&self, _snapshot_id: &str) -> SnapshotStoreResult<Option<String>> {
+    fn snapshot_kind(&self, _snapshot_id: &str) -> CommitStoreResult<Option<String>> {
         panic!("blame metadata loading must use snapshot_by_id")
     }
 
-    fn snapshot_chain(&self, _snapshot_id: &str) -> SnapshotStoreResult<Vec<String>> {
+    fn snapshot_chain(&self, _snapshot_id: &str) -> CommitStoreResult<Vec<String>> {
         panic!("blame metadata loading must use snapshot_by_id")
     }
 
@@ -263,7 +260,7 @@ impl SnapshotStore for MetadataOnlySnapshotStore {
         &self,
         _snapshot_id: &str,
         _snapshot_kind: &str,
-    ) -> SnapshotStoreResult<usize> {
+    ) -> CommitStoreResult<usize> {
         panic!("blame metadata loading must use snapshot_by_id")
     }
 }
@@ -271,7 +268,7 @@ impl SnapshotStore for MetadataOnlySnapshotStore {
 #[test]
 fn blame_snapshot_metadata_loading_uses_the_narrow_snapshot_record_boundary() {
     let store = MetadataOnlySnapshotStore {
-        snapshot: SnapshotRecord {
+        snapshot: CommitRecord {
             snapshot_id: "SNP-METADATA".to_string(),
             parent_snapshot_ids: vec!["SNP-PARENT".to_string()],
             primary_parent_snapshot_id: Some("SNP-PARENT".to_string()),
@@ -289,7 +286,7 @@ fn blame_snapshot_metadata_loading_uses_the_narrow_snapshot_record_boundary() {
         metadata_reads: Cell::new(0),
     };
 
-    let payload = snapshot_metadata_payload_with_store(&store, "SNP-METADATA")
+    let payload = commit_metadata_payload_with_store(&store, "SNP-METADATA")
         .expect("metadata-only snapshot payload");
 
     assert_eq!(store.metadata_reads.get(), 1);
@@ -336,15 +333,15 @@ fn blob_text_lines_reports_missing_batch_payload() {
 #[test]
 fn compact_path_blob_timeline_uses_int_ordinals_for_snapshot_lookup() {
     let rows = vec![
-        SnapshotPathBlobRow {
+        CommitPathBlobRow {
             snapshot_index: 1,
             blob_id: "BLB-a".to_string(),
         },
-        SnapshotPathBlobRow {
+        CommitPathBlobRow {
             snapshot_index: 3,
             blob_id: "BLB-b".to_string(),
         },
-        SnapshotPathBlobRow {
+        CommitPathBlobRow {
             snapshot_index: 4,
             blob_id: "BLB-a".to_string(),
         },
@@ -377,7 +374,7 @@ fn selected_line_blame_stops_reverse_history_when_owner_is_resolved() {
         visits: Cell::new(0),
     };
 
-    let owners = compute_snapshot_selected_line_owners_with_reverse_store(
+    let owners = compute_commit_selected_line_owners_with_reverse_store(
         &mut lineage,
         &tree_store,
         "S2",
@@ -403,7 +400,7 @@ fn selected_line_blame_walks_to_root_for_unchanged_line() {
         visits: Cell::new(0),
     };
 
-    let owners = compute_snapshot_selected_line_owners_with_reverse_store(
+    let owners = compute_commit_selected_line_owners_with_reverse_store(
         &mut lineage,
         &tree_store,
         "S2",
@@ -666,7 +663,7 @@ fn apply_line_diff_marks_inserted_and_replaced_lines_with_new_owner() {
     ];
     let old_owners = vec!["S1".to_string(), "S1".to_string(), "S1".to_string()];
 
-    let owners = apply_line_diff(&old_lines, &new_lines, &old_owners, "S2");
+    let owners = apply_branch_diff(&old_lines, &new_lines, &old_owners, "S2");
 
     assert_eq!(
         owners,

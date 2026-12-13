@@ -82,6 +82,7 @@ pub fn public_local_finish(native: &Value) -> Value {
         return public;
     };
     for (old, new) in [
+        ("land_ordinal", "finish_ordinal"),
         ("landed_snapshot_id", "result_commit_id"),
         ("pre_land_target_snapshot_id", "pre_finish_target_commit_id"),
         ("target_line", "target_branch"),

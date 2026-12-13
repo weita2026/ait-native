@@ -15,7 +15,7 @@ fn native_git_binary_cli_recovery_preserves_complete_owners_and_blocks_damaged_p
     let ait = init_empty_ait_git_interop_repo();
     json_output(
         ait.path(),
-        &["git", "import", source.path().to_str().unwrap(), ],
+        &["git", "import", source.path().to_str().unwrap()],
     );
     let root = ait.path().join(".ait/git-interop/v1/binary-v0");
     let mapping_path = "git_commit_mapping.bin";
@@ -37,13 +37,13 @@ fn native_git_binary_cli_recovery_preserves_complete_owners_and_blocks_damaged_p
     });
     let damaged_mapping = native_git_bytes(ait.path(), mapping_path);
     let damaged_payload = native_git_bytes(ait.path(), payload_path);
-    let diagnosed = json_output(ait.path(), &["git", "recover", ]);
+    let diagnosed = json_output(ait.path(), &["git", "recover"]);
     assert_eq!(diagnosed["status"], json!("repairable"));
     assert_eq!(diagnosed["mutated"], json!(false));
     assert_eq!(damaged_mapping, native_git_bytes(ait.path(), mapping_path));
     assert_eq!(damaged_payload, native_git_bytes(ait.path(), payload_path));
     assert_eq!(native_git_bytes(ait.path(), index_path), 1u32.to_le_bytes());
-    let repaired = json_output(ait.path(), &["git", "recover", "--apply", ]);
+    let repaired = json_output(ait.path(), &["git", "recover", "--apply"]);
     assert_eq!(repaired["status"], json!("repaired"));
     assert_eq!(repaired["mapping_json_count"], json!(0));
     assert_eq!(mapping_before, native_git_bytes(ait.path(), mapping_path));
@@ -54,12 +54,9 @@ fn native_git_binary_cli_recovery_preserves_complete_owners_and_blocks_damaged_p
     );
     let output = TempDir::new().unwrap();
     let export = output.path().join("repaired.git");
-    json_output(
-        ait.path(),
-        &["git", "export", export.to_str().unwrap(), ],
-    );
+    json_output(ait.path(), &["git", "export", export.to_str().unwrap()]);
     assert_eq!(oid, fixture_git(&export, &["rev-parse", "HEAD"]));
-    fixture_git(&export, &["fsck", "--strict", ]);
+    fixture_git(&export, &["fsck", "--strict"]);
     let payload_after_export = native_git_bytes(ait.path(), payload_path);
     native_git_write(
         ait.path(),
@@ -68,8 +65,7 @@ fn native_git_binary_cli_recovery_preserves_complete_owners_and_blocks_damaged_p
     );
     let complete_mapping = native_git_bytes(ait.path(), mapping_path);
     let damaged = native_git_bytes(ait.path(), payload_path);
-    let blocked =
-        command_output_with_env(ait.path(), &["git", "recover", "--apply", ], &[]);
+    let blocked = command_output_with_env(ait.path(), &["git", "recover", "--apply"], &[]);
     assert!(!blocked.status.success());
     assert!(cli_error_text(&blocked).contains("referenced git_ref_mapping_payload.bin"));
     assert_eq!(complete_mapping, native_git_bytes(ait.path(), mapping_path));
@@ -83,13 +79,13 @@ fn native_git_binary_cli_recovery_preserves_complete_owners_and_blocks_damaged_p
     native_git_write(ait.path(), payload_path, &payload_after_export);
     let prior_plan_prefix = &plans[0][..plans[0].len() - 48];
     fs::write(plan_root.join("plan.bin"), prior_plan_prefix).unwrap();
-    let owner_diagnosis = json_output(ait.path(), &["git", "recover", ]);
+    let owner_diagnosis = json_output(ait.path(), &["git", "recover"]);
     assert_eq!(owner_diagnosis["status"], json!("repairable"));
     assert_eq!(
         fs::read(plan_root.join("plan.bin")).unwrap(),
         prior_plan_prefix
     );
-    let owner_repair = json_output(ait.path(), &["git", "recover", "--apply", ]);
+    let owner_repair = json_output(ait.path(), &["git", "recover", "--apply"]);
     assert_eq!(owner_repair["status"], json!("repaired"));
     assert_eq!(
         plans,
@@ -97,7 +93,7 @@ fn native_git_binary_cli_recovery_preserves_complete_owners_and_blocks_damaged_p
     );
     assert_eq!(complete_mapping, native_git_bytes(ait.path(), mapping_path));
     assert_eq!(
-        json_output(ait.path(), &["git", "recover", "--apply", ])["status"],
+        json_output(ait.path(), &["git", "recover", "--apply",])["status"],
         json!("clean")
     );
     let checkpoint_path = "git_operation_checkpoint.bin";
@@ -105,8 +101,7 @@ fn native_git_binary_cli_recovery_preserves_complete_owners_and_blocks_damaged_p
     let mut invalid_checkpoint = checkpoint_before.clone();
     invalid_checkpoint[4 + 28..4 + 32].copy_from_slice(&u32::MAX.to_le_bytes());
     native_git_write(ait.path(), checkpoint_path, &invalid_checkpoint);
-    let completed_damage =
-        command_output_with_env(ait.path(), &["git", "recover", "--apply", ], &[]);
+    let completed_damage = command_output_with_env(ait.path(), &["git", "recover", "--apply"], &[]);
     assert!(!completed_damage.status.success());
     assert!(cli_error_text(&completed_damage).contains("cursor/owner closure"));
     assert_eq!(
@@ -116,13 +111,13 @@ fn native_git_binary_cli_recovery_preserves_complete_owners_and_blocks_damaged_p
     invalid_checkpoint[4] = 0;
     native_git_write(ait.path(), checkpoint_path, &invalid_checkpoint);
     assert_eq!(
-        json_output(ait.path(), &["git", "recover", "--apply", ])["status"],
+        json_output(ait.path(), &["git", "recover", "--apply",])["status"],
         json!("repaired")
     );
     assert_eq!(native_git_bytes(ait.path(), checkpoint_path)[4], 0);
     let resumed = json_output(
         ait.path(),
-        &["git", "import", source.path().to_str().unwrap(), ],
+        &["git", "import", source.path().to_str().unwrap()],
     );
     assert_eq!(resumed["imported_commit_count"], json!(0));
     assert_eq!(native_git_bytes(ait.path(), mapping_path), complete_mapping);
@@ -148,30 +143,39 @@ fn native_git_binary_cli_resumes_a_line_conflict_without_json_checkpoint() {
     write_file(&source.path().join("README.md"), "source document\n");
     fixture_git(source.path(), &["add", "."]);
     fixture_git(source.path(), &["commit", "-m", "MD only"]);
+    fixture_git(source.path(), &["branch", "early"]);
     let ait = init_empty_ait_git_interop_repo();
     write_file(
         &ait.path().join("local.txt"),
         "independent local baseline\n",
     );
     seed_snapshot(ait.path(), "local baseline");
+    let original_branches = json_output(ait.path(), &["branch", "list", "--all"])["items"].clone();
+    let import = [
+        "git",
+        "import",
+        source.path().to_str().unwrap(),
+        "--all-branches-and-tags",
+    ];
     let dry = json_output(
         ait.path(),
         &[
             "git",
             "import",
             source.path().to_str().unwrap(),
+            "--all-branches-and-tags",
             "--dry-run",
             
         ],
     );
     let generation = dry["generation_id"].as_str().unwrap();
-    let failed = command_output_with_env(
-        ait.path(),
-        &["git", "import", source.path().to_str().unwrap(), ],
-        &[],
-    );
+    let failed = command_output_with_env(ait.path(), &import, &[]);
     assert!(!failed.status.success());
-    assert!(cli_error_text(&failed).contains("refuses to overwrite advanced AIT Line main"));
+    assert!(cli_error_text(&failed).contains("refuses to overwrite advanced AIT Branch main"));
+    assert_eq!(
+        original_branches,
+        json_output(ait.path(), &["branch", "list", "--all"])["items"]
+    );
     let root = ait.path().join(".ait/git-interop/v1");
     let mapping = "git_commit_mapping.bin";
     let before = native_git_bytes(ait.path(), mapping);
@@ -190,23 +194,18 @@ fn native_git_binary_cli_resumes_a_line_conflict_without_json_checkpoint() {
     );
     assert!(!incomplete.status.success());
     assert!(cli_error_text(&incomplete).contains("generation is incomplete"));
-    json_output(ait.path(), &["line", "rename", "main", "local", ]);
-    let resumed = json_output(
-        ait.path(),
-        &["git", "import", source.path().to_str().unwrap(), ],
-    );
+    json_output(ait.path(), &["branch", "rename", "main", "local", ]);
+    let resumed = json_output(ait.path(), &import);
     assert_eq!(resumed["generation_id"], dry["generation_id"]);
     assert_eq!(resumed["plan_hash"], dry["plan_hash"]);
     assert_eq!(resumed["reused_commit_count"], json!(2));
     assert_eq!(resumed["imported_commit_count"], json!(0));
     assert_eq!(resumed["mutated"], json!(true));
+    assert_eq!(resumed["imported_branches"].as_array().unwrap().len(), 2);
     assert_eq!(before, native_git_bytes(ait.path(), mapping));
     assert!(!root.join("operations").exists());
     assert!(!root.join("mappings").exists());
-    let repeated = json_output(
-        ait.path(),
-        &["git", "import", source.path().to_str().unwrap(), ],
-    );
+    let repeated = json_output(ait.path(), &import);
     assert_eq!(repeated["status"], json!("no_op"));
     assert_eq!(repeated["mutated"], json!(false));
     let pending_target = target.path().join("mirror.git");
@@ -279,7 +278,6 @@ fn native_git_binary_cli_preserves_raw_docs_after_original_odb_is_removed() {
             "import",
             source.path().to_str().unwrap(),
             "--all-branches-and-tags",
-            
         ],
     );
     assert_eq!(imported["storage"], json!("native_binary"));
@@ -296,7 +294,6 @@ fn native_git_binary_cli_preserves_raw_docs_after_original_odb_is_removed() {
             "sync",
             ait.path().join("docs/private.md").to_str().unwrap(),
             "--local",
-            
         ],
     );
     let retained = TempDir::new().unwrap();
@@ -315,7 +312,6 @@ fn native_git_binary_cli_preserves_raw_docs_after_original_odb_is_removed() {
             out.to_str().unwrap(),
             "--generation",
             generation,
-            
         ],
     );
     assert_eq!(exported["fsck"], json!("passed"));
@@ -333,7 +329,6 @@ fn native_git_binary_cli_preserves_raw_docs_after_original_odb_is_removed() {
             &c1,
             "--target",
             old.to_str().unwrap(),
-            
         ],
     );
     assert_eq!(fs::read(old.join("README.md")).unwrap(), first);
@@ -349,7 +344,6 @@ fn native_git_binary_cli_preserves_raw_docs_after_original_odb_is_removed() {
             &head,
             "--target",
             latest.to_str().unwrap(),
-            
         ],
     );
     assert_eq!(fs::read(latest.join("Guide.MD")).unwrap(), second);
@@ -370,7 +364,6 @@ fn native_git_binary_cli_preserves_raw_docs_after_original_odb_is_removed() {
             generation,
             "--git-object",
             &c1,
-            
         ],
     );
     assert_eq!(selected["exact_git_object_reuse_count"], json!(1));
@@ -393,7 +386,6 @@ fn native_git_binary_cli_preserves_raw_docs_after_original_odb_is_removed() {
             generation,
             "--git-object",
             &c1,
-            
         ],
     );
     assert_eq!(repeated["status"], json!("no_op"));
@@ -412,7 +404,6 @@ fn native_git_binary_cli_preserves_raw_docs_after_original_odb_is_removed() {
             generation,
             "--git-object",
             &c1,
-            
         ],
         &[],
     );
@@ -431,10 +422,7 @@ fn native_git_binary_cli_preserves_raw_docs_after_original_odb_is_removed() {
     write_file(&ait.path().join("native.txt"), "native descendant\n");
     let native_snapshot = seed_snapshot(ait.path(), "source preserving native descendant");
     let mixed = target.path().join("mixed-current.git");
-    let mixed_report = json_output(
-        ait.path(),
-        &["git", "export", mixed.to_str().unwrap(), ],
-    );
+    let mixed_report = json_output(ait.path(), &["git", "export", mixed.to_str().unwrap()]);
     assert_eq!(mixed_report["native_commit_count"], json!(1));
     assert_eq!(mixed_report["exact_git_object_reuse_count"], json!(3));
     assert_eq!(
@@ -459,23 +447,23 @@ fn native_git_binary_cli_preserves_raw_docs_after_original_odb_is_removed() {
     assert_eq!(parents.split_whitespace().nth(1), Some(head.as_str()));
     assert_eq!(parents.split_whitespace().count(), 2);
     assert_eq!(
-        json_output(ait.path(), &["line", "show", "main", ])["head_commit_id"],
+        json_output(ait.path(), &["branch", "show", "main",])["head_commit_id"],
         json!(public_id(&native_snapshot))
     );
     assert_eq!(
         fixture_git(&mixed, &["rev-parse", "refs/tags/tree-tag"]),
         refs["refs/tags/tree-tag"]
     );
-    fixture_git(&mixed, &["fsck", "--strict", ]);
+    fixture_git(&mixed, &["fsck", "--strict"]);
     let interop = ait.path().join(".ait/git-interop/v1");
     assert!(!interop.join("mappings").exists());
     assert!(!interop.join("operations").exists());
     assert!(!interop.join("repositories").exists());
-    let validation = json_output(ait.path(), &["gc", "validate", ]);
+    let validation = json_output(ait.path(), &["gc", "validate"]);
     assert_eq!(validation["needs_attention"], json!(false));
     let mapping_path = "git_commit_mapping.bin";
     let mappings_before_gc = native_git_bytes(ait.path(), mapping_path);
-    json_output(ait.path(), &["gc", "prune", "--apply", ]);
+    json_output(ait.path(), &["gc", "prune", "--apply"]);
     assert_eq!(
         mappings_before_gc,
         native_git_bytes(ait.path(), mapping_path)
@@ -492,7 +480,6 @@ fn native_git_binary_cli_preserves_raw_docs_after_original_odb_is_removed() {
             &head,
             "--target",
             after_gc.to_str().unwrap(),
-            
         ],
     );
     assert_eq!(fs::read(after_gc.join("Guide.MD")).unwrap(), second);
@@ -528,7 +515,7 @@ fn native_git_binary_capture_activation_preserves_original_history_without_odb()
     let ait = init_empty_ait_git_interop_repo();
     json_output(
         ait.path(),
-        &["git", "import", source.path().to_str().unwrap(), ],
+        &["git", "import", source.path().to_str().unwrap()],
     );
     let native = ait.path().join(".ait/binary-db");
     let mappings = "git_commit_mapping.bin";
@@ -566,10 +553,7 @@ fn native_git_binary_capture_activation_preserves_original_history_without_odb()
     )
     .unwrap();
     let export = output.path().join("captured.git");
-    json_output(
-        ait.path(),
-        &["git", "export", export.to_str().unwrap(), ],
-    );
+    json_output(ait.path(), &["git", "export", export.to_str().unwrap()]);
     assert_eq!(latest, fixture_git(&export, &["rev-parse", "HEAD"]));
     assert_eq!(
         raw,
@@ -591,7 +575,7 @@ fn native_git_binary_capture_activation_preserves_original_history_without_odb()
             .stdout
             .as_slice()
     );
-    fixture_git(&export, &["fsck", "--strict", ]);
+    fixture_git(&export, &["fsck", "--strict"]);
 }
 
 #[test]
@@ -608,14 +592,7 @@ fn native_git_mirror_tag_delete_recreate_preserves_physical_slot() {
     let endpoint = source.path().to_str().unwrap();
     json_output(
         ait.path(),
-        &[
-            "git",
-            "mirror",
-            endpoint,
-            "--direction",
-            "inbound",
-            
-        ],
+        &["git", "mirror", endpoint, "--direction", "inbound"],
     );
     let tag_path = ait.path().join(".ait/binary-db/tag.bin");
     let initial = fs::read(&tag_path).unwrap();
@@ -623,14 +600,7 @@ fn native_git_mirror_tag_delete_recreate_preserves_physical_slot() {
     assert_eq!(
         json_output(
             ait.path(),
-            &[
-                "git",
-                "mirror",
-                endpoint,
-                "--direction",
-                "inbound",
-                
-            ]
+            &["git", "mirror", endpoint, "--direction", "inbound",]
         )["status"],
         json!("completed")
     );
@@ -640,14 +610,7 @@ fn native_git_mirror_tag_delete_recreate_preserves_physical_slot() {
     fixture_git(source.path(), &["tag", "v1"]);
     let recreated = json_output(
         ait.path(),
-        &[
-            "git",
-            "mirror",
-            endpoint,
-            "--direction",
-            "inbound",
-            
-        ],
+        &["git", "mirror", endpoint, "--direction", "inbound"],
     );
     assert_eq!(recreated["status"], json!("completed"), "{recreated:?}");
     let live = fs::read(&tag_path).unwrap();
@@ -656,47 +619,23 @@ fn native_git_mirror_tag_delete_recreate_preserves_physical_slot() {
     assert_eq!(
         json_output(
             ait.path(),
-            &[
-                "git",
-                "mirror",
-                endpoint,
-                "--direction",
-                "inbound",
-                
-            ]
+            &["git", "mirror", endpoint, "--direction", "inbound",]
         )["status"],
         json!("no_op")
     );
-    let tag_before = json_output(ait.path(), &["tag", "show", "v1", ]);
+    let tag_before = json_output(ait.path(), &["tag", "show", "v1"]);
     let tag_oid = fixture_git(source.path(), &["rev-parse", "v1"]);
     fs::write(source.path().join("incremental.txt"), b"incremental\n").unwrap();
     fixture_git(source.path(), &["add", "."]);
     fixture_git(source.path(), &["commit", "-m", "after Tag recreation"]);
     json_output(
         ait.path(),
-        &[
-            "git",
-            "import",
-            endpoint,
-            "--all-branches-and-tags",
-            
-        ],
+        &["git", "import", endpoint, "--all-branches-and-tags"],
     );
-    assert_eq!(
-        tag_before,
-        json_output(ait.path(), &["tag", "show", "v1", ])
-    );
+    assert_eq!(tag_before, json_output(ait.path(), &["tag", "show", "v1",]));
     let output = TempDir::new().unwrap();
     let target = output.path().join("export.git");
-    json_output(
-        ait.path(),
-        &[
-            "git",
-            "export",
-            target.to_str().unwrap(),
-            
-        ],
-    );
+    json_output(ait.path(), &["git", "export", target.to_str().unwrap()]);
     assert_eq!(tag_oid, fixture_git(&target, &["rev-parse", "v1"]));
     assert_eq!(fs::read(&tag_path).unwrap().len(), initial.len());
 }
@@ -715,21 +654,14 @@ fn native_git_legacy_tag_migration_cli_stages_applies_and_replays() {
     let stage_text = stage.to_str().unwrap();
     let staged = json_output(
         ait.path(),
-        &["git", "migrate", "--staging-root", stage_text, ],
+        &["git", "migrate", "--staging-root", stage_text],
     );
     assert_eq!(staged["status"], json!("staged"));
     assert_eq!(staged["mutated"], json!(false));
     assert_eq!(fs::read(tags.join("legacy.json")).unwrap(), old);
     let applied = json_output(
         ait.path(),
-        &[
-            "git",
-            "migrate",
-            "--staging-root",
-            stage_text,
-            "--apply",
-            
-        ],
+        &["git", "migrate", "--staging-root", stage_text, "--apply"],
     );
     assert_eq!(applied["status"], json!("migrated"));
     assert_eq!(applied["runtime_json_writes"], json!(0));
@@ -741,20 +673,13 @@ fn native_git_legacy_tag_migration_cli_stages_applies_and_replays() {
         .unwrap(),
         old
     );
-    let tag = json_output(ait.path(), &["tag", "show", "legacy", ]);
+    let tag = json_output(ait.path(), &["tag", "show", "legacy"]);
     assert_eq!(tag["commit_id"], json!(public_id(&(snapshot))));
     assert_eq!(tag["message"], json!("exact retained message"));
     assert_eq!(
         json_output(
             ait.path(),
-            &[
-                "git",
-                "migrate",
-                "--staging-root",
-                stage_text,
-                "--apply",
-                
-            ]
+            &["git", "migrate", "--staging-root", stage_text, "--apply",]
         )["status"],
         json!("no_op")
     );
@@ -774,32 +699,24 @@ fn native_git_mirror_same_snapshot_tag_metadata_is_a_real_outbound_change() {
     let endpoint = source.path().to_str().unwrap();
     json_output(
         ait.path(),
-        &[
-            "git",
-            "mirror",
-            endpoint,
-            "--direction",
-            "inbound",
-            
-        ],
+        &["git", "mirror", endpoint, "--direction", "inbound"],
     );
     let old_oid = fixture_git(source.path(), &["rev-parse", "v1"]);
-    let snapshot = json_output(ait.path(), &["tag", "show", "v1", ])["commit_id"]
+    let snapshot = json_output(ait.path(), &["tag", "show", "v1"])["commit_id"]
         .as_str()
         .unwrap()
         .to_string();
-    json_output(ait.path(), &["tag", "delete", "v1", ]);
+    json_output(ait.path(), &["tag", "delete", "v1"]);
     json_output(
         ait.path(),
         &[
             "tag",
             "create",
             "v1",
-            "--snapshot",
+            "--commit",
             &snapshot,
             "--message",
             "new native metadata",
-            
         ],
     );
     let dry = json_output(
@@ -811,7 +728,6 @@ fn native_git_mirror_same_snapshot_tag_metadata_is_a_real_outbound_change() {
             "--direction",
             "bidirectional",
             "--dry-run",
-            
         ],
     );
     assert_eq!(dry["outbound_only_count"], json!(1));
@@ -819,14 +735,7 @@ fn native_git_mirror_same_snapshot_tag_metadata_is_a_real_outbound_change() {
     assert_eq!(
         json_output(
             ait.path(),
-            &[
-                "git",
-                "mirror",
-                endpoint,
-                "--direction",
-                "outbound",
-                
-            ]
+            &["git", "mirror", endpoint, "--direction", "outbound",]
         )["status"],
         json!("completed")
     );
@@ -836,14 +745,7 @@ fn native_git_mirror_same_snapshot_tag_metadata_is_a_real_outbound_change() {
     assert_eq!(
         json_output(
             ait.path(),
-            &[
-                "git",
-                "mirror",
-                endpoint,
-                "--direction",
-                "bidirectional",
-                
-            ]
+            &["git", "mirror", endpoint, "--direction", "bidirectional",]
         )["status"],
         json!("no_op")
     );
@@ -873,44 +775,23 @@ fn native_git_mirror_independent_inbound_outbound_changes_and_raw_tags_converge(
     assert_eq!(
         json_output(
             ait.path(),
-            &[
-                "git",
-                "mirror",
-                endpoint,
-                "--direction",
-                "inbound",
-                
-            ]
+            &["git", "mirror", endpoint, "--direction", "inbound",]
         )["status"],
         json!("completed")
     );
-    let snapshot = json_output(ait.path(), &["line", "show", "main", ])["head_commit_id"]
+    let snapshot = json_output(ait.path(), &["branch", "show", "main"])["head_commit_id"]
         .as_str()
         .unwrap()
         .to_string();
     fixture_git(source.path(), &["branch", "from-git"]);
     json_output(
         ait.path(),
-        &[
-            "line",
-            "create",
-            "from-ait",
-            "--from-snapshot",
-            &snapshot,
-            
-        ],
+        &["branch", "create", "from-ait", "--from-commit", &snapshot],
     );
     for direction in ["inbound", "outbound"] {
         let blocked = json_output(
             ait.path(),
-            &[
-                "git",
-                "mirror",
-                endpoint,
-                "--direction",
-                direction,
-                
-            ],
+            &["git", "mirror", endpoint, "--direction", direction],
         );
         assert_eq!(blocked["status"], json!("blocked"));
         assert_eq!(blocked["inbound_only_count"], json!(1));
@@ -920,28 +801,14 @@ fn native_git_mirror_independent_inbound_outbound_changes_and_raw_tags_converge(
     assert_eq!(
         json_output(
             ait.path(),
-            &[
-                "git",
-                "mirror",
-                endpoint,
-                "--direction",
-                "bidirectional",
-                
-            ]
+            &["git", "mirror", endpoint, "--direction", "bidirectional",]
         )["status"],
         json!("completed")
     );
     assert_eq!(
         json_output(
             ait.path(),
-            &[
-                "git",
-                "mirror",
-                endpoint,
-                "--direction",
-                "bidirectional",
-                
-            ]
+            &["git", "mirror", endpoint, "--direction", "bidirectional",]
         )["status"],
         json!("no_op")
     );
@@ -956,20 +823,12 @@ fn native_git_mirror_independent_inbound_outbound_changes_and_raw_tags_converge(
             .contains("refs/heads/from-ait")
     );
     assert!(
-        json_output(ait.path(), &["line", "show", "from-git", ])["head_commit_id"]
-            .is_string()
+        json_output(ait.path(), &["branch", "show", "from-git",])["head_commit_id"].is_string()
     );
     fixture_git(source.path(), &["notes", "add", "-m", "preserved notes"]);
     let blocked = json_output(
         ait.path(),
-        &[
-            "git",
-            "mirror",
-            endpoint,
-            "--direction",
-            "bidirectional",
-            
-        ],
+        &["git", "mirror", endpoint, "--direction", "bidirectional"],
     );
     assert_eq!(blocked["status"], json!("blocked"));
     assert_eq!(blocked["mutated"], json!(false));
@@ -1046,7 +905,6 @@ fn native_git_binary_cli_deduplicates_projected_merge_parents() {
             "import",
             source.path().to_str().unwrap(),
             "--all-branches-and-tags",
-            
         ],
     );
     assert_eq!(imported["commit_count"], json!(7));
@@ -1098,7 +956,6 @@ fn native_git_binary_cli_deduplicates_projected_merge_parents() {
             out.to_str().unwrap(),
             "--generation",
             imported["generation_id"].as_str().unwrap(),
-            
         ],
     );
     assert_eq!(
@@ -1107,7 +964,7 @@ fn native_git_binary_cli_deduplicates_projected_merge_parents() {
     );
     assert_eq!(git_ref_map(&out), refs);
     assert_eq!(fixture_git(&out, &["rev-parse", "HEAD"]), head);
-    fixture_git(&out, &["fsck", "--strict", ]);
+    fixture_git(&out, &["fsck", "--strict"]);
 }
 
 #[cfg(unix)]
@@ -1134,7 +991,7 @@ fn native_git_binary_export_uses_bounded_object_processes() {
     let ait = init_empty_ait_git_interop_repo();
     let imported = json_output(
         ait.path(),
-        &["git", "import", source.path().to_str().unwrap(), ],
+        &["git", "import", source.path().to_str().unwrap()],
     );
     let retained = TempDir::new().unwrap();
     fs::rename(
@@ -1174,7 +1031,6 @@ fn native_git_binary_export_uses_bounded_object_processes() {
             out.to_str().unwrap(),
             "--generation",
             imported["generation_id"].as_str().unwrap(),
-            
         ],
         &[("PATH", &path), ("AIT_TEST_GIT_CALL_LOG", &log)],
     );

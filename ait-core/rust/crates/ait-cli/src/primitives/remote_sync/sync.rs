@@ -9,7 +9,7 @@ use super::local_store::{
 use ait_core::remote_sync_local_store::RemoteSyncLocalSnapshotSource;
 use ait_core::server_operational::RepositoryIndex;
 
-fn verify_remote_pull_line(
+fn verify_remote_pull_branch(
     remote_line: &JsonValue,
     repo_name: &str,
     line_name: &str,
@@ -31,7 +31,7 @@ fn verify_remote_pull_line(
     Ok(())
 }
 
-fn verify_remote_line_identity_when_present(
+fn verify_remote_branch_identity_when_present(
     remote_line: &JsonValue,
     repo_name: &str,
     line_name: &str,
@@ -54,7 +54,7 @@ fn verify_remote_line_identity_when_present(
 }
 
 #[cfg(test)]
-fn verify_remote_snapshot_metadata(
+fn verify_remote_commit_metadata(
     snapshot: &JsonValue,
     repo_name: &str,
     snapshot_id: &str,
@@ -95,29 +95,32 @@ struct ZstdImportChainResult {
     pack_parallelism: usize,
 }
 
-fn remote_sync_local_line_record(
+fn remote_sync_local_branch_record(
     repo: &RepoRuntime,
     line_name: &str,
-) -> Result<Option<ait_core::line_store::LineRecord>, String> {
+) -> Result<Option<ait_core::branch_store::BranchRecord>, String> {
     let source = selected_remote_sync_local_store(repo)?;
     source.line_by_name(line_name)
 }
 
-fn local_line_state(repo: &RepoRuntime, line_name: &str) -> Result<(bool, Option<String>), String> {
-    match remote_sync_local_line_record(repo, line_name)? {
+fn local_branch_state(
+    repo: &RepoRuntime,
+    line_name: &str,
+) -> Result<(bool, Option<String>), String> {
+    match remote_sync_local_branch_record(repo, line_name)? {
         Some(row) => Ok((true, row.head_snapshot_id)),
         None => Ok((false, None)),
     }
 }
 
-fn remote_sync_local_line_head_snapshot_id(
+fn remote_sync_local_branch_head_commit_id(
     repo: &RepoRuntime,
     line_name: &str,
 ) -> Result<Option<String>, String> {
-    Ok(remote_sync_local_line_record(repo, line_name)?.and_then(|line| line.head_snapshot_id))
+    Ok(remote_sync_local_branch_record(repo, line_name)?.and_then(|line| line.head_snapshot_id))
 }
 
-pub(crate) fn remote_sync_snapshot_content_complete_for_repo(
+pub(crate) fn remote_sync_commit_content_complete_for_repo(
     repo: &RepoRuntime,
     snapshot_id: &str,
 ) -> Result<bool, String> {
@@ -127,7 +130,7 @@ pub(crate) fn remote_sync_snapshot_content_complete_for_repo(
 }
 
 #[cfg(test)]
-pub(in crate::primitives) fn require_snapshot_dag_upload_capability_with_source<S>(
+pub(in crate::primitives) fn require_commit_dag_upload_capability_with_source<S>(
     source: &S,
     repo: &RepoRuntime,
     snapshot_ids: &[String],
@@ -147,25 +150,25 @@ where
     require_snapshot_dag_remote_capability(capabilities, &affected)
 }
 
-fn remote_sync_collect_snapshot_dag(
+fn remote_sync_collect_commit_dag(
     repo: &RepoRuntime,
     snapshot_id: &str,
-) -> Result<SnapshotDagTraversal, String> {
+) -> Result<CommitDagTraversal, String> {
     let workspace_root = repo.workspace_root();
     let store =
         repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&workspace_root)?;
-    snapshot_ancestor_closure(
+    commit_ancestor_closure(
         &store,
         &[snapshot_id.to_string()],
         &BTreeSet::new(),
-        SnapshotParentMode::AllParents,
-        SnapshotDagLimits::default(),
+        CommitParentMode::AllParents,
+        CommitDagLimits::default(),
     )
 }
 
 struct RemoteSnapshotSyncPlan {
-    traversal: SnapshotDagTraversal,
-    window: ait_core::local_snapshot::SnapshotSyncWindow,
+    traversal: CommitDagTraversal,
+    window: ait_core::local_commit::CommitSyncWindow,
 }
 
 impl RemoteSnapshotSyncPlan {
@@ -188,17 +191,17 @@ impl RemoteSnapshotSyncPlan {
         boundary_snapshot_id: Option<&str>,
     ) -> Result<Vec<String>, String> {
         let Some(boundary_snapshot_id) = normalized_text(boundary_snapshot_id) else {
-            return Ok(deduplicate_snapshot_ids(&self.window.snapshot_ids));
+            return Ok(deduplicate_commit_ids(&self.window.snapshot_ids));
         };
         if !self.contains_snapshot(&boundary_snapshot_id) {
-            return Ok(deduplicate_snapshot_ids(&self.window.snapshot_ids));
+            return Ok(deduplicate_commit_ids(&self.window.snapshot_ids));
         }
-        let boundary_ancestry = snapshot_ancestor_closure_from_parent_map(
+        let boundary_ancestry = commit_ancestor_closure_from_parent_map(
             &self.traversal.parent_snapshot_ids,
             std::slice::from_ref(&boundary_snapshot_id),
             &BTreeSet::new(),
-            SnapshotParentMode::AllParents,
-            SnapshotDagLimits::default(),
+            CommitParentMode::AllParents,
+            CommitDagLimits::default(),
         )?
         .topological_snapshot_ids
         .into_iter()
@@ -213,7 +216,7 @@ impl RemoteSnapshotSyncPlan {
     }
 }
 
-fn deduplicate_snapshot_ids(snapshot_ids: &[String]) -> Vec<String> {
+fn deduplicate_commit_ids(snapshot_ids: &[String]) -> Vec<String> {
     let mut seen = BTreeSet::new();
     snapshot_ids
         .iter()
@@ -222,12 +225,12 @@ fn deduplicate_snapshot_ids(snapshot_ids: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn remote_sync_snapshot_sync_plan(
+fn remote_sync_commit_sync_plan(
     repo: &RepoRuntime,
     snapshot_id: &str,
     remote_head_snapshot_id: Option<&str>,
 ) -> Result<RemoteSnapshotSyncPlan, String> {
-    let traversal = remote_sync_collect_snapshot_dag(repo, snapshot_id)?;
+    let traversal = remote_sync_collect_commit_dag(repo, snapshot_id)?;
     let chain = traversal.topological_snapshot_ids.clone();
     let resolved_remote_head_snapshot_id = remote_head_snapshot_id
         .map(str::trim)
@@ -235,7 +238,7 @@ fn remote_sync_snapshot_sync_plan(
     let Some(remote_head_snapshot_id) = resolved_remote_head_snapshot_id else {
         return Ok(RemoteSnapshotSyncPlan {
             traversal,
-            window: ait_core::local_snapshot::SnapshotSyncWindow {
+            window: ait_core::local_commit::CommitSyncWindow {
                 snapshot_ids: chain,
                 sync_scope: "full_chain",
                 sync_reason: "no_remote_head",
@@ -247,7 +250,7 @@ fn remote_sync_snapshot_sync_plan(
     if !traversal.contains(remote_head_snapshot_id) {
         return Ok(RemoteSnapshotSyncPlan {
             traversal,
-            window: ait_core::local_snapshot::SnapshotSyncWindow {
+            window: ait_core::local_commit::CommitSyncWindow {
                 snapshot_ids: chain,
                 sync_scope: "full_chain",
                 sync_reason: "remote_head_not_in_local_ancestry",
@@ -256,12 +259,12 @@ fn remote_sync_snapshot_sync_plan(
             },
         });
     }
-    let remote_ancestry = snapshot_ancestor_closure_from_parent_map(
+    let remote_ancestry = commit_ancestor_closure_from_parent_map(
         &traversal.parent_snapshot_ids,
         &[remote_head_snapshot_id.to_string()],
         &BTreeSet::new(),
-        SnapshotParentMode::AllParents,
-        SnapshotDagLimits::default(),
+        CommitParentMode::AllParents,
+        CommitDagLimits::default(),
     )?
     .topological_snapshot_ids
     .into_iter()
@@ -272,7 +275,7 @@ fn remote_sync_snapshot_sync_plan(
         .collect::<Vec<_>>();
     Ok(RemoteSnapshotSyncPlan {
         traversal,
-        window: ait_core::local_snapshot::SnapshotSyncWindow {
+        window: ait_core::local_commit::CommitSyncWindow {
             snapshot_ids: snapshot_ids.clone(),
             sync_scope: "bounded_suffix",
             sync_reason: if snapshot_ids.is_empty() {
@@ -291,7 +294,7 @@ fn remote_sync_local_store_context(repo: &RepoRuntime) -> RemoteSyncLocalStoreCo
 }
 
 #[cfg(test)]
-pub(in crate::primitives) fn local_repo_snapshot_ids_topological_with_source<S>(
+pub(in crate::primitives) fn local_repo_commit_ids_topological_with_source<S>(
     source: &S,
     repo: &RepoRuntime,
 ) -> Result<Vec<String>, String>
@@ -304,11 +307,11 @@ where
         .into_iter()
         .map(|row| (row.snapshot_id, row.parent_snapshot_ids))
         .collect::<BTreeMap<_, _>>();
-    topological_snapshot_order(&parent_map, &BTreeSet::new())
+    topological_commit_order(&parent_map, &BTreeSet::new())
 }
 
 #[cfg(test)]
-pub(in crate::primitives) fn local_remote_sync_inventory_for_snapshots(
+pub(in crate::primitives) fn local_remote_sync_inventory_for_commits(
     repo: &RepoRuntime,
     snapshot_ids: &[String],
 ) -> Result<RemoteSyncSnapshotInventory, String> {
@@ -316,11 +319,11 @@ pub(in crate::primitives) fn local_remote_sync_inventory_for_snapshots(
         return Ok(RemoteSyncSnapshotInventory::empty());
     }
     let source = selected_remote_sync_local_store(repo)?;
-    local_remote_sync_inventory_for_snapshots_with_source(&source, repo, snapshot_ids)
+    local_remote_sync_inventory_for_commits_with_source(&source, repo, snapshot_ids)
 }
 
 #[cfg(test)]
-pub(in crate::primitives) fn local_remote_sync_inventory_for_snapshots_with_source<S>(
+pub(in crate::primitives) fn local_remote_sync_inventory_for_commits_with_source<S>(
     source: &S,
     repo: &RepoRuntime,
     snapshot_ids: &[String],
@@ -988,7 +991,7 @@ where
     })
 }
 
-pub(in crate::primitives) fn set_or_create_local_line_head(
+pub(in crate::primitives) fn set_or_create_local_branch_head(
     repo: &RepoRuntime,
     line_name: &str,
     snapshot_id: Option<&str>,
@@ -999,7 +1002,7 @@ pub(in crate::primitives) fn set_or_create_local_line_head(
         Some(row) => {
             let status = row.status;
             if status == "archived" {
-                return Err(format!("Line {line_name} is archived and cannot move"));
+                return Err(format!("Branch {line_name} is archived and cannot move"));
             }
             source.set_line_head(line_name, snapshot_id, &timestamp)
         }
@@ -1007,12 +1010,12 @@ pub(in crate::primitives) fn set_or_create_local_line_head(
     }
 }
 
-fn ensure_local_line_can_move(repo: &RepoRuntime, line_name: &str) -> Result<(), String> {
-    match remote_sync_local_line_record(repo, line_name)? {
+fn ensure_local_branch_can_move(repo: &RepoRuntime, line_name: &str) -> Result<(), String> {
+    match remote_sync_local_branch_record(repo, line_name)? {
         Some(row) => {
             let status = row.status;
             if status == "archived" {
-                return Err(format!("Line {line_name} is archived and cannot move"));
+                return Err(format!("Branch {line_name} is archived and cannot move"));
             }
             Ok(())
         }
@@ -1049,7 +1052,7 @@ fn zstd_download_backend_payload(
     )
 }
 
-fn zstd_manifest_snapshot_metadata(manifest: &ZstdImportManifestPayload) -> JsonValue {
+fn zstd_manifest_commit_metadata(manifest: &ZstdImportManifestPayload) -> JsonValue {
     let snapshot = manifest.snapshots.first();
     json!({
         "repo_name": manifest.repo_name,
@@ -1069,7 +1072,7 @@ fn zstd_manifest_snapshot_metadata(manifest: &ZstdImportManifestPayload) -> Json
     })
 }
 
-fn ordered_parent_snapshot_ids_from_zstd_manifest(
+fn ordered_parent_commit_ids_from_zstd_manifest(
     manifest: &ZstdImportManifestPayload,
 ) -> Result<Vec<String>, String> {
     let snapshot = manifest.snapshots.first().ok_or_else(|| {
@@ -1084,7 +1087,7 @@ fn ordered_parent_snapshot_ids_from_zstd_manifest(
             manifest.snapshot_id, snapshot.snapshot_id
         ));
     }
-    normalize_snapshot_parent_set(
+    normalize_commit_parent_set(
         Some(&snapshot.snapshot_id),
         Some(snapshot.parent_snapshot_ids.clone()),
         snapshot.primary_parent_snapshot_id.clone(),
@@ -1220,7 +1223,7 @@ fn selected_remote_sync_local_store(
     repo.remote_sync_local_store::<REMOTE_SYNC_BINARY_DB_WRITE_LAYOUT>()
 }
 
-fn import_remote_zstd_snapshot_boundary<R>(
+fn import_remote_zstd_commit_boundary<R>(
     repo: &RepoRuntime,
     task_remote: &mut R,
     repo_name: &str,
@@ -1494,7 +1497,7 @@ where
     Ok(result)
 }
 
-fn import_remote_zstd_snapshot_chain<R>(
+fn import_remote_zstd_commit_chain<R>(
     repo: &RepoRuntime,
     task_remote: &mut R,
     repo_name: &str,
@@ -1513,7 +1516,7 @@ where
     if remote_sync_capabilities.zstd_pull_manifest && initial_manifest.is_none() {
         return import_remote_zstd_pull_manifest(repo, task_remote, repo_name, &head_snapshot_id);
     }
-    let limits = SnapshotDagLimits::default();
+    let limits = CommitDagLimits::default();
     let mut pending = VecDeque::from([head_snapshot_id.clone()]);
     let mut queued = BTreeSet::from([head_snapshot_id]);
     let mut parent_map = BTreeMap::new();
@@ -1525,7 +1528,7 @@ where
     {
         let _manifest_range = perfetto_range!("ait.remote_sync.pull.manifest_ancestry");
         while let Some(snapshot_id) = pending.pop_front() {
-            if remote_sync_snapshot_content_complete_for_repo(repo, &snapshot_id)? {
+            if remote_sync_commit_content_complete_for_repo(repo, &snapshot_id)? {
                 known_local.insert(snapshot_id);
                 continue;
             }
@@ -1548,12 +1551,12 @@ where
                     )?
                 }
             };
-            let parents = ordered_parent_snapshot_ids_from_zstd_manifest(&manifest)?;
+            let parents = ordered_parent_commit_ids_from_zstd_manifest(&manifest)?;
             for parent in &parents {
                 if queued.insert(parent.clone()) {
                     if queued.len() > limits.max_results {
                         return Err(format!(
-                            "Remote zstd Snapshot DAG import exceeded max_results {} at parent {parent} of {snapshot_id}.",
+                            "Remote zstd Commit DAG import exceeded max_results {} at parent {parent} of {snapshot_id}.",
                             limits.max_results
                         ));
                     }
@@ -1571,10 +1574,10 @@ where
         pack_parallelism: remote_sync_pack_parallelism(),
         ..ZstdImportChainResult::default()
     };
-    let order = topological_snapshot_order(&parent_map, &known_local)?;
+    let order = topological_commit_order(&parent_map, &known_local)?;
     for snapshot_id in order {
         let manifest = manifests.remove(&snapshot_id).ok_or_else(|| {
-            format!("Remote zstd Snapshot DAG import lost manifest for {snapshot_id}.")
+            format!("Remote zstd Commit DAG import lost manifest for {snapshot_id}.")
         })?;
         let plan = zstd_import_download_plan(repo, &manifest)?;
         let pack_download_started = Instant::now();
@@ -1627,48 +1630,48 @@ where
     Ok(result)
 }
 
-pub(in crate::primitives) fn remote_sync_line_read_with_task_remote<R>(
+pub(in crate::primitives) fn remote_sync_branch_read_with_task_remote<R>(
     task_remote: &mut R,
     repo_name: &str,
     line_name: &str,
 ) -> Result<JsonValue, String>
 where
-    R: TaskWorkflowLineReader + ?Sized,
+    R: TaskWorkflowBranchReader + ?Sized,
 {
     let remote_line = task_remote
         .get_line(repo_name, line_name)
         .map_err(|err| err.to_string())?;
-    verify_remote_pull_line(&remote_line, repo_name, line_name)?;
+    verify_remote_pull_branch(&remote_line, repo_name, line_name)?;
     Ok(remote_line)
 }
 
-pub(in crate::primitives) fn remote_sync_line_head_with_task_remote<R>(
+pub(in crate::primitives) fn remote_sync_branch_head_with_task_remote<R>(
     task_remote: &mut R,
     repo_name: &str,
     line_name: &str,
 ) -> Result<Option<String>, String>
 where
-    R: TaskWorkflowLineReader + ?Sized,
+    R: TaskWorkflowBranchReader + ?Sized,
 {
     let Some(line) =
-        remote_sync_line_head_row_read_with_task_remote(task_remote, repo_name, line_name)?
+        remote_sync_branch_head_row_read_with_task_remote(task_remote, repo_name, line_name)?
     else {
         return Ok(None);
     };
     Ok(string_field(&line, "head_snapshot_id"))
 }
 
-pub(super) fn remote_sync_line_head_row_read_with_task_remote<R>(
+pub(super) fn remote_sync_branch_head_row_read_with_task_remote<R>(
     task_remote: &mut R,
     repo_name: &str,
     line_name: &str,
 ) -> Result<Option<JsonValue>, String>
 where
-    R: TaskWorkflowLineReader + ?Sized,
+    R: TaskWorkflowBranchReader + ?Sized,
 {
     match task_remote.get_line(repo_name, line_name) {
         Ok(line) => {
-            verify_remote_line_identity_when_present(&line, repo_name, line_name)?;
+            verify_remote_branch_identity_when_present(&line, repo_name, line_name)?;
             Ok(Some(line))
         }
         Err(message) => {
@@ -1683,28 +1686,28 @@ where
 }
 
 #[cfg(test)]
-pub(in crate::primitives) fn remote_sync_snapshot_metadata_read_with_task_remote<R>(
+pub(in crate::primitives) fn remote_sync_commit_metadata_read_with_task_remote<R>(
     task_remote: &mut R,
     repo_name: &str,
     snapshot_id: &str,
 ) -> Result<JsonValue, String>
 where
-    R: TaskWorkflowSnapshotMetadataReader + ?Sized,
+    R: TaskWorkflowCommitMetadataReader + ?Sized,
 {
     let remote_snapshot = task_remote
         .get_remote_snapshot(repo_name, snapshot_id, false, None)
         .map_err(|err| err.to_string())?;
-    verify_remote_snapshot_metadata(&remote_snapshot, repo_name, snapshot_id)?;
+    verify_remote_commit_metadata(&remote_snapshot, repo_name, snapshot_id)?;
     Ok(remote_snapshot)
 }
 
-pub(in crate::primitives) fn remote_sync_present_snapshot_ids_with_task_remote<R>(
+pub(in crate::primitives) fn remote_sync_present_commit_ids_with_task_remote<R>(
     task_remote: &mut R,
     repo_name: &str,
     snapshot_ids: &[String],
 ) -> Result<BTreeSet<String>, String>
 where
-    R: TaskWorkflowSnapshotExistenceReader + ?Sized,
+    R: TaskWorkflowCommitExistenceReader + ?Sized,
 {
     if snapshot_ids.is_empty() {
         return Ok(BTreeSet::new());
@@ -1717,7 +1720,7 @@ where
         .collect())
 }
 
-pub(in crate::primitives) fn remote_sync_line_update_with_task_remote<R>(
+pub(in crate::primitives) fn remote_sync_branch_update_with_task_remote<R>(
     task_remote: &mut R,
     repo_name: &str,
     line_name: &str,
@@ -1725,7 +1728,7 @@ pub(in crate::primitives) fn remote_sync_line_update_with_task_remote<R>(
     expected_head_snapshot_id: Option<&str>,
 ) -> Result<JsonValue, String>
 where
-    R: TaskWorkflowLineHeadUpdater + ?Sized,
+    R: TaskWorkflowBranchHeadUpdater + ?Sized,
 {
     task_remote
         .update_remote_line(
@@ -1737,7 +1740,7 @@ where
         .map_err(|err| err.to_string())
 }
 
-pub(in crate::primitives) fn hydrate_remote_snapshot_chain_with_task_remote_and_capabilities<R>(
+pub(in crate::primitives) fn hydrate_remote_commit_chain_with_task_remote_and_capabilities<R>(
     repo: &RepoRuntime,
     task_remote: &mut R,
     remote_name: &str,
@@ -1751,8 +1754,8 @@ where
     let negotiation = require_zstd_download_capability(remote_sync_capabilities)?;
     let initial_manifest =
         get_remote_zstd_import_manifest_for_import(task_remote, repo_name, snapshot_id)?;
-    let remote_snapshot = zstd_manifest_snapshot_metadata(&initial_manifest);
-    let import = import_remote_zstd_snapshot_chain(
+    let remote_snapshot = zstd_manifest_commit_metadata(&initial_manifest);
+    let import = import_remote_zstd_commit_chain(
         repo,
         task_remote,
         repo_name,
@@ -1770,7 +1773,7 @@ where
     ))
 }
 
-pub(in crate::primitives) fn hydrate_remote_snapshot_boundary_with_task_remote_and_capabilities<R>(
+pub(in crate::primitives) fn hydrate_remote_commit_boundary_with_task_remote_and_capabilities<R>(
     repo: &RepoRuntime,
     task_remote: &mut R,
     remote_name: &str,
@@ -1783,8 +1786,8 @@ where
 {
     let negotiation = require_zstd_download_capability(remote_sync_capabilities)?;
     let manifest = get_remote_zstd_import_manifest_for_import(task_remote, repo_name, snapshot_id)?;
-    let remote_snapshot = zstd_manifest_snapshot_metadata(&manifest);
-    let import = import_remote_zstd_snapshot_boundary(repo, task_remote, repo_name, manifest)?;
+    let remote_snapshot = zstd_manifest_commit_metadata(&manifest);
+    let import = import_remote_zstd_commit_boundary(repo, task_remote, repo_name, manifest)?;
     Ok(zstd_hydration_payload(
         remote_name,
         repo_name,
@@ -1850,7 +1853,7 @@ pub(in crate::primitives) fn remote_repository_authority_http_config(
     Ok(config)
 }
 
-pub(crate) fn hydrate_remote_snapshot_boundary_for_repo(
+pub(crate) fn hydrate_remote_commit_boundary_for_repo(
     repo: &RepoRuntime,
     remote_name: &str,
     source_repository_index: RepositoryIndex,
@@ -1877,7 +1880,7 @@ pub(crate) fn hydrate_remote_snapshot_boundary_for_repo(
     )?;
     let mut authority_remote =
         HttpTaskRemote::new(authority_config).map_err(|err| err.to_string())?;
-    let mut payload = hydrate_remote_snapshot_boundary_with_task_remote_and_capabilities(
+    let mut payload = hydrate_remote_commit_boundary_with_task_remote_and_capabilities(
         repo,
         &mut authority_remote,
         &remote_row.name,
@@ -1892,7 +1895,7 @@ pub(crate) fn hydrate_remote_snapshot_boundary_for_repo(
     Ok(payload)
 }
 
-fn restore_pulled_line_workspace(
+fn restore_pulled_branch_workspace(
     repo: &RepoRuntime,
     line_name: &str,
     target_snapshot_id: Option<&str>,
@@ -1935,7 +1938,7 @@ fn restore_pulled_line_workspace(
             .map(|value| JsonValue::String(value.to_string()))
             .unwrap_or(JsonValue::Null),
     );
-    set_runtime_current_line(repo, line_name)?;
+    set_runtime_current_branch(repo, line_name)?;
     repo.set_worktree_materialized_snapshot(target_snapshot_id)?;
     Ok(restored)
 }
@@ -1998,7 +2001,7 @@ where
         None => repo.current_line_name()?,
     };
     if resolved_line_name.is_empty() {
-        return Err("Current branch is not configured; pass --line.".to_string());
+        return Err("Current branch is not configured; pass --branch.".to_string());
     }
     backend.pull_line(
         repo,
@@ -2015,7 +2018,7 @@ where
     clippy::too_many_arguments,
     reason = "remote pull keeps capability and history policies explicit"
 )]
-pub(in crate::primitives) fn pull_line_with_task_remote_and_capabilities<R>(
+pub(in crate::primitives) fn pull_branch_with_task_remote_and_capabilities<R>(
     repo: &RepoRuntime,
     task_remote: &mut R,
     remote_name: &str,
@@ -2027,26 +2030,26 @@ pub(in crate::primitives) fn pull_line_with_task_remote_and_capabilities<R>(
     remote_sync_capabilities: &RemoteSyncCapabilities,
 ) -> Result<JsonValue, String>
 where
-    R: TaskWorkflowLineReader + TaskWorkflowZstdPackReader + ?Sized,
+    R: TaskWorkflowBranchReader + TaskWorkflowZstdPackReader + ?Sized,
 {
     let _pull_range = perfetto_range!("ait.remote_sync.pull");
     validate_pull_workspace_options(merge, restore, force)?;
     let remote_line = {
         let _range = perfetto_range!("ait.remote_sync.pull.line_read");
-        remote_sync_line_read_with_task_remote(task_remote, repo_name, line_name)?
+        remote_sync_branch_read_with_task_remote(task_remote, repo_name, line_name)?
     };
     let (local_line_present, previous_line_head_snapshot_id) = {
         let _range = perfetto_range!("ait.remote_sync.pull.local_state");
-        local_line_state(repo, line_name)?
+        local_branch_state(repo, line_name)?
     };
     let current_line_before = repo.current_line_name()?;
     let restore_baseline_snapshot_id =
-        remote_sync_local_line_head_snapshot_id(repo, &current_line_before)?;
+        remote_sync_local_branch_head_commit_id(repo, &current_line_before)?;
     let head_snapshot_id = string_field(&remote_line, "head_snapshot_id");
     let negotiation = require_zstd_download_capability(remote_sync_capabilities)?;
     let import = {
         let _range = perfetto_range!("ait.remote_sync.pull.pack_import");
-        import_remote_zstd_snapshot_chain(
+        import_remote_zstd_commit_chain(
             repo,
             task_remote,
             repo_name,
@@ -2088,19 +2091,23 @@ where
     };
     if relationship == "local_ahead" && restore {
         return Err(format!(
-            "Cannot apply --restore because local Line {line_name} at {} is ahead of remote {remote_name}/{line_name} at {}. Imported {imported_snapshots} missing Snapshot(s), which remain available; no Line head or workspace was moved. Run `ait pull --remote {remote_name} --line {line_name}` without --restore for import-only synchronization.",
+            "Cannot apply --restore because local Branch {line_name} at {} is ahead of remote {remote_name}/{line_name} at {}. Imported {imported_snapshots} missing Commit(s), which remain available; no Branch head or workspace was moved. Run `ait pull --remote {remote_name} --branch {line_name}` without --restore for import-only synchronization.",
             previous_line_head_snapshot_id.as_deref().unwrap_or("none"),
             head_snapshot_id.as_deref().unwrap_or("none"),
         ));
     }
     if relationship == "divergent" && !merge {
-        let remote_flag = format!("--remote {remote_name}");
-        let tracking_line = format!("remote/{remote_name}/{line_name}");
+        let local = previous_line_head_snapshot_id
+            .as_deref()
+            .ok_or("Missing divergent local head")?;
+        let remote = head_snapshot_id
+            .as_deref()
+            .ok_or("Missing divergent remote head")?;
+        let guidance = divergent_pull_guidance(repo, &current_line_before, line_name, remote_name);
+        let local = crate::commit_identity::public_commit_id(local);
+        let remote = crate::commit_identity::public_commit_id(remote);
         return Err(format!(
-            "Local branch {line_name} at {} and remote {remote_name}/{line_name} at {} have diverged. Imported {imported_snapshots} missing commit(s); no branch or workspace was moved. Choose merge: `ait pull {remote_flag} --branch {line_name} --merge --restore`; or rebase: `ait branch create {tracking_line} --from-commit {}` then `ait worktree rebase --onto {tracking_line}`.",
-            previous_line_head_snapshot_id.as_deref().unwrap_or("none"),
-            head_snapshot_id.as_deref().unwrap_or("none"),
-            head_snapshot_id.as_deref().unwrap_or("none"),
+            "Local branch {line_name} at {local} and remote {remote_name}/{line_name} at {remote} have diverged. Imported {imported_snapshots} missing commit(s). No branch or workspace was moved. Compare the heads with `ait commit diff {local} {remote}`. {guidance}"
         ));
     }
 
@@ -2108,16 +2115,17 @@ where
         let _range = perfetto_range!("ait.remote_sync.pull.merge");
         let remote_head = head_snapshot_id
             .as_deref()
-            .ok_or_else(|| "A divergent pull merge requires a remote head Snapshot.".to_string())?;
+            .ok_or_else(|| "A divergent pull merge requires a remote head Commit.".to_string())?;
         let source_label = format!("{remote_name}/{line_name}");
-        let mut merge_payload = super::super::line_merge::start_line_merge_from_snapshot_unlocked(
-            repo,
-            &source_label,
-            remote_head,
-            None,
-            Some(line_name),
-            Some(&format!("Merge remote {source_label} into {line_name}")),
-        )?;
+        let mut merge_payload =
+            super::super::branch_merge::start_line_merge_from_snapshot_unlocked(
+                repo,
+                &source_label,
+                remote_head,
+                None,
+                Some(line_name),
+                Some(&format!("Merge remote {source_label} into {line_name}")),
+            )?;
         let merge_status =
             string_field(&merge_payload, "status").unwrap_or_else(|| "merged".to_string());
         let merge_obj = merge_payload
@@ -2193,8 +2201,8 @@ where
     let should_advance = matches!(relationship.as_str(), "remote_ahead" | "new_remote_line");
     let restore_payload = if restore {
         let _range = perfetto_range!("ait.remote_sync.pull.materialization");
-        ensure_local_line_can_move(repo, line_name)?;
-        Some(restore_pulled_line_workspace(
+        ensure_local_branch_can_move(repo, line_name)?;
+        Some(restore_pulled_branch_workspace(
             repo,
             line_name,
             head_snapshot_id.as_deref(),
@@ -2206,7 +2214,7 @@ where
     };
     let updated_line = if should_advance {
         let _range = perfetto_range!("ait.remote_sync.pull.head_movement");
-        match compare_and_swap_or_create_pulled_line(
+        match compare_and_swap_or_create_pulled_branch(
             repo,
             line_name,
             local_line_present,
@@ -2223,7 +2231,7 @@ where
                         true,
                         false,
                     );
-                    let _ = set_runtime_current_line(repo, &current_line_before);
+                    let _ = set_runtime_current_branch(repo, &current_line_before);
                     let _ = repo.set_worktree_materialized_snapshot(
                         restore_baseline_snapshot_id.as_deref(),
                     );
@@ -2232,8 +2240,8 @@ where
             }
         }
     } else {
-        remote_sync_local_line_record(repo, line_name)?
-            .map(|line| line_record_json(&line))
+        remote_sync_local_branch_record(repo, line_name)?
+            .map(|line| branch_record_json(&line))
             .unwrap_or(JsonValue::Null)
     };
     let line_head_updated = should_advance;
@@ -2267,6 +2275,50 @@ where
     }))
 }
 
+// Guidance is advisory. A missing or stale binding must not obscure the divergence.
+fn pull_merge_task(repo: &RepoRuntime, branch: &str, remote: &str) -> Option<String> {
+    let metadata = current_worktree_metadata(repo).ok()??;
+    let task = metadata.bound_task_id.as_deref()?;
+    let verified = verify_registered_task_worktree(repo, task).ok()?;
+    if verified.workspace_root().canonicalize().ok()?
+        != repo.workspace_root().canonicalize().ok()?
+        || !task_feature_branch_candidates(task)
+            .ok()?
+            .iter()
+            .any(|name| name == branch)
+    {
+        return None;
+    }
+    if task.starts_with('R') {
+        let row = repo.remote_row(Some(remote)).ok()?;
+        require_remote_capture_authority(repo, &metadata.name, &row).ok()?;
+    }
+    Some(task.to_owned())
+}
+
+fn divergent_pull_guidance(
+    repo: &RepoRuntime,
+    current: &str,
+    branch: &str,
+    remote: &str,
+) -> String {
+    if let Some(task) = pull_merge_task(repo, branch, remote).filter(|_| current == branch) {
+        return format!(
+            "To merge into {branch}, run `ait pull --remote {} --branch {} --merge --restore` from this {task} worktree once it is clean.",
+            worktree::shell_escape(Path::new(remote)),
+            worktree::shell_escape(Path::new(branch)),
+        );
+    }
+    let location = if repo.is_worktree() {
+        format!("This worktree is on {current} and is not a verified merge target for {remote}/{branch}.")
+    } else {
+        "The repository root cannot merge divergent branches.".to_string()
+    };
+    format!(
+        "{location} Run `ait worktree list` to locate the Task worktree for {branch}. Retry the pull only there with {branch} checked out. If none matches, ask the branch owner to reconcile the histories."
+    )
+}
+
 fn classify_pull_head_relationship(
     repo: &RepoRuntime,
     local_line_present: bool,
@@ -2290,21 +2342,21 @@ fn classify_pull_head_relationship(
     let store = repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(
         &repo.workspace_root(),
     )?;
-    if snapshot_is_ancestor(
+    if commit_is_ancestor(
         &store,
         local_head_snapshot_id,
         remote_head_snapshot_id,
-        SnapshotDagLimits::default(),
+        CommitDagLimits::default(),
     )?
     .is_some()
     {
         return Ok("remote_ahead".to_string());
     }
-    if snapshot_is_ancestor(
+    if commit_is_ancestor(
         &store,
         remote_head_snapshot_id,
         local_head_snapshot_id,
-        SnapshotDagLimits::default(),
+        CommitDagLimits::default(),
     )?
     .is_some()
     {
@@ -2313,7 +2365,7 @@ fn classify_pull_head_relationship(
     Ok("divergent".to_string())
 }
 
-fn compare_and_swap_or_create_pulled_line(
+fn compare_and_swap_or_create_pulled_branch(
     repo: &RepoRuntime,
     line_name: &str,
     local_line_present: bool,
@@ -2332,11 +2384,11 @@ fn compare_and_swap_or_create_pulled_line(
                 new_head_snapshot_id,
                 &timestamp,
             )
-            .map(|line| line_record_json(&line))
+            .map(|line| branch_record_json(&line))
     } else {
         store
             .create_line(line_name, new_head_snapshot_id, &timestamp)
-            .map(|line| line_record_json(&line))
+            .map(|line| branch_record_json(&line))
     }
 }
 
@@ -2364,12 +2416,12 @@ where
         None => repo.current_line_name()?,
     };
     if resolved_line_name.is_empty() {
-        return Err("Current branch is not configured; pass --line.".to_string());
+        return Err("Current branch is not configured; pass --branch.".to_string());
     }
     backend.push_line(repo, &remote_row, &repo_name, &resolved_line_name)
 }
 
-pub fn upload_snapshot_chain(
+pub fn upload_commit_chain(
     repo: &RepoRuntime,
     remote_name: Option<&str>,
     snapshot_id: &str,
@@ -2377,7 +2429,7 @@ pub fn upload_snapshot_chain(
     reason: Option<&str>,
 ) -> Result<JsonValue, String> {
     let mut backend = HttpRemoteSyncBackend;
-    upload_snapshot_chain_with_remote_sync_backend(
+    upload_commit_chain_with_remote_sync_backend(
         &mut backend,
         repo,
         remote_name,
@@ -2387,7 +2439,7 @@ pub fn upload_snapshot_chain(
     )
 }
 
-pub(in crate::primitives) fn upload_snapshot_chain_with_remote_sync_backend<B>(
+pub(in crate::primitives) fn upload_commit_chain_with_remote_sync_backend<B>(
     backend: &mut B,
     repo: &RepoRuntime,
     remote_name: Option<&str>,
@@ -2399,7 +2451,7 @@ where
     B: RemoteSyncBackend + ?Sized,
 {
     let (remote_row, repo_name) = backend.remote_context(repo, remote_name)?;
-    backend.upload_snapshot_chain(
+    backend.upload_commit_chain(
         repo,
         &remote_row,
         &repo_name,
@@ -2409,7 +2461,7 @@ where
     )
 }
 
-pub(in crate::primitives) fn upload_snapshot_chain_to_remote_with_task_remote_and_capabilities<R>(
+pub(in crate::primitives) fn upload_commit_chain_to_remote_with_task_remote_and_capabilities<R>(
     repo: &RepoRuntime,
     task_remote: &mut R,
     repo_name: &str,
@@ -2418,19 +2470,19 @@ pub(in crate::primitives) fn upload_snapshot_chain_to_remote_with_task_remote_an
     remote_sync_capabilities: &RemoteSyncCapabilities,
 ) -> Result<JsonValue, String>
 where
-    R: TaskWorkflowLineReader
-        + TaskWorkflowSnapshotExistenceReader
+    R: TaskWorkflowBranchReader
+        + TaskWorkflowCommitExistenceReader
         + TaskWorkflowZstdPackUploader
         + ?Sized,
 {
     let remote_head_snapshot_id = match line_name {
         Some(resolved_line_name) => {
-            remote_sync_line_head_with_task_remote(task_remote, repo_name, resolved_line_name)?
+            remote_sync_branch_head_with_task_remote(task_remote, repo_name, resolved_line_name)?
         }
         None => None,
     };
     let sync_plan =
-        remote_sync_snapshot_sync_plan(repo, snapshot_id, remote_head_snapshot_id.as_deref())?;
+        remote_sync_commit_sync_plan(repo, snapshot_id, remote_head_snapshot_id.as_deref())?;
     let sync_window = &sync_plan.window;
     if sync_window.snapshot_ids.is_empty() {
         return Ok(json!({
@@ -2522,7 +2574,7 @@ where
     ))
 }
 
-pub(in crate::primitives) fn initialize_remote_null_head_line_with_snapshot_via_zstd<R>(
+pub(in crate::primitives) fn initialize_remote_null_head_branch_with_commit_via_zstd<R>(
     repo: &RepoRuntime,
     task_remote: &mut R,
     repo_name: &str,
@@ -2535,11 +2587,11 @@ where
 {
     if line_name != repo.default_line_name() {
         return Err(format!(
-            "Remote null-head initialization only admits the configured default Line `{}`; got `{line_name}`.",
+            "Remote null-head initialization only admits the configured default Branch `{}`; got `{line_name}`.",
             repo.default_line_name()
         ));
     }
-    let sync_plan = remote_sync_snapshot_sync_plan(repo, snapshot_id, None)?;
+    let sync_plan = remote_sync_commit_sync_plan(repo, snapshot_id, None)?;
     require_snapshot_dag_remote_capability(
         remote_sync_capabilities,
         &sync_plan.multi_parent_snapshot_ids(),
@@ -2606,7 +2658,7 @@ where
     }))
 }
 
-pub(in crate::primitives) fn push_line_to_remote_with_task_remote_and_capabilities<R>(
+pub(in crate::primitives) fn push_branch_to_remote_with_task_remote_and_capabilities<R>(
     repo: &RepoRuntime,
     task_remote: &mut R,
     remote_name: &str,
@@ -2615,13 +2667,13 @@ pub(in crate::primitives) fn push_line_to_remote_with_task_remote_and_capabiliti
     remote_sync_capabilities: &RemoteSyncCapabilities,
 ) -> Result<JsonValue, String>
 where
-    R: TaskWorkflowLineReader
-        + TaskWorkflowLineHeadUpdater
-        + TaskWorkflowSnapshotExistenceReader
+    R: TaskWorkflowBranchReader
+        + TaskWorkflowBranchHeadUpdater
+        + TaskWorkflowCommitExistenceReader
         + TaskWorkflowZstdPackUploader
         + ?Sized,
 {
-    push_line_to_remote_with_task_remote_and_capabilities_and_zstd_boundary(
+    push_branch_to_remote_with_task_remote_and_capabilities_and_zstd_boundary(
         repo,
         task_remote,
         remote_name,
@@ -2632,7 +2684,7 @@ where
     )
 }
 
-fn line_push_governed_source_ref(
+fn branch_push_governed_source_ref(
     repo: &RepoRuntime,
     line_name: &str,
     local_head_snapshot_id: Option<&str>,
@@ -2651,12 +2703,12 @@ fn line_push_governed_source_ref(
         {
             continue;
         }
-        let Some(landed_snapshot_id) = string_field(&change, "landed_snapshot_id") else {
+        let Some(landed_commit_id) = string_field(&change, "landed_snapshot_id") else {
             continue;
         };
-        let Some(distance) = snapshot_distance_if_ancestor(
+        let Some(distance) = commit_distance_if_ancestor(
             repo,
-            Some(&landed_snapshot_id),
+            Some(&landed_commit_id),
             Some(&local_head_snapshot_id),
         )?
         else {
@@ -2684,7 +2736,7 @@ fn line_push_governed_source_ref(
             continue;
         };
         if let Some(distance) =
-            snapshot_distance_if_ancestor(repo, Some(result), Some(&local_head_snapshot_id))?
+            commit_distance_if_ancestor(repo, Some(result), Some(&local_head_snapshot_id))?
         {
             matching_changes.push((distance, required_string_field(&task, "task_id")?));
         }
@@ -2696,7 +2748,7 @@ fn line_push_governed_source_ref(
         .map(|(_, change_ref)| change_ref))
 }
 
-fn require_line_push_authority(
+fn require_branch_push_authority(
     repo: &RepoRuntime,
     remote_name: &str,
     line_name: &str,
@@ -2707,7 +2759,7 @@ fn require_line_push_authority(
         return Ok(());
     }
     let governed_change_ref = if remote_head_snapshot_id.is_none() {
-        line_push_governed_source_ref(repo, line_name, local_head_snapshot_id)?
+        branch_push_governed_source_ref(repo, line_name, local_head_snapshot_id)?
     } else {
         None
     };
@@ -2720,10 +2772,10 @@ fn require_line_push_authority(
         "advance initialized"
     };
     Err(format!(
-        "Refusing to {operation} remote `{remote_name}` target Line `{line_name}` with \
+        "Refusing to {operation} remote `{remote_name}` target Branch `{line_name}` with \
          `ait push` ({remote_head} -> {local_head}). Immutable \
-         Snapshot and pack upload remains available to workflow preparation, but only \
-         authoritative remote Task finish may move this governed Line. Promote the latest \
+         Commit and pack upload remains available to workflow preparation, but only \
+         authoritative remote Task finish may move this governed Branch. Promote the latest \
          completed local Task with `ait workflow ready <task-id> --apply --remote \
          {remote_name}`, then hand it to a reviewer running `ait workflow finish \
          <task-id> --apply --remote {remote_name}`.{governed_task}",
@@ -2737,7 +2789,7 @@ fn require_line_push_authority(
     ))
 }
 
-fn push_line_to_remote_with_task_remote_and_capabilities_and_zstd_boundary<R>(
+fn push_branch_to_remote_with_task_remote_and_capabilities_and_zstd_boundary<R>(
     repo: &RepoRuntime,
     task_remote: &mut R,
     remote_name: &str,
@@ -2747,9 +2799,9 @@ fn push_line_to_remote_with_task_remote_and_capabilities_and_zstd_boundary<R>(
     zstd_bulk_boundary_snapshot_id: Option<&str>,
 ) -> Result<JsonValue, String>
 where
-    R: TaskWorkflowLineReader
-        + TaskWorkflowLineHeadUpdater
-        + TaskWorkflowSnapshotExistenceReader
+    R: TaskWorkflowBranchReader
+        + TaskWorkflowBranchHeadUpdater
+        + TaskWorkflowCommitExistenceReader
         + TaskWorkflowZstdPackUploader
         + ?Sized,
 {
@@ -2757,18 +2809,18 @@ where
     let _push_range = perfetto_range!("ait.remote_sync.push");
     let line_row = {
         let _range = perfetto_range!("ait.remote_sync.push.local_line_read");
-        remote_sync_local_line_record(repo, line_name)?
+        remote_sync_local_branch_record(repo, line_name)?
             .ok_or_else(|| format!("Unknown line: {line_name}"))?
     };
     let head_snapshot_id = line_row.head_snapshot_id;
     let expected_remote_line = {
         let _range = perfetto_range!("ait.remote_sync.push.remote_line_read");
-        remote_sync_line_head_row_read_with_task_remote(task_remote, repo_name, line_name)?
+        remote_sync_branch_head_row_read_with_task_remote(task_remote, repo_name, line_name)?
     };
     let expected_remote_head_snapshot_id = expected_remote_line
         .as_ref()
         .and_then(|line| string_field(line, "head_snapshot_id"));
-    require_line_push_authority(
+    require_branch_push_authority(
         repo,
         remote_name,
         line_name,
@@ -2776,7 +2828,7 @@ where
         expected_remote_head_snapshot_id.as_deref(),
     )?;
     let Some(head_snapshot_id) = head_snapshot_id else {
-        let remote_line = remote_sync_line_update_with_task_remote(
+        let remote_line = remote_sync_branch_update_with_task_remote(
             task_remote,
             repo_name,
             line_name,
@@ -2795,23 +2847,11 @@ where
             "remote_line": remote_line,
         }));
     };
-    let sync_plan = {
-        let _range = perfetto_range!("ait.remote_sync.push.have_want_frontier");
-        remote_sync_snapshot_sync_plan(
-            repo,
-            &head_snapshot_id,
-            expected_remote_head_snapshot_id.as_deref(),
-        )?
-    };
-    require_snapshot_dag_remote_capability(
-        remote_sync_capabilities,
-        &sync_plan.multi_parent_snapshot_ids(),
-    )?;
     if expected_remote_head_snapshot_id.as_deref() != Some(head_snapshot_id.as_str()) {
         let head_snapshot_ids = vec![head_snapshot_id.clone()];
         let present_set = {
             let _range = perfetto_range!("ait.remote_sync.push.head_existence_read");
-            remote_sync_present_snapshot_ids_with_task_remote(
+            remote_sync_present_commit_ids_with_task_remote(
                 task_remote,
                 repo_name,
                 &head_snapshot_ids,
@@ -2825,7 +2865,7 @@ where
             };
             let remote_line = {
                 let _range = perfetto_range!("ait.remote_sync.push.line_compare_and_swap");
-                remote_sync_line_update_with_task_remote(
+                remote_sync_branch_update_with_task_remote(
                     task_remote,
                     repo_name,
                     line_name,
@@ -2850,6 +2890,18 @@ where
             }));
         }
     }
+    let sync_plan = {
+        let _range = perfetto_range!("ait.remote_sync.push.have_want_frontier");
+        remote_sync_commit_sync_plan(
+            repo,
+            &head_snapshot_id,
+            expected_remote_head_snapshot_id.as_deref(),
+        )?
+    };
+    require_snapshot_dag_remote_capability(
+        remote_sync_capabilities,
+        &sync_plan.multi_parent_snapshot_ids(),
+    )?;
     let sync_window = &sync_plan.window;
     if sync_window.snapshot_ids.is_empty() {
         let remote_line = expected_remote_line.unwrap_or(JsonValue::Null);
@@ -2965,7 +3017,7 @@ pub(in crate::primitives) fn sync_patchset_revision_snapshot(
     base_line: &str,
 ) -> Result<JsonValue, String> {
     let mut backend = HttpRemoteSyncBackend;
-    sync_patchset_revision_snapshot_with_remote_sync_backend(
+    sync_patchset_revision_commit_with_remote_sync_backend(
         &mut backend,
         repo,
         remote_row,
@@ -2976,7 +3028,7 @@ pub(in crate::primitives) fn sync_patchset_revision_snapshot(
     )
 }
 
-pub(in crate::primitives) fn sync_patchset_revision_snapshot_with_remote_sync_backend<B>(
+pub(in crate::primitives) fn sync_patchset_revision_commit_with_remote_sync_backend<B>(
     backend: &mut B,
     repo: &RepoRuntime,
     remote_row: &RemoteRow,
@@ -2998,7 +3050,7 @@ where
     )
 }
 
-pub(in crate::primitives) fn sync_patchset_revision_snapshot_with_task_remote<R>(
+pub(in crate::primitives) fn sync_patchset_revision_commit_with_task_remote<R>(
     repo: &RepoRuntime,
     task_remote: &mut R,
     remote_name: &str,
@@ -3008,10 +3060,10 @@ pub(in crate::primitives) fn sync_patchset_revision_snapshot_with_task_remote<R>
     base_line: &str,
 ) -> Result<JsonValue, String>
 where
-    R: TaskWorkflowLineReader
-        + TaskWorkflowLineHeadUpdater
+    R: TaskWorkflowBranchReader
+        + TaskWorkflowBranchHeadUpdater
         + TaskWorkflowRepositoryReader
-        + TaskWorkflowSnapshotExistenceReader
+        + TaskWorkflowCommitExistenceReader
         + TaskWorkflowZstdPackUploader
         + ?Sized,
 {
@@ -3033,7 +3085,7 @@ where
     // Native Task capture owns Snapshot membership. Publishing a candidate
     // transfers immutable content and never advances an integration/authoring ref.
     let existing_head = authoring_line
-        && remote_sync_present_snapshot_ids_with_task_remote(
+        && remote_sync_present_commit_ids_with_task_remote(
             task_remote,
             repo_name,
             &[revision_snapshot_id.to_string()],
@@ -3042,7 +3094,7 @@ where
     let mut sync = if existing_head {
         json!({"repo_name":repo_name,"checked_snapshots":1,"uploaded_snapshots":0,"skipped_snapshots":1,"sync_scope":"snapshot_content_only","sync_reason":"head_snapshot_already_present"})
     } else {
-        upload_snapshot_chain_to_remote_with_task_remote_and_capabilities(
+        upload_commit_chain_to_remote_with_task_remote_and_capabilities(
             repo,
             task_remote,
             repo_name,
@@ -3069,7 +3121,7 @@ where
 }
 
 /// Only a newly authored capture may use this path. Ordinary preparation never claims ownership.
-pub(in crate::primitives) fn upload_snapshot_capture<R>(
+pub(in crate::primitives) fn upload_commit_capture<R>(
     repo: &RepoRuntime,
     remote: &mut R,
     repo_name: &str,
@@ -3079,7 +3131,7 @@ pub(in crate::primitives) fn upload_snapshot_capture<R>(
 where
     R: TaskWorkflowZstdPackUploader + ?Sized,
 {
-    let plan = remote_sync_snapshot_sync_plan(repo, &binding.snapshot_id, None)?;
+    let plan = remote_sync_commit_sync_plan(repo, &binding.snapshot_id, None)?;
     let ids = plan.snapshot_ids_bounded_by(None)?;
     require_snapshot_dag_remote_capability(capabilities, &plan.multi_parent_snapshot_ids())?;
     require_zstd_bulk_upload_backend(&ids, &BTreeSet::new(), capabilities)?;

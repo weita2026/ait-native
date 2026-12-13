@@ -161,7 +161,7 @@ pub fn server_auth_policy_json(operation: &str, request: &JsonValue) -> Result<J
         "contract" => Ok(server_auth_policy_contract()),
         "actor-from-headers" => Ok(actor_operation_json(payload)),
         "repo-action" => Ok(repo_action_operation_json(payload)?),
-        "line-update" => Ok(line_update_operation_json(payload)?),
+        "line-update" => Ok(branch_update_operation_json(payload)?),
         "review-action" => Ok(review_action_operation_json(payload)?),
         "admin-action" => Ok(admin_action_operation_json(payload)?),
         other => Err(format!(
@@ -304,13 +304,16 @@ pub fn evaluate_repo_action(
     Ok(AuthDecision::allow(action, roles))
 }
 
-pub fn line_update_required_action(line_name: &str, default_line: &str) -> (&'static str, String) {
-    if line_name == default_line {
+pub fn branch_update_required_action(
+    branch_name: &str,
+    default_branch: &str,
+) -> (&'static str, String) {
+    if branch_name == default_branch {
         (
             "land",
             format!(
                 "Updating default line {} requires release or owner authority",
-                line_name
+                branch_name
             ),
         )
     } else {
@@ -349,10 +352,10 @@ fn repo_action_operation_json(payload: &JsonMap<String, JsonValue>) -> Result<Js
     )
 }
 
-fn line_update_operation_json(payload: &JsonMap<String, JsonValue>) -> Result<JsonValue, String> {
-    let line_name = required_text(payload.get("line_name"), "line_name")?;
-    let default_line = required_text(payload.get("default_line"), "default_line")?;
-    let (action, detail) = line_update_required_action(&line_name, &default_line);
+fn branch_update_operation_json(payload: &JsonMap<String, JsonValue>) -> Result<JsonValue, String> {
+    let branch_name = required_text(payload.get("line_name"), "line_name")?;
+    let default_branch = required_text(payload.get("default_line"), "default_line")?;
+    let (action, detail) = branch_update_required_action(&branch_name, &default_branch);
     evaluate_operation_json(
         payload,
         required_text(payload.get("repo_name"), "repo_name")?,

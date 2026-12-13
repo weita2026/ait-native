@@ -3,7 +3,7 @@ use crate::json_support::{
     encode_value_pretty_with_newline_error_string, parse_object_or_empty, parse_value_or,
 };
 use crate::runtime::SNAPSHOT_BINARY_DB_WRITE_LAYOUT;
-use ait_core::local_snapshot::{LocalSnapshotBlobReadStore, LocalSnapshotTreeReadStore};
+use ait_core::local_commit::{LocalCommitBlobReadStore, LocalCommitTreeReadStore};
 
 pub(super) const AI_RELATED_AUTHOR_MODES: &[&str] = &[
     "ai_generated",
@@ -20,11 +20,11 @@ pub(super) const CODE_REVIEW_SUMMARY_TEMPLATE_HINT_COMMAND: &str =
 pub(super) const AUTOMATIC_TASK_APPROVAL_COMMENT: &str =
     "Automatic Task approval authorized by repository `task_review=automatic` policy.";
 pub(super) const COMPLETED_LOCAL_FINAL_SNAPSHOT_PROMOTION_GUIDANCE: &str =
-    "To promote completed local operation work, run `ait workflow ready <task-id> --apply --remote <name>` once, then give the Task ID and selected Patchset to a reviewer running `ait workflow finish <task-id> --apply --remote <name>`. This publishes the consecutive local Task, internal work record, Snapshot, and finish history while checking only one aggregate Patchset; do not replay earlier local rows through advanced publication commands.";
+    "To promote completed local operation work, run `ait workflow ready <task-id> --apply --remote <name>` once, then give the Task ID and selected Patchset to a reviewer running `ait workflow finish <task-id> --apply --remote <name>`. This publishes the consecutive local Task, internal work record, Commit, and finish history while checking only one aggregate Patchset; do not replay earlier local rows through advanced publication commands.";
 pub(super) const APP_DIR: &str = ".ait";
 pub(super) const WORKTREE_CONFIG_NAME: &str = ".ait-worktree.json";
 pub(super) const WORKFLOW_READY_POLL_SECONDS_KEY: &str = "workflow_ready_poll_seconds";
-pub(super) const WORKFLOW_LAND_POLL_SECONDS_KEY: &str = "workflow_land_poll_seconds";
+pub(super) const WORKFLOW_FINISH_POLL_SECONDS_KEY: &str = "workflow_land_poll_seconds";
 pub(super) const PATCHSET_CI_PROFILE_WORKFLOW_READY_FOREGROUND: &str = "workflow_ready_foreground";
 pub(super) const WORKFLOW_WAIT_HINT_BOOTSTRAP_MISS: i64 = 0;
 pub(super) const WORKFLOW_WAIT_HINT_ALPHA: f64 = 0.5;
@@ -203,20 +203,20 @@ pub(super) fn legacy_task_bound_worktree_name(task_id: &str) -> Result<String, S
     Ok(format!("task-{}", task_bound_worktree_name(task_id)?))
 }
 
-pub(super) fn task_feature_line_name(task_id: &str) -> Result<String, String> {
+pub(super) fn task_feature_branch_name(task_id: &str) -> Result<String, String> {
     Ok(format!("feature/{}", task_bound_worktree_name(task_id)?))
 }
 
-pub(super) fn legacy_task_feature_line_name(task_id: &str) -> Result<String, String> {
+pub(super) fn legacy_task_feature_branch_name(task_id: &str) -> Result<String, String> {
     Ok(format!(
         "feature/{}",
         legacy_task_bound_worktree_name(task_id)?
     ))
 }
 
-pub(super) fn task_feature_line_candidates(task_id: &str) -> Result<Vec<String>, String> {
-    let primary = task_feature_line_name(task_id)?;
-    let legacy = legacy_task_feature_line_name(task_id)?;
+pub(super) fn task_feature_branch_candidates(task_id: &str) -> Result<Vec<String>, String> {
+    let primary = task_feature_branch_name(task_id)?;
+    let legacy = legacy_task_feature_branch_name(task_id)?;
     if primary == legacy {
         Ok(vec![primary])
     } else {
@@ -246,7 +246,7 @@ pub(super) fn remove_path_entry(path: &Path) -> Result<(), String> {
     }
 }
 
-pub(super) fn write_snapshot_file(path: &Path, data: &[u8], mode: u32) -> Result<(), String> {
+pub(super) fn write_commit_file(path: &Path, data: &[u8], mode: u32) -> Result<(), String> {
     let is_symlink = mode & 0o170000 == 0o120000;
     match fs::symlink_metadata(path) {
         Ok(metadata) => {
@@ -274,7 +274,7 @@ pub(super) fn write_snapshot_file(path: &Path, data: &[u8], mode: u32) -> Result
         #[cfg(not(unix))]
         {
             let target = std::str::from_utf8(data)
-                .map_err(|error| format!("Invalid Snapshot symlink target: {error}"))?;
+                .map_err(|error| format!("Invalid Commit symlink target: {error}"))?;
             let resolved = path.parent().unwrap_or_else(|| Path::new("")).join(target);
             if resolved.is_dir() {
                 std::os::windows::fs::symlink_dir(target, path)
@@ -435,7 +435,7 @@ pub(super) fn is_seed_state_aligned(
     let Ok(seed_repo) = RepoRuntime::discover_from_path(seed_path) else {
         return false;
     };
-    let Ok(snapshot_rules) = snapshot_rules_state_from_snapshot_id(repo, Some(snapshot_id)) else {
+    let Ok(snapshot_rules) = commit_rules_state_from_commit_id(repo, Some(snapshot_id)) else {
         return false;
     };
     validate_main_seed_baseline(&seed_repo, snapshot_id, snapshot_rules.text.as_deref())
@@ -443,7 +443,11 @@ pub(super) fn is_seed_state_aligned(
         .unwrap_or(false)
 }
 
-pub(super) fn main_seed_content_fingerprint(seed_path: &Path) -> Result<(String, usize), String> {
+pub(super) fn main_seed_content_fingerprint(
+    repo: &RepoRuntime,
+    seed_path: &Path,
+    snapshot_id: &str,
+) -> Result<(String, usize), String> {
     let mut ignore_parts = Vec::new();
     let ignore_path = seed_path.join(".aitignore");
     if ignore_path.is_file() {
@@ -456,10 +460,19 @@ pub(super) fn main_seed_content_fingerprint(seed_path: &Path) -> Result<(String,
     }
     ignore_parts.push("/docs/".to_string());
     let ignore_rules = ignore_parts.join("\n") + "\n";
-    let entries = list_visible_workspace_entries(
+    let store = repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(
+        &repo.workspace_root(),
+    )?;
+    let tracked_paths = store
+        .snapshot_tree_file_rows(Some(snapshot_id))?
+        .into_iter()
+        .map(|row| row.path)
+        .collect::<Vec<_>>();
+    let entries = list_workspace_entries_with_tracked_paths(
         seed_path.to_string_lossy().as_ref(),
         Some(ignore_rules.as_str()),
         None,
+        &tracked_paths,
     )
     .map_err(|err| format!("{err:?}"))?;
     let workspace_root_text = seed_path.to_string_lossy().to_string();
@@ -489,7 +502,7 @@ pub(super) fn main_seed_content_fingerprint(seed_path: &Path) -> Result<(String,
     Ok((format!("{:x}", digest.finalize()), rows.len()))
 }
 
-pub(super) fn main_seed_refresh_baseline_snapshot_id(
+pub(super) fn main_seed_refresh_baseline_commit_id(
     seed_state: &MainSeedState,
     line_name: &str,
 ) -> Option<String> {
@@ -549,7 +562,7 @@ pub(super) fn status_ignore_rules_hash_without_worktree_docs(
     status_ignore_rules_hash(Some(&filtered))
 }
 
-fn snapshot_file_row_json(row: SnapshotFileRow) -> JsonValue {
+fn commit_file_row_json(row: CommitFileRow) -> JsonValue {
     json!({
         "path": row.path,
         "blob_id": row.blob_id,
@@ -559,7 +572,7 @@ fn snapshot_file_row_json(row: SnapshotFileRow) -> JsonValue {
     })
 }
 
-fn read_selected_snapshot_blob_bytes_batch(
+fn read_selected_commit_blob_bytes_batch(
     repo: &RepoRuntime,
     blob_ids: &[String],
 ) -> Result<BTreeMap<String, Vec<u8>>, String> {
@@ -584,7 +597,7 @@ pub fn ensure_status_manifest(repo: &RepoRuntime, snapshot_id: &str) -> Result<J
     let snapshot_id = normalized_text(Some(snapshot_id))
         .ok_or_else(|| "snapshot_id is required to load snapshot status metadata".to_string())?;
     let effective_ignore_rules = effective_ignore_rules_text(repo, None)?;
-    let index = filtered_snapshot_manifest_index(
+    let index = filtered_commit_manifest_index(
         repo,
         Some(snapshot_id.as_str()),
         effective_ignore_rules.as_deref(),
@@ -596,13 +609,13 @@ pub fn ensure_status_manifest(repo: &RepoRuntime, snapshot_id: &str) -> Result<J
     }))
 }
 
-pub(super) struct LocalRepoSnapshotReader<'a> {
-    pub(super) snapshot_store: &'a dyn SnapshotStore,
-    pub(super) tree_read_store: &'a dyn LocalSnapshotTreeReadStore,
+pub(super) struct LocalRepoCommitReader<'a> {
+    pub(super) snapshot_store: &'a dyn CommitStore,
+    pub(super) tree_read_store: &'a dyn LocalCommitTreeReadStore,
     pub(super) tree_pack_store: Option<&'a dyn TreePackStore>,
 }
 
-impl SnapshotReader for LocalRepoSnapshotReader<'_> {
+impl CommitReader for LocalRepoCommitReader<'_> {
     fn read_snapshot_manifest(&self, snapshot_id: &str) -> Result<JsonValue, String> {
         let rows = self
             .tree_read_store
@@ -610,13 +623,13 @@ impl SnapshotReader for LocalRepoSnapshotReader<'_> {
         Ok(JsonValue::Object(JsonMap::from_iter(rows.into_iter().map(
             |row| {
                 let path = row.path.clone();
-                (path, snapshot_file_row_json(row))
+                (path, commit_file_row_json(row))
             },
         ))))
     }
 
     fn read_snapshot_payload(&self, snapshot_id: &str) -> Result<Option<JsonValue>, String> {
-        snapshot_payload_with_snapshot_store(self.snapshot_store, snapshot_id)
+        commit_payload_with_commit_store(self.snapshot_store, snapshot_id)
     }
 
     fn read_tree_payload(&self, tree_id: &str) -> Result<Option<JsonValue>, String> {
@@ -627,20 +640,20 @@ impl SnapshotReader for LocalRepoSnapshotReader<'_> {
     }
 }
 
-pub(super) fn snapshot_payload_with_snapshot_store<S>(
+pub(super) fn commit_payload_with_commit_store<S>(
     snapshot_store: &S,
     snapshot_id: &str,
 ) -> Result<Option<JsonValue>, String>
 where
-    S: SnapshotStore + ?Sized,
+    S: CommitStore + ?Sized,
 {
-    let Some(snapshot) = snapshot_by_id_with_snapshot_store(snapshot_store, snapshot_id)? else {
+    let Some(snapshot) = commit_by_id_with_commit_store(snapshot_store, snapshot_id)? else {
         return Ok(None);
     };
-    Ok(Some(snapshot_payload_json(&snapshot)))
+    Ok(Some(commit_payload_json(&snapshot)))
 }
 
-fn snapshot_payload_json(snapshot: &SnapshotRecord) -> JsonValue {
+fn commit_payload_json(snapshot: &CommitRecord) -> JsonValue {
     json!({
         "snapshot_id": &snapshot.snapshot_id,
         "parent_snapshot_id": &snapshot.parent_snapshot_id,
@@ -653,7 +666,7 @@ fn snapshot_payload_json(snapshot: &SnapshotRecord) -> JsonValue {
 }
 
 pub(super) struct LocalRepoBlobReader<'a> {
-    pub(super) blob_store: &'a dyn LocalSnapshotBlobReadStore,
+    pub(super) blob_store: &'a dyn LocalCommitBlobReadStore,
 }
 
 impl BlobReader for LocalRepoBlobReader<'_> {
@@ -662,18 +675,27 @@ impl BlobReader for LocalRepoBlobReader<'_> {
     }
 }
 
-pub(super) fn snapshot_row_path(row: &JsonValue) -> Option<String> {
-    row.get("path")
-        .and_then(JsonValue::as_str)
-        .and_then(|value| normalized_text(Some(value)))
+pub(super) fn commit_row_path(row: &JsonValue) -> Option<String> {
+    file_path_field(row, "path")
 }
 
-pub(super) fn snapshot_row_visible(
+pub(super) fn file_path_field(row: &JsonValue, key: &str) -> Option<String> {
+    row.get(key)
+        .and_then(JsonValue::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+pub(super) fn required_file_path_field(row: &JsonValue, key: &str) -> Result<String, String> {
+    file_path_field(row, key).ok_or_else(|| format!("{key} must be a non-empty file path"))
+}
+
+pub(super) fn commit_row_visible(
     repo: &RepoRuntime,
     row: &JsonValue,
-    ignore_matcher: Option<&WorkspaceIgnoreMatcher>,
+    _ignore_matcher: Option<&WorkspaceIgnoreMatcher>,
 ) -> Result<bool, String> {
-    let Some(path) = snapshot_row_path(row) else {
+    let Some(path) = commit_row_path(row) else {
         return Ok(false);
     };
     let workspace_root = repo.workspace_root();
@@ -681,15 +703,9 @@ pub(super) fn snapshot_row_visible(
     if path_is_projected_out_for_workspace(&workspace_root_text, &path, repo.is_worktree()) {
         return Ok(false);
     }
-    if ignore_matcher
-        .map(|matcher| workspace_relative_path_is_ignored_with_matcher(&path, matcher))
-        .unwrap_or(false)
-    {
-        return Ok(false);
-    }
     if path == WORKTREE_CARGO_CONFIG_RELATIVE_PATH {
         if let Some(blob_id) = file_map_row_blob_id(row) {
-            let contents = read_snapshot_blob_text(repo, &blob_id)?;
+            let contents = read_commit_blob_text(repo, &blob_id)?;
             if repo.is_worktree()
                 && (matches_source_worktree_cargo_config_text(contents.as_str())
                     || matches_generated_worktree_cargo_config_text(
@@ -704,12 +720,12 @@ pub(super) fn snapshot_row_visible(
     Ok(true)
 }
 
-pub(super) fn snapshot_file_row_visible(
+pub(super) fn commit_file_row_visible(
     repo: &RepoRuntime,
-    row: &SnapshotFileRow,
+    row: &CommitFileRow,
     ignore_matcher: Option<&WorkspaceIgnoreMatcher>,
 ) -> Result<bool, String> {
-    snapshot_entry_visible_for_workspace(
+    commit_entry_visible_for_workspace(
         repo,
         &repo.workspace_root(),
         repo.is_worktree(),
@@ -719,26 +735,20 @@ pub(super) fn snapshot_file_row_visible(
     )
 }
 
-pub(super) fn snapshot_entry_visible_for_workspace(
+pub(super) fn commit_entry_visible_for_workspace(
     repo: &RepoRuntime,
     workspace_root: &Path,
     is_worktree: bool,
     path: &str,
     blob_id: &str,
-    ignore_matcher: Option<&WorkspaceIgnoreMatcher>,
+    _ignore_matcher: Option<&WorkspaceIgnoreMatcher>,
 ) -> Result<bool, String> {
     let workspace_root_text = workspace_root.to_string_lossy().to_string();
     if path_is_projected_out_for_workspace(&workspace_root_text, path, is_worktree) {
         return Ok(false);
     }
-    if ignore_matcher
-        .map(|matcher| workspace_relative_path_is_ignored_with_matcher(path, matcher))
-        .unwrap_or(false)
-    {
-        return Ok(false);
-    }
     if path == WORKTREE_CARGO_CONFIG_RELATIVE_PATH {
-        let contents = read_snapshot_blob_text(repo, blob_id)?;
+        let contents = read_commit_blob_text(repo, blob_id)?;
         if is_worktree
             && (matches_source_worktree_cargo_config_text(contents.as_str())
                 || matches_generated_worktree_cargo_config_text(workspace_root, contents.as_str()))
@@ -749,12 +759,12 @@ pub(super) fn snapshot_entry_visible_for_workspace(
     Ok(true)
 }
 
-pub(super) fn filtered_snapshot_manifest_index(
+pub(super) fn filtered_commit_manifest_index(
     repo: &RepoRuntime,
     snapshot_id: Option<&str>,
     ignore_rules_text: Option<&str>,
-) -> Result<SnapshotTreeManifestIndex, String> {
-    filtered_snapshot_manifest_index_for_workspace(
+) -> Result<CommitTreeManifestIndex, String> {
+    filtered_commit_manifest_index_for_workspace(
         repo,
         &repo.workspace_root(),
         repo.is_worktree(),
@@ -763,19 +773,19 @@ pub(super) fn filtered_snapshot_manifest_index(
     )
 }
 
-pub(super) fn filtered_snapshot_manifest_index_for_workspace(
+pub(super) fn filtered_commit_manifest_index_for_workspace(
     repo: &RepoRuntime,
     workspace_root: &Path,
     is_worktree: bool,
     snapshot_id: Option<&str>,
     ignore_rules_text: Option<&str>,
-) -> Result<SnapshotTreeManifestIndex, String> {
+) -> Result<CommitTreeManifestIndex, String> {
     let ignore_matcher = ignore_rules_text.map(parse_workspace_ignore_matcher);
     let repo_workspace_root = repo.workspace_root();
     let store = repo
         .local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&repo_workspace_root)?;
     let mut index =
-        SnapshotTreeManifestIndex::from_file_rows(store.snapshot_tree_file_rows(snapshot_id)?)?;
+        CommitTreeManifestIndex::from_file_rows(store.snapshot_tree_file_rows(snapshot_id)?)?;
     let rows = std::mem::take(&mut index.rows);
     index.rows = rows
         .into_iter()
@@ -783,7 +793,7 @@ pub(super) fn filtered_snapshot_manifest_index_for_workspace(
             let visible = (|| {
                 let path = index.row_path(&row)?;
                 let blob_id = index.row_blob_id(&row)?;
-                snapshot_entry_visible_for_workspace(
+                commit_entry_visible_for_workspace(
                     repo,
                     workspace_root,
                     is_worktree,
@@ -802,12 +812,12 @@ pub(super) fn filtered_snapshot_manifest_index_for_workspace(
     Ok(index)
 }
 
-pub(super) fn filtered_snapshot_path_file_rows(
+pub(super) fn filtered_commit_path_file_rows(
     repo: &RepoRuntime,
     snapshot_id: Option<&str>,
     paths: &[String],
     ignore_rules_text: Option<&str>,
-) -> Result<BTreeMap<String, SnapshotFileRow>, String> {
+) -> Result<BTreeMap<String, CommitFileRow>, String> {
     let Some(snapshot_id) = snapshot_id.and_then(|value| normalized_text(Some(value))) else {
         return Ok(BTreeMap::new());
     };
@@ -817,27 +827,27 @@ pub(super) fn filtered_snapshot_path_file_rows(
         repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&workspace_root)?;
     let mut rows = BTreeMap::new();
     for (path, row) in store.snapshot_tree_path_file_rows(&snapshot_id, paths)? {
-        if snapshot_file_row_visible(repo, &row, ignore_matcher.as_ref())? {
+        if commit_file_row_visible(repo, &row, ignore_matcher.as_ref())? {
             rows.insert(path, row);
         }
     }
     Ok(rows)
 }
 
-pub(super) fn filtered_snapshot_path_manifest_index(
+pub(super) fn filtered_commit_path_manifest_index(
     repo: &RepoRuntime,
     snapshot_id: Option<&str>,
     paths: &[String],
     ignore_rules_text: Option<&str>,
-) -> Result<SnapshotTreeManifestIndex, String> {
-    SnapshotTreeManifestIndex::from_file_rows(
-        filtered_snapshot_path_file_rows(repo, snapshot_id, paths, ignore_rules_text)?
+) -> Result<CommitTreeManifestIndex, String> {
+    CommitTreeManifestIndex::from_file_rows(
+        filtered_commit_path_file_rows(repo, snapshot_id, paths, ignore_rules_text)?
             .into_values()
             .collect(),
     )
 }
 
-pub(super) fn filtered_snapshot_rows_json(
+pub(super) fn filtered_commit_rows_json(
     repo: &RepoRuntime,
     snapshot_id: Option<&str>,
     ignore_rules_text: Option<&str>,
@@ -850,16 +860,16 @@ pub(super) fn filtered_snapshot_rows_json(
     for row in store
         .snapshot_tree_file_rows(snapshot_id)?
         .into_iter()
-        .map(snapshot_file_row_json)
+        .map(commit_file_row_json)
     {
-        if snapshot_row_visible(repo, &row, ignore_matcher.as_ref())? {
+        if commit_row_visible(repo, &row, ignore_matcher.as_ref())? {
             rows.push(row);
         }
     }
     Ok(rows)
 }
 
-pub(super) fn filtered_snapshot_path_rows(
+pub(super) fn filtered_commit_path_rows(
     repo: &RepoRuntime,
     snapshot_id: Option<&str>,
     paths: &[String],
@@ -874,14 +884,14 @@ pub(super) fn filtered_snapshot_path_rows(
         repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&workspace_root)?;
     let mut rows = BTreeMap::new();
     for (path, row) in store.snapshot_tree_path_rows(&snapshot_id, paths)? {
-        if snapshot_row_visible(repo, &row, ignore_matcher.as_ref())? {
+        if commit_row_visible(repo, &row, ignore_matcher.as_ref())? {
             rows.insert(path, row);
         }
     }
     Ok(rows)
 }
 
-pub(super) fn snapshot_rules_state_from_snapshot_id(
+pub(super) fn commit_rules_state_from_commit_id(
     repo: &RepoRuntime,
     snapshot_id: Option<&str>,
 ) -> Result<SnapshotRulesState, String> {
@@ -897,7 +907,7 @@ pub(super) fn snapshot_rules_state_from_snapshot_id(
     let blob_id = file_map_row_blob_id(&row);
     let text = blob_id
         .as_ref()
-        .map(|blob_id| read_snapshot_blob_text(repo, blob_id))
+        .map(|blob_id| read_commit_blob_text(repo, blob_id))
         .transpose()?;
     Ok(SnapshotRulesState { blob_id, text })
 }
@@ -925,15 +935,15 @@ pub(super) fn validate_main_seed_cargo_projection(
     let Some(row) =
         store.snapshot_tree_path_row(baseline_snapshot_id, WORKTREE_CARGO_CONFIG_RELATIVE_PATH)?
     else {
-        return Err("Snapshot has no source Cargo configuration.".to_string());
+        return Err("Commit has no source Cargo configuration.".to_string());
     };
     let Some(blob_id) = file_map_row_blob_id(&row) else {
-        return Err("Snapshot Cargo configuration has no Blob identity.".to_string());
+        return Err("Commit Cargo configuration has no Blob identity.".to_string());
     };
-    let source = read_snapshot_blob_text(seed_repo, &blob_id)?;
+    let source = read_commit_blob_text(seed_repo, &blob_id)?;
     let Some(expected) = upgrade_generated_worktree_cargo_config_text(&workspace_root, &source)
     else {
-        return Err("Snapshot Cargo configuration is not a projectable source policy.".to_string());
+        return Err("Commit Cargo configuration is not a projectable source policy.".to_string());
     };
     let actual = fs::read_to_string(&cargo_config_path).map_err(|err| err.to_string())?;
     if upgrade_generated_worktree_cargo_config_text(&workspace_root, &actual).as_deref()
@@ -966,7 +976,7 @@ pub(super) fn validate_main_seed_baseline(
     let effective_ignore_rules = effective_ignore_rules_text(seed_repo, snapshot_rules_text)?;
     let ignore_rules_hash =
         status_manifest_ignore_rules_hash(seed_repo, effective_ignore_rules.as_deref());
-    let baseline_manifest = filtered_snapshot_manifest_index(
+    let baseline_manifest = filtered_commit_manifest_index(
         seed_repo,
         Some(baseline_snapshot_id),
         effective_ignore_rules.as_deref(),
@@ -1012,7 +1022,7 @@ pub(super) fn validate_main_seed_baseline(
     })
 }
 
-pub(super) fn materialize_main_seed_snapshot(
+pub(super) fn materialize_main_seed_commit(
     seed_repo: &RepoRuntime,
     target_snapshot_id: &str,
     baseline_snapshot_id: Option<&str>,
@@ -1029,8 +1039,8 @@ pub(super) fn materialize_main_seed_snapshot(
     let mut baseline_integrity_reset = false;
     let mut baseline_integrity_changed_count = 0_usize;
     let mut baseline_validation_elapsed = 0.0;
-    let target_manifest: SnapshotTreeManifestIndex;
-    let target_write_rows: BTreeMap<u32, SnapshotTreeManifestRow>;
+    let target_manifest: CommitTreeManifestIndex;
+    let target_write_rows: BTreeMap<u32, CommitTreeManifestRow>;
     let visible_row_count_strategy: String;
 
     let effective_baseline_snapshot_id = if let Some(baseline_snapshot_id) = baseline_snapshot_id {
@@ -1056,7 +1066,7 @@ pub(super) fn materialize_main_seed_snapshot(
     if effective_baseline_snapshot_id.is_none() {
         let target_rows_started = Instant::now();
         let mut rows = BTreeMap::new();
-        target_manifest = filtered_snapshot_manifest_index(
+        target_manifest = filtered_commit_manifest_index(
             seed_repo,
             Some(target_snapshot_id),
             snapshot_rules_state.text.as_deref(),
@@ -1076,7 +1086,7 @@ pub(super) fn materialize_main_seed_snapshot(
         };
     } else {
         let delta_started = Instant::now();
-        let (_affected_paths, delta_status_by_path) = filtered_snapshot_tree_delta(
+        let (_affected_paths, delta_status_by_path) = filtered_commit_tree_delta(
             seed_repo,
             effective_baseline_snapshot_id,
             Some(target_snapshot_id),
@@ -1108,7 +1118,7 @@ pub(super) fn materialize_main_seed_snapshot(
         visible_row_count_strategy = "baseline_delta_with_post_apply_fingerprint".to_string();
         target_rows_elapsed = 0.0;
         let target_row_lookup_started = Instant::now();
-        target_manifest = filtered_snapshot_path_manifest_index(
+        target_manifest = filtered_commit_path_manifest_index(
             seed_repo,
             Some(target_snapshot_id),
             &write_paths,
@@ -1116,7 +1126,7 @@ pub(super) fn materialize_main_seed_snapshot(
         )?;
         for rel in &write_paths {
             if !target_manifest.path_id_by_path.contains_key(rel.as_str()) {
-                return Err(format!("Snapshot row is missing `{rel}`."));
+                return Err(format!("Commit row is missing `{rel}`."));
             }
         }
         target_write_rows = target_manifest
@@ -1143,16 +1153,16 @@ pub(super) fn materialize_main_seed_snapshot(
         let path_id = *target_manifest
             .path_id_by_path
             .get(rel.as_str())
-            .ok_or_else(|| format!("Snapshot row is missing `{rel}`."))?;
+            .ok_or_else(|| format!("Commit row is missing `{rel}`."))?;
         let target_row = target_write_rows
             .get(&path_id)
-            .ok_or_else(|| format!("Snapshot row is missing `{rel}`."))?;
+            .ok_or_else(|| format!("Commit row is missing `{rel}`."))?;
         let blob_id = target_manifest.row_blob_id(target_row)?;
         blob_ids.insert(blob_id.to_string());
     }
     let blob_plan_elapsed = elapsed_ms(blob_plan_started);
     let blob_read_started = Instant::now();
-    let blob_bytes_by_id = read_selected_snapshot_blob_bytes_batch(
+    let blob_bytes_by_id = read_selected_commit_blob_bytes_batch(
         seed_repo,
         &blob_ids.into_iter().collect::<Vec<_>>(),
     )?;
@@ -1163,10 +1173,10 @@ pub(super) fn materialize_main_seed_snapshot(
         let path_id = *target_manifest
             .path_id_by_path
             .get(rel.as_str())
-            .ok_or_else(|| format!("Snapshot row is missing `{rel}`."))?;
+            .ok_or_else(|| format!("Commit row is missing `{rel}`."))?;
         let target_row = target_write_rows
             .get(&path_id)
-            .ok_or_else(|| format!("Snapshot row is missing `{rel}`."))?;
+            .ok_or_else(|| format!("Commit row is missing `{rel}`."))?;
         let blob_id = target_manifest.row_blob_id(target_row)?;
         let abs_path = workspace_root.join(&rel);
         if path_exists_or_directory_link(&abs_path) {
@@ -1179,11 +1189,12 @@ pub(super) fn materialize_main_seed_snapshot(
             .get(blob_id)
             .ok_or_else(|| format!("Blob payload missing for `{blob_id}`."))?;
         let mode = parse_mode_bits(Some(target_row.mode.as_str()))?;
-        write_snapshot_file(&abs_path, data, readonly_file_mode(mode))?;
+        write_commit_file(&abs_path, data, readonly_file_mode(mode))?;
     }
     let write_apply_elapsed = elapsed_ms(write_apply_started);
     let fingerprint_started = Instant::now();
-    let (content_fingerprint, content_row_count) = main_seed_content_fingerprint(&workspace_root)?;
+    let (content_fingerprint, content_row_count) =
+        main_seed_content_fingerprint(seed_repo, &workspace_root, target_snapshot_id)?;
     let fingerprint_elapsed = elapsed_ms(fingerprint_started);
     let unchanged_count = content_row_count.saturating_sub(write_paths.len());
 
@@ -1769,7 +1780,7 @@ pub(super) struct WorkspaceFileState {
 
 #[derive(Clone, Debug)]
 pub(super) struct StatusBaselineManifest {
-    pub(super) index: SnapshotTreeManifestIndex,
+    pub(super) index: CommitTreeManifestIndex,
     pub(super) source: String,
     pub(super) manifest_path: Option<PathBuf>,
     pub(super) root_tree_id: Option<String>,

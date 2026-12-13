@@ -64,7 +64,7 @@ fn capture(
             },
         )
         .unwrap();
-    store.record_snapshot_capture_in_write(&mut tx, &json!({"contract":"ait.snapshot_capture_binding.v2",
+    store.record_commit_capture_in_write(&mut tx, &json!({"contract":"ait.snapshot_capture_binding.v2",
         "repository_index":0,"snapshot_id":id,"task_id":TASK,"change_ref":change,"line_name":"feature/rcpt-0001"}), false, 1).unwrap();
     tx.commit().unwrap();
     index
@@ -117,10 +117,7 @@ fn request(id: &str, revision: &str) -> JsonValue {
 #[test]
 fn snapshot_workflow_owner_joins_fixed_links_and_preserves_task_only_null() {
     let (db, store, line) = fixture("snapshot-owner-readback");
-    assert_eq!(
-        store.snapshot_workflow_owner(BASE).unwrap(),
-        JsonValue::Null
-    );
+    assert_eq!(store.commit_workflow_owner(BASE).unwrap(), JsonValue::Null);
     let change = store
         .create_change(
             "repo",
@@ -138,14 +135,14 @@ fn snapshot_workflow_owner_joins_fixed_links_and_preserves_task_only_null() {
         change["change_ref"].as_str(),
     );
     assert_eq!(
-        store.snapshot_workflow_owner(FIRST).unwrap(),
+        store.commit_workflow_owner(FIRST).unwrap(),
         json!({"task_id":TASK,"change_ref":null})
     );
     assert_eq!(
-        store.snapshot_workflow_owner(SECOND).unwrap(),
+        store.commit_workflow_owner(SECOND).unwrap(),
         json!({"task_id":TASK,"change_ref":change["change_ref"]})
     );
-    assert!(store.snapshot_workflow_owner("SNP-00000000FFFF").is_err());
+    assert!(store.commit_workflow_owner("SNP-00000000FFFF").is_err());
 }
 
 #[test]
@@ -170,7 +167,7 @@ fn snapshot_workflow_owner_rejects_ambiguous_fixed_ownership() {
     .unwrap();
     tx.commit().unwrap();
     assert!(store
-        .snapshot_workflow_owner(FIRST)
+        .commit_workflow_owner(FIRST)
         .unwrap_err()
         .contains("duplicate"));
 }
@@ -296,7 +293,7 @@ fn zero_change_capture_finish_and_retry_read_the_original_real_receipt() {
     assert!(queue["reviewer_inbox"]["items"][0]["change_ref"].is_null());
     let mut payload = request("RCPT-0001/P-01", FIRST);
     payload["actor_key_index"] = json!(1);
-    let first = store.submit_task_land(TASK, &payload).unwrap();
+    let first = store.submit_task_finish(TASK, &payload).unwrap();
     assert_eq!(first["status"], "succeeded");
     assert!(first["change"].is_null());
     assert_eq!(first["land"]["submission_id"], "RCPT-0001/L-01");
@@ -309,7 +306,7 @@ fn zero_change_capture_finish_and_retry_read_the_original_real_receipt() {
         .set_line_head("main", 3, 9)
         .unwrap();
     payload["actor_key_index"] = json!(0);
-    let retried = store.submit_task_land(TASK, &payload).unwrap();
+    let retried = store.submit_task_finish(TASK, &payload).unwrap();
     assert_eq!(retried["replayed"], true);
     assert_eq!(retried["land"], first["land"]);
     assert_eq!(retried["landed_snapshot_id"], FIRST);
@@ -346,7 +343,7 @@ fn zero_change_capture_finish_and_retry_read_the_original_real_receipt() {
         .join("snapshot_link_payload.bin")
         .exists());
     assert!(store
-        .submit_task_land(TASK, &request("RCPT-0001/P-01", SECOND))
+        .submit_task_finish(TASK, &request("RCPT-0001/P-01", SECOND))
         .unwrap_err()
         .contains("MISMATCH"));
     validate_frozen_server_workflow_v0(&db).unwrap();
@@ -360,7 +357,7 @@ fn a_new_candidate_stops_old_finish_and_select_is_read_only() {
     publish(&store, TASK, FIRST);
     ready(&store, "RCPT-0001/P-01");
     let error = store
-        .submit_task_land_after_prepare_for_test(TASK, &request("RCPT-0001/P-01", FIRST), || {
+        .submit_task_finish_after_prepare_for_test(TASK, &request("RCPT-0001/P-01", FIRST), || {
             publish(&store, TASK, SECOND);
             Ok(())
         })
@@ -374,7 +371,7 @@ fn a_new_candidate_stops_old_finish_and_select_is_read_only() {
     );
     drop(read);
     assert!(store
-        .submit_task_land(TASK, &request("RCPT-0001/P-02", SECOND))
+        .submit_task_finish(TASK, &request("RCPT-0001/P-02", SECOND))
         .unwrap_err()
         .contains("NOT_READY"));
     let task_before = fs::read(db.authority_root().as_path().join("task.bin")).unwrap();
@@ -404,7 +401,7 @@ fn a_new_candidate_stops_old_finish_and_select_is_read_only() {
     );
     ready(&store, "RCPT-0001/P-02");
     store
-        .submit_task_land(TASK, &request("RCPT-0001/P-02", SECOND))
+        .submit_task_finish(TASK, &request("RCPT-0001/P-02", SECOND))
         .unwrap();
     validate_frozen_server_workflow_v0(&db).unwrap();
 }
@@ -433,7 +430,7 @@ fn explicit_revision_preserves_initial_ownership_and_uses_task_scoped_ordinals()
     assert!(store.get_patchset(None, "RCPT-0001/C-01/P-01").is_err());
     ready(&store, "RCPT-0001/C-01/P-02");
     let result = store
-        .submit_task_land(TASK, &request("RCPT-0001/C-01/P-02", SECOND))
+        .submit_task_finish(TASK, &request("RCPT-0001/C-01/P-02", SECOND))
         .unwrap();
     assert_eq!(result["change_ref"], "RCPT-0001/C-01");
     let read = BinaryDbReadTxn::new(&db);
@@ -492,7 +489,7 @@ fn old_contracts_and_non_change_capture_references_fail_without_effects() {
     let request = json!({"contract":"ait.snapshot_capture_binding.v2","repository_index":0,
         "snapshot_id":FIRST,"task_id":TASK,"change_ref":TASK,"line_name":"feature/rcpt-0001"});
     assert!(store
-        .record_snapshot_capture_in_write(&mut tx, &request, false, 1)
+        .record_commit_capture_in_write(&mut tx, &request, false, 1)
         .is_err());
     drop(tx);
     assert_eq!(

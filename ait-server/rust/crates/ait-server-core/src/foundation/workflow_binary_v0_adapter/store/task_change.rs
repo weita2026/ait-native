@@ -277,11 +277,11 @@ where
     {
         let operation = "ServerWorkflowChangeStore::append_change_in_write";
         let title = Self::required_text(payload, "title")?;
-        let base_line = Self::required_text(payload, "base_line")?;
+        let base_branch = Self::required_text(payload, "base_line")?;
         if payload_sync_boundary != PayloadSyncBoundary::PackageMaterialization
             && self.task_prefix.starts_with('R')
         {
-            crate::foundation::workflow_package::require_ordinary_remote_line(&base_line)?;
+            crate::foundation::workflow_package::require_ordinary_remote_branch(&base_branch)?;
         }
         let explicit_id = Self::optional_text(payload, "change_id");
         let title_bytes = WorkflowBinaryV0Codec::encode_single_text_payload(&title, "Change title")
@@ -310,14 +310,14 @@ where
                 ));
             }
         }
-        let line_store =
+        let branch_store =
             ServerBinaryDbLineStore::<D, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(self.db.clone());
-        let (line_index, line) = line_store
-            .line_by_name_in_write(tx, &base_line)
+        let (branch_index, branch) = branch_store
+            .line_by_name_in_write(tx, &base_branch)
             .map_err(|error| Self::error(operation, error))?
-            .ok_or_else(|| format!("Unknown canonical base Line: {base_line}"))?;
+            .ok_or_else(|| format!("Unknown canonical base Branch: {base_branch}"))?;
         let mut fork_snapshot_index_plus1 =
-            historical_fork_snapshot_index_plus1.unwrap_or(line.head_snapshot_index_plus1);
+            historical_fork_snapshot_index_plus1.unwrap_or(branch.head_snapshot_index_plus1);
         let requested_fork = Self::optional_text(payload, "fork_snapshot_id");
         let current_candidate = if historical_fork_snapshot_index_plus1.is_none()
             && (requested_fork.is_some()
@@ -332,18 +332,18 @@ where
             let requested_fork = requested_fork
                 .as_deref()
                 .ok_or("Explicit revision fork must name the exact current Task candidate")?;
-            if self.content_snapshot_id(tx, candidate.revision_snapshot_index)? != requested_fork {
+            if self.content_commit_id(tx, candidate.revision_snapshot_index)? != requested_fork {
                 return Err(
                     "Explicit revision fork differs from the exact current Task candidate".into(),
                 );
             }
             let binding = self
                 .capture_binding_with_access(tx, candidate.revision_snapshot_index)?
-                .ok_or("Explicit revision fork lacks durable numeric Snapshot ownership")?;
+                .ok_or("Explicit revision fork lacks durable numeric Commit ownership")?;
             if binding["task_id"].as_str() != Some(task_id) {
                 return Err("Explicit revision fork belongs to another Task".into());
             }
-            if line.head_snapshot_index() != Some(candidate.base_snapshot_index) {
+            if branch.head_snapshot_index() != Some(candidate.base_snapshot_index) {
                 return Err(
                     "STALE_TARGET_LINE: target no longer equals the exact candidate base".into(),
                 );
@@ -395,9 +395,9 @@ where
             created_at_s: now,
             updated_at_s: now,
             fetched_at_s: now,
-            base_line_index_plus1: line_index
+            base_line_index_plus1: branch_index
                 .checked_add(1)
-                .ok_or_else(|| "base Line index plus-one overflow".to_string())?,
+                .ok_or_else(|| "base Branch index plus-one overflow".to_string())?,
             archived_at_s: 0,
         };
         let raw = WorkflowBinaryV0Codec::encode_change(record)
@@ -525,7 +525,7 @@ where
         }
         if record.is_terminal() {
             return Err(format!(
-                "Task {} is already terminal and cannot be completed by Task Land",
+                "Task {} is already terminal and cannot be completed by Task Finish",
                 self.task_id(task_index)
             ));
         }
@@ -802,7 +802,7 @@ where
         &self,
         repo_name: &str,
         task_ref: &str,
-        target_line: &str,
+        target_branch: &str,
     ) -> Result<JsonValue, String> {
         self.repo_scope("ServerWorkflowTaskStore::read_task_audit", repo_name)?;
         let read = BinaryDbReadTxn::new(&self.db);
@@ -827,18 +827,18 @@ where
             }
             cursor = change.previous_change_index_plus1.checked_sub(1);
         }
-        let landed = changes
+        let finished = changes
             .iter()
             .filter(|change| change["status"] == "landed")
             .count();
-        let open = changes.len() - landed;
+        let open = changes.len() - finished;
         let receipt = self.task_successful_receipt(&read, task_index)?;
         let current = self.current_task_patchset(&read, task_index)?;
         let current_value = current
             .map(|(index, _)| self.patchset_at_with_diff_stats(&read, index, JsonValue::Null))
             .transpose()?;
-        let land = receipt
-            .map(|(index, _)| self.land_at(&read, index))
+        let finish = receipt
+            .map(|(index, _)| self.finish_at(&read, index))
             .transpose()?;
         let verdict = match task["status"].as_str() {
             Some("completed") if receipt.is_some() => "task_completed",
@@ -854,33 +854,33 @@ where
             _ if current.is_none() => "no_patchsets",
             _ => "in_progress",
         };
-        let lines =
+        let branches =
             ServerBinaryDbLineStore::<D, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(self.db.clone());
-        let target_head = lines
-            .line_by_name(&read, target_line)
-            .map_err(|error| Self::error("Task audit target Line", error))?
-            .and_then(|(_, line)| line.head_snapshot_index())
+        let target_head = branches
+            .line_by_name(&read, target_branch)
+            .map_err(|error| Self::error("Task audit target Branch", error))?
+            .and_then(|(_, branch)| branch.head_snapshot_index())
             .map(|index| {
                 ServerBinaryDbSnapshotStore::<D, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(
                     self.db.clone(),
                 )
                 .snapshot_id_at(&read, index)
-                .map_err(|error| Self::error("Task audit target Snapshot", error))
+                .map_err(|error| Self::error("Task audit target Commit", error))
             })
             .transpose()?;
         Ok(json!({
             "repo_name": repo_name,
             "task_id": task_ref,
             "task": task,
-            "target_line": target_line,
+            "target_line": target_branch,
             "target_line_head": target_head,
             "changes": changes,
             "current_patchset": current_value,
-            "land": land,
+            "land": finish,
             "summary": {
                 "verdict": verdict,
-                "total_changes": landed + open,
-                "landed_changes": landed,
+                "total_changes": finished + open,
+                "landed_changes": finished,
                 "open_changes": open,
             },
             "verdict": { "code": verdict, "status": verdict },
@@ -928,9 +928,9 @@ where
         let count = read
             .record_count(WorkflowBinaryV0Codec::change_file())
             .map_err(|error| Self::error("ServerWorkflowChangeStore::list_changes", error))?;
-        let latest_succeeded_lands = self.latest_succeeded_lands(
+        let latest_succeeded_finishes = self.latest_succeeded_finishes(
             &read,
-            "ait.server.workflow_v0.list_changes.latest_succeeded_lands",
+            "ait.server.workflow_v0.list_changes.latest_succeeded_finishes",
         )?;
         let mut rows = Vec::new();
         for index in 0..count {
@@ -943,7 +943,7 @@ where
                         &read,
                         index,
                         Some(
-                            latest_succeeded_lands
+                            latest_succeeded_finishes
                                 .get(&record.task_index)
                                 .copied()
                                 .filter(|(_, receipt)| {
@@ -972,21 +972,20 @@ where
         let payload = Self::required_object(payload, "change close payload")?;
         self.request_actor(payload)?;
         let status = Self::required_text(payload, "status")?;
-        let (canceled, superseded) =
-            match status.as_str() {
-                "archived" => (false, false),
-                "abandoned" | "canceled" | "cancelled" => (true, false),
-                "superseded" => (false, true),
-                "landed" => return Err(
-                    "Binary DB v0 landed Change state is derived from successful Land authority"
-                        .to_string(),
-                ),
-                _ => {
-                    return Err(format!(
-                        "unsupported Binary DB v0 Change close status {status:?}"
-                    ))
-                }
-            };
+        let (canceled, superseded) = match status.as_str() {
+            "archived" => (false, false),
+            "abandoned" | "canceled" | "cancelled" => (true, false),
+            "superseded" => (false, true),
+            "landed" => return Err(
+                "Binary DB v0 finished Change state is derived from successful Finish authority"
+                    .to_string(),
+            ),
+            _ => {
+                return Err(format!(
+                    "unsupported Binary DB v0 Change close status {status:?}"
+                ))
+            }
+        };
         let now = Self::now_s()?;
         let mut tx =
             BinaryDbWriteTxn::begin_serving(&self.db, BinaryDbCommandScope::ServerWorkflow)
@@ -1005,7 +1004,7 @@ where
             return self.change_at(&read, index);
         }
         if record.lifecycle() == CHANGE_LIFECYCLE_LANDED {
-            return Err(format!("Change {change_id} is already landed"));
+            return Err(format!("Change {change_id} is already finished"));
         }
         record.change_meta =
             (record.change_meta & !CHANGE_META_LIFECYCLE_MASK) | CHANGE_LIFECYCLE_ARCHIVED;

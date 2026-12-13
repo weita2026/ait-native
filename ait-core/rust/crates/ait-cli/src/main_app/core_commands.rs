@@ -429,8 +429,8 @@ fn run_blame(repo: RepoRuntime, args: BlameArgs) -> Result<(), String> {
                 line: args.line,
                 start_line: args.start_line,
                 end_line: args.end_line,
-                snapshot_id: args.snapshot_id,
-                via_parent_snapshot_id: args.via_parent_snapshot_id,
+                snapshot_id: args.commit_id,
+                via_parent_snapshot_id: args.via_parent_commit_id,
                 patchset_id: args.patchset_id,
                 remote_name: args.remote_name,
                 plan_id: args.plan_id,
@@ -447,66 +447,64 @@ fn run_blame(repo: RepoRuntime, args: BlameArgs) -> Result<(), String> {
     Ok(())
 }
 
-fn run_line(repo: RepoRuntime, command: LineCommand) -> Result<ExitCode, String> {
+fn run_branch(repo: RepoRuntime, command: BranchCommand) -> Result<ExitCode, String> {
     if branch_json_requested(&command) {
         return run_branch_json(&repo, command);
     }
     match command {
-        LineCommand::List(args) => {
+        BranchCommand::List(args) => {
             crate::cli_result::retain_completion(crate::cli_result::cli_branch_list(
                 &repo.root,
                 crate::cli_result::requests::BranchListRequest {
-                    all: args.include_all, archived: args.archived, remote_name: args.remote,
+                    all: args.include_all,
+                    archived: args.archived,
+                    remote_name: args.remote,
                 },
             ));
         }
-        LineCommand::Create(args) => {
-            let payload = line_create(
-                &repo,
-                &args.name,
-                args.from_snapshot.as_deref(),
-                args.switch,
-            )?;
+        BranchCommand::Create(args) => {
+            let payload =
+                branch_create(&repo, &args.name, args.from_commit.as_deref(), args.switch)?;
             {
                 print_json(&payload)?;
             }
         }
-        LineCommand::Switch(args) => {
-            let payload = line_switch(&repo, &args.name, args.restore, args.force)?;
+        BranchCommand::Switch(args) => {
+            let payload = branch_switch(&repo, &args.name, args.restore, args.force)?;
             {
                 print_json(&payload)?;
             }
         }
-        LineCommand::Show(args) => {
+        BranchCommand::Show(args) => {
             let payload = if args.remote.is_some() {
-                line_show_remote(&repo, args.name.as_deref(), args.remote.as_deref())?
+                branch_show_remote(&repo, args.name.as_deref(), args.remote.as_deref())?
             } else {
-                line_show(&repo, args.name.as_deref())?
+                branch_show(&repo, args.name.as_deref())?
             };
             {
                 print_json(&payload)?;
             }
         }
-        LineCommand::Archive(args) => {
-            let payload = line_archive(&repo, &args.name, args.remote.as_deref())?;
+        BranchCommand::Archive(args) => {
+            let payload = branch_archive(&repo, &args.name, args.remote.as_deref())?;
             {
                 print_json(&payload)?;
             }
         }
-        LineCommand::Rename(args) => {
-            let payload = line_rename(&repo, &args.old, &args.new, args.remote.as_deref())?;
+        BranchCommand::Rename(args) => {
+            let payload = branch_rename(&repo, &args.old, &args.new, args.remote.as_deref())?;
             {
                 print_json(&payload)?;
             }
         }
-        LineCommand::Delete(args) => {
-            let payload = line_delete(&repo, &args.name, args.remote.as_deref(), args.yes)?;
+        BranchCommand::Delete(args) => {
+            let payload = branch_delete(&repo, &args.name, args.remote.as_deref(), args.yes)?;
             {
                 print_json(&payload)?;
             }
         }
-        LineCommand::Merge(args) => {
-            let payload = line_merge(
+        BranchCommand::Merge(args) => {
+            let payload = branch_merge(
                 &repo,
                 args.source.as_deref(),
                 args.message.as_deref(),
@@ -517,8 +515,8 @@ fn run_line(repo: RepoRuntime, command: LineCommand) -> Result<ExitCode, String>
                 print_json(&payload)?;
             }
         }
-        LineCommand::Cleanup(args) => {
-            let payload = line_cleanup(
+        BranchCommand::Cleanup(args) => {
+            let payload = branch_cleanup(
                 &repo,
                 Some(args.idle_for.as_str()),
                 args.cleanup_kind.as_deref(),
@@ -526,7 +524,7 @@ fn run_line(repo: RepoRuntime, command: LineCommand) -> Result<ExitCode, String>
                 args.include_protected,
                 args.yes,
             )?;
-            emit_line_cleanup_result(
+            emit_branch_cleanup_result(
                 &payload,
                 true,
                 args.all,
@@ -604,7 +602,7 @@ fn run_release(repo: RepoRuntime, command: ReleaseCommand) -> Result<(), String>
                 service::check_release_adapter(
                     &repo,
                     &args.version,
-                    &args.line_name,
+                    &args.branch_name,
                     args.target.as_deref(),
                 )?,
                 true,
@@ -613,7 +611,7 @@ fn run_release(repo: RepoRuntime, command: ReleaseCommand) -> Result<(), String>
                 service::build_release_adapter(
                     &repo,
                     &args.version,
-                    &args.line_name,
+                    &args.branch_name,
                     args.target.as_deref(),
                 )?,
                 true,
@@ -626,7 +624,7 @@ fn run_release(repo: RepoRuntime, command: ReleaseCommand) -> Result<(), String>
                 &repo,
                 &service::ReleaseCandidateRequest {
                     version: args.version,
-                    line_name: args.line_name,
+                    line_name: args.branch_name,
                     profile: args.profile,
                     channel: args.channel,
                     public_source_root: args.public_source_root,

@@ -60,14 +60,14 @@ pub fn require_schema_ready(ready: bool) -> Result<(), String> {
     )
 }
 
-pub fn snapshot_manifest_map_from_rows(
+pub fn commit_manifest_map_from_rows(
     rows: &[JsonValue],
 ) -> Result<JsonMap<String, JsonValue>, String> {
     let mut out = JsonMap::new();
     for row in rows {
         let row_obj = row
             .as_object()
-            .ok_or_else(|| "snapshot row must be an object.".to_string())?;
+            .ok_or_else(|| "Commit row must be an object.".to_string())?;
         let path = required_text_field(row_obj, "path")?;
         let entry = json!({
             "blob_id": required_text_field(row_obj, "blob_id")?,

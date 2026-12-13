@@ -4,14 +4,14 @@ impl PlanHttpClientManager {
     pub fn ensure_repository(
         &mut self,
         repo_name: &str,
-        default_line: &str,
+        default_branch: &str,
         policy: Option<&Value>,
         id_namespace_prefix: Option<&str>,
     ) -> PlanHttpClientResult<Value> {
         let spec = build_ensure_repository_request_spec(
             &self.config,
             repo_name,
-            default_line,
+            default_branch,
             policy,
             id_namespace_prefix,
         )?;

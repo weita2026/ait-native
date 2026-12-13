@@ -168,14 +168,14 @@ impl HttpTaskRemote {
     pub fn ensure_repository(
         &mut self,
         repo_name: &str,
-        default_line: &str,
+        default_branch: &str,
         policy: Option<&Value>,
         id_namespace_prefix: Option<&str>,
     ) -> TaskWorkflowHttpClientResult<Value> {
         ensure_repository_with_task_workflow_task_remote(
             self,
             repo_name,
-            default_line,
+            default_branch,
             policy,
             id_namespace_prefix,
         )
@@ -195,22 +195,22 @@ impl HttpTaskRemote {
 
     pub fn change_lineage_payload(
         &self,
-        base_line: &str,
-        line_row: Option<&Value>,
+        base_branch: &str,
+        branch_row: Option<&Value>,
     ) -> Result<Value, String> {
-        change_lineage_payload_with_task_workflow_task_remote(self, base_line, line_row)
+        change_lineage_payload_with_task_workflow_task_remote(self, base_branch, branch_row)
     }
 
-    pub fn get_line(
+    pub fn get_branch(
         &mut self,
         repo_name: &str,
-        line_name: &str,
+        branch_name: &str,
     ) -> TaskWorkflowHttpClientResult<Value> {
-        get_line_with_task_workflow_task_remote(self, repo_name, line_name)
+        get_branch_with_task_workflow_task_remote(self, repo_name, branch_name)
     }
 
-    pub fn list_lines(&mut self, repo_name: &str) -> TaskWorkflowHttpClientResult<Vec<Value>> {
-        list_lines_with_task_workflow_task_remote(self, repo_name)
+    pub fn list_branches(&mut self, repo_name: &str) -> TaskWorkflowHttpClientResult<Vec<Value>> {
+        list_branches_with_task_workflow_task_remote(self, repo_name)
     }
 
     pub fn get_task(
@@ -229,9 +229,9 @@ impl HttpTaskRemote {
         &mut self,
         repo_name: &str,
         task_id: &str,
-        target_line: &str,
+        target_branch: &str,
     ) -> TaskWorkflowHttpClientResult<Value> {
-        read_task_audit_with_task_workflow_task_remote(self, repo_name, task_id, target_line)
+        read_task_audit_with_task_workflow_task_remote(self, repo_name, task_id, target_branch)
     }
 
     pub fn read_task_queue(
@@ -283,20 +283,20 @@ impl HttpTaskRemote {
         repo_name: &str,
         task_id: &str,
         title: &str,
-        base_line: &str,
+        base_branch: &str,
         change_id: Option<&str>,
-        fork_snapshot_id: Option<&str>,
-        forked_from_line: Option<&str>,
+        fork_commit_id: Option<&str>,
+        forked_from_branch: Option<&str>,
     ) -> TaskWorkflowHttpClientResult<Value> {
         create_change_with_task_workflow_task_remote(
             self,
             repo_name,
             task_id,
             title,
-            base_line,
+            base_branch,
             change_id,
-            fork_snapshot_id,
-            forked_from_line,
+            fork_commit_id,
+            forked_from_branch,
         )
     }
 
@@ -329,29 +329,29 @@ impl HttpTaskRemote {
         close_change_with_task_workflow_task_remote(self, change_ref, status, repo_name)
     }
 
-    pub fn update_remote_line(
+    pub fn update_remote_branch(
         &mut self,
         repo_name: &str,
-        line_name: &str,
-        head_snapshot_id: Option<&str>,
-        expected_head_snapshot_id: Option<&str>,
+        branch_name: &str,
+        head_commit_id: Option<&str>,
+        expected_head_commit_id: Option<&str>,
     ) -> TaskWorkflowHttpClientResult<Value> {
-        update_remote_line_with_task_workflow_task_remote(
+        update_remote_branch_with_task_workflow_task_remote(
             self,
             repo_name,
-            line_name,
-            head_snapshot_id,
-            expected_head_snapshot_id,
+            branch_name,
+            head_commit_id,
+            expected_head_commit_id,
         )
     }
 
-    pub fn close_line(
+    pub fn close_branch(
         &mut self,
         repo_name: &str,
-        line_name: &str,
+        branch_name: &str,
         status: &str,
     ) -> TaskWorkflowHttpClientResult<Value> {
-        close_line_with_task_workflow_task_remote(self, repo_name, line_name, status)
+        close_branch_with_task_workflow_task_remote(self, repo_name, branch_name, status)
     }
 
     pub fn plan_remote_zstd_bulk(
@@ -395,9 +395,9 @@ impl HttpTaskRemote {
     pub fn get_remote_zstd_import_manifest(
         &mut self,
         repo_name: &str,
-        snapshot_id: &str,
+        commit_id: &str,
     ) -> TaskWorkflowHttpClientResult<ZstdImportManifestPayload> {
-        get_remote_zstd_import_manifest_with_task_workflow_task_remote(self, repo_name, snapshot_id)
+        get_remote_zstd_import_manifest_with_task_workflow_task_remote(self, repo_name, commit_id)
     }
 
     pub fn get_remote_zstd_pull_manifest(
@@ -424,28 +424,28 @@ impl HttpTaskRemote {
         get_remote_zstd_tree_pack_with_task_workflow_task_remote(self, repo_name, pack_id)
     }
 
-    pub fn get_remote_snapshot(
+    pub fn get_remote_commit(
         &mut self,
         repo_name: &str,
-        snapshot_id: &str,
+        commit_id: &str,
         include_content: bool,
         path: Option<&str>,
     ) -> TaskWorkflowHttpClientResult<Value> {
-        get_remote_snapshot_with_task_workflow_task_remote(
+        get_remote_commit_with_task_workflow_task_remote(
             self,
             repo_name,
-            snapshot_id,
+            commit_id,
             include_content,
             path,
         )
     }
 
-    pub fn get_remote_snapshots_existence(
+    pub fn get_remote_commits_existence(
         &mut self,
         repo_name: &str,
-        snapshot_ids: &[String],
+        commit_ids: &[String],
     ) -> TaskWorkflowHttpClientResult<Value> {
-        get_remote_snapshots_existence_with_task_workflow_task_remote(self, repo_name, snapshot_ids)
+        get_remote_commits_existence_with_task_workflow_task_remote(self, repo_name, commit_ids)
     }
 
     fn resolve_change_row(
@@ -492,6 +492,63 @@ impl HttpTaskRemote {
     }
 }
 
+// Existing inherent methods retain the public Rust compatibility surface.
+impl HttpTaskRemote {
+    pub fn get_line(
+        &mut self,
+        repo_name: &str,
+        branch_name: &str,
+    ) -> TaskWorkflowHttpClientResult<Value> {
+        self.get_branch(repo_name, branch_name)
+    }
+
+    pub fn list_lines(&mut self, repo_name: &str) -> TaskWorkflowHttpClientResult<Vec<Value>> {
+        self.list_branches(repo_name)
+    }
+
+    pub fn update_remote_line(
+        &mut self,
+        repo_name: &str,
+        branch_name: &str,
+        head_commit_id: Option<&str>,
+        expected_head_commit_id: Option<&str>,
+    ) -> TaskWorkflowHttpClientResult<Value> {
+        self.update_remote_branch(
+            repo_name,
+            branch_name,
+            head_commit_id,
+            expected_head_commit_id,
+        )
+    }
+
+    pub fn close_line(
+        &mut self,
+        repo_name: &str,
+        branch_name: &str,
+        status: &str,
+    ) -> TaskWorkflowHttpClientResult<Value> {
+        self.close_branch(repo_name, branch_name, status)
+    }
+
+    pub fn get_remote_snapshot(
+        &mut self,
+        repo_name: &str,
+        commit_id: &str,
+        include_content: bool,
+        path: Option<&str>,
+    ) -> TaskWorkflowHttpClientResult<Value> {
+        self.get_remote_commit(repo_name, commit_id, include_content, path)
+    }
+
+    pub fn get_remote_snapshots_existence(
+        &mut self,
+        repo_name: &str,
+        commit_ids: &[String],
+    ) -> TaskWorkflowHttpClientResult<Value> {
+        self.get_remote_commits_existence(repo_name, commit_ids)
+    }
+}
+
 impl TaskWorkflowHttpClientInspector for HttpTaskRemote {
     fn inspect_client(&self) -> TaskWorkflowHttpClientStats {
         self.manager.inspect()
@@ -508,12 +565,12 @@ impl TaskWorkflowRepositoryEnsurer for HttpTaskRemote {
     fn ensure_repository(
         &mut self,
         repo_name: &str,
-        default_line: &str,
+        default_branch: &str,
         policy: Option<&Value>,
         id_namespace_prefix: Option<&str>,
     ) -> TaskWorkflowHttpClientResult<Value> {
         self.manager
-            .ensure_repository(repo_name, default_line, policy, id_namespace_prefix)
+            .ensure_repository(repo_name, default_branch, policy, id_namespace_prefix)
     }
 }
 
@@ -526,26 +583,26 @@ impl TaskWorkflowRepositoryReader for HttpTaskRemote {
 impl TaskWorkflowLineagePayloadBuilder for HttpTaskRemote {
     fn change_lineage_payload(
         &self,
-        base_line: &str,
-        line_row: Option<&Value>,
+        base_branch: &str,
+        branch_row: Option<&Value>,
     ) -> Result<Value, String> {
-        task_remote::task_remote_change_lineage_payload(base_line, line_row)
+        task_remote::task_remote_change_lineage_payload(base_branch, branch_row)
     }
 }
 
-impl TaskWorkflowLineReader for HttpTaskRemote {
+impl TaskWorkflowBranchReader for HttpTaskRemote {
     fn get_line(
         &mut self,
         repo_name: &str,
-        line_name: &str,
+        branch_name: &str,
     ) -> TaskWorkflowHttpClientResult<Value> {
-        self.manager.get_line(repo_name, line_name)
+        self.manager.get_branch(repo_name, branch_name)
     }
 }
 
-impl TaskWorkflowLineLister for HttpTaskRemote {
+impl TaskWorkflowBranchLister for HttpTaskRemote {
     fn list_lines(&mut self, repo_name: &str) -> TaskWorkflowHttpClientResult<Vec<Value>> {
-        self.manager.list_lines(repo_name)
+        self.manager.list_branches(repo_name)
     }
 }
 
@@ -556,7 +613,7 @@ impl TaskWorkflowRemoteTaskReader for HttpTaskRemote {
         repo_name: Option<&str>,
     ) -> TaskWorkflowHttpClientResult<Value> {
         let task = self.manager.get_task(task_id, repo_name)?;
-        crate::land_json::LandJson::stateless()
+        crate::finish_json::FinishJson::stateless()
             .task_successful_receipt(
                 &task,
                 task_id,
@@ -581,11 +638,11 @@ impl TaskWorkflowRemoteTaskAuditReader for HttpTaskRemote {
         &mut self,
         repo_name: &str,
         task_id: &str,
-        target_line: &str,
+        target_branch: &str,
     ) -> TaskWorkflowHttpClientResult<Value> {
         let payload = self
             .manager
-            .read_task_audit(repo_name, task_id, target_line)?;
+            .read_task_audit(repo_name, task_id, target_branch)?;
         ChangeJson::stateless()
             .normalize_remote_task_audit_payload(&payload, task_id)
             .map_err(PlanHttpClientError::Invalid)
@@ -647,19 +704,19 @@ impl TaskWorkflowRemoteChangeCreator for HttpTaskRemote {
         repo_name: &str,
         task_id: &str,
         title: &str,
-        base_line: &str,
+        base_branch: &str,
         change_id: Option<&str>,
-        fork_snapshot_id: Option<&str>,
-        forked_from_line: Option<&str>,
+        fork_commit_id: Option<&str>,
+        forked_from_branch: Option<&str>,
     ) -> TaskWorkflowHttpClientResult<Value> {
         let change = self.manager.create_change(
             repo_name,
             task_id,
             title,
-            base_line,
+            base_branch,
             change_id,
-            fork_snapshot_id,
-            forked_from_line,
+            fork_commit_id,
+            forked_from_branch,
         )?;
         self.normalize_change(&change, Some(task_id))
     }
@@ -712,69 +769,69 @@ impl TaskWorkflowRemoteChangeCloser for HttpTaskRemote {
     }
 }
 
-impl TaskWorkflowLineHeadUpdater for HttpTaskRemote {
+impl TaskWorkflowBranchHeadUpdater for HttpTaskRemote {
     fn update_remote_line(
         &mut self,
         repo_name: &str,
-        line_name: &str,
-        head_snapshot_id: Option<&str>,
-        expected_head_snapshot_id: Option<&str>,
+        branch_name: &str,
+        head_commit_id: Option<&str>,
+        expected_head_commit_id: Option<&str>,
     ) -> TaskWorkflowHttpClientResult<Value> {
-        self.manager.update_remote_line(
+        self.manager.update_remote_branch(
             repo_name,
-            line_name,
-            head_snapshot_id,
-            expected_head_snapshot_id,
+            branch_name,
+            head_commit_id,
+            expected_head_commit_id,
         )
     }
 }
 
-impl TaskWorkflowLineCloser for HttpTaskRemote {
+impl TaskWorkflowBranchCloser for HttpTaskRemote {
     fn close_line(
         &mut self,
         repo_name: &str,
-        line_name: &str,
+        branch_name: &str,
         status: &str,
     ) -> TaskWorkflowHttpClientResult<Value> {
-        self.manager.close_line(repo_name, line_name, status)
+        self.manager.close_branch(repo_name, branch_name, status)
     }
 }
 
-impl TaskWorkflowLineRenamer for HttpTaskRemote {
+impl TaskWorkflowBranchRenamer for HttpTaskRemote {
     fn rename_remote_line(
         &mut self,
         repo_name: &str,
-        old_line_name: &str,
-        new_line_name: &str,
-        expected_line_id: &str,
-        expected_head_snapshot_id: Option<&str>,
+        old_branch_name: &str,
+        new_branch_name: &str,
+        expected_branch_id: &str,
+        expected_head_commit_id: Option<&str>,
         idempotency_key: &str,
     ) -> TaskWorkflowHttpClientResult<Value> {
-        self.manager.rename_remote_line(
+        self.manager.rename_remote_branch(
             repo_name,
-            old_line_name,
-            new_line_name,
-            expected_line_id,
-            expected_head_snapshot_id,
+            old_branch_name,
+            new_branch_name,
+            expected_branch_id,
+            expected_head_commit_id,
             idempotency_key,
         )
     }
 }
 
-impl TaskWorkflowLineDeleter for HttpTaskRemote {
+impl TaskWorkflowBranchDeleter for HttpTaskRemote {
     fn delete_remote_line(
         &mut self,
         repo_name: &str,
-        line_name: &str,
-        expected_line_id: &str,
-        expected_head_snapshot_id: Option<&str>,
+        branch_name: &str,
+        expected_branch_id: &str,
+        expected_head_commit_id: Option<&str>,
         idempotency_key: &str,
     ) -> TaskWorkflowHttpClientResult<Value> {
-        self.manager.delete_remote_line(
+        self.manager.delete_remote_branch(
             repo_name,
-            line_name,
-            expected_line_id,
-            expected_head_snapshot_id,
+            branch_name,
+            expected_branch_id,
+            expected_head_commit_id,
             idempotency_key,
         )
     }
@@ -834,16 +891,16 @@ impl TaskWorkflowZstdPackUploader for HttpTaskRemote {
     }
 }
 
-impl TaskWorkflowSnapshotMetadataReader for HttpTaskRemote {
+impl TaskWorkflowCommitMetadataReader for HttpTaskRemote {
     fn get_remote_snapshot(
         &mut self,
         repo_name: &str,
-        snapshot_id: &str,
+        commit_id: &str,
         include_content: bool,
         path: Option<&str>,
     ) -> TaskWorkflowHttpClientResult<Value> {
         self.manager
-            .get_remote_snapshot(repo_name, snapshot_id, include_content, path)
+            .get_remote_commit(repo_name, commit_id, include_content, path)
     }
 }
 
@@ -851,10 +908,10 @@ impl TaskWorkflowZstdPackReader for HttpTaskRemote {
     fn get_remote_zstd_import_manifest(
         &mut self,
         repo_name: &str,
-        snapshot_id: &str,
+        commit_id: &str,
     ) -> TaskWorkflowHttpClientResult<ZstdImportManifestPayload> {
         self.manager
-            .get_remote_zstd_import_manifest(repo_name, snapshot_id)
+            .get_remote_zstd_import_manifest(repo_name, commit_id)
     }
 
     fn get_remote_zstd_pull_manifest(
@@ -901,13 +958,13 @@ impl TaskWorkflowZstdPackReader for HttpTaskRemote {
     }
 }
 
-impl TaskWorkflowSnapshotExistenceReader for HttpTaskRemote {
+impl TaskWorkflowCommitExistenceReader for HttpTaskRemote {
     fn get_remote_snapshots_existence(
         &mut self,
         repo_name: &str,
-        snapshot_ids: &[String],
+        commit_ids: &[String],
     ) -> TaskWorkflowHttpClientResult<Value> {
         self.manager
-            .get_remote_snapshots_existence(repo_name, snapshot_ids)
+            .get_remote_commits_existence(repo_name, commit_ids)
     }
 }

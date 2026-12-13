@@ -83,7 +83,7 @@ impl AuthorityFixture {
                     std::slice::from_ref(&previous),
                     Some("Independent target advancement"),
                     false,
-                    SnapshotAuthoringOptions::default(),
+                    CommitAuthoringOptions::default(),
                     None,
                 )
                 .unwrap(),
@@ -140,7 +140,7 @@ impl AuthorityFixture {
                     std::slice::from_ref(&previous),
                     Some("Original feature checkpoint"),
                     true,
-                    SnapshotAuthoringOptions::default(),
+                    CommitAuthoringOptions::default(),
                     Some((&owner, "")),
                 )
                 .unwrap();
@@ -177,7 +177,7 @@ impl AuthorityFixture {
                     std::slice::from_ref(endpoint_parent),
                     Some("Rebased Local result"),
                     true,
-                    SnapshotAuthoringOptions::default(),
+                    CommitAuthoringOptions::default(),
                     Some((&owner, "")),
                 )
                 .unwrap();
@@ -225,7 +225,7 @@ impl AuthorityFixture {
             assert_eq!(source[1].0, endpoint);
             assert!(source.iter().all(|(_, binding)| binding.task_id == id));
             assert_eq!(
-                snapshot_distance_if_ancestor(&local.repo, Some(&checkpoint), Some(&endpoint))
+                commit_distance_if_ancestor(&local.repo, Some(&checkpoint), Some(&endpoint))
                     .unwrap()
                     .is_none(),
                 !(mixed_changes && ordinal == 0)
@@ -238,7 +238,7 @@ impl AuthorityFixture {
             entry["local_task_id"] = json!(id);
             if ordinal < mapped_count {
                 let receipt = &entry["local_finish"];
-                let time = snapshot_seconds(receipt["updated_at"].as_str().unwrap()).unwrap();
+                let time = commit_seconds(receipt["updated_at"].as_str().unwrap()).unwrap();
                 let original_patchset = format!("{mapped}/P-03");
                 let latest = format!("{mapped}/P-09");
                 let mixed = mixed_changes && ordinal == 0;
@@ -342,7 +342,9 @@ impl AuthorityFixture {
         let rows = self.rows;
         let thread = std::thread::spawn(move || {
             while !stopped.load(Ordering::SeqCst) {
-                let Some(request) = self.server.recv_timeout(Duration::from_millis(25)).unwrap()
+                let Some(request) =
+                    crate::test_http::recv_timeout(&self.server, Duration::from_millis(25))
+                        .unwrap()
                 else {
                     continue;
                 };
@@ -542,6 +544,85 @@ fn source_authority_rejects_foreign_owners_and_immutable_endpoint_conflicts() {
 }
 
 #[test]
+fn missing_commit_requires_exact_operation_repository_and_selected_identity() {
+    use ait_core::plan_http_client::PlanHttpClientError;
+    let native = "SNP-1417080A6E59";
+    let public = "CMT-1417080A6E59";
+    let error = |method: &str, status, detail: String| {
+        PlanHttpClientError::RemoteResponse {
+        method: method.into(),
+        url: format!("http://127.0.0.1/v1/native/repository-authorities/4/commits/{public}?include_content=false"),
+        status,
+        detail,
+    }
+    };
+    for requested in [native, public] {
+        for repo in ["releasefixture", "4"] {
+            for detail in [
+                format!("Unknown snapshot {native} for repository {repo}"),
+                format!("Unknown Commit {native} for repository {repo}"),
+                format!("Unknown Commit {public} for repository {repo}"),
+            ] {
+                assert!(super::super::authority::missing_commit(
+                    &error("GET", 404, detail),
+                    "releasefixture",
+                    4,
+                    requested,
+                ));
+            }
+        }
+    }
+    let exact = format!("Unknown Commit {native} for repository releasefixture");
+    for (method, status, detail) in [
+        ("POST", 404, exact.clone()),
+        ("GET", 403, exact.clone()),
+        ("GET", 500, exact.clone()),
+        ("GET", 404, "Unknown repository 4".into()),
+        ("GET", 404, "Unknown route".into()),
+        (
+            "GET",
+            404,
+            "Unknown Commit SNP-000000000000 for repository releasefixture".into(),
+        ),
+        (
+            "GET",
+            404,
+            format!("Unknown Commit {native} for repository other"),
+        ),
+        (
+            "GET",
+            404,
+            format!("Unknown Commit {native} for repository 5"),
+        ),
+        ("GET", 404, format!("{exact}; permission denied")),
+        ("GET", 404, format!("{exact}\n")),
+        ("GET", 404, exact.replace("Commit", "commit")),
+    ] {
+        assert!(
+            !super::super::authority::missing_commit(
+                &error(method, status, detail.clone()),
+                "releasefixture",
+                4,
+                native,
+            ),
+            "{method} {status}: {detail}"
+        );
+    }
+    assert!(!super::super::authority::missing_commit(
+        &error("GET", 404, exact.clone()),
+        "releasefixture",
+        4,
+        "CMT-invalid",
+    ));
+    assert!(!super::super::authority::missing_commit(
+        &PlanHttpClientError::Transport(exact),
+        "releasefixture",
+        4,
+        native,
+    ));
+}
+
+#[test]
 fn only_a_recognized_missing_incoming_snapshot_is_allowed() {
     for (status, body) in [
         (403, "permission denied"),
@@ -560,12 +641,20 @@ fn only_a_recognized_missing_incoming_snapshot_is_allowed() {
         );
         assert!(fixture.run(false).0.is_err(), "{status}: {body}");
     }
-    let mut fixture = AuthorityFixture::new(1, false);
-    fixture.rows.insert(fixture.endpoint_paths[0].clone(), Reply { status:404, body:json!({"detail":format!("Unknown snapshot {} for repository 0",fixture.endpoints[0])}).to_string() });
-    assert!(
-        fixture.run(false).0.is_err(),
-        "missing publication witness is not new content authority"
-    );
+    for label in ["snapshot", "Commit"] {
+        let mut fixture = AuthorityFixture::new(1, false);
+        fixture.rows.insert(
+            fixture.endpoint_paths[0].clone(),
+            Reply {
+                status: 404,
+                body: json!({"detail":format!("Unknown {label} {} for repository 0",fixture.endpoints[0])}).to_string(),
+            },
+        );
+        assert!(
+            fixture.run(false).0.is_err(),
+            "missing publication witness is not new content authority: {label}"
+        );
+    }
 }
 
 #[test]

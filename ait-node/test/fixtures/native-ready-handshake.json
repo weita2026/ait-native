@@ -1,0 +1,10 @@
+{
+  "ready": true,
+  "contract_version": "ait.agent_server_protocol.v2",
+  "package_version": "1.2.3",
+  "authority_backend": "binary_v0",
+  "repository_identity": "repository_index",
+  "operational_capabilities": {
+    "contract": "ait.server.operational-capabilities.v1"
+  }
+}

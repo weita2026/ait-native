@@ -15,14 +15,15 @@ pub(super) fn workflow_native_target_identity(
         || line.get("archived_at") != Some(&JsonValue::Null)
     {
         return Err(
-            "TARGET_BINDING_UNAVAILABLE: exact active Server Line projection is unavailable".into(),
+            "TARGET_BINDING_UNAVAILABLE: exact active Server Branch projection is unavailable"
+                .into(),
         );
     }
     let identity = WorkflowTargetIdentity {
         target_line: target.to_string(),
         target_line_id: line["line_id"]
             .as_str()
-            .ok_or("TARGET_BINDING_UNAVAILABLE: Server Line has no native line_id")?
+            .ok_or("TARGET_BINDING_UNAVAILABLE: Server Branch has no native line_id")?
             .to_string(),
     };
     identity.validate()?;

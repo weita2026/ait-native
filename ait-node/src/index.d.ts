@@ -931,8 +931,8 @@ export interface RemoteMutationReceiptInput {
 export interface NativeHttpTaskRemote {
   inspectClient(): NativeHttpClientStats;
   closeClient(): NativeHttpClientStats;
-  changeLineagePayload(baseLine: string, lineRow?: NativeJsonValue | null): NativeJsonValue;
-  getLine(repoName: string, lineName: string): NativeJsonValue;
+  changeLineagePayload(baseBranch: string, branchRow?: NativeJsonValue | null): NativeJsonValue;
+  getLine(repoName: string, branchName: string): NativeJsonValue;
   getTask(taskId: string, repoName?: string | null): NativeJsonValue;
   listTasks(repoName: string): NativeJsonValue[];
   createTask(repoName: string, title: string, intent: string, options?: CreateRemoteTaskOptions | null): NativeJsonValue;
@@ -940,17 +940,17 @@ export interface NativeHttpTaskRemote {
   getChangeDetail(changeRef: string, repoName?: string | null): NativeJsonValue;
   getChange(changeRef: string, repoName?: string | null): NativeJsonValue;
   closeChange(changeRef: string, status?: string | null, repoName?: string | null): NativeJsonValue;
-  createChange(repoName: string, taskId: string, title: string, baseLine: string, options?: CreateRemoteChangeOptions | null): NativeJsonValue;
-  updateRemoteLine(repoName: string, lineName: string, options?: RemoteLineHeadOptions | null): NativeJsonValue;
+  createChange(repoName: string, taskId: string, title: string, baseBranch: string, options?: CreateRemoteChangeOptions | null): NativeJsonValue;
+  updateRemoteLine(repoName: string, branchName: string, options?: RemoteLineHeadOptions | null): NativeJsonValue;
   planRemoteZstdBulk(repoName: string, request: NativeJsonValue): NativeJsonValue;
   putRemoteZstdObjectPack(repoName: string, packId: string, packBytes: Buffer): NativeJsonValue;
   putRemoteZstdTreePack(repoName: string, packId: string, packBytes: Buffer): NativeJsonValue;
   commitRemoteZstdBulk(repoName: string, request: NativeJsonValue): NativeJsonValue;
-  getRemoteZstdImportManifest(repoName: string, snapshotId: string): NativeJsonValue;
+  getRemoteZstdImportManifest(repoName: string, commitId: string): NativeJsonValue;
   getRemoteZstdObjectPack(repoName: string, packId: string): Buffer;
   getRemoteZstdTreePack(repoName: string, packId: string): Buffer;
-  getRemoteSnapshot(repoName: string, snapshotId: string, options?: RemoteSnapshotOptions | null): NativeJsonValue;
-  getRemoteSnapshotsExistence(repoName: string, snapshotIds: string[]): NativeJsonValue;
+  getRemoteSnapshot(repoName: string, commitId: string, options?: RemoteSnapshotOptions | null): NativeJsonValue;
+  getRemoteSnapshotsExistence(repoName: string, commitIds: string[]): NativeJsonValue;
 }
 
 export interface NativeHttpTaskRemoteConstructor {
@@ -961,8 +961,8 @@ export class HttpTaskRemote implements NativeHttpTaskRemote {
   constructor(baseUrl: string, options?: PlanHttpOptions | null, runtime?: NativeRuntime);
   inspectClient(): NativeHttpClientStats;
   closeClient(): NativeHttpClientStats;
-  changeLineagePayload(baseLine: string, lineRow?: NativeJsonValue | null): NativeJsonValue;
-  getLine(repoName: string, lineName: string): NativeJsonValue;
+  changeLineagePayload(baseBranch: string, branchRow?: NativeJsonValue | null): NativeJsonValue;
+  getLine(repoName: string, branchName: string): NativeJsonValue;
   getTask(taskId: string, repoName?: string | null): NativeJsonValue;
   listTasks(repoName: string): NativeJsonValue[];
   createTask(repoName: string, title: string, intent: string, options?: CreateRemoteTaskOptions | null): NativeJsonValue;
@@ -970,17 +970,17 @@ export class HttpTaskRemote implements NativeHttpTaskRemote {
   getChangeDetail(changeRef: string, repoName?: string | null): NativeJsonValue;
   getChange(changeRef: string, repoName?: string | null): NativeJsonValue;
   closeChange(changeRef: string, status?: string | null, repoName?: string | null): NativeJsonValue;
-  createChange(repoName: string, taskId: string, title: string, baseLine: string, options?: CreateRemoteChangeOptions | null): NativeJsonValue;
-  updateRemoteLine(repoName: string, lineName: string, options?: RemoteLineHeadOptions | null): NativeJsonValue;
+  createChange(repoName: string, taskId: string, title: string, baseBranch: string, options?: CreateRemoteChangeOptions | null): NativeJsonValue;
+  updateRemoteLine(repoName: string, branchName: string, options?: RemoteLineHeadOptions | null): NativeJsonValue;
   planRemoteZstdBulk(repoName: string, request: NativeJsonValue): NativeJsonValue;
   putRemoteZstdObjectPack(repoName: string, packId: string, packBytes: Buffer): NativeJsonValue;
   putRemoteZstdTreePack(repoName: string, packId: string, packBytes: Buffer): NativeJsonValue;
   commitRemoteZstdBulk(repoName: string, request: NativeJsonValue): NativeJsonValue;
-  getRemoteZstdImportManifest(repoName: string, snapshotId: string): NativeJsonValue;
+  getRemoteZstdImportManifest(repoName: string, commitId: string): NativeJsonValue;
   getRemoteZstdObjectPack(repoName: string, packId: string): Buffer;
   getRemoteZstdTreePack(repoName: string, packId: string): Buffer;
-  getRemoteSnapshot(repoName: string, snapshotId: string, options?: RemoteSnapshotOptions | null): NativeJsonValue;
-  getRemoteSnapshotsExistence(repoName: string, snapshotIds: string[]): NativeJsonValue;
+  getRemoteSnapshot(repoName: string, commitId: string, options?: RemoteSnapshotOptions | null): NativeJsonValue;
+  getRemoteSnapshotsExistence(repoName: string, commitIds: string[]): NativeJsonValue;
 }
 
 export interface NativeHttpWorkflowCloseoutRemote {
@@ -1097,6 +1097,9 @@ export interface WorkflowLandDirectOptions {
   remoteName?: string;
   reviewer?: string;
 }
+
+/** Canonical name; the released options shape remains compatible. */
+export type WorkflowTaskFinishDirectOptions = WorkflowLandDirectOptions;
 
 export interface WorkflowProjectionContext {
   root?: string;
@@ -1821,14 +1824,18 @@ export interface NativeAddon {
   listWorkflowReleases(repoRoot: string): NativeJsonValue;
   getWorkflowRelease(repoRoot: string, releaseId: string): NativeJsonValue;
   updateWorkflowRelease(repoRoot: string, releaseId: string, options?: UpdateWorkflowReleaseOptions | null): NativeJsonValue;
-  taskWorkflowReleaseCandidateCreate(repoRoot: string, version: string, line: string, profile: string): NativeJsonValue;
+  taskWorkflowReleaseCandidateCreate(repoRoot: string, version: string, branch: string, profile: string): NativeJsonValue;
   taskWorkflowReleaseCheck(repoRoot: string, releaseId: string, options?: ReleaseCheckSdkOptions | null): NativeJsonValue;
   taskWorkflowReleaseBuild(repoRoot: string, releaseId: string): NativeJsonValue;
   taskWorkflowReleaseFormula(repoRoot: string, releaseId: string, name: string): NativeJsonValue;
   taskWorkflowReleaseShow(repoRoot: string, releaseId: string, remoteName?: string | null): NativeJsonValue;
   taskWorkflowReleasePublish(repoRoot: string, releaseId: string, remoteName?: string | null): NativeJsonValue;
 
+  projectWorkflowFinishedReadModel(context: WorkflowProjectionContext, state: NativeJsonValue): NativeJsonValue;
+  /** @deprecated Use projectWorkflowFinishedReadModel. */
   projectWorkflowLandedReadModel(context: WorkflowProjectionContext, state: NativeJsonValue): NativeJsonValue;
+  projectWorkflowFinishFullReadModel(context: WorkflowProjectionContext, state: NativeJsonValue, applyOwnedContinuation: boolean): NativeJsonValue;
+  /** @deprecated Use projectWorkflowFinishFullReadModel. */
   projectWorkflowLandFullReadModel(context: WorkflowProjectionContext, state: NativeJsonValue, applyOwnedContinuation: boolean): NativeJsonValue;
   projectWorkflowReadyReadModel(context: WorkflowProjectionContext, state: NativeJsonValue, ignoreWorkspaceAuthoring: boolean, patchsetIsAuthoritative: boolean, applyOwnedContinuation: boolean): NativeJsonValue;
 
@@ -1836,11 +1843,19 @@ export interface NativeAddon {
   buildLinkedChangeLookupPayload(changeLinksByTaskRows?: NativeJsonValue | null): NativeJsonValue;
   buildTaskTrackingTitlePayload(task: NativeJsonValue): NativeJsonValue;
   buildTaskTrackingMetadataPayload(task: NativeJsonValue, authorMode: string, trackingPolicy: string): NativeJsonValue;
-  buildTaskAuditVerdictPayload(task: NativeJsonValue, changeRows: NativeJsonValue, targetLine: string): NativeJsonValue;
+  buildTaskAuditVerdictPayload(task: NativeJsonValue, changeRows: NativeJsonValue, targetBranch: string): NativeJsonValue;
+  workflowFinishedFacts(state: NativeJsonValue): NativeJsonValue;
+  /** @deprecated Use workflowFinishedFacts. */
   workflowLandedFacts(state: NativeJsonValue): NativeJsonValue;
+  workflowTaskFinishFullFacts(state: NativeJsonValue): NativeJsonValue;
+  /** @deprecated Use workflowTaskFinishFullFacts. */
   workflowLandFullFacts(state: NativeJsonValue): NativeJsonValue;
   workflowReadyFacts(state: NativeJsonValue): NativeJsonValue;
+  workflowTaskFinishPhaseFacts(state: NativeJsonValue, readyState: NativeJsonValue): NativeJsonValue;
+  /** @deprecated Use workflowTaskFinishPhaseFacts. */
   workflowLandPhaseFacts(state: NativeJsonValue, readyState: NativeJsonValue): NativeJsonValue;
+  projectWorkflowFinishPhaseReadModel(state: NativeJsonValue, readyState: NativeJsonValue): NativeJsonValue;
+  /** @deprecated Use projectWorkflowFinishPhaseReadModel. */
   projectWorkflowLandPhaseReadModel(state: NativeJsonValue, readyState: NativeJsonValue): NativeJsonValue;
   workflowRemoteMutationReceipt(input: RemoteMutationReceiptInput): NativeJsonValue;
   workflowRemoteActionMutationReceipts(code: string, result: NativeJsonValue): NativeJsonValue[];
@@ -1849,8 +1864,12 @@ export interface NativeAddon {
   workflowMutationReceiptSummary(receipt: NativeJsonValue): string;
   workflowAppliedActionSummary(action: NativeJsonValue): string;
   workflowReadyPayloadDirect(repoRoot: string, changeId: string, remoteName?: string | null): NativeJsonValue;
+  workflowTaskFinishPayloadDirect(repoRoot: string, changeId: string, remoteName?: string | null): NativeJsonValue;
+  /** @deprecated Use workflowTaskFinishPayloadDirect. */
   workflowLandPayloadDirect(repoRoot: string, changeId: string, remoteName?: string | null): NativeJsonValue;
   workflowReadyApplyDirect(repoRoot: string, changeId: string, options?: WorkflowReadyDirectOptions | null): NativeJsonValue;
+  workflowTaskFinishApplyDirect(repoRoot: string, changeId: string, options?: WorkflowTaskFinishDirectOptions | null): NativeJsonValue;
+  /** @deprecated Use workflowTaskFinishApplyDirect. */
   workflowLandApplyDirect(repoRoot: string, changeId: string, options?: WorkflowLandDirectOptions | null): NativeJsonValue;
 
   taskWorkflowTimestampFacts(now?: string | null): NativeJsonValue;
@@ -1861,15 +1880,16 @@ export interface NativeAddon {
   taskWorkflowReadJsonFile(pathValue: string): NativeJsonValue;
   taskWorkflowReadBinaryFile(pathValue: string): Buffer;
   taskWorkflowResolveRepoArtifactPath(repoRoot: string, pathValue: string, allowMissing?: boolean | null): ResolvedRepoArtifactPath;
-  taskRemoteChangeLineagePayload(baseLine: string, lineRow?: NativeJsonValue | null): NativeJsonValue;
+  taskRemoteChangeLineagePayload(baseBranch: string, branchRow?: NativeJsonValue | null): NativeJsonValue;
   taskWorkflowResolveTaskWorktreeLocation(repoRoot: string, worktreeName: string, debugProbeOverride?: NativeJsonValue | null): NativeJsonValue;
   taskWorkflowResolveMainSeedMirrorLocation(repoRoot: string, seedName: string): NativeJsonValue;
   taskWorkflowEnsureMainSeedMirror(repoRoot: string, options?: EnsureSeedMirrorOptions | null): NativeJsonValue;
-  taskWorkflowEnsureStatusManifest(repoRoot: string, snapshotId: string): NativeJsonValue;
+  taskWorkflowEnsureStatusManifest(repoRoot: string, commitId: string): NativeJsonValue;
   taskWorkflowQueueSummary(repoRoot: string, remoteName?: string | null): NativeJsonValue;
   taskWorkflowTaskAudit(repoRoot: string, taskId: string, scope?: ScopeOptions | null): NativeJsonValue;
   taskWorkflowTaskAbandon(repoRoot: string, taskId: string, scope?: ScopeOptions | null): NativeJsonValue;
   taskWorkflowTaskLand(repoRoot: string, taskOrChangeId: string, scope?: ScopeOptions | null): NativeJsonValue;
+  taskWorkflowTaskFinish(repoRoot: string, taskOrChangeId: string, scope?: ScopeOptions | null): NativeJsonValue;
   taskWorkflowLandSubmit(repoRoot: string, changeId: string, options: LandSubmitOptions): NativeJsonValue;
   taskWorkflowLandShow(repoRoot: string, submissionId: string, options?: LandReceiptOptions | null): NativeJsonValue;
   taskWorkflowLandRetry(repoRoot: string, submissionId: string, options?: LandRetryOptions | null): NativeJsonValue;
@@ -2059,7 +2079,11 @@ export interface NativeAddon {
   parsePlanMarkdown(markdown?: string | null): ParsedPlan;
   extractPlanRefs(parsedPlan: ParsedPlanInput): PlanRefsResult;
   computeSyncPruneDecisions(scope?: string | null, trackedArtifacts?: string[] | null, syncedArtifacts?: string[] | null): NativeJsonValue;
+  diffCommitManifests(oldFiles: NativeJsonValue, newFiles: NativeJsonValue, options?: ManifestIdentityOptions | null): NativeJsonValue;
+  /** @deprecated Use diffCommitManifests. */
   diffSnapshotManifests(oldFiles: NativeJsonValue, newFiles: NativeJsonValue, options?: ManifestIdentityOptions | null): NativeJsonValue;
+  commitDiffFromManifests(oldFiles: NativeJsonValue, newFiles: NativeJsonValue, options?: ManifestTextDiffOptions | null): NativeJsonValue;
+  /** @deprecated Use commitDiffFromManifests. */
   snapshotDiffFromManifests(oldFiles: NativeJsonValue, newFiles: NativeJsonValue, options?: ManifestTextDiffOptions | null): NativeJsonValue;
   gitMigrate(root: string, stagingRoot: string, apply?: boolean | null): NativeJsonValue;
   gitRecover(root: string, apply?: boolean | null): NativeJsonValue;
@@ -2112,7 +2136,7 @@ export interface NativeAddon {
   pushRepository(root: string, options?: RemoteLineOptions | null): NativeJsonValue;
   taskWorkflowPull(root: string, options?: PullOptions | null): NativeJsonValue;
   taskWorkflowPush(root: string, options?: RemoteLineOptions | null): NativeJsonValue;
-  taskWorkflowUploadSnapshotChain(root: string, snapshotId: string, options?: SnapshotUploadOptions | null): NativeJsonValue;
+  taskWorkflowUploadSnapshotChain(root: string, commitId: string, options?: SnapshotUploadOptions | null): NativeJsonValue;
   formatPull(payload: NativeJsonValue): string;
   formatPush(payload: NativeJsonValue): string;
   projectRemoteSync(payload: NativeJsonValue): NativeJsonValue;
@@ -2155,7 +2179,7 @@ export interface NativeAddon {
   formatReviewCodeTemplate(payload: NativeJsonValue): string;
   projectReviewTaskOperation(operation: ReviewTaskOperationResult): NativeJsonValue;
   projectReviewShow(payload: NativeJsonValue): NativeJsonValue;
-  tagCreate(repoRoot: string, name: string, message: string, snapshotId?: string | null): NativeJsonValue;
+  tagCreate(repoRoot: string, name: string, message: string, commitId?: string | null): NativeJsonValue;
   tagList(repoRoot: string): NativeJsonValue[];
   tagShow(repoRoot: string, name: string): NativeJsonValue;
   tagDelete(repoRoot: string, name: string): NativeJsonValue;
@@ -2204,18 +2228,18 @@ export interface NativeAddon {
   taskWorkflowWorktreeAbortRebase(root: string, options?: WorktreeNameOptions | null): NativeJsonValue;
   WorkspaceCommandLock: NativeWorkspaceCommandLockConstructor;
   workspaceCommandLockPath(repoRoot: string): string;
-  taskWorkflowSnapshotChain(repoRoot: string, snapshotId: string): NativeJsonValue;
-  taskWorkflowSnapshotExists(repoRoot: string, snapshotId: string): boolean;
+  taskWorkflowSnapshotChain(repoRoot: string, commitId: string): NativeJsonValue;
+  taskWorkflowSnapshotExists(repoRoot: string, commitId: string): boolean;
   taskWorkflowBlobReadBytes(repoRoot: string, blobId: string): Buffer;
   taskWorkflowBlobEnsureBytes(repoRoot: string, data: Buffer, pathHint?: string | null): string;
-  taskWorkflowWorkspaceDelta(repoRoot: string, snapshotId?: string | null): NativeJsonValue;
+  taskWorkflowWorkspaceDelta(repoRoot: string, commitId?: string | null): NativeJsonValue;
   taskWorkflowWorkspaceRestore(repoRoot: string, options?: WorkspaceRestoreOptions | null): NativeJsonValue;
   taskWorkflowWorkspaceRestorePaths(repoRoot: string, paths: string[], options?: WorkspaceRestoreOptions | null): NativeJsonValue;
   taskWorkflowSnapshotDiff(repoRoot: string, older: string, newer: string, options?: SnapshotDiffOptions | null): NativeJsonValue;
-  taskWorkflowSnapshotRevert(repoRoot: string, snapshotId: string, options?: SnapshotMutationOptions | null): NativeJsonValue;
-  taskWorkflowSnapshotReplay(repoRoot: string, snapshotId: string, onto: string, options?: SnapshotMutationOptions | null): NativeJsonValue;
-  taskWorkflowSnapshotCreateExplicit(repoRoot: string, repoName: string, lineName: string, options?: SnapshotExplicitCaptureOptions | null): NativeJsonValue;
-  taskWorkflowSnapshotRestoreLines(repoRoot: string, snapshotId: string, path: string, options?: SnapshotRestoreLinesOptions | null): NativeJsonValue;
+  taskWorkflowSnapshotRevert(repoRoot: string, commitId: string, options?: SnapshotMutationOptions | null): NativeJsonValue;
+  taskWorkflowSnapshotReplay(repoRoot: string, commitId: string, onto: string, options?: SnapshotMutationOptions | null): NativeJsonValue;
+  taskWorkflowSnapshotCreateExplicit(repoRoot: string, repoName: string, branchName: string, options?: SnapshotExplicitCaptureOptions | null): NativeJsonValue;
+  taskWorkflowSnapshotRestoreLines(repoRoot: string, commitId: string, path: string, options?: SnapshotRestoreLinesOptions | null): NativeJsonValue;
   snapshotDiff(repoRoot: string, olderSelector: string, newerSelector: string, options?: SnapshotDiffOptions | null): NativeJsonValue;
   snapshotRevert(repoRoot: string, selector: string, options?: SnapshotMutationOptions | null): NativeJsonValue;
   snapshotReplay(repoRoot: string, selector: string, onto?: string | null, options?: SnapshotMutationOptions | null): NativeJsonValue;
@@ -2289,7 +2313,7 @@ export interface NativeAddon {
   taskWorkflowLineArchive(repoRoot: string, name: string, remoteName?: string | null): NativeJsonValue;
   taskWorkflowLineRename(repoRoot: string, oldName: string, newName: string, remoteName?: string | null): NativeJsonValue;
   taskWorkflowLineDelete(repoRoot: string, name: string, options?: LineDeleteOptions | null): NativeJsonValue;
-  taskWorkflowLineSetHead(repoRoot: string, name: string, snapshotId?: string | null): NativeJsonValue;
+  taskWorkflowLineSetHead(repoRoot: string, name: string, commitId?: string | null): NativeJsonValue;
   lineMerge(repoRoot: string, options?: LineMergeOptions | null): NativeJsonValue;
   taskWorkflowLineCleanup(repoRoot: string, options?: LineCleanupOptions | null): NativeJsonValue;
   formatLineList(inventory: LineInventory, options?: LineListOptions | null): string;
@@ -2310,6 +2334,8 @@ export interface NativeAddon {
   inspectSnapshot(repoRoot: string, selector: string, includeDelta?: boolean | null): SnapshotInspection;
   formatSnapshotShow(inspection: SnapshotInspection, files?: boolean | null): string;
   snapshotAncestry(repoRoot: string, selector: string, options?: SnapshotAncestryOptions | null): NativeJsonValue;
+  commitIsAncestor(repoRoot: string, older: string, newer: string): WorkflowPhaseResult;
+  /** @deprecated Use commitIsAncestor. */
   snapshotIsAncestor(repoRoot: string, older: string, newer: string): WorkflowPhaseResult;
   snapshotMergeBase(repoRoot: string, left: string, right: string, all?: boolean | null): WorkflowPhaseResult;
   formatSnapshotAncestry(payload: NativeJsonValue, all?: boolean | null): string;
@@ -2466,7 +2492,7 @@ export interface NativeAddon {
   taskWorkflowTaskShow(repoRoot: string, taskId: string, options?: ScopeOptions | null): NativeJsonValue;
   taskWorkflowSnapshotCreate(repoRoot: string, message?: string | null): NativeJsonValue;
   taskWorkflowSnapshotList(repoRoot: string): NativeJsonValue;
-  taskWorkflowSnapshotShow(repoRoot: string, snapshotId: string): NativeJsonValue;
+  taskWorkflowSnapshotShow(repoRoot: string, commitId: string): NativeJsonValue;
 }
 
 export interface LanguageBindingInfo extends JsonObject {
@@ -2849,7 +2875,7 @@ export class NativeRuntime {
   listWorkflowReleases(repoRoot: string): NativeJsonValue;
   getWorkflowRelease(repoRoot: string, releaseId: string): NativeJsonValue;
   updateWorkflowRelease(repoRoot: string, releaseId: string, options?: UpdateWorkflowReleaseOptions | null): NativeJsonValue;
-  taskWorkflowReleaseCandidateCreate(repoRoot: string, version: string, line: string, profile: string): NativeJsonValue;
+  taskWorkflowReleaseCandidateCreate(repoRoot: string, version: string, branch: string, profile: string): NativeJsonValue;
   taskWorkflowReleaseCheck(repoRoot: string, releaseId: string, options?: ReleaseCheckSdkOptions | null): NativeJsonValue;
   taskWorkflowReleaseBuild(repoRoot: string, releaseId: string): NativeJsonValue;
   taskWorkflowReleaseFormula(repoRoot: string, releaseId: string, name: string): NativeJsonValue;
@@ -2859,17 +2885,25 @@ export class NativeRuntime {
   call(method: "listWorkflowReleases", repoRoot: string): NativeJsonValue;
   call(method: "getWorkflowRelease", repoRoot: string, releaseId: string): NativeJsonValue;
   call(method: "updateWorkflowRelease", repoRoot: string, releaseId: string, options?: UpdateWorkflowReleaseOptions | null): NativeJsonValue;
-  call(method: "taskWorkflowReleaseCandidateCreate", repoRoot: string, version: string, line: string, profile: string): NativeJsonValue;
+  call(method: "taskWorkflowReleaseCandidateCreate", repoRoot: string, version: string, branch: string, profile: string): NativeJsonValue;
   call(method: "taskWorkflowReleaseCheck", repoRoot: string, releaseId: string, options?: ReleaseCheckSdkOptions | null): NativeJsonValue;
   call(method: "taskWorkflowReleaseBuild", repoRoot: string, releaseId: string): NativeJsonValue;
   call(method: "taskWorkflowReleaseFormula", repoRoot: string, releaseId: string, name: string): NativeJsonValue;
   call(method: "taskWorkflowReleaseShow", repoRoot: string, releaseId: string, remoteName?: string | null): NativeJsonValue;
   call(method: "taskWorkflowReleasePublish", repoRoot: string, releaseId: string, remoteName?: string | null): NativeJsonValue;
 
+  projectWorkflowFinishedReadModel(context: WorkflowProjectionContext, state: NativeJsonValue): NativeJsonValue;
+  /** @deprecated Use projectWorkflowFinishedReadModel. */
   projectWorkflowLandedReadModel(context: WorkflowProjectionContext, state: NativeJsonValue): NativeJsonValue;
+  projectWorkflowFinishFullReadModel(context: WorkflowProjectionContext, state: NativeJsonValue, applyOwnedContinuation: boolean): NativeJsonValue;
+  /** @deprecated Use projectWorkflowFinishFullReadModel. */
   projectWorkflowLandFullReadModel(context: WorkflowProjectionContext, state: NativeJsonValue, applyOwnedContinuation: boolean): NativeJsonValue;
   projectWorkflowReadyReadModel(context: WorkflowProjectionContext, state: NativeJsonValue, ignoreWorkspaceAuthoring: boolean, patchsetIsAuthoritative: boolean, applyOwnedContinuation: boolean): NativeJsonValue;
+  call(method: "projectWorkflowFinishedReadModel", context: WorkflowProjectionContext, state: NativeJsonValue): NativeJsonValue;
+  /** @deprecated Use projectWorkflowFinishedReadModel. */
   call(method: "projectWorkflowLandedReadModel", context: WorkflowProjectionContext, state: NativeJsonValue): NativeJsonValue;
+  call(method: "projectWorkflowFinishFullReadModel", context: WorkflowProjectionContext, state: NativeJsonValue, applyOwnedContinuation: boolean): NativeJsonValue;
+  /** @deprecated Use projectWorkflowFinishFullReadModel. */
   call(method: "projectWorkflowLandFullReadModel", context: WorkflowProjectionContext, state: NativeJsonValue, applyOwnedContinuation: boolean): NativeJsonValue;
   call(method: "projectWorkflowReadyReadModel", context: WorkflowProjectionContext, state: NativeJsonValue, ignoreWorkspaceAuthoring: boolean, patchsetIsAuthoritative: boolean, applyOwnedContinuation: boolean): NativeJsonValue;
 
@@ -2877,11 +2911,19 @@ export class NativeRuntime {
   buildLinkedChangeLookupPayload(changeLinksByTaskRows?: NativeJsonValue | null): NativeJsonValue;
   buildTaskTrackingTitlePayload(task: NativeJsonValue): NativeJsonValue;
   buildTaskTrackingMetadataPayload(task: NativeJsonValue, authorMode: string, trackingPolicy: string): NativeJsonValue;
-  buildTaskAuditVerdictPayload(task: NativeJsonValue, changeRows: NativeJsonValue, targetLine: string): NativeJsonValue;
+  buildTaskAuditVerdictPayload(task: NativeJsonValue, changeRows: NativeJsonValue, targetBranch: string): NativeJsonValue;
+  workflowFinishedFacts(state: NativeJsonValue): NativeJsonValue;
+  /** @deprecated Use workflowFinishedFacts. */
   workflowLandedFacts(state: NativeJsonValue): NativeJsonValue;
+  workflowTaskFinishFullFacts(state: NativeJsonValue): NativeJsonValue;
+  /** @deprecated Use workflowTaskFinishFullFacts. */
   workflowLandFullFacts(state: NativeJsonValue): NativeJsonValue;
   workflowReadyFacts(state: NativeJsonValue): NativeJsonValue;
+  workflowTaskFinishPhaseFacts(state: NativeJsonValue, readyState: NativeJsonValue): NativeJsonValue;
+  /** @deprecated Use workflowTaskFinishPhaseFacts. */
   workflowLandPhaseFacts(state: NativeJsonValue, readyState: NativeJsonValue): NativeJsonValue;
+  projectWorkflowFinishPhaseReadModel(state: NativeJsonValue, readyState: NativeJsonValue): NativeJsonValue;
+  /** @deprecated Use projectWorkflowFinishPhaseReadModel. */
   projectWorkflowLandPhaseReadModel(state: NativeJsonValue, readyState: NativeJsonValue): NativeJsonValue;
   workflowRemoteMutationReceipt(input: RemoteMutationReceiptInput): NativeJsonValue;
   workflowRemoteActionMutationReceipts(code: string, result: NativeJsonValue): NativeJsonValue[];
@@ -2890,18 +2932,30 @@ export class NativeRuntime {
   workflowMutationReceiptSummary(receipt: NativeJsonValue): string;
   workflowAppliedActionSummary(action: NativeJsonValue): string;
   workflowReadyPayloadDirect(repoRoot: string, changeId: string, remoteName?: string | null): NativeJsonValue;
+  workflowTaskFinishPayloadDirect(repoRoot: string, changeId: string, remoteName?: string | null): NativeJsonValue;
+  /** @deprecated Use workflowTaskFinishPayloadDirect. */
   workflowLandPayloadDirect(repoRoot: string, changeId: string, remoteName?: string | null): NativeJsonValue;
   workflowReadyApplyDirect(repoRoot: string, changeId: string, options?: WorkflowReadyDirectOptions | null): NativeJsonValue;
+  workflowTaskFinishApplyDirect(repoRoot: string, changeId: string, options?: WorkflowTaskFinishDirectOptions | null): NativeJsonValue;
+  /** @deprecated Use workflowTaskFinishApplyDirect. */
   workflowLandApplyDirect(repoRoot: string, changeId: string, options?: WorkflowLandDirectOptions | null): NativeJsonValue;
   call(method: "buildLinkedTaskLookupPayload", taskLinksByItemRows?: NativeJsonValue | null, tasksByPlanRows?: NativeJsonValue | null): NativeJsonValue;
   call(method: "buildLinkedChangeLookupPayload", changeLinksByTaskRows?: NativeJsonValue | null): NativeJsonValue;
   call(method: "buildTaskTrackingTitlePayload", task: NativeJsonValue): NativeJsonValue;
   call(method: "buildTaskTrackingMetadataPayload", task: NativeJsonValue, authorMode: string, trackingPolicy: string): NativeJsonValue;
-  call(method: "buildTaskAuditVerdictPayload", task: NativeJsonValue, changeRows: NativeJsonValue, targetLine: string): NativeJsonValue;
+  call(method: "buildTaskAuditVerdictPayload", task: NativeJsonValue, changeRows: NativeJsonValue, targetBranch: string): NativeJsonValue;
+  call(method: "workflowFinishedFacts", state: NativeJsonValue): NativeJsonValue;
+  /** @deprecated Use workflowFinishedFacts. */
   call(method: "workflowLandedFacts", state: NativeJsonValue): NativeJsonValue;
+  call(method: "workflowTaskFinishFullFacts", state: NativeJsonValue): NativeJsonValue;
+  /** @deprecated Use workflowTaskFinishFullFacts. */
   call(method: "workflowLandFullFacts", state: NativeJsonValue): NativeJsonValue;
   call(method: "workflowReadyFacts", state: NativeJsonValue): NativeJsonValue;
+  call(method: "workflowTaskFinishPhaseFacts", state: NativeJsonValue, readyState: NativeJsonValue): NativeJsonValue;
+  /** @deprecated Use workflowTaskFinishPhaseFacts. */
   call(method: "workflowLandPhaseFacts", state: NativeJsonValue, readyState: NativeJsonValue): NativeJsonValue;
+  call(method: "projectWorkflowFinishPhaseReadModel", state: NativeJsonValue, readyState: NativeJsonValue): NativeJsonValue;
+  /** @deprecated Use projectWorkflowFinishPhaseReadModel. */
   call(method: "projectWorkflowLandPhaseReadModel", state: NativeJsonValue, readyState: NativeJsonValue): NativeJsonValue;
   call(method: "workflowRemoteMutationReceipt", input: RemoteMutationReceiptInput): NativeJsonValue;
   call(method: "workflowRemoteActionMutationReceipts", code: string, result: NativeJsonValue): NativeJsonValue[];
@@ -2910,8 +2964,12 @@ export class NativeRuntime {
   call(method: "workflowMutationReceiptSummary", receipt: NativeJsonValue): string;
   call(method: "workflowAppliedActionSummary", action: NativeJsonValue): string;
   call(method: "workflowReadyPayloadDirect", repoRoot: string, changeId: string, remoteName?: string | null): NativeJsonValue;
+  call(method: "workflowTaskFinishPayloadDirect", repoRoot: string, changeId: string, remoteName?: string | null): NativeJsonValue;
+  /** @deprecated Use workflowTaskFinishPayloadDirect. */
   call(method: "workflowLandPayloadDirect", repoRoot: string, changeId: string, remoteName?: string | null): NativeJsonValue;
   call(method: "workflowReadyApplyDirect", repoRoot: string, changeId: string, options?: WorkflowReadyDirectOptions | null): NativeJsonValue;
+  call(method: "workflowTaskFinishApplyDirect", repoRoot: string, changeId: string, options?: WorkflowTaskFinishDirectOptions | null): NativeJsonValue;
+  /** @deprecated Use workflowTaskFinishApplyDirect. */
   call(method: "workflowLandApplyDirect", repoRoot: string, changeId: string, options?: WorkflowLandDirectOptions | null): NativeJsonValue;
 
   taskWorkflowTimestampFacts(now?: string | null): NativeJsonValue;
@@ -2922,15 +2980,16 @@ export class NativeRuntime {
   taskWorkflowReadJsonFile(pathValue: string): NativeJsonValue;
   taskWorkflowReadBinaryFile(pathValue: string): Buffer;
   taskWorkflowResolveRepoArtifactPath(repoRoot: string, pathValue: string, allowMissing?: boolean | null): ResolvedRepoArtifactPath;
-  taskRemoteChangeLineagePayload(baseLine: string, lineRow?: NativeJsonValue | null): NativeJsonValue;
+  taskRemoteChangeLineagePayload(baseBranch: string, branchRow?: NativeJsonValue | null): NativeJsonValue;
   taskWorkflowResolveTaskWorktreeLocation(repoRoot: string, worktreeName: string, debugProbeOverride?: NativeJsonValue | null): NativeJsonValue;
   taskWorkflowResolveMainSeedMirrorLocation(repoRoot: string, seedName: string): NativeJsonValue;
   taskWorkflowEnsureMainSeedMirror(repoRoot: string, options?: EnsureSeedMirrorOptions | null): NativeJsonValue;
-  taskWorkflowEnsureStatusManifest(repoRoot: string, snapshotId: string): NativeJsonValue;
+  taskWorkflowEnsureStatusManifest(repoRoot: string, commitId: string): NativeJsonValue;
   taskWorkflowQueueSummary(repoRoot: string, remoteName?: string | null): NativeJsonValue;
   taskWorkflowTaskAudit(repoRoot: string, taskId: string, scope?: ScopeOptions | null): NativeJsonValue;
   taskWorkflowTaskAbandon(repoRoot: string, taskId: string, scope?: ScopeOptions | null): NativeJsonValue;
   taskWorkflowTaskLand(repoRoot: string, taskOrChangeId: string, scope?: ScopeOptions | null): NativeJsonValue;
+  taskWorkflowTaskFinish(repoRoot: string, taskOrChangeId: string, scope?: ScopeOptions | null): NativeJsonValue;
   taskWorkflowLandSubmit(repoRoot: string, changeId: string, options: LandSubmitOptions): NativeJsonValue;
   taskWorkflowLandShow(repoRoot: string, submissionId: string, options?: LandReceiptOptions | null): NativeJsonValue;
   taskWorkflowLandRetry(repoRoot: string, submissionId: string, options?: LandRetryOptions | null): NativeJsonValue;
@@ -2942,15 +3001,16 @@ export class NativeRuntime {
   call(method: "taskWorkflowReadJsonFile", pathValue: string): NativeJsonValue;
   call(method: "taskWorkflowReadBinaryFile", pathValue: string): Buffer;
   call(method: "taskWorkflowResolveRepoArtifactPath", repoRoot: string, pathValue: string, allowMissing?: boolean | null): ResolvedRepoArtifactPath;
-  call(method: "taskRemoteChangeLineagePayload", baseLine: string, lineRow?: NativeJsonValue | null): NativeJsonValue;
+  call(method: "taskRemoteChangeLineagePayload", baseBranch: string, branchRow?: NativeJsonValue | null): NativeJsonValue;
   call(method: "taskWorkflowResolveTaskWorktreeLocation", repoRoot: string, worktreeName: string, debugProbeOverride?: NativeJsonValue | null): NativeJsonValue;
   call(method: "taskWorkflowResolveMainSeedMirrorLocation", repoRoot: string, seedName: string): NativeJsonValue;
   call(method: "taskWorkflowEnsureMainSeedMirror", repoRoot: string, options?: EnsureSeedMirrorOptions | null): NativeJsonValue;
-  call(method: "taskWorkflowEnsureStatusManifest", repoRoot: string, snapshotId: string): NativeJsonValue;
+  call(method: "taskWorkflowEnsureStatusManifest", repoRoot: string, commitId: string): NativeJsonValue;
   call(method: "taskWorkflowQueueSummary", repoRoot: string, remoteName?: string | null): NativeJsonValue;
   call(method: "taskWorkflowTaskAudit", repoRoot: string, taskId: string, scope?: ScopeOptions | null): NativeJsonValue;
   call(method: "taskWorkflowTaskAbandon", repoRoot: string, taskId: string, scope?: ScopeOptions | null): NativeJsonValue;
   call(method: "taskWorkflowTaskLand", repoRoot: string, taskOrChangeId: string, scope?: ScopeOptions | null): NativeJsonValue;
+  call(method: "taskWorkflowTaskFinish", repoRoot: string, taskOrChangeId: string, scope?: ScopeOptions | null): NativeJsonValue;
   call(method: "taskWorkflowLandSubmit", repoRoot: string, changeId: string, options: LandSubmitOptions): NativeJsonValue;
   call(method: "taskWorkflowLandShow", repoRoot: string, submissionId: string, options?: LandReceiptOptions | null): NativeJsonValue;
   call(method: "taskWorkflowLandRetry", repoRoot: string, submissionId: string, options?: LandRetryOptions | null): NativeJsonValue;
@@ -3231,7 +3291,7 @@ export class NativeRuntime {
   call(method: "taskWorkflowTaskShow", repoRoot: string, taskId: string, options?: ScopeOptions | null): NativeJsonValue;
   call(method: "taskWorkflowSnapshotCreate", repoRoot: string, message?: string | null): NativeJsonValue;
   call(method: "taskWorkflowSnapshotList", repoRoot: string): NativeJsonValue;
-  call(method: "taskWorkflowSnapshotShow", repoRoot: string, snapshotId: string): NativeJsonValue;
+  call(method: "taskWorkflowSnapshotShow", repoRoot: string, commitId: string): NativeJsonValue;
   call(method: "planPortsNormalizePlanStoreReadRequest", payloadJson: string): NativeJsonValue;
   call(method: "validatePlanningSessionJoinPayload", payloadJson: string): NativeJsonValue;
   call(method: "planPortsNormalizePlanRemoteTransport", payloadJson: string): NativeJsonValue;
@@ -3369,6 +3429,8 @@ export class NativeRuntime {
   call(method: "formatDoctorRuntimeRoot", payload: NativeJsonValue): string;
   call(method: "formatDoctorPlanAuthority", payload: NativeJsonValue): string;
   call(method: "snapshotAncestry", repoRoot: string, selector: string, options?: SnapshotAncestryOptions | null): NativeJsonValue;
+  call(method: "commitIsAncestor", repoRoot: string, older: string, newer: string): WorkflowPhaseResult;
+  /** @deprecated Use commitIsAncestor. */
   call(method: "snapshotIsAncestor", repoRoot: string, older: string, newer: string): WorkflowPhaseResult;
   call(method: "snapshotMergeBase", repoRoot: string, left: string, right: string, all?: boolean | null): WorkflowPhaseResult;
   call(method: "formatSnapshotAncestry", payload: NativeJsonValue, all?: boolean | null): string;
@@ -3392,7 +3454,7 @@ export class NativeRuntime {
   call(method: "taskWorkflowLineArchive", repoRoot: string, name: string, remoteName?: string | null): NativeJsonValue;
   call(method: "taskWorkflowLineRename", repoRoot: string, oldName: string, newName: string, remoteName?: string | null): NativeJsonValue;
   call(method: "taskWorkflowLineDelete", repoRoot: string, name: string, options?: LineDeleteOptions | null): NativeJsonValue;
-  call(method: "taskWorkflowLineSetHead", repoRoot: string, name: string, snapshotId?: string | null): NativeJsonValue;
+  call(method: "taskWorkflowLineSetHead", repoRoot: string, name: string, commitId?: string | null): NativeJsonValue;
   call(method: "lineMerge", repoRoot: string, options?: LineMergeOptions | null): NativeJsonValue;
   call(method: "taskWorkflowLineCleanup", repoRoot: string, options?: LineCleanupOptions | null): NativeJsonValue;
   call(method: "formatLineList", inventory: LineInventory, options?: LineListOptions | null): string;
@@ -3462,18 +3524,18 @@ export class NativeRuntime {
   call(method: "projectChangeList", payload: NativeJsonValue, all?: boolean | null): NativeJsonValue;
   call(method: "formatChangeList", payload: NativeJsonValue, options?: ChangeListOutputOptions | null): string;
   call(method: "workspaceCommandLockPath", repoRoot: string): string;
-  call(method: "taskWorkflowSnapshotChain", repoRoot: string, snapshotId: string): NativeJsonValue;
-  call(method: "taskWorkflowSnapshotExists", repoRoot: string, snapshotId: string): boolean;
+  call(method: "taskWorkflowSnapshotChain", repoRoot: string, commitId: string): NativeJsonValue;
+  call(method: "taskWorkflowSnapshotExists", repoRoot: string, commitId: string): boolean;
   call(method: "taskWorkflowBlobReadBytes", repoRoot: string, blobId: string): Buffer;
   call(method: "taskWorkflowBlobEnsureBytes", repoRoot: string, data: Buffer, pathHint?: string | null): string;
-  call(method: "taskWorkflowWorkspaceDelta", repoRoot: string, snapshotId?: string | null): NativeJsonValue;
+  call(method: "taskWorkflowWorkspaceDelta", repoRoot: string, commitId?: string | null): NativeJsonValue;
   call(method: "taskWorkflowWorkspaceRestore", repoRoot: string, options?: WorkspaceRestoreOptions | null): NativeJsonValue;
   call(method: "taskWorkflowWorkspaceRestorePaths", repoRoot: string, paths: string[], options?: WorkspaceRestoreOptions | null): NativeJsonValue;
   call(method: "taskWorkflowSnapshotDiff", repoRoot: string, older: string, newer: string, options?: SnapshotDiffOptions | null): NativeJsonValue;
-  call(method: "taskWorkflowSnapshotRevert", repoRoot: string, snapshotId: string, options?: SnapshotMutationOptions | null): NativeJsonValue;
-  call(method: "taskWorkflowSnapshotReplay", repoRoot: string, snapshotId: string, onto: string, options?: SnapshotMutationOptions | null): NativeJsonValue;
-  call(method: "taskWorkflowSnapshotCreateExplicit", repoRoot: string, repoName: string, lineName: string, options?: SnapshotExplicitCaptureOptions | null): NativeJsonValue;
-  call(method: "taskWorkflowSnapshotRestoreLines", repoRoot: string, snapshotId: string, path: string, options?: SnapshotRestoreLinesOptions | null): NativeJsonValue;
+  call(method: "taskWorkflowSnapshotRevert", repoRoot: string, commitId: string, options?: SnapshotMutationOptions | null): NativeJsonValue;
+  call(method: "taskWorkflowSnapshotReplay", repoRoot: string, commitId: string, onto: string, options?: SnapshotMutationOptions | null): NativeJsonValue;
+  call(method: "taskWorkflowSnapshotCreateExplicit", repoRoot: string, repoName: string, branchName: string, options?: SnapshotExplicitCaptureOptions | null): NativeJsonValue;
+  call(method: "taskWorkflowSnapshotRestoreLines", repoRoot: string, commitId: string, path: string, options?: SnapshotRestoreLinesOptions | null): NativeJsonValue;
   call(method: "snapshotDiff", repoRoot: string, olderSelector: string, newerSelector: string, options?: SnapshotDiffOptions | null): NativeJsonValue;
   call(method: "snapshotRevert", repoRoot: string, selector: string, options?: SnapshotMutationOptions | null): NativeJsonValue;
   call(method: "snapshotReplay", repoRoot: string, selector: string, onto?: string | null, options?: SnapshotMutationOptions | null): NativeJsonValue;
@@ -3519,7 +3581,7 @@ export class NativeRuntime {
   call(method: "formatStashApply", payload: NativeJsonValue): string;
   call(method: "formatStashPop", payload: NativeJsonValue): string;
   call(method: "formatStashDrop", payload: NativeJsonValue): string;
-  call(method: "tagCreate", repoRoot: string, name: string, message: string, snapshotId?: string | null): NativeJsonValue;
+  call(method: "tagCreate", repoRoot: string, name: string, message: string, commitId?: string | null): NativeJsonValue;
   call(method: "tagList", repoRoot: string): NativeJsonValue[];
   call(method: "tagShow", repoRoot: string, name: string): NativeJsonValue;
   call(method: "tagDelete", repoRoot: string, name: string): NativeJsonValue;
@@ -3571,7 +3633,7 @@ export class NativeRuntime {
   call(method: "pushRepository", root: string, options?: RemoteLineOptions | null): NativeJsonValue;
   call(method: "taskWorkflowPull", root: string, options?: PullOptions | null): NativeJsonValue;
   call(method: "taskWorkflowPush", root: string, options?: RemoteLineOptions | null): NativeJsonValue;
-  call(method: "taskWorkflowUploadSnapshotChain", root: string, snapshotId: string, options?: SnapshotUploadOptions | null): NativeJsonValue;
+  call(method: "taskWorkflowUploadSnapshotChain", root: string, commitId: string, options?: SnapshotUploadOptions | null): NativeJsonValue;
   call(method: "formatPull", payload: NativeJsonValue): string;
   call(method: "formatPush", payload: NativeJsonValue): string;
   call(method: "projectRemoteSync", payload: NativeJsonValue): NativeJsonValue;
@@ -3670,7 +3732,11 @@ export class NativeRuntime {
   call(method: "parsePlanMarkdown", markdown?: string | null): ParsedPlan;
   call(method: "extractPlanRefs", parsedPlan: ParsedPlanInput): PlanRefsResult;
   call(method: "computeSyncPruneDecisions", scope?: string | null, trackedArtifacts?: string[] | null, syncedArtifacts?: string[] | null): NativeJsonValue;
+  call(method: "diffCommitManifests", oldFiles: NativeJsonValue, newFiles: NativeJsonValue, options?: ManifestIdentityOptions | null): NativeJsonValue;
+  /** @deprecated Use diffCommitManifests. */
   call(method: "diffSnapshotManifests", oldFiles: NativeJsonValue, newFiles: NativeJsonValue, options?: ManifestIdentityOptions | null): NativeJsonValue;
+  call(method: "commitDiffFromManifests", oldFiles: NativeJsonValue, newFiles: NativeJsonValue, options?: ManifestTextDiffOptions | null): NativeJsonValue;
+  /** @deprecated Use commitDiffFromManifests. */
   call(method: "snapshotDiffFromManifests", oldFiles: NativeJsonValue, newFiles: NativeJsonValue, options?: ManifestTextDiffOptions | null): NativeJsonValue;
   call(method: string, ...args: unknown[]): unknown;
   taskWorkflowLineList(repoRoot: string, options?: LineListOptions | null): NativeJsonValue;
@@ -3682,7 +3748,7 @@ export class NativeRuntime {
   taskWorkflowLineArchive(repoRoot: string, name: string, remoteName?: string | null): NativeJsonValue;
   taskWorkflowLineRename(repoRoot: string, oldName: string, newName: string, remoteName?: string | null): NativeJsonValue;
   taskWorkflowLineDelete(repoRoot: string, name: string, options?: LineDeleteOptions | null): NativeJsonValue;
-  taskWorkflowLineSetHead(repoRoot: string, name: string, snapshotId?: string | null): NativeJsonValue;
+  taskWorkflowLineSetHead(repoRoot: string, name: string, commitId?: string | null): NativeJsonValue;
   lineMerge(repoRoot: string, options?: LineMergeOptions | null): NativeJsonValue;
   taskWorkflowLineCleanup(repoRoot: string, options?: LineCleanupOptions | null): NativeJsonValue;
   formatLineList(inventory: LineInventory, options?: LineListOptions | null): string;
@@ -3752,18 +3818,18 @@ export class NativeRuntime {
   projectChangeList(payload: NativeJsonValue, all?: boolean | null): NativeJsonValue;
   formatChangeList(payload: NativeJsonValue, options?: ChangeListOutputOptions | null): string;
   workspaceCommandLockPath(repoRoot: string): string;
-  taskWorkflowSnapshotChain(repoRoot: string, snapshotId: string): NativeJsonValue;
-  taskWorkflowSnapshotExists(repoRoot: string, snapshotId: string): boolean;
+  taskWorkflowSnapshotChain(repoRoot: string, commitId: string): NativeJsonValue;
+  taskWorkflowSnapshotExists(repoRoot: string, commitId: string): boolean;
   taskWorkflowBlobReadBytes(repoRoot: string, blobId: string): Buffer;
   taskWorkflowBlobEnsureBytes(repoRoot: string, data: Buffer, pathHint?: string | null): string;
-  taskWorkflowWorkspaceDelta(repoRoot: string, snapshotId?: string | null): NativeJsonValue;
+  taskWorkflowWorkspaceDelta(repoRoot: string, commitId?: string | null): NativeJsonValue;
   taskWorkflowWorkspaceRestore(repoRoot: string, options?: WorkspaceRestoreOptions | null): NativeJsonValue;
   taskWorkflowWorkspaceRestorePaths(repoRoot: string, paths: string[], options?: WorkspaceRestoreOptions | null): NativeJsonValue;
   taskWorkflowSnapshotDiff(repoRoot: string, older: string, newer: string, options?: SnapshotDiffOptions | null): NativeJsonValue;
-  taskWorkflowSnapshotRevert(repoRoot: string, snapshotId: string, options?: SnapshotMutationOptions | null): NativeJsonValue;
-  taskWorkflowSnapshotReplay(repoRoot: string, snapshotId: string, onto: string, options?: SnapshotMutationOptions | null): NativeJsonValue;
-  taskWorkflowSnapshotCreateExplicit(repoRoot: string, repoName: string, lineName: string, options?: SnapshotExplicitCaptureOptions | null): NativeJsonValue;
-  taskWorkflowSnapshotRestoreLines(repoRoot: string, snapshotId: string, path: string, options?: SnapshotRestoreLinesOptions | null): NativeJsonValue;
+  taskWorkflowSnapshotRevert(repoRoot: string, commitId: string, options?: SnapshotMutationOptions | null): NativeJsonValue;
+  taskWorkflowSnapshotReplay(repoRoot: string, commitId: string, onto: string, options?: SnapshotMutationOptions | null): NativeJsonValue;
+  taskWorkflowSnapshotCreateExplicit(repoRoot: string, repoName: string, branchName: string, options?: SnapshotExplicitCaptureOptions | null): NativeJsonValue;
+  taskWorkflowSnapshotRestoreLines(repoRoot: string, commitId: string, path: string, options?: SnapshotRestoreLinesOptions | null): NativeJsonValue;
   snapshotDiff(repoRoot: string, olderSelector: string, newerSelector: string, options?: SnapshotDiffOptions | null): NativeJsonValue;
   snapshotRevert(repoRoot: string, selector: string, options?: SnapshotMutationOptions | null): NativeJsonValue;
   snapshotReplay(repoRoot: string, selector: string, onto?: string | null, options?: SnapshotMutationOptions | null): NativeJsonValue;
@@ -3809,7 +3875,7 @@ export class NativeRuntime {
   formatStashApply(payload: NativeJsonValue): string;
   formatStashPop(payload: NativeJsonValue): string;
   formatStashDrop(payload: NativeJsonValue): string;
-  tagCreate(repoRoot: string, name: string, message: string, snapshotId?: string | null): NativeJsonValue;
+  tagCreate(repoRoot: string, name: string, message: string, commitId?: string | null): NativeJsonValue;
   tagList(repoRoot: string): NativeJsonValue[];
   tagShow(repoRoot: string, name: string): NativeJsonValue;
   tagDelete(repoRoot: string, name: string): NativeJsonValue;
@@ -3861,7 +3927,7 @@ export class NativeRuntime {
   pushRepository(root: string, options?: RemoteLineOptions | null): NativeJsonValue;
   taskWorkflowPull(root: string, options?: PullOptions | null): NativeJsonValue;
   taskWorkflowPush(root: string, options?: RemoteLineOptions | null): NativeJsonValue;
-  taskWorkflowUploadSnapshotChain(root: string, snapshotId: string, options?: SnapshotUploadOptions | null): NativeJsonValue;
+  taskWorkflowUploadSnapshotChain(root: string, commitId: string, options?: SnapshotUploadOptions | null): NativeJsonValue;
   formatPull(payload: NativeJsonValue): string;
   formatPush(payload: NativeJsonValue): string;
   projectRemoteSync(payload: NativeJsonValue): NativeJsonValue;
@@ -3960,7 +4026,11 @@ export class NativeRuntime {
   parsePlanMarkdown(markdown?: string | null): ParsedPlan;
   extractPlanRefs(parsedPlan: ParsedPlanInput): PlanRefsResult;
   computeSyncPruneDecisions(scope?: string | null, trackedArtifacts?: string[] | null, syncedArtifacts?: string[] | null): NativeJsonValue;
+  diffCommitManifests(oldFiles: NativeJsonValue, newFiles: NativeJsonValue, options?: ManifestIdentityOptions | null): NativeJsonValue;
+  /** @deprecated Use diffCommitManifests. */
   diffSnapshotManifests(oldFiles: NativeJsonValue, newFiles: NativeJsonValue, options?: ManifestIdentityOptions | null): NativeJsonValue;
+  commitDiffFromManifests(oldFiles: NativeJsonValue, newFiles: NativeJsonValue, options?: ManifestTextDiffOptions | null): NativeJsonValue;
+  /** @deprecated Use commitDiffFromManifests. */
   snapshotDiffFromManifests(oldFiles: NativeJsonValue, newFiles: NativeJsonValue, options?: ManifestTextDiffOptions | null): NativeJsonValue;
   bindingInfo(): LanguageBindingInfo;
   version(): string;
@@ -3972,6 +4042,8 @@ export class NativeRuntime {
   inspectSnapshot(repoRoot: string, selector: string, includeDelta?: boolean | null): SnapshotInspection;
   formatSnapshotShow(inspection: SnapshotInspection, files?: boolean | null): string;
   snapshotAncestry(repoRoot: string, selector: string, options?: SnapshotAncestryOptions | null): NativeJsonValue;
+  commitIsAncestor(repoRoot: string, older: string, newer: string): WorkflowPhaseResult;
+  /** @deprecated Use commitIsAncestor. */
   snapshotIsAncestor(repoRoot: string, older: string, newer: string): WorkflowPhaseResult;
   snapshotMergeBase(repoRoot: string, left: string, right: string, all?: boolean | null): WorkflowPhaseResult;
   formatSnapshotAncestry(payload: NativeJsonValue, all?: boolean | null): string;
@@ -4128,7 +4200,7 @@ export class NativeRuntime {
   taskWorkflowTaskShow(repoRoot: string, taskId: string, options?: ScopeOptions | null): NativeJsonValue;
   taskWorkflowSnapshotCreate(repoRoot: string, message?: string | null): NativeJsonValue;
   taskWorkflowSnapshotList(repoRoot: string): NativeJsonValue;
-  taskWorkflowSnapshotShow(repoRoot: string, snapshotId: string): NativeJsonValue;
+  taskWorkflowSnapshotShow(repoRoot: string, commitId: string): NativeJsonValue;
 }
 
 export function requiredAddonExports(): string[];

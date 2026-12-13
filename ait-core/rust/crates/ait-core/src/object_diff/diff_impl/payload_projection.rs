@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn file_row_payload(row: Option<&SnapshotFileRow>) -> JsonValue {
+pub(super) fn file_row_payload(row: Option<&CommitFileRow>) -> JsonValue {
     match row {
         Some(row) => json!({
             "blob_id": row.blob_id,
@@ -30,13 +30,13 @@ pub(super) fn rename_hint_json(hint: RenameHint) -> JsonValue {
 pub(in crate::object_diff) fn text_diff_for_changed_rows(
     blob_bytes_by_id: &BTreeMap<String, Vec<u8>>,
     path: &str,
-    old_row: Option<&SnapshotFileRow>,
-    new_row: Option<&SnapshotFileRow>,
-    old_snapshot_id: Option<&str>,
-    new_snapshot_id: Option<&str>,
+    old_row: Option<&CommitFileRow>,
+    new_row: Option<&CommitFileRow>,
+    old_commit_id: Option<&str>,
+    new_commit_id: Option<&str>,
     max_bytes: usize,
 ) -> TextDiffPayload {
-    let bytes = |row: Option<&SnapshotFileRow>| -> Option<&[u8]> {
+    let bytes = |row: Option<&CommitFileRow>| -> Option<&[u8]> {
         match row {
             None => Some(&[]),
             Some(row) => row
@@ -76,8 +76,8 @@ pub(in crate::object_diff) fn text_diff_for_changed_rows(
         path,
         old_text.as_deref().unwrap_or(""),
         new_text.as_deref().unwrap_or(""),
-        old_snapshot_id,
-        new_snapshot_id,
+        old_commit_id,
+        new_commit_id,
     )
 }
 
@@ -85,10 +85,10 @@ pub(in crate::object_diff) fn text_diff_for_changed_rows(
 pub(in crate::object_diff) fn maybe_add_text_diff_from_blob_bytes(
     blob_bytes_by_id: &BTreeMap<String, Vec<u8>>,
     path: &str,
-    old_row: &SnapshotFileRow,
-    new_row: &SnapshotFileRow,
-    old_snapshot_id: Option<&str>,
-    new_snapshot_id: Option<&str>,
+    old_row: &CommitFileRow,
+    new_row: &CommitFileRow,
+    old_commit_id: Option<&str>,
+    new_commit_id: Option<&str>,
     max_bytes: usize,
 ) -> TextDiffPayload {
     text_diff_for_changed_rows(
@@ -96,8 +96,8 @@ pub(in crate::object_diff) fn maybe_add_text_diff_from_blob_bytes(
         path,
         Some(old_row),
         Some(new_row),
-        old_snapshot_id,
-        new_snapshot_id,
+        old_commit_id,
+        new_commit_id,
         max_bytes,
     )
 }
@@ -122,12 +122,12 @@ pub(super) fn build_text_diff(
     path: &str,
     old_text: &str,
     new_text: &str,
-    old_snapshot_id: Option<&str>,
-    new_snapshot_id: Option<&str>,
+    old_commit_id: Option<&str>,
+    new_commit_id: Option<&str>,
 ) -> TextDiffPayload {
     let diff = TextDiff::from_lines(old_text, new_text);
-    let from_label = format!("{}:{path}", old_snapshot_id.unwrap_or("?"));
-    let to_label = format!("{}:{path}", new_snapshot_id.unwrap_or("?"));
+    let from_label = format!("{}:{path}", old_commit_id.unwrap_or("?"));
+    let to_label = format!("{}:{path}", new_commit_id.unwrap_or("?"));
     let mut insertions = 0usize;
     let mut deletions = 0usize;
     for change in diff.iter_all_changes() {

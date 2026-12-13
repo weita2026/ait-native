@@ -254,9 +254,9 @@ async fn sealed_mode_read_rejects_incomplete_native_binding_and_invalid_manifest
             },
             parse_package_hash(&retained_hash).unwrap(),
             PreparedCiTarget {
-                target_line: if case == "target" { "other" } else { "main" }.into(),
-                base_snapshot_id: if case == "base" { PEER } else { BASE }.into(),
-                revision_snapshot_id: if case == "final" { PEER } else { REVISION }.into(),
+                target_branch: if case == "target" { "other" } else { "main" }.into(),
+                base_commit_id: if case == "base" { PEER } else { BASE }.into(),
+                revision_commit_id: if case == "final" { PEER } else { REVISION }.into(),
             },
         )
         .unwrap();

@@ -6,9 +6,59 @@ mod request_inventory {
 }
 
 #[test]
+fn result_descriptor_inputs_resolve_to_current_parser_operations() {
+    use clap::Parser;
+
+    let inventory = super::cli_metadata::command_inventory();
+    let commands = inventory["commands"].as_array().unwrap();
+    let descriptors = inventory["result_descriptors"].as_array().unwrap();
+    let mut vcs_count = 0;
+    for descriptor in descriptors {
+        let operation = descriptor["operation"].as_str().unwrap();
+        let compatibility = descriptor["compatibility_inputs"].as_array().unwrap();
+        let vcs = operation.starts_with("commit.") || operation.starts_with("branch.");
+        if !vcs && compatibility.is_empty() {
+            continue;
+        }
+        vcs_count += usize::from(vcs);
+        let canonical = descriptor["canonical_input"]
+            .as_str()
+            .unwrap()
+            .trim_end_matches(" <TASK_ID>");
+        let canonical_path = std::iter::once("ait")
+            .chain(canonical.split_whitespace())
+            .collect::<Vec<_>>();
+        assert!(
+            commands.iter().any(|row| {
+                row["path"] == ait_core::json_support::json!(canonical_path)
+                    && row["canonical_command"] == operation
+            }),
+            "{operation}: canonical input must select the same parser operation"
+        );
+        for input in std::iter::once(canonical)
+            .chain(compatibility.iter().map(|input| input.as_str().unwrap()))
+        {
+            let argv = std::iter::once("ait")
+                .chain(input.split_whitespace())
+                .chain(std::iter::once("--help"));
+            let error = super::Cli::try_parse_from(argv)
+                .err()
+                .expect("Executable descriptor input must expose parser help");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::DisplayHelp,
+                "{operation}: advertised input {input:?} is not executable: {error}"
+            );
+        }
+    }
+    assert_eq!(vcs_count, 19);
+}
+
+#[test]
 fn executable_commit_resume_uses_public_identity_in_all_metadata() {
     let inventory = super::cli_metadata::command_inventory();
-    for path in [["commit"].as_slice(), ["snapshot", "create"].as_slice()] {
+    {
+        let path = ["commit"].as_slice();
         let expected = std::iter::once("ait")
             .chain(path.iter().copied())
             .collect::<Vec<_>>();
@@ -109,18 +159,40 @@ fn commit_and_branch_value_names_match_packaged_controls() {
     let actual = super::cli_metadata::command_inventory();
     let packaged = crate::cli_metadata_asset::packaged_inventory_ref().unwrap();
     for inventory in [&actual, packaged] {
+        for command in inventory["commands"].as_array().unwrap() {
+            for arg in command["args"].as_array().unwrap() {
+                for field in ["aliases", "visible_aliases"] {
+                    if let Some(aliases) = arg[field].as_array() {
+                        assert!(
+                            aliases.iter().all(|alias| ![
+                                "snapshot",
+                                "line",
+                                "from-snapshot",
+                                "fork-snapshot",
+                                "snapshot-message",
+                                "target-line",
+                                "base-line",
+                            ]
+                            .iter()
+                            .any(|retired| alias == retired)),
+                            "{command}"
+                        );
+                    }
+                }
+            }
+        }
         for (command, id, expected) in [
-            ("blame", "snapshot_id", "COMMIT_ID"),
-            ("blame", "via_parent_snapshot_id", "VIA_PARENT_COMMIT_ID"),
-            ("workflow.ready", "snapshot_message", "COMMIT_MESSAGE"),
+            ("blame", "commit_id", "COMMIT_ID"),
+            ("blame", "via_parent_commit_id", "VIA_PARENT_COMMIT_ID"),
+            ("workflow.ready", "commit_message", "COMMIT_MESSAGE"),
             ("commit.replay", "onto", "BRANCH"),
             ("change.replay", "onto", "BRANCH"),
-            ("worktree.rebase", "onto_line", "BRANCH_NAME"),
-            ("pull", "line", "BRANCH"),
-            ("push", "line", "BRANCH"),
-            ("release.adapter.check", "line_name", "BRANCH_NAME"),
-            ("release.adapter.build", "line_name", "BRANCH_NAME"),
-            ("release.candidate.create", "line_name", "BRANCH_NAME"),
+            ("worktree.rebase", "onto_branch", "BRANCH_NAME"),
+            ("pull", "branch", "BRANCH"),
+            ("push", "branch", "BRANCH"),
+            ("release.adapter.check", "branch_name", "BRANCH_NAME"),
+            ("release.adapter.build", "branch_name", "BRANCH_NAME"),
+            ("release.candidate.create", "branch_name", "BRANCH_NAME"),
             ("blame", "line", "LINE"),
         ] {
             let row = inventory["commands"]
@@ -138,7 +210,8 @@ fn commit_and_branch_value_names_match_packaged_controls() {
             assert_eq!(argument["value_names"], json!([expected]), "{command}.{id}");
         }
     }
-    for command in ["commit", "snapshot"] {
+    {
+        let command = "commit";
         let error =
             super::Cli::try_parse_from(["ait", command, "replay", "CMT-000000000001", "--onto"])
                 .err()

@@ -39,7 +39,9 @@ impl ServerOperationalWorkerJobStore {
     where
         D: ServerRemoteBinaryDb + BinaryDbIndexAppender + Clone,
     {
-        let journal = self.authority_root.join(LAND_PUBLICATION_JOURNAL_FILE_NAME);
+        let journal = self
+            .authority_root
+            .join(FINISH_PUBLICATION_JOURNAL_FILE_NAME);
         if !journal
             .try_exists()
             .map_err(|error| BinaryDbError::io("inspect pending package publication", error))?
@@ -63,7 +65,7 @@ impl ServerOperationalWorkerJobStore {
     }
 
     /// Stage the complete publication and bind its original CI Job under the
-    /// existing Land journal. The callback must stage writes without committing.
+    /// existing Finish journal. The callback must stage writes without committing.
     pub fn finish_prepared_ci<'a, D, T>(
         &self,
         db: &'a D,
@@ -123,15 +125,15 @@ impl ServerOperationalWorkerJobStore {
         self.prepared_ci.with_finish_candidate(entry.key, hash, |source, evidence, actions| {
             source.verify()?;
             let context = PreparedCiFinishContext { job: entry, source: source.clone(), evidence, actions: actions.to_vec() };
-            let lines = ServerBinaryDbLineStore::<D, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(db.clone());
-            let snapshots = ServerBinaryDbSnapshotStore::<D, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(db.clone());
-            let (target_index, line) = lines.line_by_name_in_write(&tx, &source.target().target_line)?
-                .ok_or_else(|| invalid("prepared finish target Line is missing"))?;
-            let base = line.head_snapshot_index().ok_or_else(|| invalid("prepared finish target has no base"))?;
-            if snapshots.snapshot_id_at_in_write(&tx, base)? != source.target().base_snapshot_id {
+            let branches = ServerBinaryDbLineStore::<D, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(db.clone());
+            let commits = ServerBinaryDbSnapshotStore::<D, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(db.clone());
+            let (target_index, branch) = branches.line_by_name_in_write(&tx, &source.target().target_branch)?
+                .ok_or_else(|| invalid("prepared finish target Branch is missing"))?;
+            let base = branch.head_snapshot_index().ok_or_else(|| invalid("prepared finish target has no base"))?;
+            if commits.snapshot_id_at_in_write(&tx, base)? != source.target().base_commit_id {
                 return Err(invalid("prepared finish target no longer equals the tested base"));
             }
-            let land_count = tx.record_count(WorkflowBinaryV0Codec::land_file())?;
+            let finish_count = tx.record_count(WorkflowBinaryV0Codec::land_file())?;
             let publication = publish(&mut tx, &context)?;
             let patchset = WorkflowBinaryV0Codec::decode_frozen_patchset(
                 &tx.read_record(WorkflowBinaryV0Codec::patchset_file(), publication.patchset_index)?,
@@ -143,27 +145,27 @@ impl ServerOperationalWorkerJobStore {
                 || patchset.ci_suite_result_count != evidence.suite_result_count
                 || patchset.ci_blocking_failure_count != evidence.blocking_failure_count
                 || patchset.ci_status_bits != evidence.status_bits()?
-                || snapshots.snapshot_id_at_in_write(&tx, patchset.base_snapshot_index)? != source.target().base_snapshot_id
-                || snapshots.snapshot_id_at_in_write(&tx, patchset.revision_snapshot_index)? != source.target().revision_snapshot_id
+                || commits.snapshot_id_at_in_write(&tx, patchset.base_snapshot_index)? != source.target().base_commit_id
+                || commits.snapshot_id_at_in_write(&tx, patchset.revision_snapshot_index)? != source.target().revision_commit_id
             {
                 return Err(invalid("prepared finish Patchset differs from the original tested execution"));
             }
-            let land = WorkflowBinaryV0Codec::decode_land(
+            let finish = WorkflowBinaryV0Codec::decode_land(
                 &tx.read_record(WorkflowBinaryV0Codec::land_file(), publication.land_index)?,
             )?;
-            let (_, final_line) = lines.line_by_name_in_write(&tx, &source.target().target_line)?
-                .ok_or_else(|| invalid("prepared finish target Line disappeared"))?;
-            if publication.land_index != land_count
-                || tx.record_count(WorkflowBinaryV0Codec::land_file())? != land_count.checked_add(1).ok_or_else(|| invalid("Land inventory exhausted"))?
-                || land.land_meta & LAND_STATUS_MASK != LAND_STATUS_SUCCEEDED
-                || land.task_index != patchset.task_index
-                || land.patchset_index != publication.patchset_index
-                || land.target_line_index_plus1 != target_index + 1
-                || land.pre_land_target_snapshot_index_plus1 != base + 1
-                || land.landed_snapshot_index_plus1 != patchset.revision_snapshot_index + 1
-                || final_line.head_snapshot_index() != Some(patchset.revision_snapshot_index)
+            let (_, final_branch) = branches.line_by_name_in_write(&tx, &source.target().target_branch)?
+                .ok_or_else(|| invalid("prepared finish target Branch disappeared"))?;
+            if publication.land_index != finish_count
+                || tx.record_count(WorkflowBinaryV0Codec::land_file())? != finish_count.checked_add(1).ok_or_else(|| invalid("Finish inventory exhausted"))?
+                || finish.land_meta & LAND_STATUS_MASK != LAND_STATUS_SUCCEEDED
+                || finish.task_index != patchset.task_index
+                || finish.patchset_index != publication.patchset_index
+                || finish.target_line_index_plus1 != target_index + 1
+                || finish.pre_land_target_snapshot_index_plus1 != base + 1
+                || finish.landed_snapshot_index_plus1 != patchset.revision_snapshot_index + 1
+                || final_branch.head_snapshot_index() != Some(patchset.revision_snapshot_index)
             {
-                return Err(invalid("prepared finish must publish exactly one real successful Land and its target head"));
+                return Err(invalid("prepared finish must publish exactly one real successful Finish and its target head"));
             }
             let current = ServerOperationalBinaryV0Codec::decode_worker_job(
                 &tx.read_record(ServerOperationalBinaryV0Codec::worker_job_file(), worker_job_index)?,

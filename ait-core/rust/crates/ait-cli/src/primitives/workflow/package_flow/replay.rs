@@ -1,7 +1,7 @@
 //! Fresh, unsealed preparation only. Recovery reads the pinned tested chain.
 use super::*;
-use ait_core::snapshot_rebase::{
-    plan_snapshot_history_rebase, SnapshotHistoryBoundary, SnapshotReplayParent,
+use ait_core::commit_rebase::{
+    plan_commit_history_rebase, CommitHistoryBoundary, CommitReplayParent,
 };
 
 type SourceOwners = BTreeMap<String, Vec<(String, SnapshotWorkflowBinding)>>;
@@ -59,7 +59,7 @@ fn accepted_prefix(
             let response = client
                 .get_remote_snapshot(&repo_name, &id, false, None)
                 .map_err(|error| {
-                    format!("Published prefix Snapshot proof is unavailable: {error}")
+                    format!("Published prefix Commit proof is unavailable: {error}")
                 })?;
             let row = ait_core::workflow_package::package_response_data(&response)?;
             let expected_change = if owner.change_id.is_empty() {
@@ -82,7 +82,7 @@ fn accepted_prefix(
                 || (expected_change.is_none() && !actual["change_ref"].is_null())
             {
                 return Err(
-                    "Published prefix Snapshot mapping is incomplete or contradictory".into(),
+                    "Published prefix Commit mapping is incomplete or contradictory".into(),
                 );
             }
         }
@@ -115,7 +115,7 @@ fn accepted_prefix(
         return Err("Accepted prefix finish has an invalid submission ordinal".into());
     }
     let land = client
-        .get_land(&submission, Some(&repo_name))
+        .get_finish(&submission, Some(&repo_name))
         .map_err(|error| error.to_string())?;
     let land = ait_core::workflow_package::package_response_data(&land)?;
     let candidate = client
@@ -159,7 +159,7 @@ fn accepted_prefix(
     let accepted = required_string_field(receipt, "landed_snapshot_id")?;
     let contained = match ancestry {
         Some(ancestry) => ancestry.remote_ids.contains(&accepted),
-        None => snapshot_distance_if_ancestor(repo, Some(&accepted), Some(base))?.is_some(),
+        None => commit_distance_if_ancestor(repo, Some(&accepted), Some(base))?.is_some(),
     };
     if !contained {
         return Err("Accepted prefix finish is outside selected Remote target ancestry".into());
@@ -258,12 +258,12 @@ pub(super) fn prepare_fresh_suffix(
                 .find(|(owned, _)| owned == &id)
                 .map(|(_, owner)| owner.clone())
                 .ok_or("Replay boundary lacks its exact original fixed owner")?;
-            let row = snapshot_by_id_with_snapshot_store(&snapshots, &id)?
-                .ok_or("Replay source Snapshot is unavailable")?;
+            let row = commit_by_id_with_commit_store(&snapshots, &id)?
+                .ok_or("Replay source Commit is unavailable")?;
             if row.parent_snapshot_ids != [previous.clone()] || row.line_name != owner.line_name {
                 return Err("Replay source history has an unowned gap or merge".into());
             }
-            boundaries.push(SnapshotHistoryBoundary {
+            boundaries.push(CommitHistoryBoundary {
                 base_snapshot_id: previous.clone(),
                 snapshot_id: id.clone(),
                 owner,
@@ -276,12 +276,12 @@ pub(super) fn prepare_fresh_suffix(
         }
         if additions.get(&task).copied().unwrap_or_default() + originals[&task].len() > 64 {
             return Err(format!(
-                "Source Task {task} exceeds 64 original plus replay Snapshots"
+                "Source Task {task} exceeds 64 original plus replay Commits"
             ));
         }
     }
     let target_files = source_files(repo, base)?;
-    let steps = plan_snapshot_history_rebase(base, &target_files, &boundaries)
+    let steps = plan_commit_history_rebase(base, &target_files, &boundaries)
         .map_err(|error| format!("Fresh history replay held: {error:?}"))?;
     // Identify exact existing retry results without authoring raw trees merely
     // to discover their IDs. A missing predecessor makes all later steps new.
@@ -306,7 +306,7 @@ pub(super) fn prepare_fresh_suffix(
                 ));
             }
         }
-        if let SnapshotReplayParent::Existing(parent) = &step.parent {
+        if let CommitReplayParent::Existing(parent) = &step.parent {
             effective = Some(parent.clone());
         }
         let mut reused = None;
@@ -363,7 +363,7 @@ pub(super) fn prepare_fresh_suffix(
     )?;
     let final_id = results
         .last()
-        .ok_or("Replay produced no final Snapshot")?
+        .ok_or("Replay produced no final Commit")?
         .snapshot_id
         .clone();
     for (step, result) in steps.iter().zip(results) {

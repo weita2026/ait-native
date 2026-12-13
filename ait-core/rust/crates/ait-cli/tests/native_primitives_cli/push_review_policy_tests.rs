@@ -1,3 +1,138 @@
+#[test]
+fn policy_show_is_read_only_and_pending_guidance_requires_explicit_evaluation() {
+    let (url, log, state, handle) = spawn_closeout_recovery_remote();
+    let temp = init_repo(&url);
+    {
+        let mut state = state.lock().unwrap();
+        state.policy_evaluated = false;
+        state.unrecorded_policy = true;
+    }
+    let shown = raw_cli_json_output(
+        temp.path(),
+        &["policy", "show", "RT-1/P-01", "--remote", "origin"],
+    );
+    assert_eq!(shown["outcome"], "ok", "{shown}");
+    assert_eq!(shown["data"]["decision"], "pending");
+    assert!(shown["data"].get("policy_id").is_none());
+    assert!(shown["data"].get("evaluated_at").is_none());
+    assert!(!state.lock().unwrap().policy_evaluated);
+    assert!(log
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|request| request.method == "GET"));
+    assert_eq!(
+        shown["data"]["next_action"]["code"], "evaluate_policy",
+        "{shown}"
+    );
+    assert_eq!(
+        shown["data"]["next_action"]["command"],
+        "ait policy eval RT-1/P-01 --remote origin"
+    );
+    let formatted = ait_cli::cli_result::cli_format_result(&shown).unwrap();
+    assert!(
+        formatted.contains("ait policy eval RT-1/P-01 --remote origin"),
+        "{formatted}"
+    );
+    let evaluated = raw_cli_json_output(
+        temp.path(),
+        &["policy", "eval", "RT-1/P-01", "--remote", "origin"],
+    );
+    assert_eq!(evaluated["outcome"], "ok", "{evaluated}");
+    assert_eq!(evaluated["data"]["decision"], "pass");
+    assert_eq!(evaluated["data"]["patchset_id"], "RT-1/P-01");
+    assert!(evaluated["data"]["policy_id"].as_str().is_some_and(|id| !id.is_empty()));
+    assert!(state.lock().unwrap().policy_evaluated);
+    let shown_after = raw_cli_json_output(
+        temp.path(),
+        &["policy", "show", "RT-1/P-01", "--remote", "origin"],
+    );
+    assert_eq!(shown_after["data"]["decision"], "pass");
+    assert_eq!(shown_after["data"]["policy_id"], evaluated["data"]["policy_id"]);
+    assert!(shown_after["data"].get("next_action").is_none());
+    let requests = log.lock().unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|row| row.method == "POST" && row.url.ends_with(":evaluatePolicy"))
+            .count(),
+        1
+    );
+    let evaluation = requests.iter().find(|row| row.method == "POST" && row.url.ends_with(":evaluatePolicy")).unwrap();
+    assert_eq!(evaluation.url, "/v1/native/repository-authorities/7/patchsets/RT-1%2FP-01:evaluatePolicy");
+    assert!(!requests
+        .iter()
+        .any(|row| row.method == "POST" && row.url.ends_with("task-land")));
+    drop(requests);
+    handle.join().unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn native_ready_uncertain_one_shot_retry_observes_the_same_queued_zero_attempt_job() {
+    use std::os::unix::fs::PermissionsExt;
+    let (url, log, state, handle) = spawn_closeout_recovery_remote();
+    let temp = init_repo(&url);
+    let root = temp.path();
+    let config_path = root.join(".ait/config.json");
+    let mut config = parse_json_file(&config_path);
+    config["workflow_ready_poll_seconds"] = json!(1);
+    write_file(&config_path, &encode_json(&config));
+    let tools = TempDir::new().unwrap();
+    let cli = tools.path().join("ait-cli");
+    fs::hard_link(cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")), &cli).unwrap();
+    let runner = tools.path().join("ait-runner");
+    write_file(&runner, "#!/bin/sh\nprintf x >> \"$0.calls\"\nprintf '%s\\n' \"$@\"\nexit 17\n");
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o700)).unwrap();
+    let never_completed = tools.path().join("never-completed");
+    state.lock().unwrap().runner_ci_result = Some((never_completed, false));
+    let expected = tools.path().join("expected.json");
+    write_file(&expected, &encode_json(&json!({
+        "repository_index":7,"patchset_id":"RT-1/P-01",
+        "base_snapshot_id":FIXTURE_BASE_SNAPSHOT_ID,"revision_snapshot_id":FIXTURE_BASE_SNAPSHOT_ID
+    })));
+    for retry in 0..3 {
+        let output = Command::new(&cli)
+            .current_dir(root)
+            .env("CODEX_HOME", native_home::path())
+            .env_remove("CODEX_THREAD_ID")
+            .env_remove("CODEX_SESSION_ID")
+            .args(["workflow", "ready", "RT-1", "--apply", "--remote", "origin",
+                "--expected-identity", expected.to_str().unwrap(), "--run-ci-once"])
+            .output().unwrap();
+        assert!(output.status.success(), "{}", cli_error_text(&output));
+        let envelope = parse_json_bytes(&output.stdout);
+        assert_eq!(envelope["outcome"], "ok", "{envelope}");
+        let data = &envelope["data"];
+        assert_eq!(data["next_action"]["code"], "waiting_for_ci");
+        assert_eq!(data["patchset_ci_status"]["overall_status"], "pending");
+        assert_eq!(data["patchset_ci_status"]["suite_result_count"], 0);
+        assert!(data.get("runner_hint").is_none());
+        assert_eq!(data["patchset"]["patchset_id"], "RT-1/P-01");
+        let once = &data["ci_runner_once"];
+        assert_eq!(once["repository_index"], 7);
+        assert_eq!(once["worker_job_index"], 11);
+        assert_eq!(once["observed_job"]["state"], "queued");
+        assert_eq!(once["observed_job"]["attempt_count"], 0);
+        if retry == 0 {
+            assert_eq!(once["exit_code"], 17, "{once}");
+            assert!(once["stdout_tail"].as_str().unwrap().contains("run-job\n--server\n"));
+        } else {
+            assert_eq!(once["status"], "skipped", "{once}");
+            assert_eq!(once["reason"], "one_shot_already_attempted");
+        }
+        assert_eq!(fs::read(tools.path().join("ait-runner.calls")).unwrap(), b"x");
+    }
+    assert!(!state.lock().unwrap().task_completed);
+    assert_eq!(state.lock().unwrap().land_submit_mutations, 0);
+    let requests = log.lock().unwrap();
+    assert!(requests.iter().all(|request| request.method == "GET"));
+    assert!(requests.iter().filter(|request| request.url.contains("/worker-jobs"))
+        .all(|request| request.url.ends_with("/worker-jobs/11")));
+    drop(requests);
+    handle.join().unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn native_ready_runner_diagnostics_preserve_failure_success_and_absent_output() {
@@ -48,8 +183,6 @@ fn native_ready_runner_diagnostics_preserve_failure_success_and_absent_output() 
                     "origin",
                     "--expected-identity",
                     expected.to_str().unwrap(),
-                    
-                    
                 ]);
             if once {
                 command.arg("--run-ci-once");
@@ -218,19 +351,15 @@ fn native_workflow_task_input_keeps_exact_candidate_despite_sibling_changes() {
         state.selected_patchset_id = Some("RT-1/P-01".into());
         state.selected_patchset_revision_snapshot_id = Some(FIXTURE_BASE_SNAPSHOT_ID.into());
     }
-    let before =
-        json_output(temp.path(), &["snapshot", "list", "--all", ])["items"].clone();
+    let before = json_output(temp.path(), &["commit", "list", "--all"])["items"].clone();
     for phase in ["ready", "finish"] {
-        let result = json_output(
-            temp.path(),
-            &["workflow", phase, "RT-1",  ],
-        );
+        let result = json_output(temp.path(), &["workflow", phase, "RT-1"]);
         assert_eq!(result["task"]["task_id"], "RT-1");
         assert_eq!(result["patchset"]["patchset_id"], "RT-1/P-01");
         assert!(result["change"].is_null());
     }
     assert_eq!(
-        json_output(temp.path(), &["snapshot", "list", "--all", ])["items"].clone(),
+        json_output(temp.path(), &["commit", "list", "--all",])["items"].clone(),
         before
     );
     handle.join().unwrap();
@@ -244,14 +373,7 @@ fn native_remote_task_snapshot_keeps_exact_binding_and_rejects_completed_task_be
     state.lock().unwrap().change_rows_override = Some(Vec::new());
     let snapshot = json_output(
         &worktree,
-        &[
-            "snapshot",
-            "create",
-            "RT-1",
-            "-m",
-            "Remote Task checkpoint",
-            
-        ],
+        &["commit", "RT-1", "-m", "Remote Task checkpoint"],
     );
     assert_eq!(snapshot["task_id"], "RT-1");
     assert!(snapshot["change_id"].is_null());
@@ -264,8 +386,7 @@ fn native_remote_task_snapshot_keeps_exact_binding_and_rejects_completed_task_be
         assert_eq!(persisted["task_id"], "RT-1");
         assert!(persisted["change_ref"].is_null());
     }
-    let before =
-        json_output(temp.path(), &["snapshot", "list", "--all", ])["items"].clone();
+    let before = json_output(temp.path(), &["commit", "list", "--all"])["items"].clone();
     let before_request_count = log.lock().unwrap().len();
     write_file(
         &worktree.join("src/lib.rs"),
@@ -274,19 +395,13 @@ fn native_remote_task_snapshot_keeps_exact_binding_and_rejects_completed_task_be
     state.lock().unwrap().task_completed = true;
     let rejected = command_output_with_env(
         &worktree,
-        &[
-            "snapshot",
-            "create",
-            "RT-1",
-            "-m",
-            "Completed Task cannot capture",
-        ],
+        &["commit", "RT-1", "-m", "Completed Task cannot capture"],
         &[],
     );
     assert!(!rejected.status.success());
     assert!(cli_error_text(&rejected).contains("exact active Task"));
     assert_eq!(
-        json_output(temp.path(), &["snapshot", "list", "--all", ])["items"].clone(),
+        json_output(temp.path(), &["commit", "list", "--all",])["items"].clone(),
         before
     );
     handle.join().unwrap();
@@ -328,8 +443,7 @@ fn register_publication_bound_worktree(
     let external_path = root.join(format!("{name}-external"));
     if materialize {
         fs::create_dir_all(external_path.join("src")).unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(root.join(".ait"), external_path.join(".ait")).unwrap();
+        link_fixture_authority(root, &external_path);
         write_file(
             &external_path.join(".ait-worktree.json"),
             &(encode_json_pretty(&json!({
@@ -416,7 +530,6 @@ fn native_patchset_publish_rejects_unowned_root_candidate_with_unrelated_active_
             "RT-1",
             "--summary",
             "Reject unowned root candidate",
-            
         ],
         &[],
     );
@@ -451,7 +564,6 @@ fn native_patchset_publish_from_root_routes_matching_not_active_unrelated_worktr
             "RT-1",
             "--summary",
             "Require matching worktree",
-            
         ],
     );
 
@@ -529,6 +641,8 @@ fn native_workflow_ready_apply_from_root_routes_matching_not_active_unrelated_wo
             "--apply",
             "--summary",
             "Require matching workflow worktree",
+            "--commit-message",
+            "Reuse the exact recorded source",
             "--tests",
             "pass",
         ])
@@ -563,38 +677,18 @@ fn native_patchset_publish_rejects_bound_worktree_retarget_requirement() {
         .starts_with("SNP-"));
     write_file(
         &root.join(".ait/worktrees/rt-1.json"),
-        &format!(
-            concat!(
-                "{{\n",
-                "  \"name\": \"rt-1\",\n",
-                "  \"path\": \"{}\",\n",
-                "  \"repo_root\": \"{}\",\n",
-                "  \"line_name\": \"feature/rt-1\",\n",
-                "  \"bound_task_id\": \"RT-1\",\n",
-                "  \"bound_change_id\": \"RC-1\",\n",
-                "  \"auto_created_for_task\": true,\n",
-                "  \"fork_snapshot_id\": \"SNP-OLD\",\n",
-                "  \"forked_from_line\": \"main\",\n",
-                "  \"target_base_line\": \"main\",\n",
-                "  \"rebase_state\": \"idle\",\n",
-                "  \"rebase_conflict_paths\": []\n",
-                "}}\n"
-            ),
-            worktree.display(),
-            root.display(),
-        ),
+        &encode_json_pretty(&json!({
+            "name": "rt-1", "path": worktree, "repo_root": root,
+            "line_name": "feature/rt-1", "bound_task_id": "RT-1", "bound_change_id": "RC-1",
+            "auto_created_for_task": true, "fork_snapshot_id": "SNP-OLD",
+            "forked_from_line": "main", "target_base_line": "main",
+            "rebase_state": "idle", "rebase_conflict_paths": [],
+        })),
     );
 
     let output = cargo_bin()
         .current_dir(&worktree)
-        .args([
-            "patchset",
-            "publish",
-            "RT-1",
-            "--summary",
-            "retarget check",
-            
-        ])
+        .args(["patchset", "publish", "RT-1", "--summary", "retarget check"])
         .output()
         .unwrap();
     assert!(
@@ -649,7 +743,6 @@ fn native_patchset_publish_uses_unchanged_remote_base_when_local_main_is_ahead()
             "RT-1",
             "--summary",
             "Keep direct Remote ancestry",
-            
         ],
     );
     assert_eq!(
@@ -870,7 +963,7 @@ fn native_worktree_rebase_recovers_stale_registry_fork_from_bound_change() {
     metadata["last_retargeted_at"] = JsonValue::String("2026-07-15T00:00:00Z".to_string());
     write_file(&metadata_path, &(encode_json_pretty(&metadata) + "\n"));
 
-    let payload = json_output(&worktree, &["worktree", "rebase", "--dry-run", ]);
+    let payload = json_output(&worktree, &["worktree", "rebase", "--dry-run"]);
     let rebase = &payload["rebase"];
     assert_eq!(
         rebase["old_base_commit_id"].as_str(),
@@ -907,7 +1000,7 @@ fn native_worktree_rebase_recovers_stale_registry_fork_without_local_change_row(
     metadata["fork_snapshot_id"] = JsonValue::String(advanced_main_snapshot_id.clone());
     write_file(&metadata_path, &(encode_json_pretty(&metadata) + "\n"));
 
-    let payload = json_output(&worktree, &["worktree", "rebase", "--dry-run", ]);
+    let payload = json_output(&worktree, &["worktree", "rebase", "--dry-run"]);
     let rebase = &payload["rebase"];
     assert_eq!(
         rebase["old_base_commit_id"].as_str(),
@@ -948,7 +1041,6 @@ fn native_task_capture_uses_one_zstd_plan_and_publication_reuses_acknowledged_su
             "RT-1",
             "--summary",
             "Reuse captured suffix",
-            
         ],
     );
     assert_eq!(patchset["revision_commit_id"], public_id(&(snapshot_id)));
@@ -1035,7 +1127,7 @@ fn native_push_uploads_missing_content_and_initializes_remote_branch() {
     );
     let snapshot_id = seed_snapshot(root, "push suffix snapshot");
     seed_binary_line(root, "feature/rt-1", &snapshot_id);
-    let pushed = json_output(root, &["push", "--line", "feature/rt-1", ]);
+    let pushed = json_output(root, &["push", "--branch", "feature/rt-1"]);
     assert_eq!(pushed["remote"].as_str(), Some("origin"));
     assert_eq!(pushed["repo_name"].as_str(), Some("fixture-ait"));
     assert_eq!(pushed["branch"].as_str(), Some("feature/rt-1"));
@@ -1145,7 +1237,7 @@ fn native_push_perfetto_trace_names_cover_frontier_pack_pipeline_and_commit() {
     let trace_text = trace_path.to_string_lossy().to_string();
     let _ = json_output_with_env(
         root,
-        &["push", "--line", "feature/rt-1", ],
+        &["push", "--branch", "feature/rt-1"],
         &[("AIT_PERFETTO_TRACE", trace_text.as_str())],
     );
     handle.join().unwrap();
@@ -1184,7 +1276,7 @@ fn native_push_skips_snapshot_check_when_remote_head_matches_local_head() {
     let root = temp.path();
     state.lock().unwrap().remote_head_snapshot_id = Some(FIXTURE_BASE_SNAPSHOT_ID.to_string());
 
-    let pushed = json_output(root, &["push", "--line", "main", ]);
+    let pushed = json_output(root, &["push", "--branch", "main"]);
     assert_eq!(pushed["remote"].as_str(), Some("origin"));
     assert_eq!(pushed["repo_name"].as_str(), Some("fixture-ait"));
     assert_eq!(pushed["branch"].as_str(), Some("main"));
@@ -1235,12 +1327,11 @@ fn native_push_creates_feature_line_from_present_head_without_zstd_commit() {
     let created = json_output(
         root,
         &[
-            "line",
+            "branch",
             "create",
             "feature/rt-1",
-            "--from-snapshot",
+            "--from-commit",
             FIXTURE_BASE_SNAPSHOT_ID,
-            
         ],
     );
     assert_eq!(created["branch_name"].as_str(), Some("feature/rt-1"));
@@ -1249,7 +1340,7 @@ fn native_push_creates_feature_line_from_present_head_without_zstd_commit() {
         Some(public_id(FIXTURE_BASE_SNAPSHOT_ID).as_str())
     );
 
-    let pushed = json_output(root, &["push", "--line", "feature/rt-1", ]);
+    let pushed = json_output(root, &["push", "--branch", "feature/rt-1"]);
     assert_eq!(pushed["remote"].as_str(), Some("origin"));
     assert_eq!(pushed["repo_name"].as_str(), Some("fixture-ait"));
     assert_eq!(pushed["branch"].as_str(), Some("feature/rt-1"));
@@ -1298,6 +1389,80 @@ fn native_push_creates_feature_line_from_present_head_without_zstd_commit() {
 }
 
 #[test]
+fn native_push_branch_checks_exact_head_before_gating_dag_upload() {
+    use ait_core::local_commit::CommitAuthoringOptions;
+
+    let (base_url, log, state, handle) = spawn_fake_remote();
+    let temp = init_repo(&base_url);
+    let root = temp.path();
+    let repo = RepoRuntime::discover_from_path(root).unwrap();
+    let store = repo.local_content_maintenance_store::<1>().unwrap();
+    let snapshot = |file: &str, parents: &[String]| {
+        write_file(&root.join(file), file);
+        store
+            .create_snapshot_content_with_workflow_binding(
+                "fixture-ait",
+                "main",
+                parents,
+                Some(file),
+                false,
+                CommitAuthoringOptions::default(),
+                None,
+            )
+            .unwrap()["snapshot_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let base = [FIXTURE_BASE_SNAPSHOT_ID.to_string()];
+    let left = snapshot("left.txt", &base);
+    let right = snapshot("right.txt", &base);
+    let merge = snapshot("merge.txt", &[left, right]);
+    let head = snapshot("head.txt", std::slice::from_ref(&merge));
+    let branch = "feature/rt-1";
+    seed_binary_line(root, branch, &head);
+    {
+        let mut state = state.lock().unwrap();
+        state.omit_snapshot_dag = true;
+        state.remote_head_snapshot_id = Some(FIXTURE_BASE_SNAPSHOT_ID.to_string());
+    }
+    let args = ["push", "--branch", branch];
+    let blocked = command_output_with_env(root, &args, &[]);
+    assert!(!blocked.status.success());
+    let error = cli_error_text(&blocked);
+    assert!(error.contains("remote_sync.snapshot_dag.v2"), "{error}");
+    assert!(error.contains(&public_id(&merge)), "{error}");
+    let examined = {
+        let logged = log.lock().unwrap();
+        assert!(logged.iter().all(|row| row.method == "GET"
+            || (row.method == "POST" && row.url.ends_with("/snapshots:exists"))));
+        logged.len()
+    };
+
+    state.lock().unwrap().remote_head_snapshot_id = Some(head.clone());
+    let pushed = json_output(root, &args);
+    assert_eq!(pushed["sync_scope"], "line_only");
+    assert_eq!(pushed["head_commit_id"], public_id(&head));
+    assert_eq!(pushed["uploaded_commits"], 0);
+    handle.join().unwrap();
+    let logged = log.lock().unwrap();
+    let tail = &logged[examined..];
+    let writes = tail
+        .iter()
+        .filter(|row| row.method != "GET")
+        .collect::<Vec<_>>();
+    let [exists, update] = writes.as_slice() else {
+        panic!("expected an exact head check followed by the Line update");
+    };
+    assert_eq!(exists.method, "POST");
+    assert!(exists.url.ends_with("/snapshots:exists"));
+    assert_eq!(parse_json(&exists.body)["snapshot_ids"], json!([head]));
+    assert_eq!(update.method, "PUT");
+    assert!(update.url.ends_with("/lines/feature%2Frt-1"));
+    assert_eq!(parse_json(&update.body)["head_snapshot_id"], head);
+}
+
+#[test]
 fn native_push_refuses_to_advance_initialized_branch_with_present_content() {
     let (base_url, log, state, handle) = spawn_fake_remote();
     let temp = init_repo(&base_url);
@@ -1317,12 +1482,11 @@ fn native_push_refuses_to_advance_initialized_branch_with_present_content() {
     let created = json_output(
         root,
         &[
-            "line",
+            "branch",
             "create",
             "feature/rt-1",
-            "--from-snapshot",
+            "--from-commit",
             &feature_snapshot_id,
-            
         ],
     );
     assert_eq!(created["branch_name"].as_str(), Some("feature/rt-1"));
@@ -1331,8 +1495,7 @@ fn native_push_refuses_to_advance_initialized_branch_with_present_content() {
         Some(public_id(&(feature_snapshot_id)).as_str())
     );
 
-    let blocked =
-        command_output_with_env(root, &["push", "--branch", "feature/rt-1"], &[]);
+    let blocked = command_output_with_env(root, &["push", "--branch", "feature/rt-1"], &[]);
     assert!(!blocked.status.success());
     assert!(cli_error_text(&blocked).contains("advance initialized remote"));
     handle.join().unwrap();
@@ -1370,7 +1533,6 @@ fn native_review_team_approve_recovers_change_lookup_via_repo_listing() {
             "RT-1/C-01",
             "--patchset",
             "RT-1/C-01/P-01",
-            
         ],
     );
 
@@ -1406,7 +1568,6 @@ fn native_review_namespace_supports_distinct_code_task_team_and_template_lanes()
             "core",
             "--patchset",
             "RT-1/P-01",
-            
         ],
     );
     assert_eq!(request["status"].as_str(), Some("requested"));
@@ -1423,7 +1584,6 @@ fn native_review_namespace_supports_distinct_code_task_team_and_template_lanes()
             "RT-1/P-01",
             "--message",
             "looks fine",
-            
         ],
     );
     assert_eq!(comment["package_review"], false);
@@ -1439,8 +1599,14 @@ fn native_review_namespace_supports_distinct_code_task_team_and_template_lanes()
         let result = json_output(
             root,
             &[
-                "review", lane, decision, "RT-1", "--patchset", "RT-1/P-01",
-                "--message", "Isolated public output decision fixture",
+                "review",
+                lane,
+                decision,
+                "RT-1",
+                "--patchset",
+                "RT-1/P-01",
+                "--message",
+                "Isolated public output decision fixture",
             ],
         );
         let recorded_action = if lane == "task" {
@@ -1463,7 +1629,7 @@ fn native_review_namespace_supports_distinct_code_task_team_and_template_lanes()
             "RT-1/P-01",
             "--message",
             "Reviewed files: src/lib.rs; Findings: none after inspection; Risks: low; Tests: cargo test; Recommendation: pass",
-            
+
         ],
     );
     assert_eq!(code_review["action"].as_str(), Some("code_review_summary"));
@@ -1482,7 +1648,7 @@ fn native_review_namespace_supports_distinct_code_task_team_and_template_lanes()
         Some("pending")
     );
 
-    let show = json_output(root, &["review", "show", "RT-1", ]);
+    let show = json_output(root, &["review", "show", "RT-1"]);
     assert_eq!(show["current_patchset_id"].as_str(), Some("RT-1/P-01"));
     assert_eq!(show["approvals"].as_i64(), Some(1));
     assert_eq!(
@@ -1493,18 +1659,13 @@ fn native_review_namespace_supports_distinct_code_task_team_and_template_lanes()
 
     let show_with_retired_environment = json_output_with_env(
         root,
-        &["review", "show", "RT-1", ],
+        &["review", "show", "RT-1"],
         &[(concat!("AIT_JSON_", "MODE"), "debug")],
     );
     assert_eq!(show_with_retired_environment, show);
     assert!(show_with_retired_environment.get("reviews").is_none());
 
-    let template = json_output(
-        root,
-        &[
-            "review", "code", "template", "--style", "numbered", 
-        ],
-    );
+    let template = json_output(root, &["review", "code", "template", "--style", "numbered"]);
     assert_eq!(template["style"].as_str(), Some("numbered"));
     assert!(template["template"]
         .as_str()
@@ -1547,7 +1708,7 @@ fn native_policy_namespace_supports_show_and_waive() {
     let temp = init_repo(&base_url);
     let root = temp.path();
 
-    let show = json_output(root, &["policy", "show", "RP-1", ]);
+    let show = json_output(root, &["policy", "show", "RP-1"]);
     assert_eq!(show["decision"].as_str(), Some("pass"));
     assert_eq!(
         show["checks"],
@@ -1557,7 +1718,7 @@ fn native_policy_namespace_supports_show_and_waive() {
 
     let show_with_retired_environment = json_output_with_env(
         root,
-        &["policy", "show", "RP-1", ],
+        &["policy", "show", "RP-1"],
         &[(concat!("AIT_JSON_", "MODE"), "debug")],
     );
     assert_eq!(show_with_retired_environment, show);
@@ -1575,7 +1736,6 @@ fn native_policy_namespace_supports_show_and_waive() {
             "require_tests",
             "--reason",
             "compatibility",
-            
         ],
     );
     assert_eq!(waive["waiver_id"].as_str(), Some("WV-1"));
@@ -1596,7 +1756,7 @@ fn native_land_namespace_is_removed_from_cli_surface() {
 
     let output = cargo_bin()
         .current_dir(root)
-        .args(["land", "show", "LAND-1", ])
+        .args(["land", "show", "LAND-1"])
         .output()
         .unwrap();
 

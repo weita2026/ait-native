@@ -10,9 +10,9 @@ type HistoryPromotionPlanBinding = (u32, u32, u64);
 mod package;
 
 #[derive(Clone, Debug)]
-pub(super) struct HistorySnapshotDag {
-    snapshot_count: u32,
-    snapshot_records: BTreeMap<u32, ServerBinarySnapshotRecord>,
+pub(super) struct HistoryCommitDag {
+    commit_count: u32,
+    commit_records: BTreeMap<u32, ServerBinarySnapshotRecord>,
     parent_edges_by_child: BTreeMap<u32, Vec<(u16, u32)>>,
 }
 
@@ -67,45 +67,45 @@ where
         }
     }
 
-    fn snapshot_index_in_history_write<F>(
+    fn commit_index_in_history_write<F>(
         &self,
         tx: &BinaryDbWriteTxn<'_, D, F>,
-        snapshot_id: &str,
+        commit_id: &str,
         label: &str,
     ) -> Result<u32, String>
     where
         F: BinaryDbFsyncPolicy,
     {
         ServerBinaryDbSnapshotStore::<D, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(self.db.clone())
-            .snapshot_by_id_in_write(tx, snapshot_id)
+            .snapshot_by_id_in_write(tx, commit_id)
             .map_err(|error| Self::error(label, error))?
             .map(|(index, _)| index)
-            .ok_or_else(|| format!("Unknown {label} Snapshot {snapshot_id}."))
+            .ok_or_else(|| format!("Unknown {label} Commit {commit_id}."))
     }
 
-    pub(super) fn load_history_snapshot_dag<A: ReadV0>(
+    pub(super) fn load_history_commit_dag<A: ReadV0>(
         &self,
         tx: &A,
-    ) -> Result<HistorySnapshotDag, String> {
-        let snapshot_count = tx
+    ) -> Result<HistoryCommitDag, String> {
+        let commit_count = tx
             .record_count_v0(ServerBinarySnapshotCodec::<2>::record_file())
-            .map_err(|error| Self::error("history Snapshot inventory", error))?;
-        let parent_edges_by_child = self.load_history_parent_edges(tx, snapshot_count)?;
-        let snapshot_file = ServerBinarySnapshotCodec::<2>::record_file();
-        let mut snapshot_records = BTreeMap::new();
-        for snapshot_index in 0..snapshot_count {
-            snapshot_records.insert(
-                snapshot_index,
+            .map_err(|error| Self::error("history Commit inventory", error))?;
+        let parent_edges_by_child = self.load_history_parent_edges(tx, commit_count)?;
+        let commit_file = ServerBinarySnapshotCodec::<2>::record_file();
+        let mut commit_records = BTreeMap::new();
+        for commit_index in 0..commit_count {
+            commit_records.insert(
+                commit_index,
                 ServerBinarySnapshotCodec::<2>::decode_record(
-                    &tx.read_record_v0(snapshot_file.clone(), snapshot_index)
-                        .map_err(|error| Self::error("history Snapshot read", error))?,
+                    &tx.read_record_v0(commit_file.clone(), commit_index)
+                        .map_err(|error| Self::error("history Commit read", error))?,
                 )
-                .map_err(|error| Self::error("history Snapshot decode", error))?,
+                .map_err(|error| Self::error("history Commit decode", error))?,
             );
         }
-        Ok(HistorySnapshotDag {
-            snapshot_count,
-            snapshot_records,
+        Ok(HistoryCommitDag {
+            commit_count,
+            commit_records,
             parent_edges_by_child,
         })
     }
@@ -113,27 +113,27 @@ where
     fn load_history_parent_edges<A: ReadV0>(
         &self,
         tx: &A,
-        snapshot_count: u32,
+        commit_count: u32,
     ) -> Result<BTreeMap<u32, Vec<(u16, u32)>>, String> {
         let edge_file =
             ServerBinarySnapshotParentEdgeCodec::<SERVER_CONTENT_BINARY_LAYOUT_ID>::record_file();
         let edge_count = tx
             .record_count_v0(edge_file.clone())
-            .map_err(|error| Self::error("history Snapshot parent-edge inventory", error))?;
+            .map_err(|error| Self::error("history Commit parent-edge inventory", error))?;
         let mut parent_edges_by_child = BTreeMap::<u32, Vec<(u16, u32)>>::new();
         for edge_index in 0..edge_count {
             let edge = ServerBinarySnapshotParentEdgeCodec::<
                 SERVER_CONTENT_BINARY_LAYOUT_ID,
             >::decode_record(
                 &tx.read_record_v0(edge_file.clone(), edge_index)
-                    .map_err(|error| Self::error("history Snapshot parent-edge read", error))?,
+                    .map_err(|error| Self::error("history Commit parent-edge read", error))?,
             )
-            .map_err(|error| Self::error("history Snapshot parent-edge decode", error))?;
-            if edge.child_snapshot_index >= snapshot_count
-                || edge.parent_snapshot_index >= snapshot_count
+            .map_err(|error| Self::error("history Commit parent-edge decode", error))?;
+            if edge.child_snapshot_index >= commit_count
+                || edge.parent_snapshot_index >= commit_count
             {
                 return Err(format!(
-                    "History Snapshot parent edge {edge_index} references an out-of-range Snapshot."
+                    "History Commit parent edge {edge_index} references an out-of-range Commit."
                 ));
             }
             parent_edges_by_child
@@ -146,7 +146,7 @@ where
             for (expected, (ordinal, _)) in rows.iter().enumerate() {
                 if usize::from(*ordinal) != expected {
                     return Err(format!(
-                        "History Snapshot {child} parent ordinals are not contiguous at {expected}."
+                        "History Commit {child} parent ordinals are not contiguous at {expected}."
                     ));
                 }
             }
@@ -154,37 +154,37 @@ where
         Ok(parent_edges_by_child)
     }
 
-    fn history_snapshot_parents<A: ReadV0>(
+    fn history_commit_parents<A: ReadV0>(
         &self,
         _tx: &A,
-        dag: &HistorySnapshotDag,
-        snapshot_index: u32,
+        dag: &HistoryCommitDag,
+        commit_index: u32,
     ) -> Result<Vec<u32>, String> {
-        if snapshot_index >= dag.snapshot_count {
+        if commit_index >= dag.commit_count {
             return Err(format!(
-                "History Snapshot index {snapshot_index} is outside the canonical inventory."
+                "History Commit index {commit_index} is outside the canonical inventory."
             ));
         }
-        let record = dag.snapshot_records.get(&snapshot_index).ok_or_else(|| {
-            format!("History Snapshot index {snapshot_index} is missing from the loaded inventory.")
+        let record = dag.commit_records.get(&commit_index).ok_or_else(|| {
+            format!("History Commit index {commit_index} is missing from the loaded inventory.")
         })?;
         if record.is_tombstone() {
             return Err(format!(
-                "History Snapshot index {snapshot_index} is tombstoned."
+                "History Commit index {commit_index} is tombstoned."
             ));
         }
         let parents = if record.has_parent_edges_authority() {
             dag.parent_edges_by_child
-                .get(&snapshot_index)
+                .get(&commit_index)
                 .cloned()
                 .unwrap_or_default()
                 .into_iter()
                 .map(|(_, parent)| parent)
                 .collect::<Vec<_>>()
         } else {
-            if dag.parent_edges_by_child.contains_key(&snapshot_index) {
+            if dag.parent_edges_by_child.contains_key(&commit_index) {
                 return Err(format!(
-                    "History Snapshot {snapshot_index} has parent edges without parent-edge authority."
+                    "History Commit {commit_index} has parent edges without parent-edge authority."
                 ));
             }
             record
@@ -195,35 +195,35 @@ where
         };
         if parents.first().copied() != record.parent_snapshot_index_plus1.checked_sub(1) {
             return Err(format!(
-                "History Snapshot {snapshot_index} first-parent cache disagrees with ordered edges."
+                "History Commit {commit_index} first-parent cache disagrees with ordered edges."
             ));
         }
         if record.is_remote_head_history_boundary() && !parents.is_empty() {
             return Err(format!(
-                "History boundary Snapshot {snapshot_index} unexpectedly has local parents."
+                "History boundary Commit {commit_index} unexpectedly has local parents."
             ));
         }
-        if parents.iter().any(|parent| *parent >= dag.snapshot_count) {
+        if parents.iter().any(|parent| *parent >= dag.commit_count) {
             return Err(format!(
-                "History Snapshot {snapshot_index} references an out-of-range parent."
+                "History Commit {commit_index} references an out-of-range parent."
             ));
         }
         Ok(parents)
     }
 
-    pub(super) fn history_snapshot_ancestor_closure<A: ReadV0>(
+    pub(super) fn history_commit_ancestor_closure<A: ReadV0>(
         &self,
         tx: &A,
-        dag: &HistorySnapshotDag,
-        snapshot_index: u32,
+        dag: &HistoryCommitDag,
+        commit_index: u32,
     ) -> Result<BTreeSet<u32>, String> {
         let mut closure = BTreeSet::new();
-        let mut pending = vec![snapshot_index];
+        let mut pending = vec![commit_index];
         while let Some(cursor) = pending.pop() {
             if !closure.insert(cursor) {
                 continue;
             }
-            pending.extend(self.history_snapshot_parents(tx, dag, cursor)?);
+            pending.extend(self.history_commit_parents(tx, dag, cursor)?);
         }
         Ok(closure)
     }

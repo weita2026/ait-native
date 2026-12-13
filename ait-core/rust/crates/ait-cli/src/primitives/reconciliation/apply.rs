@@ -483,7 +483,7 @@ fn apply_safe_finding(
         "land.target_sync_interrupted" => {
             let line_name = finding_identity(finding, "line_name")?;
             let remote = normalized_text(remote_name).ok_or_else(|| {
-                "Target-line reconciliation requires a selected remote.".to_string()
+                "Target-branch reconciliation requires a selected remote.".to_string()
             })?;
             let result = pull(repo, Some(&remote), Some(&line_name), false, false, false)?;
             Ok(json!({"mutated": true, "operation": "resume_target_line_sync", "result": result}))

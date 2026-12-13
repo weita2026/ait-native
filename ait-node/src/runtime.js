@@ -75,6 +75,20 @@ const CLI_EXPORTS = Object.freeze([
   "cliTeamContacts", "cliTeamSessionAcknowledge", "cliTeamSessionEnsure", "cliUsageError",
   "cliVersion", "cliWorkflowGuide", "cliWorkflowReconcile",
 ]);
+// Released SDK names resolve to the selected native Finish exports.
+const SDK_COMPATIBILITY_EXPORTS = Object.freeze({
+  "snapshotIsAncestor": "commitIsAncestor",
+  "diffSnapshotManifests": "diffCommitManifests",
+  "snapshotDiffFromManifests": "commitDiffFromManifests",
+  "workflowLandedFacts": "workflowFinishedFacts",
+  "workflowLandFullFacts": "workflowTaskFinishFullFacts",
+  "workflowLandPhaseFacts": "workflowTaskFinishPhaseFacts",
+  "projectWorkflowLandPhaseReadModel": "projectWorkflowFinishPhaseReadModel",
+  "workflowLandPayloadDirect": "workflowTaskFinishPayloadDirect",
+  "workflowLandApplyDirect": "workflowTaskFinishApplyDirect",
+  "projectWorkflowLandedReadModel": "projectWorkflowFinishedReadModel",
+  "projectWorkflowLandFullReadModel": "projectWorkflowFinishFullReadModel"
+});
 const REQUIRED_EXPORTS = Object.freeze([
   "bindingInfoJson",
   "taskWorkflowInit",
@@ -228,7 +242,7 @@ const REQUIRED_EXPORTS = Object.freeze([
   "formatDoctorRuntimeRoot",
   "formatDoctorPlanAuthority",
   "snapshotAncestry",
-  "snapshotIsAncestor",
+  "commitIsAncestor",
   "snapshotMergeBase",
   "formatSnapshotAncestry",
   "formatSnapshotIsAncestor",
@@ -530,8 +544,8 @@ const REQUIRED_EXPORTS = Object.freeze([
   "parsePlanMarkdown",
   "extractPlanRefs",
   "computeSyncPruneDecisions",
-  "diffSnapshotManifests",
-  "snapshotDiffFromManifests",
+  "diffCommitManifests",
+  "commitDiffFromManifests",
   "currentCoreSourceFingerprint",
   "currentServerSourceFingerprint",
   "currentSourceNativeCacheContract",
@@ -676,6 +690,7 @@ const REQUIRED_EXPORTS = Object.freeze([
   "taskWorkflowQueueSummary",
   "taskWorkflowTaskAudit",
   "taskWorkflowTaskAbandon",
+  "taskWorkflowTaskFinish",
   "taskWorkflowTaskLand",
   "taskWorkflowLandSubmit",
   "taskWorkflowLandShow",
@@ -685,11 +700,11 @@ const REQUIRED_EXPORTS = Object.freeze([
   "buildTaskTrackingTitlePayload",
   "buildTaskTrackingMetadataPayload",
   "buildTaskAuditVerdictPayload",
-  "workflowLandedFacts",
-  "workflowLandFullFacts",
+  "workflowFinishedFacts",
+  "workflowTaskFinishFullFacts",
   "workflowReadyFacts",
-  "workflowLandPhaseFacts",
-  "projectWorkflowLandPhaseReadModel",
+  "workflowTaskFinishPhaseFacts",
+  "projectWorkflowFinishPhaseReadModel",
   "workflowRemoteMutationReceipt",
   "workflowRemoteActionMutationReceipts",
   "workflowApplyPhasePayload",
@@ -697,11 +712,11 @@ const REQUIRED_EXPORTS = Object.freeze([
   "workflowMutationReceiptSummary",
   "workflowAppliedActionSummary",
   "workflowReadyPayloadDirect",
-  "workflowLandPayloadDirect",
+  "workflowTaskFinishPayloadDirect",
   "workflowReadyApplyDirect",
-  "workflowLandApplyDirect",
-  "projectWorkflowLandedReadModel",
-  "projectWorkflowLandFullReadModel",
+  "workflowTaskFinishApplyDirect",
+  "projectWorkflowFinishedReadModel",
+  "projectWorkflowFinishFullReadModel",
   "projectWorkflowReadyReadModel",
   "createWorkflowRelease",
   "listWorkflowReleases",
@@ -943,12 +958,12 @@ export class HttpTaskRemote {
     return this.#adapter.closeClient();
   }
 
-  changeLineagePayload(baseLine, lineRow) {
-    return this.#adapter.changeLineagePayload(baseLine, lineRow);
+  changeLineagePayload(baseBranch, branchRow) {
+    return this.#adapter.changeLineagePayload(baseBranch, branchRow);
   }
 
-  getLine(repoName, lineName) {
-    return this.#adapter.getLine(repoName, lineName);
+  getLine(repoName, branchName) {
+    return this.#adapter.getLine(repoName, branchName);
   }
 
   getTask(taskId, repoName) {
@@ -979,12 +994,12 @@ export class HttpTaskRemote {
     return this.#adapter.closeChange(changeRef, status, repoName);
   }
 
-  createChange(repoName, taskId, title, baseLine, options) {
-    return this.#adapter.createChange(repoName, taskId, title, baseLine, options);
+  createChange(repoName, taskId, title, baseBranch, options) {
+    return this.#adapter.createChange(repoName, taskId, title, baseBranch, options);
   }
 
-  updateRemoteLine(repoName, lineName, options) {
-    return this.#adapter.updateRemoteLine(repoName, lineName, options);
+  updateRemoteLine(repoName, branchName, options) {
+    return this.#adapter.updateRemoteLine(repoName, branchName, options);
   }
 
   planRemoteZstdBulk(repoName, request) {
@@ -1003,8 +1018,8 @@ export class HttpTaskRemote {
     return this.#adapter.commitRemoteZstdBulk(repoName, request);
   }
 
-  getRemoteZstdImportManifest(repoName, snapshotId) {
-    return this.#adapter.getRemoteZstdImportManifest(repoName, snapshotId);
+  getRemoteZstdImportManifest(repoName, commitId) {
+    return this.#adapter.getRemoteZstdImportManifest(repoName, commitId);
   }
 
   getRemoteZstdObjectPack(repoName, packId) {
@@ -1015,12 +1030,12 @@ export class HttpTaskRemote {
     return this.#adapter.getRemoteZstdTreePack(repoName, packId);
   }
 
-  getRemoteSnapshot(repoName, snapshotId, options) {
-    return this.#adapter.getRemoteSnapshot(repoName, snapshotId, options);
+  getRemoteSnapshot(repoName, commitId, options) {
+    return this.#adapter.getRemoteSnapshot(repoName, commitId, options);
   }
 
-  getRemoteSnapshotsExistence(repoName, snapshotIds) {
-    return this.#adapter.getRemoteSnapshotsExistence(repoName, snapshotIds);
+  getRemoteSnapshotsExistence(repoName, commitIds) {
+    return this.#adapter.getRemoteSnapshotsExistence(repoName, commitIds);
   }
 
 }
@@ -1283,6 +1298,14 @@ export class NativeRuntime {
         throw new NativeResolutionError(`Rust AIT binding does not export ${name} as a string constant`);
       }
     }
+    for (const [legacy, canonical] of Object.entries(SDK_COMPATIBILITY_EXPORTS)) {
+      if (Object.hasOwn(addon, legacy) && addon[legacy] !== addon[canonical]) {
+        throw new NativeResolutionError(`Rust AIT binding has a conflicting compatibility export ${legacy}`);
+      }
+      if (!Object.hasOwn(addon, legacy)) {
+        Object.defineProperty(addon, legacy, { value: addon[canonical], enumerable: false });
+      }
+    }
     this.addon = addon;
     return addon;
   }
@@ -1293,7 +1316,9 @@ export class NativeRuntime {
         "native addon export name must be non-empty text",
       );
     }
-    const exportName = name.trim();
+    const requested = name.trim();
+    const exportName = Object.hasOwn(SDK_COMPATIBILITY_EXPORTS, requested)
+      ? SDK_COMPATIBILITY_EXPORTS[requested] : requested;
     if (!REQUIRED_EXPORTS.includes(exportName) && !CLI_EXPORTS.includes(exportName)) {
       throw new NativeResolutionError(
         `Rust AIT binding does not declare ${exportName} as a supported function`,
@@ -1426,8 +1451,8 @@ export class NativeRuntime {
     return this.call("taskWorkflowSnapshotList", repoRoot);
   }
 
-  taskWorkflowSnapshotShow(repoRoot, snapshotId) {
-    return this.call("taskWorkflowSnapshotShow", repoRoot, snapshotId);
+  taskWorkflowSnapshotShow(repoRoot, commitId) {
+    return this.call("taskWorkflowSnapshotShow", repoRoot, commitId);
   }
 
   planPortsNormalizePlanStoreReadRequest(payloadJson) {
@@ -1978,8 +2003,8 @@ export class NativeRuntime {
     return this.call("snapshotAncestry", repoRoot, selector, options);
   }
 
-  snapshotIsAncestor(repoRoot, older, newer) {
-    return this.call("snapshotIsAncestor", repoRoot, older, newer);
+  commitIsAncestor(repoRoot, older, newer) {
+    return this.call("commitIsAncestor", repoRoot, older, newer);
   }
 
   snapshotMergeBase(repoRoot, left, right, all) {
@@ -2070,8 +2095,8 @@ export class NativeRuntime {
     return this.call("taskWorkflowLineDelete", repoRoot, name, options);
   }
 
-  taskWorkflowLineSetHead(repoRoot, name, snapshotId) {
-    return this.call("taskWorkflowLineSetHead", repoRoot, name, snapshotId);
+  taskWorkflowLineSetHead(repoRoot, name, commitId) {
+    return this.call("taskWorkflowLineSetHead", repoRoot, name, commitId);
   }
 
   lineMerge(repoRoot, options) {
@@ -2350,12 +2375,12 @@ export class NativeRuntime {
     return this.call("workspaceCommandLockPath", repoRoot);
   }
 
-  taskWorkflowSnapshotChain(repoRoot, snapshotId) {
-    return this.call("taskWorkflowSnapshotChain", repoRoot, snapshotId);
+  taskWorkflowSnapshotChain(repoRoot, commitId) {
+    return this.call("taskWorkflowSnapshotChain", repoRoot, commitId);
   }
 
-  taskWorkflowSnapshotExists(repoRoot, snapshotId) {
-    return this.call("taskWorkflowSnapshotExists", repoRoot, snapshotId);
+  taskWorkflowSnapshotExists(repoRoot, commitId) {
+    return this.call("taskWorkflowSnapshotExists", repoRoot, commitId);
   }
 
   taskWorkflowBlobReadBytes(repoRoot, blobId) {
@@ -2366,8 +2391,8 @@ export class NativeRuntime {
     return this.call("taskWorkflowBlobEnsureBytes", repoRoot, data, pathHint);
   }
 
-  taskWorkflowWorkspaceDelta(repoRoot, snapshotId) {
-    return this.call("taskWorkflowWorkspaceDelta", repoRoot, snapshotId);
+  taskWorkflowWorkspaceDelta(repoRoot, commitId) {
+    return this.call("taskWorkflowWorkspaceDelta", repoRoot, commitId);
   }
 
   taskWorkflowWorkspaceRestore(repoRoot, options) {
@@ -2382,20 +2407,20 @@ export class NativeRuntime {
     return this.call("taskWorkflowSnapshotDiff", repoRoot, older, newer, options);
   }
 
-  taskWorkflowSnapshotRevert(repoRoot, snapshotId, options) {
-    return this.call("taskWorkflowSnapshotRevert", repoRoot, snapshotId, options);
+  taskWorkflowSnapshotRevert(repoRoot, commitId, options) {
+    return this.call("taskWorkflowSnapshotRevert", repoRoot, commitId, options);
   }
 
-  taskWorkflowSnapshotReplay(repoRoot, snapshotId, onto, options) {
-    return this.call("taskWorkflowSnapshotReplay", repoRoot, snapshotId, onto, options);
+  taskWorkflowSnapshotReplay(repoRoot, commitId, onto, options) {
+    return this.call("taskWorkflowSnapshotReplay", repoRoot, commitId, onto, options);
   }
 
-  taskWorkflowSnapshotCreateExplicit(repoRoot, repoName, lineName, options) {
-    return this.call("taskWorkflowSnapshotCreateExplicit", repoRoot, repoName, lineName, options);
+  taskWorkflowSnapshotCreateExplicit(repoRoot, repoName, branchName, options) {
+    return this.call("taskWorkflowSnapshotCreateExplicit", repoRoot, repoName, branchName, options);
   }
 
-  taskWorkflowSnapshotRestoreLines(repoRoot, snapshotId, path, options) {
-    return this.call("taskWorkflowSnapshotRestoreLines", repoRoot, snapshotId, path, options);
+  taskWorkflowSnapshotRestoreLines(repoRoot, commitId, path, options) {
+    return this.call("taskWorkflowSnapshotRestoreLines", repoRoot, commitId, path, options);
   }
 
   snapshotDiff(repoRoot, olderSelector, newerSelector, options) {
@@ -2578,8 +2603,8 @@ export class NativeRuntime {
     return this.call("formatStashDrop", payload);
   }
 
-  tagCreate(repoRoot, name, message, snapshotId) {
-    return this.call("tagCreate", repoRoot, name, message, snapshotId);
+  tagCreate(repoRoot, name, message, commitId) {
+    return this.call("tagCreate", repoRoot, name, message, commitId);
   }
 
   tagList(repoRoot) {
@@ -2786,8 +2811,8 @@ export class NativeRuntime {
     return this.call("taskWorkflowPush", root, options);
   }
 
-  taskWorkflowUploadSnapshotChain(root, snapshotId, options) {
-    return this.call("taskWorkflowUploadSnapshotChain", root, snapshotId, options);
+  taskWorkflowUploadSnapshotChain(root, commitId, options) {
+    return this.call("taskWorkflowUploadSnapshotChain", root, commitId, options);
   }
 
   formatPull(payload) {
@@ -3182,12 +3207,12 @@ export class NativeRuntime {
     return this.call("computeSyncPruneDecisions", scope, trackedArtifacts, syncedArtifacts);
   }
 
-  diffSnapshotManifests(oldFiles, newFiles, options) {
-    return this.call("diffSnapshotManifests", oldFiles, newFiles, options);
+  diffCommitManifests(oldFiles, newFiles, options) {
+    return this.call("diffCommitManifests", oldFiles, newFiles, options);
   }
 
-  snapshotDiffFromManifests(oldFiles, newFiles, options) {
-    return this.call("snapshotDiffFromManifests", oldFiles, newFiles, options);
+  commitDiffFromManifests(oldFiles, newFiles, options) {
+    return this.call("commitDiffFromManifests", oldFiles, newFiles, options);
   }
 
   currentCoreSourceFingerprint(coreRepoRoot) {
@@ -3714,8 +3739,8 @@ export class NativeRuntime {
     return this.call("taskWorkflowResolveRepoArtifactPath", repoRoot, pathValue, allowMissing);
   }
 
-  taskRemoteChangeLineagePayload(baseLine, lineRow) {
-    return this.call("taskRemoteChangeLineagePayload", baseLine, lineRow);
+  taskRemoteChangeLineagePayload(baseBranch, branchRow) {
+    return this.call("taskRemoteChangeLineagePayload", baseBranch, branchRow);
   }
 
   taskWorkflowResolveTaskWorktreeLocation(repoRoot, worktreeName, debugProbeOverride) {
@@ -3730,8 +3755,8 @@ export class NativeRuntime {
     return this.call("taskWorkflowEnsureMainSeedMirror", repoRoot, options);
   }
 
-  taskWorkflowEnsureStatusManifest(repoRoot, snapshotId) {
-    return this.call("taskWorkflowEnsureStatusManifest", repoRoot, snapshotId);
+  taskWorkflowEnsureStatusManifest(repoRoot, commitId) {
+    return this.call("taskWorkflowEnsureStatusManifest", repoRoot, commitId);
   }
 
   taskWorkflowQueueSummary(repoRoot, remoteName) {
@@ -3746,6 +3771,11 @@ export class NativeRuntime {
     return this.call("taskWorkflowTaskAbandon", repoRoot, taskId, scope);
   }
 
+  taskWorkflowTaskFinish(repoRoot, taskOrChangeId, scope) {
+    return this.call("taskWorkflowTaskFinish", repoRoot, taskOrChangeId, scope);
+  }
+
+  // Released low-level entry retains Core's native result model.
   taskWorkflowTaskLand(repoRoot, taskOrChangeId, scope) {
     return this.call("taskWorkflowTaskLand", repoRoot, taskOrChangeId, scope);
   }
@@ -3778,28 +3808,28 @@ export class NativeRuntime {
     return this.call("buildTaskTrackingMetadataPayload", task, authorMode, trackingPolicy);
   }
 
-  buildTaskAuditVerdictPayload(task, changeRows, targetLine) {
-    return this.call("buildTaskAuditVerdictPayload", task, changeRows, targetLine);
+  buildTaskAuditVerdictPayload(task, changeRows, targetBranch) {
+    return this.call("buildTaskAuditVerdictPayload", task, changeRows, targetBranch);
   }
 
-  workflowLandedFacts(state) {
-    return this.call("workflowLandedFacts", state);
+  workflowFinishedFacts(state) {
+    return this.call("workflowFinishedFacts", state);
   }
 
-  workflowLandFullFacts(state) {
-    return this.call("workflowLandFullFacts", state);
+  workflowTaskFinishFullFacts(state) {
+    return this.call("workflowTaskFinishFullFacts", state);
   }
 
   workflowReadyFacts(state) {
     return this.call("workflowReadyFacts", state);
   }
 
-  workflowLandPhaseFacts(state, readyState) {
-    return this.call("workflowLandPhaseFacts", state, readyState);
+  workflowTaskFinishPhaseFacts(state, readyState) {
+    return this.call("workflowTaskFinishPhaseFacts", state, readyState);
   }
 
-  projectWorkflowLandPhaseReadModel(state, readyState) {
-    return this.call("projectWorkflowLandPhaseReadModel", state, readyState);
+  projectWorkflowFinishPhaseReadModel(state, readyState) {
+    return this.call("projectWorkflowFinishPhaseReadModel", state, readyState);
   }
 
   workflowRemoteMutationReceipt(input) {
@@ -3830,24 +3860,24 @@ export class NativeRuntime {
     return this.call("workflowReadyPayloadDirect", repoRoot, changeId, remoteName);
   }
 
-  workflowLandPayloadDirect(repoRoot, changeId, remoteName) {
-    return this.call("workflowLandPayloadDirect", repoRoot, changeId, remoteName);
+  workflowTaskFinishPayloadDirect(repoRoot, changeId, remoteName) {
+    return this.call("workflowTaskFinishPayloadDirect", repoRoot, changeId, remoteName);
   }
 
   workflowReadyApplyDirect(repoRoot, changeId, options) {
     return this.call("workflowReadyApplyDirect", repoRoot, changeId, options);
   }
 
-  workflowLandApplyDirect(repoRoot, changeId, options) {
-    return this.call("workflowLandApplyDirect", repoRoot, changeId, options);
+  workflowTaskFinishApplyDirect(repoRoot, changeId, options) {
+    return this.call("workflowTaskFinishApplyDirect", repoRoot, changeId, options);
   }
 
-  projectWorkflowLandedReadModel(context, state) {
-    return this.call("projectWorkflowLandedReadModel", context, state);
+  projectWorkflowFinishedReadModel(context, state) {
+    return this.call("projectWorkflowFinishedReadModel", context, state);
   }
 
-  projectWorkflowLandFullReadModel(context, state, applyOwnedContinuation) {
-    return this.call("projectWorkflowLandFullReadModel", context, state, applyOwnedContinuation);
+  projectWorkflowFinishFullReadModel(context, state, applyOwnedContinuation) {
+    return this.call("projectWorkflowFinishFullReadModel", context, state, applyOwnedContinuation);
   }
 
   projectWorkflowReadyReadModel(context, state, ignoreWorkspaceAuthoring, patchsetIsAuthoritative, applyOwnedContinuation) {
@@ -3870,8 +3900,8 @@ export class NativeRuntime {
     return this.call("updateWorkflowRelease", repoRoot, releaseId, options);
   }
 
-  taskWorkflowReleaseCandidateCreate(repoRoot, version, line, profile) {
-    return this.call("taskWorkflowReleaseCandidateCreate", repoRoot, version, line, profile);
+  taskWorkflowReleaseCandidateCreate(repoRoot, version, branch, profile) {
+    return this.call("taskWorkflowReleaseCandidateCreate", repoRoot, version, branch, profile);
   }
 
   taskWorkflowReleaseCheck(repoRoot, releaseId, options) {
@@ -4322,6 +4352,13 @@ function requiredText(payload, field, label) {
 
 function isRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+for (const [legacy, canonical] of Object.entries(SDK_COMPATIBILITY_EXPORTS)) {
+  Object.defineProperty(NativeRuntime.prototype, legacy, {
+    value: function (...parameters) { return this[canonical](...parameters); },
+    configurable: false, enumerable: false, writable: false,
+  });
 }
 
 // Each adapter resolves a named typed N-API function; no command or argv executor.

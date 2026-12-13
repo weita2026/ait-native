@@ -1,4 +1,4 @@
-# Cross-provider and external-provider diagnostics outside routine CI and 1.2.1 qualification.
+# Cross-provider and external-provider diagnostics outside routine CI and release qualification.
 # Exact libtest names. Explicit diagnostic selectors remain available.
 # Shared codec, Codex ownership, evidence and product workflow checks remain selected.
 agent_binary_db::provider_tests::gemini_agy_provider_byte_four_binds_reopens_and_enforces_uniqueness

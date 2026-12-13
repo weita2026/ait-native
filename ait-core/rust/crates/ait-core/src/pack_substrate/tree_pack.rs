@@ -487,7 +487,7 @@ pub(in crate::pack_substrate) fn tree_pack_rows_from_payload_bytes(
         let row_obj = as_object(row, "tree pack row")?;
         out.push(json!({
             "tree_id": entry.tree_id,
-            "entry_name": required_text_field(row_obj, "entry_name")?,
+            "entry_name": required_literal_text_field(row_obj, "entry_name")?,
             "entry_type": required_text_field(row_obj, "entry_type")?,
             "target_id": required_text_field(row_obj, "target_id")?,
             "size_bytes": row_obj.get("size_bytes").cloned().unwrap_or(JsonValue::Null),
@@ -529,7 +529,10 @@ pub(in crate::pack_substrate) fn encode_zstd_chunked_tree_payload(
         if required_text_field(row_obj, "tree_id")? != tree_id {
             return Err(format!("Tree pack entry tree_id mismatch for {tree_id}"));
         }
-        push_string(&mut out, &required_text_field(row_obj, "entry_name")?)?;
+        push_string(
+            &mut out,
+            &required_literal_text_field(row_obj, "entry_name")?,
+        )?;
         push_string(&mut out, &required_text_field(row_obj, "entry_type")?)?;
         push_string(&mut out, &required_text_field(row_obj, "target_id")?)?;
         push_option_usize(&mut out, optional_usize_field(row_obj, "size_bytes")?)?;

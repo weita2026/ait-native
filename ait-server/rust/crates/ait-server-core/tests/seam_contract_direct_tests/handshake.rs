@@ -6,7 +6,10 @@ fn handshake_advertises_contract_version_and_capabilities() {
         value.get("contract_version"),
         Some(&json!("ait-server-core-seam-v1"))
     );
-    assert_eq!(value.get("package_version"), Some(&json!("0.1.0")));
+    assert_eq!(
+        value.get("package_version"),
+        Some(&json!(env!("CARGO_PKG_VERSION")))
+    );
 
     let capabilities = value
         .get("capabilities")

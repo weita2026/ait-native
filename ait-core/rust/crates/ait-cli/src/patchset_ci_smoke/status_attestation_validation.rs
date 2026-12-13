@@ -613,11 +613,11 @@ pub(super) fn assert_plan_sync_stays_lineage_only() -> Result<(), String> {
     .map_err(|err| err.to_string())?;
 
     init_plan_sync_fixture(&repo)?;
-    seed_snapshot_head(&repo, "main", FIXTURE_BASE_SNAPSHOT_ID)?;
-    let line_before = json_output(&repo, &["line", "show", "main"])?;
+    seed_commit_head(&repo, "main", FIXTURE_BASE_SNAPSHOT_ID)?;
+    let line_before = json_output(&repo, &["branch", "show", "main"])?;
     let sync_help = command_output(&repo, &["plan", "sync", "--help"])?;
     let sync_payload = json_output(&repo, &["plan", "sync", "docs/sprints/contract.md"])?;
-    let line_after = json_output(&repo, &["line", "show", "main"])?;
+    let line_after = json_output(&repo, &["branch", "show", "main"])?;
 
     for forbidden in [
         "line_sync",
@@ -652,7 +652,7 @@ pub(super) fn assert_plan_sync_bypasses_root_worktree_guard() -> Result<(), Stri
     .map_err(|err| err.to_string())?;
 
     init_plan_sync_fixture(&repo)?;
-    seed_snapshot_head(&repo, "main", FIXTURE_BASE_SNAPSHOT_ID)?;
+    seed_commit_head(&repo, "main", FIXTURE_BASE_SNAPSHOT_ID)?;
     json_output(&repo, &["config", "set", "--sprint", "off"])?;
     let task_id = "RT-ROOT-GUARD";
     let worktree_name = "rt-root-guard";
@@ -691,8 +691,7 @@ pub(super) fn assert_plan_sync_bypasses_root_worktree_guard() -> Result<(), Stri
     let blocked_snapshot = command_output(
         &repo,
         &[
-            "snapshot",
-            "create",
+            "commit",
             &format!("{task_id}/C-01"),
             "--message",
             "blocked from root",
@@ -702,7 +701,7 @@ pub(super) fn assert_plan_sync_bypasses_root_worktree_guard() -> Result<(), Stri
     if blocked_snapshot.status == 0
         || !blocked_output.contains("repository-root authoring is forbidden")
     {
-        return Err("snapshot create no longer trips the root worktree guard".to_string());
+        return Err("commit no longer trips the root worktree guard".to_string());
     }
     let sync_out = command_output(&repo, &["plan", "sync", "docs/sprints/root_guard.md"])?;
     if sync_out.status != 0 {
@@ -989,11 +988,7 @@ pub(super) fn json_output(repo_root: &Path, args: &[&str]) -> Result<JsonValue, 
             combined_output(&output)
         ));
     }
-    let root = match args.first().copied().unwrap_or_default() {
-        "snapshot" => "commit",
-        "line" => "branch",
-        root => root,
-    };
+    let root = args.first().copied().unwrap_or_default();
     let path = std::iter::once(root)
         .chain(args.iter().copied().skip(1).take(2))
         .collect::<Vec<_>>();

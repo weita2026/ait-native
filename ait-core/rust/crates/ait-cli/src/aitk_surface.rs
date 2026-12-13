@@ -1,9 +1,9 @@
 use crate::json_support::encode_value_pretty_with_newline_error_string;
 use crate::runtime::{RepoRuntime, SNAPSHOT_BINARY_DB_WRITE_LAYOUT};
+use ait_core::branch_store::{BranchRecord, BranchStore};
+use ait_core::commit_store::{CommitRecord, CommitStore};
 use ait_core::json_support::{json, JsonValue};
-use ait_core::line_store::{LineRecord, LineStore};
-use ait_core::local_snapshot::{LocalSnapshotTreeReadStore, SnapshotPathDelta};
-use ait_core::snapshot_store::{SnapshotRecord, SnapshotStore};
+use ait_core::local_commit::{CommitPathDelta, LocalCommitTreeReadStore};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
 use clap::{error::ErrorKind, Parser};
@@ -18,9 +18,9 @@ use tempfile::{Builder, NamedTempFile};
 
 const DEFAULT_HISTORY_LIMIT: usize = 200;
 const MAX_HISTORY_LIMIT: usize = 5_000;
-const MAX_LINE_ROWS: usize = 1_000;
-const MAX_DIFF_PRELOAD_SNAPSHOTS: usize = 10;
-const MAX_CHANGED_PATHS_PER_SNAPSHOT: usize = 200;
+const MAX_BRANCH_ROWS: usize = 1_000;
+const MAX_DIFF_PRELOAD_COMMITS: usize = 10;
+const MAX_CHANGED_PATHS_PER_COMMIT: usize = 200;
 const AITK_PAYLOAD_SCHEMA: &str = "aitk-history/v1";
 const AITK_TK_SCRIPT: &str = include_str!("aitk_surface/aitk.tcl");
 
@@ -28,8 +28,8 @@ const AITK_TK_SCRIPT: &str = include_str!("aitk_surface/aitk.tcl");
 #[command(
     name = "aitk",
     version,
-    about = "Browse AIT Snapshot history and Line health in the current repository",
-    long_about = "Browse AIT Snapshot history and Line health in a local read-only Tcl/Tk window.\n\nRun aitk inside the target AIT repository, like gitk, or use -C <path>. The repository is never modified."
+    about = "Browse AIT Commit history and Branch health in the current repository",
+    long_about = "Browse AIT Commit history and Branch health in a local read-only Tcl/Tk window.\n\nRun aitk inside the target AIT repository, like gitk, or use -C <path>. The repository is never modified."
 )]
 struct AitkArgs {
     /// Run as if aitk was started in this directory
@@ -44,7 +44,7 @@ struct AitkArgs {
     #[arg(long, value_name = "PATH")]
     output: Option<PathBuf>,
 
-    /// Maximum number of Snapshot rows to load
+    /// Maximum number of Commit rows to load
     #[arg(long, default_value_t = DEFAULT_HISTORY_LIMIT, value_name = "COUNT")]
     limit: usize,
 
@@ -53,12 +53,12 @@ struct AitkArgs {
     wish: Option<OsString>,
 
     /// Internal bounded transport used by the embedded UI for one parent diff
-    #[arg(long, hide = true, value_name = "SNAPSHOT_ID")]
+    #[arg(long, hide = true, value_name = "COMMIT_ID")]
     ui_diff_tsv: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-struct LineHealth {
+struct BranchHealth {
     state: &'static str,
     ahead_by: Option<usize>,
     behind_by: Option<usize>,
@@ -185,13 +185,13 @@ fn build_history_payload_from_records<F>(
     repo_root: &Path,
     default_line_name: &str,
     current_line_name: &str,
-    mut lines: Vec<LineRecord>,
-    mut snapshots: Vec<SnapshotRecord>,
+    mut lines: Vec<BranchRecord>,
+    mut snapshots: Vec<CommitRecord>,
     limit: usize,
     mut diff_reader: F,
 ) -> Result<JsonValue, String>
 where
-    F: FnMut(&SnapshotRecord) -> Result<SnapshotPathDelta, String>,
+    F: FnMut(&CommitRecord) -> Result<CommitPathDelta, String>,
 {
     validate_limit(limit)?;
     snapshots.sort_by(|left, right| {
@@ -221,7 +221,7 @@ where
     for line in &lines {
         health_by_line.insert(
             line.line_name.clone(),
-            classify_line_health(
+            classify_branch_health(
                 line,
                 default_line_name,
                 default_head.as_deref(),
@@ -240,7 +240,7 @@ where
             })
             .then_with(|| left.line_name.cmp(&right.line_name))
     });
-    lines.truncate(MAX_LINE_ROWS);
+    lines.truncate(MAX_BRANCH_ROWS);
 
     let mut head_labels = BTreeMap::<String, Vec<String>>::new();
     for line in &lines {
@@ -286,7 +286,7 @@ where
     let mut snapshot_rows = Vec::with_capacity(selected_snapshots.len());
     for (snapshot_index, snapshot) in selected_snapshots.iter().enumerate() {
         let (changed_paths, changed_path_count, changed_paths_truncated, diff_state, diff_error) =
-            if snapshot_index >= MAX_DIFF_PRELOAD_SNAPSHOTS {
+            if snapshot_index >= MAX_DIFF_PRELOAD_COMMITS {
                 (Vec::new(), None, false, "not_preloaded", None)
             } else {
                 match diff_reader(snapshot) {
@@ -295,13 +295,13 @@ where
                         let rows = delta
                             .status_by_path
                             .into_iter()
-                            .take(MAX_CHANGED_PATHS_PER_SNAPSHOT)
+                            .take(MAX_CHANGED_PATHS_PER_COMMIT)
                             .map(|(path, status)| json!({"path": path, "status": status}))
                             .collect::<Vec<_>>();
                         (
                             rows,
                             Some(total),
-                            total > MAX_CHANGED_PATHS_PER_SNAPSHOT,
+                            total > MAX_CHANGED_PATHS_PER_COMMIT,
                             "loaded",
                             None,
                         )
@@ -356,8 +356,8 @@ where
             "total_active_line_count": total_active_line_count,
             "returned_line_count": line_rows.len(),
             "lines_truncated": total_active_line_count > line_rows.len(),
-            "diff_preload_snapshot_limit": MAX_DIFF_PRELOAD_SNAPSHOTS,
-            "changed_path_limit_per_snapshot": MAX_CHANGED_PATHS_PER_SNAPSHOT,
+            "diff_preload_snapshot_limit": MAX_DIFF_PRELOAD_COMMITS,
+            "changed_path_limit_per_snapshot": MAX_CHANGED_PATHS_PER_COMMIT,
         },
         "lines": line_rows,
         "snapshots": snapshot_rows,
@@ -375,14 +375,14 @@ fn health_rank(state: &str) -> usize {
     }
 }
 
-fn classify_line_health(
-    line: &LineRecord,
+fn classify_branch_health(
+    line: &BranchRecord,
     default_line_name: &str,
     default_head: Option<&str>,
     parent_map: &BTreeMap<String, Vec<String>>,
-) -> LineHealth {
+) -> BranchHealth {
     let Some(head) = line.head_snapshot_id.as_deref() else {
-        return LineHealth {
+        return BranchHealth {
             state: "empty",
             ahead_by: Some(0),
             behind_by: default_head.map(|_| 0),
@@ -391,7 +391,7 @@ fn classify_line_health(
     };
     let head_present = parent_map.contains_key(head);
     if line.line_name == default_line_name {
-        return LineHealth {
+        return BranchHealth {
             state: if head_present {
                 "current_main"
             } else {
@@ -403,7 +403,7 @@ fn classify_line_health(
         };
     }
     if !head_present {
-        return LineHealth {
+        return BranchHealth {
             state: "missing_snapshot",
             ahead_by: None,
             behind_by: None,
@@ -411,7 +411,7 @@ fn classify_line_health(
         };
     }
     let Some(default_head) = default_head else {
-        return LineHealth {
+        return BranchHealth {
             state: "unknown",
             ahead_by: None,
             behind_by: None,
@@ -419,7 +419,7 @@ fn classify_line_health(
         };
     };
     if !parent_map.contains_key(default_head) {
-        return LineHealth {
+        return BranchHealth {
             state: "unknown",
             ahead_by: None,
             behind_by: None,
@@ -444,7 +444,7 @@ fn classify_line_health(
     let (ahead_by, behind_by) = common
         .map(|(_, ahead, behind, _)| (Some(ahead), Some(behind)))
         .unwrap_or((None, None));
-    LineHealth {
+    BranchHealth {
         state: if default_distances.contains_key(head) {
             "contained"
         } else {
@@ -479,7 +479,7 @@ fn ancestor_distances(
 }
 
 fn active_column_layout(
-    snapshots: &[SnapshotRecord],
+    snapshots: &[CommitRecord],
     active_heads: &[String],
 ) -> BTreeMap<String, usize> {
     let mut columns = active_heads
@@ -693,14 +693,14 @@ fn ui_tsv(payload: &JsonValue, aitk_command: Option<&Path>) -> Result<String, St
 fn ui_diff_tsv(repo: &RepoRuntime, snapshot_id: &str) -> Result<String, String> {
     let snapshot_id = snapshot_id.trim();
     if snapshot_id.is_empty() {
-        return Err("--ui-diff-tsv requires a non-empty Snapshot id".to_string());
+        return Err("--ui-diff-tsv requires a non-empty Commit id".to_string());
     }
     let workspace_root = repo.workspace_root();
     let store =
         repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&workspace_root)?;
     let snapshot = store
         .snapshot_by_id(snapshot_id)?
-        .ok_or_else(|| format!("unknown Snapshot: {snapshot_id}"))?;
+        .ok_or_else(|| format!("unknown Commit: {snapshot_id}"))?;
     let delta = store.snapshot_tree_path_delta(
         snapshot.primary_parent_snapshot_id.as_deref(),
         Some(snapshot_id),
@@ -715,13 +715,13 @@ fn ui_diff_tsv(repo: &RepoRuntime, snapshot_id: &str) -> Result<String, String> 
         "meta",
         &[
             "truncated".to_string(),
-            (total > MAX_CHANGED_PATHS_PER_SNAPSHOT).to_string(),
+            (total > MAX_CHANGED_PATHS_PER_COMMIT).to_string(),
         ],
     ));
     for (path, status) in delta
         .status_by_path
         .into_iter()
-        .take(MAX_CHANGED_PATHS_PER_SNAPSHOT)
+        .take(MAX_CHANGED_PATHS_PER_COMMIT)
     {
         rows.push(tsv_row("path", &[status, path]));
     }
@@ -766,8 +766,8 @@ fn json_list(value: Option<&JsonValue>, separator: &str) -> String {
 mod tests {
     use super::*;
 
-    fn snapshot(id: &str, parents: &[&str], line: &str, created_at: &str) -> SnapshotRecord {
-        SnapshotRecord {
+    fn snapshot(id: &str, parents: &[&str], line: &str, created_at: &str) -> CommitRecord {
+        CommitRecord {
             snapshot_id: id.to_string(),
             parent_snapshot_ids: parents.iter().map(|value| (*value).to_string()).collect(),
             primary_parent_snapshot_id: parents.first().map(|value| (*value).to_string()),
@@ -784,8 +784,8 @@ mod tests {
         }
     }
 
-    fn line(name: &str, head: Option<&str>) -> LineRecord {
-        LineRecord {
+    fn line(name: &str, head: Option<&str>) -> BranchRecord {
+        BranchRecord {
             line_id: format!("line-{name}"),
             line_name: name.to_string(),
             status: "active".to_string(),
@@ -821,7 +821,7 @@ mod tests {
             ],
             2,
             |_| {
-                Ok(SnapshotPathDelta {
+                Ok(CommitPathDelta {
                     affected_paths: vec!["src/lib.rs".to_string()],
                     status_by_path: BTreeMap::from([(
                         "src/lib.rs".to_string(),
@@ -875,7 +875,7 @@ mod tests {
             ],
             3,
             |_| {
-                Ok(SnapshotPathDelta {
+                Ok(CommitPathDelta {
                     affected_paths: Vec::new(),
                     status_by_path: BTreeMap::new(),
                 })
@@ -906,7 +906,7 @@ mod tests {
             vec![snapshot("SNP-1", &[], "main", "2026-01-01T00:00:00Z")],
             1,
             |_| {
-                Ok(SnapshotPathDelta {
+                Ok(CommitPathDelta {
                     affected_paths: Vec::new(),
                     status_by_path: BTreeMap::new(),
                 })

@@ -272,7 +272,7 @@ impl RoutedBinaryRuntimeService {
     ) -> Result<JsonValue, String> {
         let index = parse_repository_index(repository_index)?;
         self.service(repository_index)?;
-        let snapshot_id = payload
+        let commit_id = payload
             .get("snapshot_id")
             .and_then(JsonValue::as_str)
             .map(str::trim)
@@ -280,10 +280,10 @@ impl RoutedBinaryRuntimeService {
             .map(str::to_string)
             .or_else(|| {
                 self.repository
-                    .get_line(repository_index, "main")
+                    .get_branch(repository_index, "main")
                     .ok()
-                    .and_then(|line| {
-                        line.get("head_snapshot_id")
+                    .and_then(|branch| {
+                        branch.get("head_snapshot_id")
                             .and_then(JsonValue::as_str)
                             .map(str::to_string)
                     })
@@ -293,18 +293,18 @@ impl RoutedBinaryRuntimeService {
                     "Repository {repository_index} logical main has no Snapshot selected for repo.ci"
                 )
             })?;
-        let snapshot_index = self
+        let commit_index = self
             .operational
-            .snapshot_index_for_id(index, &snapshot_id)
+            .commit_index_for_id(index, &commit_id)
             .map_err(|error| error.to_string())?;
         let job = self
             .operational
-            .enqueue_repo_ci(index, snapshot_index, DEFAULT_MAX_JOB_ATTEMPTS)
+            .enqueue_repo_ci(index, commit_index, DEFAULT_MAX_JOB_ATTEMPTS)
             .map_err(|error| error.to_string())?;
         Ok(json!({
             "repository_index": index,
-            "snapshot_id": snapshot_id,
-            "snapshot_index": snapshot_index,
+            "snapshot_id": commit_id,
+            "snapshot_index": commit_index,
             "queued": true,
             "job": job,
             "delivery": "binary_worker_job",
@@ -442,10 +442,10 @@ impl ServerRuntimeService for RoutedBinaryRuntimeService {
     fn get_repository_zstd_import_manifest(
         &self,
         repository_index: &str,
-        snapshot_id: &str,
+        commit_id: &str,
     ) -> Result<JsonValue, String> {
         self.repository
-            .get_zstd_import_manifest(repository_index, snapshot_id)
+            .get_zstd_import_manifest(repository_index, commit_id)
             .map_err(|error| error.to_string())
     }
 

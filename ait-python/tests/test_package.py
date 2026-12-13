@@ -30,39 +30,39 @@ def _normalize_commit_pin(value: object, *, canonical: bool = False) -> str | No
 
 def _resolve_external_pin(mapping: dict[str, object], label: str) -> str:
     has_commit = "commit" in mapping
-    has_snapshot = "snapshot" in mapping
+    has_legacy_commit = "snapshot" in mapping
     commit_id = _normalize_commit_pin(mapping.get("commit"), canonical=True) if has_commit else None
-    snapshot_id = _normalize_commit_pin(mapping.get("snapshot")) if has_snapshot else None
+    legacy_commit_id = _normalize_commit_pin(mapping.get("snapshot")) if has_legacy_commit else None
     if has_commit and commit_id is None:
         raise AssertionError(f"{label} has invalid 'commit': {mapping.get('commit')!r}")
-    if has_snapshot and snapshot_id is None:
+    if has_legacy_commit and legacy_commit_id is None:
         raise AssertionError(f"{label} has invalid 'snapshot': {mapping.get('snapshot')!r}")
-    if has_commit and has_snapshot and commit_id != snapshot_id:
+    if has_commit and has_legacy_commit and commit_id != legacy_commit_id:
         raise AssertionError(f"{label} has conflicting 'commit' and 'snapshot'")
     if commit_id is not None:
         return commit_id
-    if snapshot_id is not None:
-        return snapshot_id
+    if legacy_commit_id is not None:
+        return legacy_commit_id
     raise AssertionError(f"{label} is missing 'commit' or 'snapshot'")
 
 
 def _resolve_external_branch(mapping: dict[str, object], label: str) -> str:
     has_branch = "branch" in mapping
-    has_line = "line" in mapping
+    has_legacy_branch = "line" in mapping
     branch = mapping.get("branch") if has_branch else None
-    line = mapping.get("line") if has_line else None
+    legacy_branch = mapping.get("line") if has_legacy_branch else None
     if has_branch and (not isinstance(branch, str) or not branch.strip()):
         raise AssertionError(f"{label} has invalid 'branch': {branch!r}")
-    if has_line and (not isinstance(line, str) or not line.strip()):
-        raise AssertionError(f"{label} has invalid 'line': {line!r}")
-    if has_branch and has_line and branch != line:
+    if has_legacy_branch and (not isinstance(legacy_branch, str) or not legacy_branch.strip()):
+        raise AssertionError(f"{label} has invalid 'line': {legacy_branch!r}")
+    if has_branch and has_legacy_branch and branch != legacy_branch:
         raise AssertionError(f"{label} has conflicting 'branch' and 'line'")
     if has_branch:
         assert isinstance(branch, str)
         return branch
-    if has_line:
-        assert isinstance(line, str)
-        return line
+    if has_legacy_branch:
+        assert isinstance(legacy_branch, str)
+        return legacy_branch
     raise AssertionError(f"{label} is missing 'branch' or 'line'")
 
 
@@ -174,7 +174,7 @@ def test_version_resolution_rejects_distribution_drift_and_reads_source_cargo(
 ) -> None:
     expected = _version.resolve_version(ROOT / "pyproject.toml")
     assert _version.resolve_version() == expected
-    monkeypatch.setattr(_version, "_installed_versions", lambda: [("ait-python", "9.9.0")])
+    monkeypatch.setattr(_version, "_installed_versions", lambda: [("ait-python", expected + "-injected-drift")])
     assert _version.resolve_version(ROOT / "pyproject.toml") == expected
     with pytest.raises(RuntimeError, match="drift"):
         _version.resolve_version()
@@ -286,7 +286,10 @@ def test_runtime_source_has_no_process_api_relay() -> None:
 
 
 def test_removed_task_publish_operation_is_not_exported() -> None:
+    assert hasattr(ait_py, "task_workflow_task_finish")
+    # Keep the published SDK alias without exposing an admission bypass.
     assert hasattr(ait_py, "task_workflow_task_land")
+    assert not hasattr(ait_py, "task_workflow_task_finish_apply_direct")
     assert not hasattr(ait_py, "task_workflow_task_land_apply_direct")
     assert not hasattr(ait_py, "task_workflow_task_publish")
 

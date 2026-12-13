@@ -1012,7 +1012,10 @@ fn read_canonical_source_snapshot_records(
             path.display()
         ));
     }
-    body.chunks_exact(SNAPSHOT_RECORD_SIZE as usize)
+    body.as_chunks::<{ SNAPSHOT_RECORD_SIZE as usize }>()
+        .0
+        .iter()
+        .map(|row| row.as_slice())
         .enumerate()
         .map(|(index, raw)| {
             BinarySnapshotCodec::<1>::decode_record(raw).map_err(|error| {
@@ -1749,7 +1752,10 @@ fn rewrite_repacked_snapshot_roots(
     }
     let mut output = 1_u32.to_le_bytes().to_vec();
     for (snapshot_index, raw) in bytes[4..]
-        .chunks_exact(SNAPSHOT_RECORD_SIZE as usize)
+        .as_chunks::<{ SNAPSHOT_RECORD_SIZE as usize }>()
+        .0
+        .iter()
+        .map(|row| row.as_slice())
         .enumerate()
     {
         let mut snapshot = BinarySnapshotCodec::<1>::decode_record(raw)
@@ -1820,7 +1826,10 @@ fn rewrite_repacked_plan_roots(
     }
     let mut output = 1_u32.to_le_bytes().to_vec();
     for (revision_index, raw) in bytes[4..]
-        .chunks_exact(PLAN_REVISION_RECORD_SIZE as usize)
+        .as_chunks::<{ PLAN_REVISION_RECORD_SIZE as usize }>()
+        .0
+        .iter()
+        .map(|row| row.as_slice())
         .enumerate()
     {
         let mut revision = PlanRevisionCodec::<1>::decode_record(raw)
@@ -2499,6 +2508,8 @@ mod tests {
     use crate::binary_db_generation::{
         activate_binary_db_generation, BinaryDbGenerationActivationOptions,
     };
+    use crate::branch_store::BranchStore;
+    use crate::commit_store::CommitStore;
     use crate::content_binary_db::{
         snapshot_id_from_hash48, tree_id_from_hash80, tree_pack_id_from_hash48, BinaryDbBlobStore,
         BinaryDbContentWriteCoordinator, BinaryDbObjectPackStore, BinaryDbSnapshotStore,
@@ -2507,9 +2518,7 @@ mod tests {
     };
     use crate::content_store::BlobStore;
     use crate::line_binary_db::BinaryDbLineStore;
-    use crate::line_store::LineStore;
     use crate::plan_binary_db::{PlanPayload, PlanRecord, PlanRevisionPayload, PlanRevisionRecord};
-    use crate::snapshot_store::SnapshotStore;
     use serde_json::json;
     use tempfile::TempDir;
 
@@ -2687,12 +2696,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn ordinal_activation_crash_child() {
-        let Some(root) = std::env::var_os("AIT_GIT_CAPTURE_TEST_CHILD_ROOT") else {
-            return;
-        };
-        let root = PathBuf::from(root);
+    #[cfg(unix)]
+    fn run_ordinal_activation_crash_child(root: &Path) -> ! {
         activate_binary_db_generation(BinaryDbGenerationActivationOptions {
             repo_root: root.join("repo"),
             generation_root: root.join("generation"),
@@ -2709,6 +2714,9 @@ mod tests {
         use std::os::unix::process::ExitStatusExt;
         use std::process::Command;
         use std::time::{Duration, Instant};
+        if let Some(root) = std::env::var_os("AIT_GIT_CAPTURE_TEST_CHILD_ROOT") {
+            run_ordinal_activation_crash_child(Path::new(&root));
+        }
         struct ChildGuard(std::process::Child);
         impl Drop for ChildGuard {
             fn drop(&mut self) {
@@ -2766,7 +2774,18 @@ mod tests {
         let old_git = temp.path().join("old-git-evidence");
         fs::rename(&git_root, &old_git).unwrap();
         let marker = temp.path().join("activation-paused");
-        let mut child = ChildGuard(Command::new(std::env::current_exe().unwrap()).args(["--exact", "binary_db_generation::generation_capture::tests::ordinal_activation_crash_child", "--nocapture"]).env("AIT_GIT_CAPTURE_TEST_CHILD_ROOT", temp.path()).env("AIT_GIT_CAPTURE_TEST_PAUSE_MARKER", &marker).spawn().unwrap());
+        let mut child = ChildGuard(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "binary_db_generation::generation_capture::tests::ordinal_capture_activation_sigkill_before_git_publication_resumes_exactly",
+                    "--nocapture",
+                ])
+                .env("AIT_GIT_CAPTURE_TEST_CHILD_ROOT", temp.path())
+                .env("AIT_GIT_CAPTURE_TEST_PAUSE_MARKER", &marker)
+                .spawn()
+                .unwrap(),
+        );
         let deadline = Instant::now() + Duration::from_secs(20);
         while !marker.exists() {
             assert!(
@@ -3327,7 +3346,10 @@ mod tests {
 
         let tree_bytes = fs::read(generation.join("local/tree.bin")).unwrap();
         let captured_trees = tree_bytes[4..]
-            .chunks_exact(TREE_RECORD_SIZE as usize)
+            .as_chunks::<{ TREE_RECORD_SIZE as usize }>()
+            .0
+            .iter()
+            .map(|row| row.as_slice())
             .map(|raw| BinaryTreeCodec::<1>::decode_record(raw).unwrap())
             .collect::<Vec<_>>();
         assert_eq!(captured_trees.len(), 1);

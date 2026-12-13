@@ -163,3 +163,67 @@ test("named CLI calls distinguish missing exports from failures after native ent
     });
   }
 });
+
+test("Finish SDK names retain published aliases and distinct native Task boundaries", async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ait-node-finish-sdk-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const addonPath = path.join(root, "finish.cjs");
+  await writeFile(addonPath, [
+    `module.exports = Object.fromEntries(${JSON.stringify(requiredAddonExports())}.map(name => [name, (...args) => ({ name, args })]));`,
+    `Object.assign(module.exports, ${JSON.stringify(requiredAddonConstants())});`,
+    `Object.assign(module.exports, Object.fromEntries(${JSON.stringify(requiredAddonStringConstants())}.map(name => [name, "fixture"])));`,
+  ].join("\n"));
+  const aliases = {
+    workflowLandedFacts: "workflowFinishedFacts",
+    workflowLandFullFacts: "workflowTaskFinishFullFacts",
+    workflowLandPhaseFacts: "workflowTaskFinishPhaseFacts",
+    projectWorkflowLandPhaseReadModel: "projectWorkflowFinishPhaseReadModel",
+    workflowLandPayloadDirect: "workflowTaskFinishPayloadDirect",
+    workflowLandApplyDirect: "workflowTaskFinishApplyDirect",
+    projectWorkflowLandedReadModel: "projectWorkflowFinishedReadModel",
+    projectWorkflowLandFullReadModel: "projectWorkflowFinishFullReadModel",
+  };
+  const runtime = new NativeRuntime({ addonPath });
+  const addon = runtime.loadAddon();
+  const state = { message: "literal snapshot line land", result_commit_id: "CMT-0123456789AB" };
+  for (const [legacy, canonical] of Object.entries(aliases)) {
+    assert.equal(addon[legacy], addon[canonical]);
+    assert.equal(Object.keys(addon).includes(legacy), false);
+    assert.equal(runtime.resolveCallable(legacy), addon[canonical]);
+    for (const result of [runtime[canonical](state), runtime[legacy](state), runtime.call(legacy, state)]) {
+      assert.equal(result.name, canonical);
+      assert.equal(result.args[0], state);
+    }
+  }
+  assert.equal(runtime.taskWorkflowTaskFinish("/repo", "LNT-1").name, "taskWorkflowTaskFinish");
+  assert.equal(runtime.taskWorkflowTaskLand("/repo", "LNT-1").name, "taskWorkflowTaskLand");
+  assert.equal(new NativeRuntime({ addonPath }).loadAddon(), addon);
+});
+
+test("Commit SDK names retain published Snapshot aliases without changing native arguments", async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ait-node-commit-sdk-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const addonPath = path.join(root, "commit.cjs");
+  await writeFile(addonPath, [
+    `module.exports = Object.fromEntries(${JSON.stringify(requiredAddonExports())}.map(name => [name, (...args) => ({ name, args })]));`,
+    `Object.assign(module.exports, ${JSON.stringify(requiredAddonConstants())});`,
+    `Object.assign(module.exports, Object.fromEntries(${JSON.stringify(requiredAddonStringConstants())}.map(name => [name, "fixture"])));`,
+  ].join("\n"));
+  const runtime = new NativeRuntime({ addonPath });
+  const addon = runtime.loadAddon();
+  const args = [{ literal: "snapshot line", snapshot_id: "SNP-0123456789AB" }, { source: "unchanged" }, { includeText: true }];
+  for (const [legacy, canonical] of [
+    ["snapshotIsAncestor", "commitIsAncestor"],
+    ["diffSnapshotManifests", "diffCommitManifests"],
+    ["snapshotDiffFromManifests", "commitDiffFromManifests"],
+  ]) {
+    assert.equal(addon[legacy], addon[canonical]);
+    assert.equal(Object.keys(addon).includes(legacy), false);
+    assert.equal(runtime.resolveCallable(legacy), addon[canonical]);
+    for (const result of [runtime[canonical](...args), runtime[legacy](...args), runtime.call(legacy, ...args)]) {
+      assert.equal(result.name, canonical);
+      assert.equal(result.args.length, args.length);
+      result.args.forEach((value, index) => assert.equal(value, args[index]));
+    }
+  }
+});

@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::local_snapshot::{build_tree_root_id, SnapshotFileEntry};
+use crate::local_commit::{build_tree_root_id, CommitFileEntry};
 use crate::plan_filesystem::VisibleWorkspaceFileMetadata;
 
 pub const WORKSPACE_HASH_CACHE_CONTRACT: &str = "ait-workspace-hash-cache/v1";
@@ -430,7 +430,7 @@ fn workspace_hash_cache_root_tree_id(
     let file_entries = entries
         .values()
         .map(|entry| {
-            Ok(SnapshotFileEntry {
+            Ok(CommitFileEntry {
                 path: entry.path.clone(),
                 blob_id: entry.blob_id.clone(),
                 size_bytes: i64::try_from(entry.size_bytes).map_err(|_| {

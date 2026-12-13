@@ -1053,9 +1053,7 @@
               },
               {
                 "about": "Manage named branches and their commit heads.",
-                "aliases": [
-                  "line"
-                ],
+                "aliases": [],
                 "args_conflicts_with_subcommands": false,
                 "hidden": false,
                 "kind": "namespace",

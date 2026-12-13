@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn temp_path(name: &str) -> String {
@@ -52,6 +53,85 @@ fn build_pack_members_emits_delta_when_savings_threshold_is_met() {
     assert_eq!(rows[0]["entry_type"], "full");
     assert_eq!(rows[1]["entry_type"], "delta");
     assert_eq!(rows[1]["delta_algorithm"], PACK_DELTA_GIT_BINARY_V1);
+}
+
+#[test]
+fn zstd_pack_create_diagnostics_name_the_operation_path_and_underlying_error() {
+    let root = std::path::PathBuf::from(temp_path_with_suffix("pack-create-diagnostics", ""));
+    std::fs::create_dir(&root).unwrap();
+    let members = json!([
+        {"entry_name": "blobs/BLB-ONE", "blob_id": "BLB-ONE", "data": [111,110,101], "entry_type": "full", "chain_depth": 0},
+        {"entry_name": "blobs/BLB-TWO", "blob_id": "BLB-TWO", "data": [116,119,111], "entry_type": "full", "chain_depth": 0}
+    ]);
+    let parent = root.join("parent-is-a-file");
+    std::fs::write(&parent, "preserve parent file").unwrap();
+    let cause = std::fs::create_dir_all(&parent).unwrap_err().to_string();
+    let path = parent.join("archive.zstpack");
+    let error = write_pack_archive(
+        path.to_str().unwrap(),
+        "PCK-PARENT",
+        "2026-12-12T00:00:00Z",
+        &members,
+    )
+    .unwrap_err();
+    assert!(
+        error.contains(&format!(
+            "failed to create zstd pack parent directory {}",
+            parent.display()
+        )),
+        "{error}"
+    );
+    assert!(error.contains(&cause), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(&parent).unwrap(),
+        "preserve parent file"
+    );
+
+    let archive = root.join("archive-is-a-directory");
+    std::fs::create_dir(&archive).unwrap();
+    std::fs::write(archive.join("keep.txt"), "preserve directory").unwrap();
+    let cause = std::fs::File::create(&archive).unwrap_err().to_string();
+    let error = write_pack_archive(
+        archive.to_str().unwrap(),
+        "PCK-ARCHIVE",
+        "2026-12-12T00:00:00Z",
+        &members,
+    )
+    .unwrap_err();
+    assert!(
+        error.contains(&format!(
+            "failed to create zstd pack archive {}",
+            archive.display()
+        )),
+        "{error}"
+    );
+    assert!(error.contains(&cause), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(archive.join("keep.txt")).unwrap(),
+        "preserve directory"
+    );
+
+    let control = root.join("new-parent/control.zstpack");
+    write_pack_archive(
+        control.to_str().unwrap(),
+        "PCK-CONTROL",
+        "2026-12-12T00:00:00Z",
+        &members,
+    )
+    .unwrap();
+    for (entry, expected) in [("blobs/BLB-ONE", b"one"), ("blobs/BLB-TWO", b"two")] {
+        assert_eq!(
+            read_pack_entry(
+                control.to_str().unwrap(),
+                entry,
+                None,
+                DEFAULT_MAX_DELTA_CHAIN_DEPTH
+            )
+            .unwrap(),
+            expected
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -930,6 +1010,38 @@ fn tree_pack_round_trip() {
     .unwrap_err();
     assert!(bad_checksum.contains("Tree pack entry checksum mismatch"));
     let _ = std::fs::remove_file(&pack_path);
+}
+
+#[test]
+fn tree_pack_round_trip_preserves_literal_whitespace_names() {
+    let pack_path = temp_path("treepack-literal-names");
+    let names = [" ", " name ", "name", "\t"];
+    let rows = names
+        .iter()
+        .map(|name| {
+            json!({
+                "tree_id": "TRE-LITERAL", "entry_name": name,
+                "entry_type": "blob", "target_id": "BLB-LITERAL",
+                "size_bytes": 4, "mode": "0o644"
+            })
+        })
+        .collect::<Vec<_>>();
+    let members = build_tree_pack_members(
+        &json!([{"tree_id": "TRE-LITERAL", "entry_count": names.len()}]),
+        &JsonValue::Array(rows),
+    )
+    .unwrap();
+    write_tree_pack_archive(&pack_path, "TPK-LITERAL", "2026-12-12T00:00:00Z", &members).unwrap();
+    let decoded = read_tree_pack_tree(&pack_path, "TRE-LITERAL").unwrap();
+    let actual = decoded
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["entry_name"].as_str().unwrap())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(actual, BTreeSet::from(names));
+    assert_eq!(decoded.as_array().unwrap().len(), names.len());
+    std::fs::remove_file(pack_path).unwrap();
 }
 
 #[test]

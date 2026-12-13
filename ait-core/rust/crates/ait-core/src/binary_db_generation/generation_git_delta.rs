@@ -238,7 +238,12 @@ fn repack_captured_generation(
     };
     let read = BinaryDbReadTxn::new(content.db());
     let mut original_pack_roots = BTreeMap::<u32, usize>::new();
-    for bytes in original_blobs[4..].chunks_exact(64) {
+    for bytes in original_blobs[4..]
+        .as_chunks::<64>()
+        .0
+        .iter()
+        .map(|row| row.as_slice())
+    {
         let blob = BinaryBlobCodec::<1>::decode_record(bytes)?;
         if blob.is_tombstone() || blob.is_pruned() {
             continue;
@@ -339,8 +344,17 @@ fn repack_captured_generation(
         return Err("delta conversion changed Blob ordinal count".into());
     }
     for (index, (old, new)) in original_blobs[4..]
-        .chunks_exact(64)
-        .zip(after[4..].chunks_exact(64))
+        .as_chunks::<64>()
+        .0
+        .iter()
+        .map(|row| row.as_slice())
+        .zip(
+            after[4..]
+                .as_chunks::<64>()
+                .0
+                .iter()
+                .map(|row| row.as_slice()),
+        )
         .enumerate()
     {
         if old[..12] != new[..12]
@@ -587,8 +601,17 @@ fn admit_partial_stage_with_manifest(
                 return Err("delta resume changed Blob count/header".into());
             }
             for (index, (a, b)) in old[4..]
-                .chunks_exact(64)
-                .zip(new[4..].chunks_exact(64))
+                .as_chunks::<64>()
+                .0
+                .iter()
+                .map(|row| row.as_slice())
+                .zip(
+                    new[4..]
+                        .as_chunks::<64>()
+                        .0
+                        .iter()
+                        .map(|row| row.as_slice()),
+                )
                 .enumerate()
             {
                 if a[..12] != b[..12] || a[16..] != b[16..] {
@@ -809,7 +832,13 @@ fn pack_cost_closure(
         members: Vec::new(),
         pack_bytes: Vec::new(),
     };
-    for (index, bytes) in blobs[4..].chunks_exact(64).enumerate() {
+    for (index, bytes) in blobs[4..]
+        .as_chunks::<64>()
+        .0
+        .iter()
+        .map(|row| row.as_slice())
+        .enumerate()
+    {
         let row = BinaryBlobCodec::<1>::decode_record(bytes)?;
         let member = row.pack_member_index_plus1.checked_sub(1);
         state.selected_members.push(member);
@@ -817,7 +846,12 @@ fn pack_cost_closure(
             state.roots.push(index as u32);
         }
     }
-    for bytes in members[4..].chunks_exact(16) {
+    for bytes in members[4..]
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .map(|row| row.as_slice())
+    {
         let row = BinaryObjectPackMemberCodec::<1>::decode_record(bytes)?;
         state
             .members
@@ -1250,7 +1284,10 @@ mod tests {
         let correct = fs::read(repo.join(".ait/binary-db/blob.bin")).unwrap();
         let hash = Sha256::digest(&expected[1].1);
         let ordinal = correct[4..]
-            .chunks_exact(64)
+            .as_chunks::<64>()
+            .0
+            .iter()
+            .map(|row| row.as_slice())
             .position(|row| row[32..64] == hash[..])
             .unwrap();
         let mut invalid = correct.clone();
@@ -1365,8 +1402,17 @@ mod tests {
         fs::write(&member_path, member_bytes).unwrap();
         let mut incomplete = staged_blobs.clone();
         for (index, (a, b)) in before[4..]
-            .chunks_exact(64)
-            .zip(staged_blobs[4..].chunks_exact(64))
+            .as_chunks::<64>()
+            .0
+            .iter()
+            .map(|row| row.as_slice())
+            .zip(
+                staged_blobs[4..]
+                    .as_chunks::<64>()
+                    .0
+                    .iter()
+                    .map(|row| row.as_slice()),
+            )
             .enumerate()
         {
             if a != b {

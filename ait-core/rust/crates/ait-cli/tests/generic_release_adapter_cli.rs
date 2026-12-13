@@ -26,7 +26,7 @@ fn run_json(root: &Path, args: &[&str]) -> Value {
 // Seed imported source content; these tests validate adapter consumption, not
 // public Task/worktree authoring (covered by the Task CLI regression suite).
 fn seed_adapter_snapshot(root: &Path, message: &str) -> Value {
-    use ait_core::local_snapshot::LocalSnapshotWriteStore;
+    use ait_core::local_commit::LocalCommitWriteStore;
     let repo = ait_cli::runtime::RepoRuntime::discover_from_path(root).unwrap();
     repo.local_snapshot_operation_store::<1>(&repo.workspace_root())
         .unwrap()
@@ -112,7 +112,7 @@ fn assert_real_binary_adapter(working_directory: &str) {
             "check",
             "--version",
             "1.2.3",
-            "--line",
+            "--branch",
             "main",
         ],
     );
@@ -137,7 +137,7 @@ fn assert_real_binary_adapter(working_directory: &str) {
             "build",
             "--version",
             "1.2.3",
-            "--line",
+            "--branch",
             "main",
         ],
     );

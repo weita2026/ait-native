@@ -267,9 +267,9 @@ mod tests {
 
     use tempfile::tempdir;
 
+    use crate::branch_store::BranchStore;
     use crate::change_store::ChangeStore;
     use crate::line_binary_db::BinaryDbLineStore;
-    use crate::line_store::LineStore;
     use crate::task_store::TaskStore;
 
     use super::*;

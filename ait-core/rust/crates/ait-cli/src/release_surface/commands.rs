@@ -7,9 +7,9 @@ pub fn release_candidate_create(
     profile: &str,
 ) -> Result<JsonValue, String> {
     let profile = require_profile(profile)?;
-    let line = release_local_line_row(repo, line_name)?;
+    let line = release_local_branch_row(repo, line_name)?;
     let snapshot_id = string_field(&line, "head_snapshot_id")
-        .ok_or_else(|| format!("Line {line_name} does not have a head snapshot yet."))?;
+        .ok_or_else(|| format!("Branch {line_name} does not have a head Commit yet."))?;
     let bundle = release_source_bundle(repo, &snapshot_id, &profile)?;
     let package = package_metadata_from_bundle(&bundle)?;
     if version.trim() != package.version {
@@ -96,7 +96,7 @@ pub fn release_publish(
         .get_remote_snapshot(&repo_name, &snapshot_id, false, None)
         .map_err(|err| {
             format!(
-                "Remote repository {repo_name} is missing source snapshot {snapshot_id}. Run `ait push --line {}` first. ({})",
+                "Remote repository {repo_name} is missing source Commit {snapshot_id}. Run `ait push --branch {}` first. ({})",
                 required_string_field(&record, "line").unwrap_or_else(|_| "main".to_string()),
                 plan_http_error_message(err)
             )

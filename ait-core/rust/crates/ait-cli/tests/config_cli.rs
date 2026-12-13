@@ -33,6 +33,38 @@ fn cargo_bin() -> Command {
     c
 }
 
+fn run_portable_config_fixture(temp: &TempDir, args: &[&str]) -> serde_json::Value {
+    let mut command = cargo_bin();
+    command
+        .current_dir(temp.path())
+        .args(args)
+        .env("CODEX_HOME", temp.path().join("native-home"));
+    let output = command.output().unwrap();
+    cli_binary::capture(&command, &output);
+    assert!(
+        output.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    result_reader::output_data(&output)
+}
+
+#[test]
+fn portable_config_fixture_reads_data_from_the_cli_result() {
+    let temp = TempDir::new().unwrap();
+    std::fs::create_dir(temp.path().join("native-home")).unwrap();
+    run_portable_config_fixture(&temp, &["init"]);
+    run_portable_config_fixture(&temp, &["config", "set", "--agent-teams", "disabled"]);
+    for policy in ["automatic", "required"] {
+        run_portable_config_fixture(&temp, &["config", "set", "--task-review", policy]);
+        let shown = run_portable_config_fixture(&temp, &["config", "show"]);
+        assert_eq!(shown["task_review"]["value"], policy);
+        assert!(shown["user_name"].is_null());
+        assert!(shown["user_email"].is_null());
+    }
+}
+
 #[test]
 fn plan_language_and_style_cli_keep_both_agent_contracts_english() {
     let temp = TempDir::new().unwrap();
@@ -239,26 +271,7 @@ fn init_and_config_regenerate_stale_identity_reminders_without_configuring_ident
             }
             #[cfg(not(unix))]
             {
-                let output = cargo_bin()
-                    .current_dir(temp.path())
-                    .args(args)
-                    .env_remove("CODEX_THREAD_ID")
-                    .env_remove("CODEX_SESSION_ID")
-                    .env_remove("CLAUDE_CODE_HOST_SESSION_ID")
-                    .env("CODEX_HOME", temp.path().join("native-home"))
-                    .output()
-                    .unwrap();
-                assert!(
-                    output.status.success(),
-                    "{} {}",
-                    String::from_utf8_lossy(&output.stdout),
-                    String::from_utf8_lossy(&output.stderr)
-                );
-                ait_core::json_support::JsonCodec::parse_slice_with_error_prefix(
-                    &output.stdout,
-                    "CLI JSON",
-                )
-                .unwrap()
+                run_portable_config_fixture(&temp, args)
             }
         };
         #[cfg(not(unix))]

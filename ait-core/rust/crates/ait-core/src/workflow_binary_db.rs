@@ -14,7 +14,7 @@ use crate::plan_binary_db::{
 use crate::plan_store::{PlanStoreError, PlanStoreResult};
 use crate::task_store::TaskStore;
 use crate::task_workflow_store_traits::{
-    TaskWorkflowChangeCloser, TaskWorkflowChangeCreator, TaskWorkflowChangeLander,
+    TaskWorkflowChangeCloser, TaskWorkflowChangeCreator, TaskWorkflowChangeFinisher,
     TaskWorkflowChangeLister, TaskWorkflowChangePublisher, TaskWorkflowChangeReader,
     TaskWorkflowTaskCloser, TaskWorkflowTaskCreator, TaskWorkflowTaskLister,
     TaskWorkflowTaskPublisher, TaskWorkflowTaskReader,
@@ -2012,7 +2012,7 @@ impl<B: BinaryDb, const WRITE_LAYOUT: u32> TaskWorkflowChangeCloser
     }
 }
 
-impl<B: BinaryDb, const WRITE_LAYOUT: u32> TaskWorkflowChangeLander
+impl<B: BinaryDb, const WRITE_LAYOUT: u32> TaskWorkflowChangeFinisher
     for BinaryDbWorkflowStore<B, WRITE_LAYOUT>
 {
     fn land_change(

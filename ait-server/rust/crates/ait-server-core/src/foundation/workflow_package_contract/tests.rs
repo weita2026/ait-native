@@ -98,10 +98,10 @@ fn guarded_package_inputs_accept_paired_native_targets_without_changing_response
         identity()
     );
     assert_eq!(
-        LineTargetPin::from_request(&request)
+        BranchTargetPin::from_request(&request)
             .unwrap()
             .unwrap()
-            .line_index,
+            .branch_index,
         0
     );
     for (field, value) in [

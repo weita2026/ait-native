@@ -1,4 +1,4 @@
-use crate::json_support::{JsonCodec, JsonValue as Value};
+use crate::json_support::JsonValue as Value;
 
 use super::{PlanHttpClientError, PlanHttpClientResult};
 
@@ -12,22 +12,6 @@ pub(super) fn parse_object_payload(payload: Option<Value>) -> PlanHttpClientResu
             "Rust plan HTTP client expected a non-empty object payload.".to_string(),
         )),
     }
-}
-
-pub(super) fn parse_json_bytes_payload(
-    method: &str,
-    url: &str,
-    bytes: Vec<u8>,
-) -> PlanHttpClientResult<Option<Value>> {
-    if bytes.is_empty() {
-        return Ok(None);
-    }
-    JsonCodec::parse_slice_with_error_prefix(
-        &bytes,
-        &format!("{method} {url} failed: invalid JSON response"),
-    )
-    .map(Some)
-    .map_err(|err| PlanHttpClientError::Remote(err.to_string()))
 }
 
 pub(super) fn parse_list_payload(payload: Option<Value>) -> PlanHttpClientResult<Vec<Value>> {

@@ -7,6 +7,7 @@ pub mod agent_sdk;
 pub mod artifacts;
 pub mod auth;
 pub mod binary_db;
+pub mod branches;
 pub mod changes;
 mod cli_completion;
 pub mod cli_result;
@@ -19,7 +20,7 @@ pub mod identity;
 pub mod inspection;
 pub mod json_requests;
 mod json_value;
-pub mod lines;
+pub use branches as lines;
 pub mod maintenance;
 pub mod recovery;
 pub mod release;
@@ -30,6 +31,7 @@ pub mod tags;
 pub mod task_sdk;
 pub mod team;
 pub use json_value::JsonInput;
+pub mod commits;
 pub mod operations;
 pub mod output;
 pub mod plan_dispatch;
@@ -41,7 +43,7 @@ pub mod remotes;
 pub mod repositories;
 pub mod repository;
 pub mod runtime;
-pub mod snapshots;
+pub use commits as snapshots;
 pub mod source_cache;
 pub mod storage;
 pub mod workflow_sdk;
@@ -96,7 +98,7 @@ mod tests {
             include_str!("repository.rs"),
             include_str!("repositories.rs"),
             include_str!("remotes.rs"),
-            include_str!("snapshots.rs"),
+            include_str!("commits.rs"),
             include_str!("source_cache.rs"),
             include_str!("operations.rs"),
             include_str!("output.rs"),
@@ -112,7 +114,7 @@ mod tests {
             include_str!("workflow_sdk.rs"),
             include_str!("../../ait-core/src/workflow_context_sdk.rs"),
             include_str!("json_requests.rs"),
-            include_str!("lines.rs"),
+            include_str!("branches.rs"),
             include_str!("json_value.rs"),
             include_str!("../../ait-cli/src/binding_services.rs"),
             include_str!("../../ait-cli/src/binding_release.rs"),

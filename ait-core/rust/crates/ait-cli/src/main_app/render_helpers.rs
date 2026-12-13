@@ -162,7 +162,7 @@ pub(crate) fn compact_task_start_payload(payload: &JsonValue) -> JsonValue {
     })
 }
 
-pub(crate) fn compact_snapshot_create_payload(payload: &JsonValue) -> JsonValue {
+pub(crate) fn compact_commit_create_payload(payload: &JsonValue) -> JsonValue {
     json!({
         "contract": AGENT_ACTION_JSON_CONTRACT,
         "command": "snapshot.create",
@@ -579,6 +579,7 @@ pub(crate) fn compact_policy_show_payload(payload: &JsonValue) -> JsonValue {
         "author_class",
         "effective_requirements",
         "evaluated_at",
+        "next_action",
     ] {
         if let Some(value) = obj.get(field) {
             let value = if field.ends_with("patchset_id") {
@@ -741,7 +742,7 @@ pub(crate) fn status_result_text(payload: &JsonValue) -> Result<String, String> 
             .and_then(JsonValue::as_i64)
             .unwrap_or(0);
         if cleanup + protected > 0 {
-            rows.push(("lines", format!("{cleanup} cleanup, {protected} protected")));
+            rows.push(("branches", format!("{cleanup} cleanup, {protected} protected")));
         }
     }
     let mut reconciliation_next = String::new();
@@ -907,7 +908,7 @@ pub(crate) fn render_remote_add_text(payload: &JsonValue) -> Result<String, Stri
             lines.extend([
                 "Configure test commands at `suites[].runner.commands`.".to_string(),
                 "Keep `plane: patchset`, `mode: gate`, and `default_blocking: true`.".to_string(),
-                "After future CI changes, create a new Snapshot before pushing.".to_string(),
+                "After future CI changes, create a new commit before pushing.".to_string(),
             ]);
         } else {
             lines.push(
@@ -1265,6 +1266,14 @@ pub(crate) fn policy_show_text(payload: &JsonValue) -> Result<String, String> {
             &["name", "status", "message"],
         ));
     }
+    if let Some(next) = obj.get("next_action") {
+        if let Some(summary) = next.get("summary").and_then(JsonValue::as_str) {
+            output.push_str(&format!("\n\n{summary}"));
+        }
+        if let Some(command) = next.get("command").and_then(JsonValue::as_str) {
+            output.push_str(&format!("\nNext: `{command}`"));
+        }
+    }
     Ok(output)
 }
 
@@ -1446,7 +1455,7 @@ fn emit_task_start_result(
     println!("{}", task_start_result_text(payload)?);
     Ok(())
 }
-fn emit_snapshot_create_result(
+fn emit_commit_create_result(
     payload: &JsonValue,
     json_output: bool,
     full_output: bool,
@@ -1455,7 +1464,7 @@ fn emit_snapshot_create_result(
         return if full_output {
             print_json(payload)
         } else {
-            print_json(&compact_snapshot_create_payload(payload))
+            print_json(&compact_commit_create_payload(payload))
         };
     }
     emit_result(
@@ -1590,7 +1599,7 @@ pub(crate) fn worktree_status_text(payload: &JsonValue, verbose: bool) -> Result
     Ok(output.join("\n"))
 }
 
-pub(crate) fn line_list_text(
+pub(crate) fn branch_list_text(
     payload: &JsonValue,
     show_all: bool,
     remote: Option<&str>,
@@ -1598,7 +1607,7 @@ pub(crate) fn line_list_text(
 ) -> Result<String, String> {
     let rows = payload
         .as_array()
-        .ok_or_else(|| "line list payload must decode to an array.".to_string())?;
+        .ok_or_else(|| "branch list payload must decode to an array.".to_string())?;
     let mut rows = rows.to_vec();
     for row in &mut rows {
         let priority = if row.get("line_name").and_then(JsonValue::as_str) == Some(current_line) {
@@ -1632,7 +1641,7 @@ pub(crate) fn line_list_text(
     ))
 }
 
-fn emit_line_cleanup_result(
+fn emit_branch_cleanup_result(
     payload: &JsonValue,
     json_output: bool,
     show_all: bool,
@@ -1646,7 +1655,7 @@ fn emit_line_cleanup_result(
     }
     println!(
         "{}",
-        line_cleanup_text(
+        branch_cleanup_text(
             payload,
             show_all,
             include_protected,
@@ -1666,7 +1675,7 @@ fn branch_text_rows(rows: &[JsonValue]) -> Result<Vec<JsonValue>, String> {
         .collect()
 }
 
-pub(crate) fn line_cleanup_text(
+pub(crate) fn branch_cleanup_text(
     payload: &JsonValue,
     show_all: bool,
     include_protected: bool,
@@ -1677,7 +1686,7 @@ pub(crate) fn line_cleanup_text(
     let mut blocks = Vec::new();
     let obj = payload
         .as_object()
-        .ok_or_else(|| "line cleanup payload must decode to an object.".to_string())?;
+        .ok_or_else(|| "branch cleanup payload must decode to an object.".to_string())?;
     blocks.push(crate::render::key_values_text(
         "ait-cli branch cleanup",
         &[
@@ -1844,12 +1853,12 @@ fn cleanup_protected_priority(row: &JsonValue) -> u8 {
         .and_then(JsonValue::as_str)
         .unwrap_or("")
     {
-        "current line" => 0,
-        "default line" => 1,
-        "line is still used by a worktree" => 2,
-        "line is still used by an active change" => 3,
-        "line is already archived" => 4,
-        "line lifecycle is manual_only" => 5,
+        "current branch" | "current line" => 0,
+        "default branch" | "default line" => 1,
+        "branch is still used by a worktree" | "line is still used by a worktree" => 2,
+        "branch is still used by an active change" | "line is still used by an active change" => 3,
+        "branch is already archived" | "line is already archived" => 4,
+        "branch lifecycle is manual_only" | "line lifecycle is manual_only" => 5,
         _ => 6,
     }
 }

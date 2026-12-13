@@ -13,7 +13,7 @@ pub(in crate::pack_substrate) fn tree_payload_bytes(
         .map(|row| {
             let row_obj = as_object(row, "tree entry row")?;
             Ok(json!({
-                "entry_name": required_text_field(row_obj, "entry_name")?,
+                "entry_name": required_literal_text_field(row_obj, "entry_name")?,
                 "entry_type": required_text_field(row_obj, "entry_type")?,
                 "target_id": required_text_field(row_obj, "target_id")?,
                 "size_bytes": row_obj.get("size_bytes").cloned().unwrap_or(JsonValue::Null),
@@ -415,6 +415,17 @@ pub(in crate::pack_substrate) fn required_text_field(
     field_name: &str,
 ) -> Result<String, String> {
     optional_text_field(obj, field_name)
+        .ok_or_else(|| format!("missing required field: {field_name}"))
+}
+
+pub(in crate::pack_substrate) fn required_literal_text_field(
+    obj: &Map<String, JsonValue>,
+    field_name: &str,
+) -> Result<String, String> {
+    obj.get(field_name)
+        .and_then(JsonValue::as_str)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
         .ok_or_else(|| format!("missing required field: {field_name}"))
 }
 

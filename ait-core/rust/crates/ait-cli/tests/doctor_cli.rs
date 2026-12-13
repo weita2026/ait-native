@@ -154,7 +154,7 @@ fn doctor_memory_root_rejects_malformed_repository_configuration() {
 }
 
 #[test]
-fn doctor_runtime_root_reports_inside_repo_as_snapshot_protected_warning() {
+fn doctor_runtime_root_reports_inside_repo_as_commit_protected_warning() {
     let temp = TempDir::new().unwrap();
     let root = temp.path();
     fs::create_dir_all(root.join(".ait")).unwrap();
@@ -173,9 +173,62 @@ fn doctor_runtime_root_reports_inside_repo_as_snapshot_protected_warning() {
     );
     assert_eq!(payload["state"], "warn");
     assert_eq!(payload["inside_repo"], true);
-    assert_eq!(payload["snapshot_ignored"], true);
-    assert_eq!(payload["protected_from_snapshots"], true);
+    assert_eq!(payload["commit_ignored"], true);
+    assert_eq!(payload["protected_from_commits"], true);
+    assert!(payload.get("snapshot_ignored").is_none());
+    assert!(payload.get("protected_from_snapshots").is_none());
     assert_eq!(payload["runtime_root_relative_to_repo"], "runtime-data");
+}
+
+#[test]
+fn doctor_runtime_root_commit_fields_preserve_each_placement_decision() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("repo");
+    write_file(
+        &root.join(".ait/config.json"),
+        r#"{"repo_name":"fixture-ait","default_line":"main"}"#,
+    );
+    let config_before = fs::read(root.join(".ait/config.json")).unwrap();
+    for (runtime, state, ignored, protected) in [
+        (None, "pass", false, false),
+        (Some(root.join("runtime-data")), "warn", true, true),
+        (
+            Some(temp.path().join("external-runtime")),
+            "pass",
+            false,
+            true,
+        ),
+        (Some(root.clone()), "fail", false, false),
+    ] {
+        let mut command = cargo_bin();
+        command
+            .current_dir(&root)
+            .env_remove("AIT_RUNTIME_DATA")
+            .env_remove("AIT_NATIVE_SERVER_DATA")
+            .args(["doctor", "runtime-root"]);
+        if let Some(path) = &runtime {
+            command.env("AIT_RUNTIME_DATA", path);
+        }
+        let payload = output_json(&mut command);
+        assert_eq!(payload["state"], state, "{payload}");
+        assert_eq!(payload["commit_ignored"], ignored, "{payload}");
+        assert_eq!(payload["protected_from_commits"], protected, "{payload}");
+        assert!(payload.get("snapshot_ignored").is_none(), "{payload}");
+        assert!(
+            payload.get("protected_from_snapshots").is_none(),
+            "{payload}"
+        );
+        assert_eq!(
+            fs::read(root.join(".ait/config.json")).unwrap(),
+            config_before
+        );
+        if let Some(path) = runtime.filter(|path| path != &root) {
+            assert!(
+                !path.exists(),
+                "diagnostics must not create the runtime root"
+            );
+        }
+    }
 }
 
 #[test]

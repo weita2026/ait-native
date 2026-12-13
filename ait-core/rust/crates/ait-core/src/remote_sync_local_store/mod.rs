@@ -1,4 +1,5 @@
 use crate::binary_db::{BinaryDb, BinaryDbCommandScope, BinaryDbIndexAppender};
+use crate::commit_store::CommitStore;
 use crate::content_binary_db::{
     BinaryDbBlobStore, BinaryDbContentWriteCoordinator, BinaryDbObjectPackMemberWriteInput,
     BinaryDbObjectPackStore, BinaryDbObjectPackWriteInput, BinaryDbSnapshotStore,
@@ -20,7 +21,6 @@ use crate::repository_pack_json::{
     ZstdBulkObjectPackRow, ZstdBulkSnapshotRow, ZstdBulkTreeLocatorRow, ZstdBulkTreePackRow,
     ZstdImportManifestJson, ZstdImportManifestPayload,
 };
-use crate::snapshot_store::SnapshotStore;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};

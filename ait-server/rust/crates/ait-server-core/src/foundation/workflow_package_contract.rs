@@ -59,12 +59,12 @@ impl PackageFormat {
 
 /// Request-only target seal. Existing response identities remain unchanged.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct LineTargetPin {
-    pub target_line: String,
-    pub line_index: u32,
+pub struct BranchTargetPin {
+    pub target_branch: String,
+    pub branch_index: u32,
 }
 
-impl LineTargetPin {
+impl BranchTargetPin {
     pub fn from_expected_identity(value: &Value) -> Result<Option<Self>, String> {
         let object = value
             .as_object()
@@ -74,12 +74,12 @@ impl LineTargetPin {
             (Some(Value::String(name)), Some(Value::String(id)))
                 if !name.is_empty() && name.trim() == name =>
             {
-                let line_index =
+                let branch_index =
                     crate::foundation::server_content_binary_db::server_line_index_from_id(id)
                         .map_err(|error| error.to_string())?;
                 Ok(Some(Self {
-                    target_line: name.clone(),
-                    line_index,
+                    target_branch: name.clone(),
+                    branch_index,
                 }))
             }
             _ => Err(
@@ -97,10 +97,10 @@ impl LineTargetPin {
         )
     }
 
-    pub fn require(&self, target_line: &str, line_index: u32) -> Result<(), String> {
-        if self.target_line != target_line || self.line_index != line_index {
+    pub fn require(&self, target_branch: &str, branch_index: u32) -> Result<(), String> {
+        if self.target_branch != target_branch || self.branch_index != branch_index {
             return Err(
-                "EXPECTED_TARGET_MISMATCH: original target Line name or identity differs".into(),
+                "EXPECTED_TARGET_MISMATCH: original target Branch name or identity differs".into(),
             );
         }
         Ok(())
@@ -109,7 +109,7 @@ impl LineTargetPin {
 
 fn package_request_with_original_identity(value: &Value) -> Result<Value, String> {
     validate_control_json(value)?;
-    LineTargetPin::from_request(value)?;
+    BranchTargetPin::from_request(value)?;
     let mut request = value.clone();
     let identity = request
         .get_mut("expected_identity")
@@ -128,8 +128,10 @@ pub struct PackageExpectedIdentity {
     pub repository_index: u32,
     pub package_hash: String,
     pub worker_job_index: u32,
-    pub base_snapshot_id: String,
-    pub revision_snapshot_id: String,
+    #[serde(rename = "base_snapshot_id")]
+    pub base_commit_id: String,
+    #[serde(rename = "revision_snapshot_id")]
+    pub revision_commit_id: String,
 }
 
 impl PackageExpectedIdentity {
@@ -143,8 +145,8 @@ impl PackageExpectedIdentity {
 
     pub fn validate(&self) -> Result<(), String> {
         self.hash_bytes()?;
-        for snapshot in [&self.base_snapshot_id, &self.revision_snapshot_id] {
-            server_snapshot_hash48_from_id(snapshot).map_err(|error| error.to_string())?;
+        for commit in [&self.base_commit_id, &self.revision_commit_id] {
+            server_snapshot_hash48_from_id(commit).map_err(|error| error.to_string())?;
         }
         Ok(())
     }
@@ -183,7 +185,8 @@ pub struct PackageFinishRequest {
     pub contract: String,
     pub idempotency_key: String,
     pub actor_key_index: u32,
-    pub target_line: String,
+    #[serde(rename = "target_line")]
+    pub target_branch: String,
     pub mode: String,
     pub expected_identity: PackageExpectedIdentity,
 }
@@ -192,15 +195,15 @@ impl PackageFinishRequest {
     pub fn parse(value: &Value) -> Result<Self, String> {
         let request: Self = serde_json::from_value(package_request_with_original_identity(value)?)
             .map_err(|error| format!("Invalid package finish request: {error}"))?;
-        if let Some(pin) = LineTargetPin::from_request(value)? {
-            if pin.target_line != request.target_line {
+        if let Some(pin) = BranchTargetPin::from_request(value)? {
+            if pin.target_branch != request.target_branch {
                 return Err("EXPECTED_TARGET_MISMATCH: finish target differs from its seal".into());
             }
         }
         request.expected_identity.validate()?;
         if request.contract != PACKAGE_FINISH_CONTRACT
             || request.idempotency_key != request.expected_identity.idempotency_key()
-            || request.target_line.trim().is_empty()
+            || request.target_branch.trim().is_empty()
             || !matches!(request.mode.as_str(), "direct" | "merge" | "ff-only")
         {
             return Err(
@@ -226,14 +229,14 @@ pub struct PackageAbandonRequest {
     pub expected_identity: PackageExpectedIdentity,
     pub idempotency_key: String,
     #[serde(skip)]
-    pub(crate) target_pin: Option<LineTargetPin>,
+    pub(crate) target_pin: Option<BranchTargetPin>,
 }
 impl PackageAbandonRequest {
     pub fn parse(value: &Value) -> Result<Self, String> {
         let mut request: Self =
             serde_json::from_value(package_request_with_original_identity(value)?)
                 .map_err(|error| format!("Invalid package abandonment request: {error}"))?;
-        request.target_pin = LineTargetPin::from_request(value)?;
+        request.target_pin = BranchTargetPin::from_request(value)?;
         request.expected_identity.validate()?;
         if request.contract != PACKAGE_ABANDON_CONTRACT
             || request.idempotency_key

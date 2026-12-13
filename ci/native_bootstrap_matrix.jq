@@ -9,7 +9,8 @@
 .public_identity == "ait" and
 .artifact_prefix == "ait-core-native-cli" and
 .public_publish == false and
-(.targets | length == 6) and
+([.targets[] | [.os, .architecture]] | sort) ==
+  (["linux", "macos", "windows"] | map(. as $os | ["arm64", "x86_64"][] | [$os, .])) and
 (([.targets[].target] | length) == ([.targets[].target] | unique | length)) and
 all(.targets[];
   (.target | type == "string" and length > 0) and
@@ -18,5 +19,5 @@ all(.targets[];
   (.architecture == "arm64" or .architecture == "x86_64") and
   (.minimum_platform_kind | type == "string" and length > 0) and
   (.minimum_platform | type == "string" and length > 0) and
-  (.executable_suffix == "" or .executable_suffix == ".exe")
+  (.executable_suffix == (if .os == "windows" then ".exe" else "" end))
 )

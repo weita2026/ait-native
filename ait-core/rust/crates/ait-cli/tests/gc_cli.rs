@@ -80,10 +80,7 @@ fn gc_binary_runtime_exposes_only_supported_maintenance_operations() {
     let app = worktree.join("app.txt");
     write_base(&app);
 
-    run_json(
-        worktree,
-        &["snapshot", "create", "LT-0001", "--message", "base"],
-    );
+    run_json(worktree, &["commit", "LT-0001", "--message", "base"]);
 
     let validate = run_json(root, &["gc", "validate"]);
     assert_eq!(validate["state"], "packed_full_only");
@@ -91,10 +88,7 @@ fn gc_binary_runtime_exposes_only_supported_maintenance_operations() {
     assert_eq!(validate["next_actions"].as_array().unwrap().len(), 0);
 
     write_update(&app);
-    run_json(
-        worktree,
-        &["snapshot", "create", "LT-0001", "--message", "update"],
-    );
+    run_json(worktree, &["commit", "LT-0001", "--message", "update"]);
 
     let stats = run_json(root, &["gc", "stats"]);
     assert!(stats["commit_count"].as_i64().unwrap() >= 2);
@@ -169,7 +163,7 @@ fn gc_validate_emits_attention_result_before_returning_failure() {
     fs::write(worktree.join("app.txt"), "content requiring a pack\n").unwrap();
     run_json(
         worktree.as_path(),
-        &["snapshot", "create", "LT-0001", "--message", "base"],
+        &["commit", "LT-0001", "--message", "base"],
     );
 
     let pack_path = fs::read_dir(root.join(".ait/objects/packs"))
@@ -204,7 +198,7 @@ fn task_governed_repo_root_rejects_authoring_surfaces() {
     fs::write(worktree.join("seed.txt"), "seed\n").unwrap();
     run_json(
         worktree.as_path(),
-        &["snapshot", "create", "LT-0001", "--message", "seed"],
+        &["commit", "LT-0001", "--message", "seed"],
     );
 
     let task_line = run_json(worktree.as_path(), &["status"])["current_branch"]
@@ -215,9 +209,9 @@ fn task_governed_repo_root_rejects_authoring_surfaces() {
     // Any Task adopts governance: the repo root stops being an authoring surface.
     fs::write(root.join("root.txt"), "root drift\n").unwrap();
     for args in [
-        vec!["snapshot", "create", "LT-0001", "--message", "root"],
+        vec!["commit", "LT-0001", "--message", "root"],
         vec!["stash", "save", "--message", "root"],
-        vec!["line", "merge", task_line.as_str()],
+        vec!["branch", "merge", task_line.as_str()],
         vec!["change", "create", "LT-0001", "--title", "root"],
     ] {
         let output = ait_cli()

@@ -48,6 +48,7 @@ const COMMIT_REFERENCE_FIELDS: &[&str] = &[
     "materialized_commit_id",
     "resolved_commit_id",
     "selected_parent_commit_id",
+    "selected_revision_commit_id",
     "alternate_parent_commit_ids",
     "branch_head_commit_id_before",
     "branch_head_commit_id_after",
@@ -419,6 +420,15 @@ fn workspace_objects(command: Command, value: &mut JsonValue, inverse: bool) -> 
 
 // These are public lifecycle projections, never the embedded guarded wire DTOs.
 const LIFECYCLE_FIELDS: &[Rename] = &[
+    ("successful_land", "successful_finish"),
+    ("already_landed", "already_finished"),
+    ("task_land_contract", "task_finish_contract"),
+    ("task_land_closeout", "task_finish_closeout"),
+    ("atomic_task_land", "atomic_task_finish"),
+    ("landing_summary", "finish_summary"),
+    ("land", "finish"),
+    ("lands", "finishes"),
+    ("landed", "finished"),
     ("target_line_head", "target_branch_head_commit_id"),
     ("target_line_index", "target_branch_index"),
     ("line_action", "branch_action"),
@@ -488,6 +498,14 @@ const LIFECYCLE_FIELDS: &[Rename] = &[
 ];
 // Children precede their parents so container names can be restored in reverse.
 const LIFECYCLE_OBJECT_PATHS: &[&str] = &[
+    "/items/*/successful_land",
+    "/state/task/successful_land",
+    "/task/successful_land",
+    "/successful_land",
+    "/land",
+    "/landing_summary/result",
+    "/landing_summary",
+    "/atomic_task_land",
     "/items/*/local_finish",
     "/items/*",
     "/task/local_finish",
@@ -553,17 +571,87 @@ const LIFECYCLE_NATIVE_PATHS: &[&str] = &[
     "/native_expected_identity",
     "/receipt",
     "/next_action/request/body",
-    "/task/successful_land",
     "/commit_sync/remote_repository",
     "/patchset_refresh/commit_sync/remote_repository",
     "/commit_sync/remote_sync_backend/capabilities",
     "/patchset_refresh/commit_sync/remote_sync_backend/capabilities",
-    "/land",
-    "/landing_summary",
     "/history_promotion",
     "/final_commit_promotion",
-    "/atomic_task_land",
 ];
+
+fn finish_models(command: Command) -> Vec<(&'static str, ait_core::finish_json::FinishReadModel)> {
+    use ait_core::finish_json::FinishReadModel as Model;
+    let mut models = if is_lifecycle(command) {
+        vec![("", Model::Atomic), ("/state", Model::Atomic)]
+    } else {
+        vec![]
+    };
+    match command {
+        Command::TaskShow => models.push(("", Model::Task)),
+        Command::TaskList => models.push(("", Model::Tasks)),
+        Command::TaskAudit => models.push(("", Model::Audit)),
+        Command::ChangeShow => models.push(("", Model::Change)),
+        Command::ChangeList => models.push(("", Model::Changes)),
+        Command::QueueSummary => models.extend([
+            ("/remote", Model::QueueSummary),
+            ("/local/tasks", Model::Tasks),
+            ("/local/changes", Model::Changes),
+        ]),
+        _ => {}
+    }
+    models
+}
+
+fn finish_values(command: Command, value: &mut JsonValue, inverse: bool) -> Result<(), String> {
+    for (path, model) in finish_models(command) {
+        let model_value = if path.is_empty() {
+            Some(&mut *value)
+        } else {
+            value.pointer_mut(path)
+        };
+        if let Some(model_value) = model_value {
+            ait_core::finish_json::project_finish_read_model(model_value, model, !inverse, false)?;
+        }
+    }
+    if is_lifecycle(command) {
+        for path in ["/workflow/state", "/queue_workflow/state", "/state/state"] {
+            if let Some(token) = value.pointer_mut(path) {
+                let (old, new) = if inverse {
+                    ("ready_to_finish", "ready_to_land")
+                } else {
+                    ("ready_to_land", "ready_to_finish")
+                };
+                if token.as_str() == Some(old) {
+                    *token = json!(new);
+                }
+            }
+        }
+        for path in [
+            "/next_action",
+            "/recommended_action",
+            "/workflow/next_action",
+            "/workflow/next_action/code",
+            "/queue_workflow/next_action",
+            "/queue_workflow/next_action/code",
+            "/next_action/code",
+            "/recommended_action/code",
+            "/state/next_action/code",
+            "/state/recommended_action/code",
+        ] {
+            if let Some(token) = value.pointer_mut(path) {
+                let (old, new) = if inverse {
+                    ("finish", "land")
+                } else {
+                    ("land", "finish")
+                };
+                if token.as_str() == Some(old) {
+                    *token = json!(new);
+                }
+            }
+        }
+    }
+    Ok(())
+}
 
 fn is_lifecycle(command: Command) -> bool {
     matches!(
@@ -592,7 +680,15 @@ fn is_lifecycle(command: Command) -> bool {
     )
 }
 
-fn lifecycle_objects(value: &mut JsonValue, inverse: bool) -> Result<(), String> {
+fn lifecycle_objects(command: Command, value: &mut JsonValue, inverse: bool) -> Result<(), String> {
+    let package_abandonment = command == Command::TaskAbandon
+        && value["contract"] == "ait-agent-action/v1"
+        && value["expected_identity"]["package_hash"].is_string()
+        && value["complete"].is_boolean()
+        && matches!(
+            value["state"].as_str(),
+            Some("abandoning" | "abandoned" | "unknown")
+        );
     let mut names = COMMIT_ROW
         .iter()
         .chain(COMMIT_ROOT)
@@ -609,6 +705,10 @@ fn lifecycle_objects(value: &mut JsonValue, inverse: bool) -> Result<(), String>
         LIFECYCLE_OBJECT_PATHS.iter().collect()
     };
     for path in paths {
+        if package_abandonment && *path == "/state" {
+            // The package lifecycle returns a progress label in this field.
+            continue;
+        }
         at_path(
             value,
             &path.trim_start_matches('/').split('/').collect::<Vec<_>>(),
@@ -729,7 +829,7 @@ pub(super) fn native_text_view(command: Command, data: &JsonValue) -> Result<Jso
     workspace_objects(command, &mut native, true)?;
     if is_lifecycle(command) {
         rename_object(&mut native, &inverse(LIFECYCLE_FIELDS))?;
-        lifecycle_objects(&mut native, true)?;
+        lifecycle_objects(command, &mut native, true)?;
     }
     for path in row_paths(command) {
         at_path(
@@ -752,6 +852,7 @@ pub(super) fn native_text_view(command: Command, data: &JsonValue) -> Result<Jso
         }
     }
     extra::apply(command, &mut native, true)?;
+    finish_values(command, &mut native, true)?;
     Ok(native)
 }
 
@@ -759,6 +860,11 @@ fn rename_object(value: &mut JsonValue, names: &[Rename]) -> Result<(), String> 
     let Some(object) = value.as_object_mut() else {
         return Ok(());
     };
+    if names.contains(&("successful_land", "successful_finish"))
+        && object.get("execution_status").and_then(JsonValue::as_str) == Some("already_landed")
+    {
+        object.insert("execution_status".into(), json!("already_finished"));
+    }
     for (old, new) in names {
         if object.contains_key(*old) && object.contains_key(*new) {
             return Err(format!(
@@ -981,13 +1087,14 @@ pub fn project_owned_data(command: Command, native: &JsonValue) -> Result<JsonVa
         data["command"] = json!("commit.create");
     }
     if is_lifecycle(command) {
-        lifecycle_objects(&mut data, false)?;
+        lifecycle_objects(command, &mut data, false)?;
         rename_object(&mut data, LIFECYCLE_FIELDS)?;
     }
     workspace_objects(command, &mut data, false)?;
     rename_object(&mut data, &workspace_fields(command))?;
     rename_object(&mut data, rows)?;
     rename_object(&mut data, &root_fields(command))?;
+    finish_values(command, &mut data, false)?;
     Ok(data)
 }
 
@@ -997,10 +1104,6 @@ pub fn command_descriptors() -> JsonValue {
         let bound = descriptor.policy != crate::cli_registry::ExitPolicy::ForwardChild;
         let name = command.as_str();
         let canonical_input = if *command == Command::CommitCreate { "commit <TASK_ID>".into() } else { name.replace('.', " ") };
-        let compatibility_inputs = if *command == Command::CommitCreate { vec!["snapshot create".into()] }
-            else if let Some(suffix) = name.strip_prefix("commit.") { vec![format!("snapshot {suffix}")] }
-            else if let Some(suffix) = name.strip_prefix("branch.") { vec![format!("line {suffix}")] }
-            else { Vec::<String>::new() };
         let row_fields = if is_branch(*command) { BRANCH_ROW } else { COMMIT_ROW };
         let root = root_fields(*command);
         let root_fields = row_fields.iter().chain(&root)
@@ -1014,7 +1117,7 @@ pub fn command_descriptors() -> JsonValue {
             if let Some(first) = chars.next() { napi.extend(first.to_uppercase()); napi.push_str(chars.as_str()); }
         }
         json!({"operation":name,"contract":super::CONTRACT_V2,"canonical_input":canonical_input,
-            "compatibility_inputs":compatibility_inputs,"rust_export":bound.then_some(&export),"pyo3_export":bound.then_some(&export),
+            "compatibility_inputs":[],"rust_export":bound.then_some(&export),"pyo3_export":bound.then_some(&export),
             "public_commit_prefix":"CMT-","native_commit_prefix":"SNP-","commit_hex_digits":12,
             "owned_commit_reference_fields":COMMIT_REFERENCE_FIELDS,
             "napi_export":bound.then_some(&napi),"request":super::requests::schema(*command),"owned_row_paths":row_paths(*command),
@@ -1030,6 +1133,7 @@ pub fn command_descriptors() -> JsonValue {
             "owned_sync_fields":if is_lifecycle(*command) {SYNC_FIELDS} else {&[]},
             "native_evidence_paths":native_evidence_paths(*command),
             "owned_additional_groups":extra::descriptors(*command),
+            "owned_finish_models":finish_models(*command).iter().map(|(path,model)| json!({"path":path,"model":format!("{model:?}")})).collect::<Vec<_>>(),
             "owned_additional_order":"deepest_first",
             "public_projection":crate::cli_result_projection::public_descriptor(name),
             "owned_command_paths":["/evidence/command","/next_action/command","/next_command"],"unlisted_paths":"preserve",
@@ -1045,7 +1149,7 @@ fn native_evidence_paths(command: Command) -> &'static [&'static str] {
     } else {
         match command {
             Command::CommitCreate => &["/capture_binding"],
-            Command::QueueSummary => &["/remote"],
+            Command::QueueSummary => &[],
             Command::ExternalStatus | Command::ExternalUpdate | Command::ExternalUnlink => {
                 &["/lockfile", "/manifest", "/current_source_core"]
             }
@@ -1236,5 +1340,108 @@ mod tests {
             tree["items"][0]["merge"]["base_commit_ids"],
             json!(["CMT-000000000000"])
         );
+    }
+}
+
+#[cfg(test)]
+mod finish_vocabulary_tests {
+    use super::*;
+
+    #[test]
+    fn task_receipt_presentation_keeps_candidate_result_previous_head_and_partial_cleanup_separate()
+    {
+        let receipt = json!({"task_id":"RCT-1", "landed_snapshot_id":"SNP-000000000002", "pre_land_target_snapshot_id":null,
+            "revision_snapshot_id":"SNP-000000000003", "target_line":"topic", "submission_id":"RCT-1/L-01"});
+        let native = json!({"task":{"task_id":"RCT-1", "successful_land":receipt}, "land":receipt,
+            "revision_snapshot_id":"SNP-000000000003", "landed_snapshot_id":"SNP-000000000002",
+            "execution_status":"already_landed", "closeout_status":"partial", "bound_worktree_cleanup":{"status":"failed", "error":"permission denied"},
+            "native_receipt":{"contract":"task-land-package-guarded/v1", "landed_snapshot_id":"SNP-000000000002"}});
+        let public = project_owned_data(Command::TaskFinish, &native).unwrap();
+        assert_eq!(public["result_commit_id"], "CMT-000000000002");
+        assert_eq!(public["revision_commit_id"], "CMT-000000000003");
+        assert!(public["task"]["successful_finish"]["pre_finish_target_commit_id"].is_null());
+        assert_eq!(
+            public["task"]["successful_finish"]["result_commit_id"],
+            public["result_commit_id"]
+        );
+        assert_eq!(public["finish"]["submission_id"], "RCT-1/L-01");
+        assert_eq!(public["closeout_status"], "partial");
+        assert_eq!(public["execution_status"], "already_finished");
+        assert_eq!(
+            public["bound_worktree_cleanup"],
+            native["bound_worktree_cleanup"]
+        );
+        assert_eq!(public["native_receipt"], native["native_receipt"]);
+        let text = native_text_view(Command::TaskFinish, &public).unwrap();
+        assert_eq!(
+            text["task"]["successful_land"]["landed_snapshot_id"],
+            "CMT-000000000002"
+        );
+        assert_eq!(text["execution_status"], "already_finished");
+        assert_eq!(text["native_receipt"], native["native_receipt"]);
+        assert_eq!(
+            text["bound_worktree_cleanup"],
+            native["bound_worktree_cleanup"]
+        );
+    }
+    #[test]
+    fn canonical_receipt_fields_keep_selected_commit_and_result_distinct_in_the_schema() {
+        let receipt = json!({"repository_index":7,"target_line_index":0,"task_id":"RCT-1","change_id":null,"change_ref":null,
+            "patchset_id":"RCT-1/P-01","submission_id":"RCT-1/L-01","target_line":"topic","base_snapshot_id":"SNP-000000000001",
+            "revision_snapshot_id":"SNP-000000000002","landed_snapshot_id":"SNP-000000000003","pre_land_target_snapshot_id":null,
+            "status":"succeeded","mode":"merge","created_at":"2026-12-12T00:00:00Z","updated_at":"2026-12-12T00:00:01Z",
+            "land_seq":1,"line_action":null,"result":{"selected_revision_snapshot_id":"SNP-000000000002","line_action":"moved","snapshot_action":null}});
+        let native = json!({"task":{"task_id":"RCT-1","status":"completed","successful_land":receipt},"land":receipt,
+            "revision_snapshot_id":"SNP-000000000002","landed_snapshot_id":"SNP-000000000003","closeout_status":"partial",
+            "native_receipt":receipt});
+        let public = project_owned_data(Command::TaskFinish, &native).unwrap();
+        let accepted = &public["task"]["successful_finish"];
+        assert_eq!(accepted["target_branch_index"], 0);
+        assert_eq!(accepted["finish_seq"], 1);
+        assert_eq!(accepted["result_commit_id"], "CMT-000000000003");
+        assert_eq!(
+            accepted["result"]["selected_revision_commit_id"],
+            "CMT-000000000002"
+        );
+        assert_eq!(
+            public["finish"]["result"]["selected_revision_commit_id"],
+            "CMT-000000000002"
+        );
+        assert_eq!(accepted["result"]["branch_action"], "moved");
+        assert!(accepted["branch_action"].is_null());
+        assert!(accepted["result"]["commit_action"].is_null());
+        assert_eq!(public["native_receipt"], native["native_receipt"]);
+        crate::cli_schemas::validate("task.finish", &public).unwrap();
+    }
+
+    #[test]
+    fn queue_counts_and_workflow_actions_project_without_changing_permission_tokens() {
+        let native = json!({"remote":{"task_queue":{"summary":{"ready_to_land":2},"items":[{"workflow":{"state":"ready_to_land"},"changes":{"landed":1},"attention":{"ready_to_land":true},"next_action":"land"}]},
+            "reviewer_inbox":{"items":[{"change_status":"landed","workflow_state":"ready_to_land","landing_summary":{"target_line_index":0,"land_seq":1}}]}},
+            "local":{"tasks":[],"changes":[]},"summary":{"ready_to_land_count":2},"permissions":{"land":true},"metadata":{"status":"landed"}});
+        let public = project_owned_data(Command::QueueSummary, &native).unwrap();
+        assert_eq!(public["summary"]["ready_to_finish_count"], 2);
+        assert_eq!(
+            public["remote"]["task_queue"]["summary"]["ready_to_finish"],
+            2
+        );
+        assert_eq!(
+            public["remote"]["task_queue"]["items"][0]["changes"]["finished"],
+            1
+        );
+        assert_eq!(
+            public["remote"]["task_queue"]["items"][0]["workflow"]["state"],
+            "ready_to_finish"
+        );
+        assert_eq!(
+            public["remote"]["reviewer_inbox"]["items"][0]["change_status"],
+            "finished"
+        );
+        assert_eq!(
+            public["remote"]["reviewer_inbox"]["items"][0]["finish_summary"]["target_branch_index"],
+            0
+        );
+        assert_eq!(public["permissions"], native["permissions"]);
+        assert_eq!(public["metadata"], native["metadata"]);
     }
 }

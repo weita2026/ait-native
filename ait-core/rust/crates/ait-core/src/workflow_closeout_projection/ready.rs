@@ -29,9 +29,9 @@ pub(crate) fn workflow_ready_steps(
         })
         .is_none_or(|statement| statement.require_tests_pass || statement.require_lint_pass);
     if ignore_workspace_authoring {
-        steps.push(workflow_land_step("snapshot", "Snapshot", "done", "Final-snapshot remote promotion is using the completed local target-line snapshot and does not require repo-root authoring state.", None));
+        steps.push(workflow_task_finish_step("snapshot", "Snapshot", "done", "Final-snapshot remote promotion is using the completed local target-line snapshot and does not require repo-root authoring state.", None));
     } else if !bool_field(&workspace, "clean") {
-        steps.push(workflow_land_step(
+        steps.push(workflow_task_finish_step(
             "snapshot",
             "Snapshot",
             "pending",
@@ -41,7 +41,7 @@ pub(crate) fn workflow_ready_steps(
             )),
         ));
     } else {
-        steps.push(workflow_land_step(
+        steps.push(workflow_task_finish_step(
             "snapshot",
             "Snapshot",
             "done",
@@ -56,7 +56,7 @@ pub(crate) fn workflow_ready_steps(
         ));
     }
     if patchset.is_none() {
-        steps.push(workflow_land_step(
+        steps.push(workflow_task_finish_step(
             "patchset",
             "Patchset",
             "pending",
@@ -64,7 +64,7 @@ pub(crate) fn workflow_ready_steps(
             publish_command,
         ));
     } else if patchset_is_authoritative {
-        steps.push(workflow_land_step(
+        steps.push(workflow_task_finish_step(
             "patchset",
             "Patchset",
             "done",
@@ -81,7 +81,7 @@ pub(crate) fn workflow_ready_steps(
                 patchset_id
             )
         });
-        steps.push(workflow_land_step(
+        steps.push(workflow_task_finish_step(
             "patchset",
             "Patchset",
             "stale",
@@ -93,7 +93,7 @@ pub(crate) fn workflow_ready_steps(
             },
         ));
     } else {
-        steps.push(workflow_land_step(
+        steps.push(workflow_task_finish_step(
             "patchset",
             "Patchset",
             "done",
@@ -106,7 +106,7 @@ pub(crate) fn workflow_ready_steps(
     }
     if let Some(readiness) = external_readiness.as_ref() {
         if external_readiness_is_ready(Some(readiness)) {
-            steps.push(workflow_land_step(
+            steps.push(workflow_task_finish_step(
                 "external",
                 "External",
                 "done",
@@ -114,7 +114,7 @@ pub(crate) fn workflow_ready_steps(
                 None,
             ));
         } else {
-            steps.push(workflow_land_step(
+            steps.push(workflow_task_finish_step(
                 "external",
                 "External",
                 "blocked",
@@ -125,7 +125,7 @@ pub(crate) fn workflow_ready_steps(
         }
     }
     if patchset.is_none() {
-        steps.push(workflow_land_step(
+        steps.push(workflow_task_finish_step(
             "attestation",
             "Attestation",
             "waiting",
@@ -138,7 +138,7 @@ pub(crate) fn workflow_ready_steps(
         } else {
             format!("No attestation is recorded yet for patchset `{patchset_id}`.")
         };
-        steps.push(workflow_land_step(
+        steps.push(workflow_task_finish_step(
             "attestation",
             "Attestation",
             "pending",
@@ -163,7 +163,7 @@ pub(crate) fn workflow_ready_steps(
                 && !statement.revoked
         })
     {
-        steps.push(workflow_land_step("attestation","Attestation","blocked","The compact verification statement is unknown, pending, failed, revoked or incompatible. Actual Patchset CI is a separate requirement.",command_hint(command_hints,"attestation_command").or_else(||command_hint(command_hints,"attest_command"))));
+        steps.push(workflow_task_finish_step("attestation","Attestation","blocked","The compact verification statement is unknown, pending, failed, revoked or incompatible. Actual Patchset CI is a separate requirement.",command_hint(command_hints,"attestation_command").or_else(||command_hint(command_hints,"attest_command"))));
     } else {
         let attestation_id = optional_string_field(attestation.as_ref().unwrap(), "attestation_id")
             .unwrap_or_default();
@@ -173,7 +173,7 @@ pub(crate) fn workflow_ready_steps(
         } else {
             format!(" with tests `{tests_state}`.")
         };
-        steps.push(workflow_land_step(
+        steps.push(workflow_task_finish_step(
             "attestation",
             "Attestation",
             "done",

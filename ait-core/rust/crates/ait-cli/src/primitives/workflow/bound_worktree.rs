@@ -1,6 +1,6 @@
 use super::*;
 use crate::runtime::SNAPSHOT_BINARY_DB_WRITE_LAYOUT;
-use ait_core::local_snapshot::LocalSnapshotTreeReadStore;
+use ait_core::local_commit::LocalCommitTreeReadStore;
 
 type RegisteredWorktreeMetadataRow = (String, JsonMap<String, JsonValue>);
 
@@ -139,13 +139,54 @@ pub(in crate::primitives) fn workflow_find_bound_task_worktree_metadata(
     Ok(rows.into_iter().next())
 }
 
-pub(in crate::primitives) fn workflow_repo_root_restore_after_land(
+pub(super) fn canonical_finish_restore_applies(
+    root: &RepoRuntime,
+    target_line: &str,
+) -> Result<bool, String> {
+    Ok(target_line == root.default_line_name() && root.current_line_name()? == target_line)
+}
+
+fn finished_delta_paths(
+    root: &RepoRuntime,
+    previous: Option<&str>,
+    target: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let Some(target) = normalized_text(target) else {
+        return Ok(Vec::new());
+    };
+    let previous = normalized_text(previous);
+    let store = root.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(
+        &root.workspace_root(),
+    )?;
+    Ok(store
+        .snapshot_tree_path_delta(previous.as_deref(), Some(target.as_str()))?
+        .affected_paths
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect())
+}
+
+pub(super) fn preflight_canonical_finish(
+    root: &RepoRuntime,
+    target_line: &str,
+    previous: Option<&str>,
+    candidate: &str,
+) -> Result<(), String> {
+    if !canonical_finish_restore_applies(root, target_line)? {
+        return Ok(());
+    }
+    let paths = finished_delta_paths(root, previous, Some(candidate))?;
+    preflight_workspace_restore(root, previous, candidate, &paths)
+}
+
+pub(in crate::primitives) fn workflow_repo_root_restore_after_finish(
     repo: &RepoRuntime,
     target_line: &str,
     previous_head_snapshot_id: Option<&str>,
     target_snapshot_id: Option<&str>,
 ) -> Result<JsonValue, String> {
-    workflow_repo_root_restore_after_finish(
+    workflow_restore_finished_workspace(
         repo,
         target_line,
         previous_head_snapshot_id,
@@ -160,7 +201,7 @@ pub(super) fn workflow_repo_root_restore_after_remote_sync(
     previous_head_snapshot_id: Option<&str>,
     target_snapshot_id: Option<&str>,
 ) -> Result<JsonValue, String> {
-    workflow_repo_root_restore_after_finish(
+    workflow_restore_finished_workspace(
         repo,
         target_line,
         previous_head_snapshot_id,
@@ -169,7 +210,7 @@ pub(super) fn workflow_repo_root_restore_after_remote_sync(
     )
 }
 
-fn workflow_repo_root_restore_after_finish(
+fn workflow_restore_finished_workspace(
     repo: &RepoRuntime,
     target_line: &str,
     previous_head_snapshot_id: Option<&str>,
@@ -198,21 +239,16 @@ fn workflow_repo_root_restore_after_finish(
         payload["current_line"] = json!(current_line);
         return Ok(payload);
     }
-    let previous = normalized_text(previous_head_snapshot_id);
-    let landed_diff_paths = if let Some(target) = normalized_text(target_snapshot_id) {
-        let workspace_root = root_repo.workspace_root();
-        let store = root_repo
-            .local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&workspace_root)?;
-        store
-            .snapshot_tree_path_delta(previous.as_deref(), Some(target.as_str()))?
-            .affected_paths
-            .into_iter()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
+    let landed_diff_paths =
+        finished_delta_paths(&root_repo, previous_head_snapshot_id, target_snapshot_id)?;
+    if let (true, Some(target)) = (force, target_snapshot_id) {
+        preflight_workspace_restore(
+            &root_repo,
+            previous_head_snapshot_id,
+            target,
+            &landed_diff_paths,
+        )?;
+    }
     payload["landed_diff_paths"] = JsonValue::Array(
         landed_diff_paths
             .iter()
@@ -252,7 +288,7 @@ fn workflow_repo_root_restore_after_finish(
     Ok(payload)
 }
 
-pub(in crate::primitives) fn workflow_bound_worktree_cleanup_after_local_land(
+pub(in crate::primitives) fn workflow_bound_worktree_cleanup_after_local_finish(
     repo: &RepoRuntime,
     task_id: &str,
     task_status: &str,

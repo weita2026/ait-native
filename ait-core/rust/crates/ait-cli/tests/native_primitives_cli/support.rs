@@ -9,12 +9,12 @@ mod test_text;
 
 use ait_cli::init_surface::{init_repo as initialize_repo, InitRequest};
 use ait_cli::primitives::{
-    task_land_apply, task_land_payload, workflow_land_apply, workflow_ready_payload,
+    task_finish_apply, task_finish_payload, workflow_task_finish_apply, workflow_ready_payload,
 };
 use ait_cli::runtime::RepoRuntime;
 use ait_core::json_support::{json, JsonCodec, JsonEncodeOptions, JsonValue};
-use ait_core::line_store::LineStore;
-use ait_core::local_snapshot::LocalSnapshotTreeReadStore;
+use ait_core::branch_store::BranchStore;
+use ait_core::local_commit::LocalCommitTreeReadStore;
 use ait_core::pack_substrate::{PACK_FORMAT_ZSTD_CHUNKED_V1, TREE_PACK_FORMAT_ZSTD_CHUNKED_V1};
 use ait_core::remote_sync_local_store::{
     RemoteSyncLocalStoreContext, RemoteSyncZstdLocalPlanSource, ZstdBulkLocalPlan,
@@ -66,16 +66,31 @@ impl Drop for WritableTreeOnDrop {
                     }
                 }
             }
-            let mut permissions = metadata.permissions();
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
+                let mut permissions = metadata.permissions();
                 let minimum_mode = if metadata.is_dir() { 0o700 } else { 0o200 };
                 permissions.set_mode(permissions.mode() | minimum_mode);
+                let _ = fs::set_permissions(path, permissions);
             }
-            #[cfg(not(unix))]
-            permissions.set_readonly(false);
-            let _ = fs::set_permissions(path, permissions);
+            #[cfg(windows)]
+            if metadata.permissions().readonly() {
+                use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
+                use windows_sys::Win32::Storage::FileSystem::{
+                    SetFileAttributesW, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+                };
+                let attributes = metadata.file_attributes() & !FILE_ATTRIBUTE_READONLY;
+                let wide: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+                // SAFETY: The NUL-terminated buffer lives through the call. Clear
+                // only the read-only bit on this fixture, never its access rules.
+                unsafe {
+                    SetFileAttributesW(
+                        wide.as_ptr(),
+                        if attributes == 0 { FILE_ATTRIBUTE_NORMAL } else { attributes },
+                    );
+                }
+            }
         }
 
         make_writeable(&self.0);
@@ -207,9 +222,17 @@ impl CloseoutResponseGate {
     }
 }
 
+#[derive(Clone, Copy)]
+enum FinishResponseFault {
+    TargetBranch,
+    Mode,
+    MissingReplayed,
+}
+
 struct CloseoutRecoveryRemoteState {
     revision_change: bool,
     accepted: Option<JsonValue>,
+    finish_response_fault: Option<FinishResponseFault>,
     recorded_reviews: Vec<JsonValue>,
     plan_closeout: Option<CloseoutPlanFixture>,
     guarded_base_snapshot_id: Option<String>,
@@ -221,8 +244,12 @@ struct CloseoutRecoveryRemoteState {
     existing_task_review_kind: Option<String>,
     omit_task_review_kind: bool,
     policy_evaluated: bool,
+    // An absent result has no recorded requirements; other fixtures retain
+    // their existing Policy row and track evaluation by this workflow.
+    unrecorded_policy: bool,
     patchset_revision_snapshot_id: Option<String>,
     runner_ci_result: Option<(PathBuf, bool)>,
+    native_ci_status: Option<JsonValue>,
     ai_only_candidate: bool,
     land_boundary: CloseoutMutationBoundary,
     task_boundary: CloseoutMutationBoundary,
@@ -243,6 +270,7 @@ impl Default for CloseoutRecoveryRemoteState {
         Self {
             revision_change: false,
             accepted: None,
+            finish_response_fault: None,
             recorded_reviews: Vec::new(),
             plan_closeout: None,
             guarded_base_snapshot_id: None,
@@ -254,8 +282,10 @@ impl Default for CloseoutRecoveryRemoteState {
             existing_task_review_kind: None,
             omit_task_review_kind: false,
             policy_evaluated: true,
+            unrecorded_policy: false,
             patchset_revision_snapshot_id: None,
             runner_ci_result: None,
+            native_ci_status: None,
             ai_only_candidate: false,
             land_boundary: CloseoutMutationBoundary::MutateBeforeResponse,
             task_boundary: CloseoutMutationBoundary::MutateBeforeResponse,
@@ -284,6 +314,7 @@ impl CloseoutRecoveryRemoteState {
     ) {
         self.land_submitted = false;
         self.accepted = None;
+        self.finish_response_fault = None;
         self.recorded_reviews.clear();
         self.plan_closeout = None;
         self.guarded_base_snapshot_id = None;
@@ -367,6 +398,7 @@ struct FakeRemoteState {
     committed_snapshots: BTreeMap<String, JsonValue>,
     durable_task: Option<DurableTaskFixture>,
     unsupported_review_actor_identity: bool,
+    omit_snapshot_dag: bool,
     review_readback_kind_override: Option<String>,
     recorded_actor_reviews: Vec<JsonValue>,
     change_rows_override: Option<Vec<JsonValue>>,
@@ -430,7 +462,10 @@ fn seed_binary_line(root: &Path, line_name: &str, snapshot_id: &str) {
 }
 
 fn init_repo_with_fixture_workflow(base_url: &str) -> TempDir {
-    let temp = TempDir::new().unwrap();
+    init_repo_with_fixture_workflow_at(base_url, TempDir::new().unwrap())
+}
+
+fn init_repo_with_fixture_workflow_at(base_url: &str, temp: TempDir) -> TempDir {
     let root = temp.path();
     write_file(&root.join("src/lib.rs"), FIXTURE_BASE_SOURCE);
     initialize_repo(&InitRequest {
@@ -726,6 +761,14 @@ fn assert_zstd_snapshot_download_logged(logged: &[RecordedRequest], snapshot_id:
     assert!(!logged.iter().any(|row| row.url.ends_with(":pack")));
 }
 
+fn link_fixture_authority(root: &Path, worktree: &Path) {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink as symlink_dir;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_dir;
+    symlink_dir(root.join(".ait"), worktree.join(".ait")).unwrap();
+}
+
 fn init_worktree_repo_with_rt1_publication(
     base_url: &str,
     _publish_rt1: bool,
@@ -735,15 +778,13 @@ fn init_worktree_repo_with_rt1_publication(
     let root = physical_root.as_path();
     let worktree = root.join("rt-1");
     fs::create_dir_all(worktree.join("src")).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(root.join(".ait"), worktree.join(".ait")).unwrap();
+    link_fixture_authority(root, &worktree);
     write_file(
         &worktree.join(".ait-worktree.json"),
-        &format!(
-            "{{\n  \"current_line\": \"feature/rt-1\",\n  \"repo_root\": \"{}\",\n  \"workspace_root\": \"{}\",\n  \"worktree_name\": \"rt-1\"\n}}\n",
-            root.display(),
-            worktree.display()
-        ),
+        &encode_json_pretty(&json!({
+            "current_line": "feature/rt-1", "repo_root": root,
+            "workspace_root": worktree, "worktree_name": "rt-1",
+        })),
     );
     write_file(
         &root.join("src/lib.rs"),
@@ -756,27 +797,13 @@ fn init_worktree_repo_with_rt1_publication(
     seed_binary_line(root, "feature/rt-1", FIXTURE_BASE_SNAPSHOT_ID);
     write_file(
         &root.join(".ait/worktrees/rt-1.json"),
-        &format!(
-            concat!(
-                "{{\n",
-                "  \"name\": \"rt-1\",\n",
-                "  \"path\": \"{}\",\n",
-                "  \"repo_root\": \"{}\",\n",
-                "  \"line_name\": \"feature/rt-1\",\n",
-                "  \"bound_task_id\": \"RT-1\",\n",
-                "  \"bound_change_id\": \"RC-1\",\n",
-                "  \"auto_created_for_task\": true,\n",
-                "  \"fork_snapshot_id\": \"{}\",\n",
-                "  \"forked_from_line\": \"main\",\n",
-                "  \"target_base_line\": \"main\",\n",
-                "  \"rebase_state\": \"idle\",\n",
-                "  \"rebase_conflict_paths\": []\n",
-                "}}\n"
-            ),
-            worktree.display(),
-            root.display(),
-            FIXTURE_BASE_SNAPSHOT_ID,
-        ),
+        &encode_json_pretty(&json!({
+            "name": "rt-1", "path": worktree, "repo_root": root,
+            "line_name": "feature/rt-1", "bound_task_id": "RT-1", "bound_change_id": "RC-1",
+            "auto_created_for_task": true, "fork_snapshot_id": FIXTURE_BASE_SNAPSHOT_ID,
+            "forked_from_line": "main", "target_base_line": "main",
+            "rebase_state": "idle", "rebase_conflict_paths": [],
+        })),
     );
     let path = root.join(".ait/worktrees/rt-1.json");
     let mut metadata = parse_json_file(&path);
@@ -842,10 +869,7 @@ fn use_published_revision_fixture(worktree: &Path, state: &Arc<Mutex<FakeRemoteS
 
 fn create_local_revision_fixture(worktree: &Path, task_id: &str, title: &str) -> JsonValue {
     write_file(&worktree.join("revision-candidate.txt"), title);
-    let candidate = json_output(
-        worktree,
-        &["snapshot", "create", task_id, "--message", title],
-    );
+    let candidate = json_output(worktree, &["commit", task_id, "-m", title]);
     json_output(
         worktree,
         &[
@@ -855,7 +879,7 @@ fn create_local_revision_fixture(worktree: &Path, task_id: &str, title: &str) ->
             "--local",
             "--title",
             title,
-            "--fork-snapshot",
+            "--fork-commit",
             candidate["commit_id"].as_str().unwrap(),
         ],
     )
@@ -874,17 +898,13 @@ fn init_registered_worktree(
     let root = canonical_root.as_path();
     let worktree = root.join(name);
     fs::create_dir_all(worktree.join("src")).unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(root.join(".ait"), worktree.join(".ait")).unwrap();
+    link_fixture_authority(root, &worktree);
     write_file(
         &worktree.join(".ait-worktree.json"),
-        &format!(
-            "{{\n  \"current_line\": \"{}\",\n  \"repo_root\": \"{}\",\n  \"workspace_root\": \"{}\",\n  \"worktree_name\": \"{}\"\n}}\n",
-            line_name,
-            root.display(),
-            worktree.display(),
-            name,
-        ),
+        &encode_json_pretty(&json!({
+            "current_line": line_name, "repo_root": root,
+            "workspace_root": worktree, "worktree_name": name,
+        })),
     );
     write_file(
         &worktree.join("src/lib.rs"),
@@ -924,6 +944,26 @@ fn init_registered_worktree(
     worktree
 }
 
+#[test]
+fn native_fixture_worktree_paths_preserve_json_metacharacters() {
+    #[cfg(unix)]
+    let temp = tempfile::Builder::new().prefix("json-quote\"-back\\slash-").tempdir().unwrap();
+    #[cfg(not(unix))]
+    let temp = TempDir::new().unwrap();
+    let temp = init_repo_with_fixture_workflow_at("https://example.test", temp);
+    let root = temp.path().canonicalize().unwrap();
+    let worktree = init_registered_worktree(&root, "json-path", "feature/json-path", None, None, false, None);
+    let overlay = parse_json_file(worktree.join(".ait-worktree.json"));
+    let registration = parse_json_file(root.join(".ait/worktrees/json-path.json"));
+    assert_eq!(overlay["repo_root"], json!(root));
+    assert_eq!(overlay["workspace_root"], json!(worktree));
+    assert_eq!(registration["repo_root"], json!(root));
+    assert_eq!(registration["path"], json!(worktree));
+    let repo = RepoRuntime::discover_from_path(&worktree).unwrap();
+    assert_eq!(repo.authoritative_repo_root(), root);
+    assert!(repo.is_worktree());
+}
+
 fn snapshot_blob_size(workspace_root: &Path, snapshot_id: &str, path: &str) -> i64 {
     let native_snapshot_id = native_id(snapshot_id);
     let snapshot_id = native_snapshot_id.as_str();
@@ -938,33 +978,18 @@ fn snapshot_blob_size(workspace_root: &Path, snapshot_id: &str, path: &str) -> i
 }
 
 fn cargo_bin() -> Command {
-    let mut command = if let Some(path) = option_env!("CARGO_BIN_EXE_ait-cli") {
-        let candidate = PathBuf::from(path);
-        if candidate.exists() {
-            Command::new(candidate)
-        } else {
+    let binary = option_env!("CARGO_BIN_EXE_ait-cli")
+        .map(PathBuf::from)
+        .filter(|path| path.exists())
+        .unwrap_or_else(|| {
             let current_exe = std::env::current_exe().unwrap();
-            let target_dir = current_exe
+            current_exe
                 .parent()
                 .and_then(Path::parent)
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| PathBuf::from("."));
-            Command::new(target_dir.join("ait-cli"))
-        }
-    } else {
-        let current_exe = std::env::current_exe().unwrap();
-        let target_dir = current_exe
-            .parent()
-            .and_then(Path::parent)
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
-        Command::new(target_dir.join("ait-cli"))
-    };
-    if let Some(candidate) = std::env::var_os("AIT_TEST_CLI_BIN") {
-        let selected =
-            cli_binary::select(Path::new(command.get_program()), Some(&candidate)).unwrap();
-        command = Command::new(selected);
-    }
+                .unwrap_or_else(|| Path::new("."))
+                .join("ait-cli")
+        });
+    let mut command = Command::new(cli_binary::selected(binary));
     command
         .env_remove("CODEX_THREAD_ID")
         .env_remove("CODEX_SESSION_ID")
@@ -996,7 +1021,7 @@ fn command_output_with_env(root: &Path, args: &[&str], envs: &[(&str, &str)]) ->
 }
 
 fn json_output_with_env(root: &Path, args: &[&str], envs: &[(&str, &str)]) -> JsonValue {
-    let owned_args = fixture_snapshot_args(root, args);
+    let owned_args = fixture_commit_args(root, args);
     let borrowed = owned_args.iter().map(String::as_str).collect::<Vec<_>>();
     let output = command_output_with_env(root, &borrowed, envs);
     assert!(
@@ -1025,7 +1050,7 @@ fn diff_paths(data: &JsonValue, selection: &str) -> JsonValue {
 }
 
 fn raw_cli_json_output(root: &Path, args: &[&str]) -> JsonValue {
-    let owned_args = fixture_snapshot_args(root, args);
+    let owned_args = fixture_commit_args(root, args);
     let borrowed = owned_args.iter().map(String::as_str).collect::<Vec<_>>();
     let output = command_output_with_env(root, &borrowed, &[]);
     assert!(
@@ -1057,7 +1082,7 @@ fn action_result<'a>(payload: &'a JsonValue, code: &str) -> &'a JsonValue {
 // Seed imported/pre-governance history through the storage fixture boundary.
 // Public authoring behavior is exercised by explicit Task CLI tests.
 fn seed_snapshot_payload(root: &Path, message: &str) -> JsonValue {
-    use ait_core::local_snapshot::LocalSnapshotWriteStore;
+    use ait_core::local_commit::LocalCommitWriteStore;
     let repo = RepoRuntime::discover_from_path(root).unwrap();
     let store = repo
         .local_snapshot_operation_store::<1>(&repo.workspace_root())
@@ -1091,15 +1116,12 @@ fn checkpoint_bound_worktree_fixture(root: &Path, message: &str) -> JsonValue {
         .expect("legacy fixture must retain its active Task/worktree authoring checks")
 }
 
-fn fixture_snapshot_args(root: &Path, args: &[&str]) -> Vec<String> {
+fn fixture_commit_args(root: &Path, args: &[&str]) -> Vec<String> {
     let mut output = args.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let reference_index = if args.starts_with(&["snapshot", "create"]) {
-        2
-    } else if args.first() == Some(&"commit") {
-        1
-    } else {
+    if args.first() != Some(&"commit") {
         return output;
-    };
+    }
+    let reference_index = 1;
     if args
         .get(reference_index)
         .is_none_or(|arg| arg.starts_with('-'))

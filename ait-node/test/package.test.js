@@ -314,7 +314,7 @@ test("current public source validation compares source IDs across spellings", as
     await writeMetadata();
     await assert.rejects(
       resolveFixture(),
-      /public family Snapshots differ|invalid public family ait-core\.source_snapshot/,
+      /public family commits differ|invalid public family ait-core\.source_snapshot/,
     );
   }
 });
@@ -369,7 +369,7 @@ test("the external source reader accepts canonical commit/branch, legacy snapsho
   await assert.rejects(resolveFixture(), /must not declare a version field/);
 
   await writeFile(lock, canonicalLock.replace(current, "CMT-000000000000"));
-  await assert.rejects(resolveFixture(), /node\.snapshot must identify/);
+  await assert.rejects(resolveFixture(), /node commit must identify/);
 });
 
 test("single-source contract reader supports canonical CMT, legacy SNP, and installed-package fallback", async (context) => {
@@ -516,12 +516,101 @@ test("cross-platform CI uses one logical runner and builds the addon first", asy
   for (const source of [unix, windows]) {
     assert.match(source, /native:build/);
     assert.match(source, /sync-manifests\.mjs.*--check/);
+    assert.match(source, /generate-cli-frontend\.mjs.*--check/);
     assert.match(source, /package\.json/);
     assert.match(source, /ait-external/);
     assert.doesNotMatch(source, /1\.2\.1|1\.1\.0-rc\.1(?!\d)/);
   }
 });
 
+
+test("isolated Cargo-only version changes propagate through the actual manifest CLI", async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ait-node-version-propagation-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const nodeRoot = path.join(root, "ait-node");
+  await copySourceReader(nodeRoot);
+  await mkdir(path.join(nodeRoot, "lib"));
+  for (const relative of ["ait-release.json", "lib/npm-payload-contract.json", "scripts/sync-manifests.mjs"]) {
+    await copyFile(path.join(ROOT, relative), path.join(nodeRoot, relative));
+  }
+  const pin = await readFile(path.join(ROOT, "ait-external.toml"));
+  const repositories = ["ait-core", "ait-server", "ait-runner", "ait-python", "ait-node"];
+  const components = ["ait", "ait-server", "ait-runner", "ait-python", "ait-node"];
+  // Structural source-layout fixtures are not release-source or addon evidence.
+  const subtrees = repositories.map((repository, index) => ({
+    source_repository: repository, path: repository, license: "Apache-2.0",
+    source_commit: repository === "ait-core" ? CORE_BINDING_COMMIT : "CMT-000000000001",
+    components: [components[index]],
+  }));
+  await writeFile(path.join(root, "ait-monorepo-source.json"), JSON.stringify({
+    schema: "ait.release.monorepo-source/v1", public_source_identity: "weita2026/ait-native",
+    public_publish: false, subtrees,
+  }));
+  await writeFile(path.join(root, "ait-release-family.json"), JSON.stringify({
+    schema: "ait.release.family/v3",
+    public_source: { model: "release-monorepo", identity: "weita2026/ait-native" },
+    family: { version: "6.5.4" },
+    components: subtrees.map((row, index) => ({
+      id: components[index], source_repository: row.source_repository, source_commit: row.source_commit,
+    })),
+  }));
+  const rustRoot = path.join(root, "ait-core", "rust");
+  const crateRoot = path.join(rustRoot, "crates", "ait-napi");
+  const manifest = path.join(crateRoot, "Cargo.toml");
+  const workspace = path.join(rustRoot, "Cargo.toml");
+  await mkdir(path.join(crateRoot, "src"), { recursive: true });
+  await writeFile(path.join(crateRoot, "src", "lib.rs"), "");
+  await writeFile(manifest, '[package]\nname = "ait-napi"\nversion.workspace = true\nedition = "2021"\n');
+  for (const [name, version] of [["ait-core", "7.7.7"], ["ait-cli", "6.6.6"]]) {
+    const crate = path.join(rustRoot, "crates", name);
+    await mkdir(path.join(crate, "src"), { recursive: true });
+    await writeFile(path.join(crate, "src", "lib.rs"), "");
+    await writeFile(path.join(crate, "Cargo.toml"), `[package]\nname = "${name}"\nversion = "${version}"\nedition = "2021"\n`);
+  }
+  const outputs = ["package.json", "lib/npm-payload-contract.json", "ait-release.json"];
+  const outputBytes = () => Promise.all(outputs.map((relative) => readFile(path.join(nodeRoot, relative))));
+  const cli = (...args) => spawnSync(process.execPath, [
+    "scripts/sync-manifests.mjs", ...args,
+  ], { cwd: nodeRoot, encoding: "utf8", windowsHide: true });
+
+  for (const [version, inherited] of [["9.8.7-rc.2", true], ["9.8.8", true], ["8.7.6", false]]) {
+    const before = await outputBytes();
+    if (inherited) {
+      await writeFile(workspace, `[workspace]\nmembers = ["crates/ait-core", "crates/ait-cli", "crates/ait-napi"]\n[workspace.package]\nversion = "${version}"\n`);
+    } else {
+      await writeFile(manifest, `[package]\nname = "ait-napi"\nversion = "${version}"\nedition = "2021"\n`);
+    }
+    const locked = spawnSync("cargo", ["generate-lockfile", "--offline", "--manifest-path", manifest], {
+      encoding: "utf8", windowsHide: true,
+    });
+    assert.equal(locked.status, 0, locked.stderr);
+    const rejected = cli("--check");
+    assert.notEqual(rejected.status, 0);
+    assert.match(rejected.stderr, /derived release manifests drifted/);
+    assert.deepEqual(await outputBytes(), before, "check must not repair stale outputs");
+
+    const generated = cli();
+    assert.equal(generated.status, 0, generated.stderr);
+    assert.equal(JSON.parse(generated.stdout).version, version);
+    const [packageJson, payloads, adapter] = await Promise.all(outputs.map(async (relative) =>
+      JSON.parse(await readFile(path.join(nodeRoot, relative), "utf8"))));
+    assert.equal(packageJson.version, version);
+    assert.equal(Object.keys(packageJson.optionalDependencies).length, 6);
+    assert.ok(Object.values(packageJson.optionalDependencies).every((value) => value === version));
+    assert.equal(payloads.family_version, version);
+    assert.equal(payloads.payloads.length, 6);
+    assert.ok(payloads.payloads.every((payload) => payload.version === version && payload.binding_commit === CORE_BINDING_COMMIT));
+    assert.equal(adapter.package.version, version);
+    assert.equal(adapter.components[0].artifacts.length, 7);
+    assert.ok(adapter.components[0].artifacts.every((artifact) => artifact.path.endsWith(`-${version}.tgz`)));
+    const checked = cli("--check");
+    assert.equal(checked.status, 0, checked.stderr);
+    assert.equal(JSON.parse(checked.stdout).version, version);
+    assert.deepEqual(await readFile(path.join(nodeRoot, "ait-external.toml")), pin);
+    await assert.rejects(lstat(path.join(nodeRoot, ".ait-external")), { code: "ENOENT" });
+  }
+  assert.deepEqual(await readFile(path.join(ROOT, "ait-external.toml")), pin);
+});
 
 test("Cargo version resolution honors workspace inheritance and rejects invalid selected versions", async (context) => {
   const root = await mkdtemp(path.join(os.tmpdir(), "ait-node-cargo-version-"));

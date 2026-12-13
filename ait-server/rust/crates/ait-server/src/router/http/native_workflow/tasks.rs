@@ -2,7 +2,8 @@ use super::*;
 
 #[derive(Debug, Deserialize)]
 pub(in super::super) struct NativeTaskAuditQuery {
-    target_line: Option<String>,
+    #[serde(rename = "target_line")]
+    target_branch: Option<String>,
 }
 
 pub(super) async fn run_workflow_call<F>(
@@ -393,12 +394,12 @@ pub(in super::super) async fn native_read_task_audit(
     Path((repository_index, task_ref)): Path<(String, String)>,
     Query(query): Query<NativeTaskAuditQuery>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let target_line = query.target_line.unwrap_or_else(|| "main".to_string());
+    let target_branch = query.target_branch.unwrap_or_else(|| "main".to_string());
     let routed_workflow = state.workflow_service.clone();
     run_workflow_call("native task audit", move || {
         let (repo_name, workflow) =
             repository_authority_workflow_store(routed_workflow.as_ref(), &repository_index)?;
-        workflow.read_task_audit(&repo_name, &task_ref, &target_line)
+        workflow.read_task_audit(&repo_name, &task_ref, &target_branch)
     })
     .await
 }

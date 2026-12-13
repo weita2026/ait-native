@@ -2,9 +2,9 @@ use super::*;
 use ait_core::json_support::json;
 use ait_core::task_workflow_http_adapter::{
     TaskWorkflowActionMutationReceiptsBuilder, TaskWorkflowAttestationReader,
-    TaskWorkflowAttestationWriter, TaskWorkflowHttpClientCloser, TaskWorkflowHttpClientError,
+    TaskWorkflowAttestationWriter, TaskWorkflowFinishReader, TaskWorkflowFinishRetryer,
+    TaskWorkflowFinishSubmitter, TaskWorkflowHttpClientCloser, TaskWorkflowHttpClientError,
     TaskWorkflowHttpClientInspector, TaskWorkflowHttpClientResult, TaskWorkflowHttpClientStats,
-    TaskWorkflowLandReader, TaskWorkflowLandRetryer, TaskWorkflowLandSubmitter,
     TaskWorkflowMutationReceiptBuilder, TaskWorkflowPatchsetCiRunner,
     TaskWorkflowPatchsetCiStatusReader, TaskWorkflowPatchsetLister, TaskWorkflowPatchsetPublisher,
     TaskWorkflowPatchsetSelector, TaskWorkflowPolicyEvaluator, TaskWorkflowPolicyReader,
@@ -65,13 +65,13 @@ struct FakePolicyReader;
 struct FakePolicyWaiverCreator;
 
 #[derive(Debug, Default)]
-struct FakeLandSubmitter;
+struct FakeFinishSubmitter;
 
 #[derive(Debug, Default)]
-struct FakeLandReader;
+struct FakeFinishReader;
 
 #[derive(Debug, Default)]
-struct FakeLandRetryer;
+struct FakeFinishRetryer;
 
 #[derive(Debug, Default)]
 struct FakeRemoteTaskCloser;
@@ -288,7 +288,7 @@ impl TaskWorkflowPolicyWaiverCreator for FakePolicyWaiverCreator {
     }
 }
 
-impl TaskWorkflowLandSubmitter for FakeLandSubmitter {
+impl TaskWorkflowFinishSubmitter for FakeFinishSubmitter {
     fn submit_land(
         &mut self,
         change_id: &str,
@@ -309,7 +309,7 @@ impl TaskWorkflowLandSubmitter for FakeLandSubmitter {
     }
 }
 
-impl TaskWorkflowLandReader for FakeLandReader {
+impl TaskWorkflowFinishReader for FakeFinishReader {
     fn get_land(
         &mut self,
         submission_id: &str,
@@ -323,7 +323,7 @@ impl TaskWorkflowLandReader for FakeLandReader {
     }
 }
 
-impl TaskWorkflowLandRetryer for FakeLandRetryer {
+impl TaskWorkflowFinishRetryer for FakeFinishRetryer {
     fn retry_land(
         &mut self,
         submission_id: &str,
@@ -717,7 +717,7 @@ impl TaskWorkflowPolicyWaiverCreator for FakeCloseoutRemote {
     }
 }
 
-impl TaskWorkflowLandSubmitter for FakeCloseoutRemote {
+impl TaskWorkflowFinishSubmitter for FakeCloseoutRemote {
     fn submit_land(
         &mut self,
         change_id: &str,
@@ -741,7 +741,7 @@ impl TaskWorkflowLandSubmitter for FakeCloseoutRemote {
     }
 }
 
-impl TaskWorkflowLandReader for FakeCloseoutRemote {
+impl TaskWorkflowFinishReader for FakeCloseoutRemote {
     fn get_land(
         &mut self,
         submission_id: &str,
@@ -758,7 +758,7 @@ impl TaskWorkflowLandReader for FakeCloseoutRemote {
     }
 }
 
-impl TaskWorkflowLandRetryer for FakeCloseoutRemote {
+impl TaskWorkflowFinishRetryer for FakeCloseoutRemote {
     fn retry_land(
         &mut self,
         submission_id: &str,
@@ -1718,9 +1718,9 @@ fn land_closeout_helpers_accept_closeout_remote_trait() {
 
 #[test]
 fn land_helpers_accept_single_capability_ports() {
-    let mut submitter = FakeLandSubmitter;
-    let mut reader = FakeLandReader;
-    let mut retryer = FakeLandRetryer;
+    let mut submitter = FakeFinishSubmitter;
+    let mut reader = FakeFinishReader;
+    let mut retryer = FakeFinishRetryer;
 
     let submitted = land_submit_with_closeout_remote(
         &mut submitter,

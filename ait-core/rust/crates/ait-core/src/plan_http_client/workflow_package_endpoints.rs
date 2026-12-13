@@ -28,11 +28,11 @@ impl PlanHttpClientManager {
     pub fn lookup_workflow_package_completion(
         &mut self,
         identity: &PackageWorkflowExpectedIdentity,
-        target_line: &str,
+        target_branch: &str,
         source: &[crate::workflow_package::PackageMappingExpectation],
         repo_name: &str,
     ) -> crate::workflow_package::PackageCompletion {
-        self.observe_workflow_package_completion(identity, target_line, source, repo_name)
+        self.observe_workflow_package_completion(identity, target_branch, source, repo_name)
             .0
     }
 
@@ -41,7 +41,7 @@ impl PlanHttpClientManager {
     pub fn observe_workflow_package_completion(
         &mut self,
         identity: &PackageWorkflowExpectedIdentity,
-        target_line: &str,
+        target_branch: &str,
         source: &[crate::workflow_package::PackageMappingExpectation],
         repo_name: &str,
     ) -> (crate::workflow_package::PackageCompletion, bool) {
@@ -54,7 +54,7 @@ impl PlanHttpClientManager {
         }
         let mut committed = false;
         let completion =
-            lookup_package_completion(identity, target_line, source, |resource| match resource {
+            lookup_package_completion(identity, target_branch, source, |resource| match resource {
                 PackageReadResource::Job(index) => {
                     let response =
                         self.get_worker_job(crate::server_operational::WorkerJobKey::new(
@@ -76,19 +76,12 @@ impl PlanHttpClientManager {
                     }
                     Ok(response)
                 }
-                PackageReadResource::Snapshot(id) => {
-                    let spec = crate::snapshot_json::SnapshotJson::stateless()
-                        .build_get_remote_snapshot_request_spec(
-                            &self.config,
-                            repo_name,
-                            &id,
-                            false,
-                            None,
-                        )?;
-                    parse_object_payload(self.execute_json(spec)?)
+                // The package recovery enum retains its frozen native spelling.
+                PackageReadResource::Snapshot(commit_id) => {
+                    self.get_remote_commit(repo_name, &commit_id, false, None)
                 }
                 PackageReadResource::Task(id) => self.get_task(&id, Some(repo_name)),
-                PackageReadResource::Land(id) => self.get_land(&id, Some(repo_name)),
+                PackageReadResource::Land(id) => self.get_finish(&id, Some(repo_name)),
                 PackageReadResource::Patchset(id) => self.get_patchset(&id, Some(repo_name), None),
             });
         (completion, committed)
@@ -142,26 +135,24 @@ impl PlanHttpClientManager {
         &mut self,
         spec: PlanHttpBytesRequestSpec,
     ) -> PlanHttpClientResult<Value> {
-        let method = spec.method.clone();
-        let url = spec.url.clone();
         let retry_attempts = self.config.retry_attempts;
         self.config.retry_attempts = 0;
-        let response = self.execute_bytes(spec);
+        let response = self.execute_bytes_json(spec);
         self.config.retry_attempts = retry_attempts;
-        parse_object_payload(parse_json_bytes_payload(&method, &url, response?)?)
+        parse_object_payload(response?)
     }
 
     pub fn finish_workflow_package(
         &mut self,
         identity: &PackageWorkflowExpectedIdentity,
-        target_line: &str,
+        target_branch: &str,
         mode: &str,
     ) -> PlanHttpClientResult<Value> {
         let actor = self.ensure_request_actor()?;
         let spec = build_finish_workflow_package_request_spec(
             &self.config,
             identity,
-            target_line,
+            target_branch,
             mode,
             actor,
         )?;

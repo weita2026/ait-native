@@ -17,32 +17,32 @@ fn authority_bytes(db: &TestDb) -> BTreeMap<String, Vec<u8>> {
 #[test]
 fn legacy_history_prepare_holds_unbound_source_and_stage_without_writes() {
     let db = initialized_db("legacy-history-prepare-fence");
-    let snapshots = seed_history_content(&db, 65);
+    let commits = seed_history_content(&db, 65);
     let store = BinaryDbServerWorkflowV0Store::new_remote_frozen(db.clone(), "CP")
         .unwrap()
         .with_repository_index(0);
     let before = authority_bytes(&db);
     let requests = [
         (
-            history_promotion_request(&snapshots[..2]),
+            history_promotion_request(&commits[..2]),
             "HISTORY_PROMOTION_SOURCE_UNAVAILABLE",
         ),
         (
-            staged_history_promotion_request(&snapshots, 0, None),
+            staged_history_promotion_request(&commits, 0, None),
             "HISTORY_PROMOTION_STAGE_SOURCE_UNAVAILABLE",
         ),
         (
-            staged_history_promotion_request(&snapshots, 1, Some("RCPT-0064/P-02")),
+            staged_history_promotion_request(&commits, 1, Some("RCPT-0064/P-02")),
             "HISTORY_PROMOTION_STAGE_SOURCE_UNAVAILABLE",
         ),
         (
             json!({"actor_key_index":0,"contract":"history-promotion-correction-prepare/v2",
                 "idempotency_key":"digest-only","target_line":"main",
                 "expected_identity":{"repository_index":0,"patchset_id":"RCPT-0065/P-02",
-                    "base_snapshot_id":snapshots[0],"revision_snapshot_id":snapshots[64]},
-                "expected_receipts_sha256":"a".repeat(64),"revision_snapshot_id":snapshots[65],
+                    "base_snapshot_id":commits[0],"revision_snapshot_id":commits[64]},
+                "expected_receipts_sha256":"a".repeat(64),"revision_snapshot_id":commits[65],
                 "author_mode":"ai_with_human_review","summary":"Correct the original candidate",
-                "snapshots":[{"snapshot_id":snapshots[65],"created_at_s":66}]}),
+                "snapshots":[{"snapshot_id":commits[65],"created_at_s":66}]}),
             "AGGREGATE_CORRECTION_SOURCE_UNAVAILABLE",
         ),
     ];

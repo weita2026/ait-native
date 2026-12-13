@@ -37,7 +37,7 @@ pub enum WorkerJobKind {
     ContentGc = WORKER_JOB_KIND_CONTENT_GC,
     ContentOptimize = WORKER_JOB_KIND_CONTENT_OPTIMIZE,
     ContentPack = WORKER_JOB_KIND_CONTENT_PACK,
-    LandProcess = WORKER_JOB_KIND_LAND_PROCESS,
+    FinishProcess = WORKER_JOB_KIND_LAND_PROCESS,
     MainSeedRefresh = WORKER_JOB_KIND_MAIN_SEED_REFRESH,
     PatchsetCi = WORKER_JOB_KIND_PATCHSET_CI,
     PatchsetCiAggregate = WORKER_JOB_KIND_PATCHSET_CI_AGGREGATE,
@@ -51,7 +51,7 @@ impl WorkerJobKind {
         Self::ContentGc,
         Self::ContentOptimize,
         Self::ContentPack,
-        Self::LandProcess,
+        Self::FinishProcess,
         Self::MainSeedRefresh,
         Self::PatchsetCi,
         Self::PatchsetCiAggregate,
@@ -65,7 +65,7 @@ impl WorkerJobKind {
             Self::ContentGc => "content.gc",
             Self::ContentOptimize => "content.optimize",
             Self::ContentPack => "content.pack",
-            Self::LandProcess => "land.process",
+            Self::FinishProcess => "land.process",
             Self::MainSeedRefresh => "main-seed.refresh",
             Self::PatchsetCi => "patchset.ci",
             Self::PatchsetCiAggregate => "patchset.ci.aggregate",
@@ -84,7 +84,7 @@ impl TryFrom<u8> for WorkerJobKind {
             WORKER_JOB_KIND_CONTENT_GC => Ok(Self::ContentGc),
             WORKER_JOB_KIND_CONTENT_OPTIMIZE => Ok(Self::ContentOptimize),
             WORKER_JOB_KIND_CONTENT_PACK => Ok(Self::ContentPack),
-            WORKER_JOB_KIND_LAND_PROCESS => Ok(Self::LandProcess),
+            WORKER_JOB_KIND_LAND_PROCESS => Ok(Self::FinishProcess),
             WORKER_JOB_KIND_MAIN_SEED_REFRESH => Ok(Self::MainSeedRefresh),
             WORKER_JOB_KIND_PATCHSET_CI => Ok(Self::PatchsetCi),
             WORKER_JOB_KIND_PATCHSET_CI_AGGREGATE => Ok(Self::PatchsetCiAggregate),
@@ -114,15 +114,15 @@ pub enum WorkerJobExecutionSelector {
     ContentGc,
     ContentOptimize,
     ContentPack,
-    LandProcess {
+    FinishProcess {
         patchset: WorkerJobPatchsetClosure,
-        target_line: &'static str,
+        target_branch: &'static str,
         mode: &'static str,
     },
     MainSeedRefresh {
         patchset: WorkerJobPatchsetClosure,
         prior_snapshot_index: Option<u32>,
-        target_line: &'static str,
+        target_branch: &'static str,
     },
     PatchsetCi {
         patchset: WorkerJobPatchsetClosure,
@@ -139,7 +139,7 @@ pub enum WorkerJobExecutionSelector {
     ReconcileRepo,
     RepoCi {
         snapshot_index: u32,
-        target_line: &'static str,
+        target_branch: &'static str,
     },
 }
 
@@ -200,7 +200,7 @@ impl WorkerJobEnqueueRequest {
             job_kind: self.job_kind as u8,
             max_attempts: self.max_attempts,
             patchset_index_plus1: plus_one(self.patchset_index, "Patchset")?,
-            snapshot_index_plus1: plus_one(self.snapshot_index, "Snapshot")?,
+            snapshot_index_plus1: plus_one(self.snapshot_index, "Commit")?,
             available_at_s: self.available_at_s,
             created_at_s: self.created_at_s,
         })
@@ -240,11 +240,11 @@ pub trait WorkerJobDomainActions: Send + Sync {
 
     fn content_pack(&self, key: WorkerJobKey) -> StoreResult<()>;
 
-    fn land_process(
+    fn finish_process(
         &self,
         key: WorkerJobKey,
         patchset: WorkerJobPatchsetClosure,
-        target_line: &str,
+        target_branch: &str,
         mode: &str,
     ) -> StoreResult<()>;
 
@@ -253,7 +253,7 @@ pub trait WorkerJobDomainActions: Send + Sync {
         key: WorkerJobKey,
         patchset: WorkerJobPatchsetClosure,
         prior_snapshot_index: Option<u32>,
-        target_line: &str,
+        target_branch: &str,
     ) -> StoreResult<()>;
 
     fn patchset_ci(
@@ -279,8 +279,12 @@ pub trait WorkerJobDomainActions: Send + Sync {
 
     fn reconcile_repo(&self, key: WorkerJobKey) -> StoreResult<()>;
 
-    fn repo_ci(&self, key: WorkerJobKey, snapshot_index: u32, target_line: &str)
-        -> StoreResult<()>;
+    fn repo_ci(
+        &self,
+        key: WorkerJobKey,
+        snapshot_index: u32,
+        target_branch: &str,
+    ) -> StoreResult<()>;
 }
 
 #[derive(Clone)]
@@ -428,21 +432,21 @@ where
             WorkerJobKind::ContentPack if patchset_index.is_none() && snapshot_index.is_none() => {
                 Ok(WorkerJobExecutionSelector::ContentPack)
             }
-            WorkerJobKind::LandProcess if snapshot_index.is_none() => {
-                Ok(WorkerJobExecutionSelector::LandProcess {
+            WorkerJobKind::FinishProcess if snapshot_index.is_none() => {
+                Ok(WorkerJobExecutionSelector::FinishProcess {
                     patchset: self.required_patchset_closure(patchset_index, job_kind)?,
-                    target_line: WORKER_JOB_LOGICAL_MAIN,
+                    target_branch: WORKER_JOB_LOGICAL_MAIN,
                     mode: WORKER_JOB_LAND_MODE_DIRECT,
                 })
             }
             WorkerJobKind::MainSeedRefresh => {
                 if let Some(snapshot_index) = snapshot_index {
-                    self.authority.validate_snapshot_index(snapshot_index)?;
+                    self.authority.validate_commit_index(snapshot_index)?;
                 }
                 Ok(WorkerJobExecutionSelector::MainSeedRefresh {
                     patchset: self.required_patchset_closure(patchset_index, job_kind)?,
                     prior_snapshot_index: snapshot_index,
-                    target_line: WORKER_JOB_LOGICAL_MAIN,
+                    target_branch: WORKER_JOB_LOGICAL_MAIN,
                 })
             }
             WorkerJobKind::PatchsetCi if snapshot_index.is_none() => {
@@ -467,11 +471,11 @@ where
             }
             WorkerJobKind::RepoCi if patchset_index.is_none() => {
                 let snapshot_index =
-                    snapshot_index.ok_or_else(|| invalid("repo.ci has no selected Snapshot"))?;
-                self.authority.validate_snapshot_index(snapshot_index)?;
+                    snapshot_index.ok_or_else(|| invalid("repo.ci has no selected Commit"))?;
+                self.authority.validate_commit_index(snapshot_index)?;
                 Ok(WorkerJobExecutionSelector::RepoCi {
                     snapshot_index,
-                    target_line: WORKER_JOB_LOGICAL_MAIN,
+                    target_branch: WORKER_JOB_LOGICAL_MAIN,
                 })
             }
             _ => Err(invalid(
@@ -523,27 +527,27 @@ where
                 self.actions.content_pack(entry.key)
             }
             (
-                WorkerJobExecutionSelector::LandProcess {
+                WorkerJobExecutionSelector::FinishProcess {
                     patchset,
-                    target_line,
+                    target_branch,
                     mode,
                 },
                 WorkerJobDomainCompletion::Completed,
             ) => self
                 .actions
-                .land_process(entry.key, patchset, target_line, mode),
+                .finish_process(entry.key, patchset, target_branch, mode),
             (
                 WorkerJobExecutionSelector::MainSeedRefresh {
                     patchset,
                     prior_snapshot_index,
-                    target_line,
+                    target_branch,
                 },
                 WorkerJobDomainCompletion::Completed,
             ) => self.actions.main_seed_refresh(
                 entry.key,
                 patchset,
                 prior_snapshot_index,
-                target_line,
+                target_branch,
             ),
             (
                 WorkerJobExecutionSelector::PatchsetCi { patchset },
@@ -585,10 +589,12 @@ where
             (
                 WorkerJobExecutionSelector::RepoCi {
                     snapshot_index,
-                    target_line,
+                    target_branch,
                 },
                 WorkerJobDomainCompletion::Completed,
-            ) => self.actions.repo_ci(entry.key, snapshot_index, target_line),
+            ) => self
+                .actions
+                .repo_ci(entry.key, snapshot_index, target_branch),
             _ => Err(invalid(
                 "Worker Job completion does not match its fixed execution selector",
             )),
@@ -616,18 +622,18 @@ where
         &self.db
     }
 
-    pub fn snapshot_id_at(&self, snapshot_index: u32) -> StoreResult<String> {
+    pub fn commit_id_at(&self, snapshot_index: u32) -> StoreResult<String> {
         let read = BinaryDbReadTxn::new(&self.db);
         ServerBinaryDbSnapshotStore::<D, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(self.db.clone())
             .snapshot_id_at(&read, snapshot_index)
     }
 
-    pub fn snapshot_index_for_id(&self, snapshot_id: &str) -> StoreResult<u32> {
+    pub fn commit_index_for_id(&self, commit_id: &str) -> StoreResult<u32> {
         let read = BinaryDbReadTxn::new(&self.db);
         ServerBinaryDbSnapshotStore::<D, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(self.db.clone())
-            .snapshot_by_id(&read, snapshot_id)?
+            .snapshot_by_id(&read, commit_id)?
             .map(|(index, _)| index)
-            .ok_or_else(|| BinaryDbError::missing_data(format!("unknown Snapshot {snapshot_id}")))
+            .ok_or_else(|| BinaryDbError::missing_data(format!("unknown Commit {commit_id}")))
     }
 
     pub fn frozen_patchset_at(&self, patchset_index: u32) -> StoreResult<V0FrozenPatchsetRecord> {
@@ -681,7 +687,7 @@ where
         )
     }
 
-    fn validate_snapshot_with_read(
+    fn validate_commit_with_read(
         &self,
         read: &BinaryDbReadTxn<'_, D>,
         snapshot_index: u32,
@@ -710,8 +716,8 @@ where
         let change = find_patchset_change(patchset, inventory.latest_index_plus1, |index| {
             self.read_change(read, index)
         })?;
-        self.validate_snapshot_with_read(read, patchset.base_snapshot_index)?;
-        self.validate_snapshot_with_read(read, patchset.revision_snapshot_index)?;
+        self.validate_commit_with_read(read, patchset.base_snapshot_index)?;
+        self.validate_commit_with_read(read, patchset.revision_snapshot_index)?;
         Ok(change)
     }
 
@@ -837,13 +843,13 @@ where
         available_at_s: u64,
         created_at_s: u64,
     ) -> StoreResult<WorkerJobEntry> {
-        self.validate_snapshot_index(snapshot_index)?;
+        self.validate_commit_index(snapshot_index)?;
         jobs.enqueue(
             WorkerJobCreateSpec {
                 job_kind: WORKER_JOB_KIND_REPO_CI,
                 max_attempts,
                 patchset_index_plus1: 0,
-                snapshot_index_plus1: plus_one(Some(snapshot_index), "Snapshot")?,
+                snapshot_index_plus1: plus_one(Some(snapshot_index), "Commit")?,
                 available_at_s,
                 created_at_s,
             },
@@ -860,9 +866,9 @@ where
         self.patchset_closure(patchset_index).map(|_| ())
     }
 
-    fn validate_snapshot_index(&self, snapshot_index: u32) -> StoreResult<()> {
+    fn validate_commit_index(&self, snapshot_index: u32) -> StoreResult<()> {
         let read = BinaryDbReadTxn::new(&self.db);
-        self.validate_snapshot_with_read(&read, snapshot_index)
+        self.validate_commit_with_read(&read, snapshot_index)
     }
 }
 
@@ -1102,7 +1108,7 @@ mod tests {
     #[derive(Debug)]
     struct TestAuthority {
         patchsets: Mutex<BTreeMap<u32, WorkerJobPatchsetClosure>>,
-        snapshots: BTreeSet<u32>,
+        commits: BTreeSet<u32>,
         events: Mutex<Vec<String>>,
     }
 
@@ -1117,12 +1123,12 @@ mod tests {
             self.patchset_closure(patchset_index).map(|_| ())
         }
 
-        fn validate_snapshot_index(&self, snapshot_index: u32) -> StoreResult<()> {
-            if self.snapshots.contains(&snapshot_index) {
+        fn validate_commit_index(&self, snapshot_index: u32) -> StoreResult<()> {
+            if self.commits.contains(&snapshot_index) {
                 Ok(())
             } else {
                 Err(invalid(format!(
-                    "unknown test Snapshot index {snapshot_index}"
+                    "unknown test Commit index {snapshot_index}"
                 )))
             }
         }
@@ -1215,17 +1221,17 @@ mod tests {
             self.record(WorkerJobKind::ContentPack, key.worker_job_index.to_string())
         }
 
-        fn land_process(
+        fn finish_process(
             &self,
             key: WorkerJobKey,
             patchset: WorkerJobPatchsetClosure,
-            target_line: &str,
+            target_branch: &str,
             mode: &str,
         ) -> StoreResult<()> {
             self.record(
-                WorkerJobKind::LandProcess,
+                WorkerJobKind::FinishProcess,
                 format!(
-                    "{}:{}:{target_line}:{mode}",
+                    "{}:{}:{target_branch}:{mode}",
                     key.worker_job_index, patchset.patchset_index
                 ),
             )
@@ -1236,12 +1242,12 @@ mod tests {
             key: WorkerJobKey,
             patchset: WorkerJobPatchsetClosure,
             prior_snapshot_index: Option<u32>,
-            target_line: &str,
+            target_branch: &str,
         ) -> StoreResult<()> {
             self.record(
                 WorkerJobKind::MainSeedRefresh,
                 format!(
-                    "{}:{}:{prior_snapshot_index:?}:{target_line}",
+                    "{}:{}:{prior_snapshot_index:?}:{target_branch}",
                     key.worker_job_index, patchset.patchset_index
                 ),
             )
@@ -1300,11 +1306,11 @@ mod tests {
             &self,
             key: WorkerJobKey,
             snapshot_index: u32,
-            target_line: &str,
+            target_branch: &str,
         ) -> StoreResult<()> {
             self.record(
                 WorkerJobKind::RepoCi,
-                format!("{}:{snapshot_index}:{target_line}", key.worker_job_index),
+                format!("{}:{snapshot_index}:{target_branch}", key.worker_job_index),
             )
         }
     }
@@ -1344,7 +1350,7 @@ mod tests {
                         selected_ci_worker_job_index: None,
                     },
                 )])),
-                snapshots: [7, 9, 20, 21].into_iter().collect(),
+                commits: [7, 9, 20, 21].into_iter().collect(),
                 events: Mutex::new(Vec::new()),
             });
             let actions = Arc::new(TestActions {
@@ -1419,7 +1425,7 @@ mod tests {
             (WorkerJobKind::ContentGc, None, None),
             (WorkerJobKind::ContentOptimize, None, None),
             (WorkerJobKind::ContentPack, None, None),
-            (WorkerJobKind::LandProcess, Some(2), None),
+            (WorkerJobKind::FinishProcess, Some(2), None),
             (WorkerJobKind::MainSeedRefresh, Some(2), Some(9)),
             (WorkerJobKind::PatchsetCi, Some(2), None),
             (WorkerJobKind::PatchsetCiAggregate, Some(2), None),
@@ -1436,9 +1442,9 @@ mod tests {
         assert_eq!(fixture.authority.events(), vec!["select:2:5:1".to_string()]);
         assert_eq!(
             fixture.service.execution_selector(3).unwrap(),
-            WorkerJobExecutionSelector::LandProcess {
+            WorkerJobExecutionSelector::FinishProcess {
                 patchset: fixture.authority.patchset_closure(2).unwrap(),
-                target_line: "main",
+                target_branch: "main",
                 mode: "direct",
             }
         );
@@ -1446,7 +1452,7 @@ mod tests {
             fixture.service.execution_selector(9).unwrap(),
             WorkerJobExecutionSelector::RepoCi {
                 snapshot_index: 7,
-                target_line: "main",
+                target_branch: "main",
             }
         );
 
@@ -1511,8 +1517,8 @@ mod tests {
                 created_at_s: 100,
                 disposition: WorkerJobEnqueueDisposition::Queued,
             })
-            .expect_err("repo.ci without its frozen Snapshot must fail");
-        assert!(error.to_string().contains("selected Snapshot"));
+            .expect_err("repo.ci without its frozen Commit must fail");
+        assert!(error.to_string().contains("selected Commit"));
         assert!(fixture.service.jobs().list().unwrap().is_empty());
 
         let error = fixture
@@ -1668,7 +1674,7 @@ mod tests {
             );
             let lines =
                 ServerBinaryDbLineStore::<_, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(db.clone());
-            let snapshots =
+            let commits =
                 ServerBinaryDbSnapshotStore::<_, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(db.clone());
             let line_index = lines.create_line("main", 0, 90).unwrap();
             let payload = ServerBinarySnapshotPayload {
@@ -1676,13 +1682,13 @@ mod tests {
                 message: Some("Worker Job domain fixture".to_string()),
             };
             let snapshot_record =
-                |snapshot_id: &str, parent_snapshot_index_plus1: u32| ServerBinarySnapshotRecord {
+                |commit_id: &str, parent_snapshot_index_plus1: u32| ServerBinarySnapshotRecord {
                     actor_index_plus1: 0,
                     snapshot_meta: 0,
                     history_flags: 0,
                     payload_len: 0,
                     payload_offset: 0,
-                    snapshot_hash48: server_snapshot_hash48_from_id(snapshot_id).unwrap(),
+                    snapshot_hash48: server_snapshot_hash48_from_id(commit_id).unwrap(),
                     parent_snapshot_index_plus1,
                     root_tree_pack_index_plus1: 0,
                     root_entry_ordinal: 0,
@@ -1692,14 +1698,14 @@ mod tests {
                     total_bytes: 0,
                     created_at_s: 90,
                 };
-            let base = snapshots
+            let base = commits
                 .append_snapshot(
                     "SNP-0000000000A1",
                     snapshot_record("SNP-0000000000A1", 0),
                     &payload,
                 )
                 .unwrap();
-            let revision = snapshots
+            let revision = commits
                 .append_snapshot(
                     "SNP-0000000000A2",
                     snapshot_record("SNP-0000000000A2", base + 1),

@@ -30,6 +30,9 @@ pub trait SessionHost {
         self.activation_metadata(id, cwd)
             .map(RegistrationState::Available)
     }
+    fn verify_archived_owner(&mut self, _id: &str, _cwd: &Path) -> Result<(), String> {
+        Err("Host cannot prove former owner archival".into())
+    }
     /// Read persisted caller metadata without acquiring or interrupting its writer.
     fn activation_metadata(&mut self, _id: &str, _cwd: &Path) -> Result<JsonValue, String> {
         Err("Host cannot verify caller metadata".into())
@@ -446,6 +449,29 @@ impl SessionHost for CodexSessionHost {
         }
         inspect_thread(read, id, cwd)?;
         Ok(RegistrationState::Available(read["thread"].clone()))
+    }
+
+    fn verify_archived_owner(&mut self, id: &str, cwd: &Path) -> Result<(), String> {
+        let read = self.rpc("thread/read", json!({"threadId":id,"includeTurns":false}))?;
+        let thread = &read["thread"];
+        self.contact_archives = None;
+        let home = self
+            .store_home
+            .as_deref()
+            .ok_or("Native Codex home is unavailable")?;
+        if local_recovery_scope(home)? != self.recovery_scope()?
+            || thread["id"] != id
+            || thread["cwd"] != json!(cwd)
+            || thread["archived"] == false
+            || !matches!(
+                thread["status"]["type"].as_str(),
+                Some("idle" | "notLoaded")
+            )
+            || !self.contact_archived(id)?
+        {
+            return Err("Exact former owner is not verified as archived in this repository".into());
+        }
+        Ok(())
     }
 
     fn activation_metadata(&mut self, id: &str, cwd: &Path) -> Result<JsonValue, String> {

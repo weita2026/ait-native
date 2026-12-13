@@ -226,7 +226,7 @@ fn task_workflow_workspace_restore_paths_py(
 }
 
 #[pyfunction(name = "task_workflow_snapshot_diff")]
-#[pyo3(signature = (repo_root, old_snapshot_id, new_snapshot_id, *, include_text=false, max_bytes=DEFAULT_SNAPSHOT_DIFF_MAX_BYTES))]
+#[pyo3(signature = (repo_root, old_snapshot_id, new_snapshot_id, *, include_text=false, max_bytes=DEFAULT_COMMIT_DIFF_MAX_BYTES))]
 fn task_workflow_snapshot_diff_py(
     py: Python<'_>,
     repo_root: &str,
@@ -828,7 +828,7 @@ fn task_workflow_land_submit_py(
 ) -> PyResult<Py<PyDict>> {
     let repo = discover_task_workflow_repo(repo_root)?;
     let payload = py.detach(|| {
-        task_workflow_primitives::land_submit(
+        task_workflow_primitives::finish_submit(
             &repo,
             change_id,
             patchset_id,
@@ -851,7 +851,7 @@ fn task_workflow_land_show_py(
 ) -> PyResult<Py<PyDict>> {
     let repo = discover_task_workflow_repo(repo_root)?;
     let payload = py.detach(|| {
-        task_workflow_primitives::land_show(&repo, submission_id, remote_name, repo_name)
+        task_workflow_primitives::finish_show(&repo, submission_id, remote_name, repo_name)
     });
     render_task_workflow_primitive_result(py, payload)
 }
@@ -868,7 +868,7 @@ fn task_workflow_land_retry_py(
 ) -> PyResult<Py<PyDict>> {
     let repo = discover_task_workflow_repo(repo_root)?;
     let payload = py.detach(|| {
-        task_workflow_primitives::land_retry(&repo, submission_id, reason, remote_name, repo_name)
+        task_workflow_primitives::finish_retry(&repo, submission_id, reason, remote_name, repo_name)
     });
     render_task_workflow_primitive_result(py, payload)
 }
@@ -2158,30 +2158,29 @@ fn task_workflow_task_abandon_py(
     render_task_workflow_primitive_result(py, payload)
 }
 
+fn task_workflow_finish_native_payload(
+    py: Python<'_>, repo_root: &str, task_or_change_id: &str, local: bool, remote_name: Option<&str>,
+) -> PyResult<JsonValue> {
+    let repo = discover_task_workflow_repo(repo_root)?;
+    let use_local_scope = repo.task_uses_local_scope(local, remote_name).map_err(PyValueError::new_err)?;
+    py.detach(|| task_workflow_primitives::task_finish_apply_scoped(&repo, task_or_change_id, use_local_scope, remote_name, None,
+        None::<fn(&JsonValue) -> Result<(), String>>)).map_err(PyValueError::new_err)
+}
+
+#[pyfunction(name = "task_workflow_task_finish")]
+#[pyo3(signature = (repo_root, task_or_change_id, *, local=false, remote_name=None))]
+fn task_workflow_task_finish_py(py: Python<'_>, repo_root: &str, task_or_change_id: &str, local: bool, remote_name: Option<&str>) -> PyResult<Py<PyDict>> {
+    let payload = task_workflow_finish_native_payload(py, repo_root, task_or_change_id, local, remote_name)?;
+    let payload = ait_cli::cli_result::project_owned_data(ait_cli::cli_result::CliCommandId::TaskFinish, &payload).map_err(PyValueError::new_err)?;
+    render_json_dict(py, payload)
+}
+
+// Released low-level consumer boundary retains the native result model.
 #[pyfunction(name = "task_workflow_task_land")]
 #[pyo3(signature = (repo_root, task_or_change_id, *, local=false, remote_name=None))]
-fn task_workflow_task_land_py(
-    py: Python<'_>,
-    repo_root: &str,
-    task_or_change_id: &str,
-    local: bool,
-    remote_name: Option<&str>,
-) -> PyResult<Py<PyDict>> {
-    let repo = discover_task_workflow_repo(repo_root)?;
-    let use_local_scope = repo
-        .task_uses_local_scope(local, remote_name)
-        .map_err(PyValueError::new_err)?;
-    let payload = py.detach(|| {
-        task_workflow_primitives::task_land_apply_scoped(
-            &repo,
-            task_or_change_id,
-            use_local_scope,
-            remote_name,
-            None,
-            None::<fn(&JsonValue) -> Result<(), String>>,
-        )
-    });
-    render_task_workflow_primitive_result(py, payload)
+fn task_workflow_task_land_py(py: Python<'_>, repo_root: &str, task_or_change_id: &str, local: bool, remote_name: Option<&str>) -> PyResult<Py<PyDict>> {
+    let payload = task_workflow_finish_native_payload(py, repo_root, task_or_change_id, local, remote_name)?;
+    render_json_dict(py, payload)
 }
 
 #[pyfunction(name = "task_remote_change_lineage_payload")]
@@ -2380,7 +2379,7 @@ fn build_task_audit_verdict_payload_py(
 }
 
 #[pyfunction(name = "workflow_landed_facts")]
-fn workflow_landed_facts_py(py: Python<'_>, state: Bound<'_, PyAny>) -> PyResult<Py<PyDict>> {
+fn workflow_finished_facts_py(py: Python<'_>, state: Bound<'_, PyAny>) -> PyResult<Py<PyDict>> {
     let state_value = parse_json_value(state, "state")?;
     render_json_dict(
         py,
@@ -2389,7 +2388,7 @@ fn workflow_landed_facts_py(py: Python<'_>, state: Bound<'_, PyAny>) -> PyResult
 }
 
 #[pyfunction(name = "workflow_land_full_facts")]
-fn workflow_land_full_facts_py(py: Python<'_>, state: Bound<'_, PyAny>) -> PyResult<Py<PyDict>> {
+fn workflow_task_finish_full_facts_py(py: Python<'_>, state: Bound<'_, PyAny>) -> PyResult<Py<PyDict>> {
     let state_value = parse_json_value(state, "state")?;
     render_json_dict(
         py,
@@ -2407,7 +2406,7 @@ fn workflow_ready_facts_py(py: Python<'_>, state: Bound<'_, PyAny>) -> PyResult<
 }
 
 #[pyfunction(name = "workflow_land_phase_facts")]
-fn workflow_land_phase_facts_py(
+fn workflow_task_finish_phase_facts_py(
     py: Python<'_>,
     state: Bound<'_, PyAny>,
     ready_state: Bound<'_, PyAny>,
@@ -2429,7 +2428,7 @@ fn project_workflow_landed_read_model_py(
 ) -> PyResult<Py<PyDict>> {
     let state_value = parse_json_value(state, "state")?;
     let context = task_workflow_shell_support::PyWorkflowContext::new(&ctx);
-    let payload = ait_core::workflow_context_sdk::project_workflow_landed_read_model_for_context(
+    let payload = ait_core::workflow_context_sdk::project_workflow_finished_read_model_for_context(
         &context, &state_value,
     )
     .map_err(|error| context.map_error(error))?;
@@ -2445,7 +2444,7 @@ fn project_workflow_land_full_read_model_py(
 ) -> PyResult<Py<PyDict>> {
     let state_value = parse_json_value(state, "state")?;
     let context = task_workflow_shell_support::PyWorkflowContext::new(&ctx);
-    let payload = ait_core::workflow_context_sdk::project_workflow_land_full_read_model_for_context(
+    let payload = ait_core::workflow_context_sdk::project_workflow_finish_full_read_model_for_context(
         &context, &state_value, apply_owned_continuation,
     )
     .map_err(|error| context.map_error(error))?;
@@ -2581,7 +2580,7 @@ fn workflow_ready_payload_direct_py(
 
 #[pyfunction(name = "workflow_land_payload_direct")]
 #[pyo3(signature = (repo_root, change_id, remote_name=None))]
-fn workflow_land_payload_direct_py(
+fn workflow_task_finish_payload_direct_py(
     py: Python<'_>,
     repo_root: &str,
     change_id: &str,
@@ -2589,7 +2588,7 @@ fn workflow_land_payload_direct_py(
 ) -> PyResult<Py<PyDict>> {
     let repo = discover_task_workflow_repo(repo_root)?;
     let payload = py.detach(|| {
-        task_workflow_primitives::workflow_land_payload(&repo, change_id, remote_name)
+        task_workflow_primitives::workflow_task_finish_payload(&repo, change_id, remote_name)
     });
     render_task_workflow_primitive_result(py, payload)
 }
@@ -2648,7 +2647,7 @@ fn workflow_ready_apply_direct_py(
 
 #[pyfunction(name = "workflow_land_apply_direct")]
 #[pyo3(signature = (repo_root, change_id, review_message=None, remote_name=None, reviewer=None))]
-fn workflow_land_apply_direct_py(
+fn workflow_task_finish_apply_direct_py(
     py: Python<'_>,
     repo_root: &str,
     change_id: &str,
@@ -2885,6 +2884,7 @@ fn register_task_workflow(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyRe
     module.add_function(wrap_pyfunction!(task_workflow_task_show_py, module)?)?;
     module.add_function(wrap_pyfunction!(task_workflow_task_audit_py, module)?)?;
     module.add_function(wrap_pyfunction!(task_workflow_task_abandon_py, module)?)?;
+    module.add_function(wrap_pyfunction!(task_workflow_task_finish_py, module)?)?;
     module.add_function(wrap_pyfunction!(task_workflow_task_land_py, module)?)?;
     module.add_function(wrap_pyfunction!(
         task_remote_change_lineage_payload_py,
@@ -2933,10 +2933,10 @@ fn register_task_workflow(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyRe
         build_task_audit_verdict_payload_py,
         module
     )?)?;
-    module.add_function(wrap_pyfunction!(workflow_landed_facts_py, module)?)?;
-    module.add_function(wrap_pyfunction!(workflow_land_full_facts_py, module)?)?;
+    module.add_function(wrap_pyfunction!(workflow_finished_facts_py, module)?)?;
+    module.add_function(wrap_pyfunction!(workflow_task_finish_full_facts_py, module)?)?;
     module.add_function(wrap_pyfunction!(workflow_ready_facts_py, module)?)?;
-    module.add_function(wrap_pyfunction!(workflow_land_phase_facts_py, module)?)?;
+    module.add_function(wrap_pyfunction!(workflow_task_finish_phase_facts_py, module)?)?;
     module.add_function(wrap_pyfunction!(
         project_workflow_landed_read_model_py,
         module
@@ -2972,8 +2972,8 @@ fn register_task_workflow(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyRe
         module
     )?)?;
     module.add_function(wrap_pyfunction!(workflow_ready_payload_direct_py, module)?)?;
-    module.add_function(wrap_pyfunction!(workflow_land_payload_direct_py, module)?)?;
+    module.add_function(wrap_pyfunction!(workflow_task_finish_payload_direct_py, module)?)?;
     module.add_function(wrap_pyfunction!(workflow_ready_apply_direct_py, module)?)?;
-    module.add_function(wrap_pyfunction!(workflow_land_apply_direct_py, module)?)?;
+    module.add_function(wrap_pyfunction!(workflow_task_finish_apply_direct_py, module)?)?;
     Ok(())
 }

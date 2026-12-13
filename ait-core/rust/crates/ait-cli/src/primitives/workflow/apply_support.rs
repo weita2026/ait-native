@@ -115,18 +115,30 @@ where
         let _range = perfetto_range!("ait.workflow_ready.wait.hint");
         workflow_wait_seconds_hint(repo, pending_code, initial_state)?
     };
-    let deadline = Instant::now() + Duration::from_secs_f64(max_wait_seconds);
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs_f64(max_wait_seconds);
+    let mut progress = (pending_code == "waiting_for_ci")
+        .then(|| super::wait_progress::CiWaitProgress::new(started, max_wait_seconds));
     let mut latest_state = initial_state.clone();
     let mut first_probe = true;
     loop {
         let latest_code =
             workflow_nested_text(&latest_state, "next_action", "code").unwrap_or_default();
         if latest_code != pending_code {
+            if let Some(progress) = progress.as_mut() {
+                progress.observe(&latest_state, false);
+            }
             return Ok(latest_state);
         }
         let now = Instant::now();
         if !first_probe && now >= deadline {
+            if let Some(progress) = progress.as_mut() {
+                progress.observe(&latest_state, true);
+            }
             return Ok(latest_state);
+        }
+        if let Some(progress) = progress.as_mut() {
+            progress.observe(&latest_state, false);
         }
         if !first_probe {
             let remaining = deadline.saturating_duration_since(now);

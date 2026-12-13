@@ -282,7 +282,7 @@ pub(super) fn workspace_matches_release_source(
     snapshot_id: &str,
 ) -> bool {
     repo.current_line_name().ok().as_deref() == Some(line_name)
-        && release_local_line_row(repo, line_name)
+        && release_local_branch_row(repo, line_name)
             .ok()
             .and_then(|line| string_field(&line, "head_snapshot_id"))
             .as_deref()
@@ -293,10 +293,10 @@ pub(super) fn workspace_matches_release_source_loose(repo: &RepoRuntime) -> bool
     let Ok(line_name) = repo.current_line_name() else {
         return false;
     };
-    release_local_line_row(repo, &line_name).is_ok()
+    release_local_branch_row(repo, &line_name).is_ok()
 }
 
-pub(super) fn release_local_line_row(
+pub(super) fn release_local_branch_row(
     repo: &RepoRuntime,
     line_name: &str,
 ) -> Result<JsonValue, String> {
@@ -308,7 +308,7 @@ pub(super) fn release_local_line_row(
 
 pub(super) fn release_epoch(bundle: &JsonValue) -> Result<i64, String> {
     let value = bundle.get("created_at").ok_or_else(|| {
-        "Release source Snapshot is missing required `created_at`; a reproducible release epoch cannot be derived."
+        "Release source Commit is missing required `created_at`; a reproducible release epoch cannot be derived."
             .to_string()
     })?;
     let epoch = match value {
@@ -328,7 +328,7 @@ pub(super) fn release_epoch(bundle: &JsonValue) -> Result<i64, String> {
         _ => None,
     };
     epoch.ok_or_else(|| {
-        "Release source Snapshot `created_at` must be a non-negative Unix-seconds integer or an RFC3339 timestamp within the i64 range."
+        "Release source Commit `created_at` must be a non-negative Unix-seconds integer or an RFC3339 timestamp within the i64 range."
             .to_string()
     })
 }

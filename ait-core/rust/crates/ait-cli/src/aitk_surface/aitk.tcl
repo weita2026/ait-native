@@ -7,15 +7,15 @@ if {[catch {package require Tk} error]} {
 
 namespace eval Aitk {
     variable metadata {}
-    variable lines {}
-    variable snapshots {}
+    variable branches {}
+    variable commits {}
     variable paths {}
     variable loaded_diffs {}
-    variable line_by_item {}
-    variable snapshot_by_item {}
+    variable branch_by_item {}
+    variable commit_by_item {}
     variable query ""
     variable health_filter "all"
-    variable selected_line ""
+    variable selected_branch ""
 }
 
 proc Aitk::decode {value} {
@@ -34,8 +34,8 @@ proc Aitk::field {parts index} {
 
 proc Aitk::load_payload {path} {
     variable metadata
-    variable lines
-    variable snapshots
+    variable branches
+    variable commits
     variable paths
 
     if {![file isfile $path]} {
@@ -57,29 +57,30 @@ proc Aitk::load_payload {path} {
         }
         set parts [split $raw "\t"]
         set kind [lindex $parts 0]
+        # Row tags belong to aitk-tsv-v1; the UI owns canonical field names.
         switch -- $kind {
             meta {
                 dict set metadata [Aitk::field $parts 1] [Aitk::field $parts 2]
             }
             line {
-                lappend lines [dict create \
-                    line_name [Aitk::field $parts 1] \
-                    head_snapshot_id [Aitk::field $parts 2] \
+                lappend branches [dict create \
+                    branch_name [Aitk::field $parts 1] \
+                    head_commit_id [Aitk::field $parts 2] \
                     status [Aitk::field $parts 3] \
                     health [Aitk::field $parts 4] \
                     ahead_by [Aitk::field $parts 5] \
                     behind_by [Aitk::field $parts 6]]
             }
             snapshot {
-                lappend snapshots [dict create \
-                    snapshot_id [Aitk::field $parts 1] \
-                    line_name [Aitk::field $parts 2] \
+                lappend commits [dict create \
+                    commit_id [Aitk::field $parts 1] \
+                    branch_name [Aitk::field $parts 2] \
                     created_at [Aitk::field $parts 3] \
                     message [Aitk::field $parts 4] \
-                    snapshot_kind [Aitk::field $parts 5] \
+                    commit_kind [Aitk::field $parts 5] \
                     parents [Aitk::field $parts 6] \
                     head_labels [Aitk::field $parts 7] \
-                    line_health [Aitk::field $parts 8] \
+                    branch_health [Aitk::field $parts 8] \
                     graph_column [Aitk::field $parts 9] \
                     file_count [Aitk::field $parts 10] \
                     total_bytes [Aitk::field $parts 11] \
@@ -89,8 +90,8 @@ proc Aitk::load_payload {path} {
                     diff_state [Aitk::field $parts 15]]
             }
             path {
-                set snapshot_id [Aitk::field $parts 1]
-                dict lappend paths $snapshot_id [dict create \
+                set commit_id [Aitk::field $parts 1]
+                dict lappend paths $commit_id [dict create \
                     status [Aitk::field $parts 2] \
                     path [Aitk::field $parts 3]]
             }
@@ -146,49 +147,49 @@ proc Aitk::build_ui {} {
         -textvariable Aitk::health_filter \
         -values {all current_main uncontained contained empty unknown missing_snapshot historical} \
         -state readonly -width 18
-    ttk::button .root.filters.clear_line -text "All lines" -command {
-        set Aitk::selected_line ""
-        .root.main.top.lines.tree selection set {}
+    ttk::button .root.filters.clear_branch -text "All branches" -command {
+        set Aitk::selected_branch ""
+        .root.main.top.branches.tree selection set {}
         Aitk::refresh_history
     }
     pack .root.filters.search_label -side left
     pack .root.filters.search -side left -padx {5 12}
     pack .root.filters.health_label -side left
     pack .root.filters.health -side left -padx 5
-    pack .root.filters.clear_line -side right
+    pack .root.filters.clear_branch -side right
     pack .root.filters -side top -fill x -pady {0 8}
 
     ttk::panedwindow .root.main -orient vertical
     ttk::panedwindow .root.main.top -orient horizontal
-    ttk::frame .root.main.top.lines
+    ttk::frame .root.main.top.branches
     ttk::frame .root.main.top.history
     ttk::frame .root.main.details
 
-    ttk::label .root.main.top.lines.label -text "Lines"
-    ttk::treeview .root.main.top.lines.tree \
+    ttk::label .root.main.top.branches.label -text "Branches"
+    ttk::treeview .root.main.top.branches.tree \
         -columns {health ahead behind head} -show {tree headings} \
-        -selectmode browse -yscrollcommand {.root.main.top.lines.scroll set}
-    ttk::scrollbar .root.main.top.lines.scroll -orient vertical \
-        -command {.root.main.top.lines.tree yview}
-    .root.main.top.lines.tree heading #0 -text "Line"
-    .root.main.top.lines.tree heading health -text "Health"
-    .root.main.top.lines.tree heading ahead -text "Ahead"
-    .root.main.top.lines.tree heading behind -text "Behind"
-    .root.main.top.lines.tree heading head -text "Head"
-    .root.main.top.lines.tree column #0 -width 180 -stretch 1
-    .root.main.top.lines.tree column health -width 105 -stretch 0
-    .root.main.top.lines.tree column ahead -width 55 -stretch 0 -anchor center
-    .root.main.top.lines.tree column behind -width 55 -stretch 0 -anchor center
-    .root.main.top.lines.tree column head -width 135 -stretch 1
-    grid .root.main.top.lines.tree -row 1 -column 0 -sticky nsew
-    grid .root.main.top.lines.scroll -row 1 -column 1 -sticky ns
-    grid .root.main.top.lines.label -row 0 -column 0 -sticky w
-    grid rowconfigure .root.main.top.lines 1 -weight 1
-    grid columnconfigure .root.main.top.lines 0 -weight 1
+        -selectmode browse -yscrollcommand {.root.main.top.branches.scroll set}
+    ttk::scrollbar .root.main.top.branches.scroll -orient vertical \
+        -command {.root.main.top.branches.tree yview}
+    .root.main.top.branches.tree heading #0 -text "Branch"
+    .root.main.top.branches.tree heading health -text "Health"
+    .root.main.top.branches.tree heading ahead -text "Ahead"
+    .root.main.top.branches.tree heading behind -text "Behind"
+    .root.main.top.branches.tree heading head -text "Head"
+    .root.main.top.branches.tree column #0 -width 180 -stretch 1
+    .root.main.top.branches.tree column health -width 105 -stretch 0
+    .root.main.top.branches.tree column ahead -width 55 -stretch 0 -anchor center
+    .root.main.top.branches.tree column behind -width 55 -stretch 0 -anchor center
+    .root.main.top.branches.tree column head -width 135 -stretch 1
+    grid .root.main.top.branches.tree -row 1 -column 0 -sticky nsew
+    grid .root.main.top.branches.scroll -row 1 -column 1 -sticky ns
+    grid .root.main.top.branches.label -row 0 -column 0 -sticky w
+    grid rowconfigure .root.main.top.branches 1 -weight 1
+    grid columnconfigure .root.main.top.branches 0 -weight 1
 
-    ttk::label .root.main.top.history.label -text "Snapshot history"
+    ttk::label .root.main.top.history.label -text "Commit history"
     ttk::treeview .root.main.top.history.tree \
-        -columns {graph id line heads date message} -show headings \
+        -columns {graph id branch heads date message} -show headings \
         -selectmode browse -yscrollcommand {.root.main.top.history.vscroll set} \
         -xscrollcommand {.root.main.top.history.hscroll set}
     ttk::scrollbar .root.main.top.history.vscroll -orient vertical \
@@ -197,8 +198,8 @@ proc Aitk::build_ui {} {
         -command {.root.main.top.history.tree xview}
     foreach {column label width stretch} {
         graph "Graph" 95 0
-        id "Snapshot" 145 0
-        line "Authored line" 145 0
+        id "Commit" 145 0
+        branch "Authored branch" 145 0
         heads "Head labels" 150 0
         date "Created" 155 0
         message "Message" 360 1
@@ -213,7 +214,7 @@ proc Aitk::build_ui {} {
     grid rowconfigure .root.main.top.history 1 -weight 1
     grid columnconfigure .root.main.top.history 0 -weight 1
 
-    ttk::label .root.main.details.label -text "Selected Snapshot / parent diff summary"
+    ttk::label .root.main.details.label -text "Selected Commit / parent diff summary"
     text .root.main.details.text -wrap none -state disabled -font TkFixedFont \
         -yscrollcommand {.root.main.details.vscroll set} \
         -xscrollcommand {.root.main.details.hscroll set}
@@ -228,7 +229,7 @@ proc Aitk::build_ui {} {
     grid rowconfigure .root.main.details 1 -weight 1
     grid columnconfigure .root.main.details 0 -weight 1
 
-    .root.main.top add .root.main.top.lines -weight 1
+    .root.main.top add .root.main.top.branches -weight 1
     .root.main.top add .root.main.top.history -weight 3
     .root.main add .root.main.top -weight 3
     .root.main add .root.main.details -weight 2
@@ -236,57 +237,57 @@ proc Aitk::build_ui {} {
 
     bind .root.filters.search <KeyRelease> {Aitk::refresh_history}
     bind .root.filters.health <<ComboboxSelected>> {Aitk::refresh_history}
-    bind .root.main.top.lines.tree <<TreeviewSelect>> {Aitk::select_line}
-    bind .root.main.top.history.tree <<TreeviewSelect>> {Aitk::select_snapshot}
+    bind .root.main.top.branches.tree <<TreeviewSelect>> {Aitk::select_branch}
+    bind .root.main.top.history.tree <<TreeviewSelect>> {Aitk::select_commit}
 
-    Aitk::populate_lines
+    Aitk::populate_branches
     Aitk::refresh_history
 }
 
-proc Aitk::populate_lines {} {
-    variable lines
-    variable line_by_item
-    set tree .root.main.top.lines.tree
+proc Aitk::populate_branches {} {
+    variable branches
+    variable branch_by_item
+    set tree .root.main.top.branches.tree
     foreach item [$tree children {}] {
         $tree delete $item
     }
-    set line_by_item {}
-    foreach row $lines {
-        set name [Aitk::dict_get $row line_name]
+    set branch_by_item {}
+    foreach row $branches {
+        set name [Aitk::dict_get $row branch_name]
         set health [Aitk::dict_get $row health]
         set item [$tree insert {} end -text $name -values [list \
             $health \
             [Aitk::dict_get $row ahead_by] \
             [Aitk::dict_get $row behind_by] \
-            [Aitk::dict_get $row head_snapshot_id]]]
-        dict set line_by_item $item $row
+            [Aitk::dict_get $row head_commit_id]]]
+        dict set branch_by_item $item $row
         $tree tag configure $health -foreground [Aitk::health_color $health]
         $tree item $item -tags [list $health]
     }
 }
 
-proc Aitk::select_line {} {
-    variable line_by_item
-    variable selected_line
-    set tree .root.main.top.lines.tree
+proc Aitk::select_branch {} {
+    variable branch_by_item
+    variable selected_branch
+    set tree .root.main.top.branches.tree
     set selection [$tree selection]
     if {[llength $selection] == 0} {
-        set selected_line ""
+        set selected_branch ""
     } else {
-        set row [dict get $line_by_item [lindex $selection 0]]
-        set selected_line [dict get $row line_name]
+        set row [dict get $branch_by_item [lindex $selection 0]]
+        set selected_branch [dict get $row branch_name]
     }
     Aitk::refresh_history
 }
 
-proc Aitk::snapshot_matches {row} {
+proc Aitk::commit_matches {row} {
     variable query
     variable health_filter
-    variable selected_line
-    if {$selected_line ne "" && [Aitk::dict_get $row line_name] ne $selected_line} {
+    variable selected_branch
+    if {$selected_branch ne "" && [Aitk::dict_get $row branch_name] ne $selected_branch} {
         return 0
     }
-    set health [Aitk::dict_get $row line_health historical]
+    set health [Aitk::dict_get $row branch_health historical]
     if {$health_filter ne "all" && $health ne $health_filter} {
         return 0
     }
@@ -294,17 +295,17 @@ proc Aitk::snapshot_matches {row} {
     if {$needle eq ""} {
         return 1
     }
-    set snapshot_id [Aitk::dict_get $row snapshot_id]
+    set commit_id [Aitk::dict_get $row commit_id]
     set path_text ""
     variable paths
-    if {[dict exists $paths $snapshot_id]} {
-        foreach path_row [dict get $paths $snapshot_id] {
+    if {[dict exists $paths $commit_id]} {
+        foreach path_row [dict get $paths $commit_id] {
             append path_text " " [Aitk::dict_get $path_row path]
         }
     }
     set haystack [string tolower [join [list \
-        $snapshot_id \
-        [Aitk::dict_get $row line_name] \
+        $commit_id \
+        [Aitk::dict_get $row branch_name] \
         [Aitk::dict_get $row message] \
         [Aitk::dict_get $row head_labels] \
         $path_text] " "]]
@@ -319,15 +320,15 @@ proc Aitk::short_id {value} {
 }
 
 proc Aitk::refresh_history {} {
-    variable snapshots
-    variable snapshot_by_item
+    variable commits
+    variable commit_by_item
     set tree .root.main.top.history.tree
     foreach item [$tree children {}] {
         $tree delete $item
     }
-    set snapshot_by_item {}
-    foreach row $snapshots {
-        if {![Aitk::snapshot_matches $row]} {
+    set commit_by_item {}
+    foreach row $commits {
+        if {![Aitk::commit_matches $row]} {
             continue
         }
         set column [Aitk::dict_get $row graph_column 0]
@@ -335,15 +336,15 @@ proc Aitk::refresh_history {} {
             set column 0
         }
         set graph "[string repeat {│ } $column]●"
-        set health [Aitk::dict_get $row line_health historical]
+        set health [Aitk::dict_get $row branch_health historical]
         set item [$tree insert {} end -values [list \
             $graph \
-            [Aitk::short_id [Aitk::dict_get $row snapshot_id]] \
-            [Aitk::dict_get $row line_name] \
+            [Aitk::short_id [Aitk::dict_get $row commit_id]] \
+            [Aitk::dict_get $row branch_name] \
             [Aitk::dict_get $row head_labels] \
             [Aitk::dict_get $row created_at] \
             [Aitk::dict_get $row message]]]
-        dict set snapshot_by_item $item $row
+        dict set commit_by_item $item $row
         $tree tag configure $health -foreground [Aitk::health_color $health]
         $tree item $item -tags [list $health]
     }
@@ -351,14 +352,14 @@ proc Aitk::refresh_history {} {
     if {[llength $first] > 0} {
         $tree selection set [lindex $first 0]
         $tree focus [lindex $first 0]
-        Aitk::select_snapshot
+        Aitk::select_commit
     } else {
-        Aitk::show_detail_text "No Snapshot matches the current filters.\n"
+        Aitk::show_detail_text "No Commit matches the current filters.\n"
     }
 }
 
-proc Aitk::select_snapshot {} {
-    variable snapshot_by_item
+proc Aitk::select_commit {} {
+    variable commit_by_item
     variable paths
     set tree .root.main.top.history.tree
     set selection [$tree selection]
@@ -366,16 +367,16 @@ proc Aitk::select_snapshot {} {
         return
     }
     set item [lindex $selection 0]
-    set row [dict get $snapshot_by_item $item]
+    set row [dict get $commit_by_item $item]
     set row [Aitk::load_lazy_diff $row]
-    dict set snapshot_by_item $item $row
-    set snapshot_id [Aitk::dict_get $row snapshot_id]
-    set detail "Snapshot: $snapshot_id\n"
+    dict set commit_by_item $item $row
+    set commit_id [Aitk::dict_get $row commit_id]
+    set detail "Commit: $commit_id\n"
     append detail "Parents:  [Aitk::dict_get $row parents none]\n"
-    append detail "Line:     [Aitk::dict_get $row line_name]\n"
+    append detail "Branch:     [Aitk::dict_get $row branch_name]\n"
     append detail "Heads:    [Aitk::dict_get $row head_labels none]\n"
-    append detail "Health:   [Aitk::dict_get $row line_health]\n"
-    append detail "Kind:     [Aitk::dict_get $row snapshot_kind]\n"
+    append detail "Health:   [Aitk::dict_get $row branch_health]\n"
+    append detail "Kind:     [Aitk::dict_get $row commit_kind]\n"
     append detail "Created:  [Aitk::dict_get $row created_at]\n"
     append detail "Files:    [Aitk::dict_get $row file_count] ([Aitk::dict_get $row total_bytes] bytes)\n"
     append detail "Message:  [Aitk::dict_get $row message]\n\n"
@@ -385,9 +386,9 @@ proc Aitk::select_snapshot {} {
         append detail "Parent diff was not preloaded and could not be loaded on selection.\n"
     } elseif {$diff_error ne ""} {
         append detail "Diff unavailable: $diff_error\n"
-    } elseif {[dict exists $paths $snapshot_id]} {
+    } elseif {[dict exists $paths $commit_id]} {
         append detail "Parent diff — [Aitk::dict_get $row changed_path_count] changed paths:\n"
-        foreach path_row [dict get $paths $snapshot_id] {
+        foreach path_row [dict get $paths $commit_id] {
             append detail [format "  %-12s %s\n" \
                 [Aitk::dict_get $path_row status] \
                 [Aitk::dict_get $path_row path]]
@@ -409,9 +410,9 @@ proc Aitk::load_lazy_diff {row} {
     if {[Aitk::dict_get $row diff_state unavailable] ne "not_preloaded"} {
         return $row
     }
-    set snapshot_id [Aitk::dict_get $row snapshot_id]
-    if {[dict exists $loaded_diffs $snapshot_id]} {
-        set cached [dict get $loaded_diffs $snapshot_id]
+    set commit_id [Aitk::dict_get $row commit_id]
+    if {[dict exists $loaded_diffs $commit_id]} {
+        set cached [dict get $loaded_diffs $commit_id]
         dict set row diff_state [dict get $cached diff_state]
         dict set row diff_error [dict get $cached diff_error]
         dict set row changed_path_count [dict get $cached changed_path_count]
@@ -425,17 +426,17 @@ proc Aitk::load_lazy_diff {row} {
         set message "running aitk executable is unavailable for lazy diff loading"
         dict set row diff_state unavailable
         dict set row diff_error $message
-        dict set loaded_diffs $snapshot_id [dict create \
+        dict set loaded_diffs $commit_id [dict create \
             diff_state unavailable diff_error $message \
             changed_path_count "" changed_paths_truncated false]
         return $row
     }
 
-    set command [list $aitk_command -C $repo_root --ui-diff-tsv $snapshot_id]
+    set command [list $aitk_command -C $repo_root --ui-diff-tsv $commit_id]
     if {[catch {set content [exec {*}$command]} error]} {
         dict set row diff_state unavailable
         dict set row diff_error $error
-        dict set loaded_diffs $snapshot_id [dict create \
+        dict set loaded_diffs $commit_id [dict create \
             diff_state unavailable diff_error $error \
             changed_path_count "" changed_paths_truncated false]
         return $row
@@ -446,7 +447,7 @@ proc Aitk::load_lazy_diff {row} {
         set message "lazy diff returned an unsupported payload"
         dict set row diff_state unavailable
         dict set row diff_error $message
-        dict set loaded_diffs $snapshot_id [dict create \
+        dict set loaded_diffs $commit_id [dict create \
             diff_state unavailable diff_error $message \
             changed_path_count "" changed_paths_truncated false]
         return $row
@@ -476,12 +477,12 @@ proc Aitk::load_lazy_diff {row} {
             }
         }
     }
-    dict set paths $snapshot_id $path_rows
+    dict set paths $commit_id $path_rows
     dict set row diff_state loaded
     dict set row diff_error ""
     dict set row changed_path_count $changed_path_count
     dict set row changed_paths_truncated $truncated
-    dict set loaded_diffs $snapshot_id [dict create \
+    dict set loaded_diffs $commit_id [dict create \
         diff_state loaded diff_error "" \
         changed_path_count $changed_path_count changed_paths_truncated $truncated]
     return $row

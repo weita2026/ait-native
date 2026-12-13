@@ -3,16 +3,19 @@
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
-import { isBomCutoverVersion, isCmtCommitId, readComponentSourceManifestVersion,
+import { isBomCutoverVersion, isCmtCommitId, parseSemverParts, readComponentSourceManifestVersion,
   validateComponentSourceVersion } from "./release_runner_dependency.mjs";
+
+const LEGACY_TASK_BINDING_TARGET = "snapshot_task_binding_cli";
+const CURRENT_TASK_BINDING_TARGET = "commit_task_binding_cli";
 
 export const installedCoreCases = Object.freeze([
   ["workflow_recovery_cli", "native_lifecycle_preserves_content_history_and_cleanup_without_git"],
   ["workflow_recovery_cli", "four_process_tasks_preserve_ownership_through_overlapping_finish_and_retry"],
   ["workflow_friction_cli", "dirty_and_clean_finish_close_the_bound_plan_once_and_preserve_siblings"],
   ["workflow_friction_cli", "concurrent_plan_items_reject_contention_and_preserve_shared_docs_closeout"],
-  ["snapshot_task_binding_cli", "parallel_same_task_attempts_create_only_one_successful_receipt"],
-  ["snapshot_task_binding_cli", "old_receipt_retry_preserves_the_newer_target_and_files"],
+  [LEGACY_TASK_BINDING_TARGET, "parallel_same_task_attempts_create_only_one_successful_receipt"],
+  [LEGACY_TASK_BINDING_TARGET, "old_receipt_retry_preserves_the_newer_target_and_files"],
   ["workflow_package_frozen_candidate_cli", "sealed_batch_survives_later_local_finish_and_explicit_rebase_then_next_batch_is_independent"],
   ["workflow_package_frozen_candidate_cli", "fresh_incompatible_target_and_competing_finish_never_rebase_or_replace_ci"],
   ["workflow_package_accepted_retry_cli", "accepted_ready_and_finish_keep_the_original_batch_without_pin_after_newer_head_and_restart"],
@@ -22,15 +25,102 @@ export const installedCoreCases = Object.freeze([
   ["workflow_package_accepted_retry_cli", "reviewed_routed_server_restart_reprepares_the_original_sealed_candidate", "paired"],
 ]);
 
+// Recorded pre-1.2.3 receipts retain their original Cargo target names.
+const commitBindingCases = Object.freeze(installedCoreCases.map(([target, ...selection]) =>
+  [target === LEGACY_TASK_BINDING_TARGET ? CURRENT_TASK_BINDING_TARGET : target, ...selection]));
+
+export function usesCommitBindingCases(version) {
+  const parts = parseSemverParts(version);
+  if (!parts) throw new Error("an exact family version is required for the installed Core cases");
+  const { major, minor, patch } = parts;
+  return major > 1 || (major === 1 && (minor > 2 || (minor === 2 && patch >= 3)));
+}
+
+export function installedCoreCasesForVersion(version) {
+  return usesCommitBindingCases(version) ? commitBindingCases : installedCoreCases;
+}
+
+// Pre-RC exports overlay the prior version on the selected source. Cargo
+// discovers the integration target from that source tree, not its version.
+export function installedCoreCasesForRetainedSource(core) {
+  const targets = [LEGACY_TASK_BINDING_TARGET, CURRENT_TASK_BINDING_TARGET].map(name => ({
+    name, file: lstatSync(path.join(core, "rust/crates/ait-cli/tests", `${name}.rs`), { throwIfNoEntry: false }),
+  })).filter(row => row.file);
+  if (targets.length !== 1 || !targets[0].file.isFile()) {
+    throw new Error("retained Core requires exactly one regular task binding test target");
+  }
+  return targets[0].name === CURRENT_TASK_BINDING_TARGET ? commitBindingCases : installedCoreCases;
+}
+
+export function requireListedCoreCase(stdout, selector) {
+  const lines = String(stdout ?? "").split(/\r?\n/);
+  const listed = lines.filter(line => /: (?:test|benchmark)$/.test(line));
+  const summaries = lines.filter(line => /^\d+ tests?, \d+ benchmarks?$/.test(line));
+  if (listed.length !== 1 || listed[0] !== `${selector}: test` ||
+      summaries.length !== 1 || summaries[0] !== "1 test, 0 benchmarks") {
+    throw new Error(`installed Core discovery did not list exactly one required case: ${selector}`);
+  }
+}
+
 export function requireExecutedCoreCase(stdout, selector) {
   const lines = String(stdout ?? "").replaceAll("\r\n", "\n").split("\n").map(line => line.trim());
-  const executed = lines.filter(line => /^test .+ \.\.\. ok$/.test(line))
-    .map(line => line.slice(5, -7));
+  const executed = lines.filter(line => /^test .+ \.\.\. (?:ok|FAILED|ignored(?:, .*)?)$/.test(line));
   const summaries = lines.filter(line => line.startsWith("test result:"));
   if (lines.filter(line => line === "running 1 test").length !== 1 ||
-      executed.length !== 1 || executed[0] !== selector || summaries.length !== 1 ||
+      executed.length !== 1 || executed[0] !== `test ${selector} ... ok` || summaries.length !== 1 ||
       !/^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out;/.test(summaries[0])) {
     throw new Error(`installed Core case did not execute and pass exactly once: ${selector}`);
+  }
+}
+
+export function shellCommandText(command, args) {
+  return [command, ...args]
+    .map((value) => (/^[A-Za-z0-9_./:@%+=,-]+$/.test(value) ? value : JSON.stringify(value)))
+    .join(" ");
+}
+
+function installedCoreCaseArgs(manifest, target, selector, mode) {
+  return ["test", "--locked", "--manifest-path", manifest, "--profile", "ait-ci", "-p", "ait-cli",
+    "--test", target, selector, "--", "--exact", ...(mode === "paired" ? ["--ignored"] : []),
+    "--test-threads=1", "--nocapture"];
+}
+
+export function verifyInstalledCoreCaseCommands(commands, cases) {
+  const executionPrefix = "installed Core ";
+  const discoveryPrefix = "discover installed Core ";
+  if (!Array.isArray(commands) || [executionPrefix, discoveryPrefix].some(prefix =>
+    commands.filter(row => typeof row?.label === "string" && row.label.startsWith(prefix)).length !== cases.length)) {
+    throw new Error("installed Core command inventory differs");
+  }
+  for (const [target, selector, mode] of cases) {
+    const actualCwds = [];
+    for (const [prefix, args, verify] of [
+      [discoveryPrefix, ["--list"], requireListedCoreCase],
+      [executionPrefix, [], requireExecutedCoreCase],
+    ]) {
+      const label = `${prefix}${target}/${selector}`;
+      const expectedCommand = cwd => {
+        if (typeof cwd !== "string") return null;
+        const platform = path.posix.isAbsolute(cwd) && !cwd.startsWith("//") ? path.posix : path.win32;
+        if (!platform.isAbsolute(cwd) || platform.basename(cwd) !== "ait-core") return null;
+        const manifest = platform.join(cwd, "rust", "Cargo.toml");
+        return shellCommandText("cargo", [...installedCoreCaseArgs(manifest, target, selector, mode), ...args]);
+      };
+      const [record, duplicate] = commands.filter(row => row && (row.label === label ||
+        (typeof row.command === "string" && row.command === expectedCommand(row.cwd))));
+      if (!record || duplicate || record.label !== label || typeof record.command !== "string" ||
+          record.command !== expectedCommand(record.cwd) || record.exit_status !== 0 ||
+          Object.hasOwn(record, "signal") || Object.hasOwn(record, "spawn_error") ||
+          typeof record.stdout_tail !== "string" ||
+          createHash("sha256").update(record.stdout_tail).digest("hex") !== record.stdout_sha256) {
+        throw new Error(`installed Core command result differs: ${target}/${selector}`);
+      }
+      verify(record.stdout_tail, selector);
+      actualCwds.push(record.cwd);
+    }
+    if (actualCwds[0] !== actualCwds[1]) {
+      throw new Error(`installed Core discovery and execution use different source roots: ${target}/${selector}`);
+    }
   }
 }
 
@@ -116,12 +206,20 @@ export function runInstalledCoreCases({ recorder, sourceRoot, aitBin, serverBin,
   const pairedEnv = { ...env, TEST_REVIEWED_SERVER_BIN: server,
     TEST_NATIVE_RUNNER_BIN: runner, TEST_SERVER_CI_RAM_ROOT: ciRoot };
   const cases = [];
-  for (const [target, selector, mode] of installedCoreCases) {
-    const result = recorder.run("cargo", ["test", "--locked", "--manifest-path", path.join(core, "rust", "Cargo.toml"),
-      "--profile", "ait-ci", "-p", "ait-cli", "--test", target, selector, "--", "--exact",
-      ...(mode === "paired" ? ["--ignored"] : []), "--test-threads=1", "--nocapture"],
-    { cwd: core, env: mode === "paired" ? pairedEnv : env, timeout: 20 * 60 * 1000,
-      label: `installed Core ${target}/${selector}` });
+  for (const [target, selector, mode] of installedCoreCasesForVersion(version)) {
+    const args = installedCoreCaseArgs(path.join(core, "rust", "Cargo.toml"), target, selector, mode);
+    const discovery = usesCommitBindingCases(version);
+    const options = { cwd: core, env: mode === "paired" ? pairedEnv : env,
+      timeout: 20 * 60 * 1000, captureFullStdout: discovery };
+    if (discovery) {
+      const listing = recorder.run("cargo", [...args, "--list"], {
+        ...options, label: `discover installed Core ${target}/${selector}`,
+      });
+      requireListedCoreCase(listing.stdout, selector);
+    }
+    const result = recorder.run("cargo", args, {
+      ...options, label: `installed Core ${target}/${selector}`,
+    });
     requireExecutedCoreCase(result.stdout, selector);
     cases.push({ target, selector, mode: mode ?? "fixture" });
   }

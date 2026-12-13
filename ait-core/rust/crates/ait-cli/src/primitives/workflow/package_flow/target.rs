@@ -28,7 +28,7 @@ pub(super) fn validate_target(
         } else {
             "TARGET_IDENTITY_REQUIRED"
         };
-        return Err(format!("{code}: retain the original target-bound process identity for a non-main package; do not reconstruct it from a current Line lookup"));
+        return Err(format!("{code}: retain the original target-bound process identity for a non-main package; do not reconstruct it from a current Branch lookup"));
     }
     Ok(())
 }
@@ -126,6 +126,7 @@ where
         remote_name,
         native.as_ref(),
         target.as_ref(),
+        None,
         apply,
         options,
         ci_wait_hook,

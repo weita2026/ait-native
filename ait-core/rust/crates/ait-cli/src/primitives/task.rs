@@ -2,9 +2,9 @@ use super::*;
 use crate::primitives::plan_checklist_closeout::inspect_task_plan_checklist_item;
 use crate::primitives::workflow::{workflow_find_bound_task_worktree_metadata, workflow_root_repo};
 use crate::runtime::SNAPSHOT_BINARY_DB_WRITE_LAYOUT;
-use crate::task_land_contract::attach_task_audit_land_contract;
-use ait_core::line_store::{LineRecord, LineStore};
-use ait_core::snapshot_store::SnapshotStore;
+use crate::task_finish_contract::attach_task_audit_finish_contract;
+use ait_core::branch_store::{BranchRecord, BranchStore};
+use ait_core::commit_store::CommitStore;
 #[cfg(test)]
 use ait_core::task_workflow_store::list_changes_with_task_workflow_change_store;
 use ait_core::task_workflow_store::{
@@ -341,9 +341,9 @@ pub fn task_audit(
             Err(error) => return Err(error),
         };
         let target_line = required_string_field(&binding, "target_line")?;
-        let line = local_line_row(repo, &target_line)?;
+        let line = local_branch_row(repo, &target_line)?;
         if line["line_id"] != binding["target_line_id"] {
-            return Err(format!("Original target `{target_line}` no longer has the receipted Line identity; inspect the original receipt before recovery"));
+            return Err(format!("Original target `{target_line}` no longer has the receipted Branch identity; inspect the original receipt before recovery"));
         }
         let target = local_task_audit_target_info(repo, &target_line)?;
         let mut output = infer_local_task_audit_with_change_store(
@@ -415,7 +415,7 @@ fn attach_remote_task_plan_closeout_evidence(
     if let Some(object) = output.as_object_mut() {
         object.insert("bound_plan_closeout".to_string(), evidence);
     }
-    attach_task_audit_land_contract(&mut output, false);
+    attach_task_audit_finish_contract(&mut output, false);
     output
 }
 
@@ -712,7 +712,7 @@ pub(super) fn normalize_task_audit_payload(payload: JsonValue, target_line: &str
     }
 
     let mut output = JsonValue::Object(object);
-    attach_task_audit_land_contract(&mut output, false);
+    attach_task_audit_finish_contract(&mut output, false);
     output
 }
 
@@ -749,7 +749,7 @@ where
         .filter(|row| string_field(row, "task_id").as_deref() == Some(task_id))
         .collect::<Vec<_>>();
     changes.sort_by_key(|row| string_field(row, "created_at").unwrap_or_default());
-    let all_lines = local_task_audit_lines(repo)?;
+    let all_lines = local_task_audit_branches(repo)?;
     let task_match_terms = task_audit_id_tokens(task_id);
     let task_line = format!("feature/{}", task_id.to_ascii_lowercase());
     let task_lines = all_lines
@@ -761,7 +761,7 @@ where
 
     for change in changes {
         let change_id = required_string_field(&change, "change_id")?;
-        let candidates = task_audit_candidate_lines(
+        let candidates = task_audit_candidate_branches(
             &all_lines,
             target_line,
             &task_match_terms,
@@ -837,7 +837,7 @@ where
         "recommended_action": verdict_obj.get("recommended_action").cloned().unwrap_or(JsonValue::Null),
         "audit_source": {
             "mode": "local",
-            "detail": "Task audit read only local Task, Change, Line, and Snapshot data.",
+            "detail": "Task audit read only local Task, Change, Branch, and Commit data.",
             "remote_task_missing": false,
         },
         "target": {
@@ -854,7 +854,7 @@ where
     if let (Some(object), Some(evidence)) = (output.as_object_mut(), local_closeout_evidence) {
         object.insert("local_closeout_evidence".to_string(), evidence);
     }
-    attach_task_audit_land_contract(&mut output, true);
+    attach_task_audit_finish_contract(&mut output, true);
     Ok(output)
 }
 
@@ -868,29 +868,29 @@ where
     list_changes_with_task_workflow_change_store(change_store).map_err(|err| err.to_string())
 }
 
-pub(super) fn local_task_audit_lines(repo: &RepoRuntime) -> Result<Vec<JsonValue>, String> {
-    let store = task_audit_line_store(repo)?;
-    local_task_audit_lines_with_line_store(&store)
+pub(super) fn local_task_audit_branches(repo: &RepoRuntime) -> Result<Vec<JsonValue>, String> {
+    let store = task_audit_branch_store(repo)?;
+    local_task_audit_branches_with_branch_store(&store)
 }
 
-pub(super) fn local_task_audit_lines_with_line_store<S>(
+pub(super) fn local_task_audit_branches_with_branch_store<S>(
     line_store: &S,
 ) -> Result<Vec<JsonValue>, String>
 where
-    S: LineStore + ?Sized,
+    S: BranchStore + ?Sized,
 {
     line_store
         .list_lines()?
         .into_iter()
-        .map(|line| Ok(task_audit_line_record_json(&line)))
+        .map(|line| Ok(task_audit_branch_record_json(&line)))
         .collect()
 }
 
-fn task_audit_line_store(repo: &RepoRuntime) -> Result<impl LineStore, String> {
+fn task_audit_branch_store(repo: &RepoRuntime) -> Result<impl BranchStore, String> {
     repo.line_store()
 }
 
-fn task_audit_line_record_json(line: &LineRecord) -> JsonValue {
+fn task_audit_branch_record_json(line: &BranchRecord) -> JsonValue {
     json!({
         "line_id": &line.line_id,
         "line_name": &line.line_name,
@@ -906,8 +906,8 @@ pub(super) fn local_task_audit_target_info(
     repo: &RepoRuntime,
     target_line: &str,
 ) -> Result<JsonValue, String> {
-    let line_store = task_audit_line_store(repo)?;
-    let snapshot_store = task_audit_snapshot_store(repo)?;
+    let line_store = task_audit_branch_store(repo)?;
+    let snapshot_store = task_audit_commit_store(repo)?;
     local_task_audit_target_info_with_stores(&line_store, &snapshot_store, target_line)
 }
 
@@ -917,8 +917,8 @@ pub(super) fn local_task_audit_target_info_with_stores<L, S>(
     target_line: &str,
 ) -> Result<JsonValue, String>
 where
-    L: LineStore + ?Sized,
-    S: SnapshotStore + ?Sized,
+    L: BranchStore + ?Sized,
+    S: CommitStore + ?Sized,
 {
     let line = line_store
         .line_by_name(target_line)?
@@ -926,12 +926,12 @@ where
     let head_snapshot_id = line.head_snapshot_id.clone();
     let ancestry = match head_snapshot_id.as_deref() {
         Some(snapshot_id) => {
-            snapshot_ancestor_closure(
+            commit_ancestor_closure(
                 snapshot_store,
                 &[snapshot_id.to_string()],
                 &BTreeSet::new(),
-                SnapshotParentMode::AllParents,
-                SnapshotDagLimits::default(),
+                CommitParentMode::AllParents,
+                CommitDagLimits::default(),
             )?
             .topological_snapshot_ids
         }
@@ -947,7 +947,7 @@ where
     }))
 }
 
-fn task_audit_snapshot_store(repo: &RepoRuntime) -> Result<impl SnapshotStore, String> {
+fn task_audit_commit_store(repo: &RepoRuntime) -> Result<impl CommitStore, String> {
     let workspace_root = repo.workspace_root();
     repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&workspace_root)
 }
@@ -977,7 +977,7 @@ pub(super) fn task_audit_reason_rank(reason: &str) -> i32 {
     }
 }
 
-pub(super) fn task_audit_candidate_lines(
+pub(super) fn task_audit_candidate_branches(
     lines: &[JsonValue],
     target_line: &str,
     task_match_terms: &[String],

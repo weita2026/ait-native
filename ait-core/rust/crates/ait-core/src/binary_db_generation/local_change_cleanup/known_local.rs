@@ -45,7 +45,10 @@ pub(super) fn validate(
         lines: reference_count(root, "line.bin", 40)?,
     };
     let tasks = tasks[4..]
-        .chunks_exact(64)
+        .as_chunks::<64>()
+        .0
+        .iter()
+        .map(|row| row.as_slice())
         .map(LocalTaskRecord::decode)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;

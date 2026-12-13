@@ -13,7 +13,7 @@ fn side_branch(task: &JsonValue) -> Result<(u32, WorkflowTargetIdentity), String
         .strip_prefix("LNE-")
         .and_then(|ordinal| u32::from_str_radix(ordinal, 16).ok())
         .and_then(|ordinal| ordinal.checked_sub(1))
-        .ok_or("Original Local Land has an invalid native branch index")?;
+        .ok_or("Original Local Finish has an invalid native branch index")?;
     Ok((index, branch))
 }
 
@@ -50,7 +50,7 @@ pub(super) fn side_sources(
     if by_result.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    let interval = local_snapshot_chain_segment(repo, base, revision, "workflow package sources")?;
+    let interval = local_commit_chain_segment(repo, base, revision, "workflow package sources")?;
     let results = interval
         .iter()
         .filter(|id| by_result.contains_key(*id))
@@ -65,8 +65,8 @@ pub(super) fn side_sources(
     let rows = interval
         .iter()
         .map(|id| {
-            let row = snapshot_by_id_with_snapshot_store(&store, id)?
-                .ok_or("Mixed source ancestry Snapshot is unavailable")?;
+            let row = commit_by_id_with_commit_store(&store, id)?
+                .ok_or("Mixed source ancestry Commit is unavailable")?;
             Ok((id.as_str(), row.parent_snapshot_ids))
         })
         .collect::<Result<BTreeMap<_, _>, String>>()?;
@@ -116,7 +116,7 @@ pub(super) fn side_sources(
                 history_entries: Vec::new(),
             });
         if group.local_line_name != branch.target_line {
-            return Err("Original Local Land branch identity is inconsistent".into());
+            return Err("Original Local Finish branch identity is inconsistent".into());
         }
         group.history_entries.push(entry);
         Ok(())
@@ -161,7 +161,7 @@ pub(super) fn side_sources(
         }
         if advancing.len() > 1 {
             return Err(format!(
-                "Mixed source {id} has ambiguous advancing Local Land receipts"
+                "Mixed source {id} has ambiguous advancing Local Finish receipts"
             ));
         }
         if let Some(task) = advancing.first() {
@@ -225,7 +225,7 @@ pub(super) fn side_sources(
             continue;
         };
         if group.local_line_name != branch.target_line {
-            return Err("Original Local Land branch identity is inconsistent".into());
+            return Err("Original Local Finish branch identity is inconsistent".into());
         }
         let task_id = required_string_field(task, "task_id")?;
         let position = positions[&task_id];
@@ -281,7 +281,7 @@ pub(super) fn source_history_from_manifest(
         .flat_map(|group| &group.history_entries)
         .chain(&manifest.history_entries)
         .map(|entry| {
-        let snapshots = entry["snapshots"].as_array().ok_or("Sealed entry has no Snapshot members")?.iter().map(|snapshot| {
+        let snapshots = entry["snapshots"].as_array().ok_or("Sealed entry has no Commit members")?.iter().map(|snapshot| {
             let mut member = json!({"snapshot_id":required_string_field(snapshot,"snapshot_id")?});
             if let Some(reference) = snapshot.get("local_change_ref") {
                 member["local_change_ref"] = reference.clone();
@@ -325,9 +325,9 @@ pub(super) fn recover_source_history(
         let row = rows
             .first()
             .filter(|_| rows.len() == 1)
-            .ok_or("Exact package source Snapshot owner is unavailable")?;
+            .ok_or("Exact package source Commit owner is unavailable")?;
         if row["ownership_source"].as_str() != Some("durable_snapshot_binding") {
-            return Err("Package source Snapshot has no fixed owner".into());
+            return Err("Package source Commit has no fixed owner".into());
         }
         let task = required_string_field(row, "task_id")?;
         let change = string_field(row, "change_id").map(|id| format!("{task}/{id}"));
@@ -346,11 +346,11 @@ pub(super) fn recover_source_history(
         if !seen.insert(cursor.clone()) || seen.len() > 65536 {
             return Err("Pinned package chain is cyclic or exceeds its bounded inventory".into());
         }
-        let snapshot = snapshot_by_id_with_snapshot_store(&snapshots, &cursor)?
-            .ok_or("Pinned source Snapshot is unavailable; outcome is unknown")?;
+        let snapshot = commit_by_id_with_commit_store(&snapshots, &cursor)?
+            .ok_or("Pinned source Commit is unavailable; outcome is unknown")?;
         let (task, change) = owner(&cursor)?;
         if reversed_tasks.is_empty() && task != selected_id {
-            return Err("Pinned final Snapshot belongs to a different source Task".into());
+            return Err("Pinned final Commit belongs to a different source Task".into());
         }
         if reversed_tasks.last() != Some(&task) {
             reversed_tasks.push(task.clone());
@@ -368,7 +368,7 @@ pub(super) fn recover_source_history(
     let first_entry = workflow_completed_local_entry_if_present(repo, first, Some(remote_name))?
         .ok_or("Original first source receipt is unavailable; outcome is unknown")?;
     if required_string_field(&first_entry["state"]["local_finish"], "target_line")? != target {
-        return Err("Pinned source receipts target a different Line".into());
+        return Err("Pinned source receipts target a different Branch".into());
     }
     let recorded_pre = required_string_field(
         &first_entry["state"]["local_finish"],
@@ -381,7 +381,7 @@ pub(super) fn recover_source_history(
     } else if first_entry["state"]["change"].is_null() {
         local_completion::workflow_recover_task_receipt_boundary(repo, first, &first_final)?
     } else {
-        local_completion::workflow_effective_pre_land_target_snapshot_id(
+        local_completion::workflow_effective_pre_finish_target_commit_id(
             repo,
             &first_entry["state"]["change"],
             &first_final,
@@ -418,15 +418,14 @@ pub(super) fn recover_source_history(
             .map_err(|error| error.to_string())?;
         if original.is_empty() && !intermediate_noop(entry, entries.get(position + 1).copied()) {
             return Err(
-                "Original fixed source Snapshot inventory is unavailable; outcome is unknown"
-                    .into(),
+                "Original fixed source Commit inventory is unavailable; outcome is unknown".into(),
             );
         }
         for (id, binding) in original {
             // Selection uses the original fixed-link prefix, never the broad
             // current Task inventory that may include other ready candidates.
-            snapshot_by_id_with_snapshot_store(&snapshots, &id)?
-                .ok_or("Original source Snapshot is unavailable; outcome is unknown")?;
+            commit_by_id_with_commit_store(&snapshots, &id)?
+                .ok_or("Original source Commit is unavailable; outcome is unknown")?;
             let change =
                 (!binding.change_id.is_empty()).then(|| format!("{task_id}/{}", binding.change_id));
             inventory
@@ -438,7 +437,7 @@ pub(super) fn recover_source_history(
     for (id, task, change) in tested {
         inventory
             .get_mut(&task)
-            .ok_or("Pinned Snapshot belongs to a different source Task")?
+            .ok_or("Pinned Commit belongs to a different source Task")?
             .insert(id, change);
     }
     reversed_tasks.reverse();
@@ -482,7 +481,7 @@ pub(super) fn recover_source_history(
                         })
                     {
                         return Err(
-                            "Source Change has no Snapshot or explicit mapping; outcome is unknown"
+                            "Source Change has no Commit or explicit mapping; outcome is unknown"
                                 .into(),
                         );
                     }
@@ -494,7 +493,7 @@ pub(super) fn recover_source_history(
                 .collect::<Result<Vec<_>, String>>()?;
             if snapshots.is_empty() && !intermediate_noop(entry, entries.get(position + 1).copied())
             {
-                return Err("Exact source Snapshot inventory is empty".into());
+                return Err("Exact source Commit inventory is empty".into());
             }
             Ok(PackageMappingExpectation {
                 local_task_id: task_id,

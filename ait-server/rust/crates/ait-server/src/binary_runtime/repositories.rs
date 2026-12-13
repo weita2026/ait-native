@@ -1,8 +1,8 @@
 use crate::operational_binary_runtime::{OperationalBinaryRuntime, OperationalDb};
 use ait_server_core::foundation::native_repositories::{
-    BinaryDbNativeRepositoryService, LineCloseRequest, LineUpdateRequest, NativeRepositoryError,
-    NativeRepositoryService, NativeZstdPackKind, NativeZstdPackUpload, RepositoryCreateRequest,
-    RetireRepositoryRequest, SnapshotExistsRequest, SnapshotExportQuery, SnapshotManifestFileEntry,
+    BinaryDbNativeRepositoryService, BranchCloseRequest, BranchUpdateRequest, CommitExistsRequest,
+    CommitExportQuery, CommitManifestFileEntry, NativeRepositoryError, NativeRepositoryService,
+    NativeZstdPackKind, NativeZstdPackUpload, RepositoryCreateRequest, RetireRepositoryRequest,
 };
 use ait_server_core::foundation::remote_binary_db::{BinaryDbError, BinaryDbErrorKind};
 use ait_server_core::foundation::server_operational_repository_registry::OperationalRepositoryEntry;
@@ -64,7 +64,7 @@ impl RoutedBinaryNativeRepositoryService {
         Ok((
             index,
             entry,
-            service.with_snapshot_capture_authority(index, namespace),
+            service.with_commit_capture_authority(index, namespace),
         ))
     }
 
@@ -118,45 +118,49 @@ impl NativeRepositoryService for RoutedBinaryNativeRepositoryService {
         self.get_repository(repository_index)
     }
 
-    fn list_lines(&self, repository_index: &str) -> Result<JsonValue, NativeRepositoryError> {
+    fn list_branches(&self, repository_index: &str) -> Result<JsonValue, NativeRepositoryError> {
         let (index, entry, service) = self.service(repository_index)?;
-        let value = service.list_lines(&entry.repo_name)?;
+        let value = service.list_branches(&entry.repo_name)?;
         Self::project(index, value, false)
     }
 
-    fn get_line(
+    fn get_branch(
         &self,
         repository_index: &str,
-        line_name: &str,
-    ) -> Result<JsonValue, NativeRepositoryError> {
-        let (index, entry, service) = self.service(repository_index)?;
-        Self::project(index, service.get_line(&entry.repo_name, line_name)?, true)
-    }
-
-    fn update_line(
-        &self,
-        repository_index: &str,
-        line_name: &str,
-        request: LineUpdateRequest,
+        branch_name: &str,
     ) -> Result<JsonValue, NativeRepositoryError> {
         let (index, entry, service) = self.service(repository_index)?;
         Self::project(
             index,
-            service.update_line(&entry.repo_name, line_name, request)?,
+            service.get_branch(&entry.repo_name, branch_name)?,
             true,
         )
     }
 
-    fn close_line(
+    fn update_branch(
         &self,
         repository_index: &str,
-        line_name: &str,
-        request: LineCloseRequest,
+        branch_name: &str,
+        request: BranchUpdateRequest,
     ) -> Result<JsonValue, NativeRepositoryError> {
         let (index, entry, service) = self.service(repository_index)?;
         Self::project(
             index,
-            service.close_line(&entry.repo_name, line_name, request)?,
+            service.update_branch(&entry.repo_name, branch_name, request)?,
+            true,
+        )
+    }
+
+    fn close_branch(
+        &self,
+        repository_index: &str,
+        branch_name: &str,
+        request: BranchCloseRequest,
+    ) -> Result<JsonValue, NativeRepositoryError> {
+        let (index, entry, service) = self.service(repository_index)?;
+        Self::project(
+            index,
+            service.close_branch(&entry.repo_name, branch_name, request)?,
             true,
         )
     }
@@ -171,15 +175,15 @@ impl NativeRepositoryService for RoutedBinaryNativeRepositoryService {
         ))
     }
 
-    fn snapshot_existence(
+    fn commit_existence(
         &self,
         repository_index: &str,
-        request: SnapshotExistsRequest,
+        request: CommitExistsRequest,
     ) -> Result<JsonValue, NativeRepositoryError> {
         let (index, entry, service) = self.service(repository_index)?;
         Self::project(
             index,
-            service.snapshot_existence(&entry.repo_name, request)?,
+            service.commit_existence(&entry.repo_name, request)?,
             true,
         )
     }
@@ -276,12 +280,12 @@ impl NativeRepositoryService for RoutedBinaryNativeRepositoryService {
     fn get_zstd_import_manifest(
         &self,
         repository_index: &str,
-        snapshot_id: &str,
+        commit_id: &str,
     ) -> Result<JsonValue, NativeRepositoryError> {
         let (index, entry, service) = self.service(repository_index)?;
         Self::project(
             index,
-            service.get_zstd_import_manifest(&entry.repo_name, snapshot_id)?,
+            service.get_zstd_import_manifest(&entry.repo_name, commit_id)?,
             true,
         )
     }
@@ -312,47 +316,47 @@ impl NativeRepositoryService for RoutedBinaryNativeRepositoryService {
         )
     }
 
-    fn export_snapshot(
+    fn export_commit(
         &self,
         repository_index: &str,
-        snapshot_id: &str,
-        query: SnapshotExportQuery,
+        commit_id: &str,
+        query: CommitExportQuery,
     ) -> Result<JsonValue, NativeRepositoryError> {
         let (index, entry, service) = self.service(repository_index)?;
         Self::project(
             index,
-            service.export_snapshot(&entry.repo_name, snapshot_id, query)?,
+            service.export_commit(&entry.repo_name, commit_id, query)?,
             true,
         )
     }
 
-    fn materialize_snapshot(
+    fn materialize_commit(
         &self,
         repository_index: &str,
-        snapshot_id: &str,
+        commit_id: &str,
         destination: &Path,
     ) -> Result<JsonValue, NativeRepositoryError> {
         let (index, entry, service) = self.service(repository_index)?;
         Self::project(
             index,
-            service.materialize_snapshot(&entry.repo_name, snapshot_id, destination)?,
+            service.materialize_commit(&entry.repo_name, commit_id, destination)?,
             true,
         )
     }
 
-    fn materialize_snapshot_paths(
+    fn materialize_commit_paths(
         &self,
         repository_index: &str,
-        snapshot_id: &str,
+        commit_id: &str,
         destination: &Path,
         relative_paths: &[PathBuf],
     ) -> Result<JsonValue, NativeRepositoryError> {
         let (index, entry, service) = self.service(repository_index)?;
         Self::project(
             index,
-            service.materialize_snapshot_paths(
+            service.materialize_commit_paths(
                 &entry.repo_name,
-                snapshot_id,
+                commit_id,
                 destination,
                 relative_paths,
             )?,
@@ -360,19 +364,19 @@ impl NativeRepositoryService for RoutedBinaryNativeRepositoryService {
         )
     }
 
-    fn materialize_snapshot_manifest_entries(
+    fn materialize_commit_manifest_entries(
         &self,
         repository_index: &str,
-        snapshot_id: &str,
+        commit_id: &str,
         destination: &Path,
-        entries: &[SnapshotManifestFileEntry],
+        entries: &[CommitManifestFileEntry],
     ) -> Result<JsonValue, NativeRepositoryError> {
         let (index, entry, service) = self.service(repository_index)?;
         Self::project(
             index,
-            service.materialize_snapshot_manifest_entries(
+            service.materialize_commit_manifest_entries(
                 &entry.repo_name,
-                snapshot_id,
+                commit_id,
                 destination,
                 entries,
             )?,

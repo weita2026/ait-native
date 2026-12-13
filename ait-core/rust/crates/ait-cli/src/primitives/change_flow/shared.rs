@@ -11,6 +11,28 @@ where
     T: TaskWorkflowRemoteChangeReader + TaskWorkflowRemoteTaskReader + ?Sized,
     C: TaskWorkflowPatchsetReader + TaskWorkflowPatchsetLister + ?Sized,
 {
+    resolve_patchset_argument_with_scope(
+        task_remote,
+        closeout_remote,
+        patchset_id,
+        change_id,
+        repo_name,
+        None,
+    )
+}
+
+fn resolve_patchset_argument_with_scope<T, C>(
+    task_remote: &mut T,
+    closeout_remote: &mut C,
+    patchset_id: Option<&str>,
+    change_id: Option<&str>,
+    repo_name: Option<&str>,
+    remote_name: Option<&str>,
+) -> Result<String, String>
+where
+    T: TaskWorkflowRemoteChangeReader + TaskWorkflowRemoteTaskReader + ?Sized,
+    C: TaskWorkflowPatchsetReader + TaskWorkflowPatchsetLister + ?Sized,
+{
     if let Some(patchset_id) = patchset_id {
         return resolve_patchset_id(closeout_remote, patchset_id, repo_name);
     }
@@ -19,8 +41,17 @@ where
     };
     let (resolved_change_ref, current_patchset_id) =
         change_identity_with_task_remote(task_remote, change_id, repo_name)?;
-    let current = current_patchset_id
-        .ok_or_else(|| format!("Task for {resolved_change_ref} has no current Patchset"))?;
+    let current = current_patchset_id.ok_or_else(|| {
+        let task = if is_task_id(&resolved_change_ref) {
+            resolved_change_ref.as_str()
+        } else {
+            resolved_change_ref
+                .rsplit_once('/')
+                .map(|(task, _)| task)
+                .unwrap_or(&resolved_change_ref)
+        };
+        crate::ci_guidance::missing_patchset_message(task, remote_name)
+    })?;
     let row = closeout_remote
         .get_patchset(&current, repo_name, None)
         .map_err(|err| err.to_string())?;
@@ -69,12 +100,13 @@ where
     };
     let remote_row = repo.remote_row(remote_name)?;
     let mut task_remote = http_task_remote(repo, &remote_row)?;
-    resolve_patchset_argument_with_task_and_closeout_remotes(
+    resolve_patchset_argument_with_scope(
         &mut task_remote,
         closeout_remote,
         None,
         Some(change_id),
         repo_name,
+        Some(&remote_row.name),
     )
 }
 
@@ -119,7 +151,7 @@ where
     if task["task_id"].as_str() != Some(task_id) {
         return Err("Task readback owner mismatch".into());
     }
-    ait_core::land_json::LandJson::stateless().task_successful_receipt(&task, task_id, None)?;
+    ait_core::finish_json::FinishJson::stateless().task_successful_receipt(&task, task_id, None)?;
     let current = match task.get("current_patchset_id") {
         Some(JsonValue::Null) => None,
         Some(JsonValue::String(id)) if !id.is_empty() && id.trim() == id => Some(id.clone()),

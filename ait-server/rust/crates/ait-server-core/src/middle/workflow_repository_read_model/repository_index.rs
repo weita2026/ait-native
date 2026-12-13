@@ -7,28 +7,28 @@ pub fn repository_index_read_model(input: &RepositoryIndexInput) -> Result<JsonV
         object_text(left, "repo_name").cmp(&object_text(right, "repo_name"))
     });
 
-    let mut line_counts: BTreeMap<String, usize> = BTreeMap::new();
-    for line in &input.lines {
-        if let Some(repo_name) = object_text(line, "repo_name") {
-            *line_counts.entry(repo_name).or_default() += 1;
+    let mut branch_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for branch in &input.branches {
+        if let Some(repo_name) = object_text(branch, "repo_name") {
+            *branch_counts.entry(repo_name).or_default() += 1;
         }
     }
 
     let mut entries = Vec::new();
     let mut entries_by_name: HashMap<String, JsonValue> = HashMap::new();
     let mut latest_activity: Option<JsonValue> = None;
-    let mut total_lines = 0_usize;
+    let mut total_branches = 0_usize;
     for row in repositories {
         let repo_name = object_text(&row, "repo_name").unwrap_or_default();
-        let line_count = line_counts.get(&repo_name).copied().unwrap_or(0);
-        total_lines += line_count;
+        let branch_count = branch_counts.get(&repo_name).copied().unwrap_or(0);
+        total_branches += branch_count;
         let entry = json!({
             "repo_name": repo_name,
             "repo_id": row.get("repo_id").cloned().unwrap_or(JsonValue::Null),
             "default_line": row.get("default_line").cloned().unwrap_or(JsonValue::Null),
             "created_at": row.get("created_at").cloned().unwrap_or(JsonValue::Null),
             "updated_at": row.get("updated_at").cloned().unwrap_or(JsonValue::Null),
-            "line_count": line_count,
+            "line_count": branch_count,
         });
         update_latest_activity(&mut latest_activity, &entry, "repository", "repo_name");
         entries_by_name.insert(repo_name, entry.clone());
@@ -57,7 +57,7 @@ pub fn repository_index_read_model(input: &RepositoryIndexInput) -> Result<JsonV
 
     Ok(json!({
         "count": entries.len(),
-        "total_lines": total_lines,
+        "total_lines": total_branches,
         "repositories": entries,
         "groups": groups,
         "group_count": groups.len(),

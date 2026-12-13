@@ -49,7 +49,7 @@ fn external_update_options_from_args(
     crate::binding_external::public_external_update_options(
         &crate::binding_external::ExternalUpdateRequest {
             name: args.name.clone(),
-            snapshot: args.snapshot.clone(),
+            snapshot: args.commit.clone(),
             latest: args.latest,
             locked: args.locked,
             validate: args.validate,

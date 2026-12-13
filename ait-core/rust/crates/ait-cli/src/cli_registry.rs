@@ -7,7 +7,7 @@ use crate::cli_result::CliCommandId;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExitPolicy {
     NativeResult,
-    SnapshotQuery,
+    CommitQuery,
     PlanSync,
     ConfigSet,
     TaskFinish,
@@ -20,10 +20,14 @@ pub enum ExitPolicy {
     ForwardChild,
 }
 impl ExitPolicy {
+    /// Retained public Rust spelling; metadata keeps its existing policy tag.
+    #[allow(non_upper_case_globals)]
+    pub const SnapshotQuery: Self = Self::CommitQuery;
+
     pub fn id(self) -> &'static str {
         match self {
             Self::NativeResult => "native_result",
-            Self::SnapshotQuery => "snapshot_query",
+            Self::CommitQuery => "snapshot_query",
             Self::PlanSync => "plan_sync",
             Self::ConfigSet => "config_saved_then_bootstrap",
             Self::TaskFinish => "task_finish_closeout_hooks",
@@ -37,7 +41,7 @@ impl ExitPolicy {
         }
     }
     pub fn error_exit(self) -> u8 {
-        if self == Self::SnapshotQuery {
+        if self == Self::CommitQuery {
             2
         } else {
             crate::render::DOMAIN_ERROR_EXIT_CODE
@@ -604,7 +608,7 @@ pub static COMMANDS: &[CommandDescriptor] = &[
     CommandDescriptor {
         id: CliCommandId::CommitAncestry,
         native_producer: "snapshots::snapshot_ancestry",
-        policy: ExitPolicy::SnapshotQuery,
+        policy: ExitPolicy::CommitQuery,
     },
     CommandDescriptor {
         id: CliCommandId::CommitCreate,
@@ -619,7 +623,7 @@ pub static COMMANDS: &[CommandDescriptor] = &[
     CommandDescriptor {
         id: CliCommandId::CommitIsAncestor,
         native_producer: "snapshots::snapshot_is_ancestor",
-        policy: ExitPolicy::SnapshotQuery,
+        policy: ExitPolicy::CommitQuery,
     },
     CommandDescriptor {
         id: CliCommandId::CommitList,
@@ -629,7 +633,7 @@ pub static COMMANDS: &[CommandDescriptor] = &[
     CommandDescriptor {
         id: CliCommandId::CommitMergeBase,
         native_producer: "snapshots::snapshot_merge_base",
-        policy: ExitPolicy::SnapshotQuery,
+        policy: ExitPolicy::CommitQuery,
     },
     CommandDescriptor {
         id: CliCommandId::CommitReplay,

@@ -1,6 +1,6 @@
 pub use crate::object_diff::{
-    artifact_blob_id, diff_snapshot_manifests, snapshot_diff_from_manifests,
-    DEFAULT_SNAPSHOT_DIFF_MAX_BYTES,
+    artifact_blob_id, diff_commit_manifests, snapshot_diff_from_manifests,
+    DEFAULT_COMMIT_DIFF_MAX_BYTES,
 };
 pub use crate::plan_artifact_matching::{
     artifact_candidates_open, index_plans_by_artifact_identity, index_plans_by_artifact_path,

@@ -8,30 +8,30 @@ use crate::repository_pack_json::{
     ZstdPullManifestRequest,
 };
 pub use crate::task_workflow_remote_traits::{
-    TaskWorkflowActionMutationReceiptsBuilder, TaskWorkflowAtomicTaskLandSubmitter,
+    TaskWorkflowActionMutationReceiptsBuilder, TaskWorkflowAtomicTaskFinishSubmitter,
     TaskWorkflowAttestationReader, TaskWorkflowAttestationRemote, TaskWorkflowAttestationWriter,
-    TaskWorkflowChangeRemote, TaskWorkflowCloseoutRemote, TaskWorkflowHistoryPromotionPreparer,
+    TaskWorkflowBranchCloser, TaskWorkflowBranchDeleter, TaskWorkflowBranchHeadUpdater,
+    TaskWorkflowBranchLister, TaskWorkflowBranchReader, TaskWorkflowBranchRemote,
+    TaskWorkflowBranchRenamer, TaskWorkflowChangeRemote, TaskWorkflowCloseoutRemote,
+    TaskWorkflowCommitExistenceReader, TaskWorkflowCommitMetadataReader, TaskWorkflowCommitRemote,
+    TaskWorkflowFinishReader, TaskWorkflowFinishRemote, TaskWorkflowFinishRetryer,
+    TaskWorkflowFinishSubmitter, TaskWorkflowHistoryPromotionPreparer,
     TaskWorkflowHttpClientCloser, TaskWorkflowHttpClientConfig, TaskWorkflowHttpClientError,
     TaskWorkflowHttpClientInspector, TaskWorkflowHttpClientManager, TaskWorkflowHttpClientRemote,
-    TaskWorkflowHttpClientResult, TaskWorkflowHttpClientStats, TaskWorkflowLandReader,
-    TaskWorkflowLandRemote, TaskWorkflowLandRetryer, TaskWorkflowLandSubmitter,
-    TaskWorkflowLineCloser, TaskWorkflowLineDeleter, TaskWorkflowLineHeadUpdater,
-    TaskWorkflowLineLister, TaskWorkflowLineReader, TaskWorkflowLineRemote,
-    TaskWorkflowLineRenamer, TaskWorkflowLineagePayloadBuilder, TaskWorkflowMutationReceiptBuilder,
-    TaskWorkflowMutationReceiptRemote, TaskWorkflowPatchsetCiRemote, TaskWorkflowPatchsetCiRunner,
-    TaskWorkflowPatchsetCiStatusReader, TaskWorkflowPatchsetLister, TaskWorkflowPatchsetPublisher,
-    TaskWorkflowPatchsetReader, TaskWorkflowPatchsetRemote, TaskWorkflowPatchsetSelector,
-    TaskWorkflowPolicyEvaluator, TaskWorkflowPolicyReader, TaskWorkflowPolicyRemote,
-    TaskWorkflowPolicyWaiverCreator, TaskWorkflowQueueRemote, TaskWorkflowQueueSummaryBundleReader,
-    TaskWorkflowRemoteChangeCloser, TaskWorkflowRemoteChangeCreator,
-    TaskWorkflowRemoteChangeDetailReader, TaskWorkflowRemoteChangeLister,
-    TaskWorkflowRemoteChangeReader, TaskWorkflowRemoteTaskAuditReader,
-    TaskWorkflowRemoteTaskCloser, TaskWorkflowRemoteTaskCreator, TaskWorkflowRemoteTaskLister,
-    TaskWorkflowRemoteTaskReader, TaskWorkflowRepoJobLister, TaskWorkflowRepositoryEnsurer,
-    TaskWorkflowRepositoryReader, TaskWorkflowRepositoryRemote, TaskWorkflowReviewLister,
-    TaskWorkflowReviewRecorder, TaskWorkflowReviewRemote, TaskWorkflowReviewRequester,
-    TaskWorkflowReviewerInboxReader, TaskWorkflowSnapshotExistenceReader,
-    TaskWorkflowSnapshotMetadataReader, TaskWorkflowSnapshotRemote, TaskWorkflowTaskQueueReader,
+    TaskWorkflowHttpClientResult, TaskWorkflowHttpClientStats, TaskWorkflowLineagePayloadBuilder,
+    TaskWorkflowMutationReceiptBuilder, TaskWorkflowMutationReceiptRemote,
+    TaskWorkflowPatchsetCiRemote, TaskWorkflowPatchsetCiRunner, TaskWorkflowPatchsetCiStatusReader,
+    TaskWorkflowPatchsetLister, TaskWorkflowPatchsetPublisher, TaskWorkflowPatchsetReader,
+    TaskWorkflowPatchsetRemote, TaskWorkflowPatchsetSelector, TaskWorkflowPolicyEvaluator,
+    TaskWorkflowPolicyReader, TaskWorkflowPolicyRemote, TaskWorkflowPolicyWaiverCreator,
+    TaskWorkflowQueueRemote, TaskWorkflowQueueSummaryBundleReader, TaskWorkflowRemoteChangeCloser,
+    TaskWorkflowRemoteChangeCreator, TaskWorkflowRemoteChangeDetailReader,
+    TaskWorkflowRemoteChangeLister, TaskWorkflowRemoteChangeReader,
+    TaskWorkflowRemoteTaskAuditReader, TaskWorkflowRemoteTaskCloser, TaskWorkflowRemoteTaskCreator,
+    TaskWorkflowRemoteTaskLister, TaskWorkflowRemoteTaskReader, TaskWorkflowRepoJobLister,
+    TaskWorkflowRepositoryEnsurer, TaskWorkflowRepositoryReader, TaskWorkflowRepositoryRemote,
+    TaskWorkflowReviewLister, TaskWorkflowReviewRecorder, TaskWorkflowReviewRemote,
+    TaskWorkflowReviewRequester, TaskWorkflowReviewerInboxReader, TaskWorkflowTaskQueueReader,
     TaskWorkflowTaskRecordRemote, TaskWorkflowTaskRemote, TaskWorkflowZstdPackReader,
     TaskWorkflowZstdPackUploader,
 };
@@ -42,6 +42,20 @@ mod task_remote;
 
 pub use self::closeout_remote::HttpWorkflowCloseoutRemote;
 pub use self::task_remote::HttpTaskRemote;
+
+// Existing Rust imports remain aliases of the canonical traits and operations.
+pub use self::close_branch_with_task_workflow_task_remote as close_line_with_task_workflow_task_remote;
+pub use self::get_branch_with_task_workflow_task_remote as get_line_with_task_workflow_task_remote;
+pub use self::get_remote_commit_with_task_workflow_task_remote as get_remote_snapshot_with_task_workflow_task_remote;
+pub use self::get_remote_commits_existence_with_task_workflow_task_remote as get_remote_snapshots_existence_with_task_workflow_task_remote;
+pub use self::list_branches_with_task_workflow_task_remote as list_lines_with_task_workflow_task_remote;
+pub use self::update_remote_branch_with_task_workflow_task_remote as update_remote_line_with_task_workflow_task_remote;
+pub use crate::task_workflow_remote_traits::{
+    TaskWorkflowLineCloser, TaskWorkflowLineDeleter, TaskWorkflowLineHeadUpdater,
+    TaskWorkflowLineLister, TaskWorkflowLineReader, TaskWorkflowLineRemote,
+    TaskWorkflowLineRenamer, TaskWorkflowSnapshotExistenceReader,
+    TaskWorkflowSnapshotMetadataReader, TaskWorkflowSnapshotRemote,
+};
 
 pub struct TaskWorkflowHttpJson<S> {
     store: S,
@@ -122,14 +136,14 @@ where
 pub fn ensure_repository_with_task_workflow_task_remote<R>(
     remote: &mut R,
     repo_name: &str,
-    default_line: &str,
+    default_branch: &str,
     policy: Option<&Value>,
     id_namespace_prefix: Option<&str>,
 ) -> TaskWorkflowHttpClientResult<Value>
 where
     R: TaskWorkflowRepositoryEnsurer + ?Sized,
 {
-    remote.ensure_repository(repo_name, default_line, policy, id_namespace_prefix)
+    remote.ensure_repository(repo_name, default_branch, policy, id_namespace_prefix)
 }
 
 pub fn get_repository_with_task_workflow_task_remote<R>(
@@ -144,34 +158,34 @@ where
 
 pub fn change_lineage_payload_with_task_workflow_task_remote<R>(
     remote: &R,
-    base_line: &str,
-    line_row: Option<&Value>,
+    base_branch: &str,
+    branch_row: Option<&Value>,
 ) -> Result<Value, String>
 where
     R: TaskWorkflowLineagePayloadBuilder + ?Sized,
 {
-    remote.change_lineage_payload(base_line, line_row)
+    remote.change_lineage_payload(base_branch, branch_row)
 }
 
-pub fn get_line_with_task_workflow_task_remote<R>(
+pub fn get_branch_with_task_workflow_task_remote<R>(
     remote: &mut R,
     repo_name: &str,
-    line_name: &str,
+    branch_name: &str,
 ) -> TaskWorkflowHttpClientResult<Value>
 where
-    R: TaskWorkflowLineReader + ?Sized,
+    R: TaskWorkflowBranchReader + ?Sized,
 {
-    remote.get_line(repo_name, line_name)
+    remote.get_branch(repo_name, branch_name)
 }
 
-pub fn list_lines_with_task_workflow_task_remote<R>(
+pub fn list_branches_with_task_workflow_task_remote<R>(
     remote: &mut R,
     repo_name: &str,
 ) -> TaskWorkflowHttpClientResult<Vec<Value>>
 where
-    R: TaskWorkflowLineLister + ?Sized,
+    R: TaskWorkflowBranchLister + ?Sized,
 {
-    remote.list_lines(repo_name)
+    remote.list_branches(repo_name)
 }
 
 pub fn get_task_with_task_workflow_task_remote<R>(
@@ -199,12 +213,12 @@ pub fn read_task_audit_with_task_workflow_task_remote<R>(
     remote: &mut R,
     repo_name: &str,
     task_id: &str,
-    target_line: &str,
+    target_branch: &str,
 ) -> TaskWorkflowHttpClientResult<Value>
 where
     R: TaskWorkflowRemoteTaskAuditReader + ?Sized,
 {
-    remote.read_task_audit(repo_name, task_id, target_line)
+    remote.read_task_audit(repo_name, task_id, target_branch)
 }
 
 pub fn read_task_queue_with_task_workflow_task_remote<R>(
@@ -270,10 +284,10 @@ pub fn create_change_with_task_workflow_task_remote<R>(
     repo_name: &str,
     task_id: &str,
     title: &str,
-    base_line: &str,
+    base_branch: &str,
     change_id: Option<&str>,
-    fork_snapshot_id: Option<&str>,
-    forked_from_line: Option<&str>,
+    fork_commit_id: Option<&str>,
+    forked_from_branch: Option<&str>,
 ) -> TaskWorkflowHttpClientResult<Value>
 where
     R: TaskWorkflowRemoteChangeCreator + ?Sized,
@@ -282,10 +296,10 @@ where
         repo_name,
         task_id,
         title,
-        base_line,
+        base_branch,
         change_id,
-        fork_snapshot_id,
-        forked_from_line,
+        fork_commit_id,
+        forked_from_branch,
     )
 }
 
@@ -333,34 +347,34 @@ where
     remote.close_change(change_ref, status, repo_name)
 }
 
-pub fn update_remote_line_with_task_workflow_task_remote<R>(
+pub fn update_remote_branch_with_task_workflow_task_remote<R>(
     remote: &mut R,
     repo_name: &str,
-    line_name: &str,
-    head_snapshot_id: Option<&str>,
-    expected_head_snapshot_id: Option<&str>,
+    branch_name: &str,
+    head_commit_id: Option<&str>,
+    expected_head_commit_id: Option<&str>,
 ) -> TaskWorkflowHttpClientResult<Value>
 where
-    R: TaskWorkflowLineHeadUpdater + ?Sized,
+    R: TaskWorkflowBranchHeadUpdater + ?Sized,
 {
-    remote.update_remote_line(
+    remote.update_remote_branch(
         repo_name,
-        line_name,
-        head_snapshot_id,
-        expected_head_snapshot_id,
+        branch_name,
+        head_commit_id,
+        expected_head_commit_id,
     )
 }
 
-pub fn close_line_with_task_workflow_task_remote<R>(
+pub fn close_branch_with_task_workflow_task_remote<R>(
     remote: &mut R,
     repo_name: &str,
-    line_name: &str,
+    branch_name: &str,
     status: &str,
 ) -> TaskWorkflowHttpClientResult<Value>
 where
-    R: TaskWorkflowLineCloser + ?Sized,
+    R: TaskWorkflowBranchCloser + ?Sized,
 {
-    remote.close_line(repo_name, line_name, status)
+    remote.close_branch(repo_name, branch_name, status)
 }
 
 pub fn plan_remote_zstd_bulk_with_task_workflow_task_remote<R>(
@@ -409,28 +423,28 @@ where
     remote.commit_remote_zstd_bulk(repo_name, request)
 }
 
-pub fn get_remote_snapshot_with_task_workflow_task_remote<R>(
+pub fn get_remote_commit_with_task_workflow_task_remote<R>(
     remote: &mut R,
     repo_name: &str,
-    snapshot_id: &str,
+    commit_id: &str,
     include_content: bool,
     path: Option<&str>,
 ) -> TaskWorkflowHttpClientResult<Value>
 where
-    R: TaskWorkflowSnapshotMetadataReader + ?Sized,
+    R: TaskWorkflowCommitMetadataReader + ?Sized,
 {
-    remote.get_remote_snapshot(repo_name, snapshot_id, include_content, path)
+    remote.get_remote_commit(repo_name, commit_id, include_content, path)
 }
 
 pub fn get_remote_zstd_import_manifest_with_task_workflow_task_remote<R>(
     remote: &mut R,
     repo_name: &str,
-    snapshot_id: &str,
+    commit_id: &str,
 ) -> TaskWorkflowHttpClientResult<ZstdImportManifestPayload>
 where
     R: TaskWorkflowZstdPackReader + ?Sized,
 {
-    remote.get_remote_zstd_import_manifest(repo_name, snapshot_id)
+    remote.get_remote_zstd_import_manifest(repo_name, commit_id)
 }
 
 pub fn get_remote_zstd_pull_manifest_with_task_workflow_task_remote<R>(
@@ -466,15 +480,15 @@ where
     remote.get_remote_zstd_tree_pack(repo_name, pack_id)
 }
 
-pub fn get_remote_snapshots_existence_with_task_workflow_task_remote<R>(
+pub fn get_remote_commits_existence_with_task_workflow_task_remote<R>(
     remote: &mut R,
     repo_name: &str,
-    snapshot_ids: &[String],
+    commit_ids: &[String],
 ) -> TaskWorkflowHttpClientResult<Value>
 where
-    R: TaskWorkflowSnapshotExistenceReader + ?Sized,
+    R: TaskWorkflowCommitExistenceReader + ?Sized,
 {
-    remote.get_remote_snapshots_existence(repo_name, snapshot_ids)
+    remote.get_remote_commits_existence(repo_name, commit_ids)
 }
 
 pub fn inspect_client_with_task_workflow_closeout_remote<R>(
@@ -558,8 +572,8 @@ where
 pub fn publish_patchset_with_task_workflow_closeout_remote<R>(
     remote: &mut R,
     change_id: &str,
-    base_snapshot_id: &str,
-    revision_snapshot_id: &str,
+    base_commit_id: &str,
+    revision_commit_id: &str,
     summary: &str,
     author_mode: &str,
     repo_name: Option<&str>,
@@ -570,8 +584,8 @@ where
 {
     remote.publish_patchset(
         change_id,
-        base_snapshot_id,
-        revision_snapshot_id,
+        base_commit_id,
+        revision_commit_id,
         summary,
         author_mode,
         repo_name,
@@ -781,61 +795,61 @@ where
     )
 }
 
-pub fn submit_land_with_task_workflow_closeout_remote<R>(
+pub fn submit_finish_with_task_workflow_closeout_remote<R>(
     remote: &mut R,
     change_id: &str,
     patchset_id: Option<&str>,
-    target_line: &str,
+    target_branch: &str,
     mode: &str,
     repo_name: Option<&str>,
 ) -> TaskWorkflowHttpClientResult<Value>
 where
-    R: TaskWorkflowLandSubmitter + ?Sized,
+    R: TaskWorkflowFinishSubmitter + ?Sized,
 {
-    remote.submit_land(change_id, patchset_id, target_line, mode, repo_name)
+    remote.submit_finish(change_id, patchset_id, target_branch, mode, repo_name)
 }
 
-pub fn submit_task_land_with_task_workflow_closeout_remote<R>(
+pub fn submit_task_finish_with_task_workflow_closeout_remote<R>(
     remote: &mut R,
     task_or_change_ref: &str,
-    target_line: Option<&str>,
+    target_branch: Option<&str>,
     mode: &str,
     idempotency_key: &str,
     repo_name: Option<&str>,
 ) -> TaskWorkflowHttpClientResult<Value>
 where
-    R: TaskWorkflowAtomicTaskLandSubmitter + ?Sized,
+    R: TaskWorkflowAtomicTaskFinishSubmitter + ?Sized,
 {
-    remote.submit_task_land(
+    remote.submit_task_finish(
         task_or_change_ref,
-        target_line,
+        target_branch,
         mode,
         idempotency_key,
         repo_name,
     )
 }
 
-pub fn get_land_with_task_workflow_closeout_remote<R>(
+pub fn get_finish_with_task_workflow_closeout_remote<R>(
     remote: &mut R,
     submission_id: &str,
     repo_name: Option<&str>,
 ) -> TaskWorkflowHttpClientResult<Value>
 where
-    R: TaskWorkflowLandReader + ?Sized,
+    R: TaskWorkflowFinishReader + ?Sized,
 {
-    remote.get_land(submission_id, repo_name)
+    remote.get_finish(submission_id, repo_name)
 }
 
-pub fn retry_land_with_task_workflow_closeout_remote<R>(
+pub fn retry_finish_with_task_workflow_closeout_remote<R>(
     remote: &mut R,
     submission_id: &str,
     reason: Option<&str>,
     repo_name: Option<&str>,
 ) -> TaskWorkflowHttpClientResult<Value>
 where
-    R: TaskWorkflowLandRetryer + ?Sized,
+    R: TaskWorkflowFinishRetryer + ?Sized,
 {
-    remote.retry_land(submission_id, reason, repo_name)
+    remote.retry_finish(submission_id, reason, repo_name)
 }
 
 pub fn close_task_with_task_workflow_closeout_remote<R>(
@@ -852,3 +866,9 @@ where
 
 #[cfg(test)]
 mod tests;
+
+// Released Rust names delegate to the same Finish operation.
+pub use get_finish_with_task_workflow_closeout_remote as get_land_with_task_workflow_closeout_remote;
+pub use retry_finish_with_task_workflow_closeout_remote as retry_land_with_task_workflow_closeout_remote;
+pub use submit_finish_with_task_workflow_closeout_remote as submit_land_with_task_workflow_closeout_remote;
+pub use submit_task_finish_with_task_workflow_closeout_remote as submit_task_land_with_task_workflow_closeout_remote;

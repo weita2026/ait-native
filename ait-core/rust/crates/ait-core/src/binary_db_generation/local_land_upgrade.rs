@@ -781,7 +781,7 @@ mod tests {
     fn actual_source_metadata_runtime_admission_and_reopen() {
         use crate::change_store::ChangeStore;
         use crate::content_binary_db::{BinaryDbSnapshotReader, LocalContentBinaryDb};
-        use crate::object_diff_ports::SnapshotReader;
+        use crate::object_diff_ports::CommitReader;
         use crate::task_store::TaskStore;
         let source = PathBuf::from(
             std::env::var_os("AIT_TEST_LEGACY_METADATA_SOURCE")

@@ -68,9 +68,9 @@ async fn summary_content_http_rejects_json_before_domain_effects() {
         assert!(result.to_string().contains("Patchset summary"), "{result}");
         assert_eq!(affected_bytes(&state), before);
     }
-    let (_, result) = call(&app, "POST", &path, Some(json!({"actor_key_index":0,"base_snapshot_id":"SNP-00000000FFFF","revision_snapshot_id":"SNP-00000000FFFE","summary":"  Original 原始描述\n","author_mode":"ai_with_human_review"}))).await;
+    let (_, result) = call(&app, "POST", &path, Some(json!({"actor_key_index":0,"base_snapshot_id":"SNP-00000000FFFF","revision_snapshot_id":"SNP-00000000FFFE","summary":include_str!("fixtures/unicode/original-description.txt"),"author_mode":"ai_with_human_review"}))).await;
     assert!(
-        result.to_string().contains("Unknown base Snapshot"),
+        result.to_string().contains("Unknown base Commit"),
         "{result}"
     );
     assert_eq!(affected_bytes(&state), before);
@@ -308,7 +308,7 @@ async fn actual_actor_workflow_cli_capture_guarded_finish_replay_and_reopen() {
 }
 
 async fn actor_workflow_cli_pair(guarded_api_first: bool) {
-    use super::snapshot_capture::CaptureCli;
+    use super::commit_capture::CaptureCli;
     use crate::binary_runtime::RoutedBinaryWorkflowStore;
     use std::sync::Mutex;
     let directory = TestDirectory::new("actor-finish-paired");
@@ -447,7 +447,7 @@ async fn actor_workflow_cli_pair(guarded_api_first: bool) {
             "--full",
         ],
     );
-    let snapshot_id = captured["snapshot_id"].as_str().unwrap();
+    let commit_id = captured["snapshot_id"].as_str().unwrap();
     let patchset = cli.json(
         &edit,
         &[
@@ -505,7 +505,7 @@ async fn actor_workflow_cli_pair(guarded_api_first: bool) {
     let guarded_request = json!({"actor_key_index":2,"contract":"task-land-atomic-guarded/v2",
         "idempotency_key":"actor-paired-guarded-finish","task_or_change_ref":task,"target_line":"main","mode":"direct",
         "expected_identity":{"repository_index":index,"patchset_id":patchset_id,
-            "base_snapshot_id":patchset["base_snapshot_id"],"revision_snapshot_id":snapshot_id}});
+            "base_snapshot_id":patchset["base_snapshot_id"],"revision_snapshot_id":commit_id}});
     if guarded_api_first {
         let (status, accepted) = call(
             &router,
@@ -525,13 +525,13 @@ async fn actor_workflow_cli_pair(guarded_api_first: bool) {
     );
     let task_path = format!("{base}/tasks/{task}");
     let (_, finished) = call(&router, "GET", &task_path, None).await;
-    let land = finished["successful_land"].clone();
+    let finish = finished["successful_land"].clone();
     assert_eq!(finished["actor_key_index"], 2);
-    assert_eq!(land["actor_key_index"], 2);
+    assert_eq!(finish["actor_key_index"], 2);
     let (_, snapshot) = call(
         &router,
         "GET",
-        &format!("{base}/snapshots/{snapshot_id}"),
+        &format!("{base}/snapshots/{commit_id}"),
         None,
     )
     .await;
@@ -554,7 +554,7 @@ async fn actor_workflow_cli_pair(guarded_api_first: bool) {
         call(&router, "POST", &format!("{base}/task-land"), Some(replay)).await;
     assert!(status.is_success(), "{replayed}");
     assert_eq!(replayed["replayed"], true);
-    assert_eq!(replayed["land"], land);
+    assert_eq!(replayed["land"], finish);
     let (_, db) = state.operational_binary.repository_db(index).unwrap();
     assert_eq!(
         fs::read(
@@ -588,7 +588,7 @@ async fn actor_workflow_cli_pair(guarded_api_first: bool) {
     let (_, snapshot) = call(
         &router,
         "GET",
-        &format!("{base}/snapshots/{snapshot_id}"),
+        &format!("{base}/snapshots/{commit_id}"),
         None,
     )
     .await;

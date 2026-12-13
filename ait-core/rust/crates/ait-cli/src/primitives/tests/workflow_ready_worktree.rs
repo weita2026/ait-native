@@ -51,7 +51,7 @@ fn remote_worktree_retarget_uses_authoritative_change_without_local_change_recor
 }
 
 #[test]
-fn workflow_land_action_rejects_every_ready_preparation_action() {
+fn workflow_task_finish_action_rejects_every_ready_preparation_action() {
     let repo_tmp = tempdir().expect("repo tempdir");
     init_repo(&InitRequest {
         root: repo_tmp.path().to_path_buf(),
@@ -73,8 +73,9 @@ fn workflow_land_action_rejects_every_ready_preparation_action() {
         "record_attestation",
         "run_patchset_ci",
     ] {
-        let result = workflow_land_apply_action(&repo, code, &state, "RC-1", None, None, None)
-            .expect("land preparation action should stop without mutation");
+        let result =
+            workflow_task_finish_apply_action(&repo, code, &state, "RC-1", None, None, None)
+                .expect("land preparation action should stop without mutation");
         let reason = result["stopped_reason"].as_str().expect("stopped reason");
         assert!(reason.contains("does not"), "{code}: {reason}");
     }
@@ -173,7 +174,8 @@ fn spawn_wait_hint_history_remote() -> (String, thread::JoinHandle<()>) {
     let server = Server::from_listener(listener, None).expect("remote server");
     let handle = thread::spawn(move || {
         for _ in 0..2 {
-            let Ok(Some(request)) = server.recv_timeout(Duration::from_secs(2)) else {
+            let Ok(Some(request)) = crate::test_http::recv_timeout(&server, Duration::from_secs(2))
+            else {
                 break;
             };
             let method = request.method().as_str().to_string();
@@ -236,7 +238,9 @@ fn spawn_workflow_ready_run_ci_remote(
     let bodies_for_thread = Arc::clone(&bodies);
     let handle = thread::spawn(move || {
         for _ in 0..2 {
-            let Ok(Some(mut request)) = server.recv_timeout(Duration::from_secs(2)) else {
+            let Ok(Some(mut request)) =
+                crate::test_http::recv_timeout(&server, Duration::from_secs(2))
+            else {
                 break;
             };
             let method = request.method().as_str().to_string();
@@ -342,7 +346,9 @@ fn spawn_workflow_ready_attestation_remote(
     let log = Arc::clone(&bodies);
     let handle = thread::spawn(move || {
         for _ in 0..100 {
-            let Some(mut request) = server.recv_timeout(Duration::from_millis(300)).unwrap() else {
+            let Some(mut request) =
+                crate::test_http::recv_timeout(&server, Duration::from_millis(300)).unwrap()
+            else {
                 break;
             };
             let method = request.method().as_str().to_string();
@@ -405,7 +411,9 @@ fn spawn_workflow_ready_done_remote(
     let revision = revision.to_string();
     let handle = thread::spawn(move || {
         for _ in 0..32 {
-            let Some(request) = server.recv_timeout(Duration::from_millis(300)).unwrap() else {
+            let Some(request) =
+                crate::test_http::recv_timeout(&server, Duration::from_millis(300)).unwrap()
+            else {
                 break;
             };
             let method = request.method().as_str().to_string();
@@ -473,7 +481,7 @@ fn workflow_ready_apply_resumes_done_authoritative_state() {
     fs::write(repo_root.join("ready.txt"), "done").expect("ready file");
     let snapshot_repo = RepoRuntime::discover_from_path(repo_root).expect("snapshot repo runtime");
     let revision_snapshot =
-        snapshot_create_in_current_workspace(&snapshot_repo, Some("ready revision"))
+        commit_create_in_current_workspace(&snapshot_repo, Some("ready revision"))
             .expect("create ready revision snapshot");
     let revision_snapshot_id =
         required_string_field(&revision_snapshot, "snapshot_id").expect("revision snapshot id");

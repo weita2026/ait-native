@@ -64,6 +64,7 @@ ln -s "$external_core" .ait-external/ait-core
 package_version=$(node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync("package.json", "utf8")).version)')
 node scripts/native-build.mjs verify-source
 node scripts/sync-manifests.mjs --check
+node scripts/generate-cli-frontend.mjs --check
 bash ci/generate_notice.sh --check
 npm run native:build
 npm test

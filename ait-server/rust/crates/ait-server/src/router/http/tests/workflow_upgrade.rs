@@ -225,9 +225,9 @@ fn admitted_retained_fixture(
     );
     let lines = ServerBinaryDbLineStore::<_, 1>::new(db.clone());
     let line = lines.create_line("main", 0, 1).unwrap();
-    let snapshots = ServerBinaryDbSnapshotStore::<_, 1>::new(db.clone());
+    let commits = ServerBinaryDbSnapshotStore::<_, 1>::new(db.clone());
     for (id, parent, time) in [("SNP-0000000000A1", 0, 1), ("SNP-0000000000A2", 1, 2)] {
-        snapshots
+        commits
             .append_snapshot(
                 id,
                 ServerBinarySnapshotRecord {
@@ -555,7 +555,7 @@ async fn actual_cli_inspects_converted_terminal_c01_by_exact_remote_task_identit
             .await
             .unwrap();
     });
-    let cli = super::snapshot_capture::CaptureCli {
+    let cli = super::commit_capture::CaptureCli {
         executable: PathBuf::from(
             env::var_os("AIT_CAPTURE_TEST_CLI").expect("set exact companion CLI executable"),
         ),

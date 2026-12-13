@@ -7,10 +7,17 @@ use crate::post_finish_hooks::{
     PRE_FINISH_HOOKS_PAYLOAD_KEY,
 };
 use crate::primitives::*;
+use crate::primitives::{
+    commit_create_for_reference,
+    parse_commit_authoring_reference as parse_native_commit_authoring_reference,
+    resolve_task_admission_target_branch, resume_remote_commit_capture,
+};
 use crate::runner_hint::attach_runner_hint_best_effort;
 use crate::runtime::RepoRuntime;
+use crate::tag_surface::resolve_snapshot_ref as resolve_commit_ref;
 use crate::workspace_lock::run_locked_workspace_command;
 use ait_core::json_support::{json, JsonValue};
+use ait_core::object_diff::DEFAULT_COMMIT_DIFF_MAX_BYTES;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, Default)]
@@ -156,26 +163,26 @@ pub struct PlanScope {
     pub remote_name: Option<String>,
 }
 
-pub fn line_inventory(
+pub fn branch_inventory(
     repo: &RepoRuntime,
     include_all: bool,
     archived: bool,
     remote_name: Option<&str>,
 ) -> Result<JsonValue, String> {
-    let current_line = repo.current_line_name()?;
-    let payload = line_list(repo, include_all, archived, remote_name)?;
-    Ok(json!({"payload": payload, "current_line": current_line}))
+    let current_branch = repo.current_line_name()?;
+    let payload = branch_list(repo, include_all, archived, remote_name)?;
+    Ok(json!({"payload": payload, "current_line": current_branch}))
 }
 
-pub fn show_line(
+pub fn show_branch(
     repo: &RepoRuntime,
     name: Option<&str>,
     remote_name: Option<&str>,
 ) -> Result<JsonValue, String> {
     if remote_name.is_some() {
-        line_show_remote(repo, name, remote_name)
+        branch_show_remote(repo, name, remote_name)
     } else {
-        line_show(repo, name)
+        branch_show(repo, name)
     }
 }
 
@@ -257,14 +264,14 @@ pub struct TaskStartRequest {
 }
 
 #[derive(Clone, Debug)]
-pub struct SnapshotCaptureRequest {
+pub struct CommitCaptureRequest {
     pub reference: String,
     pub message: Option<String>,
-    pub resume_snapshot_id: Option<String>,
+    pub resume_commit_id: Option<String>,
 }
 
 #[derive(Clone, Debug)]
-pub struct SnapshotAncestryRequest {
+pub struct CommitAncestryRequest {
     pub selector: String,
     pub descendants: bool,
     pub first_parent: bool,
@@ -272,13 +279,13 @@ pub struct SnapshotAncestryRequest {
     pub limit: usize,
 }
 
-pub fn inspect_snapshot(
+pub fn inspect_commit(
     repo: &RepoRuntime,
     selector: &str,
     include_delta: bool,
 ) -> Result<JsonValue, String> {
-    let snapshot_id = crate::tag_surface::resolve_snapshot_ref(repo, selector)?;
-    let payload = snapshot_show(repo, &snapshot_id)?;
+    let commit_id = resolve_commit_ref(repo, selector)?;
+    let payload = commit_show(repo, &commit_id)?;
     let parent = payload
         .get("parent_snapshot_id")
         .and_then(JsonValue::as_str)
@@ -286,12 +293,12 @@ pub fn inspect_snapshot(
     let delta = if include_delta {
         parent
             .map(|parent| {
-                snapshot_diff(
+                commit_diff(
                     repo,
                     parent,
-                    &snapshot_id,
+                    &commit_id,
                     false,
-                    ait_core::object_diff::DEFAULT_SNAPSHOT_DIFF_MAX_BYTES,
+                    DEFAULT_COMMIT_DIFF_MAX_BYTES,
                 )
             })
             .transpose()?
@@ -301,22 +308,22 @@ pub fn inspect_snapshot(
     Ok(json!({"payload": payload, "delta": delta}))
 }
 
-pub fn query_snapshot_ancestry(
+pub fn query_commit_ancestry(
     repo: &RepoRuntime,
-    request: &SnapshotAncestryRequest,
+    request: &CommitAncestryRequest,
 ) -> Result<JsonValue, String> {
     if request.max_depth == 0 || request.limit == 0 {
         return Err("Commit ancestry max_depth and limit must be positive.".into());
     }
-    let snapshot = crate::tag_surface::resolve_snapshot_ref(repo, &request.selector)?;
+    let commit = resolve_commit_ref(repo, &request.selector)?;
     let direction = if request.descendants {
-        SnapshotAncestryDirection::Descendants
+        CommitAncestryDirection::Descendants
     } else {
-        SnapshotAncestryDirection::Ancestors
+        CommitAncestryDirection::Ancestors
     };
-    snapshot_ancestry(
+    commit_ancestry(
         repo,
-        &snapshot,
+        &commit,
         direction,
         request.first_parent,
         request.max_depth,
@@ -324,70 +331,70 @@ pub fn query_snapshot_ancestry(
     )
 }
 
-pub fn diff_snapshot_selectors(
+pub fn diff_commit_selectors(
     repo: &RepoRuntime,
     older: &str,
     newer: &str,
     include_text: bool,
     max_bytes: usize,
 ) -> Result<JsonValue, String> {
-    let older = crate::tag_surface::resolve_snapshot_ref(repo, older)?;
-    let newer = crate::tag_surface::resolve_snapshot_ref(repo, newer)?;
-    snapshot_diff(repo, &older, &newer, include_text, max_bytes)
+    let older = resolve_commit_ref(repo, older)?;
+    let newer = resolve_commit_ref(repo, newer)?;
+    commit_diff(repo, &older, &newer, include_text, max_bytes)
 }
 
-pub fn revert_snapshot_selector(
+pub fn revert_commit_selector(
     repo: &RepoRuntime,
     selector: &str,
     force: bool,
     dry_run: bool,
 ) -> Result<JsonValue, String> {
-    let snapshot = crate::tag_surface::resolve_snapshot_ref(repo, selector)?;
-    run_locked_workspace_command(repo, "ait-cli snapshot revert", || {
-        snapshot_revert(repo, &snapshot, force, dry_run)
+    let commit = resolve_commit_ref(repo, selector)?;
+    run_locked_workspace_command(repo, "ait-cli commit revert", || {
+        commit_revert(repo, &commit, force, dry_run)
     })
 }
 
-pub fn replay_snapshot_selector(
+pub fn replay_commit_selector(
     repo: &RepoRuntime,
     selector: &str,
-    onto: Option<&str>,
+    onto_branch: Option<&str>,
     force: bool,
     dry_run: bool,
 ) -> Result<JsonValue, String> {
-    let snapshot = crate::tag_surface::resolve_snapshot_ref(repo, selector)?;
-    run_locked_workspace_command(repo, "ait-cli snapshot replay", || {
-        let onto = match onto {
-            Some(line) => line.to_string(),
+    let commit = resolve_commit_ref(repo, selector)?;
+    run_locked_workspace_command(repo, "ait-cli commit replay", || {
+        let onto_branch = match onto_branch {
+            Some(branch) => branch.to_string(),
             None => repo.current_line_name()?,
         };
-        snapshot_replay(repo, &snapshot, &onto, force, dry_run)
+        commit_replay(repo, &commit, &onto_branch, force, dry_run)
     })
 }
 
-pub fn query_snapshot_is_ancestor(
+pub fn query_commit_is_ancestor(
     repo: &RepoRuntime,
     older: &str,
     newer: &str,
 ) -> Result<WorkflowOperationResult, String> {
-    let older = crate::tag_surface::resolve_snapshot_ref(repo, older)?;
-    let newer = crate::tag_surface::resolve_snapshot_ref(repo, newer)?;
-    let (payload, found) = snapshot_is_ancestor_query(repo, &older, &newer)?;
+    let older = resolve_commit_ref(repo, older)?;
+    let newer = resolve_commit_ref(repo, newer)?;
+    let (payload, found) = commit_is_ancestor_query(repo, &older, &newer)?;
     Ok(WorkflowOperationResult {
         payload,
         exit_code: u8::from(!found),
     })
 }
 
-pub fn query_snapshot_merge_base(
+pub fn query_commit_merge_base(
     repo: &RepoRuntime,
     left: &str,
     right: &str,
     all: bool,
 ) -> Result<WorkflowOperationResult, String> {
-    let left = crate::tag_surface::resolve_snapshot_ref(repo, left)?;
-    let right = crate::tag_surface::resolve_snapshot_ref(repo, right)?;
-    let (payload, found) = snapshot_merge_base_query(repo, &left, &right, all)?;
+    let left = resolve_commit_ref(repo, left)?;
+    let right = resolve_commit_ref(repo, right)?;
+    let (payload, found) = commit_merge_base_query(repo, &left, &right, all)?;
     Ok(WorkflowOperationResult {
         payload,
         exit_code: u8::from(!found),
@@ -396,6 +403,51 @@ pub fn query_snapshot_merge_base(
 
 pub type TaskStartProgress<'a> = dyn FnMut(&JsonValue) -> Result<(), String> + 'a;
 
+#[derive(Clone, Debug, Default)]
+pub struct RepositoryPushRequest {
+    pub remote_name: Option<String>,
+    pub branch_name: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RepositoryPullRequest {
+    pub remote_name: Option<String>,
+    pub branch_name: Option<String>,
+    pub merge: bool,
+    pub restore: bool,
+    pub force: bool,
+}
+
+pub fn pull_repository_branch(
+    repo: &RepoRuntime,
+    request: &RepositoryPullRequest,
+) -> Result<JsonValue, String> {
+    run_locked_workspace_command(repo, "ait-cli pull", || {
+        pull(
+            repo,
+            request.remote_name.as_deref(),
+            request.branch_name.as_deref(),
+            request.merge,
+            request.restore,
+            request.force,
+        )
+    })
+}
+
+pub fn push_repository_branch(
+    repo: &RepoRuntime,
+    request: &RepositoryPushRequest,
+) -> Result<JsonValue, String> {
+    run_locked_workspace_command(repo, "ait-cli push", || {
+        push(
+            repo,
+            request.remote_name.as_deref(),
+            request.branch_name.as_deref(),
+        )
+    })
+}
+
+// Existing Rust callers retain their native request field names.
 #[derive(Clone, Debug, Default)]
 pub struct RemoteSyncRequest {
     pub remote_name: Option<String>,
@@ -412,29 +464,29 @@ pub struct PullRequest {
 }
 
 pub fn pull_repository(repo: &RepoRuntime, request: &PullRequest) -> Result<JsonValue, String> {
-    run_locked_workspace_command(repo, "ait-cli pull", || {
-        pull(
-            repo,
-            request.remote_name.as_deref(),
-            request.line_name.as_deref(),
-            request.merge,
-            request.restore,
-            request.force,
-        )
-    })
+    pull_repository_branch(
+        repo,
+        &RepositoryPullRequest {
+            remote_name: request.remote_name.clone(),
+            branch_name: request.line_name.clone(),
+            merge: request.merge,
+            restore: request.restore,
+            force: request.force,
+        },
+    )
 }
 
 pub fn push_repository(
     repo: &RepoRuntime,
     request: &RemoteSyncRequest,
 ) -> Result<JsonValue, String> {
-    run_locked_workspace_command(repo, "ait-cli push", || {
-        push(
-            repo,
-            request.remote_name.as_deref(),
-            request.line_name.as_deref(),
-        )
-    })
+    push_repository_branch(
+        repo,
+        &RepositoryPushRequest {
+            remote_name: request.remote_name.clone(),
+            branch_name: request.line_name.clone(),
+        },
+    )
 }
 
 pub fn save_stash(
@@ -502,7 +554,7 @@ pub(crate) fn start_task_with_target(
     let use_local = repo.task_uses_local_scope(request.local, request.remote_name.as_deref())?;
     run_locked_workspace_command(repo, "ait-cli task start", || {
         if target_branch.is_some() {
-            resolve_task_admission_target_line(repo, target_branch, use_local)?;
+            resolve_task_admission_target_branch(repo, target_branch, use_local)?;
         }
         let mut payload = if let Some(source) = request.source.as_deref() {
             task_start_from_with_target_and_edit_root_and_progress(
@@ -541,19 +593,19 @@ pub(crate) fn start_task_with_target(
     })
 }
 
-pub fn capture_snapshot(
+pub fn capture_commit(
     repo: &RepoRuntime,
-    request: &SnapshotCaptureRequest,
+    request: &CommitCaptureRequest,
 ) -> Result<JsonValue, String> {
-    run_locked_workspace_command(repo, "ait-cli snapshot create", || {
-        if let Some(id) = request.resume_snapshot_id.as_deref() {
-            return resume_remote_snapshot_capture(
+    run_locked_workspace_command(repo, "ait-cli commit create", || {
+        if let Some(id) = request.resume_commit_id.as_deref() {
+            return resume_remote_commit_capture(
                 repo,
                 &request.reference,
                 &crate::commit_identity::native_commit_id(id)?,
             );
         }
-        snapshot_create_for_reference(repo, &request.reference, request.message.as_deref())
+        commit_create_for_reference(repo, &request.reference, request.message.as_deref())
     })
 }
 
@@ -568,7 +620,7 @@ pub fn initialize_repository(
 
 pub fn finish_task(repo: &RepoRuntime, request: &TaskFinishRequest) -> Result<JsonValue, String> {
     let (use_local_scope, scoped_remote_name) =
-        resolve_task_land_scope(repo, request.local, request.remote_name.as_deref())?;
+        resolve_task_finish_scope(repo, request.local, request.remote_name.as_deref())?;
     if !use_local_scope && request.message.is_some() {
         return Err("`--message` is available only for local `ait task finish`; remote finish consumes an already-ready selected Patchset.".to_string());
     }
@@ -597,7 +649,7 @@ pub fn finish_task(repo: &RepoRuntime, request: &TaskFinishRequest) -> Result<Js
         scoped_remote_name.as_deref(),
         "ait-cli task finish",
         |execution_repo| {
-            task_land_apply_scoped(
+            task_finish_apply_scoped(
                 execution_repo,
                 &request.task_id,
                 use_local_scope,
@@ -639,7 +691,7 @@ pub(crate) fn attach_post_finish_hooks(repo: &RepoRuntime, payload: &mut JsonVal
     if payload.get("apply_status").and_then(JsonValue::as_str) != Some("done") {
         return;
     }
-    if payload.get("execution_status").and_then(JsonValue::as_str) == Some("already_landed") {
+    if payload.get("execution_status").and_then(JsonValue::as_str) == Some("already_finished") {
         return;
     }
     let repo_root = repo.authoritative_repo_root();
@@ -650,13 +702,14 @@ pub(crate) fn attach_post_finish_hooks(repo: &RepoRuntime, payload: &mut JsonVal
         Ok(hooks) => match acquire_hooks_lock(&repo_root) {
             Ok(_lock) => {
                 let mut context = PostFinishHookContext::from_finish_payload(payload);
-                context.current_head_snapshot_id = line_show(repo, Some(&repo.default_line_name()))
-                    .ok()
-                    .and_then(|row| {
-                        row.get("head_snapshot_id")
-                            .and_then(JsonValue::as_str)
-                            .map(ToString::to_string)
-                    });
+                context.current_head_snapshot_id =
+                    branch_show(repo, Some(&repo.default_line_name()))
+                        .ok()
+                        .and_then(|row| {
+                            row.get("head_snapshot_id")
+                                .and_then(JsonValue::as_str)
+                                .map(ToString::to_string)
+                        });
                 let mut result = run_post_finish_hooks(&repo_root, &hooks, &context);
                 if let Some(object) = result.as_object_mut() {
                     object.insert("serialized".to_string(), JsonValue::Bool(true));
@@ -713,7 +766,7 @@ pub(crate) fn attach_plan_backed_markdown_summary(repo: &RepoRuntime, payload: &
     }
 }
 
-/// Run tracked `pre_finish` hooks in the Task worktree before any Snapshot is
+/// Run tracked `pre_finish` hooks in the Task worktree before any Commit is
 /// created. A `fail` hook refuses the finish with its output tail; nothing has
 /// been applied yet, so the refusal is safe to retry after the fix.
 pub(crate) fn run_pre_finish_hooks_gate(
@@ -769,7 +822,7 @@ pub(crate) fn validate_scope(local: bool, remote_name: Option<&str>) -> Result<(
     Ok(())
 }
 
-pub(crate) fn resolve_task_land_scope(
+pub(crate) fn resolve_task_finish_scope(
     repo: &RepoRuntime,
     local: bool,
     remote_name: Option<&str>,
@@ -810,7 +863,41 @@ pub fn recover_remote_head(
     crate::remote_head_recovery::recover_remote_head(&context, request)
 }
 
-/// Scalar native Snapshot ownership grammar; this does not execute a command.
-pub fn parse_snapshot_authoring_reference(reference: &str) -> Result<String, String> {
-    crate::primitives::parse_snapshot_authoring_reference(reference)
+/// Scalar native Commit ownership grammar; this does not execute a command.
+pub fn parse_commit_authoring_reference(reference: &str) -> Result<String, String> {
+    parse_native_commit_authoring_reference(reference)
+}
+
+// Compatibility aliases for established Rust service entry points.
+pub use branch_inventory as line_inventory;
+pub use diff_commit_selectors as diff_snapshot_selectors;
+pub use inspect_commit as inspect_snapshot;
+pub use parse_commit_authoring_reference as parse_snapshot_authoring_reference;
+pub use query_commit_ancestry as query_snapshot_ancestry;
+pub use query_commit_is_ancestor as query_snapshot_is_ancestor;
+pub use query_commit_merge_base as query_snapshot_merge_base;
+pub use replay_commit_selector as replay_snapshot_selector;
+pub use revert_commit_selector as revert_snapshot_selector;
+pub use show_branch as show_line;
+pub use CommitAncestryRequest as SnapshotAncestryRequest;
+
+#[derive(Clone, Debug)]
+pub struct SnapshotCaptureRequest {
+    pub reference: String,
+    pub message: Option<String>,
+    pub resume_snapshot_id: Option<String>,
+}
+
+pub fn capture_snapshot(
+    repo: &RepoRuntime,
+    request: &SnapshotCaptureRequest,
+) -> Result<JsonValue, String> {
+    capture_commit(
+        repo,
+        &CommitCaptureRequest {
+            reference: request.reference.clone(),
+            message: request.message.clone(),
+            resume_commit_id: request.resume_snapshot_id.clone(),
+        },
+    )
 }

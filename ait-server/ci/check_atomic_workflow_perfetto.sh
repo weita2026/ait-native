@@ -27,8 +27,8 @@ minimum_samples=${AIT_ATOMIC_WORKFLOW_PERF_MIN_SAMPLES:-30}
 # may override them to qualify a different hardware class explicitly.
 history_prepare_budget_ms=${AIT_HISTORY_PROMOTION_PREPARE_P95_MS:-75}
 history_writer_budget_ms=${AIT_HISTORY_PROMOTION_WRITER_P95_MS:-70}
-task_land_budget_ms=${AIT_ATOMIC_TASK_LAND_P95_MS:-150}
-task_land_writer_budget_ms=${AIT_ATOMIC_TASK_LAND_WRITER_P95_MS:-100}
+task_finish_budget_ms=${AIT_ATOMIC_TASK_LAND_P95_MS:-150}
+task_finish_writer_budget_ms=${AIT_ATOMIC_TASK_LAND_WRITER_P95_MS:-100}
 
 query_one() {
     "$trace_processor" query "$trace_path" "$1" 2>/dev/null | tail -n 1
@@ -130,15 +130,15 @@ check_range \
     "ait.server.history_promotion.writer_critical_section" \
     "$history_writer_budget_ms"
 check_range \
-    "ait.server.task_land.perf.receipts_plus_aggregate_10" \
-    "$task_land_budget_ms"
+    "ait.server.task_finish.perf.receipts_plus_aggregate_10" \
+    "$task_finish_budget_ms"
 check_range \
-    "ait.server.task_land.atomic.writer_critical_section" \
-    "$task_land_writer_budget_ms"
+    "ait.server.task_finish.atomic.writer_critical_section" \
+    "$task_finish_writer_budget_ms"
 
 check_projection_after_writer \
     "ait.server.history_promotion.writer_critical_section" \
     "ait.server.history_promotion.response_projection"
 check_projection_after_writer \
-    "ait.server.task_land.atomic.writer_critical_section" \
-    "ait.server.task_land.atomic.response_projection"
+    "ait.server.task_finish.atomic.writer_critical_section" \
+    "ait.server.task_finish.atomic.response_projection"

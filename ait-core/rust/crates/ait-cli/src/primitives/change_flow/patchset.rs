@@ -21,7 +21,7 @@ fn publication_task_preflight<R: TaskWorkflowRemoteTaskReader + ?Sized>(
         .get_task(task_id, Some(repo_name))
         .map_err(|error| error.to_string())?;
     if task["status"].as_str() != Some("active")
-        || ait_core::land_json::LandJson::stateless()
+        || ait_core::finish_json::FinishJson::stateless()
             .task_successful_receipt(&task, task_id, None)?
             .is_some()
     {
@@ -58,14 +58,14 @@ where
         + TaskWorkflowRemoteTaskReader
         + TaskWorkflowRemoteChangeDetailReader
         + TaskWorkflowRemoteChangeLister
-        + TaskWorkflowLineReader
+        + TaskWorkflowBranchReader
         + ?Sized,
 {
     if is_task_id(change_id) {
         let task = publication_task_preflight(task_remote, change_id, repo_name)?;
         let base_line = string_field(&task, "base_line").unwrap_or_else(|| "main".into());
         let base_snapshot_id =
-            change_base_line_head_with_task_remote(task_remote, repo_name, &base_line)?;
+            change_base_branch_head_with_task_remote(task_remote, repo_name, &base_line)?;
         return Ok(PatchsetPublishRemoteContext {
             resolved_change_id: change_id.into(),
             resolved_change_ref: change_id.into(),
@@ -94,7 +94,7 @@ where
     };
     let base_line = required_string_field(&change, "base_line")?;
     let base_snapshot_id =
-        change_base_line_head_with_task_remote(task_remote, repo_name, &base_line)?;
+        change_base_branch_head_with_task_remote(task_remote, repo_name, &base_line)?;
     Ok(PatchsetPublishRemoteContext {
         resolved_change_id,
         resolved_change_ref,
@@ -120,10 +120,10 @@ where
         + TaskWorkflowRemoteTaskReader
         + TaskWorkflowRemoteChangeDetailReader
         + TaskWorkflowRemoteChangeLister
-        + TaskWorkflowLineReader
-        + TaskWorkflowLineHeadUpdater
+        + TaskWorkflowBranchReader
+        + TaskWorkflowBranchHeadUpdater
         + TaskWorkflowRepositoryReader
-        + TaskWorkflowSnapshotExistenceReader
+        + TaskWorkflowCommitExistenceReader
         + TaskWorkflowZstdPackUploader
         + ?Sized,
     C: TaskWorkflowPatchsetPublisher + ?Sized,
@@ -135,7 +135,7 @@ where
         let _range = perfetto_range!("ait.workflow_ready.publish.local_context");
         guard_no_planning_only_artifact_drift(repo, "ait patchset publish")?;
         let line_name = repo.current_line_name()?;
-        let line_row = local_line_row(repo, &line_name)?;
+        let line_row = local_branch_row(repo, &line_name)?;
         let revision_snapshot_id = required_string_field(&line_row, "head_snapshot_id")?;
         (line_name, revision_snapshot_id)
     };
@@ -149,7 +149,7 @@ where
         )?
     };
     if is_task_id(change_id) {
-        let owners = resolved_remote_snapshot_ownership_rows(
+        let owners = resolved_remote_commit_ownership_rows(
             repo,
             std::slice::from_ref(&revision_snapshot_id),
             Some(remote_name),
@@ -164,7 +164,7 @@ where
         if string_field(owner, "task_id").as_deref() != Some(change_id)
             || owner["ownership_source"].as_str() != Some("durable_remote_snapshot_binding")
         {
-            return Err("Publication Snapshot is not captured by this exact Task".into());
+            return Err("Publication Commit is not captured by this exact Task".into());
         }
         if let Some(child) = string_field(owner, "change_id") {
             publish_context.resolved_change_ref =
@@ -206,7 +206,7 @@ where
     }
     let snapshot_sync = {
         let _range = perfetto_range!("ait.workflow_ready.publish.snapshot_sync");
-        super::remote_sync::sync_patchset_revision_snapshot_with_task_remote(
+        super::remote_sync::sync_patchset_revision_commit_with_task_remote(
             repo,
             task_remote,
             remote_name,

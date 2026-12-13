@@ -29,7 +29,7 @@ fn run_workflow(repo: RepoRuntime, command: WorkflowCommand) -> Result<ExitCode,
                     apply: args.apply,
                     remote_name: args.remote.clone(),
                     expected_identity: args.expected_identity.clone(),
-                    snapshot_message: args.snapshot_message,
+                    snapshot_message: args.commit_message,
                     summary: args.summary,
                     tests: args.tests,
                     lint: args.lint,
@@ -187,6 +187,8 @@ fn compact_workflow_payload(
         "remote_task_id",
         "patchset_id",
         "submission_id",
+        "package_preview",
+        "expected_identity_path",
     ] {
         if let Some(value) = payload.get(field) {
             summary[field] = value.clone();
@@ -198,7 +200,7 @@ fn compact_workflow_payload(
     let remote_flag = remote
         .map(|name| format!(" --remote {}", shell_quote_text(name)))
         .unwrap_or_default();
-    let package_pin = payload.get("expected_identity").is_some_and(|value| {
+    let package_pin = payload["package_preview"].is_object() || payload.get("expected_identity").is_some_and(|value| {
         use ait_core::workflow_expected_identity::WorkflowProcessExpectedIdentityInput as Expected;
         matches!(
             crate::cli_result::read_process_identity(value.to_string().as_bytes()),
@@ -1068,8 +1070,8 @@ fn render_local_task_land_text(payload: &JsonValue) -> Result<String, String> {
 }
 
 pub(crate) fn workflow_guide_payload(topic: Option<&str>) -> Result<JsonValue, String> {
-    let local_land_contract = task_land_scope_contract_json(true);
-    let remote_land_contract = task_land_scope_contract_json(false);
+    let local_land_contract = task_finish_scope_contract_json(true);
+    let remote_land_contract = task_finish_scope_contract_json(false);
     let inventory = json!({
         "topic": "inventory",
         "summary": "Use one inventory surface first, then drill down only where the workflow actually points.",
@@ -1109,7 +1111,7 @@ pub(crate) fn workflow_guide_payload(topic: Option<&str>) -> Result<JsonValue, S
     });
     let finish = json!({
         "topic": "finish",
-        "contract_version": TASK_LAND_CONTRACT_VERSION,
+        "contract_version": TASK_FINISH_CONTRACT_VERSION,
         "scope_contracts": {
             "local": local_land_contract.clone(),
             "remote": remote_land_contract.clone(),

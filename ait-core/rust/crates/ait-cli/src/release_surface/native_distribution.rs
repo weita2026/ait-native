@@ -791,7 +791,7 @@ fn source_command_inputs(
                 != Some(source_manifest_hash)
         {
             return Err(format!(
-                "Target {} source descriptor release or source Snapshot identity disagrees with the release candidate.",
+                "Target {} source descriptor release or source Commit identity disagrees with the release candidate.",
                 target.triple
             ));
         }
@@ -2315,7 +2315,7 @@ mod tests {
         assert!(projection["rejected_targets"][0]["reason"]
             .as_str()
             .unwrap()
-            .contains("release or source Snapshot identity disagrees"));
+            .contains("release or source Commit identity disagrees"));
     }
 
     #[test]

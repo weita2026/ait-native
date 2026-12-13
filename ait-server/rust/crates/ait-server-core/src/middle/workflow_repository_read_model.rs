@@ -6,7 +6,7 @@ use crate::middle::read_model_contract::{
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-const CHANGE_STATUS_LANDED: &str = "landed";
+const CHANGE_STATUS_FINISHED: &str = "landed";
 const CHANGE_STATUS_ARCHIVED: &str = "archived";
 
 mod contracts;

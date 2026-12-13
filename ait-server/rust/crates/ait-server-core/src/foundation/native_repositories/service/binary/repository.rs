@@ -21,22 +21,22 @@ where
     pub fn new(db: D) -> Self {
         Self {
             db,
-            default_line: default_main_line(),
+            default_branch: default_main_branch(),
             id_namespace_prefix: "BIN".to_string(),
-            snapshot_capture_authority: None,
+            commit_capture_authority: None,
             created_at: now_rfc3339(),
             pull_catalog_cache: Arc::new(BinaryZstdPullCatalogCache::default()),
         }
     }
 
-    pub fn with_default_line(mut self, default_line: impl Into<String>) -> Self {
-        self.default_line = default_line.into();
+    pub fn with_default_branch(mut self, default_branch: impl Into<String>) -> Self {
+        self.default_branch = default_branch.into();
         self
     }
 
     /// Supplied by numeric Repository routing, never by an HTTP payload.
-    pub fn with_snapshot_capture_authority(mut self, index: u32, namespace: String) -> Self {
-        self.snapshot_capture_authority = Some((index, namespace));
+    pub fn with_commit_capture_authority(mut self, index: u32, namespace: String) -> Self {
+        self.commit_capture_authority = Some((index, namespace));
         self
     }
 
@@ -67,7 +67,7 @@ where
         self.db.repo_id().as_str()
     }
 
-    pub(super) fn content_lines(
+    pub(super) fn content_branches(
         &self,
     ) -> ServerBinaryDbLineStore<D, SERVER_CONTENT_BINARY_LAYOUT_ID>
     where
@@ -76,7 +76,7 @@ where
         ServerBinaryDbLineStore::new(self.db.clone())
     }
 
-    pub(super) fn content_snapshots(
+    pub(super) fn content_commits(
         &self,
     ) -> ServerBinaryDbSnapshotStore<D, SERVER_CONTENT_BINARY_LAYOUT_ID>
     where
@@ -118,7 +118,7 @@ where
         let row = RepositoryRow {
             repo_name: self.repo_name().to_string(),
             repo_id: self.repo_id().to_string(),
-            default_line: self.default_line.clone(),
+            default_branch: self.default_branch.clone(),
             lifecycle_state: "active".to_string(),
             id_namespace_prefix: self.id_namespace_prefix.clone(),
             policy_json: "{}".to_string(),
@@ -126,7 +126,7 @@ where
             updated_at: self.created_at.clone(),
         };
         let mut payload = repository_json(row);
-        if self.snapshot_capture_authority.is_some() {
+        if self.commit_capture_authority.is_some() {
             payload["snapshot_capture_binding_contract"] = json!("ait.snapshot_capture_binding.v2");
         }
         let object = payload.as_object_mut().ok_or_else(|| {
@@ -161,14 +161,14 @@ where
                 self.repo_name()
             )));
         }
-        let default_line = normalize_required_text(&request.default_line, "default_line")?;
-        if default_line != self.default_line {
+        let default_branch = normalize_required_text(&request.default_branch, "default_line")?;
+        if default_branch != self.default_branch {
             return Err(NativeRepositoryError::bad_request(format!(
-                "Binary DB native repository service default line is {}, not {default_line}",
-                self.default_line
+                "Binary DB native repository service default line is {}, not {default_branch}",
+                self.default_branch
             )));
         }
-        self.ensure_default_line()?;
+        self.ensure_default_branch()?;
         self.repository_payload()
     }
 
@@ -191,67 +191,69 @@ where
         self.repository_payload()
     }
 
-    fn list_lines(&self, repo_name: &str) -> Result<JsonValue, NativeRepositoryError> {
+    fn list_branches(&self, repo_name: &str) -> Result<JsonValue, NativeRepositoryError> {
         self.ensure_repository(repo_name)?;
-        let lines = self
-            .latest_lines_by_name(repo_name)?
+        let branches = self
+            .latest_branches_by_name(repo_name)?
             .into_iter()
-            .map(|(line_name, value)| binary_line_response(&value, self.repo_id(), &line_name))
+            .map(|(branch_name, value)| {
+                binary_branch_response(&value, self.repo_id(), &branch_name)
+            })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(JsonValue::Array(lines))
+        Ok(JsonValue::Array(branches))
     }
 
-    fn get_line(
+    fn get_branch(
         &self,
         repo_name: &str,
-        line_name: &str,
+        branch_name: &str,
     ) -> Result<JsonValue, NativeRepositoryError> {
         self.ensure_repository(repo_name)?;
-        let line_name = normalize_required_text(line_name, "line_name")?;
-        let value = self.latest_line_value(repo_name, &line_name)?;
-        binary_line_response(&value, self.repo_id(), &line_name)
+        let branch_name = normalize_required_text(branch_name, "line_name")?;
+        let value = self.latest_branch_value(repo_name, &branch_name)?;
+        binary_branch_response(&value, self.repo_id(), &branch_name)
     }
 
-    fn update_line(
+    fn update_branch(
         &self,
         repo_name: &str,
-        line_name: &str,
-        request: LineUpdateRequest,
+        branch_name: &str,
+        request: BranchUpdateRequest,
     ) -> Result<JsonValue, NativeRepositoryError> {
         self.ensure_repository(repo_name)?;
-        let line_name = normalize_required_text(line_name, "line_name")?;
-        crate::foundation::workflow_package::require_ordinary_remote_line(&line_name)
+        let branch_name = normalize_required_text(branch_name, "line_name")?;
+        crate::foundation::workflow_package::require_ordinary_remote_branch(&branch_name)
             .map_err(NativeRepositoryError::bad_request)?;
-        let head_snapshot_id = normalize_optional_text(request.head_snapshot_id);
-        let expected_head_snapshot_id = normalize_optional_text(request.expected_head_snapshot_id);
+        let head_commit_id = normalize_optional_text(request.head_commit_id);
+        let expected_head_commit_id = normalize_optional_text(request.expected_head_commit_id);
 
         let read = BinaryDbReadTxn::new_bounded_for_scope(&self.db, BinaryDbReadScope::CONTENT);
-        let head_snapshot_index_plus1 = match head_snapshot_id.as_deref() {
-            Some(snapshot_id) => self
-                .content_snapshots()
-                .snapshot_by_id(&read, snapshot_id)
+        let head_snapshot_index_plus1 = match head_commit_id.as_deref() {
+            Some(commit_id) => self
+                .content_commits()
+                .snapshot_by_id(&read, commit_id)
                 .map_err(binary_native_repository_store_error)?
                 .map(|(index, _)| index.saturating_add(1))
                 .ok_or_else(|| {
-                    NativeRepositoryError::not_found(format!("Unknown snapshot: {snapshot_id}"))
+                    NativeRepositoryError::not_found(format!("Unknown Commit: {commit_id}"))
                 })?,
             None => 0,
         };
         let current = self
-            .content_lines()
-            .line_by_name(&read, &line_name)
+            .content_branches()
+            .line_by_name(&read, &branch_name)
             .map_err(binary_native_repository_store_error)?;
         let current_value = match current.as_ref() {
             Some((index, record)) => {
-                Some(self.canonical_line_value(&read, *index, &line_name, record)?)
+                Some(self.native_branch_value(&read, *index, &branch_name, record)?)
             }
             None => None,
         };
-        let current_head = current_value.as_ref().and_then(binary_line_head);
-        if let Some(expected) = expected_head_snapshot_id.as_deref() {
+        let current_head = current_value.as_ref().and_then(binary_branch_head);
+        if let Some(expected) = expected_head_commit_id.as_deref() {
             if current_head.as_deref() != Some(expected) {
                 return Err(NativeRepositoryError::bad_request(format!(
-                    "Line {line_name} head advanced before update: expected {expected:?}, got {:?}",
+                    "Branch {branch_name} head advanced before update: expected {expected:?}, got {:?}",
                     current_head
                 )));
             }
@@ -261,28 +263,28 @@ where
             .is_some_and(|(_, record)| record.is_archived())
         {
             return Err(NativeRepositoryError::bad_request(format!(
-                "Line {line_name} is archived and cannot move"
+                "Branch {branch_name} is archived and cannot move"
             )));
         }
 
-        require_remote_sync_line_update_authority(
-            &self.default_line,
-            &line_name,
+        require_remote_sync_branch_update_authority(
+            &self.default_branch,
+            &branch_name,
             current_head.as_deref(),
-            head_snapshot_id.as_deref(),
+            head_commit_id.as_deref(),
         )?;
-        if current.is_some() && current_head == head_snapshot_id {
+        if current.is_some() && current_head == head_commit_id {
             drop(read);
-            return self.get_line(repo_name, &line_name);
+            return self.get_branch(repo_name, &branch_name);
         }
 
         drop(read);
         let timestamp_s = now_timestamp_s();
         match current {
             Some((_, record)) => {
-                self.content_lines()
+                self.content_branches()
                     .set_line_head_if_current(
-                        &line_name,
+                        &branch_name,
                         &record,
                         head_snapshot_index_plus1,
                         timestamp_s,
@@ -290,19 +292,19 @@ where
                     .map_err(binary_native_repository_store_error)?;
             }
             None => {
-                self.content_lines()
-                    .create_line(&line_name, head_snapshot_index_plus1, timestamp_s)
+                self.content_branches()
+                    .create_line(&branch_name, head_snapshot_index_plus1, timestamp_s)
                     .map_err(binary_native_repository_store_error)?;
             }
         }
-        self.get_line(repo_name, &line_name)
+        self.get_branch(repo_name, &branch_name)
     }
 
-    fn close_line(
+    fn close_branch(
         &self,
         repo_name: &str,
-        line_name: &str,
-        request: LineCloseRequest,
+        branch_name: &str,
+        request: BranchCloseRequest,
     ) -> Result<JsonValue, NativeRepositoryError> {
         self.ensure_repository(repo_name)?;
         if request.status.trim() != "archived" {
@@ -311,32 +313,32 @@ where
                 request.status
             )));
         }
-        let line_name = normalize_required_text(line_name, "line_name")?;
-        crate::foundation::workflow_package::require_ordinary_remote_line(&line_name)
+        let branch_name = normalize_required_text(branch_name, "line_name")?;
+        crate::foundation::workflow_package::require_ordinary_remote_branch(&branch_name)
             .map_err(NativeRepositoryError::bad_request)?;
-        if line_name == self.default_line {
+        if branch_name == self.default_branch {
             return Err(NativeRepositoryError::bad_request(format!(
-                "Default line {line_name} cannot be archived"
+                "Default line {branch_name} cannot be archived"
             )));
         }
         let read = BinaryDbReadTxn::new_bounded_for_scope(&self.db, BinaryDbReadScope::CONTENT);
         let (_, current) = self
-            .content_lines()
-            .line_by_name(&read, &line_name)
+            .content_branches()
+            .line_by_name(&read, &branch_name)
             .map_err(binary_native_repository_store_error)?
             .ok_or_else(|| {
                 NativeRepositoryError::not_found(format!(
-                    "Unknown line {line_name} for repository {repo_name}"
+                    "Unknown Branch {branch_name} for repository {repo_name}"
                 ))
             })?;
         if current.is_archived() {
-            return self.get_line(repo_name, &line_name);
+            return self.get_branch(repo_name, &branch_name);
         }
         drop(read);
-        self.content_lines()
-            .archive_line_if_current(&line_name, &current, now_timestamp_s())
+        self.content_branches()
+            .archive_line_if_current(&branch_name, &current, now_timestamp_s())
             .map_err(binary_native_repository_store_error)?;
-        self.get_line(repo_name, &line_name)
+        self.get_branch(repo_name, &branch_name)
     }
 
     fn retire_repository(
@@ -347,28 +349,28 @@ where
         Err(Self::unsupported("retire_repository"))
     }
 
-    fn snapshot_existence(
+    fn commit_existence(
         &self,
         repo_name: &str,
-        request: SnapshotExistsRequest,
+        request: CommitExistsRequest,
     ) -> Result<JsonValue, NativeRepositoryError> {
         self.ensure_repository(repo_name)?;
         let normalized = request
-            .snapshot_ids
+            .commit_ids
             .into_iter()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
             .collect::<Vec<_>>();
         let read = BinaryDbReadTxn::new_bounded_for_scope(&self.db, BinaryDbReadScope::CONTENT);
         let mut present_set = BTreeSet::new();
-        for snapshot_id in &normalized {
+        for commit_id in &normalized {
             if self
-                .content_snapshots()
-                .snapshot_by_id(&read, snapshot_id)
+                .content_commits()
+                .snapshot_by_id(&read, commit_id)
                 .map_err(binary_native_repository_store_error)?
                 .is_some()
             {
-                present_set.insert(snapshot_id.clone());
+                present_set.insert(commit_id.clone());
             }
         }
         let present = normalized
@@ -397,17 +399,17 @@ where
         self.ensure_repository(repo_name)?;
         let contract = RemoteSyncPlanJson::stateless();
         let plan_request = contract.zstd_bulk_plan_request(&request)?;
-        let mut present_snapshot_ids = BTreeSet::new();
+        let mut present_commit_ids = BTreeSet::new();
         {
             let read = BinaryDbReadTxn::new_bounded_for_scope(&self.db, BinaryDbReadScope::CONTENT);
-            for snapshot_id in &plan_request.snapshot_ids {
+            for commit_id in &plan_request.commit_ids {
                 if self
-                    .content_snapshots()
-                    .snapshot_by_id(&read, snapshot_id)
+                    .content_commits()
+                    .snapshot_by_id(&read, commit_id)
                     .map_err(binary_native_repository_store_error)?
                     .is_some()
                 {
-                    present_snapshot_ids.insert(snapshot_id.clone());
+                    present_commit_ids.insert(commit_id.clone());
                 }
             }
         }
@@ -438,7 +440,7 @@ where
             repo_name,
             &plan_request,
             &RemoteSyncZstdBulkPlanPresence {
-                present_snapshot_ids,
+                present_commit_ids,
                 present_object_pack_ids,
                 present_tree_pack_ids,
             },
@@ -557,18 +559,18 @@ where
     fn get_zstd_import_manifest(
         &self,
         repo_name: &str,
-        snapshot_id: &str,
+        commit_id: &str,
     ) -> Result<JsonValue, NativeRepositoryError> {
         self.ensure_repository(repo_name)?;
-        let snapshot_id = normalize_required_text(snapshot_id, "snapshot_id")?;
-        let snapshot = self.latest_snapshot_value(repo_name, &snapshot_id)?;
-        let snapshot_row = binary_zstd_import_manifest_snapshot_row(&snapshot)?;
-        let content = self.binary_zstd_import_manifest_content(repo_name, &snapshot)?;
+        let commit_id = normalize_required_text(commit_id, "snapshot_id")?;
+        let commit = self.latest_commit_value(repo_name, &commit_id)?;
+        let commit_row = binary_zstd_import_manifest_commit_row(&commit)?;
+        let content = self.binary_zstd_import_manifest_content(repo_name, &commit)?;
         Ok(
             RemoteSyncZstdImportManifestJson::stateless().zstd_import_manifest_response(
                 repo_name,
-                &snapshot_id,
-                snapshot_row,
+                &commit_id,
+                commit_row,
                 content.object_packs,
                 content.tree_packs,
                 content.blob_locators,
@@ -584,21 +586,21 @@ where
     ) -> Result<JsonValue, NativeRepositoryError> {
         self.ensure_repository(repo_name)?;
         let request = RemoteSyncPlanJson::stateless().zstd_pull_manifest_request(&request)?;
-        let (snapshots, boundary_snapshot_ids, content) = self.binary_zstd_pull_manifest_parts(
+        let (commits, boundary_commit_ids, content) = self.binary_zstd_pull_manifest_parts(
             repo_name,
-            &request.head_snapshot_id,
-            &request.have_snapshot_ids,
+            &request.head_commit_id,
+            &request.have_commit_ids,
         )?;
-        let snapshot_rows = snapshots
+        let commit_rows = commits
             .iter()
-            .map(binary_zstd_import_manifest_snapshot_row)
+            .map(binary_zstd_import_manifest_commit_row)
             .collect::<Result<Vec<_>, _>>()?;
         Ok(
             RemoteSyncZstdImportManifestJson::stateless().zstd_pull_manifest_response(
                 repo_name,
-                &request.head_snapshot_id,
-                boundary_snapshot_ids,
-                snapshot_rows,
+                &request.head_commit_id,
+                boundary_commit_ids,
+                commit_rows,
                 content.object_packs,
                 content.tree_packs,
                 content.blob_locators,
@@ -619,8 +621,8 @@ where
         let commit_once = || -> Result<JsonValue, NativeRepositoryError> {
             let contract = RemoteSyncCommitJson::stateless();
             let request_object = contract.zstd_bulk_commit_object(&request)?;
-            let workflow = if self.snapshot_capture_authority.is_some() {
-                self.snapshot_capture_workflow_store()?
+            let workflow = if self.commit_capture_authority.is_some() {
+                self.commit_capture_workflow_store()?
             } else {
                 BinaryDbServerWorkflowV0Store::new_frozen(self.db.clone())
             };
@@ -651,10 +653,10 @@ where
             if capture_binding.is_some()
                 && (request_object.get("contract").and_then(JsonValue::as_str)
                     != Some("ait.remote_sync.zstd_bulk.capture.v1")
-                    || self.snapshot_capture_authority.is_none())
+                    || self.commit_capture_authority.is_none())
             {
                 return Err(NativeRepositoryError::bad_request(
-                    "Unsupported Snapshot capture authority contract",
+                    "Unsupported Commit capture authority contract",
                 ));
             }
             let object_pack_values =
@@ -665,12 +667,12 @@ where
                 contract.zstd_bulk_commit_values(request_object, "blob_locators")?;
             let tree_locator_values =
                 contract.zstd_bulk_commit_values(request_object, "tree_locators")?;
-            let snapshot_values = contract.zstd_bulk_commit_values(request_object, "snapshots")?;
+            let commit_values = contract.zstd_bulk_commit_values(request_object, "snapshots")?;
             if let Some(binding) = capture_binding {
                 let id = binding["snapshot_id"].as_str().ok_or_else(|| {
-                    NativeRepositoryError::bad_request("Capture Snapshot ID is required")
+                    NativeRepositoryError::bad_request("Capture Commit ID is required")
                 })?;
-                if snapshot_values
+                if commit_values
                     .iter()
                     .filter(|row| row["snapshot_id"].as_str() == Some(id))
                     .count()
@@ -679,7 +681,7 @@ where
                         .get("line_update")
                         .is_some_and(|v| !v.is_null())
                 {
-                    return Err(NativeRepositoryError::bad_request("Capture must name exactly one supplied Snapshot and cannot update a remote Line"));
+                    return Err(NativeRepositoryError::bad_request("Capture must name exactly one supplied Commit and cannot update a remote Branch"));
                 }
             }
             let requested_mutation_count = object_pack_values
@@ -687,17 +689,20 @@ where
                 .saturating_add(tree_pack_values.len())
                 .saturating_add(blob_locator_values.len())
                 .saturating_add(tree_locator_values.len())
-                .saturating_add(snapshot_values.len())
+                .saturating_add(commit_values.len())
                 .saturating_add(usize::from(request_object.contains_key("line_update")));
             ensure_zstd_bulk_mutation_capacity(requested_mutation_count)?;
-            let line_update = contract.line_update_request(request_object)?;
-            if let Some((line_name, request)) = line_update.as_ref() {
-                let current_line = self.latest_line_value_optional(repo_name, line_name)?;
-                require_remote_sync_line_update_authority(
-                    &self.default_line,
-                    line_name,
-                    current_line.as_ref().and_then(binary_line_head).as_deref(),
-                    request.head_snapshot_id.as_deref(),
+            let branch_update = contract.branch_update_request(request_object)?;
+            if let Some((branch_name, request)) = branch_update.as_ref() {
+                let current_branch = self.latest_branch_value_optional(repo_name, branch_name)?;
+                require_remote_sync_branch_update_authority(
+                    &self.default_branch,
+                    branch_name,
+                    current_branch
+                        .as_ref()
+                        .and_then(binary_branch_head)
+                        .as_deref(),
+                    request.head_commit_id.as_deref(),
                 )?;
             }
             #[cfg(feature = "perfetto-tracing")]
@@ -713,8 +718,8 @@ where
                 &tree_pack_values,
                 &blob_locator_values,
                 &tree_locator_values,
-                &snapshot_values,
-                line_update.as_ref(),
+                &commit_values,
+                branch_update.as_ref(),
             )?;
             #[cfg(feature = "perfetto-tracing")]
             drop(prefetch_trace);
@@ -727,7 +732,7 @@ where
             let mut tree_pack_indexes = BTreeMap::new();
             let mut request_identities = BTreeSet::new();
             let mut metadata_mutations = Vec::new();
-            let mut snapshot_mutations = Vec::new();
+            let mut commit_mutations = Vec::new();
             let mut upserted_object_packs = 0_i64;
             let mut skipped_object_packs = 0_i64;
             #[cfg(feature = "perfetto-tracing")]
@@ -841,60 +846,60 @@ where
             drop(prepare_tree_locators_trace);
 
             let mut incoming_seen = BTreeSet::new();
-            let mut upserted_snapshots = 0_i64;
-            let mut skipped_snapshots = 0_i64;
+            let mut upserted_commits = 0_i64;
+            let mut skipped_commits = 0_i64;
             #[cfg(feature = "perfetto-tracing")]
-            let prepare_snapshots_trace = crate::perfetto_trace::PerfettoRange::new(
+            let prepare_commits_trace = crate::perfetto_trace::PerfettoRange::new(
                 "ait.server.remote_sync.zstd_commit.prepare.snapshots",
             );
-            for value in snapshot_values {
+            for value in commit_values {
                 let object = json_object(value, "snapshots[]")?;
-                let snapshot_id = required_json_text(object, "snapshot_id")
+                let commit_id = required_json_text(object, "snapshot_id")
                     .map_err(NativeRepositoryError::bad_request)?;
-                if !request_identities.insert(format!("snapshot:{snapshot_id}")) {
+                if !request_identities.insert(format!("snapshot:{commit_id}")) {
                     return Err(NativeRepositoryError::bad_request(format!(
-                        "duplicate snapshot {snapshot_id} in zstd bulk request"
+                        "duplicate snapshot {commit_id} in zstd bulk request"
                     )));
                 }
-                if let Some(mutation) = self.prepare_binary_zstd_snapshot(
+                if let Some(mutation) = self.prepare_binary_zstd_commit(
                     repo_name,
                     object,
                     &mut tree_pack_indexes,
                     &incoming_seen,
                     &read_set,
                 )? {
-                    snapshot_mutations.push(mutation);
-                    upserted_snapshots += 1;
+                    commit_mutations.push(mutation);
+                    upserted_commits += 1;
                 } else {
-                    skipped_snapshots += 1;
+                    skipped_commits += 1;
                 }
-                incoming_seen.insert(snapshot_id);
+                incoming_seen.insert(commit_id);
             }
             #[cfg(feature = "perfetto-tracing")]
-            drop(prepare_snapshots_trace);
+            drop(prepare_commits_trace);
 
             #[cfg(feature = "perfetto-tracing")]
-            let prepare_line_guard_trace = crate::perfetto_trace::PerfettoRange::new(
+            let prepare_branch_guard_trace = crate::perfetto_trace::PerfettoRange::new(
                 "ait.server.remote_sync.zstd_commit.prepare.line_guard",
             );
-            let line_write = match line_update.as_ref() {
-                Some((line_name, line_request)) => {
-                    let target = normalize_optional_text(line_request.head_snapshot_id.clone())
+            let branch_write = match branch_update.as_ref() {
+                Some((branch_name, branch_request)) => {
+                    let target = normalize_optional_text(branch_request.head_commit_id.clone())
                         .ok_or_else(|| {
                             NativeRepositoryError::bad_request(
-                                "zstd bulk line update requires head_snapshot_id",
+                                "zstd bulk Branch update requires head_snapshot_id",
                             )
                         })?;
-                    if !incoming_seen.contains(&target) && read_set.snapshot(&target)?.is_none() {
+                    if !incoming_seen.contains(&target) && read_set.commit(&target)?.is_none() {
                         return Err(NativeRepositoryError::not_found(format!(
-                            "Unknown snapshot: {target}"
+                            "Unknown Commit: {target}"
                         )));
                     }
-                    let current_line = read_set.line(line_name)?;
-                    let current_head = current_line.and_then(binary_line_head);
-                    require_remote_sync_line_update_authority(
-                        &self.default_line,
-                        line_name,
+                    let current_branch = read_set.branch(branch_name)?;
+                    let current_head = current_branch.and_then(binary_branch_head);
+                    require_remote_sync_branch_update_authority(
+                        &self.default_branch,
+                        branch_name,
                         current_head.as_deref(),
                         Some(&target),
                     )?;
@@ -902,15 +907,15 @@ where
                         None
                     } else {
                         if let Some(expected) =
-                            normalize_optional_text(line_request.expected_head_snapshot_id.clone())
+                            normalize_optional_text(branch_request.expected_head_commit_id.clone())
                         {
                             if current_head.as_deref() != Some(expected.as_str()) {
                                 return Err(NativeRepositoryError::conflict(format!(
-                                    "STALE_REMOTE_SYNC_LINE: {line_name} expected {expected:?}, current {current_head:?}"
+                                    "STALE_REMOTE_SYNC_LINE: {branch_name} expected {expected:?}, current {current_head:?}"
                                 )));
                             }
                         }
-                        Some(if current_line.is_some() {
+                        Some(if current_branch.is_some() {
                             ServerBinaryRemoteSyncLineWrite::Update
                         } else {
                             ServerBinaryRemoteSyncLineWrite::Create
@@ -920,7 +925,7 @@ where
                 None => None,
             };
             #[cfg(feature = "perfetto-tracing")]
-            drop(prepare_line_guard_trace);
+            drop(prepare_branch_guard_trace);
             #[cfg(feature = "perfetto-tracing")]
             drop(prepare_trace);
 
@@ -936,27 +941,27 @@ where
             let actor_index_plus1 = workflow
                 .request_actor_in_write(&tx, request_object)
                 .map_err(NativeRepositoryError::bad_request)?;
-            if let Some((line_name, request)) = &line_update {
-                self.require_public_line_update_in_write(&tx, line_name, request)?;
+            if let Some((branch_name, request)) = &branch_update {
+                self.require_public_branch_update_in_write(&tx, branch_name, request)?;
             }
             let capture_was_existing = match capture_binding {
                 Some(binding) => self
-                    .content_snapshots()
+                    .content_commits()
                     .snapshot_by_id_in_write(
                         &tx,
                         binding["snapshot_id"].as_str().ok_or_else(|| {
-                            NativeRepositoryError::bad_request("Capture Snapshot ID is required")
+                            NativeRepositoryError::bad_request("Capture Commit ID is required")
                         })?,
                     )
                     .map_err(binary_native_repository_store_error)?
                     .is_some(),
                 None => false,
             };
-            for mutation in &snapshot_mutations {
+            for mutation in &commit_mutations {
                 workflow
                     .require_fresh_task_capture_binding(
                         &tx,
-                        &mutation.snapshot_id,
+                        &mutation.commit_id,
                         mutation.value["line_name"].as_str().unwrap_or("main"),
                         capture_binding.and_then(|binding| binding["snapshot_id"].as_str()),
                     )
@@ -996,8 +1001,8 @@ where
                     &mut tx,
                     !object_packs.is_empty(),
                     !tree_packs.is_empty(),
-                    !snapshot_mutations.is_empty(),
-                    line_write,
+                    !commit_mutations.is_empty(),
+                    branch_write,
                 )
                 .map_err(binary_native_repository_store_error)?;
             #[cfg(feature = "perfetto-tracing")]
@@ -1059,17 +1064,17 @@ where
             drop(content_append_trace);
 
             #[cfg(feature = "perfetto-tracing")]
-            let snapshot_append_trace = crate::perfetto_trace::PerfettoRange::new(
+            let commit_append_trace = crate::perfetto_trace::PerfettoRange::new(
                 "ait.server.remote_sync.zstd_commit.transaction_mutation.snapshot_append",
             );
-            for mutation in snapshot_mutations {
-                self.upsert_snapshot_value_in_tx(
+            for mutation in commit_mutations {
+                self.upsert_commit_value_in_tx(
                     &mut tx,
                     repo_name,
-                    &mutation.snapshot_id,
+                    &mutation.commit_id,
                     &mutation.value,
                     if capture_binding.and_then(|binding| binding["snapshot_id"].as_str())
-                        == Some(mutation.snapshot_id.as_str())
+                        == Some(mutation.commit_id.as_str())
                     {
                         actor_index_plus1
                     } else {
@@ -1078,8 +1083,8 @@ where
                 )?;
             }
             if let Some(binding) = capture_binding {
-                self.snapshot_capture_workflow_store()?
-                    .record_snapshot_capture_in_write(
+                self.commit_capture_workflow_store()?
+                    .record_commit_capture_in_write(
                         &mut tx,
                         binding,
                         capture_was_existing,
@@ -1088,20 +1093,20 @@ where
                     .map_err(NativeRepositoryError::bad_request)?;
             }
             #[cfg(feature = "perfetto-tracing")]
-            drop(snapshot_append_trace);
+            drop(commit_append_trace);
 
             #[cfg(feature = "perfetto-tracing")]
-            let line_update_trace = crate::perfetto_trace::PerfettoRange::new(
+            let branch_update_trace = crate::perfetto_trace::PerfettoRange::new(
                 "ait.server.remote_sync.zstd_commit.transaction_mutation.line_update",
             );
-            let line_head_updated_after_ingest = match line_update.as_ref() {
-                Some((line_name, line_request)) => {
-                    self.update_line_in_tx(&mut tx, repo_name, line_name, line_request)?
+            let branch_head_updated_after_ingest = match branch_update.as_ref() {
+                Some((branch_name, branch_request)) => {
+                    self.update_branch_in_tx(&mut tx, repo_name, branch_name, branch_request)?
                 }
                 None => false,
             };
             #[cfg(feature = "perfetto-tracing")]
-            drop(line_update_trace);
+            drop(branch_update_trace);
             #[cfg(feature = "perfetto-tracing")]
             drop(transaction_mutation_trace);
 
@@ -1118,15 +1123,15 @@ where
             drop(transaction_commit_trace);
 
             #[cfg(feature = "perfetto-tracing")]
-            let response_line_read_trace = crate::perfetto_trace::PerfettoRange::new(
+            let response_branch_read_trace = crate::perfetto_trace::PerfettoRange::new(
                 "ait.server.remote_sync.zstd_commit.response_line_read",
             );
-            let remote_line = match line_update {
-                Some((line_name, _)) => self.get_line(repo_name, &line_name)?,
+            let remote_branch = match branch_update {
+                Some((branch_name, _)) => self.get_branch(repo_name, &branch_name)?,
                 None => JsonValue::Null,
             };
             #[cfg(feature = "perfetto-tracing")]
-            drop(response_line_read_trace);
+            drop(response_branch_read_trace);
             Ok(
                 contract.zstd_bulk_commit_response(RemoteSyncZstdBulkCommitResponse {
                     repo_name: repo_name.to_string(),
@@ -1137,10 +1142,10 @@ where
                     skipped_tree_packs,
                     upserted_blobs,
                     upserted_trees,
-                    upserted_snapshots,
-                    skipped_snapshots,
-                    remote_line,
-                    line_head_updated_after_ingest,
+                    upserted_commits,
+                    skipped_commits,
+                    remote_branch,
+                    branch_head_updated_after_ingest,
                 }),
             )
         };
@@ -1162,57 +1167,52 @@ where
         }
     }
 
-    fn export_snapshot(
+    fn export_commit(
         &self,
         repo_name: &str,
-        snapshot_id: &str,
-        query: SnapshotExportQuery,
+        commit_id: &str,
+        query: CommitExportQuery,
     ) -> Result<JsonValue, NativeRepositoryError> {
         self.ensure_repository(repo_name)?;
-        let snapshot_id = normalize_required_text(snapshot_id, "snapshot_id")?;
-        let value = self.latest_snapshot_value(repo_name, &snapshot_id)?;
-        let files = self.snapshot_files_for_value(&value)?;
-        binary_snapshot_export_json(&value, files, &query)
+        let commit_id = normalize_required_text(commit_id, "snapshot_id")?;
+        let value = self.latest_commit_value(repo_name, &commit_id)?;
+        let files = self.commit_files_for_value(&value)?;
+        binary_commit_export_json(&value, files, &query)
     }
 
-    fn materialize_snapshot(
+    fn materialize_commit(
         &self,
         repo_name: &str,
-        snapshot_id: &str,
+        commit_id: &str,
         destination: &Path,
     ) -> Result<JsonValue, NativeRepositoryError> {
         self.ensure_repository(repo_name)?;
-        let snapshot_id = normalize_required_text(snapshot_id, "snapshot_id")?;
-        self.materialize_canonical_snapshot(repo_name, &snapshot_id, destination, None)
+        let commit_id = normalize_required_text(commit_id, "snapshot_id")?;
+        self.materialize_native_commit(repo_name, &commit_id, destination, None)
     }
 
-    fn materialize_snapshot_paths(
+    fn materialize_commit_paths(
         &self,
         repo_name: &str,
-        snapshot_id: &str,
+        commit_id: &str,
         destination: &Path,
         relative_paths: &[PathBuf],
     ) -> Result<JsonValue, NativeRepositoryError> {
         self.ensure_repository(repo_name)?;
-        let snapshot_id = normalize_required_text(snapshot_id, "snapshot_id")?;
-        self.materialize_canonical_snapshot(
-            repo_name,
-            &snapshot_id,
-            destination,
-            Some(relative_paths),
-        )
+        let commit_id = normalize_required_text(commit_id, "snapshot_id")?;
+        self.materialize_native_commit(repo_name, &commit_id, destination, Some(relative_paths))
     }
 
-    fn materialize_snapshot_manifest_entries(
+    fn materialize_commit_manifest_entries(
         &self,
         repo_name: &str,
-        snapshot_id: &str,
+        commit_id: &str,
         destination: &Path,
-        entries: &[SnapshotManifestFileEntry],
+        entries: &[CommitManifestFileEntry],
     ) -> Result<JsonValue, NativeRepositoryError> {
         self.ensure_repository(repo_name)?;
-        let snapshot_id = normalize_required_text(snapshot_id, "snapshot_id")?;
-        self.materialize_canonical_manifest_entries(repo_name, &snapshot_id, destination, entries)
+        let commit_id = normalize_required_text(commit_id, "snapshot_id")?;
+        self.materialize_canonical_manifest_entries(repo_name, &commit_id, destination, entries)
     }
 }
 

@@ -9,6 +9,8 @@ mod package_fixture;
 mod result_reader;
 use package_fixture::*;
 use std::fs;
+#[path = "support/workflow_package_preview.rs"]
+mod preview;
 
 #[test]
 fn sealed_batch_survives_later_local_finish_and_explicit_rebase_then_next_batch_is_independent() {
@@ -32,13 +34,7 @@ fn sealed_batch_survives_later_local_finish_and_explicit_rebase_then_next_batch_
         if explicit_rebase {
             cli(
                 &edit,
-                &[
-                    "snapshot",
-                    "create",
-                    &later,
-                    "--message",
-                    "Before explicit rebase",
-                ],
+                &["commit", &later, "--message", "Before explicit rebase"],
             );
             let (other, other_edit) = fixture.start("other");
             fs::write(other_edit.join("other.txt"), "explicit target\n").unwrap();

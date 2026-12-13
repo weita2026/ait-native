@@ -261,9 +261,9 @@ async fn accepted_ready_and_finish_retries_preserve_the_original_after_head_move
 
     // A later target head is unrelated to this immutable successful receipt.
     let (_, db) = f.delta.state.operational_binary.repository_db(1).unwrap();
-    let snapshots = ServerBinaryDbSnapshotStore::<_, 1>::new(db.clone());
+    let commits = ServerBinaryDbSnapshotStore::<_, 1>::new(db.clone());
     let read = BinaryDbReadTxn::new(&db);
-    let (parent, mut record) = snapshots
+    let (parent, mut record) = commits
         .snapshot_by_id(&read, TESTED_CHANGE)
         .unwrap()
         .unwrap();
@@ -272,7 +272,7 @@ async fn accepted_ready_and_finish_retries_preserve_the_original_after_head_move
     record.snapshot_hash48 = server_snapshot_hash48_from_id(later).unwrap();
     record.parent_snapshot_index_plus1 = parent + 1;
     record.created_at_s += 60;
-    let index = snapshots
+    let index = commits
         .append_snapshot(
             later,
             record,

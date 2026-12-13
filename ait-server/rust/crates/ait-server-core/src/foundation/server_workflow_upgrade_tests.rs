@@ -102,9 +102,9 @@ fn fixture(label: &str) -> (PathBuf, WorkflowUpgradeRequest, Files) {
     );
     let lines = ServerBinaryDbLineStore::<_, 1>::new(db.clone());
     let main = lines.create_line("main", 0, 1).unwrap();
-    let snapshots = ServerBinaryDbSnapshotStore::<_, 1>::new(db.clone());
+    let commits = ServerBinaryDbSnapshotStore::<_, 1>::new(db.clone());
     let append = |id: &str, parent: u32, line: u32, name: &str, time: u64| {
-        snapshots
+        commits
             .append_snapshot(
                 id,
                 ServerBinarySnapshotRecord {
@@ -212,7 +212,7 @@ fn fixture(label: &str) -> (PathBuf, WorkflowUpgradeRequest, Files) {
     store.complete_patchset_ci(id,&json!({"patchset_id":id,"ci_run_seq":run["ci_run_seq"],"selected_suite_count":1,"suite_result_count":1,"blocking_failure_count":0,"overall_status":"pass","tests_status":"pass","lint_status":"pass"})).unwrap();
     store.put_attestation(id,&json!({"verification_state":"pass","require_human_review":true,"require_tests_pass":true})).unwrap();
     assert_eq!(store.evaluate_policy(id).unwrap()["decision"], "pass");
-    store.submit_task_land("T-0002",&json!({"actor_key_index":0,"contract":"task-land-atomic/v2","idempotency_key":"retained-actual-receipt","task_or_change_ref":"T-0002","target_line":"main","mode":"direct"})).unwrap();
+    store.submit_task_finish("T-0002",&json!({"actor_key_index":0,"contract":"task-land-atomic/v2","idempotency_key":"retained-actual-receipt","task_or_change_ref":"T-0002","target_line":"main","mode":"direct"})).unwrap();
     validate_frozen_server_workflow_v0(&db).unwrap();
     let mut files = read_files(&source).unwrap();
     // Reconstruct the exact bounded predecessor, including its removed payload.
@@ -408,13 +408,13 @@ fn conversion_stops_incoming_refs_mixed_sources_and_failed_validation_without_ou
 #[test]
 fn duplicate_and_imported_successes_require_historical_disposition() {
     let (root, request, mut source) = fixture("disposition");
-    let mut lands = records(&source, "land.bin", 48).unwrap();
-    let mut second = lands[0].clone();
+    let mut finishes = records(&source, "land.bin", 48).unwrap();
+    let mut second = finishes[0].clone();
     second[1] = 1;
     set_u32(&mut second, 12, 1);
     set_u32(&mut second, 16, 1);
-    lands.push(second);
-    source.insert("land.bin".into(), record_file(1, &lands));
+    finishes.push(second);
+    source.insert("land.bin".into(), record_file(1, &finishes));
     let error = convert(
         &source,
         &request.initial_change_indices,
@@ -425,7 +425,7 @@ fn duplicate_and_imported_successes_require_historical_disposition() {
         error.contains("multiple succeeded Land rows [0, 1]"),
         "{error}"
     );
-    source.insert("land.bin".into(), record_file(1, &lands[..1]));
+    source.insert("land.bin".into(), record_file(1, &finishes[..1]));
     let summary = WorkflowBinaryV0Codec::encode_single_text_payload(
         "ait-local-land-receipt/v1 {}",
         "summary",
@@ -471,17 +471,17 @@ fn admitted_initial_associations_clear_together_without_erasing_success_or_ci() 
         (1, 0, 0)
     );
     assert_eq!(patch.ci_status_bits, 0b01_01_01);
-    let land =
+    let finish =
         WorkflowBinaryV0Codec::decode_land(&records(&target, "land.bin", 52).unwrap()[0]).unwrap();
     assert_eq!(
         (
-            land.task_index,
-            land.change_ordinal_plus1,
-            land.previous_change_land_index_plus1
+            finish.task_index,
+            finish.change_ordinal_plus1,
+            finish.previous_change_land_index_plus1
         ),
         (1, 0, 0)
     );
-    assert_eq!(land.land_meta & LAND_STATUS_MASK, LAND_STATUS_SUCCEEDED);
+    assert_eq!(finish.land_meta & LAND_STATUS_MASK, LAND_STATUS_SUCCEEDED);
     let link = WorkflowBinaryV0Codec::decode_snapshot_link(
         &records(&target, "snapshot_link.bin", 22).unwrap()[0],
     )

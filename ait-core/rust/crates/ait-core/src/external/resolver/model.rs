@@ -196,9 +196,9 @@ fn resolve_declaration<R>(
 where
     R: ExternalSnapshotResolver + ?Sized,
 {
-    ensure_snapshot_available(resolver, declaration, remote_ready)?;
+    ensure_commit_available(resolver, declaration, remote_ready)?;
 
-    let stack_key = snapshot_stack_key(declaration);
+    let stack_key = commit_stack_key(declaration);
     if !recursion_stack.insert(stack_key.clone()) {
         return Err(ExternalError::with_code(
             "external_resolver_cycle",
@@ -245,7 +245,7 @@ where
     Ok(())
 }
 
-fn ensure_snapshot_available<R>(
+fn ensure_commit_available<R>(
     resolver: &R,
     declaration: &ExternalDeclaration,
     remote_ready: bool,
@@ -305,7 +305,7 @@ fn join_materialize_path(parent_path: &str, child_path: &str) -> String {
     format!("{parent}/{child}")
 }
 
-fn snapshot_stack_key(declaration: &ExternalDeclaration) -> String {
+fn commit_stack_key(declaration: &ExternalDeclaration) -> String {
     format!(
         "{}|{}|{}|{}",
         declaration.repository_index,

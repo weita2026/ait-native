@@ -189,7 +189,7 @@ fn noop_at_an_anchor_after_its_successor_is_rejected() {
         .unwrap_err();
     assert!(error.to_string().contains("target changed"), "{error}");
     assert_eq!(
-        local_line_head_snapshot_id(&f.repo, "main").unwrap(),
+        local_branch_head_commit_id(&f.repo, "main").unwrap(),
         Some(middle)
     );
 }
@@ -209,7 +209,7 @@ fn advancing_empty_source_does_not_gain_the_noop_exception() {
             std::slice::from_ref(&f.original),
             Some("Unowned"),
             false,
-            SnapshotAuthoringOptions::default(),
+            CommitAuthoringOptions::default(),
             None,
         )
         .unwrap();

@@ -1,4 +1,8 @@
 use super::*;
+use crate::json_support::encode_value_pretty_with_newline_error_string;
+
+mod attempt;
+use self::attempt::TaskWorktreeAttempt;
 
 #[cfg(test)]
 mod capture_pin_init_tests;
@@ -31,37 +35,38 @@ pub(in crate::primitives) fn task_start_change_bootstrap_lineage(
     ))
 }
 
-pub(in crate::primitives) fn ensure_task_feature_line(
+pub(in crate::primitives) fn ensure_task_feature_branch(
     repo: &RepoRuntime,
     task_id: &str,
     base_line_name: &str,
     base_snapshot_id: Option<&str>,
     fallback_to_local_base_line: bool,
 ) -> Result<JsonValue, String> {
-    let line_name = match task_feature_line_bootstrap_target(repo, task_id)? {
+    let line_name = match task_feature_branch_bootstrap_target(repo, task_id)? {
         TaskFeatureLineBootstrapTarget::Existing(line) => return Ok(line),
         TaskFeatureLineBootstrapTarget::Create(line_name) => line_name,
     };
-    let resolved_base_snapshot_id = resolve_task_feature_base_snapshot_id(
+    let resolved_base_snapshot_id = resolve_task_feature_base_commit_id(
         repo,
         base_line_name,
         base_snapshot_id,
         fallback_to_local_base_line,
     )?;
-    create_local_line(repo, &line_name, resolved_base_snapshot_id.as_deref()).map_err(|err| {
+    create_local_branch(repo, &line_name, resolved_base_snapshot_id.as_deref()).map_err(|err| {
         format!(
-            "failed to create the Task feature Line in the Binary DB at {}: {err}",
+            "failed to create the Task feature Branch in the Binary DB at {}: {err}",
             repo.ait_dir.join("binary-db").display()
         )
     })
 }
 
-pub(in crate::primitives) fn ensure_task_start_local_base_snapshot(
+pub(in crate::primitives) fn ensure_task_start_local_base_commit(
     repo: &RepoRuntime,
     base_line_name: &str,
 ) -> Result<Option<JsonValue>, String> {
-    let line = local_line_row(repo, base_line_name)
-        .map_err(|err| format!("failed to read Task start base Line `{base_line_name}`: {err}"))?;
+    let line = local_branch_row(repo, base_line_name).map_err(|err| {
+        format!("failed to read Task start base Branch `{base_line_name}`: {err}")
+    })?;
     if string_field(&line, "head_snapshot_id").is_some() {
         return Ok(None);
     }
@@ -87,7 +92,7 @@ enum TaskFeatureLineBootstrapTarget {
     Create(String),
 }
 
-fn resolve_task_feature_base_snapshot_id(
+fn resolve_task_feature_base_commit_id(
     repo: &RepoRuntime,
     base_line_name: &str,
     base_snapshot_id: Option<&str>,
@@ -96,7 +101,7 @@ fn resolve_task_feature_base_snapshot_id(
     match normalized_text(base_snapshot_id) {
         Some(snapshot_id) => Ok(Some(snapshot_id)),
         None if fallback_to_local_base_line => Ok(string_field(
-            &local_line_row(repo, base_line_name).map_err(|err| {
+            &local_branch_row(repo, base_line_name).map_err(|err| {
                 format!("failed to read the base line `{base_line_name}` from selected local snapshot store: {err}")
             })?,
             "head_snapshot_id",
@@ -105,19 +110,19 @@ fn resolve_task_feature_base_snapshot_id(
     }
 }
 
-fn task_feature_line_bootstrap_target(
+fn task_feature_branch_bootstrap_target(
     repo: &RepoRuntime,
     task_id: &str,
 ) -> Result<TaskFeatureLineBootstrapTarget, String> {
-    let candidates = task_feature_line_candidates(task_id)?;
+    let candidates = task_feature_branch_candidates(task_id)?;
     let primary = candidates
         .first()
         .cloned()
-        .ok_or_else(|| format!("Task {task_id} has no feature Line candidate."))?;
+        .ok_or_else(|| format!("Task {task_id} has no feature Branch candidate."))?;
     let mut first_unused = None;
     let mut archived = Vec::new();
     for candidate in candidates {
-        match local_line_row(repo, &candidate) {
+        match local_branch_row(repo, &candidate) {
             Ok(line) => {
                 if string_field(&line, "status").as_deref() == Some("archived") {
                     archived.push(required_string_field(&line, "line_name")?);
@@ -143,7 +148,7 @@ fn task_feature_line_bootstrap_target(
         first_unused
     } else {
         return Err(format!(
-            "All exact feature Line candidates for Task {task_id} are archived and cannot be reused: {}.",
+            "All exact feature Branch candidates for Task {task_id} are archived and cannot be reused: {}.",
             archived.join(", ")
         ));
     };
@@ -606,7 +611,7 @@ pub(in crate::primitives) fn materialize_worktree_runtime_layout(
     RepoRuntime::discover_from_path(target_path)
 }
 
-pub(in crate::primitives) fn task_start_snapshot_restore(
+pub(in crate::primitives) fn task_start_commit_restore(
     worktree_repo: &RepoRuntime,
     target_snapshot_id: Option<&str>,
     baseline_snapshot_id: Option<&str>,
@@ -654,39 +659,78 @@ pub(in crate::primitives) fn write_worktree_registration(
     if let Some(parent) = metadata_path.parent() {
         fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }
-    write_json_pretty(
-        &metadata_path,
-        &json!({
-            "name": worktree_name,
-            "path": worktree_path.to_string_lossy().to_string(),
-            "alias_path": alias_path.map(|value| value.to_string_lossy().to_string()),
-            "line_name": line_name,
-            "repo_root": repo.authoritative_repo_root().to_string_lossy().to_string(),
-            "created_at": created_at,
-            "creation_kind": "task_auto_created",
-            "cleanup_policy": "after_remote_land",
-            "root_source": normalized_text(root_source),
-            "last_used_at": created_at,
-            "bound_task_id": task_id,
-            "bound_change_id": bound_change_id,
-            "bound_change_ref": bound_change_ref,
-            "auto_created_for_task": true,
-            "fork_snapshot_id": normalized_text(fork_snapshot_id),
-            "forked_from_line": normalized_text(forked_from_line),
-            "target_base_line": normalized_text(target_base_line),
-            "workspace_status_cache": {
-                "workspace_status": "clean",
-                "clean": true,
-                "changed_count": 0,
-                "modified_paths": [],
-                "missing_paths": [],
-                "untracked_paths": [],
-                "current_line": line_name,
-                "head_snapshot_id": normalized_text(head_snapshot_id),
-                "status_checked_at": created_at,
-            },
-        }),
-    )?;
+    let metadata = json!({
+        "name": worktree_name,
+        "path": worktree_path.to_string_lossy().to_string(),
+        "alias_path": alias_path.map(|value| value.to_string_lossy().to_string()),
+        "line_name": line_name,
+        "repo_root": repo.authoritative_repo_root().to_string_lossy().to_string(),
+        "created_at": created_at,
+        "creation_kind": "task_auto_created",
+        "cleanup_policy": "after_remote_land",
+        "root_source": normalized_text(root_source),
+        "last_used_at": created_at,
+        "bound_task_id": task_id,
+        "bound_change_id": bound_change_id,
+        "bound_change_ref": bound_change_ref,
+        "auto_created_for_task": true,
+        "fork_snapshot_id": normalized_text(fork_snapshot_id),
+        "forked_from_line": normalized_text(forked_from_line),
+        "target_base_line": normalized_text(target_base_line),
+        "workspace_status_cache": {
+            "workspace_status": "clean",
+            "clean": true,
+            "changed_count": 0,
+            "modified_paths": [],
+            "missing_paths": [],
+            "untracked_paths": [],
+            "current_line": line_name,
+            "head_snapshot_id": normalized_text(head_snapshot_id),
+            "status_checked_at": created_at,
+        },
+    });
+    let encoded = encode_value_pretty_with_newline_error_string(&metadata)?;
+    publish_new_worktree_registration(&metadata_path, encoded.as_bytes(), |file, bytes| {
+        std::io::Write::write_all(file, bytes)
+    })
+}
+
+fn publish_new_worktree_registration(
+    metadata_path: &Path,
+    encoded: &[u8],
+    write_staged: impl FnOnce(&mut fs::File, &[u8]) -> std::io::Result<()>,
+) -> Result<(), String> {
+    let parent = metadata_path
+        .parent()
+        .ok_or("Task worktree registration has no parent")?;
+    // Registry readers select .json files. The private staging file is never a
+    // registration, even if writing stops after a prefix of the JSON document.
+    let mut staged = tempfile::Builder::new()
+        .prefix(".worktree-registration-")
+        .suffix(".tmp")
+        .tempfile_in(parent)
+        .map_err(|error| {
+            format!(
+                "failed to stage Task worktree registration {}: {error}",
+                metadata_path.display()
+            )
+        })?;
+    write_staged(staged.as_file_mut(), encoded)
+        .and_then(|()| staged.as_file().sync_all())
+        .map_err(|error| {
+            format!(
+                "failed to write Task worktree registration {}: {error}",
+                metadata_path.display()
+            )
+        })?;
+    // Publish the complete inode without replacing a prior or concurrent owner.
+    staged.persist_noclobber(metadata_path).map_err(|error| {
+        format!(
+            "failed to publish Task worktree registration {}: {}",
+            metadata_path.display(),
+            error.error
+        )
+    })?;
     Ok(())
 }
 
@@ -907,9 +951,9 @@ where
     let (base_line, fork_snapshot_id) =
         task_start_change_bootstrap_lineage(change.as_ref(), &base_line)?;
     let fork_snapshot_id = fork_snapshot_id.ok_or_else(|| {
-        format!("Cannot recover Remote Task `{task_id}` without its verified original base Snapshot. No retained worktree registration or revision fork provides that authority.")
+        format!("Cannot recover Remote Task `{task_id}` without its verified original base Commit. No retained worktree registration or revision fork provides that authority.")
     })?;
-    if !local_snapshot_exists(repo, &fork_snapshot_id)? {
+    if !local_commit_exists(repo, &fork_snapshot_id)? {
         return Err(format!(
             "Remote Task `{task_id}` revision forks from `{fork_snapshot_id}`, which is not available in the local Binary snapshot store. Pull the base line before recovering the task worktree."
         ));
@@ -941,7 +985,7 @@ where
             "name": worktree_name,
             "path": path,
             "alias_path": alias_path,
-            "current_line": task_feature_line_name(&task_id)?,
+            "current_line": task_feature_branch_name(&task_id)?,
             "base_line": base_line,
             "fork_snapshot_id": fork_snapshot_id,
             "dry_run": true,
@@ -967,22 +1011,7 @@ where
             worktree_main_seed_ram_max_bytes: location.main_seed_ram_max_bytes,
         },
     );
-    let mut payload = match bootstrap_result {
-        Ok(payload) => payload,
-        Err(error) => {
-            return match cleanup_unregistered_task_worktree_materialization(
-                repo,
-                &worktree_name,
-                &location.target_path,
-                location.alias_path.as_deref(),
-            ) {
-                Ok(_) => Err(error),
-                Err(cleanup_error) => Err(format!(
-                    "{error} Partial task worktree cleanup also failed: {cleanup_error}"
-                )),
-            };
-        }
-    };
+    let mut payload = bootstrap_result?;
     payload
         .as_object_mut()
         .ok_or_else(|| "Recovered worktree payload must be an object.".to_string())?
@@ -1281,7 +1310,11 @@ fn preflight_task_worktree_target(
     if registry_dir.is_dir() {
         for entry in fs::read_dir(&registry_dir).map_err(|err| err.to_string())? {
             let entry = entry.map_err(|err| err.to_string())?;
-            let payload = read_json_document(&entry.path());
+            let registry_path = entry.path();
+            if registry_path.extension().and_then(|value| value.to_str()) != Some("json") {
+                continue;
+            }
+            let payload = read_json_document(&registry_path);
             let registered_path = payload
                 .get("path")
                 .and_then(JsonValue::as_str)
@@ -1322,34 +1355,46 @@ fn preflight_task_worktree_target(
 pub(in crate::primitives) fn task_start_bootstrap_with_progress(
     repo: &RepoRuntime,
     request: TaskStartBootstrapRequest<'_>,
+    progress: Option<&mut TaskStartProgressEmitter<'_>>,
+) -> Result<JsonValue, String> {
+    let _bootstrap_lock = TaskWorktreeAttempt::lock(repo, request.worktree_name)?;
+    let mut attempt = TaskWorktreeAttempt::new(&request);
+    task_start_bootstrap_attempt_with_progress(repo, request, progress, &mut attempt)
+        .map_err(|error| attempt.failure(repo, error))
+}
+
+fn task_start_bootstrap_attempt_with_progress(
+    repo: &RepoRuntime,
+    request: TaskStartBootstrapRequest<'_>,
     mut progress: Option<&mut TaskStartProgressEmitter<'_>>,
+    attempt: &mut TaskWorktreeAttempt,
 ) -> Result<JsonValue, String> {
     let task_id = required_string_field(request.task, "task_id")?;
     let (resolved_base_line_name, change_fork_snapshot_id) =
         task_start_change_bootstrap_lineage(request.change, request.base_line_name)?;
     let remote_base_snapshot_id = normalized_text(request.verified_remote_base_snapshot_id);
     if request.local && remote_base_snapshot_id.is_some() {
-        return Err("Local Task bootstrap cannot use a Remote base Snapshot".into());
+        return Err("Local Task bootstrap cannot use a Remote base Commit".into());
     }
     if let (Some(remote), Some(change)) = (
         remote_base_snapshot_id.as_deref(),
         change_fork_snapshot_id.as_deref(),
     ) {
         if remote != change {
-            return Err("Remote Task base differs from its exact revision fork Snapshot".into());
+            return Err("Remote Task base differs from its exact revision fork Commit".into());
         }
     }
     let resolved_fork_snapshot_id = remote_base_snapshot_id.or(change_fork_snapshot_id);
     let fallback_to_local_base_line = request.local;
     if !request.local && resolved_fork_snapshot_id.is_none() {
-        return Err("Remote Task bootstrap requires its verified base Snapshot".into());
+        return Err("Remote Task bootstrap requires its verified base Commit".into());
     }
     let worktree_name = normalized_text(Some(request.worktree_name))
         .ok_or_else(|| "Task worktree name is required.".to_string())?;
     let worktree_path = PathBuf::from(request.worktree_path);
     let alias_path = request.worktree_alias_path.map(PathBuf::from);
     preflight_task_worktree_target(repo, &worktree_name, &worktree_path, alias_path.as_deref())?;
-    let feature_line = ensure_task_feature_line(
+    let feature_line = ensure_task_feature_branch(
         repo,
         &task_id,
         &resolved_base_line_name,
@@ -1362,7 +1407,7 @@ pub(in crate::primitives) fn task_start_bootstrap_with_progress(
     let created_at = system_event_timestamp();
 
     let local_base_line_head_snapshot_id = if fallback_to_local_base_line {
-        let line = local_line_row(repo, &resolved_base_line_name)
+        let line = local_branch_row(repo, &resolved_base_line_name)
             .map_err(|err| format!("failed to read the base line from local snapshots: {err}"))?;
         string_field(&line, "head_snapshot_id")
     } else {
@@ -1375,7 +1420,7 @@ pub(in crate::primitives) fn task_start_bootstrap_with_progress(
         .clone()
         .or(local_base_line_head_snapshot_id);
     let default_line_name = repo.default_line_name();
-    let default_line_row = local_line_row(repo, &default_line_name).ok();
+    let default_line_row = local_branch_row(repo, &default_line_name).ok();
     let default_line_snapshot_id = default_line_row
         .as_ref()
         .and_then(|row| string_field(row, "head_snapshot_id"));
@@ -1387,7 +1432,7 @@ pub(in crate::primitives) fn task_start_bootstrap_with_progress(
         .filter(|_| feature_line_head_snapshot_id.is_some())
         .filter(|_| feature_line_head_snapshot_id == default_line_snapshot_id)
         .and_then(|root_source| {
-            ensure_main_seed_mirror_for_snapshot(
+            ensure_main_seed_mirror_for_commit(
                 repo,
                 &default_line_name,
                 feature_line_head_snapshot_id.as_deref().unwrap_or_default(),
@@ -1432,6 +1477,7 @@ pub(in crate::primitives) fn task_start_bootstrap_with_progress(
             "source": progress_source,
         }),
     )?;
+    attempt.prepare_directory(repo, &created_at)?;
     let worktree_repo = if let Some(seed_result) = seed_candidate.clone() {
         if matches!(seed_result.status.as_str(), "aligned" | "refreshed") {
             let copy_result = copy_seed_tree(
@@ -1458,9 +1504,9 @@ pub(in crate::primitives) fn task_start_bootstrap_with_progress(
                 }
                 Err(err) => {
                     if path_exists_or_directory_link(&worktree_path) {
-                        remove_tree_force(&worktree_path).map_err(|cleanup_err| {
+                        attempt.clear_failed_seed_copy(repo).map_err(|cleanup_err| {
                             format!(
-                                "failed to clean partial copied task worktree after main-seed fallback: {cleanup_err}"
+                                "failed to clean partial copied task worktree after main-seed fallback: {cleanup_err}; seed copy failed: {err}"
                             )
                         })?;
                     }
@@ -1486,7 +1532,7 @@ pub(in crate::primitives) fn task_start_bootstrap_with_progress(
                         None,
                     )
                     .map_err(|err| format!("failed to prepare the Task worktree files: {err}"))?;
-                    task_start_snapshot_restore(
+                    task_start_commit_restore(
                         &worktree_repo,
                         feature_line_head_snapshot_id.as_deref(),
                         None,
@@ -1508,7 +1554,7 @@ pub(in crate::primitives) fn task_start_bootstrap_with_progress(
                 None,
             )
             .map_err(|err| format!("failed to prepare the Task worktree files: {err}"))?;
-            task_start_snapshot_restore(
+            task_start_commit_restore(
                 &worktree_repo,
                 feature_line_head_snapshot_id.as_deref(),
                 None,
@@ -1526,7 +1572,7 @@ pub(in crate::primitives) fn task_start_bootstrap_with_progress(
             None,
         )
         .map_err(|err| format!("failed to prepare the Task worktree files: {err}"))?;
-        task_start_snapshot_restore(
+        task_start_commit_restore(
             &worktree_repo,
             feature_line_head_snapshot_id.as_deref(),
             None,
@@ -1538,7 +1584,7 @@ pub(in crate::primitives) fn task_start_bootstrap_with_progress(
         worktree_repo
             .set_worktree_materialized_snapshot(feature_line_head_snapshot_id.as_deref())
             .map_err(|err| {
-                format!("failed to record the Task worktree's checked-out Snapshot: {err}")
+                format!("failed to record the Task worktree's checked-out Commit: {err}")
             })?;
     }
     materialize_worktree_cargo_config(&repo.authoritative_repo_root(), &worktree_path).map_err(
@@ -1555,6 +1601,7 @@ pub(in crate::primitives) fn task_start_bootstrap_with_progress(
         }
         create_directory_link(alias_path, &worktree_path)
             .map_err(|err| format!("failed to create the task worktree alias link: {err}"))?;
+        attempt.record_alias()?;
     }
     write_worktree_registration(
         repo,
@@ -1572,6 +1619,7 @@ pub(in crate::primitives) fn task_start_bootstrap_with_progress(
         Some(&resolved_base_line_name),
     )
     .map_err(|err| format!("failed to register the task worktree metadata: {err}"))?;
+    attempt.registration_completed();
     if request.local {
         pin_local_task_target(
             repo,
@@ -1618,7 +1666,7 @@ pub(in crate::primitives) fn task_start_bootstrap_with_progress(
     Ok(JsonValue::Object(bootstrap))
 }
 
-pub(in crate::primitives) fn task_start_remote_base_line_preflight_with_task_remote<R>(
+pub(in crate::primitives) fn task_start_remote_base_branch_preflight_with_task_remote<R>(
     repo: &RepoRuntime,
     remote_row: &RemoteRow,
     task_remote: &mut R,
@@ -1626,18 +1674,21 @@ pub(in crate::primitives) fn task_start_remote_base_line_preflight_with_task_rem
     base_line: &str,
 ) -> Result<JsonValue, String>
 where
-    R: TaskWorkflowLineReader + TaskWorkflowRepositoryReader + TaskWorkflowZstdPackReader + ?Sized,
+    R: TaskWorkflowBranchReader
+        + TaskWorkflowRepositoryReader
+        + TaskWorkflowZstdPackReader
+        + ?Sized,
 {
     let line_row = task_remote
         .get_line(repo_name, base_line)
         .map_err(|err| err.to_string())?;
     let remote_head = string_field(&line_row, "head_snapshot_id");
     if let Some(remote_snapshot_id) = remote_head.as_deref() {
-        if !remote_sync_snapshot_content_complete_for_repo(repo, remote_snapshot_id)? {
+        if !remote_sync_commit_content_complete_for_repo(repo, remote_snapshot_id)? {
             let remote_repository = read_remote_repository_authority(repo, task_remote, repo_name)?;
             let remote_sync_capabilities =
                 RemoteSyncCapabilities::from_server_payload(Some(&remote_repository));
-            hydrate_remote_snapshot_chain_with_task_remote_and_capabilities(
+            hydrate_remote_commit_chain_with_task_remote_and_capabilities(
                 repo,
                 task_remote,
                 &remote_row.name,
@@ -1647,11 +1698,11 @@ where
             )
             .map_err(|err| {
                 format!(
-                    "Cannot start a remote task: failed to import Remote `{}` line `{base_line}` head `{remote_snapshot_id}` without moving the local Line: {err}",
+                    "Cannot start a remote task: failed to import Remote `{}` branch `{base_line}` head `{remote_snapshot_id}` without moving the local Branch: {err}",
                     remote_row.name,
                 )
             })?;
-            if !remote_sync_snapshot_content_complete_for_repo(repo, remote_snapshot_id)? {
+            if !remote_sync_commit_content_complete_for_repo(repo, remote_snapshot_id)? {
                 return Err(format!(
                     "Cannot start a remote task: Remote `{}` line `{base_line}` head `{remote_snapshot_id}` remained incomplete after import.",
                     remote_row.name,
@@ -1662,7 +1713,7 @@ where
     Ok(line_row)
 }
 
-fn create_detached_empty_remote_base_snapshot(
+fn create_detached_empty_remote_base_commit(
     repo: &RepoRuntime,
     base_line: &str,
 ) -> Result<JsonValue, String> {
@@ -1699,7 +1750,7 @@ fn create_detached_empty_remote_base_snapshot(
     let created = repo
         .local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&staging_root)
         .and_then(|store| {
-            store.create_detached_empty_snapshot(
+            store.create_detached_empty_commit(
                 &repo.repo_name(),
                 base_line,
                 Some("Initialize empty remote base"),
@@ -1710,7 +1761,7 @@ fn create_detached_empty_remote_base_snapshot(
         (Ok(snapshot), Ok(())) => Ok(snapshot),
         (Err(error), Ok(())) => Err(error),
         (Ok(_), Err(cleanup_error)) => Err(format!(
-            "Created an empty-base Snapshot but failed to clean staging workspace {}: {cleanup_error}",
+            "Created an empty-base Commit but failed to clean staging workspace {}: {cleanup_error}",
             staging_root.display()
         )),
         (Err(error), Err(cleanup_error)) => Err(format!(
@@ -1720,7 +1771,7 @@ fn create_detached_empty_remote_base_snapshot(
     }
 }
 
-pub(in crate::primitives) fn ensure_remote_base_line_snapshot_with_task_remote<R>(
+pub(in crate::primitives) fn ensure_remote_base_branch_commit_with_task_remote<R>(
     repo: &RepoRuntime,
     remote_row: &RemoteRow,
     task_remote: &mut R,
@@ -1729,7 +1780,7 @@ pub(in crate::primitives) fn ensure_remote_base_line_snapshot_with_task_remote<R
     preflight_line_row: &JsonValue,
 ) -> Result<JsonValue, String>
 where
-    R: TaskWorkflowLineReader
+    R: TaskWorkflowBranchReader
         + TaskWorkflowRepositoryReader
         + TaskWorkflowZstdPackReader
         + TaskWorkflowZstdPackUploader
@@ -1743,11 +1794,11 @@ where
             "reason": "remote_base_already_initialized",
         }));
     }
-    let local_head_snapshot_id = local_line_head_snapshot_id(repo, base_line)?;
+    let local_head_snapshot_id = local_branch_head_commit_id(repo, base_line)?;
     let (snapshot_id, bootstrap_snapshot, seed_source) = match local_head_snapshot_id.as_deref() {
         Some(snapshot_id) => (snapshot_id.to_string(), None, "local_main"),
         None => {
-            let snapshot = create_detached_empty_remote_base_snapshot(repo, base_line)?;
+            let snapshot = create_detached_empty_remote_base_commit(repo, base_line)?;
             let snapshot_id = required_string_field(&snapshot, "snapshot_id")?;
             (snapshot_id, Some(snapshot), "detached_empty")
         }
@@ -1756,7 +1807,7 @@ where
     let remote_sync_capabilities =
         RemoteSyncCapabilities::from_server_payload(Some(&remote_repository));
     let initialization =
-        super::super::remote_sync::initialize_remote_null_head_line_with_snapshot_via_zstd(
+        super::super::remote_sync::initialize_remote_null_head_branch_with_commit_via_zstd(
             repo,
             task_remote,
             repo_name,
@@ -1791,7 +1842,7 @@ where
             }))
         }
         Err(initialization_error) => {
-            let winner = task_start_remote_base_line_preflight_with_task_remote(
+            let winner = task_start_remote_base_branch_preflight_with_task_remote(
                 repo,
                 remote_row,
                 task_remote,
@@ -1821,7 +1872,7 @@ where
                 }));
             }
             Err(format!(
-                "Cannot start a remote task: Remote `{}` target Line `{base_line}` was initialized concurrently at `{winner_snapshot_id}` while this bootstrap selected `{snapshot_id}` from {seed_source}. Refusing to create a Task or Change from a different ancestry. Re-run after reconciling local `{base_line}` with the remote head. Initial synchronization failed: {initialization_error}",
+                "Cannot start a remote task: Remote `{}` target Branch `{base_line}` was initialized concurrently at `{winner_snapshot_id}` while this bootstrap selected `{snapshot_id}` from {seed_source}. Refusing to create a Task or Change from a different ancestry. Re-run after reconciling local `{base_line}` with the remote head. Initial synchronization failed: {initialization_error}",
                 remote_row.name,
             ))
         }
@@ -1919,7 +1970,7 @@ where
     let Some(snapshot_id) = string_field(&patchset, "revision_snapshot_id") else {
         return Ok(None);
     };
-    if !local_snapshot_exists(repo, &snapshot_id)? {
+    if !local_commit_exists(repo, &snapshot_id)? {
         return Ok(None);
     }
     Ok(Some(json!({
@@ -2007,7 +2058,7 @@ pub(crate) fn task_start_with_target_and_progress(
     let resolved_intent = normalized_text(Some(intent))
         .ok_or_else(|| "Task intent must not be empty.".to_string())?;
     let use_local = repo.task_uses_local_scope(local, remote_name)?;
-    let resolved_base_line = resolve_task_admission_target_line(repo, target_line, use_local)?;
+    let resolved_base_line = resolve_task_admission_target_branch(repo, target_line, use_local)?;
     task_start_context_preflight(repo)?;
     if let Some(explicit_edit_root) = explicit_edit_root {
         preflight_explicit_task_edit_root(repo, explicit_edit_root, plan_item_ref.is_some(), None)?;
@@ -2019,19 +2070,19 @@ pub(crate) fn task_start_with_target_and_progress(
             repo, &remote, &repo_name,
         )?;
     }
-    ensure_task_start_local_base_snapshot(repo, &resolved_base_line)?;
+    ensure_task_start_local_base_commit(repo, &resolved_base_line)?;
     let remote_base_line_preflight_started = Instant::now();
     let remote_base_line_context = if !use_local {
         let (remote_row, repo_name) = remote_context(repo, remote_name, None)?;
         let mut task_remote = http_task_remote(repo, &remote_row)?;
-        let line_row = task_start_remote_base_line_preflight_with_task_remote(
+        let line_row = task_start_remote_base_branch_preflight_with_task_remote(
             repo,
             &remote_row,
             &mut task_remote,
             &repo_name,
             &resolved_base_line,
         )?;
-        let initialized = ensure_remote_base_line_snapshot_with_task_remote(
+        let initialized = ensure_remote_base_branch_commit_with_task_remote(
             repo,
             &remote_row,
             &mut task_remote,
@@ -2040,7 +2091,7 @@ pub(crate) fn task_start_with_target_and_progress(
             &line_row,
         )?;
         let line_row = initialized.get("line").cloned().ok_or_else(|| {
-            "Remote base-Line initialization response is missing `line`.".to_string()
+            "Remote base branch initialization response is missing `line`.".to_string()
         })?;
         Some((remote_row, repo_name, line_row))
     } else {

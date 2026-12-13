@@ -153,7 +153,7 @@ pub fn reviewer_inbox_read_model(input: &ReviewerInboxInput) -> Result<JsonValue
                 "tests": tests_state,
                 "updated_at": current_attestation.as_ref().and_then(|attestation| value_text(attestation, "updated_at")),
             },
-            "landing_summary": if task_owned { change.get("successful_land").cloned() } else { index.latest_land_summary(change_id.as_deref().unwrap_or_default()) },
+            "landing_summary": if task_owned { change.get("successful_land").cloned() } else { index.latest_finish_summary(change_id.as_deref().unwrap_or_default()) },
             "requested_groups": requested_groups,
             "updated_at": object_text(change, "updated_at"),
         }));
@@ -188,7 +188,7 @@ struct ReviewerInboxIndex<'a> {
     attestations_by_patchset: HashMap<String, &'a JsonMap<String, JsonValue>>,
     policies_by_patchset: HashMap<String, &'a JsonMap<String, JsonValue>>,
     refs_by_repo_line: HashMap<(String, String), String>,
-    lands_by_change: HashMap<String, Vec<&'a JsonMap<String, JsonValue>>>,
+    finishes_by_change: HashMap<String, Vec<&'a JsonMap<String, JsonValue>>>,
 }
 
 impl<'a> ReviewerInboxIndex<'a> {
@@ -287,25 +287,27 @@ impl<'a> ReviewerInboxIndex<'a> {
             }
         }
         for row in &input.refs {
-            if let (Some(repo_name), Some(line_name), Some(head)) = (
+            if let (Some(repo_name), Some(branch_name), Some(head)) = (
                 object_text(row, "repo_name"),
                 object_text(row, "line_name"),
                 object_text(row, "head_snapshot_id"),
             ) {
-                index.refs_by_repo_line.insert((repo_name, line_name), head);
+                index
+                    .refs_by_repo_line
+                    .insert((repo_name, branch_name), head);
             }
         }
-        for land in &input.land_requests {
-            if let Some(change_id) = object_text(land, "change_id") {
+        for finish in &input.finish_requests {
+            if let Some(change_id) = object_text(finish, "change_id") {
                 index
-                    .lands_by_change
+                    .finishes_by_change
                     .entry(change_id)
                     .or_default()
-                    .push(land);
+                    .push(finish);
             }
         }
-        for lands in index.lands_by_change.values_mut() {
-            lands.sort_by(|left, right| {
+        for finishes in index.finishes_by_change.values_mut() {
+            finishes.sort_by(|left, right| {
                 object_text(right, "created_at").cmp(&object_text(left, "created_at"))
             });
         }
@@ -472,12 +474,15 @@ impl<'a> ReviewerInboxIndex<'a> {
             return json!({"base_is_fresh": false, "state": "stale", "current_base_head": null});
         };
         let repo_name = object_text(change, "repo_name").unwrap_or_default();
-        let base_line = object_text(change, "base_line").unwrap_or_else(|| "main".to_string());
-        let base_head = self.refs_by_repo_line.get(&(repo_name, base_line)).cloned();
-        let base_snapshot = object_text(patchset, "base_snapshot_id");
+        let base_branch = object_text(change, "base_line").unwrap_or_else(|| "main".to_string());
+        let base_head = self
+            .refs_by_repo_line
+            .get(&(repo_name, base_branch))
+            .cloned();
+        let base_commit = object_text(patchset, "base_snapshot_id");
         let is_fresh = base_head
             .as_ref()
-            .zip(base_snapshot.as_ref())
+            .zip(base_commit.as_ref())
             .map(|(head, base)| head == base)
             .unwrap_or(false);
         json!({
@@ -487,20 +492,20 @@ impl<'a> ReviewerInboxIndex<'a> {
         })
     }
 
-    fn latest_land_summary(&self, change_id: &str) -> Option<JsonValue> {
-        let land = self.lands_by_change.get(change_id)?.first()?;
-        let result = parse_json_field(land, "result_json")
-            .or_else(|| land.get("result").cloned())
+    fn latest_finish_summary(&self, change_id: &str) -> Option<JsonValue> {
+        let finish = self.finishes_by_change.get(change_id)?.first()?;
+        let result = parse_json_field(finish, "result_json")
+            .or_else(|| finish.get("result").cloned())
             .unwrap_or_else(|| json!({}));
         Some(json!({
-            "submission_id": land.get("submission_id").cloned().unwrap_or(JsonValue::Null),
-            "change_id": land.get("change_id").cloned().unwrap_or(JsonValue::Null),
-            "patchset_id": land.get("patchset_id").cloned().unwrap_or(JsonValue::Null),
-            "target_line": land.get("target_line").cloned().unwrap_or(JsonValue::Null),
-            "status": land.get("status").cloned().unwrap_or(JsonValue::Null),
+            "submission_id": finish.get("submission_id").cloned().unwrap_or(JsonValue::Null),
+            "change_id": finish.get("change_id").cloned().unwrap_or(JsonValue::Null),
+            "patchset_id": finish.get("patchset_id").cloned().unwrap_or(JsonValue::Null),
+            "target_line": finish.get("target_line").cloned().unwrap_or(JsonValue::Null),
+            "status": finish.get("status").cloned().unwrap_or(JsonValue::Null),
             "blocker_class": result.get("code").or_else(|| result.get("blocker_class")).cloned().unwrap_or(JsonValue::Null),
             "suggested_action": result.get("message").or_else(|| result.get("suggested_action")).cloned().unwrap_or(JsonValue::Null),
-            "updated_at": land.get("updated_at").cloned().unwrap_or(JsonValue::Null),
+            "updated_at": finish.get("updated_at").cloned().unwrap_or(JsonValue::Null),
             "result": result,
         }))
     }

@@ -18,7 +18,7 @@ impl WorkerJobDomainAuthority for Domain {
         Ok(())
     }
 
-    fn validate_snapshot_index(&self, _: u32) -> StoreResult<()> {
+    fn validate_commit_index(&self, _: u32) -> StoreResult<()> {
         Ok(())
     }
 }

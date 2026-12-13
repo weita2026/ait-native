@@ -30,10 +30,10 @@ impl PlanHttpClientManager {
         &mut self,
         repo_name: &str,
         task_id: &str,
-        target_line: &str,
+        target_branch: &str,
     ) -> PlanHttpClientResult<Value> {
         let spec =
-            build_read_task_audit_request_spec(&self.config, repo_name, task_id, target_line)?;
+            build_read_task_audit_request_spec(&self.config, repo_name, task_id, target_branch)?;
         parse_object_payload(self.execute_json(spec)?)
     }
 
@@ -60,13 +60,17 @@ impl PlanHttpClientManager {
         parse_object_payload(self.execute_json(spec)?)
     }
 
-    pub fn get_line(&mut self, repo_name: &str, line_name: &str) -> PlanHttpClientResult<Value> {
-        let spec = build_get_line_request_spec(&self.config, repo_name, line_name)?;
+    pub fn get_branch(
+        &mut self,
+        repo_name: &str,
+        branch_name: &str,
+    ) -> PlanHttpClientResult<Value> {
+        let spec = build_get_branch_request_spec(&self.config, repo_name, branch_name)?;
         parse_object_payload(self.execute_json(spec)?)
     }
 
-    pub fn list_lines(&mut self, repo_name: &str) -> PlanHttpClientResult<Vec<Value>> {
-        let spec = build_list_lines_request_spec(&self.config, repo_name)?;
+    pub fn list_branches(&mut self, repo_name: &str) -> PlanHttpClientResult<Vec<Value>> {
+        let spec = build_list_branches_request_spec(&self.config, repo_name)?;
         parse_list_payload(self.execute_json(spec)?)
     }
 
@@ -98,69 +102,71 @@ impl PlanHttpClientManager {
         parse_object_payload(self.execute_json(spec)?)
     }
 
-    pub fn update_remote_line(
+    pub fn update_remote_branch(
         &mut self,
         repo_name: &str,
-        line_name: &str,
-        head_snapshot_id: Option<&str>,
-        expected_head_snapshot_id: Option<&str>,
+        branch_name: &str,
+        head_commit_id: Option<&str>,
+        expected_head_commit_id: Option<&str>,
     ) -> PlanHttpClientResult<Value> {
-        let spec = build_update_remote_line_request_spec(
+        let spec = build_update_remote_branch_request_spec(
             &self.config,
             repo_name,
-            line_name,
-            head_snapshot_id,
-            expected_head_snapshot_id,
+            branch_name,
+            head_commit_id,
+            expected_head_commit_id,
         )?;
         parse_object_payload(self.execute_json(spec)?)
     }
 
-    pub fn close_line(
+    pub fn close_branch(
         &mut self,
         repo_name: &str,
-        line_name: &str,
+        branch_name: &str,
         status: &str,
     ) -> PlanHttpClientResult<Value> {
-        let spec = build_close_line_request_spec(&self.config, repo_name, line_name, status)?;
+        let spec = build_close_branch_request_spec(&self.config, repo_name, branch_name, status)?;
         parse_object_payload(self.execute_json(spec)?)
     }
 
+    /// Retain the prepared legacy lifecycle operation; `:rename` is not mounted.
     #[allow(clippy::too_many_arguments)]
-    pub fn rename_remote_line(
+    pub fn rename_remote_branch(
         &mut self,
         repo_name: &str,
-        old_line_name: &str,
-        new_line_name: &str,
-        expected_line_id: &str,
-        expected_head_snapshot_id: Option<&str>,
+        old_branch_name: &str,
+        new_branch_name: &str,
+        expected_branch_id: &str,
+        expected_head_commit_id: Option<&str>,
         idempotency_key: &str,
     ) -> PlanHttpClientResult<Value> {
-        let spec = build_rename_remote_line_request_spec(
+        let spec = build_rename_remote_branch_request_spec(
             &self.config,
             repo_name,
-            old_line_name,
-            new_line_name,
-            expected_line_id,
-            expected_head_snapshot_id,
+            old_branch_name,
+            new_branch_name,
+            expected_branch_id,
+            expected_head_commit_id,
             idempotency_key,
         )?;
         parse_object_payload(self.execute_json(spec)?)
     }
 
-    pub fn delete_remote_line(
+    /// Retain the prepared legacy lifecycle operation; `:delete` is not mounted.
+    pub fn delete_remote_branch(
         &mut self,
         repo_name: &str,
-        line_name: &str,
-        expected_line_id: &str,
-        expected_head_snapshot_id: Option<&str>,
+        branch_name: &str,
+        expected_branch_id: &str,
+        expected_head_commit_id: Option<&str>,
         idempotency_key: &str,
     ) -> PlanHttpClientResult<Value> {
-        let spec = build_delete_remote_line_request_spec(
+        let spec = build_delete_remote_branch_request_spec(
             &self.config,
             repo_name,
-            line_name,
-            expected_line_id,
-            expected_head_snapshot_id,
+            branch_name,
+            expected_branch_id,
+            expected_head_commit_id,
             idempotency_key,
         )?;
         parse_object_payload(self.execute_json(spec)?)
@@ -192,11 +198,7 @@ impl PlanHttpClientManager {
             pack_id,
             pack_bytes,
         )?;
-        let method = spec.method.clone();
-        let url = spec.url.clone();
-        let response_bytes = self.execute_bytes(spec)?;
-        let payload =
-            parse_object_payload(parse_json_bytes_payload(&method, &url, response_bytes)?)?;
+        let payload = parse_object_payload(self.execute_bytes_json(spec)?)?;
         ZstdPackUploadResponseJson::stateless()
             .decode_value(payload)
             .map_err(PlanHttpClientError::Remote)
@@ -215,11 +217,7 @@ impl PlanHttpClientManager {
             pack_id,
             pack_bytes,
         )?;
-        let method = spec.method.clone();
-        let url = spec.url.clone();
-        let response_bytes = self.execute_bytes(spec)?;
-        let payload =
-            parse_object_payload(parse_json_bytes_payload(&method, &url, response_bytes)?)?;
+        let payload = parse_object_payload(self.execute_bytes_json(spec)?)?;
         ZstdPackUploadResponseJson::stateless()
             .decode_value(payload)
             .map_err(PlanHttpClientError::Remote)
@@ -242,7 +240,7 @@ impl PlanHttpClientManager {
                 pack_id,
                 pack_bytes,
             )?;
-            response_context.push((spec.method.clone(), spec.url.clone()));
+            response_context.push((spec.method.clone(), spec.url.clone(), spec.headers.clone()));
             specs.push(spec);
         }
         for (pack_id, pack_bytes) in tree_packs {
@@ -252,13 +250,15 @@ impl PlanHttpClientManager {
                 pack_id,
                 pack_bytes,
             )?;
-            response_context.push((spec.method.clone(), spec.url.clone()));
+            response_context.push((spec.method.clone(), spec.url.clone(), spec.headers.clone()));
             specs.push(spec);
         }
         let responses = self.execute_bytes_bounded(specs, max_parallelism)?;
         let mut decoded = Vec::with_capacity(responses.len());
-        for (bytes, (method, url)) in responses.into_iter().zip(response_context) {
-            let payload = parse_object_payload(parse_json_bytes_payload(&method, &url, bytes)?)?;
+        for (bytes, (method, url, headers)) in responses.into_iter().zip(response_context) {
+            let payload = parse_object_payload(
+                self.decode_json_bytes_response(&method, &url, &headers, bytes)?,
+            )?;
             decoded.push(
                 ZstdPackUploadResponseJson::stateless()
                     .decode_value(payload)
@@ -350,13 +350,10 @@ impl PlanHttpClientManager {
     pub fn get_remote_zstd_import_manifest(
         &mut self,
         repo_name: &str,
-        snapshot_id: &str,
+        commit_id: &str,
     ) -> PlanHttpClientResult<ZstdImportManifestPayload> {
-        let spec = build_get_remote_zstd_import_manifest_request_spec(
-            &self.config,
-            repo_name,
-            snapshot_id,
-        )?;
+        let spec =
+            build_get_remote_zstd_import_manifest_request_spec(&self.config, repo_name, commit_id)?;
         let payload = parse_object_payload(self.execute_json(spec)?)?;
         ZstdImportManifestJson::stateless()
             .decode_value(payload)
@@ -376,33 +373,30 @@ impl PlanHttpClientManager {
             .map_err(PlanHttpClientError::Remote)
     }
 
-    pub fn get_remote_snapshot(
+    pub fn get_remote_commit(
         &mut self,
         repo_name: &str,
-        snapshot_id: &str,
+        commit_id: &str,
         include_content: bool,
         path: Option<&str>,
     ) -> PlanHttpClientResult<Value> {
-        let spec = build_get_remote_snapshot_request_spec(
+        let spec = build_get_remote_commit_request_spec(
             &self.config,
             repo_name,
-            snapshot_id,
+            commit_id,
             include_content,
             path,
         )?;
         parse_object_payload(self.execute_json(spec)?)
     }
 
-    pub fn get_remote_snapshots_existence(
+    pub fn get_remote_commits_existence(
         &mut self,
         repo_name: &str,
-        snapshot_ids: &[String],
+        commit_ids: &[String],
     ) -> PlanHttpClientResult<Value> {
-        let spec = build_get_remote_snapshots_existence_request_spec(
-            &self.config,
-            repo_name,
-            snapshot_ids,
-        )?;
+        let spec =
+            build_get_remote_commits_existence_request_spec(&self.config, repo_name, commit_ids)?;
         parse_object_payload(self.execute_json(spec)?)
     }
 
@@ -412,8 +406,8 @@ impl PlanHttpClientManager {
         repo_name: &str,
         release_id: &str,
         version: &str,
-        line: &str,
-        snapshot_id: &str,
+        branch: &str,
+        commit_id: &str,
         manifest_hash: &str,
         profile: &str,
         package: Value,
@@ -427,8 +421,8 @@ impl PlanHttpClientManager {
             repo_name,
             release_id,
             version,
-            line,
-            snapshot_id,
+            branch,
+            commit_id,
             manifest_hash,
             profile,
             package,
@@ -472,16 +466,16 @@ impl PlanHttpClientManager {
     pub fn publish_patchset(
         &mut self,
         change_id: &str,
-        base_snapshot_id: &str,
-        revision_snapshot_id: &str,
+        base_commit_id: &str,
+        revision_commit_id: &str,
         summary: &str,
         author_mode: &str,
     ) -> PlanHttpClientResult<Value> {
         let spec = build_publish_patchset_request_spec(
             &self.config,
             change_id,
-            base_snapshot_id,
-            revision_snapshot_id,
+            base_commit_id,
+            revision_commit_id,
             summary,
             author_mode,
         )?;
@@ -663,37 +657,37 @@ impl PlanHttpClientManager {
         parse_object_payload(self.execute_json(spec)?)
     }
 
-    pub fn submit_land(
+    pub fn submit_finish(
         &mut self,
         change_id: &str,
         patchset_id: Option<&str>,
-        target_line: &str,
+        target_branch: &str,
         mode: &str,
         repo_name: Option<&str>,
     ) -> PlanHttpClientResult<Value> {
-        let spec = build_submit_land_request_spec(
+        let spec = build_submit_finish_request_spec(
             &self.config,
             change_id,
             patchset_id,
-            target_line,
+            target_branch,
             mode,
             repo_name,
         )?;
         parse_object_payload(self.execute_json(spec)?)
     }
 
-    pub fn submit_task_land(
+    pub fn submit_task_finish(
         &mut self,
         task_or_change_ref: &str,
-        target_line: Option<&str>,
+        target_branch: Option<&str>,
         mode: &str,
         idempotency_key: &str,
         repo_name: Option<&str>,
     ) -> PlanHttpClientResult<Value> {
-        let spec = build_submit_task_land_request_spec(
+        let spec = build_submit_task_finish_request_spec(
             &self.config,
             task_or_change_ref,
-            target_line,
+            target_branch,
             mode,
             idempotency_key,
             repo_name,
@@ -701,20 +695,20 @@ impl PlanHttpClientManager {
         parse_object_payload(self.execute_json(spec)?)
     }
 
-    pub fn submit_task_land_guarded(
+    pub fn submit_task_finish_guarded(
         &mut self,
         task_or_change_ref: &str,
-        target_line: Option<&str>,
+        target_branch: Option<&str>,
         mode: &str,
         idempotency_key: &str,
         repo_name: Option<&str>,
         expected: Option<&crate::workflow_expected_identity::WorkflowExpectedIdentity>,
     ) -> PlanHttpClientResult<Value> {
-        let spec = crate::land_json::LandJson::stateless()
-            .build_submit_task_land_guarded_request_spec(
+        let spec = crate::finish_json::FinishJson::stateless()
+            .build_submit_task_finish_guarded_request_spec(
                 &self.config,
                 task_or_change_ref,
-                target_line,
+                target_branch,
                 mode,
                 idempotency_key,
                 repo_name,
@@ -723,22 +717,22 @@ impl PlanHttpClientManager {
         parse_object_payload(self.execute_json(spec)?)
     }
 
-    pub fn get_land(
+    pub fn get_finish(
         &mut self,
         submission_id: &str,
         repo_name: Option<&str>,
     ) -> PlanHttpClientResult<Value> {
-        let spec = build_get_land_request_spec(&self.config, submission_id, repo_name)?;
+        let spec = build_get_finish_request_spec(&self.config, submission_id, repo_name)?;
         parse_object_payload(self.execute_json(spec)?)
     }
 
-    pub fn retry_land(
+    pub fn retry_finish(
         &mut self,
         submission_id: &str,
         reason: Option<&str>,
         repo_name: Option<&str>,
     ) -> PlanHttpClientResult<Value> {
-        let spec = build_retry_land_request_spec(&self.config, submission_id, reason, repo_name)?;
+        let spec = build_retry_finish_request_spec(&self.config, submission_id, reason, repo_name)?;
         parse_object_payload(self.execute_json(spec)?)
     }
 
@@ -788,22 +782,180 @@ impl PlanHttpClientManager {
         repo_name: &str,
         task_id: &str,
         title: &str,
-        base_line: &str,
+        base_branch: &str,
         change_id: Option<&str>,
-        fork_snapshot_id: Option<&str>,
-        forked_from_line: Option<&str>,
+        fork_commit_id: Option<&str>,
+        forked_from_branch: Option<&str>,
     ) -> PlanHttpClientResult<Value> {
         let spec = build_create_change_request_spec(
             &self.config,
             repo_name,
             task_id,
             title,
-            base_line,
+            base_branch,
             change_id,
-            fork_snapshot_id,
-            forked_from_line,
+            fork_commit_id,
+            forked_from_branch,
         )?;
         parse_object_payload(self.execute_json(spec)?)
+    }
+    /// Released Rust spelling; delegates to the same Finish operation.
+    pub fn submit_land(
+        &mut self,
+        change_id: &str,
+        patchset_id: Option<&str>,
+        target_branch: &str,
+        mode: &str,
+        repo_name: Option<&str>,
+    ) -> PlanHttpClientResult<Value> {
+        self.submit_finish(change_id, patchset_id, target_branch, mode, repo_name)
+    }
+
+    /// Released Rust spelling; delegates to the same Finish operation.
+    pub fn submit_task_land(
+        &mut self,
+        task_or_change_ref: &str,
+        target_branch: Option<&str>,
+        mode: &str,
+        idempotency_key: &str,
+        repo_name: Option<&str>,
+    ) -> PlanHttpClientResult<Value> {
+        self.submit_task_finish(
+            task_or_change_ref,
+            target_branch,
+            mode,
+            idempotency_key,
+            repo_name,
+        )
+    }
+
+    /// Released Rust spelling; delegates to the same Finish operation.
+    pub fn submit_task_land_guarded(
+        &mut self,
+        task_or_change_ref: &str,
+        target_branch: Option<&str>,
+        mode: &str,
+        idempotency_key: &str,
+        repo_name: Option<&str>,
+        expected: Option<&crate::workflow_expected_identity::WorkflowExpectedIdentity>,
+    ) -> PlanHttpClientResult<Value> {
+        self.submit_task_finish_guarded(
+            task_or_change_ref,
+            target_branch,
+            mode,
+            idempotency_key,
+            repo_name,
+            expected,
+        )
+    }
+
+    /// Released Rust spelling; delegates to the same Finish operation.
+    pub fn get_land(
+        &mut self,
+        submission_id: &str,
+        repo_name: Option<&str>,
+    ) -> PlanHttpClientResult<Value> {
+        self.get_finish(submission_id, repo_name)
+    }
+
+    /// Released Rust spelling; delegates to the same Finish operation.
+    pub fn retry_land(
+        &mut self,
+        submission_id: &str,
+        reason: Option<&str>,
+        repo_name: Option<&str>,
+    ) -> PlanHttpClientResult<Value> {
+        self.retry_finish(submission_id, reason, repo_name)
+    }
+}
+
+// Public Rust compatibility methods share the negotiated canonical operation.
+impl PlanHttpClientManager {
+    pub fn get_line(&mut self, repo_name: &str, branch_name: &str) -> PlanHttpClientResult<Value> {
+        self.get_branch(repo_name, branch_name)
+    }
+
+    pub fn list_lines(&mut self, repo_name: &str) -> PlanHttpClientResult<Vec<Value>> {
+        self.list_branches(repo_name)
+    }
+
+    pub fn update_remote_line(
+        &mut self,
+        repo_name: &str,
+        branch_name: &str,
+        head_commit_id: Option<&str>,
+        expected_head_commit_id: Option<&str>,
+    ) -> PlanHttpClientResult<Value> {
+        self.update_remote_branch(
+            repo_name,
+            branch_name,
+            head_commit_id,
+            expected_head_commit_id,
+        )
+    }
+
+    pub fn close_line(
+        &mut self,
+        repo_name: &str,
+        branch_name: &str,
+        status: &str,
+    ) -> PlanHttpClientResult<Value> {
+        self.close_branch(repo_name, branch_name, status)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn rename_remote_line(
+        &mut self,
+        repo_name: &str,
+        old_branch_name: &str,
+        new_branch_name: &str,
+        expected_branch_id: &str,
+        expected_head_commit_id: Option<&str>,
+        idempotency_key: &str,
+    ) -> PlanHttpClientResult<Value> {
+        self.rename_remote_branch(
+            repo_name,
+            old_branch_name,
+            new_branch_name,
+            expected_branch_id,
+            expected_head_commit_id,
+            idempotency_key,
+        )
+    }
+
+    pub fn delete_remote_line(
+        &mut self,
+        repo_name: &str,
+        branch_name: &str,
+        expected_branch_id: &str,
+        expected_head_commit_id: Option<&str>,
+        idempotency_key: &str,
+    ) -> PlanHttpClientResult<Value> {
+        self.delete_remote_branch(
+            repo_name,
+            branch_name,
+            expected_branch_id,
+            expected_head_commit_id,
+            idempotency_key,
+        )
+    }
+
+    pub fn get_remote_snapshot(
+        &mut self,
+        repo_name: &str,
+        commit_id: &str,
+        include_content: bool,
+        path: Option<&str>,
+    ) -> PlanHttpClientResult<Value> {
+        self.get_remote_commit(repo_name, commit_id, include_content, path)
+    }
+
+    pub fn get_remote_snapshots_existence(
+        &mut self,
+        repo_name: &str,
+        commit_ids: &[String],
+    ) -> PlanHttpClientResult<Value> {
+        self.get_remote_commits_existence(repo_name, commit_ids)
     }
 }
 

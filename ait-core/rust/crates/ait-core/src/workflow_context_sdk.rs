@@ -87,7 +87,7 @@ use chrono::{DateTime, FixedOffset, Utc};
 
 const DEFAULT_TASK_REVIEW: bool = false;
 const WORKFLOW_READY_POLL_SECONDS_KEY: &str = "workflow_ready_poll_seconds";
-const WORKFLOW_LAND_POLL_SECONDS_KEY: &str = "workflow_land_poll_seconds";
+const WORKFLOW_FINISH_POLL_SECONDS_KEY: &str = "workflow_land_poll_seconds";
 const WORKFLOW_WAIT_HINT_BOOTSTRAP_MISS: i64 = 0;
 const WORKFLOW_WAIT_HINT_ALPHA: f64 = 0.5;
 const WORKFLOW_WAIT_HINT_MIN_SECONDS: i64 = 5;
@@ -298,7 +298,7 @@ fn local_patchset_ci_catalog_path(root: &Path) -> Option<PathBuf> {
     catalog_path.is_file().then_some(catalog_path)
 }
 
-fn workflow_land_patchset_command(
+fn workflow_task_finish_patchset_command(
     task_id: &str,
     base_line_name: &str,
     worktree_retarget: Option<&JsonValue>,
@@ -335,7 +335,7 @@ pub fn workflow_ready_command_hints(
         .and_then(|patchset| normalize_json_text(patchset.get("patchset_id")))
         .map(|value| crate::public_references::public_patchset_reference(&value));
     let publish_command =
-        workflow_land_patchset_command(task_id, base_line_name, worktree_retarget);
+        workflow_task_finish_patchset_command(task_id, base_line_name, worktree_retarget);
     let patchset_ci_command =
         if let Some(patchset_id) = patchset_id.as_ref().filter(|_| root.is_none()) {
             JsonValue::String(format!("ait patchset rerun-ci {patchset_id}"))
@@ -413,7 +413,7 @@ pub fn workflow_ready_command_hints(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn workflow_land_command_hints(
+pub fn workflow_task_finish_command_hints(
     ctx: &dyn WorkflowContext,
     _change_id: &str,
     task_id: &str,
@@ -434,7 +434,7 @@ pub fn workflow_land_command_hints(
         .map(|value| crate::public_references::public_patchset_reference(&value));
     let apply_command = format!("ait task finish {task_id}");
     let publish_command =
-        workflow_land_patchset_command(task_id, base_line_name, worktree_retarget);
+        workflow_task_finish_patchset_command(task_id, base_line_name, worktree_retarget);
     let patchset_ci_command =
         if let Some(patchset_id) = patchset_id.as_ref().filter(|_| root.is_none()) {
             JsonValue::String(format!("ait patchset rerun-ci {patchset_id}"))
@@ -563,7 +563,7 @@ fn duration_seconds(start_value: Option<&JsonValue>, end_value: Option<&JsonValu
 fn wait_hint_cache_key(kind: &str) -> WorkflowContextResult<&'static str> {
     match kind {
         "ready" => Ok(WORKFLOW_READY_POLL_SECONDS_KEY),
-        "land" => Ok(WORKFLOW_LAND_POLL_SECONDS_KEY),
+        "land" => Ok(WORKFLOW_FINISH_POLL_SECONDS_KEY),
         _ => Err(WorkflowContextError::invalid(format!(
             "Unsupported workflow wait-hint kind: {kind}"
         ))),
@@ -860,23 +860,23 @@ pub fn workflow_closeout_wait_hint(
 }
 
 use crate::workflow_closeout_facts::{
-    workflow_land_full_facts as build_rust_workflow_land_full_facts,
-    workflow_landed_facts as build_rust_workflow_landed_facts,
+    workflow_finished_facts as build_rust_workflow_landed_facts,
     workflow_ready_facts as build_rust_workflow_ready_facts,
+    workflow_task_finish_full_facts as build_rust_workflow_land_full_facts,
 };
 use crate::workflow_closeout_read_model::{
-    project_workflow_land_full_read_model as project_rust_workflow_land_full_read_model,
-    project_workflow_landed_read_model as project_rust_workflow_landed_read_model,
+    project_workflow_finish_full_read_model as project_rust_workflow_land_full_read_model,
+    project_workflow_finished_read_model as project_rust_workflow_landed_read_model,
     project_workflow_ready_read_model as project_rust_workflow_ready_read_model,
 };
 
-pub fn project_workflow_landed_read_model_for_context(
+pub fn project_workflow_finished_read_model_for_context(
     ctx: &dyn WorkflowContext,
     state: &JsonValue,
 ) -> WorkflowContextResult<JsonValue> {
     let facts = build_rust_workflow_landed_facts(state).map_err(WorkflowContextError::invalid)?;
     let facts_state = facts.as_object().cloned().unwrap_or_default();
-    let command_hints = workflow_land_command_hints(
+    let command_hints = workflow_task_finish_command_hints(
         ctx,
         string_or_empty(&facts_state, "change", "change_id").as_str(),
         string_or_empty(&facts_state, "task", "task_id").as_str(),
@@ -893,7 +893,7 @@ pub fn project_workflow_landed_read_model_for_context(
     Ok(payload)
 }
 
-pub fn project_workflow_land_full_read_model_for_context(
+pub fn project_workflow_finish_full_read_model_for_context(
     ctx: &dyn WorkflowContext,
     state: &JsonValue,
     apply_owned_continuation: bool,
@@ -906,13 +906,13 @@ pub fn project_workflow_land_full_read_model_for_context(
         .and_then(JsonValue::as_bool)
         .unwrap_or(false)
     {
-        return project_workflow_landed_read_model_for_context(ctx, state);
+        return project_workflow_finished_read_model_for_context(ctx, state);
     }
     let facts =
         build_rust_workflow_land_full_facts(state).map_err(WorkflowContextError::invalid)?;
     let facts_state = facts.as_object().cloned().unwrap_or_default();
     let task_review_enabled = task_review_enabled(ctx)?;
-    let command_hints = workflow_land_command_hints(
+    let command_hints = workflow_task_finish_command_hints(
         ctx,
         string_or_empty_root(&facts_state, "resolved_change_id").as_str(),
         string_or_empty(&facts_state, "task", "task_id").as_str(),
@@ -1012,6 +1012,13 @@ fn bool_or_false_root(root: &Map<String, JsonValue>, field_key: &str) -> bool {
         .and_then(JsonValue::as_bool)
         .unwrap_or(false)
 }
+
+// Released Rust entry points retain the same operation.
+pub use workflow_task_finish_command_hints as workflow_land_command_hints;
+
+// Released Rust names delegate to the same Finish operation.
+pub use project_workflow_finish_full_read_model_for_context as project_workflow_land_full_read_model_for_context;
+pub use project_workflow_finished_read_model_for_context as project_workflow_landed_read_model_for_context;
 
 #[cfg(test)]
 mod tests {

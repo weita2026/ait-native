@@ -32,7 +32,7 @@ pub fn workflow_async_runtime_json(
         })),
         "land-job-payload" => Ok(json!({
             "contract": "ait.server.workflow_async.land_job_payload.v1",
-            "payload": land_job_payload(payload)?,
+            "payload": finish_job_payload(payload)?,
         })),
         "patchset-publish-policy-followup" => patchset_publish_policy_followup(payload),
         "patchset-ci-start-plan" => patchset_ci_start_plan(payload),
@@ -103,26 +103,26 @@ fn patchset_ci_job_payload(payload: &JsonMap<String, JsonValue>) -> Result<JsonV
     Ok(JsonValue::Object(out))
 }
 
-fn land_job_payload(payload: &JsonMap<String, JsonValue>) -> Result<JsonValue, String> {
-    let land = required_object(payload, "land")?;
+fn finish_job_payload(payload: &JsonMap<String, JsonValue>) -> Result<JsonValue, String> {
+    let finish = required_object(payload, "land")?;
     let change = required_object(payload, "change")?;
     let mut out = JsonMap::new();
     out.insert(
         "submission_id".to_string(),
-        json!(required_text(land, "submission_id")?),
+        json!(required_text(finish, "submission_id")?),
     );
     out.insert(
         "repo_name".to_string(),
         json!(required_text(change, "repo_name")?),
     );
-    insert_optional_repo_id(&mut out, land, change);
-    insert_optional_clone(&mut out, land, "change_id");
+    insert_optional_repo_id(&mut out, finish, change);
+    insert_optional_clone(&mut out, finish, "change_id");
     if !out.contains_key("change_id") {
         insert_optional_clone(&mut out, change, "change_id");
     }
     insert_optional_clone(&mut out, change, "change_seq");
-    insert_optional_clone(&mut out, land, "patchset_id");
-    insert_optional_clone(&mut out, land, "land_seq");
+    insert_optional_clone(&mut out, finish, "patchset_id");
+    insert_optional_clone(&mut out, finish, "land_seq");
     Ok(JsonValue::Object(out))
 }
 

@@ -1,5 +1,5 @@
 use super::*;
-use crate::foundation::server_workflow_store::ServerWorkflowLandStore;
+use crate::foundation::server_workflow_store::ServerWorkflowFinishStore;
 
 fn write_source(request: &mut WorkflowUpgradeRequest, files: &Files) {
     for (name, bytes) in files {
@@ -59,17 +59,17 @@ pub(in crate::foundation::server_workflow_upgrade) fn pseudo_fixture(
     let linked_at = u64_at(&tasks[1], 20);
     set_u64(&mut tasks[1], 36, linked_at);
     files.insert("task.bin".into(), record_file(1, &tasks));
-    let land = records(&files, "land.bin", 48).unwrap().remove(0);
+    let finish = records(&files, "land.bin", 48).unwrap().remove(0);
     let mut patchsets = records(&files, "patchset.bin", 65).unwrap();
     let p = &mut patchsets[0];
-    set_u64(p, 24, u64_at(&land, 28));
+    set_u64(p, 24, u64_at(&finish, 28));
     p[32..51].fill(0);
     p[0] |= PATCHSET_EVALUATION_PENDING;
     let manifest = json!({"contract":"ait-local-land-receipt/v1","source_kind":"imported_local_land_receipt",
         "task_id":"T-0002","change_ref":"T-0002/C-01","local_task_id":"LCT-0002",
         "local_change_id":"C-01","local_change_ref":"LCT-0002/C-01","target_line":"main",
         "pre_land_target_snapshot_id":"SNP-0000000000A1","landed_snapshot_id":"SNP-0000000000A2",
-        "landed_at_s":u64_at(&land,28)});
+        "landed_at_s":u64_at(&finish,28)});
     let summary = format!("ait-local-land-receipt/v1 {manifest}");
     let payload = files.get_mut("patchset_summary_payload.bin").unwrap();
     set_u64(p, 51, payload.len() as u64);
@@ -219,9 +219,9 @@ fn exact_pseudo_retirement_preserves_terminal_provenance_and_allocated_history()
     ] {
         assert_legacy_prefix_unchanged(file, &source[file], &target[file]);
     }
-    let lands = records(&target, "land.bin", 52).unwrap();
-    assert_eq!(lands.len(), 1);
-    let row = WorkflowBinaryV0Codec::decode_land(&lands[0]).unwrap();
+    let finishes = records(&target, "land.bin", 52).unwrap();
+    assert_eq!(finishes.len(), 1);
+    let row = WorkflowBinaryV0Codec::decode_land(&finishes[0]).unwrap();
     assert_ne!(row.land_meta & LAND_TOMBSTONE, 0);
     assert_eq!(row.land_ordinal, 0);
     assert_eq!(row.task_index, 1);
@@ -241,7 +241,7 @@ fn exact_pseudo_retirement_preserves_terminal_provenance_and_allocated_history()
         store.read_task_audit("repo", "T-0002", "main").unwrap()["verdict"]["code"],
         "completion_receipt_missing"
     );
-    assert!(store.get_land(Some("repo"), "T-0002/L-01").is_err());
+    assert!(store.get_finish(Some("repo"), "T-0002/L-01").is_err());
     assert_eq!(read_files(&request.source_repository).unwrap(), source);
     fs::remove_dir_all(root).unwrap();
 }
@@ -328,18 +328,18 @@ fn explicit_duplicate_choice_keeps_rct1036_shape_without_ordinal_reuse() {
     for retired in [0, 1] {
         let (root, mut request, mut source) =
             fixture(&format!("explicit-duplicate-choice-{retired}"));
-        let mut lands = records(&source, "land.bin", 48).unwrap();
-        lands[0][0] &= !LAND_HAS_PRE_TARGET;
-        set_u32(&mut lands[0], 20, 0);
-        let mut later = lands[0].clone();
+        let mut finishes = records(&source, "land.bin", 48).unwrap();
+        finishes[0][0] &= !LAND_HAS_PRE_TARGET;
+        set_u32(&mut finishes[0], 20, 0);
+        let mut later = finishes[0].clone();
         later[1] = 1;
         set_u32(&mut later, 12, 1);
         set_u32(&mut later, 16, 1);
         let time = u64_at(&later, 28) + 12;
         set_u64(&mut later, 28, time);
         set_u64(&mut later, 36, time);
-        lands.push(later);
-        source.insert("land.bin".into(), record_file(1, &lands));
+        finishes.push(later);
+        source.insert("land.bin".into(), record_file(1, &finishes));
         let mut tasks = records(&source, "task_land_index.bin", 8).unwrap();
         tasks[1] = WorkflowBinaryV0Codec::encode_inventory_index(V0InventoryIndexRecord {
             latest_index_plus1: 2,
@@ -361,7 +361,7 @@ fn explicit_duplicate_choice_keeps_rct1036_shape_without_ordinal_reuse() {
         assert_eq!(approved.retired_duplicate_land_indices, BTreeSet::from([1]));
         for offset in [20, 44] {
             let mut unknown = source.clone();
-            let mut distinct = lands.clone();
+            let mut distinct = finishes.clone();
             let value = u32_at(&distinct[1], offset);
             set_u32(&mut distinct[1], offset, value + 1);
             unknown.insert("land.bin".into(), record_file(1, &distinct));
@@ -402,7 +402,7 @@ fn explicit_duplicate_choice_keeps_rct1036_shape_without_ordinal_reuse() {
                 .is_null()
         );
         assert!(store
-            .get_land(Some("repo"), &format!("T-0002/L-{:02}", retired + 1))
+            .get_finish(Some("repo"), &format!("T-0002/L-{:02}", retired + 1))
             .is_err());
         assert_eq!(read_files(&request.source_repository).unwrap(), source);
         fs::remove_dir_all(root).unwrap();
@@ -456,15 +456,15 @@ fn source_era_aggregate_and_correction_validate_exact_numeric_receipts_before_re
     rows.push(p);
     files.insert("patchset.bin".into(), record_file(1, &rows));
     replace_summary(&mut files, 1, &aggregate, "ait-history-promotion/v1");
-    let mut snapshots = records(&files, "snapshot.bin", 88).unwrap();
-    let mut tail = ServerBinarySnapshotCodec::<1>::decode_record(&snapshots[1]).unwrap();
+    let mut commits = records(&files, "snapshot.bin", 88).unwrap();
+    let mut tail = ServerBinarySnapshotCodec::<1>::decode_record(&commits[1]).unwrap();
     tail.snapshot_hash48 = server_snapshot_hash48_from_id("SNP-0000000000A3").unwrap();
     tail.parent_snapshot_index_plus1 = 2;
     tail.snapshot_meta &= !ServerBinarySnapshotRecord::META_PARENT_EDGES_AUTHORITY;
     tail.history_flags = 0;
     tail.created_at_s = 4;
-    snapshots.push(ServerBinarySnapshotCodec::<1>::encode_record(&tail).unwrap());
-    files.insert("snapshot.bin".into(), record_file(1, &snapshots));
+    commits.push(ServerBinarySnapshotCodec::<1>::encode_record(&tail).unwrap());
+    files.insert("snapshot.bin".into(), record_file(1, &commits));
     let mut links = records(&files, "snapshot_link.bin", 40).unwrap();
     let mut link = links[0].clone();
     link[1] = 1;

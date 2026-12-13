@@ -42,7 +42,8 @@ pub(super) fn augment(defs: &mut JsonValue) {
         "total open landed patchsets",
         "total:i open:i landed:i patchsets:i reviewable:i",
     );
-    defs["QueueTaskRow"] = object("", "task_id:s task:Task title:s status:s workflow:WorkflowState summary:AuditSummary next_action:NextAction recommended_action:NextAction changes:QueueTaskChangeCounts owner:s? reviewer:s? patchset_id:s?");
+    defs["QueueAttention"] = object("", "ready_to_land:b");
+    defs["QueueTaskRow"] = object("", "task_id:s task:Task title:s status:s workflow:WorkflowState attention:QueueAttention workflow_state:s change_status:s landing_summary:NativeReceipt? summary:AuditSummary next_action:NextAction recommended_action:NextAction changes:QueueTaskChangeCounts owner:s? reviewer:s? patchset_id:s?");
     defs["QueueTaskSummary"] = object(
         "",
         "attention_required:i ready_to_land:i ready_to_complete:i blocked:i in_progress:i",

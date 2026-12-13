@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
-import { installedCoreCases, requireExecutedCoreCase } from "./release_core_installed_cases.mjs";
+import { installedCoreCases, installedCoreCasesForVersion, installedCoreCasesForRetainedSource, requireExecutedCoreCase } from "./release_core_installed_cases.mjs";
 import { requiresRetainedSource, selectNativeCase, requirePassedCase, runNativeWindowsQa, selectCoreEditRootCases, runCoreEditRootCases, CORE_EDIT_ROOT_PREFIX, CORE_CLEANUP_PREFIX, FIXTURE_LOCAL_FINISH_PREFIX, CORE_WORKSPACE_LOCK_CASE, CORE_WORKSPACE_LOCK_PREFIX, runCoreWorkspaceLockCases, CORE_WINDOWS_CI_FIXTURE_CASE, runCoreWindowsCiFixtureCase, CORE_WINDOWS_CONFIG_CASES, runCoreWindowsConfigCases, CORE_GITLESS_CASE, runCoreGitlessCase, selectNativePrefixCases, runCoreCloseoutPrerequisites, SERVER_CASES, WINDOWS_OWNER_CASES, CORE_CASE } from "./release_windows_retained_source.mjs";
 // The workflow imports this module from inline Node with the target as argv[1].
 // That argument is not a script path and must not trigger CLI entry detection.
@@ -117,13 +117,45 @@ for (const failure of [null, "missing", "duplicate-list", "wrong-list", "prefixe
 // Exercise both normal-Q versions and explicit QA through the real dispatch.
 // Every independent selector runs once after an ordinary failure. Fatal
 // execution conditions stop only the unexecuted remainder.
+const windowsRetainedEntryFixtures = fs.mkdtempSync(path.join(os.tmpdir(), "ait-windows-retained-layouts-"));
+const writeLayout = (name, targets) => {
+  const core = path.join(windowsRetainedEntryFixtures, name);
+  const tests = path.join(core, "rust/crates/ait-cli/tests");
+  fs.mkdirSync(tests, { recursive: true });
+  for (const target of targets) fs.writeFileSync(path.join(tests, `${target}.rs`), "");
+  return core;
+};
+const oldBinding = "snapshot_task_binding_cli", currentBinding = "commit_task_binding_cli";
+const oldCore = writeLayout("historical", [oldBinding]), currentCore = writeLayout("current", [currentBinding]);
+try {
+  for (const [name, targets] of [["missing", []], ["both", [oldBinding, currentBinding]]]) {
+    assert.throws(() => installedCoreCasesForRetainedSource(writeLayout(name, targets)), /exactly one regular task binding/);
+  }
+  const invalid = writeLayout("non-regular", []);
+  fs.mkdirSync(path.join(invalid, "rust/crates/ait-cli/tests", `${currentBinding}.rs`));
+  assert.throws(() => installedCoreCasesForRetainedSource(invalid), /exactly one regular task binding/);
+} finally {
+  for (const name of ["missing", "both", "non-regular"]) fs.rmSync(path.join(windowsRetainedEntryFixtures, name), { recursive: true, force: true });
+}
 for (const target of ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]) {
-  for (const entry of ["q-prior", "q-current", "qa"]) {
+  for (const [entry, version, physicalCore, bindingTarget] of [
+    ["q-prior", "1.1.4", oldCore, oldBinding],
+    ["q-published", "1.2.2", oldCore, oldBinding],
+    ["q-overlay", "1.2.2", currentCore, currentBinding],
+    ["q-current", "1.2.3", currentCore, currentBinding],
+    ["qa", "1.2.3", currentCore, currentBinding],
+  ]) {
+    const cases = installedCoreCasesForVersion(bindingTarget === oldBinding ? "1.2.2" : "1.2.3");
+    assert.deepEqual(cases.filter(row => row[0] === bindingTarget).map(row => row[1]), [
+      "parallel_same_task_attempts_create_only_one_successful_receipt",
+      "old_receipt_retry_preserves_the_newer_target_and_files",
+    ]);
     const scenarios = [null, "build", "missing-executable", "missing-runtime",
-      ...installedCoreCases.map((_, index) => ({ kind: "command-failure", index })),
+      ...cases.map((_, index) => ({ kind: "command-failure", index })),
       ...[4, 11].flatMap(index => ["spawn", "timeout", "budget", "listing-build"].map(kind => ({ kind, index }))),
       ...["missing", "duplicate-list", "prefixed-list", "wrong-list", "extra-list", "wrong-case", "ignored", "zero",
-        "duplicate-output", "duplicate-summary", "extra-failed", "message-only"].map(kind => ({ kind, index: 11 }))];
+        "duplicate-output", "duplicate-summary", "extra-failed", "message-only"].map(kind => ({ kind, index: 11 })),
+      { kind: "missing", index: 4 }, { kind: "zero", index: 5 }];
     for (const failure of scenarios) {
       const source = fs.readFileSync(new URL("./release_windows_retained_source.mjs", import.meta.url), "utf8");
       const builds = [], calls = [], reached = [];
@@ -146,8 +178,8 @@ for (const target of ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]) {
         cargo(label, manifest, flags) {
           assert.equal(manifest, configManifest);
           const test = flags[flags.indexOf("--test") + 1], selector = flags[flags.indexOf("--test") + 2];
-          const index = installedCoreCases.findIndex(row => row[0] === test && row[1] === selector);
-          assert(index >= 0); const mode = installedCoreCases[index][2];
+          const index = cases.findIndex(row => row[0] === test && row[1] === selector);
+          assert(index >= 0); const mode = cases[index][2];
           assert.equal(env.AIT_TEST_CLI_BIN, binaries[0]);
           assert.equal(env.TEST_REVIEWED_SERVER_BIN, mode === "paired" ? binaries[1] : undefined);
           assert.equal(env.TEST_NATIVE_RUNNER_BIN, mode === "paired" ? binaries[2] : undefined);
@@ -183,12 +215,16 @@ for (const target of ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]) {
           return output;
         },
       };
-      const context = vm.createContext({ assert, path, requiresRetainedSource, installedCoreCases, requireExecutedCoreCase,
+      const context = vm.createContext({ assert, path, requiresRetainedSource, requireExecutedCoreCase,
+        installedCoreCasesForRetainedSource(root) {
+          assert.equal(root, path.join("/fixed", "ait-core"));
+          return installedCoreCasesForRetainedSource(physicalCore);
+        },
         selectNativeCase, CORE_GITLESS_CASE, runCoreGitlessCase,
         process: { argv: ["node", "helper", "--target", target, "--source-root", "/fixed", "--output", "/fixed/logs"],
           stdout: { write(text) { assert.match(text, /Core acceptance prerequisites completed/); reached.push("prior-scope"); } } },
         nativeContext() { return native; },
-        readFileSync() { assert.notEqual(entry, "qa"); return JSON.stringify({ family: { version: entry === "q-prior" ? "1.1.4" : "1.2.0" } }); },
+        readFileSync(file) { assert.equal(file, "/fixed/ait-release-family.json"); return JSON.stringify({ family: { version } }); },
         statSync(file) {
           if (file === prior.TEST_SERVER_CI_RAM_ROOT) return { isDirectory: () => failure !== "missing-runtime" };
           assert(binaries.includes(file)); return { isFile: () => failure !== "missing-executable" };
@@ -204,8 +240,8 @@ for (const target of ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]) {
       if (failure === null) execute(); else assert.throws(execute, error => {
         if (fatal || typeof failure === "string") {
           assert.match(error.message, /Core acceptance interrupted; unreached/);
-          const remaining = typeof failure === "string" ? installedCoreCases :
-            installedCoreCases.slice(failure.index + (failure.kind === "timeout" ? 1 : 0));
+          const remaining = typeof failure === "string" ? cases :
+            cases.slice(failure.index + (failure.kind === "timeout" ? 1 : 0));
           assert(error.message.includes(`unreached (${remaining.length})`));
           for (const [test, selector] of remaining) assert(error.message.includes(`${test}/${selector}`));
         } else {
@@ -217,7 +253,7 @@ for (const target of ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]) {
       assert.deepEqual(env, prior, "restore present and absent environment bindings even on failure");
       if (failure === null) {
         assert.deepEqual(builds, ["core-native-build", "server-native-build", "runner-native-build"]);
-        assert.deepEqual(calls.filter(call => !call.isList).map(call => call.selector), installedCoreCases.map(row => row[1]));
+        assert.deepEqual(calls.filter(call => !call.isList).map(call => call.selector), cases.map(row => row[1]));
         assert.deepEqual(reached, [entry === "q-prior" ? "prior-scope" : "later"]);
       } else {
         assert.deepEqual(reached, []);
@@ -228,14 +264,15 @@ for (const target of ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]) {
           } else {
             const listingFailed = ["missing", "duplicate-list", "prefixed-list", "wrong-list", "extra-list"].includes(failure.kind);
             assert.deepEqual(calls.filter(call => !call.isList).map(call => call.selector),
-              installedCoreCases.filter((_, index) => !listingFailed || index !== failure.index).map(row => row[1]));
-            assert.equal(calls.filter(call => call.isList).length, installedCoreCases.length);
+              cases.filter((_, index) => !listingFailed || index !== failure.index).map(row => row[1]));
+            assert.equal(calls.filter(call => call.isList).length, cases.length);
           }
         } else assert.equal(calls.length, 0);
       }
     }
   }
 }
+fs.rmSync(windowsRetainedEntryFixtures, { recursive: true, force: true });
 // The later protocol group keeps its original controls without rebuilding or
 // repeating either acceptance case already executed by the catalog preflight.
 {
@@ -486,7 +523,7 @@ try {
   const group = context.makeContext({ target: "x86_64-pc-windows-msvc", root: scratch, logs: groupLogs });
   group.env.TEST_SERVER_CI_RAM_ROOT = scratch;
   const beforeGroup = calls.length;
-  assert.throws(() => context.preflight(group), /Core acceptance group failed \(2\/13 selectors\)/);
+  assert.throws(() => context.preflight(group, installedCoreCases), /Core acceptance group failed \(2\/13 selectors\)/);
   const groupCalls = calls.slice(beforeGroup);
   assert.equal(groupCalls.filter(call => call.status === 101).length, 2, "retain both deliberate fixture exits");
   assert(groupCalls.every(call => call.error === null && [0, 101].includes(call.status)));

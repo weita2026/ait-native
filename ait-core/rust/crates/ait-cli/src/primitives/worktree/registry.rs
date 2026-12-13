@@ -171,7 +171,7 @@ pub(in crate::primitives) fn normalize_worktree_older_than(
     normalize_idle_duration(value, "--older-than", false)
 }
 
-pub(in crate::primitives) fn normalize_line_idle_for(
+pub(in crate::primitives) fn normalize_branch_idle_for(
     value: Option<&str>,
 ) -> Result<(ChronoDuration, String), String> {
     normalize_idle_duration(value, "--idle-for", true)
@@ -352,9 +352,9 @@ pub(in crate::primitives) fn status_cache_value(
                 _ => None,
             });
     let changed_count = cache.get("changed_count").and_then(JsonValue::as_i64);
-    let modified_paths = json_string_list(cache.get("modified_paths"));
-    let missing_paths = json_string_list(cache.get("missing_paths"));
-    let untracked_paths = json_string_list(cache.get("untracked_paths"));
+    let modified_paths = json_path_list(cache.get("modified_paths"));
+    let missing_paths = json_path_list(cache.get("missing_paths"));
+    let untracked_paths = json_path_list(cache.get("untracked_paths"));
     Some((
         workspace_status,
         clean,
@@ -375,6 +375,17 @@ pub(in crate::primitives) fn json_string_list(value: Option<&JsonValue>) -> Vec<
         .unwrap_or_default()
         .into_iter()
         .filter_map(|entry| entry.as_str().and_then(|text| normalized_text(Some(text))))
+        .collect()
+}
+
+pub(in crate::primitives) fn json_path_list(value: Option<&JsonValue>) -> Vec<String> {
+    value
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(JsonValue::as_str)
+        .filter(|path| !path.is_empty())
+        .map(str::to_string)
         .collect()
 }
 
@@ -450,39 +461,39 @@ where
         .find(|row| string_field(row, "change_id").as_deref() == Some(change_id.as_str())))
 }
 
-pub(in crate::primitives) fn snapshot_distance_if_ancestor(
+pub(in crate::primitives) fn commit_distance_if_ancestor(
     repo: &RepoRuntime,
     ancestor_snapshot_id: Option<&str>,
     snapshot_id: Option<&str>,
 ) -> Result<Option<i64>, String> {
     let store = snapshot_store(repo)?;
-    snapshot_distance_if_ancestor_with_snapshot_store(&store, ancestor_snapshot_id, snapshot_id)
+    commit_distance_if_ancestor_with_commit_store(&store, ancestor_snapshot_id, snapshot_id)
 }
 
-pub(in crate::primitives) fn snapshot_distance_if_ancestor_with_snapshot_store<S>(
+pub(in crate::primitives) fn commit_distance_if_ancestor_with_commit_store<S>(
     snapshot_store: &S,
     ancestor_snapshot_id: Option<&str>,
     snapshot_id: Option<&str>,
 ) -> Result<Option<i64>, String>
 where
-    S: SnapshotStore + ?Sized,
+    S: CommitStore + ?Sized,
 {
-    snapshot_distance_if_ancestor_with_snapshot_store_and_cache(
+    commit_distance_if_ancestor_with_commit_store_and_cache(
         snapshot_store,
         ancestor_snapshot_id,
         snapshot_id,
-        &mut SnapshotAncestorDistanceCache::default(),
+        &mut CommitAncestorDistanceCache::default(),
     )
 }
 
-pub(in crate::primitives) fn snapshot_distance_if_ancestor_with_snapshot_store_and_cache<S>(
+pub(in crate::primitives) fn commit_distance_if_ancestor_with_commit_store_and_cache<S>(
     snapshot_store: &S,
     ancestor_snapshot_id: Option<&str>,
     snapshot_id: Option<&str>,
-    cache: &mut SnapshotAncestorDistanceCache,
+    cache: &mut CommitAncestorDistanceCache,
 ) -> Result<Option<i64>, String>
 where
-    S: SnapshotStore + ?Sized,
+    S: CommitStore + ?Sized,
 {
     let Some(ancestor_snapshot_id) = normalized_text(ancestor_snapshot_id) else {
         return Ok(None);
@@ -493,17 +504,17 @@ where
     if ancestor_snapshot_id == snapshot_id {
         return Ok(Some(0));
     }
-    Ok(snapshot_ancestor_distance_with_cache(
+    Ok(commit_ancestor_distance_with_cache(
         snapshot_store,
         &ancestor_snapshot_id,
         &snapshot_id,
-        SnapshotDagLimits::default(),
+        CommitDagLimits::default(),
         cache,
     )?
     .map(|distance| distance as i64))
 }
 
-pub(in crate::primitives) fn effective_worktree_target_base_line(
+pub(in crate::primitives) fn effective_worktree_target_base_branch(
     metadata: &JsonMap<String, JsonValue>,
     local_change: Option<&JsonValue>,
 ) -> Option<String> {
@@ -512,7 +523,7 @@ pub(in crate::primitives) fn effective_worktree_target_base_line(
         .or_else(|| metadata_string(metadata, "forked_from_line"))
 }
 
-pub(in crate::primitives) fn set_worktree_current_line(
+pub(in crate::primitives) fn set_worktree_current_branch(
     repo: &RepoRuntime,
     line_name: &str,
 ) -> Result<(), String> {
@@ -554,12 +565,12 @@ pub(in crate::primitives) fn set_worktree_current_line(
     Ok(())
 }
 
-pub(in crate::primitives) fn set_runtime_current_line(
+pub(in crate::primitives) fn set_runtime_current_branch(
     repo: &RepoRuntime,
     line_name: &str,
 ) -> Result<(), String> {
     if repo.is_worktree() {
-        return set_worktree_current_line(repo, line_name);
+        return set_worktree_current_branch(repo, line_name);
     }
     update_root_config(repo, |config| {
         config.insert(

@@ -1,3 +1,7 @@
+use super::branch::{
+    branch_show_with_branch_store, remote_branch_archive_with_task_remote,
+    remote_branch_list_with_task_remote, repo_status_commit_count_with_store,
+};
 use super::change_flow::{
     attestation_put_flow_with_task_and_closeout_remotes, change_local_close_with_change_store,
     change_local_create_with_change_store, change_local_list_with_change_store,
@@ -11,16 +15,12 @@ use super::change_flow::{
     review_record_flow_with_task_and_closeout_remotes,
     review_request_flow_with_task_and_closeout_remotes, validate_short_remote_change_id,
 };
-use super::line::{
-    line_show_with_line_store, remote_line_archive_with_task_remote,
-    remote_line_list_with_task_remote, repo_status_snapshot_count_with_store,
-};
 use super::queue::{
     queue_remote_reads_with_task_remote, queue_remote_reviewer_inbox_with_task_remote,
     queue_remote_summary_bundle_with_task_remote, queue_remote_task_queue_with_task_remote,
 };
 use super::stash::{
-    drop_stash_record_with_stash_store, guard_stash_source_line, stash_list_with_stash_store,
+    drop_stash_record_with_stash_store, guard_stash_source_branch, stash_list_with_stash_store,
     stash_show_with_stash_store,
 };
 use super::task::{
@@ -31,14 +31,10 @@ use super::task::{
     task_remote_read_with_task_remote, validate_remote_task_create_response,
 };
 use super::workflow::{
-    task_land_local_change_id_with_change_store, task_land_remote_task_read_with_task_remote,
+    task_finish_local_change_id_with_change_store, task_finish_remote_task_read_with_task_remote,
     workflow_apply_phase_payload_json, workflow_coerce_wait_hint_seconds, workflow_current_ids,
-    workflow_find_bound_task_worktree, workflow_json_text, workflow_land_apply_action,
-    workflow_land_command_hints, workflow_land_evaluate_policy_with_closeout_remote,
-    workflow_land_record_attestation_with_closeout_remote,
-    workflow_land_record_code_review_summary_with_closeout_remote,
-    workflow_land_record_task_review_with_closeout_remote,
-    workflow_local_change_land_with_change_store, workflow_local_change_read_with_change_store,
+    workflow_find_bound_task_worktree, workflow_json_text,
+    workflow_local_change_finish_with_change_store, workflow_local_change_read_with_change_store,
     workflow_local_change_rows_with_change_store, workflow_local_task_close_with_task_store,
     workflow_local_task_read_with_task_store, workflow_maybe_record_ready_wait_hint_sample,
     workflow_nested_text, workflow_patchset_ci_contract_exists, workflow_progress_emit,
@@ -49,6 +45,11 @@ use super::workflow::{
     workflow_record_attestation_action_with_closeout_remote,
     workflow_record_review_action_with_closeout_remote, workflow_resolve_wait_hint_seconds,
     workflow_root_text, workflow_run_patchset_ci_action_with_closeout_remote,
+    workflow_task_finish_apply_action, workflow_task_finish_command_hints,
+    workflow_task_finish_evaluate_policy_with_closeout_remote,
+    workflow_task_finish_record_attestation_with_closeout_remote,
+    workflow_task_finish_record_code_review_summary_with_closeout_remote,
+    workflow_task_finish_record_task_review_with_closeout_remote,
 };
 use super::workspace::{
     guard_no_planning_only_artifact_drift, repository_has_task_workflow_context_with_task_store,
@@ -57,12 +58,12 @@ use super::workspace::{
     workspace_task_identity_aliases_with_task_store,
 };
 use super::worktree::{
-    archive_local_line_with_line_store, create_local_line_with_line_store,
-    ensure_remote_base_line_snapshot_with_task_remote, ensure_task_feature_line,
-    line_change_usage_index_with_change_store, set_local_line_head_with_line_store,
-    snapshot_distance_if_ancestor_with_snapshot_store,
-    snapshot_distance_if_ancestor_with_snapshot_store_and_cache,
-    task_start_remote_base_line_preflight_with_task_remote, worktree_doctor_from_rows,
+    archive_local_branch_with_branch_store, branch_change_usage_index_with_change_store,
+    commit_distance_if_ancestor_with_commit_store,
+    commit_distance_if_ancestor_with_commit_store_and_cache, create_local_branch_with_branch_store,
+    ensure_remote_base_branch_commit_with_task_remote, ensure_task_feature_branch,
+    set_local_branch_head_with_branch_store,
+    task_start_remote_base_branch_preflight_with_task_remote, worktree_doctor_from_rows,
     worktree_local_change_for_worktree_with_change_store,
     worktree_local_task_for_worktree_with_task_store, worktree_remote_change_read_with_task_remote,
     worktree_remote_patchset_read_with_closeout_remote,
@@ -71,22 +72,23 @@ use super::worktree::{
 };
 use super::*;
 use crate::init_surface::{init_repo, InitRequest};
-use ait_core::line_store::{LineRecord, LineStore, LineStoreResult};
+use ait_core::branch_store::{BranchRecord, BranchStore, BranchStoreResult};
+use ait_core::commit_store::{CommitStore, CommitStoreResult};
 use ait_core::plan_store::{PlanStoreError, PlanStoreResult};
 use ait_core::repo_status_store::{
     RepoStatusStorageCounts, RepoStatusStore, RepoStatusStoreResult,
 };
-use ait_core::snapshot_store::{SnapshotStore, SnapshotStoreResult};
 use ait_core::stash_store::{
     DroppedStashRecord, NewStashRecord, StashRecord, StashStore, StashStoreResult,
 };
 use ait_core::task_workflow_http_adapter::{
     TaskWorkflowActionMutationReceiptsBuilder, TaskWorkflowAttestationReader,
-    TaskWorkflowAttestationWriter, TaskWorkflowHttpClientCloser, TaskWorkflowHttpClientError,
+    TaskWorkflowAttestationWriter, TaskWorkflowBranchCloser, TaskWorkflowBranchHeadUpdater,
+    TaskWorkflowBranchLister, TaskWorkflowBranchReader, TaskWorkflowCommitExistenceReader,
+    TaskWorkflowCommitMetadataReader, TaskWorkflowFinishReader, TaskWorkflowFinishRetryer,
+    TaskWorkflowFinishSubmitter, TaskWorkflowHttpClientCloser, TaskWorkflowHttpClientError,
     TaskWorkflowHttpClientInspector, TaskWorkflowHttpClientResult, TaskWorkflowHttpClientStats,
-    TaskWorkflowLandReader, TaskWorkflowLandRetryer, TaskWorkflowLandSubmitter,
-    TaskWorkflowLineCloser, TaskWorkflowLineHeadUpdater, TaskWorkflowLineLister,
-    TaskWorkflowLineReader, TaskWorkflowLineagePayloadBuilder, TaskWorkflowMutationReceiptBuilder,
+    TaskWorkflowLineagePayloadBuilder, TaskWorkflowMutationReceiptBuilder,
     TaskWorkflowPatchsetCiRunner, TaskWorkflowPatchsetCiStatusReader, TaskWorkflowPatchsetLister,
     TaskWorkflowPatchsetPublisher, TaskWorkflowPatchsetReader, TaskWorkflowPatchsetSelector,
     TaskWorkflowPolicyEvaluator, TaskWorkflowPolicyReader, TaskWorkflowPolicyWaiverCreator,
@@ -97,12 +99,11 @@ use ait_core::task_workflow_http_adapter::{
     TaskWorkflowRemoteTaskLister, TaskWorkflowRemoteTaskReader, TaskWorkflowRepoJobLister,
     TaskWorkflowRepositoryEnsurer, TaskWorkflowRepositoryReader, TaskWorkflowReviewLister,
     TaskWorkflowReviewRecorder, TaskWorkflowReviewRequester, TaskWorkflowReviewerInboxReader,
-    TaskWorkflowSnapshotExistenceReader, TaskWorkflowSnapshotMetadataReader,
     TaskWorkflowTaskQueueReader, TaskWorkflowTaskRecordRemote, TaskWorkflowZstdPackReader,
     TaskWorkflowZstdPackUploader,
 };
 use ait_core::task_workflow_store::{
-    TaskWorkflowChangeCloser, TaskWorkflowChangeCreator, TaskWorkflowChangeLander,
+    TaskWorkflowChangeCloser, TaskWorkflowChangeCreator, TaskWorkflowChangeFinisher,
     TaskWorkflowChangeLister, TaskWorkflowChangePublisher, TaskWorkflowChangeReader,
     TaskWorkflowTaskCloser, TaskWorkflowTaskCreator, TaskWorkflowTaskLister,
     TaskWorkflowTaskPublisher, TaskWorkflowTaskReader,
@@ -265,14 +266,14 @@ struct FakeChangeStore {
 
 #[derive(Debug, Default)]
 struct FakeLocalLineStore {
-    lines: RefCell<BTreeMap<String, LineRecord>>,
+    lines: RefCell<BTreeMap<String, BranchRecord>>,
 }
 
 #[derive(Debug, Default)]
 struct FakeSnapshotChainStore {
     chains: BTreeMap<String, Vec<String>>,
     parents: BTreeMap<String, Vec<String>>,
-    snapshots: BTreeMap<String, SnapshotRecord>,
+    snapshots: BTreeMap<String, CommitRecord>,
     parent_link_reads: Cell<usize>,
 }
 
@@ -281,12 +282,12 @@ struct FakeRepoStatusStore {
     storage_counts: RepoStatusStorageCounts,
 }
 
-impl LineStore for FakeLocalLineStore {
-    fn list_lines(&self) -> LineStoreResult<Vec<LineRecord>> {
+impl BranchStore for FakeLocalLineStore {
+    fn list_lines(&self) -> BranchStoreResult<Vec<BranchRecord>> {
         Ok(self.lines.borrow().values().cloned().collect())
     }
 
-    fn line_by_name(&self, line_name: &str) -> LineStoreResult<Option<LineRecord>> {
+    fn line_by_name(&self, line_name: &str) -> BranchStoreResult<Option<BranchRecord>> {
         Ok(self.lines.borrow().get(line_name).cloned())
     }
 
@@ -295,12 +296,12 @@ impl LineStore for FakeLocalLineStore {
         line_name: &str,
         head_snapshot_id: Option<&str>,
         timestamp: &str,
-    ) -> LineStoreResult<LineRecord> {
+    ) -> BranchStoreResult<BranchRecord> {
         let mut lines = self.lines.borrow_mut();
         if lines.contains_key(line_name) {
             return Err(format!("Line already exists: {line_name}"));
         }
-        let line = LineRecord {
+        let line = BranchRecord {
             line_id: format!("LNE-FAKE-{}", lines.len() + 1),
             line_name: line_name.to_string(),
             status: "active".to_string(),
@@ -313,7 +314,7 @@ impl LineStore for FakeLocalLineStore {
         Ok(line)
     }
 
-    fn archive_line(&self, line_name: &str, timestamp: &str) -> LineStoreResult<LineRecord> {
+    fn archive_line(&self, line_name: &str, timestamp: &str) -> BranchStoreResult<BranchRecord> {
         let mut lines = self.lines.borrow_mut();
         let line = lines
             .get_mut(line_name)
@@ -331,7 +332,7 @@ impl LineStore for FakeLocalLineStore {
         line_name: &str,
         head_snapshot_id: Option<&str>,
         timestamp: &str,
-    ) -> LineStoreResult<LineRecord> {
+    ) -> BranchStoreResult<BranchRecord> {
         let mut lines = self.lines.borrow_mut();
         let line = lines
             .get_mut(line_name)
@@ -341,7 +342,7 @@ impl LineStore for FakeLocalLineStore {
         Ok(line.clone())
     }
 
-    fn line_updated_at(&self, line_name: &str) -> LineStoreResult<Option<String>> {
+    fn line_updated_at(&self, line_name: &str) -> BranchStoreResult<Option<String>> {
         Ok(self
             .lines
             .borrow()
@@ -353,20 +354,20 @@ impl LineStore for FakeLocalLineStore {
         &self,
         line_name: &str,
         updated_at: Option<&str>,
-    ) -> LineStoreResult<()> {
+    ) -> BranchStoreResult<()> {
         if let Some(line) = self.lines.borrow_mut().get_mut(line_name) {
             line.updated_at = updated_at.map(ToString::to_string);
         }
         Ok(())
     }
 
-    fn touch_line_updated_at(&self, line_name: &str, timestamp: &str) -> LineStoreResult<()> {
+    fn touch_line_updated_at(&self, line_name: &str, timestamp: &str) -> BranchStoreResult<()> {
         self.set_line_updated_at(line_name, Some(timestamp))
     }
 }
 
-impl SnapshotStore for FakeSnapshotChainStore {
-    fn snapshot_exists(&self, snapshot_id: &str) -> SnapshotStoreResult<bool> {
+impl CommitStore for FakeSnapshotChainStore {
+    fn snapshot_exists(&self, snapshot_id: &str) -> CommitStoreResult<bool> {
         Ok(self.parents.contains_key(snapshot_id)
             || self.chains.contains_key(snapshot_id)
             || self
@@ -378,7 +379,7 @@ impl SnapshotStore for FakeSnapshotChainStore {
     fn snapshot_parent_link(
         &self,
         snapshot_id: &str,
-    ) -> SnapshotStoreResult<Option<ait_core::snapshot_store::SnapshotParentLink>> {
+    ) -> CommitStoreResult<Option<ait_core::commit_store::CommitParentLink>> {
         self.parent_link_reads
             .set(self.parent_link_reads.get().saturating_add(1));
         let parent_snapshot_ids = if let Some(parents) = self.parents.get(snapshot_id) {
@@ -399,7 +400,7 @@ impl SnapshotStore for FakeSnapshotChainStore {
             return Ok(None);
         };
         let parent_snapshot_id = parent_snapshot_ids.first().cloned();
-        Ok(Some(ait_core::snapshot_store::SnapshotParentLink {
+        Ok(Some(ait_core::commit_store::CommitParentLink {
             snapshot_id: snapshot_id.to_string(),
             parent_snapshot_ids,
             primary_parent_snapshot_id: parent_snapshot_id.clone(),
@@ -407,32 +408,27 @@ impl SnapshotStore for FakeSnapshotChainStore {
         }))
     }
 
-    fn snapshot_by_id(&self, snapshot_id: &str) -> SnapshotStoreResult<Option<SnapshotRecord>> {
+    fn snapshot_by_id(&self, snapshot_id: &str) -> CommitStoreResult<Option<CommitRecord>> {
         Ok(self.snapshots.get(snapshot_id).cloned())
     }
 
-    fn list_line_snapshots(
-        &self,
-    ) -> SnapshotStoreResult<Vec<ait_core::snapshot_store::SnapshotRecord>> {
+    fn list_line_snapshots(&self) -> CommitStoreResult<Vec<ait_core::commit_store::CommitRecord>> {
         Ok(Vec::new())
     }
 
-    fn snapshot_total_bytes(&self, _snapshot_id: &str) -> SnapshotStoreResult<Option<i64>> {
+    fn snapshot_total_bytes(&self, _snapshot_id: &str) -> CommitStoreResult<Option<i64>> {
         Ok(None)
     }
 
-    fn snapshot_root_tree_pack_id(
-        &self,
-        _snapshot_id: &str,
-    ) -> SnapshotStoreResult<Option<String>> {
+    fn snapshot_root_tree_pack_id(&self, _snapshot_id: &str) -> CommitStoreResult<Option<String>> {
         Ok(None)
     }
 
-    fn snapshot_kind(&self, _snapshot_id: &str) -> SnapshotStoreResult<Option<String>> {
+    fn snapshot_kind(&self, _snapshot_id: &str) -> CommitStoreResult<Option<String>> {
         Ok(None)
     }
 
-    fn snapshot_chain(&self, snapshot_id: &str) -> SnapshotStoreResult<Vec<String>> {
+    fn snapshot_chain(&self, snapshot_id: &str) -> CommitStoreResult<Vec<String>> {
         self.chains
             .get(snapshot_id)
             .cloned()
@@ -443,7 +439,7 @@ impl SnapshotStore for FakeSnapshotChainStore {
         &self,
         _snapshot_id: &str,
         _snapshot_kind: &str,
-    ) -> SnapshotStoreResult<usize> {
+    ) -> CommitStoreResult<usize> {
         Ok(0)
     }
 }
@@ -642,7 +638,7 @@ impl TaskWorkflowRemoteChangeCloser for FakeRemoteChangeCloser {
 #[derive(Debug, Default)]
 struct FakeLineLister;
 
-impl TaskWorkflowLineLister for FakeLineLister {
+impl TaskWorkflowBranchLister for FakeLineLister {
     fn list_lines(&mut self, repo_name: &str) -> TaskWorkflowHttpClientResult<Vec<JsonValue>> {
         Ok(vec![json!({
             "repo_name": repo_name,
@@ -654,7 +650,7 @@ impl TaskWorkflowLineLister for FakeLineLister {
 #[derive(Debug, Default)]
 struct FakeLineCloser;
 
-impl TaskWorkflowLineCloser for FakeLineCloser {
+impl TaskWorkflowBranchCloser for FakeLineCloser {
     fn close_line(
         &mut self,
         repo_name: &str,
@@ -672,7 +668,7 @@ impl TaskWorkflowLineCloser for FakeLineCloser {
 #[derive(Debug, Default)]
 struct FakeLineReader;
 
-impl TaskWorkflowLineReader for FakeLineReader {
+impl TaskWorkflowBranchReader for FakeLineReader {
     fn get_line(
         &mut self,
         repo_name: &str,
@@ -689,7 +685,7 @@ impl TaskWorkflowLineReader for FakeLineReader {
 #[derive(Debug, Default)]
 struct FakeLineHeadUpdater;
 
-impl TaskWorkflowLineHeadUpdater for FakeLineHeadUpdater {
+impl TaskWorkflowBranchHeadUpdater for FakeLineHeadUpdater {
     fn update_remote_line(
         &mut self,
         repo_name: &str,
@@ -968,7 +964,7 @@ impl TaskWorkflowRepositoryReader for FakeChangeRemote {
     }
 }
 
-impl TaskWorkflowLineReader for FakeChangeRemote {
+impl TaskWorkflowBranchReader for FakeChangeRemote {
     fn get_line(
         &mut self,
         _repo_name: &str,
@@ -989,13 +985,13 @@ impl TaskWorkflowLineReader for FakeChangeRemote {
     }
 }
 
-impl TaskWorkflowLineLister for FakeChangeRemote {
+impl TaskWorkflowBranchLister for FakeChangeRemote {
     fn list_lines(&mut self, _repo_name: &str) -> TaskWorkflowHttpClientResult<Vec<JsonValue>> {
         Ok(self.lines.clone())
     }
 }
 
-impl TaskWorkflowLineHeadUpdater for FakeChangeRemote {
+impl TaskWorkflowBranchHeadUpdater for FakeChangeRemote {
     fn update_remote_line(
         &mut self,
         _repo_name: &str,
@@ -1009,7 +1005,7 @@ impl TaskWorkflowLineHeadUpdater for FakeChangeRemote {
     }
 }
 
-impl TaskWorkflowLineCloser for FakeChangeRemote {
+impl TaskWorkflowBranchCloser for FakeChangeRemote {
     fn close_line(
         &mut self,
         _repo_name: &str,
@@ -1224,7 +1220,7 @@ impl TaskWorkflowZstdPackUploader for FakeChangeRemote {
     }
 }
 
-impl TaskWorkflowSnapshotMetadataReader for FakeChangeRemote {
+impl TaskWorkflowCommitMetadataReader for FakeChangeRemote {
     fn get_remote_snapshot(
         &mut self,
         _repo_name: &str,
@@ -1245,7 +1241,7 @@ impl TaskWorkflowSnapshotMetadataReader for FakeChangeRemote {
 
 impl TaskWorkflowZstdPackReader for FakeChangeRemote {}
 
-impl TaskWorkflowSnapshotExistenceReader for FakeChangeRemote {
+impl TaskWorkflowCommitExistenceReader for FakeChangeRemote {
     fn get_remote_snapshots_existence(
         &mut self,
         repo_name: &str,
@@ -1317,7 +1313,7 @@ impl TaskWorkflowRepositoryReader for FakeLineSnapshotRemote {
     }
 }
 
-impl TaskWorkflowLineReader for FakeLineSnapshotRemote {
+impl TaskWorkflowBranchReader for FakeLineSnapshotRemote {
     fn get_line(
         &mut self,
         _repo_name: &str,
@@ -1335,13 +1331,13 @@ impl TaskWorkflowLineReader for FakeLineSnapshotRemote {
     }
 }
 
-impl TaskWorkflowLineLister for FakeLineSnapshotRemote {
+impl TaskWorkflowBranchLister for FakeLineSnapshotRemote {
     fn list_lines(&mut self, _repo_name: &str) -> TaskWorkflowHttpClientResult<Vec<JsonValue>> {
         Ok(self.lines.clone())
     }
 }
 
-impl TaskWorkflowLineHeadUpdater for FakeLineSnapshotRemote {
+impl TaskWorkflowBranchHeadUpdater for FakeLineSnapshotRemote {
     fn update_remote_line(
         &mut self,
         repo_name: &str,
@@ -1396,7 +1392,7 @@ impl TaskWorkflowLineHeadUpdater for FakeLineSnapshotRemote {
     }
 }
 
-impl TaskWorkflowLineCloser for FakeLineSnapshotRemote {
+impl TaskWorkflowBranchCloser for FakeLineSnapshotRemote {
     fn close_line(
         &mut self,
         _repo_name: &str,
@@ -1628,7 +1624,7 @@ impl TaskWorkflowZstdPackUploader for FakeLineSnapshotRemote {
     }
 }
 
-impl TaskWorkflowSnapshotMetadataReader for FakeLineSnapshotRemote {
+impl TaskWorkflowCommitMetadataReader for FakeLineSnapshotRemote {
     fn get_remote_snapshot(
         &mut self,
         _repo_name: &str,
@@ -1702,7 +1698,7 @@ impl TaskWorkflowZstdPackReader for FakeLineSnapshotRemote {
     }
 }
 
-impl TaskWorkflowSnapshotExistenceReader for FakeLineSnapshotRemote {
+impl TaskWorkflowCommitExistenceReader for FakeLineSnapshotRemote {
     fn get_remote_snapshots_existence(
         &mut self,
         repo_name: &str,
@@ -2135,14 +2131,14 @@ impl ait_core::change_store::ChangeStore for FakeChangeStore {
         &self,
         change_id: &str,
         target_line: &str,
-        landed_snapshot_id: &str,
+        landed_commit_id: &str,
         pre_land_target_snapshot_id: Option<&str>,
     ) -> PlanStoreResult<JsonValue> {
-        TaskWorkflowChangeLander::land_change(
+        TaskWorkflowChangeFinisher::land_change(
             self,
             change_id,
             target_line,
-            landed_snapshot_id,
+            landed_commit_id,
             pre_land_target_snapshot_id,
         )
     }
@@ -2217,12 +2213,12 @@ impl TaskWorkflowChangeCloser for FakeChangeStore {
     }
 }
 
-impl TaskWorkflowChangeLander for FakeChangeStore {
+impl TaskWorkflowChangeFinisher for FakeChangeStore {
     fn land_change(
         &self,
         change_id: &str,
         target_line: &str,
-        landed_snapshot_id: &str,
+        landed_commit_id: &str,
         pre_land_target_snapshot_id: Option<&str>,
     ) -> PlanStoreResult<JsonValue> {
         let mut changes = self.changes.borrow_mut();
@@ -2231,7 +2227,7 @@ impl TaskWorkflowChangeLander for FakeChangeStore {
             .ok_or_else(|| PlanStoreError::NotFound(format!("Unknown change: {change_id}")))?;
         change["status"] = JsonValue::String("landed".to_string());
         change["target_line"] = JsonValue::String(target_line.to_string());
-        change["landed_snapshot_id"] = JsonValue::String(landed_snapshot_id.to_string());
+        change["landed_snapshot_id"] = JsonValue::String(landed_commit_id.to_string());
         change["pre_land_target_snapshot_id"] = pre_land_target_snapshot_id
             .map(|value| JsonValue::String(value.to_string()))
             .unwrap_or(JsonValue::Null);
@@ -2618,7 +2614,7 @@ impl TaskWorkflowPolicyWaiverCreator for FakeWorkspaceCloseoutRemote {
     }
 }
 
-impl TaskWorkflowLandSubmitter for FakeWorkspaceCloseoutRemote {
+impl TaskWorkflowFinishSubmitter for FakeWorkspaceCloseoutRemote {
     fn submit_land(
         &mut self,
         change_id: &str,
@@ -2640,7 +2636,7 @@ impl TaskWorkflowLandSubmitter for FakeWorkspaceCloseoutRemote {
     }
 }
 
-impl TaskWorkflowLandReader for FakeWorkspaceCloseoutRemote {
+impl TaskWorkflowFinishReader for FakeWorkspaceCloseoutRemote {
     fn get_land(
         &mut self,
         _submission_id: &str,
@@ -2650,7 +2646,7 @@ impl TaskWorkflowLandReader for FakeWorkspaceCloseoutRemote {
     }
 }
 
-impl TaskWorkflowLandRetryer for FakeWorkspaceCloseoutRemote {
+impl TaskWorkflowFinishRetryer for FakeWorkspaceCloseoutRemote {
     fn retry_land(
         &mut self,
         _submission_id: &str,
@@ -2728,7 +2724,7 @@ impl TaskWorkflowLineagePayloadBuilder for FakeWorkspaceTaskRemote {
     }
 }
 
-impl TaskWorkflowLineReader for FakeWorkspaceTaskRemote {
+impl TaskWorkflowBranchReader for FakeWorkspaceTaskRemote {
     fn get_line(
         &mut self,
         _repo_name: &str,
@@ -2746,7 +2742,7 @@ impl TaskWorkflowLineReader for FakeWorkspaceTaskRemote {
     }
 }
 
-impl TaskWorkflowLineLister for FakeWorkspaceTaskRemote {
+impl TaskWorkflowBranchLister for FakeWorkspaceTaskRemote {
     fn list_lines(&mut self, _repo_name: &str) -> TaskWorkflowHttpClientResult<Vec<JsonValue>> {
         Ok(self.lines.clone())
     }
@@ -2944,7 +2940,7 @@ impl TaskWorkflowRemoteChangeCloser for FakeWorkspaceTaskRemote {
     }
 }
 
-impl TaskWorkflowLineHeadUpdater for FakeWorkspaceTaskRemote {
+impl TaskWorkflowBranchHeadUpdater for FakeWorkspaceTaskRemote {
     fn update_remote_line(
         &mut self,
         repo_name: &str,
@@ -2998,7 +2994,7 @@ impl TaskWorkflowLineHeadUpdater for FakeWorkspaceTaskRemote {
     }
 }
 
-impl TaskWorkflowLineCloser for FakeWorkspaceTaskRemote {
+impl TaskWorkflowBranchCloser for FakeWorkspaceTaskRemote {
     fn close_line(
         &mut self,
         _repo_name: &str,
@@ -3024,7 +3020,7 @@ impl TaskWorkflowLineCloser for FakeWorkspaceTaskRemote {
 
 impl TaskWorkflowZstdPackUploader for FakeWorkspaceTaskRemote {}
 
-impl TaskWorkflowSnapshotMetadataReader for FakeWorkspaceTaskRemote {
+impl TaskWorkflowCommitMetadataReader for FakeWorkspaceTaskRemote {
     fn get_remote_snapshot(
         &mut self,
         _repo_name: &str,
@@ -3045,7 +3041,7 @@ impl TaskWorkflowSnapshotMetadataReader for FakeWorkspaceTaskRemote {
 
 impl TaskWorkflowZstdPackReader for FakeWorkspaceTaskRemote {}
 
-impl TaskWorkflowSnapshotExistenceReader for FakeWorkspaceTaskRemote {
+impl TaskWorkflowCommitExistenceReader for FakeWorkspaceTaskRemote {
     fn get_remote_snapshots_existence(
         &mut self,
         repo_name: &str,
@@ -3125,7 +3121,7 @@ fn task_bootstrap_reuses_corrected_task_feature_line_without_lifetime_inference(
     .expect("init repo");
     let repo = RepoRuntime::discover_from_path(repo_tmp.path()).expect("repo runtime");
     let lines = repo.line_store().expect("Line store");
-    let existing = create_local_line_with_line_store(
+    let existing = create_local_branch_with_branch_store(
         &lines,
         "feature/rct-line-reuse",
         None,
@@ -3168,7 +3164,7 @@ fn task_bootstrap_reuses_corrected_task_feature_line_without_lifetime_inference(
         result["worktree"]["registered_line_name"],
         json!("feature/rct-line-reuse")
     );
-    let reused = local_line_row(&repo, "feature/rct-line-reuse").expect("reused Line");
+    let reused = local_branch_row(&repo, "feature/rct-line-reuse").expect("reused Line");
     assert_eq!(reused["line_id"], existing["line_id"]);
 }
 
@@ -3219,7 +3215,7 @@ fn task_bootstrap_checks_nonempty_target_before_creating_feature_line() {
     )
     .expect_err("nonempty worktree target must fail");
     assert!(error.contains("Worktree path must be empty"));
-    assert!(local_line_row(&repo, "feature/rct-path-collision").is_err());
+    assert!(local_branch_row(&repo, "feature/rct-path-collision").is_err());
 }
 
 #[test]
@@ -3236,8 +3232,8 @@ fn worktree_recover_task_dry_run_validates_remote_identity_without_local_mutatio
     })
     .expect("init repo");
     let repo = RepoRuntime::discover_from_path(repo_tmp.path()).expect("repo runtime");
-    ensure_task_start_local_base_snapshot(&repo, "main").expect("original revision base");
-    let base = local_line_head_snapshot_id(&repo, "main").unwrap().unwrap();
+    ensure_task_start_local_base_commit(&repo, "main").expect("original revision base");
+    let base = local_branch_head_commit_id(&repo, "main").unwrap().unwrap();
     let runtime_tmp = tempdir().expect("runtime tempdir");
     let mut remote = FakeWorkspaceTaskRemote::default();
     remote.tasks.insert(
@@ -3301,13 +3297,13 @@ fn worktree_recover_task_dry_run_validates_remote_identity_without_local_mutatio
     )
     .expect_err("dry-run must reject stale worktree materialization");
     assert!(path_error.contains("Worktree path must be empty"));
-    assert!(local_line_row(&repo, "feature/rct-recover").is_err());
+    assert!(local_branch_row(&repo, "feature/rct-recover").is_err());
 }
 
+mod branch_queue_worktree_ports;
 mod change_flow_ports;
-mod line_queue_worktree_ports;
+mod commit_query_ports;
 mod remote_sync_ports;
-mod snapshot_query_ports;
 mod stash_ports;
 mod task_workspace_ports;
 mod workflow_closeout_ports;

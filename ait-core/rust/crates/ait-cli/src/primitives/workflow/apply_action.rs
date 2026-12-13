@@ -11,7 +11,7 @@ fn workflow_publish_base_authority(
     {
         if change_line != projected_line {
             return Err(format!(
-                "Remote workflow base is inconsistent: Change base Line `{change_line}` does not match resolved base Line `{projected_line}`. Refresh workflow state before publishing."
+                "Remote workflow base is inconsistent: Change base Branch `{change_line}` does not match resolved base Branch `{projected_line}`. Refresh workflow state before publishing."
             ));
         }
     }
@@ -19,7 +19,7 @@ fn workflow_publish_base_authority(
         .or(projected_base_line)
         .or_else(|| normalized_text(target))
         .ok_or_else(|| {
-            "Remote workflow state has no authoritative base Line. Refresh workflow state before publishing."
+            "Remote workflow state has no authoritative base Branch. Refresh workflow state before publishing."
                 .to_string()
         })?;
 
@@ -31,7 +31,7 @@ fn workflow_publish_base_authority(
     ) {
         if projected != freshness {
             return Err(format!(
-                "Remote workflow base is inconsistent for Line `{base_line}`: resolved head `{projected}` does not match the freshness check `{freshness}`. Refresh workflow state before publishing."
+                "Remote workflow base is inconsistent for Branch `{base_line}`: resolved head `{projected}` does not match the freshness check `{freshness}`. Refresh workflow state before publishing."
             ));
         }
     }
@@ -39,7 +39,7 @@ fn workflow_publish_base_authority(
         .or(freshness_snapshot_id)
         .ok_or_else(|| {
             format!(
-                "Remote workflow base line `{base_line}` has no authoritative head Snapshot. Refresh workflow state before publishing."
+                "Remote workflow base line `{base_line}` has no authoritative head Commit. Refresh workflow state before publishing."
             )
         })?;
     Ok((base_line, snapshot_id))
@@ -55,12 +55,8 @@ pub(in crate::primitives) fn workflow_auto_rebase_current_worktree_before_publis
     }
     let (base_line, authoritative_base_snapshot_id) =
         workflow_publish_base_authority(state, target)?;
-    let prepared = prepare_worktree_rebase_to_snapshot(
-        repo,
-        None,
-        &base_line,
-        &authoritative_base_snapshot_id,
-    )?;
+    let prepared =
+        prepare_worktree_rebase_to_commit(repo, None, &base_line, &authoritative_base_snapshot_id)?;
     if prepared.old_base_snapshot_id == prepared.new_base_snapshot_id && !prepared.rewrites_ancestry
     {
         return Ok(None);
@@ -83,7 +79,7 @@ pub(in crate::primitives) fn workflow_auto_rebase_current_worktree_before_publis
         .and_then(JsonValue::as_str)
         .is_some_and(|value| value == "conflicted")
     {
-        let conflict_paths = json_string_list(rebase_payload.get("conflict_paths"));
+        let conflict_paths = json_path_list(rebase_payload.get("conflict_paths"));
         let sample = summarize_path_sample(&conflict_paths);
         return Err(format!(
             "Automatic worktree rebase before publishing conflicted on {sample}. Resolve the conflict with `ait worktree rebase --continue` or abort it with `ait worktree rebase --abort` before retrying `ait task finish`."
@@ -126,10 +122,10 @@ where
         + TaskWorkflowRemoteTaskReader
         + TaskWorkflowRemoteChangeDetailReader
         + TaskWorkflowRemoteChangeLister
-        + TaskWorkflowLineReader
-        + TaskWorkflowLineHeadUpdater
+        + TaskWorkflowBranchReader
+        + TaskWorkflowBranchHeadUpdater
         + TaskWorkflowRepositoryReader
-        + TaskWorkflowSnapshotExistenceReader
+        + TaskWorkflowCommitExistenceReader
         + TaskWorkflowZstdPackUploader
         + ?Sized,
     C: TaskWorkflowPatchsetPublisher + TaskWorkflowPatchsetSelector + ?Sized,
@@ -343,9 +339,9 @@ pub(in crate::primitives) fn workflow_ready_apply_action(
             let _range = perfetto_range!("ait.workflow_ready.action.snapshot_create");
             let task_id = workflow_nested_text(state, "change", "task_id")
                 .or_else(|| workflow_nested_text(state, "task", "task_id"))
-                .ok_or("Snapshot action requires its resolved Task identity")?;
+                .ok_or("Commit action requires its resolved Task identity")?;
             Ok(json!({
-                "result": snapshot_create_for_task(
+                "result": commit_create_for_task(
                     repo,
                     &task_id,
                     change_id,
@@ -378,7 +374,7 @@ pub(in crate::primitives) fn workflow_ready_apply_action(
                 let _range = perfetto_range!("ait.workflow_ready.publish.auto_rebase");
                 let (base_line, expected_snapshot_id) =
                     workflow_publish_base_authority(state, None)?;
-                let verified_line = task_start_remote_base_line_preflight_with_task_remote(
+                let verified_line = task_start_remote_base_branch_preflight_with_task_remote(
                     repo,
                     &remote_row,
                     &mut task_remote,
@@ -449,7 +445,7 @@ pub(in crate::primitives) fn workflow_ready_apply_action(
         }
         "patchset_recovery_required" => Ok(json!({
             "stopped_reason": workflow_nested_text(state, "next_action", "detail")
-                .unwrap_or_else(|| "Automatic Patchset refresh is disabled until Snapshot ancestry and the intended revision are recovered.".to_string()),
+                .unwrap_or_else(|| "Automatic Patchset refresh is disabled until Commit ancestry and the intended revision are recovered.".to_string()),
         })),
         _ => Ok(json!({
             "stopped_reason": format!("Workflow ready apply does not own `{code}`; reviewer actions continue through `ait workflow finish`."),
@@ -493,13 +489,13 @@ pub(crate) fn review_summary_missing_sections_error(missing: &[String]) -> Strin
     )
 }
 
-fn workflow_land_patchset_id(patchset: &JsonValue, message: &str) -> Result<String, String> {
+fn workflow_task_finish_patchset_id(patchset: &JsonValue, message: &str) -> Result<String, String> {
     string_field(patchset, "patchset_id").ok_or_else(|| message.to_string())
 }
 
 #[allow(clippy::too_many_arguments)]
 #[cfg(test)]
-pub(in crate::primitives) fn workflow_land_record_attestation_with_closeout_remote<R>(
+pub(in crate::primitives) fn workflow_task_finish_record_attestation_with_closeout_remote<R>(
     closeout_remote: &mut R,
     patchset: &JsonValue,
     tests: Option<&str>,
@@ -531,7 +527,7 @@ where
     )
 }
 
-pub(in crate::primitives) fn workflow_land_record_task_review_with_closeout_remote<R>(
+pub(in crate::primitives) fn workflow_task_finish_record_task_review_with_closeout_remote<R>(
     closeout_remote: &mut R,
     patchset: &JsonValue,
     change_id: &str,
@@ -585,7 +581,7 @@ fn workflow_record_review_action_result_with_closeout_remote<R>(
 where
     R: TaskWorkflowPatchsetReader + TaskWorkflowReviewRecorder + ?Sized,
 {
-    let patchset_id = workflow_land_patchset_id(patchset, missing_patchset_message)?;
+    let patchset_id = workflow_task_finish_patchset_id(patchset, missing_patchset_message)?;
     let resolved_patchset_id = {
         let _range = perfetto_range!("ait.task_land.remote.review_patchset_resolve");
         super::change_flow::resolve_patchset_id(closeout_remote, &patchset_id, Some(repo_name))?
@@ -636,7 +632,9 @@ where
     Ok(json!({ "result": result }))
 }
 
-pub(in crate::primitives) fn workflow_land_record_code_review_summary_with_closeout_remote<R>(
+pub(in crate::primitives) fn workflow_task_finish_record_code_review_summary_with_closeout_remote<
+    R,
+>(
     closeout_remote: &mut R,
     patchset: &JsonValue,
     change_id: &str,
@@ -664,7 +662,7 @@ where
     )
 }
 
-pub(in crate::primitives) fn workflow_land_evaluate_policy_with_closeout_remote<R>(
+pub(in crate::primitives) fn workflow_task_finish_evaluate_policy_with_closeout_remote<R>(
     closeout_remote: &mut R,
     patchset: &JsonValue,
     repo_name: &str,
@@ -672,7 +670,7 @@ pub(in crate::primitives) fn workflow_land_evaluate_policy_with_closeout_remote<
 where
     R: TaskWorkflowPolicyEvaluator + ?Sized,
 {
-    let patchset_id = workflow_land_patchset_id(
+    let patchset_id = workflow_task_finish_patchset_id(
         patchset,
         "Workflow finish apply could not resolve a patchset for policy evaluation.",
     )?;
@@ -687,7 +685,11 @@ where
 
 #[allow(clippy::too_many_arguments)]
 #[cfg(test)]
-pub(in crate::primitives) fn workflow_land_submit_action_with_task_and_closeout_remotes<T, C, G>(
+pub(in crate::primitives) fn workflow_task_finish_submit_action_with_task_and_closeout_remotes<
+    T,
+    C,
+    G,
+>(
     repo: &RepoRuntime,
     task_remote: &mut T,
     closeout_remote: &mut C,
@@ -704,9 +706,9 @@ where
     T: TaskWorkflowRemoteChangeReader
         + TaskWorkflowRemoteChangeDetailReader
         + TaskWorkflowRemoteChangeLister
-        + TaskWorkflowLineReader
+        + TaskWorkflowBranchReader
         + ?Sized,
-    C: TaskWorkflowPatchsetReader + TaskWorkflowLandSubmitter + ?Sized,
+    C: TaskWorkflowPatchsetReader + TaskWorkflowFinishSubmitter + ?Sized,
     G: FnOnce(Option<&str>, &str) -> Result<(), String>,
 {
     let _submit_range = perfetto_range!("ait.task_land.submit_flow");
@@ -731,7 +733,7 @@ where
     };
     let synced_result = {
         let _range = perfetto_range!("ait.task_land.local.land_sync");
-        workflow_attach_local_land_sync_with_task_remote(
+        workflow_attach_local_finish_sync_with_task_remote(
             repo,
             task_remote,
             repo_name,
@@ -743,7 +745,7 @@ where
     Ok(json!({"result": synced_result}))
 }
 
-pub(in crate::primitives) fn workflow_land_apply_action(
+pub(in crate::primitives) fn workflow_task_finish_apply_action(
     repo: &RepoRuntime,
     code: &str,
     state: &JsonValue,
@@ -793,7 +795,7 @@ pub(in crate::primitives) fn workflow_land_apply_action(
                     "stopped_reason": "Task review is required. Record the explicit `ait review task approve` action shown by the workflow decision, then rerun workflow finish."
                 }));
             }
-            workflow_land_patchset_id(
+            workflow_task_finish_patchset_id(
                 &patchset,
                 "Workflow finish apply could not resolve the patchset for task approval.",
             )?;
@@ -801,7 +803,7 @@ pub(in crate::primitives) fn workflow_land_apply_action(
                 crate::reviewer_identity::ActingReviewer::resolve(repo, reviewer)?;
             let (remote_row, repo_name) = remote_context(repo, remote_name, None)?;
             let mut closeout_remote = http_closeout_remote(repo, &remote_row)?;
-            workflow_land_record_task_review_with_closeout_remote(
+            workflow_task_finish_record_task_review_with_closeout_remote(
                 &mut closeout_remote,
                 &patchset,
                 change_id,
@@ -811,7 +813,7 @@ pub(in crate::primitives) fn workflow_land_apply_action(
         }
         "record_code_review_summary" => {
             let _range = perfetto_range!("ait.workflow_land.action.record_code_review_summary");
-            workflow_land_patchset_id(
+            workflow_task_finish_patchset_id(
                 &patchset,
                 "Workflow finish apply could not resolve the patchset for code review summary.",
             )?;
@@ -821,7 +823,7 @@ pub(in crate::primitives) fn workflow_land_apply_action(
                 normalized_text(review_message).ok_or_else(review_message_required_error)?;
             let (remote_row, repo_name) = remote_context(repo, remote_name, None)?;
             let mut closeout_remote = http_closeout_remote(repo, &remote_row)?;
-            workflow_land_record_code_review_summary_with_closeout_remote(
+            workflow_task_finish_record_code_review_summary_with_closeout_remote(
                 &mut closeout_remote,
                 &patchset,
                 change_id,
@@ -834,7 +836,7 @@ pub(in crate::primitives) fn workflow_land_apply_action(
             let _range = perfetto_range!("ait.task_land.action.evaluate_policy");
             let (remote_row, repo_name) = remote_context(repo, remote_name, None)?;
             let mut closeout_remote = http_closeout_remote(repo, &remote_row)?;
-            workflow_land_evaluate_policy_with_closeout_remote(
+            workflow_task_finish_evaluate_policy_with_closeout_remote(
                 &mut closeout_remote,
                 &patchset,
                 &repo_name,
@@ -896,7 +898,7 @@ mod remote_base_authority_tests {
             None,
         )
         .unwrap_err();
-        assert!(line_error.contains("does not match resolved base Line"));
+        assert!(line_error.contains("does not match resolved base Branch"));
 
         let snapshot_error = workflow_publish_base_authority(
             &json!({
@@ -925,7 +927,7 @@ mod remote_base_authority_tests {
         )
         .unwrap_err();
 
-        assert!(error.contains("has no authoritative head Snapshot"));
+        assert!(error.contains("has no authoritative head Commit"));
     }
 }
 

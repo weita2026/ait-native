@@ -1,4 +1,4 @@
-use super::api::{default_main_line, NativeRepositoryError};
+use super::api::{default_main_branch, NativeRepositoryError};
 use super::service::*;
 use crate::foundation::pack_substrate::{
     read_pack_index_checksum_with_format, read_pack_index_with_format,
@@ -26,8 +26,8 @@ mod pack_io;
 mod validation;
 
 pub(super) use manifest::{
-    binary_zstd_import_manifest_blob_locator_row, binary_zstd_import_manifest_pack_row,
-    binary_zstd_import_manifest_snapshot_row, binary_zstd_import_manifest_tree_locator_row,
+    binary_zstd_import_manifest_blob_locator_row, binary_zstd_import_manifest_commit_row,
+    binary_zstd_import_manifest_pack_row, binary_zstd_import_manifest_tree_locator_row,
 };
 pub(super) use pack_io::{
     binary_zstd_pack_metadata_object, binary_zstd_pack_upload_response,

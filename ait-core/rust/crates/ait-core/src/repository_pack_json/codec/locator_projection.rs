@@ -115,7 +115,7 @@ pub(in crate::repository_pack_json) fn snapshot_row_from_object(
         .then(|| string_vec_from_field(&object, "parent_snapshot_ids"))
         .transpose()?;
     let (parent_snapshot_ids, primary_parent_snapshot_id, parent_snapshot_id) =
-        normalize_snapshot_parent_set(
+        normalize_commit_parent_set(
             Some(&snapshot_id),
             parent_snapshot_ids,
             opt_string(&object, "primary_parent_snapshot_id")?,

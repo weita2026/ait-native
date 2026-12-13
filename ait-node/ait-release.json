@@ -50,7 +50,13 @@
         "src/cli-capture.js",
         "scripts/vocabulary-fixture.mjs",
         "src/cli-metadata.js",
-        "lib/cli-control-metadata.json"
+        "lib/cli-control-metadata.json",
+        "src/terminal-generated.js",
+        "scripts/generate-cli-frontend.mjs",
+        "scripts/cli-frontend-model.mjs",
+        "scripts/test-selection.mjs",
+        "test/fixtures/native-ready-handshake.json",
+        "scripts/cli-generated-files.mjs"
       ],
       "commands": {
         "test": [

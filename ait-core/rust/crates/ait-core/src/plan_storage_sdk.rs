@@ -173,7 +173,9 @@ fn materialize_storage_tree(
     Ok(tree_id)
 }
 
-pub fn build_snapshot_id(
+pub use build_commit_id as build_snapshot_id;
+
+pub fn build_commit_id(
     repo_name: &str,
     line_name: &str,
     parent_snapshot_id: Option<&str>,

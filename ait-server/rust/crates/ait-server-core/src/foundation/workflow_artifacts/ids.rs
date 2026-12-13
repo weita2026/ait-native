@@ -6,7 +6,7 @@ pub fn attestation_id_for_patchset(patchset_id: &str) -> Result<String, String> 
     Ok(format!("AT-{text}"))
 }
 
-pub fn land_submission_id_for_change(
+pub fn finish_submission_id_for_change(
     change_id: &str,
     prior_request_count: i64,
 ) -> Result<String, String> {

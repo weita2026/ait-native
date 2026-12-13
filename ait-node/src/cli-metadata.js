@@ -51,7 +51,8 @@ export function loadCliMetadata() {
 }
 
 export function cliCommandDescriptor(path) {
-  const target = path[0] === "line" ? ["branch", ...path.slice(1)] : path;
+  if (["snapshot", "line"].includes(path[0])) return undefined;
+  const target = path;
   return loadCliMetadata().commands.find((entry) =>
     entry.path[0] === "ait" && entry.path.length === target.length + 1 &&
     target.every((part, index) => part === entry.path[index + 1]));

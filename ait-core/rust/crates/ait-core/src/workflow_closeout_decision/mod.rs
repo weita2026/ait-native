@@ -3,13 +3,13 @@ use crate::json_support::{json, JsonMap as Map, JsonValue};
 use crate::workflow_closeout_model_support::{
     bool_field, command_hint, command_hint_json, external_readiness_blocker_detail,
     external_readiness_is_ready, field_obj, int_field, optional_bool_field, optional_obj_field,
-    optional_string_field, string_field, workflow_land_policy_blocker_detail, workflow_land_result,
-    workflow_land_result_blocker_class, workflow_land_stale_policy_blocker_cleared,
-    workflow_land_submission_id, workflow_land_submission_status,
-    workflow_task_has_successful_receipt,
+    optional_string_field, string_field, workflow_task_finish_policy_blocker_detail,
+    workflow_task_finish_result, workflow_task_finish_result_blocker_class,
+    workflow_task_finish_stale_policy_blocker_cleared, workflow_task_finish_submission_id,
+    workflow_task_finish_submission_status, workflow_task_has_successful_receipt,
 };
 
-pub(crate) const WORKFLOW_LAND_PENDING_STATUSES: &[&str] = &["queued", "running"];
+pub(crate) const WORKFLOW_FINISH_PENDING_STATUSES: &[&str] = &["queued", "running"];
 pub(crate) const WORKFLOW_READY_APPLY_OWNED_CODES: &[&str] = &[
     "snapshot_create",
     "publish_patchset",
@@ -18,7 +18,7 @@ pub(crate) const WORKFLOW_READY_APPLY_OWNED_CODES: &[&str] = &[
     "record_attestation",
     "waiting_for_ci",
 ];
-pub(crate) const WORKFLOW_LAND_APPLY_OWNED_CODES: &[&str] = &[
+pub(crate) const WORKFLOW_FINISH_APPLY_OWNED_CODES: &[&str] = &[
     "record_code_review_summary",
     "record_review",
     "evaluate_policy",
@@ -388,7 +388,7 @@ pub(crate) fn workflow_ready_next_action(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn workflow_land_next_action(
+pub(crate) fn workflow_task_finish_next_action(
     facts: &JsonValue,
     commands: &JsonValue,
     apply_owned_continuation: bool,
@@ -425,11 +425,11 @@ pub(crate) fn workflow_land_next_action(
         .unwrap_or_else(|| format!("ait task finish {task_id}"));
     let ready_command = command_hint(commands, "ready_command")
         .unwrap_or_else(|| format!("ait workflow ready {task_id} --apply"));
-    let landing_status = workflow_land_submission_status(landing_summary.as_ref());
-    let landing_submission_id = workflow_land_submission_id(landing_summary.as_ref());
-    let landing_result = workflow_land_result(landing_summary.as_ref());
-    let landing_blocker_class = workflow_land_result_blocker_class(&landing_result);
-    let stale_policy_blocker_cleared = workflow_land_stale_policy_blocker_cleared(
+    let landing_status = workflow_task_finish_submission_status(landing_summary.as_ref());
+    let landing_submission_id = workflow_task_finish_submission_id(landing_summary.as_ref());
+    let landing_result = workflow_task_finish_result(landing_summary.as_ref());
+    let landing_blocker_class = workflow_task_finish_result_blocker_class(&landing_result);
+    let stale_policy_blocker_cleared = workflow_task_finish_stale_policy_blocker_cleared(
         &landing_status,
         &landing_blocker_class,
         &policy_decision,
@@ -569,7 +569,7 @@ pub(crate) fn workflow_land_next_action(
                 }
                 detail
             },
-            "command": workflow_land_owned_command(
+            "command": workflow_task_finish_owned_command(
                 "record_review",
                 command_hint(commands, if task_review_required { "apply_command" } else { "review_command" }),
                 apply_owned_continuation,
@@ -588,7 +588,7 @@ pub(crate) fn workflow_land_next_action(
             "code": "evaluate_policy",
             "summary": "Evaluate policy after reviewer approval.",
             "detail": "Workflow Finish owns the final Policy evaluation before it delegates atomic Task closeout.",
-            "command": workflow_land_owned_command(
+            "command": workflow_task_finish_owned_command(
                 "evaluate_policy",
                 command_hint(commands, "apply_command"),
                 apply_owned_continuation,
@@ -601,11 +601,11 @@ pub(crate) fn workflow_land_next_action(
         return json!({
             "code": "land_blocked",
             "summary": "Clear the current finish preflight blocker before retrying remote finish.",
-            "detail": workflow_land_policy_blocker_detail(policy.as_ref(), None, Some(policy_decision.as_str())),
+            "detail": workflow_task_finish_policy_blocker_detail(policy.as_ref(), None, Some(policy_decision.as_str())),
             "command": JsonValue::Null,
         });
     }
-    if WORKFLOW_LAND_PENDING_STATUSES.contains(&landing_status.as_str()) {
+    if WORKFLOW_FINISH_PENDING_STATUSES.contains(&landing_status.as_str()) {
         return json!({
             "code": "waiting_for_land",
             "summary": "Wait for the remote finish operation to reach a terminal result.",
@@ -619,7 +619,7 @@ pub(crate) fn workflow_land_next_action(
     }
     if landing_status == "blocked" && !stale_policy_blocker_cleared {
         let detail = if landing_blocker_class == "POLICY_BLOCKED" {
-            workflow_land_policy_blocker_detail(
+            workflow_task_finish_policy_blocker_detail(
                 landing_result.get("policy").and_then(JsonValue::as_object),
                 landing_submission_id.as_deref(),
                 Some(policy_decision.as_str()),
@@ -646,7 +646,7 @@ pub(crate) fn workflow_land_next_action(
         "code": "submit_land",
         "summary": "Finish the approved patchset.",
         "detail": format!("The selected Patchset is ready to apply to `{target_line}`. `task finish` will re-evaluate Policy during finish preflight."),
-        "command": workflow_land_owned_command(
+        "command": workflow_task_finish_owned_command(
             "submit_land",
             command_hint(commands, "apply_command"),
             apply_owned_continuation,
@@ -656,7 +656,7 @@ pub(crate) fn workflow_land_next_action(
     })
 }
 
-pub(crate) fn workflow_land_owned_command(
+pub(crate) fn workflow_task_finish_owned_command(
     code: &str,
     apply_command: Option<String>,
     apply_owned_continuation: bool,
@@ -664,7 +664,7 @@ pub(crate) fn workflow_land_owned_command(
     fallback_command: Option<String>,
 ) -> JsonValue {
     workflow_owned_command(
-        WORKFLOW_LAND_APPLY_OWNED_CODES,
+        WORKFLOW_FINISH_APPLY_OWNED_CODES,
         code,
         apply_command,
         apply_owned_continuation,

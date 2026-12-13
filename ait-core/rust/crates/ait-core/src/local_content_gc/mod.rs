@@ -1,4 +1,5 @@
 use crate::binary_db::{BinaryDbReadTxn, LocalBinaryDb, LocalBinaryDbFs};
+use crate::commit_dag::topological_commit_order;
 use crate::content_binary_db::{
     BinaryDbBlobStore, BinaryDbTreePackStore, BinaryDbTreeStore, BinaryObjectPackMemberKind,
     BinarySnapshotView, LocalContentBinaryDb,
@@ -7,7 +8,6 @@ use crate::json_support::{json, JsonMap, JsonNumber as Number, JsonValue};
 use crate::pack_substrate::{
     build_storage_validation_summary, summarize_pack_archives, summarize_tree_pack_archives,
 };
-use crate::snapshot_dag::topological_snapshot_order;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 

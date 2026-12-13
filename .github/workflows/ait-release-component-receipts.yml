@@ -373,13 +373,16 @@ jobs:
             -f ci/release_receipt_matrix.jq >"${projection}"
           jq -e \
             --arg version "${AIT_FAMILY_VERSION}" '
+              (.builds.include + (.retained.include // [])) as $jobs |
               .contract == "ait.release.receipt-matrix/v1" and
               .family.version == $version and
               .public_publish == false and
-              .expected_source_count == 5 and
-              .expected_receipt_count == 31 and
-              .expected_component_artifact_count == 31 and
-              ((.builds.include | length) + (.retained.include | length)) == .expected_receipt_count
+              (.sources.include | length) > 0 and (.bootstrap.include | length) > 0 and
+              .expected_source_count == (.sources.include | length) and
+              .expected_receipt_count == ((.sources.include | length) * (.bootstrap.include | length) + 1) and
+              .expected_receipt_count == ($jobs | length) and
+              .expected_receipt_count == ([$jobs[].receipt_artifact] | unique | length) and
+              .expected_component_artifact_count == ([$jobs[].expected_component_artifact_count] | add)
             ' "${projection}" >/dev/null
           test "$(jq -er --arg key "${AIT_COORDINATOR_KEY}" '.[$key]' \
             "${AIT_PUBLIC_SOURCE_ROOT}/ait-monorepo-source.json")" = \

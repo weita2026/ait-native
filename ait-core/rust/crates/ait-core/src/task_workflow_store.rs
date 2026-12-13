@@ -2,7 +2,7 @@ use crate::json_support::JsonValue as Value;
 use crate::plan_store::PlanStoreResult;
 
 pub use crate::task_workflow_store_traits::{
-    TaskWorkflowChangeCloser, TaskWorkflowChangeCreator, TaskWorkflowChangeLander,
+    TaskWorkflowChangeCloser, TaskWorkflowChangeCreator, TaskWorkflowChangeFinisher,
     TaskWorkflowChangeLister, TaskWorkflowChangePublisher, TaskWorkflowChangeReader,
     TaskWorkflowChangeStore, TaskWorkflowTaskCloser, TaskWorkflowTaskCreator,
     TaskWorkflowTaskLister, TaskWorkflowTaskPublisher, TaskWorkflowTaskReader,
@@ -88,7 +88,7 @@ where
     store.get_change(change_id)
 }
 
-pub fn land_change_with_task_workflow_change_store<S>(
+pub fn finish_change_with_task_workflow_change_store<S>(
     store: &S,
     change_id: &str,
     target_line: &str,
@@ -96,12 +96,15 @@ pub fn land_change_with_task_workflow_change_store<S>(
     pre_land_target_snapshot_id: Option<&str>,
 ) -> PlanStoreResult<Value>
 where
-    S: TaskWorkflowChangeLander + ?Sized,
+    S: TaskWorkflowChangeFinisher + ?Sized,
 {
-    store.land_change(
+    store.finish_change(
         change_id,
         target_line,
         landed_snapshot_id,
         pre_land_target_snapshot_id,
     )
 }
+
+/// Released Rust spelling for the same native closeout.
+pub use finish_change_with_task_workflow_change_store as land_change_with_task_workflow_change_store;

@@ -110,12 +110,12 @@ fn stash_helpers_accept_stash_store_trait() {
 
 #[test]
 fn stash_source_line_guard_rejects_cross_line_restore_for_every_operation() {
-    guard_stash_source_line("STH-0001", "feature/source", "feature/source", "apply")
+    guard_stash_source_branch("STH-0001", "feature/source", "feature/source", "apply")
         .expect("same-Line stash restore should remain valid");
 
     for operation in ["apply", "pop"] {
         let error =
-            guard_stash_source_line("STH-0001", "feature/source", "feature/current", operation)
+            guard_stash_source_branch("STH-0001", "feature/source", "feature/current", operation)
                 .expect_err("cross-Line stash restore must fail closed");
         assert!(
             error.contains(&format!("Cannot {operation} stash STH-0001")),

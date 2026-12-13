@@ -2,7 +2,7 @@
 #[pyo3(signature = (repo_root, paths=Vec::new()))]
 fn workspace_diff_operation_py(py: Python<'_>, repo_root: &str, paths: Vec<String>) -> PyResult<Py<PyAny>> {
     let repo = discover_task_workflow_repo(repo_root)?;
-    let payload = py.detach(|| ait_cli::primitives::workspace_dirty_diff(&repo, &paths, DEFAULT_SNAPSHOT_DIFF_MAX_BYTES)).map_err(PyValueError::new_err)?;
+    let payload = py.detach(|| ait_cli::primitives::workspace_dirty_diff(&repo, &paths, DEFAULT_COMMIT_DIFF_MAX_BYTES)).map_err(PyValueError::new_err)?;
     render_json_value(py, payload)
 }
 

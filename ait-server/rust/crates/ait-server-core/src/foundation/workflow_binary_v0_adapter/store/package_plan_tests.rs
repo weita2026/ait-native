@@ -40,7 +40,7 @@ impl Fixture {
         let mut tx =
             BinaryDbWriteTxn::begin_serving(&db, BinaryDbCommandScope::ServerWorkflow).unwrap();
         store
-            .append_numeric_snapshot_link(&mut tx, owner, 1, 0)
+            .append_numeric_commit_link(&mut tx, owner, 1, 0)
             .unwrap();
         store
             .append_candidate_in_write(
@@ -61,8 +61,8 @@ impl Fixture {
             repository_index: 0,
             package_hash: "a".repeat(64),
             worker_job_index: 0,
-            base_snapshot_id: BASE.into(),
-            revision_snapshot_id: ORIGINAL.into(),
+            base_commit_id: BASE.into(),
+            revision_commit_id: ORIGINAL.into(),
         };
         Self {
             db,
@@ -103,11 +103,11 @@ impl Fixture {
     }
     fn add_tested(&mut self, change: bool) {
         append_snapshot(&self.db, TESTED, Some(1), 3);
-        self.manifest.revision_snapshot_id = TESTED.into();
-        self.identity.revision_snapshot_id = TESTED.into();
-        self.manifest.history_entries[0].snapshots.push(
-            crate::foundation::workflow_package::PackageHistorySnapshot {
-                snapshot_id: TESTED.into(),
+        self.manifest.revision_commit_id = TESTED.into();
+        self.identity.revision_commit_id = TESTED.into();
+        self.manifest.history_entries[0].commits.push(
+            crate::foundation::workflow_package::PackageHistoryCommit {
+                commit_id: TESTED.into(),
                 created_at_s: 3,
                 local_change_ref: change.then(|| "LCT-0001/C-01".into()),
             },
@@ -118,24 +118,24 @@ impl Fixture {
     }
     fn add_intermediate_noop(&mut self) {
         self.add_tested(false);
-        let tested = self.manifest.history_entries[0].snapshots.pop().unwrap();
+        let tested = self.manifest.history_entries[0].commits.pop().unwrap();
         let mut final_entry = self.manifest.history_entries[0].clone();
         final_entry.local_task_id = "LCT-0003".into();
         final_entry.expected_remote_task_id = None;
         final_entry
             .task
             .insert("title".into(), json!("Final source"));
-        final_entry.pre_land_target_snapshot_id = ORIGINAL.into();
-        final_entry.landed_snapshot_id = TESTED.into();
-        final_entry.landed_at_s = 120;
-        final_entry.snapshots = vec![tested];
+        final_entry.pre_finish_target_commit_id = ORIGINAL.into();
+        final_entry.result_commit_id = TESTED.into();
+        final_entry.finished_at_s = 120;
+        final_entry.commits = vec![tested];
         let mut noop = final_entry.clone();
         noop.local_task_id = "LCT-0002".into();
         noop.task
             .insert("title".into(), json!("Intermediate no-op"));
-        noop.landed_snapshot_id = ORIGINAL.into();
-        noop.landed_at_s = 110;
-        noop.snapshots.clear();
+        noop.result_commit_id = ORIGINAL.into();
+        noop.finished_at_s = 110;
+        noop.commits.clear();
         self.manifest.history_entries.extend([noop, final_entry]);
     }
     fn conversion(&self) -> Result<PackageConversion, String> {
@@ -197,8 +197,8 @@ fn preflight_admits_a_distinct_pure_noop_without_transferring_snapshot_ownership
 
     // The anchor can also be in prior authoritative target history.
     f.manifest.history_entries.remove(0);
-    f.manifest.base_snapshot_id = ORIGINAL.into();
-    f.identity.base_snapshot_id = ORIGINAL.into();
+    f.manifest.base_commit_id = ORIGINAL.into();
+    f.identity.base_commit_id = ORIGINAL.into();
     ServerBinaryDbLineStore::<_, 1>::new(f.db.clone())
         .set_line_head("main", 2, 3)
         .unwrap();
@@ -231,9 +231,9 @@ fn preflight_rejects_unproven_noops_and_source_identity_conflicts_without_writes
                     append_snapshot(&f.db, anchor, None, 4);
                 }
                 f.manifest.history_entries.remove(0);
-                f.manifest.history_entries[0].pre_land_target_snapshot_id = anchor.into();
-                f.manifest.history_entries[0].landed_snapshot_id = anchor.into();
-                f.manifest.history_entries[1].pre_land_target_snapshot_id = anchor.into();
+                f.manifest.history_entries[0].pre_finish_target_commit_id = anchor.into();
+                f.manifest.history_entries[0].result_commit_id = anchor.into();
+                f.manifest.history_entries[1].pre_finish_target_commit_id = anchor.into();
                 if case == "missing" {
                     "missing"
                 } else {
@@ -241,15 +241,15 @@ fn preflight_rejects_unproven_noops_and_source_identity_conflicts_without_writes
                 }
             }
             "advancing" => {
-                f.manifest.history_entries[1].pre_land_target_snapshot_id = BASE.into();
-                "no Snapshot anchor or exact mapping"
+                f.manifest.history_entries[1].pre_finish_target_commit_id = BASE.into();
+                "no Commit anchor or exact mapping"
             }
             "change" => {
                 let change = json!({"local_change_id":"C-01","local_change_ref":"LCT-0002/C-01","expected_remote_change_ref":null,"change":{"title":"Unowned Change","base_line":"feature/source","fork_snapshot_id":BASE}});
                 f.manifest.history_entries[1]
                     .changes
                     .push(serde_json::from_value(change).unwrap());
-                "no Snapshot anchor or exact mapping"
+                "no Commit anchor or exact mapping"
             }
             "duplicate" => {
                 f.manifest.history_entries[1].local_task_id = "LCT-0001".into();
@@ -261,7 +261,7 @@ fn preflight_rejects_unproven_noops_and_source_identity_conflicts_without_writes
             }
             "final" => {
                 f.manifest.history_entries.pop();
-                "no Snapshot anchor or exact mapping"
+                "no Commit anchor or exact mapping"
             }
             _ => unreachable!(),
         };
@@ -287,9 +287,9 @@ fn preflight_preserves_genuine_owned_rows_on_an_equal_endpoint_receipt() {
     f.add_intermediate_noop();
     let checkpoint = "SNP-000000000004";
     append_snapshot(&f.db, checkpoint, Some(0), 4);
-    f.manifest.history_entries[1].snapshots.push(
-        crate::foundation::workflow_package::PackageHistorySnapshot {
-            snapshot_id: checkpoint.into(),
+    f.manifest.history_entries[1].commits.push(
+        crate::foundation::workflow_package::PackageHistoryCommit {
+            commit_id: checkpoint.into(),
             created_at_s: 4,
             local_change_ref: None,
         },
@@ -297,7 +297,7 @@ fn preflight_preserves_genuine_owned_rows_on_an_equal_endpoint_receipt() {
     let conversion = f.conversion().unwrap();
     assert_eq!(conversion.entries[1].task_index, 1);
     assert_eq!(
-        f.manifest.history_entries[1].snapshots[0].snapshot_id,
+        f.manifest.history_entries[1].commits[0].commit_id,
         checkpoint
     );
 }
@@ -323,13 +323,13 @@ fn mixed_noop_fixture(label: &str) -> Fixture {
     let side = "SNP-000000000003";
     let merged = "SNP-000000000005";
     f.manifest.contract = "workflow-package/v2".into();
-    f.manifest.revision_snapshot_id = merged.into();
-    f.identity.revision_snapshot_id = merged.into();
+    f.manifest.revision_commit_id = merged.into();
+    f.identity.revision_commit_id = merged.into();
     let final_entry = &mut f.manifest.history_entries[2];
-    final_entry.landed_snapshot_id = merged.into();
-    final_entry.snapshots[0].snapshot_id = merged.into();
-    final_entry.snapshots[0].created_at_s = 5;
-    f.manifest.content.snapshots = vec![
+    final_entry.result_commit_id = merged.into();
+    final_entry.commits[0].commit_id = merged.into();
+    final_entry.commits[0].created_at_s = 5;
+    f.manifest.content.commits = vec![
         json!({"snapshot_id":side,"created_at":"1970-01-01T00:00:03Z","parent_snapshot_ids":[BASE]}),
         json!({"snapshot_id":merged,"created_at":"1970-01-01T00:00:05Z","parent_snapshot_ids":[ORIGINAL,side]}),
     ];
@@ -347,13 +347,13 @@ fn preflight_rejects_a_mixed_noop_group_without_its_own_introduction() {
     let mut f = mixed_noop_fixture("package-mixed-unintroduced-noop");
     let groups = f.manifest.side_history.as_mut().unwrap();
     let mut unrelated = groups[0].clone();
-    unrelated.local_line_index = 2;
-    unrelated.local_line_name = "unintroduced".into();
+    unrelated.local_branch_index = 2;
+    unrelated.local_branch_name = "unintroduced".into();
     unrelated.history_entries.remove(0);
     let noop = &mut unrelated.history_entries[0];
     noop.local_task_id = "LCT-0006".into();
-    noop.pre_land_target_snapshot_id = BASE.into();
-    noop.landed_snapshot_id = BASE.into();
+    noop.pre_finish_target_commit_id = BASE.into();
+    noop.result_commit_id = BASE.into();
     groups.push(unrelated);
     let error = f
         .conversion()
@@ -382,7 +382,7 @@ fn preflight_preserves_mapped_owned_rows_on_a_mixed_main_noop() {
     let mut tx =
         BinaryDbWriteTxn::begin_serving(&f.db, BinaryDbCommandScope::ServerWorkflow).unwrap();
     f.store
-        .append_numeric_snapshot_link(
+        .append_numeric_commit_link(
             &mut tx,
             WorkflowOwner {
                 task_index: 1,
@@ -395,13 +395,12 @@ fn preflight_preserves_mapped_owned_rows_on_a_mixed_main_noop() {
     tx.commit().unwrap();
     let noop = &mut f.manifest.history_entries[1];
     noop.expected_remote_task_id = Some("RCPT-0002".into());
-    noop.snapshots.push(
-        crate::foundation::workflow_package::PackageHistorySnapshot {
-            snapshot_id: checkpoint.into(),
+    noop.commits
+        .push(crate::foundation::workflow_package::PackageHistoryCommit {
+            commit_id: checkpoint.into(),
             created_at_s: 6,
             local_change_ref: None,
-        },
-    );
+        });
     let conversion = f.conversion().unwrap();
     assert_eq!(
         conversion
@@ -421,8 +420,8 @@ fn preflight_checks_conflicting_numeric_owners_on_a_prior_noop_anchor() {
     let mut f = Fixture::new("package-noop-prior-owner-conflict");
     f.add_intermediate_noop();
     f.manifest.history_entries.remove(0);
-    f.manifest.base_snapshot_id = ORIGINAL.into();
-    f.identity.base_snapshot_id = ORIGINAL.into();
+    f.manifest.base_commit_id = ORIGINAL.into();
+    f.identity.base_commit_id = ORIGINAL.into();
     ServerBinaryDbLineStore::<_, 1>::new(f.db.clone())
         .set_line_head("main", 2, 3)
         .unwrap();
@@ -438,7 +437,7 @@ fn preflight_checks_conflicting_numeric_owners_on_a_prior_noop_anchor() {
     tx.commit().unwrap();
     let error = f.conversion().err().unwrap();
     assert!(
-        error.contains("numeric Snapshot owner is duplicate"),
+        error.contains("numeric Commit owner is duplicate"),
         "{error}"
     );
     assert_eq!(
@@ -551,7 +550,7 @@ fn preflight_counts_all_256_existing_owner_links_including_prior_replays() {
             BinaryDbWriteTxn::begin_serving(&f.db, BinaryDbCommandScope::ServerSnapshotCapture)
                 .unwrap();
         f.store
-            .append_numeric_snapshot_link(
+            .append_numeric_commit_link(
                 &mut tx,
                 WorkflowOwner {
                     task_index: 0,
@@ -566,19 +565,16 @@ fn preflight_counts_all_256_existing_owner_links_including_prior_replays() {
             assert_eq!(f.preflight().unwrap(), 64);
         }
     }
-    assert!(f
-        .preflight()
-        .unwrap_err()
-        .contains("Snapshot-owner256/Task"));
+    assert!(f.preflight().unwrap_err().contains("Commit-owner256/Task"));
 }
 #[test]
-fn preflight_counts_tombstoned_land_slots_before_ci() {
+fn preflight_counts_tombstoned_finish_slots_before_ci() {
     let f = Fixture::new("package-budget-land");
     f.append_candidate();
     for ordinal in 0..64u8 {
         let mut tx =
             BinaryDbWriteTxn::begin_serving(&f.db, BinaryDbCommandScope::ServerWorkflow).unwrap();
-        let land = V0LandRecord {
+        let finish = V0LandRecord {
             land_meta: LAND_STATUS_FAILED | LAND_TOMBSTONE,
             land_ordinal: ordinal,
             failure_kind: 1,
@@ -593,7 +589,7 @@ fn preflight_counts_tombstoned_land_slots_before_ci() {
         };
         tx.append_record(
             WorkflowBinaryV0Codec::land_file(),
-            &WorkflowBinaryV0Codec::encode_land(land).unwrap(),
+            &WorkflowBinaryV0Codec::encode_land(finish).unwrap(),
         )
         .unwrap();
         tx.overwrite_record(
@@ -612,7 +608,7 @@ fn preflight_counts_tombstoned_land_slots_before_ci() {
             assert_eq!(f.preflight().unwrap(), 64);
         }
     }
-    assert!(f.preflight().unwrap_err().contains("Land64/Task"));
+    assert!(f.preflight().unwrap_err().contains("Finish64/Task"));
 }
 
 #[test]
@@ -626,8 +622,8 @@ fn preflight_accepts_64_tasks_with_shared_source_names_and_rejects_65_without_re
         let task = format!("LCT-{number:04}");
         let entry = serde_json::from_value(json!({"local_task_id":task,"expected_remote_task_id":null,"task":{"title":format!("Source {number}"),"intent":"Preserve history"},"pre_land_target_snapshot_id":previous,"landed_snapshot_id":id,"landed_at_s":100+number,"changes":[{"local_change_id":"C-01","local_change_ref":format!("{task}/C-01"),"expected_remote_change_ref":null,"change":{"title":"Historical revision","base_line":"shared/local/base","fork_snapshot_id":previous}}],"snapshots":[{"snapshot_id":id,"created_at_s":number,"local_change_ref":format!("{task}/C-01")}]})).unwrap();
         f.manifest.history_entries.push(entry);
-        f.manifest.revision_snapshot_id = id.clone();
-        f.identity.revision_snapshot_id = id.clone();
+        f.manifest.revision_commit_id = id.clone();
+        f.identity.revision_commit_id = id.clone();
         previous = id;
         parent = index;
         if number == 64 {

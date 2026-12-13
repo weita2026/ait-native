@@ -1,16 +1,16 @@
 use super::*;
+use crate::foundation::commit_materialization::{
+    prepare_exact_commit_paths, validate_commit_tree_file, write_commit_tree_file,
+};
 use crate::foundation::pack_substrate::{
     read_pack_index, read_tree_pack_index, read_tree_pack_tree, read_tree_pack_tree_by_ordinal,
     PackEntryArchive, MAX_DELTA_CHAIN_READ_DEPTH, PACK_FORMAT_ZSTD_CHUNKED_V1,
-};
-use crate::foundation::snapshot_materialization::{
-    prepare_exact_snapshot_paths, validate_snapshot_tree_file, write_snapshot_tree_file,
 };
 
 /// Existing immutable main-seed content. Package members always take precedence;
 /// this interface reads content only and cannot publish workflow metadata.
 pub trait WorkflowPackageBaseContent {
-    fn snapshot(&self, id: &str) -> Result<Value, String>;
+    fn commit(&self, id: &str) -> Result<Value, String>;
     fn root_tree(&self, pack: &str, ordinal: u32) -> Result<String, String>;
     fn tree(&self, id: &str) -> Result<Value, String>;
     fn blob(&self, id: &str) -> Result<Vec<u8>, String>;
@@ -19,8 +19,8 @@ pub trait WorkflowPackageBaseContent {
 struct SealedTestedContent;
 
 impl WorkflowPackageBaseContent for SealedTestedContent {
-    fn snapshot(&self, id: &str) -> Result<Value, String> {
-        Err(format!("Mixed package is missing its tested Snapshot {id}"))
+    fn commit(&self, id: &str) -> Result<Value, String> {
+        Err(format!("Mixed package is missing its tested Commit {id}"))
     }
 
     fn root_tree(&self, pack: &str, _ordinal: u32) -> Result<String, String> {
@@ -75,19 +75,19 @@ impl WorkflowPackage {
         base: &impl WorkflowPackageBaseContent,
     ) -> Result<(), String> {
         let mut cache = self.prepare_read_cache()?;
-        let revision = &self.manifest.revision_snapshot_id;
-        let snapshot = match self
+        let revision = &self.manifest.revision_commit_id;
+        let commit = match self
             .manifest
             .content
-            .snapshots
+            .commits
             .iter()
             .find(|row| row["snapshot_id"].as_str() == Some(revision))
         {
             Some(row) => row.clone(),
-            None => base.snapshot(revision)?,
+            None => base.commit(revision)?,
         };
-        let pack = text(&snapshot, "root_tree_pack_id")?;
-        let ordinal = u32::try_from(number(&snapshot, "root_entry_ordinal")?)
+        let pack = text(&commit, "root_tree_pack_id")?;
+        let ordinal = u32::try_from(number(&commit, "root_entry_ordinal")?)
             .map_err(|_| "Root tree ordinal exceeds u32")?;
         let root = if self
             .manifest
@@ -119,12 +119,12 @@ impl WorkflowPackage {
                 .checked_add(entry.size)
                 .ok_or("Package tree byte count overflows")
         })?;
-        if number(&snapshot, "file_count")? != files.len() as u64
-            || number(&snapshot, "total_bytes")? != bytes
+        if number(&commit, "file_count")? != files.len() as u64
+            || number(&commit, "total_bytes")? != bytes
         {
-            return Err("Package final Snapshot counts differ from its exact tree".into());
+            return Err("Package final Commit counts differ from its exact tree".into());
         }
-        prepare_exact_snapshot_paths(
+        prepare_exact_commit_paths(
             destination,
             files
                 .iter()
@@ -135,7 +135,7 @@ impl WorkflowPackage {
             if bytes.len() as u64 != entry.size {
                 return Err(format!("Package tree size differs for {}", entry.path));
             }
-            write_snapshot_tree_file(destination, &entry.path, &entry.mode, &bytes)?;
+            write_commit_tree_file(destination, &entry.path, &entry.mode, &bytes)?;
         }
         Ok(())
     }
@@ -149,26 +149,21 @@ impl WorkflowPackage {
         let mut cache = self.prepare_read_cache()?;
         let mut blobs = cache.locators.keys().cloned().collect::<BTreeSet<_>>();
         let mut shapes = BTreeMap::<String, Vec<FileEntry>>::new();
-        let mut snapshots = self
+        let mut commits = self
             .manifest
             .content
-            .snapshots
+            .commits
             .iter()
             .map(|row| Ok((text(row, "snapshot_id")?.to_string(), row.clone())))
             .collect::<Result<BTreeMap<_, _>, String>>()?;
         let mut required = BTreeSet::from([
-            self.manifest.base_snapshot_id.clone(),
-            self.manifest.revision_snapshot_id.clone(),
+            self.manifest.base_commit_id.clone(),
+            self.manifest.revision_commit_id.clone(),
         ]);
         for entry in self.manifest.publication_entries() {
-            required.insert(entry.pre_land_target_snapshot_id.clone());
-            required.insert(entry.landed_snapshot_id.clone());
-            required.extend(
-                entry
-                    .snapshots
-                    .iter()
-                    .map(|snapshot| snapshot.snapshot_id.clone()),
-            );
+            required.insert(entry.pre_finish_target_commit_id.clone());
+            required.insert(entry.result_commit_id.clone());
+            required.extend(entry.commits.iter().map(|commit| commit.commit_id.clone()));
             for change in &entry.changes {
                 required.insert(
                     change.change["fork_snapshot_id"]
@@ -179,13 +174,13 @@ impl WorkflowPackage {
             }
         }
         for id in required {
-            if let std::collections::btree_map::Entry::Vacant(entry) = snapshots.entry(id.clone()) {
-                entry.insert(base.snapshot(&id)?);
+            if let std::collections::btree_map::Entry::Vacant(entry) = commits.entry(id.clone()) {
+                entry.insert(base.commit(&id)?);
             }
         }
-        for snapshot in snapshots.values() {
-            let pack = text(snapshot, "root_tree_pack_id")?;
-            let ordinal = u32::try_from(number(snapshot, "root_entry_ordinal")?)
+        for commit in commits.values() {
+            let pack = text(commit, "root_tree_pack_id")?;
+            let ordinal = u32::try_from(number(commit, "root_entry_ordinal")?)
                 .map_err(|_| "Root ordinal exceeds u32")?;
             let root = if self
                 .manifest
@@ -213,12 +208,12 @@ impl WorkflowPackage {
                 &mut cache,
             )?;
             let size = files.iter().try_fold(0u64, |n, f| {
-                n.checked_add(f.size).ok_or("Snapshot size overflows")
+                n.checked_add(f.size).ok_or("Commit size overflows")
             })?;
-            if number(snapshot, "file_count")? != files.len() as u64
-                || number(snapshot, "total_bytes")? != size
+            if number(commit, "file_count")? != files.len() as u64
+                || number(commit, "total_bytes")? != size
             {
-                return Err("Original/tested Snapshot counts differ from its exact tree".into());
+                return Err("Original/tested Commit counts differ from its exact tree".into());
             }
             for file in files {
                 blobs.insert(file.blob.clone());
@@ -231,7 +226,7 @@ impl WorkflowPackage {
                 if shape.size != bytes.len() as u64 {
                     return Err("Original/tested Tree Blob size differs".into());
                 }
-                validate_snapshot_tree_file(&shape.path, &shape.mode, &bytes)?;
+                validate_commit_tree_file(&shape.path, &shape.mode, &bytes)?;
             }
         }
         Ok(())

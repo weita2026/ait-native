@@ -185,8 +185,7 @@ pub fn task_workflow_task_abandon(
     )
     .map_err(Error::from_reason)
 }
-#[napi]
-pub fn task_workflow_task_land(
+fn task_workflow_finish_native_payload(
     root: String,
     task_or_change_id: String,
     options: Option<ScopeOptions>,
@@ -199,7 +198,7 @@ pub fn task_workflow_task_land(
             options.remote_name.as_deref(),
         )
         .map_err(Error::from_reason)?;
-    primitives::task_land_apply_scoped(
+    primitives::task_finish_apply_scoped(
         &repo,
         &task_or_change_id,
         local,
@@ -208,6 +207,27 @@ pub fn task_workflow_task_land(
         None::<fn(&JsonValue) -> std::result::Result<(), String>>,
     )
     .map_err(Error::from_reason)
+}
+
+#[napi]
+pub fn task_workflow_task_finish(
+    root: String,
+    task_or_change_id: String,
+    options: Option<ScopeOptions>,
+) -> Result<JsonValue> {
+    let payload = task_workflow_finish_native_payload(root, task_or_change_id, options)?;
+    ait_cli::cli_result::project_owned_data(ait_cli::cli_result::CliCommandId::TaskFinish, &payload)
+        .map_err(Error::from_reason)
+}
+
+/// Released low-level consumer boundary retains the native result model.
+#[napi]
+pub fn task_workflow_task_land(
+    root: String,
+    task_or_change_id: String,
+    options: Option<ScopeOptions>,
+) -> Result<JsonValue> {
+    task_workflow_finish_native_payload(root, task_or_change_id, options)
 }
 #[napi(object)]
 pub struct LandSubmitOptions {
@@ -222,7 +242,7 @@ pub fn task_workflow_land_submit(
     change_id: String,
     options: LandSubmitOptions,
 ) -> Result<JsonValue> {
-    primitives::land_submit(
+    primitives::finish_submit(
         &repository(&root)?,
         &change_id,
         options.patchset_id.as_deref(),
@@ -246,7 +266,7 @@ pub fn task_workflow_land_show(
     options: Option<LandReceiptOptions>,
 ) -> Result<JsonValue> {
     let options = options.unwrap_or_default();
-    primitives::land_show(
+    primitives::finish_show(
         &repository(&root)?,
         &submission_id,
         options.remote_name.as_deref(),
@@ -261,7 +281,7 @@ pub fn task_workflow_land_retry(
     options: Option<LandReceiptOptions>,
 ) -> Result<JsonValue> {
     let options = options.unwrap_or_default();
-    primitives::land_retry(
+    primitives::finish_retry(
         &repository(&root)?,
         &submission_id,
         options.reason.as_deref(),

@@ -19,8 +19,8 @@ pub struct HttpWorkflowCloseoutRemote {
 mod attestation_adapter;
 mod ci_adapter;
 mod closeout_client;
+mod finish_adapter;
 mod history_promotion_adapter;
-mod land_adapter;
 mod patchset_adapter;
 mod policy_adapter;
 mod review_adapter;

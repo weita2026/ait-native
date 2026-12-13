@@ -299,7 +299,7 @@ pub fn build_get_policy_request_spec(
     PolicyJson::stateless().build_get_policy_request_spec(config, patchset_id)
 }
 
-pub fn build_submit_land_request_spec(
+pub fn build_submit_finish_request_spec(
     config: &PlanHttpClientConfig,
     change_id: &str,
     patchset_id: Option<&str>,
@@ -307,7 +307,7 @@ pub fn build_submit_land_request_spec(
     mode: &str,
     repo_name: Option<&str>,
 ) -> PlanHttpClientResult<PlanHttpRequestSpec> {
-    LandJson::stateless().build_submit_land_request_spec(
+    FinishJson::stateless().build_submit_finish_request_spec(
         config,
         change_id,
         patchset_id,
@@ -317,7 +317,7 @@ pub fn build_submit_land_request_spec(
     )
 }
 
-pub fn build_submit_task_land_request_spec(
+pub fn build_submit_task_finish_request_spec(
     config: &PlanHttpClientConfig,
     task_or_change_ref: &str,
     target_line: Option<&str>,
@@ -325,7 +325,7 @@ pub fn build_submit_task_land_request_spec(
     idempotency_key: &str,
     repo_name: Option<&str>,
 ) -> PlanHttpClientResult<PlanHttpRequestSpec> {
-    LandJson::stateless().build_submit_task_land_request_spec(
+    FinishJson::stateless().build_submit_task_finish_request_spec(
         config,
         task_or_change_ref,
         target_line,
@@ -335,12 +335,12 @@ pub fn build_submit_task_land_request_spec(
     )
 }
 
-pub fn build_get_land_request_spec(
+pub fn build_get_finish_request_spec(
     config: &PlanHttpClientConfig,
     submission_id: &str,
     repo_name: Option<&str>,
 ) -> PlanHttpClientResult<PlanHttpRequestSpec> {
-    LandJson::stateless().build_get_land_request_spec(config, submission_id, repo_name)
+    FinishJson::stateless().build_get_finish_request_spec(config, submission_id, repo_name)
 }
 
 pub fn build_create_waiver_request_spec(
@@ -359,11 +359,22 @@ pub fn build_create_waiver_request_spec(
     )
 }
 
-pub fn build_retry_land_request_spec(
+pub fn build_retry_finish_request_spec(
     config: &PlanHttpClientConfig,
     submission_id: &str,
     reason: Option<&str>,
     repo_name: Option<&str>,
 ) -> PlanHttpClientResult<PlanHttpRequestSpec> {
-    LandJson::stateless().build_retry_land_request_spec(config, submission_id, reason, repo_name)
+    FinishJson::stateless().build_retry_finish_request_spec(
+        config,
+        submission_id,
+        reason,
+        repo_name,
+    )
 }
+
+// Released Rust names delegate to the same Finish operation.
+pub use build_get_finish_request_spec as build_get_land_request_spec;
+pub use build_retry_finish_request_spec as build_retry_land_request_spec;
+pub use build_submit_finish_request_spec as build_submit_land_request_spec;
+pub use build_submit_task_finish_request_spec as build_submit_task_land_request_spec;

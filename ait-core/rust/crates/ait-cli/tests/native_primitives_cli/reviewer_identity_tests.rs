@@ -117,7 +117,10 @@ fn native_acting_reviewers_require_actor_registration_and_interleave_without_tea
         let records = state.lock().unwrap().recorded_actor_reviews.clone();
         assert_eq!(records.len(), 6);
         for (pair, name) in records
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|row| row.as_slice())
             .zip(["Einstein", "Faraday", "Einstein"])
         {
             assert_eq!(pair[0]["action"], "code_review_summary");

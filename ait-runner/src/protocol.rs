@@ -97,11 +97,13 @@ enum LegacySourceSpec {
     LocalDirectory {
         path: String,
     },
-    RemoteSnapshot {
+    #[serde(rename = "remote_snapshot")]
+    RemoteCommit {
         repo_name: String,
         #[serde(default)]
         repo_id: Option<String>,
-        snapshot_id: String,
+        #[serde(rename = "snapshot_id")]
+        commit_id: String,
     },
 }
 
@@ -240,14 +242,14 @@ impl NativeJobRequest {
         }
         let source = match legacy.source {
             LegacySourceSpec::LocalDirectory { path } => SourceSpec::LocalDirectory { path },
-            LegacySourceSpec::RemoteSnapshot {
+            LegacySourceSpec::RemoteCommit {
                 repo_name,
                 repo_id,
-                snapshot_id,
+                commit_id,
             } => SourceSpec::LegacyRemoteSnapshot {
                 repo_name,
                 repo_id,
-                snapshot_id,
+                snapshot_id: commit_id,
             },
         };
         let request = Self {
@@ -369,23 +371,23 @@ impl SourceSpec {
         &self,
         key: WorkerJobKey,
     ) -> Option<WorkflowPackageReference> {
-        let (repository_index, package_hash, base_snapshot_id, revision_snapshot_id) = match self {
+        let (repository_index, package_hash, base_commit_id, revision_commit_id) = match self {
             Self::WorkflowPackage {
                 repository_index,
                 package_hash,
-                base_snapshot_id,
-                revision_snapshot_id,
+                base_snapshot_id: base_commit_id,
+                revision_snapshot_id: revision_commit_id,
             }
             | Self::WorkflowPackageV2 {
                 repository_index,
                 package_hash,
-                base_snapshot_id,
-                revision_snapshot_id,
+                base_snapshot_id: base_commit_id,
+                revision_snapshot_id: revision_commit_id,
             } => (
                 repository_index,
                 package_hash,
-                base_snapshot_id,
-                revision_snapshot_id,
+                base_commit_id,
+                revision_commit_id,
             ),
             _ => return None,
         };
@@ -397,8 +399,8 @@ impl SourceSpec {
                 WorkflowPackageFormat::V1
             },
             package_hash: package_hash.clone(),
-            base_snapshot_id: base_snapshot_id.clone(),
-            revision_snapshot_id: revision_snapshot_id.clone(),
+            base_snapshot_id: base_commit_id.clone(),
+            revision_snapshot_id: revision_commit_id.clone(),
         })
     }
 
@@ -407,12 +409,12 @@ impl SourceSpec {
             Self::LocalDirectory { path } => validate_confined_relative_path(path, "source.path"),
             Self::RemoteSnapshot {
                 repository_name,
-                snapshot_id,
+                snapshot_id: commit_id,
                 external_repository_indexes,
                 ..
             } => {
                 validate_remote_identity(repository_name, "source.repository_name")?;
-                validate_remote_identity(snapshot_id, "source.snapshot_id")?;
+                validate_remote_identity(commit_id, "source.snapshot_id")?;
                 if external_repository_indexes.len() > MAX_EXTERNAL_REPOSITORY_ROUTES {
                     return Err(RunnerError::InvalidRequest(format!(
                         "source.external_repository_indexes contains {} entries; maximum is {MAX_EXTERNAL_REPOSITORY_ROUTES}",
@@ -426,19 +428,19 @@ impl SourceSpec {
             }
             Self::WorkflowPackage {
                 package_hash,
-                base_snapshot_id,
-                revision_snapshot_id,
+                base_snapshot_id: base_commit_id,
+                revision_snapshot_id: revision_commit_id,
                 ..
             }
             | Self::WorkflowPackageV2 {
                 package_hash,
-                base_snapshot_id,
-                revision_snapshot_id,
+                base_snapshot_id: base_commit_id,
+                revision_snapshot_id: revision_commit_id,
                 ..
             } => {
                 validate_package_hash(package_hash)?;
-                validate_remote_identity(base_snapshot_id, "source.base_snapshot_id")?;
-                validate_remote_identity(revision_snapshot_id, "source.revision_snapshot_id")
+                validate_remote_identity(base_commit_id, "source.base_snapshot_id")?;
+                validate_remote_identity(revision_commit_id, "source.revision_snapshot_id")
             }
             Self::LegacyRemoteSnapshot { .. } => Err(RunnerError::InvalidRequest(
                 "native-job.v3 forbids legacy repo_name/repo_id routing".to_string(),
@@ -452,13 +454,13 @@ impl SourceSpec {
             Self::LegacyRemoteSnapshot {
                 repo_name,
                 repo_id,
-                snapshot_id,
+                snapshot_id: commit_id,
             } => {
                 validate_remote_identity(repo_name, "source.repo_name")?;
                 if let Some(repo_id) = repo_id {
                     validate_remote_identity(repo_id, "source.repo_id")?;
                 }
-                validate_remote_identity(snapshot_id, "source.snapshot_id")
+                validate_remote_identity(commit_id, "source.snapshot_id")
             }
             Self::RemoteSnapshot { .. }
             | Self::WorkflowPackage { .. }

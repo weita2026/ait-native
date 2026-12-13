@@ -85,11 +85,11 @@ impl MixedFixture {
     }
 }
 
-fn receipt(task: &str, pre: &str, landed: &str, time: u64) -> JsonValue {
+fn receipt(task: &str, pre: &str, result_commit: &str, time: u64) -> JsonValue {
     json!({"local_task_id":task,"expected_remote_task_id":null,
         "task":{"title":format!("Source {task}"),"intent":"Publish exact mixed history"},
-        "pre_land_target_snapshot_id":pre,"landed_snapshot_id":landed,"landed_at_s":time + 10,
-        "changes":[],"snapshots":[{"snapshot_id":landed,"created_at_s":time,"local_change_ref":null}]})
+        "pre_land_target_snapshot_id":pre,"landed_snapshot_id":result_commit,"landed_at_s":time + 10,
+        "changes":[],"snapshots":[{"snapshot_id":result_commit,"created_at_s":time,"local_change_ref":null}]})
 }
 
 async fn claim(app: &Router, job: u64, contracts: &[&str]) -> (StatusCode, JsonValue) {
@@ -133,7 +133,7 @@ async fn approve(app: &Router, identity: &JsonValue) {
 }
 
 #[tokio::test]
-async fn mixed_package_negotiates_exact_bytes_and_only_applies_its_main_land() {
+async fn mixed_package_negotiates_exact_bytes_and_only_applies_its_main_finish() {
     let root = TestDirectory::new("mixed-package-acceptance");
     let f = MixedFixture::new(root.path()).await;
     let (raw, hash, identity) = f.prepare().await;
@@ -274,7 +274,7 @@ async fn mixed_package_preflight_rejects_bad_media_and_unproven_sources_before_a
     for (kind, expected) in [
         ("missing", "lacks an exact advancing source"),
         ("ambiguous", "ambiguous introducing merge"),
-        ("unrelated", "unrelated Snapshot content"),
+        ("unrelated", "unrelated Commit content"),
         (
             "unrelated-main-owner",
             "outside its original and tested history",

@@ -243,7 +243,10 @@ fn analyze_plan_authority(authority_root: &Path) -> Result<RecoveryAnalysis, Str
     let pinned = raw_revision_bytes.as_ref().is_some_and(|bytes| {
         bytes.len() >= 4
             && bytes[4..]
-                .chunks_exact(PLAN_REVISION_RECORD_SIZE as usize)
+                .as_chunks::<{ PLAN_REVISION_RECORD_SIZE as usize }>()
+                .0
+                .iter()
+                .map(|row| row.as_slice())
                 .any(|row| row[0] & 32 != 0)
     });
     if pinned {
@@ -251,7 +254,10 @@ fn analyze_plan_authority(authority_root: &Path) -> Result<RecoveryAnalysis, Str
             return Err("raw Git revision slots have an unsupported layout; restore without reclaiming complete slots".into());
         }
         for (ordinal, raw) in raw_revision_bytes.as_ref().unwrap()[4..]
-            .chunks_exact(PLAN_REVISION_RECORD_SIZE as usize)
+            .as_chunks::<{ PLAN_REVISION_RECORD_SIZE as usize }>()
+            .0
+            .iter()
+            .map(|row| row.as_slice())
             .enumerate()
         {
             let row = PlanRevisionCodec::<PLAN_LAYOUT_ID>::decode_record(raw)?;
@@ -295,7 +301,12 @@ fn analyze_plan_authority(authority_root: &Path) -> Result<RecoveryAnalysis, Str
         {
             return Err("Invalid AgentRole authority; refusing Plan recovery".into());
         }
-        for role in bytes[4..].chunks_exact(8) {
+        for role in bytes[4..]
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|row| row.as_slice())
+        {
             let revisions = raw_revision_bytes
                 .as_ref()
                 .ok_or("AgentRole revision authority missing")?;

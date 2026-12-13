@@ -296,7 +296,7 @@ pub fn lookup_package_completion<E: std::fmt::Display>(
         let task_id = text(binding, "task_id")?;
         let task =
             read(PackageReadResource::Task(task_id.clone())).map_err(|error| error.to_string())?;
-        let receipt = crate::land_json::LandJson::stateless()
+        let receipt = crate::finish_json::FinishJson::stateless()
             .task_successful_receipt(
                 package_response_data(&task)?,
                 &task_id,

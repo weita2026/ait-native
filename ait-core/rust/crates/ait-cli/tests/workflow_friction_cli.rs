@@ -332,12 +332,13 @@ fn dirty_and_clean_finish_close_the_bound_plan_once_and_preserve_siblings() {
         );
         let task = started["task_id"].as_str().unwrap();
         fs::write(edit_root.join("finished.txt"), "apply once\n").unwrap();
-        let baseline =
-            workflow_process::cli_json(&root, &["line", "show", "main"])["head_commit_id"].clone();
+        let baseline = workflow_process::cli_json(&root, &["branch", "show", "main"])
+            ["head_commit_id"]
+            .clone();
         let checkpoint = if !dirty {
             workflow_process::cli_json(
                 &edit_root,
-                &["snapshot", "create", task, "--message", "Clean candidate"],
+                &["commit", task, "--message", "Clean candidate"],
             )["commit_id"]
                 .clone()
         } else {
@@ -383,16 +384,16 @@ fn dirty_and_clean_finish_close_the_bound_plan_once_and_preserve_siblings() {
         let shown = json(&root, &["plan", "show", plan_id, "--local"]);
         assert_eq!(shown["head_revision"]["items"][0]["checkbox_state"], "done");
         assert_eq!(shown["head_revision"]["items"][1]["checkbox_state"], "open");
-        let snapshots = json(&root, &["snapshot", "list", "--all"])["items"].clone();
+        let snapshots = json(&root, &["commit", "list", "--all"])["items"].clone();
         let retry = json(&root, &["task", "finish", task, "--local"]);
-        assert_eq!(retry["execution_status"], "already_landed");
+        assert_eq!(retry["execution_status"], "already_finished");
         assert!(retry.get("automatic_reconciliation").is_none());
         assert_eq!(
             retry["result_commit_id"].as_str(),
             finished["result_commit_id"].as_str()
         );
         assert_eq!(
-            json(&root, &["snapshot", "list", "--all",])["items"].clone(),
+            json(&root, &["commit", "list", "--all",])["items"].clone(),
             snapshots
         );
         assert!(!edit_root.exists());
@@ -951,13 +952,7 @@ fn concurrent_plan_items_reject_contention_and_preserve_shared_docs_closeout() {
                     *i,
                     request(
                         &edits[*i],
-                        &[
-                            "snapshot",
-                            "create",
-                            task,
-                            "--message",
-                            "Plan author checkpoint",
-                        ],
+                        &["commit", task, "--message", "Plan author checkpoint"],
                     ),
                 )
             })
@@ -968,7 +963,7 @@ fn concurrent_plan_items_reject_contention_and_preserve_shared_docs_closeout() {
         assert_eq!(checkpoint["task_id"], expected_task.as_str());
         checkpoints.insert(i, checkpoint["commit_id"].clone());
     }
-    let baseline = cli_json(root, &["line", "show", "main"])["head_commit_id"].clone();
+    let baseline = cli_json(root, &["branch", "show", "main"])["head_commit_id"].clone();
     let finishes = workers.together(
         tasks
             .iter()
@@ -1073,7 +1068,7 @@ fn concurrent_plan_items_reject_contention_and_preserve_shared_docs_closeout() {
     );
     assert!(!edits[loser.0].exists());
     let receipts = fs::read(root.join(".ait/binary-db/land.bin")).unwrap();
-    let head = cli_json(root, &["line", "show", "main"])["head_commit_id"].clone();
+    let head = cli_json(root, &["branch", "show", "main"])["head_commit_id"].clone();
     for (_, reply) in workers.together(
         tasks
             .iter()
@@ -1087,7 +1082,7 @@ fn concurrent_plan_items_reject_contention_and_preserve_shared_docs_closeout() {
         receipts
     );
     assert_eq!(
-        cli_json(root, &["line", "show", "main",])["head_commit_id"],
+        cli_json(root, &["branch", "show", "main",])["head_commit_id"],
         head
     );
     assert_eq!(fs::read_to_string(root.join(card)).unwrap(), expected);
@@ -1228,9 +1223,9 @@ fn full_flag_keeps_the_current_result_contract_and_complete_facts() {
 #[test]
 fn line_show_remote_is_read_only_and_reports_unreachable_remotes() {
     let (_temp, root) = initialized();
-    let output = run(&root, &["line", "show", "main", "--remote", "origin"]);
+    let output = run(&root, &["branch", "show", "main", "--remote", "origin"]);
     assert!(!output.status.success(), "{}", text(&output));
-    let local = json(&root, &["line", "show", "main"]);
+    let local = json(&root, &["branch", "show", "main"]);
     assert_eq!(local["branch_name"].as_str(), Some("main"));
     assert!(local.get("remote").is_none());
 }

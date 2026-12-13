@@ -9,6 +9,7 @@ use std::time::Duration;
 use super::*;
 use crate::json_support::{json, JsonValue};
 
+mod vcs_vocabulary_tests;
 mod workflow_package_tests;
 
 fn config() -> PlanHttpClientConfig {
@@ -23,11 +24,23 @@ fn config() -> PlanHttpClientConfig {
     }
 }
 
+const LEGACY_READY_HANDSHAKE: &str = r#"{
+    "ready": true,
+    "contract_version": "ait.agent_server_protocol.v2",
+    "package_version": "1.2.3",
+    "authority_backend": "binary_v0",
+    "repository_identity": "repository_index",
+    "operational_capabilities": {
+        "contract": "ait.server.operational-capabilities.v1"
+    }
+}"#;
+
 #[test]
 fn typed_review_actor_contract_rejects_unsupported_servers_before_post() {
     for capabilities in [
         r#"{}"#,
         r#"{"operational_capabilities":{"review_actor_identity_v1":false}}"#,
+        LEGACY_READY_HANDSHAKE,
     ] {
         let (url, server) = spawn_scripted_http_server(vec![(200, capabilities)]);
         let mut cfg = config();
@@ -50,7 +63,18 @@ fn typed_review_actor_contract_rejects_unsupported_servers_before_post() {
 
 #[test]
 fn typed_review_actor_contract_checks_all_readback_identity_fields() {
-    const CAPABILITY: &str = r#"{"operational_capabilities":{"review_actor_identity_v1":true}}"#;
+    const CAPABILITY: &str = r#"{
+        "ready": true,
+        "contract_version": "ait.agent_server_protocol.v2",
+        "package_version": "1.2.3",
+        "authority_backend": "binary_v0",
+        "repository_identity": "repository_index",
+        "operational_capabilities": {
+            "contract": "ait.server.operational-capabilities.v1",
+            "review_actor_identity_v1": true,
+            "vcs_vocabulary_v1": true
+        }
+    }"#;
     const EXACT: &str = r#"{"reviewer":"Einstein","reviewer_kind":"bot","patchset_id":"RT-1/C-01/P-01","action":"code_review_summary"}"#;
     for (readback, mismatch) in [
         (EXACT, None),
@@ -398,6 +422,7 @@ fn remote_response_preserves_status_detail_and_exact_retryable_busy_classificati
 fn get_retries_structured_retryable_busy_until_the_read_converges() {
     let busy_body = r#"{"detail":"ait.binary-db.error.v1|retryable_busy|writer_scope=ServerLand"}"#;
     let (base_url, server) = spawn_scripted_http_server(vec![
+        (200, LEGACY_READY_HANDSHAKE),
         (503, busy_body),
         (503, busy_body),
         (200, r#"{"task_id":"RCT-1","status":"completed"}"#),
@@ -410,16 +435,17 @@ fn get_retries_structured_retryable_busy_until_the_read_converges() {
 
     assert_eq!(task["task_id"], json!("RCT-1"));
     assert_eq!(task["status"], json!("completed"));
-    assert_eq!(manager.inspect().request_count, 3);
+    assert_eq!(manager.inspect().request_count, 4);
     assert_eq!(manager.inspect().retry_count, 2);
-    assert_eq!(server.join().expect("join scripted GET server"), ["GET"; 3]);
+    assert_eq!(server.join().expect("join scripted GET server"), ["GET"; 4]);
 }
 
 #[test]
 fn mutation_never_retries_a_structured_retryable_busy_response() {
     let busy_body =
         r#"{"detail":"ait.binary-db.error.v1|retryable_busy|writer_scope=ServerWorkflow"}"#;
-    let (base_url, server) = spawn_scripted_http_server(vec![(503, busy_body)]);
+    let (base_url, server) =
+        spawn_scripted_http_server(vec![(200, LEGACY_READY_HANDSHAKE), (503, busy_body)]);
     let mut manager = resolved_actor_client(local_http_config(base_url));
 
     let err = manager
@@ -427,9 +453,12 @@ fn mutation_never_retries_a_structured_retryable_busy_response() {
         .expect_err("retryable-busy POST must not be replayed");
 
     assert!(err.is_retryable_busy());
-    assert_eq!(manager.inspect().request_count, 1);
+    assert_eq!(manager.inspect().request_count, 2);
     assert_eq!(manager.inspect().retry_count, 0);
-    assert_eq!(server.join().expect("join scripted POST server"), ["POST"]);
+    assert_eq!(
+        server.join().expect("join scripted POST server"),
+        ["GET", "POST"]
+    );
 }
 
 #[test]
@@ -1282,7 +1311,7 @@ fn workflow_short_ids_are_encoded_as_single_http_path_segments() {
         format!("/v1/native/repository-authorities/7/patchsets/{encoded_patchset}/waivers")
     );
     assert_eq!(
-        build_submit_land_request_spec(
+        build_submit_finish_request_spec(
             &config,
             change_id,
             Some(patchset_id),
@@ -1295,13 +1324,13 @@ fn workflow_short_ids_are_encoded_as_single_http_path_segments() {
         "/v1/native/repository-authorities/7/changes/RCT-1000%2FC-01:submit"
     );
     assert_eq!(
-        build_get_land_request_spec(&config, submission_id, None)
+        build_get_finish_request_spec(&config, submission_id, None)
             .unwrap()
             .path,
         "/v1/native/repository-authorities/7/lands/L-RCT-1000%2FC-01-1"
     );
     assert_eq!(
-        build_retry_land_request_spec(&config, submission_id, None, None)
+        build_retry_finish_request_spec(&config, submission_id, None, None)
             .unwrap()
             .path,
         "/v1/native/repository-authorities/7/lands/L-RCT-1000%2FC-01-1:retry"
@@ -1422,7 +1451,7 @@ fn workflow_closeout_specs_prefer_the_configured_repository_authority() {
         format!("{authority}/patchsets/P-RCT-1000%2FC-01-1/policy")
     );
     assert_eq!(
-        build_submit_land_request_spec(
+        build_submit_finish_request_spec(
             &scoped,
             change_id,
             Some(patchset_id),
@@ -1435,7 +1464,7 @@ fn workflow_closeout_specs_prefer_the_configured_repository_authority() {
         format!("{authority}/changes/RCT-1000%2FC-01:submit")
     );
     assert_eq!(
-        build_get_land_request_spec(&scoped, "LAND-1", Some("legacy-name"))
+        build_get_finish_request_spec(&scoped, "LAND-1", Some("legacy-name"))
             .unwrap()
             .path,
         format!("{authority}/lands/LAND-1")

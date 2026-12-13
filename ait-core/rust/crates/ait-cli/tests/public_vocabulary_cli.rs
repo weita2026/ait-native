@@ -83,6 +83,210 @@ fn result(root: &Path, args: &[&str], exit: i32) -> JsonValue {
 }
 
 #[test]
+fn retired_vcs_options_are_rejected_at_every_entry_before_project_writes() {
+    fn tree(root: &Path) -> std::collections::BTreeMap<PathBuf, (String, Vec<u8>)> {
+        fn walk(
+            root: &Path,
+            path: &Path,
+            rows: &mut std::collections::BTreeMap<PathBuf, (String, Vec<u8>)>,
+        ) {
+            for entry in fs::read_dir(path).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                let kind = entry.file_type().unwrap();
+                let (label, bytes) = if kind.is_symlink() {
+                    (
+                        "link",
+                        fs::read_link(&path)
+                            .unwrap()
+                            .to_string_lossy()
+                            .as_bytes()
+                            .to_vec(),
+                    )
+                } else if kind.is_dir() {
+                    ("directory", Vec::new())
+                } else {
+                    assert!(kind.is_file());
+                    ("file", fs::read(&path).unwrap())
+                };
+                rows.insert(
+                    path.strip_prefix(root).unwrap().into(),
+                    (label.into(), bytes),
+                );
+                if kind.is_dir() {
+                    walk(root, &path, rows);
+                }
+            }
+        }
+        let mut rows = std::collections::BTreeMap::new();
+        walk(root, root, &mut rows);
+        rows
+    }
+    let (temp, root) = fixture();
+    let edit = temp.path().canonicalize().unwrap().join("option-edit");
+    let started = start(&root, &edit);
+    let task = started["task_id"].as_str().unwrap();
+    fs::write(edit.join("literal snapshot line.txt"), "option source\n").unwrap();
+    let created = result(&edit, &["commit", task, "-m", "Exact option source"], 0);
+    let commit = created["data"]["commit_id"].as_str().unwrap();
+    let native = result_reader::native_id(commit);
+    let forbidden_edit = temp.path().join("must-not-create");
+    let cases = [
+        (
+            vec!["branch", "create", "retired-branch"],
+            "--from-snapshot",
+            native.as_str(),
+        ),
+        (
+            vec!["blame", "literal snapshot line.txt"],
+            "--snapshot",
+            native.as_str(),
+        ),
+        (
+            vec!["release", "adapter", "check", "--version", "1.2.3"],
+            "--line",
+            "main",
+        ),
+        (
+            vec!["release", "adapter", "build", "--version", "1.2.3"],
+            "--line",
+            "main",
+        ),
+        (
+            vec!["release", "candidate", "create", "--version", "1.2.3"],
+            "--line",
+            "main",
+        ),
+        (vec!["pull"], "--line", "main"),
+        (vec!["push"], "--line", "main"),
+        (
+            vec![
+                "task",
+                "start",
+                "--local",
+                "--title",
+                "Rejected",
+                "--intent",
+                "No writes",
+                "--edit-root",
+                forbidden_edit.to_str().unwrap(),
+            ],
+            "--target-line",
+            "main",
+        ),
+        (
+            vec!["change", "create", task, "--title", "Rejected", "--local"],
+            "--base-line",
+            "main",
+        ),
+        (
+            vec!["change", "create", task, "--title", "Rejected", "--local"],
+            "--fork-snapshot",
+            native.as_str(),
+        ),
+        (
+            vec!["tag", "create", "retired-tag", "--message", "No writes"],
+            "--snapshot",
+            native.as_str(),
+        ),
+        (vec!["worktree", "status"], "--snapshot", native.as_str()),
+        (vec!["worktree", "status"], "--line", "main"),
+        (
+            vec!["worktree", "restore", "--dry-run"],
+            "--snapshot",
+            native.as_str(),
+        ),
+        (vec!["worktree", "restore", "--dry-run"], "--line", "main"),
+        (vec!["worktree", "sync", "--dry-run"], "--line", "main"),
+        (
+            vec!["workflow", "ready", task, "--apply"],
+            "--snapshot-message",
+            "No writes",
+        ),
+    ];
+    for (prefix, retired, value) in cases {
+        for joined in [false, true] {
+            let before = tree(temp.path());
+            let mut argv = prefix.clone();
+            let combined = format!("{retired}={value}");
+            if joined {
+                argv.push(&combined);
+            } else {
+                argv.extend([retired, value]);
+            }
+            let rejected = result(&edit, &argv, 2);
+            assert_eq!(
+                rejected["error"]["code"], "cli.invalid_usage",
+                "{argv:?}: {rejected}"
+            );
+            assert_eq!(
+                rejected["error"]["details"]["kind"], "unknown_option",
+                "{argv:?}: {rejected}"
+            );
+            assert_eq!(
+                rejected["data"]["operation_started"], false,
+                "{argv:?}: {rejected}"
+            );
+            assert!(
+                tree(temp.path()) == before,
+                "{argv:?} wrote project or worktree state"
+            );
+        }
+    }
+    for (name, id) in [("from-public", commit), ("from-native", native.as_str())] {
+        let branch = result(&edit, &["branch", "create", name, "--from-commit", id], 0);
+        assert_eq!(branch["data"]["head_commit_id"], commit);
+    }
+    let blame = result(
+        &edit,
+        &[
+            "blame",
+            "literal snapshot line.txt",
+            "--commit",
+            &native,
+            "--line",
+            "1",
+        ],
+        0,
+    );
+    assert_eq!(blame["data"]["resolved_commit_id"], commit);
+    let branch = ait_cli::runtime::RepoRuntime::discover_from_path(&edit)
+        .unwrap()
+        .current_line_name()
+        .unwrap();
+    for (selector, selected) in [("--commit", native.as_str()), ("--branch", branch.as_str())] {
+        result(&edit, &["worktree", "status", selector, selected], 0);
+        result(
+            &edit,
+            &["worktree", "restore", selector, selected, "--dry-run"],
+            0,
+        );
+    }
+    result(
+        &edit,
+        &["worktree", "sync", "--branch", &branch, "--dry-run"],
+        0,
+    );
+    let revision = result(
+        &edit,
+        &[
+            "change",
+            "create",
+            task,
+            "--title",
+            "Exact current options",
+            "--base-branch",
+            &branch,
+            "--fork-commit",
+            &native,
+            "--local",
+        ],
+        0,
+    );
+    assert_eq!(revision["data"]["change_ref"], format!("{task}/C-01"));
+}
+
+#[test]
 fn commit_inspection_selects_changes_and_retrieves_the_same_complete_tree() {
     let (temp, root) = fixture();
     let edit = temp.path().canonicalize().unwrap().join("inventory-edit");
@@ -129,7 +333,7 @@ fn commit_inspection_selects_changes_and_retrieves_the_same_complete_tree() {
     assert_eq!(data["delta"]["files"].as_array().unwrap().len(), 1);
     assert!(summary.to_string().len() < tree.to_string().len() / 2);
     let legacy = result_reader::native_id(id);
-    assert_eq!(summary, result(&edit, &["snapshot", "show", &legacy], 0));
+    assert_eq!(summary, result(&edit, &["commit", "show", &legacy], 0));
     let repo = ait_cli::runtime::RepoRuntime::discover_from_path(&edit).unwrap();
     let raw = ait_cli::binding_services::inspect_snapshot(&repo, &legacy, true).unwrap();
     assert_eq!(raw["payload"]["files"], tree["data"]["files"]);
@@ -195,8 +399,7 @@ fn commit_aliases_tags_and_literal_content_keep_one_native_identity() {
         "second snapshot line\n",
     )
     .unwrap();
-    let second = result(&edit, &["snapshot", "create", task, "-m", "second"], 0)["data"]
-        ["commit_id"]
+    let second = result(&edit, &["commit", task, "-m", "second"], 0)["data"]["commit_id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -205,7 +408,7 @@ fn commit_aliases_tags_and_literal_content_keep_one_native_identity() {
     let old_second = second.replacen("CMT-", "SNP-", 1);
     assert_eq!(
         result(&edit, &["commit", "show", &second], 0),
-        result(&edit, &["snapshot", "show", &old_second], 0)
+        result(&edit, &["commit", "show", &old_second], 0)
     );
     let diff = result(&edit, &["commit", "diff", &old_first, &second], 0);
     assert_eq!(
@@ -474,8 +677,6 @@ license = "Apache-2.0"
 fn zero_cleanup_limits_reach_the_existing_domain_policy() {
     let (_temp, root) = fixture();
     let canonical = result(&root, &["branch", "cleanup", "--limit", "0"], 1);
-    let legacy = result(&root, &["line", "cleanup", "--limit", "0"], 1);
-    assert_eq!(canonical, legacy);
     assert_ne!(canonical["error"]["code"], "INVALID_REQUEST");
     let preview = result(
         &root,

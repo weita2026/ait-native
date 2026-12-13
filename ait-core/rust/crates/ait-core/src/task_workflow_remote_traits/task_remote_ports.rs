@@ -1,30 +1,30 @@
+use super::branch_remote_ports::TaskWorkflowBranchRemote;
 use super::change_remote_ports::TaskWorkflowChangeRemote;
+use super::commit_remote_ports::TaskWorkflowCommitRemote;
 use super::http_client_remote_ports::TaskWorkflowHttpClientRemote;
-use super::line_remote_ports::TaskWorkflowLineRemote;
 use super::queue_remote_ports::TaskWorkflowQueueRemote;
 use super::repository_remote_ports::TaskWorkflowRepositoryRemote;
-use super::snapshot_remote_ports::TaskWorkflowSnapshotRemote;
 use super::task_record_remote_ports::TaskWorkflowTaskRecordRemote;
 
 pub trait TaskWorkflowTaskRemote:
     TaskWorkflowHttpClientRemote
     + TaskWorkflowRepositoryRemote
-    + TaskWorkflowLineRemote
+    + TaskWorkflowBranchRemote
     + TaskWorkflowTaskRecordRemote
     + TaskWorkflowQueueRemote
     + TaskWorkflowChangeRemote
-    + TaskWorkflowSnapshotRemote
+    + TaskWorkflowCommitRemote
 {
 }
 
 impl<R> TaskWorkflowTaskRemote for R where
     R: TaskWorkflowHttpClientRemote
         + TaskWorkflowRepositoryRemote
-        + TaskWorkflowLineRemote
+        + TaskWorkflowBranchRemote
         + TaskWorkflowTaskRecordRemote
         + TaskWorkflowQueueRemote
         + TaskWorkflowChangeRemote
-        + TaskWorkflowSnapshotRemote
+        + TaskWorkflowCommitRemote
         + ?Sized
 {
 }

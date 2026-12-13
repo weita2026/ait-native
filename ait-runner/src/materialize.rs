@@ -122,8 +122,10 @@ pub struct RemoteMaterialization {
 struct ImportManifest {
     contract: String,
     repo_name: String,
-    snapshot_id: String,
-    snapshots: Vec<SnapshotRow>,
+    #[serde(rename = "snapshot_id")]
+    commit_id: String,
+    #[serde(rename = "snapshots")]
+    commits: Vec<CommitRow>,
     object_packs: Vec<ObjectPackRow>,
     tree_packs: Vec<TreePackRow>,
     blob_locators: Vec<BlobLocatorRow>,
@@ -131,8 +133,9 @@ struct ImportManifest {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-struct SnapshotRow {
-    snapshot_id: String,
+struct CommitRow {
+    #[serde(rename = "snapshot_id")]
+    commit_id: String,
     root_tree_pack_id: String,
     root_entry_ordinal: u64,
     file_count: u64,
@@ -200,11 +203,11 @@ struct PackDownloadTask {
     maximum_bytes: u64,
 }
 
-struct SnapshotMaterializer<'a> {
+struct CommitMaterializer<'a> {
     provider: &'a dyn RemoteSnapshotProvider,
     source: RemoteSnapshotReference,
     pack_root: PathBuf,
-    snapshot: SnapshotRow,
+    commit: CommitRow,
     object_packs: BTreeMap<String, ObjectPackRow>,
     tree_packs: BTreeMap<String, TreePackRow>,
     blob_locators: BTreeMap<String, BlobLocatorRow>,
@@ -221,11 +224,20 @@ pub fn materialize_remote_snapshot(
     workspace: &Path,
     pack_root: &Path,
 ) -> Result<RemoteMaterialization, RunnerError> {
-    ensure_empty_directory(workspace, "remote snapshot workspace")?;
+    materialize_remote_commit(provider, source, workspace, pack_root)
+}
+
+pub(crate) fn materialize_remote_commit(
+    provider: &dyn RemoteSnapshotProvider,
+    source: &RemoteSnapshotReference,
+    workspace: &Path,
+    pack_root: &Path,
+) -> Result<RemoteMaterialization, RunnerError> {
+    ensure_empty_directory(workspace, "remote commit workspace")?;
     fs::create_dir_all(pack_root)
         .map_err(|error| RunnerError::fs("create remote pack root", pack_root, error))?;
 
-    let mut root = SnapshotMaterializer::load(provider, source, pack_root.to_path_buf())?;
+    let mut root = CommitMaterializer::load(provider, source, pack_root.to_path_buf())?;
     root.materialize(workspace)?;
     let mut stats = root.stats.clone();
 
@@ -233,7 +245,7 @@ pub fn materialize_remote_snapshot(
     Ok(RemoteMaterialization { stats, environment })
 }
 
-impl<'a> SnapshotMaterializer<'a> {
+impl<'a> CommitMaterializer<'a> {
     fn load(
         provider: &'a dyn RemoteSnapshotProvider,
         source: &RemoteSnapshotReference,
@@ -242,42 +254,37 @@ impl<'a> SnapshotMaterializer<'a> {
         let manifest_bytes = provider.fetch_import_manifest(source)?;
         if manifest_bytes.len() > MAX_IMPORT_MANIFEST_BYTES {
             return Err(RunnerError::Server(format!(
-                "remote Snapshot import manifest is {} bytes; maximum is {MAX_IMPORT_MANIFEST_BYTES}",
+                "remote commit import manifest is {} bytes; maximum is {MAX_IMPORT_MANIFEST_BYTES}",
                 manifest_bytes.len()
             )));
         }
         let manifest: ImportManifest =
             serde_json::from_slice(&manifest_bytes).map_err(|error| {
                 RunnerError::InvalidRequest(format!(
-                    "remote Snapshot import manifest is not valid typed JSON: {error}"
+                    "remote commit import manifest is not valid typed JSON: {error}"
                 ))
             })?;
         validate_manifest_identity(&manifest, source)?;
         validate_manifest_record_bounds(&manifest)?;
 
-        if manifest.snapshots.len() != 1 {
+        if manifest.commits.len() != 1 {
             return Err(RunnerError::InvalidRequest(format!(
-                "remote Snapshot import manifest requires exactly one snapshot row, got {}",
-                manifest.snapshots.len()
+                "remote commit import manifest requires exactly one commit row, got {}",
+                manifest.commits.len()
             )));
         }
-        let snapshot = manifest
-            .snapshots
-            .into_iter()
-            .next()
-            .expect("length checked");
-        if snapshot.snapshot_id != source.snapshot_id {
+        let commit = manifest.commits.into_iter().next().expect("length checked");
+        if commit.commit_id != source.snapshot_id {
             return Err(RunnerError::InvalidRequest(format!(
-                "remote Snapshot row identity `{}` does not match requested `{}`",
-                snapshot.snapshot_id, source.snapshot_id
+                "remote commit row identity `{}` does not match requested `{}`",
+                commit.commit_id, source.snapshot_id
             )));
         }
-        if snapshot.file_count > MAX_MATERIALIZED_FILES
-            || snapshot.total_bytes > MAX_MATERIALIZED_BYTES
+        if commit.file_count > MAX_MATERIALIZED_FILES || commit.total_bytes > MAX_MATERIALIZED_BYTES
         {
             return Err(RunnerError::InvalidRequest(format!(
-                "remote Snapshot declares {} files and {} bytes, exceeding runner materialization bounds",
-                snapshot.file_count, snapshot.total_bytes
+                "remote commit declares {} files and {} bytes, exceeding runner materialization bounds",
+                commit.file_count, commit.total_bytes
             )));
         }
 
@@ -298,17 +305,17 @@ impl<'a> SnapshotMaterializer<'a> {
             "tree locator",
         )?;
 
-        if !tree_packs.contains_key(&snapshot.root_tree_pack_id) {
+        if !tree_packs.contains_key(&commit.root_tree_pack_id) {
             return Err(RunnerError::InvalidRequest(format!(
-                "remote Snapshot root references missing tree pack `{}`",
-                snapshot.root_tree_pack_id
+                "remote commit root references missing tree pack `{}`",
+                commit.root_tree_pack_id
             )));
         }
         Ok(Self {
             provider,
             source: source.clone(),
             pack_root,
-            snapshot,
+            commit,
             object_packs,
             tree_packs,
             blob_locators,
@@ -322,11 +329,11 @@ impl<'a> SnapshotMaterializer<'a> {
 
     fn materialize(&mut self, destination: &Path) -> Result<(), RunnerError> {
         let mut planned_files = Vec::new();
-        let root_pack_id = self.snapshot.root_tree_pack_id.clone();
-        let root_ordinal = usize::try_from(self.snapshot.root_entry_ordinal).map_err(|_| {
+        let root_pack_id = self.commit.root_tree_pack_id.clone();
+        let root_ordinal = usize::try_from(self.commit.root_entry_ordinal).map_err(|_| {
             RunnerError::InvalidRequest(format!(
                 "root tree ordinal {} exceeds platform capacity",
-                self.snapshot.root_entry_ordinal
+                self.commit.root_entry_ordinal
             ))
         })?;
         let (root_pack_path, root_pack_index) = {
@@ -351,13 +358,13 @@ impl<'a> SnapshotMaterializer<'a> {
         self.prefetch_planned_object_packs(&planned_files)?;
         self.materialize_planned_files(&planned_files)?;
 
-        if self.stats.file_count != self.snapshot.file_count
-            || self.stats.total_bytes != self.snapshot.total_bytes
+        if self.stats.file_count != self.commit.file_count
+            || self.stats.total_bytes != self.commit.total_bytes
         {
             return Err(RunnerError::InvalidRequest(format!(
-                "materialized Snapshot inventory mismatch: expected {} files/{} bytes, reconstructed {} files/{} bytes",
-                self.snapshot.file_count,
-                self.snapshot.total_bytes,
+                "materialized commit inventory mismatch: expected {} files/{} bytes, reconstructed {} files/{} bytes",
+                self.commit.file_count,
+                self.commit.total_bytes,
                 self.stats.file_count,
                 self.stats.total_bytes
             )));
@@ -401,12 +408,12 @@ impl<'a> SnapshotMaterializer<'a> {
     ) -> Result<(), RunnerError> {
         if depth > MAX_TREE_DEPTH {
             return Err(RunnerError::InvalidRequest(format!(
-                "remote Snapshot tree depth exceeds {MAX_TREE_DEPTH}"
+                "remote commit tree depth exceeds {MAX_TREE_DEPTH}"
             )));
         }
         if !self.tree_stack.insert(tree_id.to_string()) {
             return Err(RunnerError::InvalidRequest(format!(
-                "remote Snapshot tree cycle detected at `{tree_id}`"
+                "remote commit tree cycle detected at `{tree_id}`"
             )));
         }
         let result = self.plan_tree_rows_inner(rows, destination, depth, planned_files);
@@ -450,7 +457,7 @@ impl<'a> SnapshotMaterializer<'a> {
             match entry_type.as_str() {
                 "tree" => {
                     fs::create_dir(&output).map_err(|error| {
-                        RunnerError::fs("create Snapshot directory", &output, error)
+                        RunnerError::fs("create materialized directory", &output, error)
                     })?;
                     child_trees.push((target_id, output));
                 }
@@ -508,10 +515,10 @@ impl<'a> SnapshotMaterializer<'a> {
                 RunnerError::InvalidRequest("planned byte count overflowed u64".to_string())
             })
         })?;
-        if file_count != self.snapshot.file_count || total_bytes != self.snapshot.total_bytes {
+        if file_count != self.commit.file_count || total_bytes != self.commit.total_bytes {
             return Err(RunnerError::InvalidRequest(format!(
-                "planned Snapshot inventory mismatch: expected {} files/{} bytes, found {file_count} files/{total_bytes} bytes",
-                self.snapshot.file_count, self.snapshot.total_bytes
+                "planned commit inventory mismatch: expected {} files/{} bytes, found {file_count} files/{total_bytes} bytes",
+                self.commit.file_count, self.commit.total_bytes
             )));
         }
         Ok(())
@@ -1123,9 +1130,9 @@ impl ExternalContentSource for RemoteExternalContentSource<'_> {
                 format!("failed to create external pack root: {error}"),
             )
         })?;
-        let source = declared_external_snapshot_reference(node);
+        let source = declared_external_commit_reference(node);
         let mut materializer =
-            SnapshotMaterializer::load(self.provider, &source, packs).map_err(runner_external)?;
+            CommitMaterializer::load(self.provider, &source, packs).map_err(runner_external)?;
         materializer
             .materialize(destination)
             .map_err(runner_external)?;
@@ -1139,7 +1146,7 @@ impl ExternalContentSource for RemoteExternalContentSource<'_> {
     }
 }
 
-fn declared_external_snapshot_reference(node: &ExternalLockNode) -> RemoteSnapshotReference {
+fn declared_external_commit_reference(node: &ExternalLockNode) -> RemoteSnapshotReference {
     RemoteSnapshotReference {
         repository_index: Some(RepositoryIndex::new(node.repository_index)),
         repository_name: node.repo_name.clone(),
@@ -1155,14 +1162,14 @@ fn validate_manifest_identity(
 ) -> Result<(), RunnerError> {
     if manifest.contract != IMPORT_MANIFEST_CONTRACT {
         return Err(RunnerError::InvalidRequest(format!(
-            "remote Snapshot manifest contract must be `{IMPORT_MANIFEST_CONTRACT}`, got `{}`",
+            "remote commit manifest contract must be `{IMPORT_MANIFEST_CONTRACT}`, got `{}`",
             manifest.contract
         )));
     }
-    if manifest.repo_name != source.repository_name || manifest.snapshot_id != source.snapshot_id {
+    if manifest.repo_name != source.repository_name || manifest.commit_id != source.snapshot_id {
         return Err(RunnerError::InvalidRequest(format!(
-            "remote Snapshot manifest identity `{}/{}` does not match requested `{}/{}`",
-            manifest.repo_name, manifest.snapshot_id, source.repository_name, source.snapshot_id
+            "remote commit manifest identity `{}/{}` does not match requested `{}/{}`",
+            manifest.repo_name, manifest.commit_id, source.repository_name, source.snapshot_id
         )));
     }
     Ok(())
@@ -1170,7 +1177,7 @@ fn validate_manifest_identity(
 
 fn validate_manifest_record_bounds(manifest: &ImportManifest) -> Result<(), RunnerError> {
     for (label, count) in [
-        ("snapshot", manifest.snapshots.len()),
+        ("commit", manifest.commits.len()),
         ("object pack", manifest.object_packs.len()),
         ("tree pack", manifest.tree_packs.len()),
         ("blob locator", manifest.blob_locators.len()),
@@ -1178,7 +1185,7 @@ fn validate_manifest_record_bounds(manifest: &ImportManifest) -> Result<(), Runn
     ] {
         if count > MAX_MANIFEST_RECORDS {
             return Err(RunnerError::InvalidRequest(format!(
-                "remote Snapshot manifest contains {count} {label} records; maximum is {MAX_MANIFEST_RECORDS}"
+                "remote commit manifest contains {count} {label} records; maximum is {MAX_MANIFEST_RECORDS}"
             )));
         }
     }
@@ -1195,12 +1202,12 @@ fn unique_by<T>(
         let identity = key(&value);
         if identity.trim().is_empty() {
             return Err(RunnerError::InvalidRequest(format!(
-                "remote Snapshot manifest contains an empty {label} identity"
+                "remote commit manifest contains an empty {label} identity"
             )));
         }
         if result.insert(identity.clone(), value).is_some() {
             return Err(RunnerError::InvalidRequest(format!(
-                "remote Snapshot manifest contains duplicate {label} `{identity}`"
+                "remote commit manifest contains duplicate {label} `{identity}`"
             )));
         }
     }
@@ -1326,15 +1333,15 @@ fn write_materialized_file(path: &Path, bytes: &[u8], mode: &str) -> Result<(), 
         .write(true)
         .create_new(true)
         .open(path)
-        .map_err(|error| RunnerError::fs("create materialized Snapshot file", path, error))?;
+        .map_err(|error| RunnerError::fs("create materialized file", path, error))?;
     file.write_all(bytes)
-        .map_err(|error| RunnerError::fs("write materialized Snapshot file", path, error))?;
+        .map_err(|error| RunnerError::fs("write materialized file", path, error))?;
     drop(file);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(permissions & 0o7777))
-            .map_err(|error| RunnerError::fs("set Snapshot file permissions", path, error))?;
+            .map_err(|error| RunnerError::fs("set materialized file permissions", path, error))?;
     }
     #[cfg(not(unix))]
     {
@@ -1369,14 +1376,14 @@ fn parse_file_permissions(mode: &str) -> Result<u32, RunnerError> {
 fn write_materialized_symlink(path: &Path, target: &[u8]) -> Result<(), RunnerError> {
     use std::os::unix::ffi::OsStrExt;
     std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(target), path)
-        .map_err(|error| RunnerError::fs("create Snapshot symlink", path, error))
+        .map_err(|error| RunnerError::fs("create materialized symlink", path, error))
 }
 
 #[cfg(windows)]
 fn write_materialized_symlink(path: &Path, target: &[u8]) -> Result<(), RunnerError> {
     let target = std::str::from_utf8(target).map_err(|_| {
         RunnerError::InvalidRequest(
-            "Snapshot symlink target is not representable on Windows".into(),
+            "materialized symlink target is not representable on Windows".into(),
         )
     })?;
     let result = if path
@@ -1387,13 +1394,13 @@ fn write_materialized_symlink(path: &Path, target: &[u8]) -> Result<(), RunnerEr
     } else {
         std::os::windows::fs::symlink_file(target, path)
     };
-    result.map_err(|error| RunnerError::fs("create Snapshot symlink", path, error))
+    result.map_err(|error| RunnerError::fs("create materialized symlink", path, error))
 }
 
 #[cfg(not(any(unix, windows)))]
 fn write_materialized_symlink(_path: &Path, _target: &[u8]) -> Result<(), RunnerError> {
     Err(RunnerError::InvalidRequest(
-        "Snapshot symlinks are unsupported on this platform".into(),
+        "materialized symlinks are unsupported on this platform".into(),
     ))
 }
 
@@ -1526,11 +1533,11 @@ mod tests {
     }
 
     #[test]
-    fn external_snapshot_routing_uses_each_lock_nodes_numeric_identity() {
+    fn external_commit_routing_uses_each_lock_nodes_numeric_identity() {
         let first =
-            declared_external_snapshot_reference(&external_lock_node("duplicate-display-name", 11));
+            declared_external_commit_reference(&external_lock_node("duplicate-display-name", 11));
         let second =
-            declared_external_snapshot_reference(&external_lock_node("duplicate-display-name", 12));
+            declared_external_commit_reference(&external_lock_node("duplicate-display-name", 12));
 
         assert_eq!(first.repository_index, Some(RepositoryIndex::new(11)));
         assert_eq!(second.repository_index, Some(RepositoryIndex::new(12)));

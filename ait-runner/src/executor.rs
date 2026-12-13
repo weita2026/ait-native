@@ -4,7 +4,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -17,10 +18,12 @@ use sha2::{Digest, Sha256};
 
 use crate::RunnerError;
 use crate::control::ExecutionControl;
-use crate::environment_contract::names::{AIT_RUNNER_ATTEMPT_ROOT, AIT_RUNNER_WORKSPACE};
+use crate::environment_contract::names::{
+    AIT_RUNNER_ATTEMPT_ROOT, AIT_RUNNER_ISOLATION_PROFILE, AIT_RUNNER_WORKSPACE,
+};
 use crate::materialize::{
     MaterializationStats, RemoteSnapshotProvider, RemoteSnapshotReference,
-    materialize_remote_snapshot,
+    materialize_remote_commit,
 };
 use crate::protocol::{
     CleanupEvidence, ExecutionEvidence, LEGACY_NATIVE_JOB_CONTRACT, MaterializationEvidence,
@@ -28,6 +31,8 @@ use crate::protocol::{
     StreamEvidence, SuiteResult, TerminalStatus, TestStatus,
 };
 use crate::workflow_package::materialize_workflow_package;
+
+mod isolated;
 
 const MAX_SOURCE_ENTRIES: u64 = 1_000_000;
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -44,6 +49,7 @@ pub struct ExecutorConfig {
 #[derive(Clone, Debug)]
 pub struct NativeExecutor {
     config: ExecutorConfig,
+    isolation: Option<isolated::DockerProfile>,
 }
 
 #[derive(Debug)]
@@ -99,12 +105,56 @@ struct StreamCapture {
 
 impl NativeExecutor {
     pub fn new(config: ExecutorConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            isolation: None,
+        }
+    }
+
+    pub fn from_environment(config: ExecutorConfig) -> Result<Self, RunnerError> {
+        let isolation = std::env::var_os(AIT_RUNNER_ISOLATION_PROFILE)
+            .map(|path| isolated::DockerProfile::read(Path::new(&path)))
+            .transpose()?;
+        Ok(Self { config, isolation })
+    }
+
+    pub fn check_server(&self, server: &str) -> Result<(), RunnerError> {
+        if let Some(profile) = &self.isolation {
+            profile.check_server(server)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn isolation_required(&self) -> bool {
+        self.isolation.is_some()
+    }
+
+    fn validate_claimed_source(&self, request: &NativeJobRequest) -> Result<(), RunnerError> {
+        if self.isolation_required() && matches!(&request.source, SourceSpec::LocalDirectory { .. })
+        {
+            return Err(RunnerError::InvalidRequest(
+                "isolated Server claims cannot use a host-local source".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn preflight_claimed(
+        &self,
+        request: &NativeJobRequest,
+    ) -> Result<Preflight, RunnerError> {
+        self.validate_claimed_source(request)?;
+        self.preflight(request)
     }
 
     pub fn preflight(&self, request: &NativeJobRequest) -> Result<Preflight, RunnerError> {
         request.validate_execution()?;
         let platform = execution_platform(request)?;
+        if self.isolation.is_some() && platform != RunnerPlatform::Unix {
+            return Err(RunnerError::InvalidRequest(
+                "required Docker isolation supports Unix control hosts only".into(),
+            ));
+        }
         validate_platform_runtime(platform)?;
         let SourceSpec::LocalDirectory { path } = &request.source else {
             return Ok(Preflight { source: None });
@@ -175,10 +225,11 @@ impl NativeExecutor {
         &self,
         request: &NativeJobRequest,
         provider: &dyn RemoteSnapshotProvider,
-        key: WorkerJobKey,
+        key: Option<WorkerJobKey>,
         control: &ExecutionControl,
     ) -> Result<NativeResult, RunnerError> {
-        self.execute_with_control(request, Some(provider), Some(key), control)
+        self.validate_claimed_source(request)?;
+        self.execute_with_control(request, Some(provider), key, control)
     }
 
     pub(crate) fn execute_with_control(
@@ -201,13 +252,21 @@ impl NativeExecutor {
             ));
         }
         let mut attempt = AttemptGuard::create(&attempt_parent)?;
+        #[cfg(unix)]
+        if self.isolation.is_some() {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&attempt.path, fs::Permissions::from_mode(0o700)).map_err(
+                |error| RunnerError::fs("restrict isolated attempt", &attempt.path, error),
+            )?;
+        }
         let run_result =
             self.execute_in_attempt(request, &preflight, &attempt, provider, key, control);
-        let run_result = if control.is_cancelled() {
-            Err(RunnerError::Cancelled)
-        } else {
-            run_result
-        };
+        let run_result =
+            if control.is_cancelled() && !matches!(&run_result, Err(RunnerError::Cleanup(_))) {
+                Err(RunnerError::Cancelled)
+            } else {
+                run_result
+            };
         let cleanup_result = attempt.cleanup();
         match (run_result, cleanup_result) {
             (Ok(mut result), Ok(())) => {
@@ -253,24 +312,24 @@ impl NativeExecutor {
                 SourceSpec::RemoteSnapshot {
                     repository_index,
                     repository_name,
-                    snapshot_id,
+                    snapshot_id: commit_id,
                     external_repository_indexes,
                 },
                 None,
             ) => {
                 let provider = provider.ok_or_else(|| {
                     RunnerError::InvalidRequest(
-                        "remote_snapshot execution requires an ait-server source provider"
+                        "remote commit execution requires an ait-server source provider"
                             .to_string(),
                     )
                 })?;
-                let materialized = materialize_remote_snapshot(
+                let materialized = materialize_remote_commit(
                     provider,
                     &RemoteSnapshotReference {
                         repository_index: Some(*repository_index),
                         repository_name: repository_name.clone(),
                         legacy_repo_id: None,
-                        snapshot_id: snapshot_id.clone(),
+                        snapshot_id: commit_id.clone(),
                         external_repository_indexes: external_repository_indexes.clone(),
                     },
                     &workspace,
@@ -312,23 +371,23 @@ impl NativeExecutor {
                 SourceSpec::LegacyRemoteSnapshot {
                     repo_name,
                     repo_id,
-                    snapshot_id,
+                    snapshot_id: commit_id,
                 },
                 None,
             ) => {
                 let provider = provider.ok_or_else(|| {
                     RunnerError::InvalidRequest(
-                        "remote_snapshot execution requires an ait-server source provider"
+                        "remote commit execution requires an ait-server source provider"
                             .to_string(),
                     )
                 })?;
-                let materialized = materialize_remote_snapshot(
+                let materialized = materialize_remote_commit(
                     provider,
                     &RemoteSnapshotReference {
                         repository_index: None,
                         repository_name: repo_name.clone(),
                         legacy_repo_id: repo_id.clone(),
-                        snapshot_id: snapshot_id.clone(),
+                        snapshot_id: commit_id.clone(),
                         external_repository_indexes: BTreeMap::new(),
                     },
                     &workspace,
@@ -363,10 +422,16 @@ impl NativeExecutor {
             .map_err(|error| RunnerError::fs("create attempt logs", &logs, error))?;
         let stdout_path = logs.join("stdout.log");
         let stderr_path = logs.join("stderr.log");
+        let empty_environment = BTreeMap::new();
+        let requested_environment = if self.isolation.is_some() {
+            &empty_environment
+        } else {
+            &request.command.environment
+        };
         let environment = attempt_environment(
             &attempt.path,
             &workspace,
-            &request.command.environment,
+            requested_environment,
             &external_environment,
         )?;
         let invocation = repository_ci_invocation(
@@ -376,15 +441,30 @@ impl NativeExecutor {
             windows_system_root(platform)?.as_deref(),
         )?;
         validate_process_program(&invocation)?;
-        let process = execute_process(
-            &invocation,
-            &environment,
-            &working_directory,
-            &stdout_path,
-            &stderr_path,
-            Duration::from_millis(request.timeout_ms),
-            control,
-        )?;
+        let timeout = Duration::from_millis(request.timeout_ms);
+        let process = if let Some(profile) = &self.isolation {
+            profile.execute(isolated::SandboxInput {
+                attempt: &attempt.path,
+                workspace: &workspace,
+                working_directory: &working_directory,
+                invocation: &invocation,
+                environment: &environment,
+                stdout_path: &stdout_path,
+                stderr_path: &stderr_path,
+                timeout,
+                control,
+            })
+        } else {
+            execute_process(
+                &invocation,
+                &environment,
+                &working_directory,
+                &stdout_path,
+                &stderr_path,
+                timeout,
+                control,
+            )
+        }?;
 
         let status = if process.timed_out {
             TerminalStatus::TimedOut
@@ -987,12 +1067,23 @@ fn execute_process(
         .args(&invocation.arguments)
         .current_dir(working_directory)
         .envs(environment)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stdin(Stdio::null());
     for (key, value) in &invocation.fixed_environment {
         command.env(key, value);
     }
+    execute_command(command, stdout_path, stderr_path, timeout, control, None)
+}
+
+fn execute_command(
+    mut command: Command,
+    stdout_path: &Path,
+    stderr_path: &Path,
+    timeout: Duration,
+    control: &ExecutionControl,
+    max_output: Option<u64>,
+) -> Result<ProcessOutcome, RunnerError> {
+    control.check()?;
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     configure_process_group(&mut command);
 
     let started = Instant::now();
@@ -1008,10 +1099,15 @@ fn execute_process(
     })?;
     let stdout_path = stdout_path.to_path_buf();
     let stderr_path = stderr_path.to_path_buf();
-    let stdout_thread = thread::spawn(move || capture_stream(stdout, &stdout_path));
-    let stderr_thread = thread::spawn(move || capture_stream(stderr, &stderr_path));
+    let overflow = Arc::new(AtomicBool::new(false));
+    let stdout_overflow = Arc::clone(&overflow);
+    let stderr_overflow = Arc::clone(&overflow);
+    let stdout_thread =
+        thread::spawn(move || capture_stream(stdout, &stdout_path, max_output, &stdout_overflow));
+    let stderr_thread =
+        thread::spawn(move || capture_stream(stderr, &stderr_path, max_output, &stderr_overflow));
 
-    let wait_result = wait_for_process(&mut child, pid, timeout, control);
+    let wait_result = wait_for_process(&mut child, pid, timeout, control, &overflow);
     if wait_result.is_err() {
         terminate_process_group(pid);
         let _ = child.kill();
@@ -1037,10 +1133,16 @@ fn wait_for_process(
     pid: u32,
     timeout: Duration,
     control: &ExecutionControl,
+    overflow: &AtomicBool,
 ) -> Result<(ExitStatus, bool), RunnerError> {
     let started = Instant::now();
     loop {
         control.check()?;
+        if overflow.load(Ordering::Relaxed) {
+            return Err(RunnerError::Process(
+                "isolated process output limit exceeded".into(),
+            ));
+        }
         if let Some(status) = child.try_wait().map_err(|error| {
             RunnerError::Process(format!("could not poll repository CI entrypoint: {error}"))
         })? {
@@ -1059,7 +1161,12 @@ fn wait_for_process(
     }
 }
 
-fn capture_stream<R: Read>(mut reader: R, log_path: &Path) -> Result<StreamCapture, RunnerError> {
+fn capture_stream<R: Read>(
+    mut reader: R,
+    log_path: &Path,
+    max_output: Option<u64>,
+    overflow: &AtomicBool,
+) -> Result<StreamCapture, RunnerError> {
     let mut log = File::create(log_path)
         .map_err(|error| RunnerError::fs("create process log", log_path, error))?;
     let mut digest = Sha256::new();
@@ -1072,6 +1179,12 @@ fn capture_stream<R: Read>(mut reader: R, log_path: &Path) -> Result<StreamCaptu
             .map_err(|error| RunnerError::fs("read process stream", log_path, error))?;
         if read == 0 {
             break;
+        }
+        if max_output.is_some_and(|max| byte_count.saturating_add(read as u64) > max) {
+            overflow.store(true, Ordering::Relaxed);
+            return Err(RunnerError::Process(
+                "isolated process output limit exceeded".into(),
+            ));
         }
         let chunk = &buffer[..read];
         log.write_all(chunk)

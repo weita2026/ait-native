@@ -16,7 +16,7 @@ fn normalize_workspace_cargo_projection_target(workspace_path: &Path, projection
     )
 }
 
-fn validate_workspace_cargo_projection_for_snapshot(
+fn validate_workspace_cargo_projection_for_commit(
     repo: &RepoRuntime,
     target_snapshot_id: &str,
     workspace_path: &Path,
@@ -35,10 +35,10 @@ fn validate_workspace_cargo_projection_for_snapshot(
     };
     let Some(blob_id) = file_map_row_blob_id(&row) else {
         return Err(format!(
-            "Snapshot {target_snapshot_id} Cargo configuration has no Blob identity."
+            "Commit {target_snapshot_id} Cargo configuration has no Blob identity."
         ));
     };
-    let source = read_snapshot_blob_text(repo, &blob_id)?;
+    let source = read_commit_blob_text(repo, &blob_id)?;
     let Some(expected) = upgrade_generated_worktree_cargo_config_text(workspace_path, &source)
     else {
         return Ok(false);
@@ -70,7 +70,7 @@ fn validate_workspace_cargo_projection_for_snapshot(
         != normalize_workspace_cargo_projection_target(workspace_path, &expected)
     {
         return Err(format!(
-            "Managed Cargo file does not match Snapshot {target_snapshot_id}: expected_sha256={}, actual_sha256={}.",
+            "Managed Cargo file does not match Commit {target_snapshot_id}: expected_sha256={}, actual_sha256={}.",
             sha256_hex_bytes(expected.as_bytes()),
             sha256_hex_bytes(actual.as_bytes())
         ));
@@ -108,7 +108,7 @@ pub(in crate::primitives) fn main_seed_aligned_result(
     }
 }
 
-pub(in crate::primitives) fn validate_workspace_for_snapshot(
+pub(in crate::primitives) fn validate_workspace_for_commit(
     repo: &RepoRuntime,
     target_snapshot_id: &str,
     workspace_path: &Path,
@@ -116,7 +116,7 @@ pub(in crate::primitives) fn validate_workspace_for_snapshot(
 ) -> Result<(usize, JsonValue), String> {
     let total_started = Instant::now();
     let cargo_projection_started = Instant::now();
-    let managed_cargo_projection = validate_workspace_cargo_projection_for_snapshot(
+    let managed_cargo_projection = validate_workspace_cargo_projection_for_commit(
         repo,
         target_snapshot_id,
         workspace_path,
@@ -125,13 +125,13 @@ pub(in crate::primitives) fn validate_workspace_for_snapshot(
     let cargo_projection_elapsed = elapsed_ms(cargo_projection_started);
 
     let snapshot_rules_started = Instant::now();
-    let snapshot_rules = snapshot_rules_state_from_snapshot_id(repo, Some(target_snapshot_id))?;
+    let snapshot_rules = commit_rules_state_from_commit_id(repo, Some(target_snapshot_id))?;
     let ignore_rules =
-        workspace_snapshot_ignore_rules(workspace_path, snapshot_rules.text.as_deref())?;
+        workspace_commit_ignore_rules(workspace_path, snapshot_rules.text.as_deref())?;
     let snapshot_rules_elapsed = elapsed_ms(snapshot_rules_started);
 
     let snapshot_manifest_started = Instant::now();
-    let snapshot_manifest = filtered_snapshot_manifest_index_for_workspace(
+    let snapshot_manifest = filtered_commit_manifest_index_for_workspace(
         repo,
         workspace_path,
         is_worktree,
@@ -141,10 +141,16 @@ pub(in crate::primitives) fn validate_workspace_for_snapshot(
     let snapshot_manifest_elapsed = elapsed_ms(snapshot_manifest_started);
 
     let workspace_walk_started = Instant::now();
-    let entries = list_visible_workspace_entries(
+    let tracked_paths = snapshot_manifest
+        .rows
+        .iter()
+        .map(|row| snapshot_manifest.row_path(row).map(str::to_string))
+        .collect::<Result<Vec<_>, _>>()?;
+    let entries = list_workspace_entries_with_tracked_paths(
         workspace_path.to_string_lossy().as_ref(),
         ignore_rules.as_deref(),
         None,
+        &tracked_paths,
     )
     .map_err(|err| format!("{err:?}"))?;
     let workspace_root_text = workspace_path.to_string_lossy().to_string();
@@ -173,7 +179,7 @@ pub(in crate::primitives) fn validate_workspace_for_snapshot(
         .collect::<Vec<_>>();
     if !missing_paths.is_empty() || !untracked_paths.is_empty() {
         return Err(format!(
-            "Workspace file set does not match Snapshot {target_snapshot_id}: missing={missing_paths:?}, untracked={untracked_paths:?}."
+            "Workspace file set does not match Commit {target_snapshot_id}: missing={missing_paths:?}, untracked={untracked_paths:?}."
         ));
     }
     let workspace_walk_elapsed = elapsed_ms(workspace_walk_started);
@@ -188,7 +194,7 @@ pub(in crate::primitives) fn validate_workspace_for_snapshot(
         let expected_is_symlink = expected_mode_bits & 0o170000 == 0o120000;
         if (fingerprint.file_kind == "symlink") != expected_is_symlink {
             return Err(format!(
-                "Workspace file kind does not match Snapshot for `{relative_path}`."
+                "Workspace file kind does not match Commit for `{relative_path}`."
             ));
         }
         if !expected_is_symlink && fingerprint.file_kind != "file" {
@@ -198,7 +204,7 @@ pub(in crate::primitives) fn validate_workspace_for_snapshot(
         }
         if row.size_bytes < 0 || fingerprint.size_bytes != row.size_bytes as u64 {
             return Err(format!(
-                "Workspace size does not match Snapshot for `{relative_path}`."
+                "Workspace size does not match Commit for `{relative_path}`."
             ));
         }
         let actual_mode = if expected_is_symlink {
@@ -208,7 +214,7 @@ pub(in crate::primitives) fn validate_workspace_for_snapshot(
         };
         if actual_mode != row.mode {
             return Err(format!(
-                "Workspace mode does not match Snapshot for `{relative_path}`: expected {}, got {actual_mode}.",
+                "Workspace mode does not match Commit for `{relative_path}`: expected {}, got {actual_mode}.",
                 row.mode
             ));
         }
@@ -272,7 +278,7 @@ pub(in crate::primitives) fn validate_workspace_for_snapshot(
                         };
                         if sha256_hex_bytes(&bytes) != *expected_sha256 {
                             return Err(format!(
-                                "Workspace content does not match Snapshot for `{relative_path}`."
+                                "Workspace content does not match Commit for `{relative_path}`."
                             ));
                         }
                         let fingerprint_after = workspace_file_fingerprint(absolute_path)?;
@@ -310,7 +316,7 @@ pub(in crate::primitives) fn validate_workspace_for_snapshot(
     ))
 }
 
-fn workspace_snapshot_ignore_rules(
+fn workspace_commit_ignore_rules(
     workspace_path: &Path,
     snapshot_rules_text: Option<&str>,
 ) -> Result<Option<String>, String> {
@@ -350,7 +356,7 @@ fn materialize_main_seed_cargo_projection(
     let Some(blob_id) = file_map_row_blob_id(&row) else {
         return Ok(());
     };
-    let source = read_snapshot_blob_text(repo, &blob_id)?;
+    let source = read_commit_blob_text(repo, &blob_id)?;
     let Some(projected) = upgrade_generated_worktree_cargo_config_text(staging_path, &source)
     else {
         return Ok(());
@@ -473,12 +479,12 @@ fn prepare_main_seed_backup_slot(
     Ok(Some("removed_redundant_retained_backup"))
 }
 
-fn local_line_generation_matches(
+fn local_branch_generation_matches(
     repo: &RepoRuntime,
     line_name: &str,
     target_snapshot_id: &str,
 ) -> Result<bool, String> {
-    Ok(local_line_head_snapshot_id(repo, line_name)?.as_deref() == Some(target_snapshot_id))
+    Ok(local_branch_head_commit_id(repo, line_name)?.as_deref() == Some(target_snapshot_id))
 }
 
 #[derive(Default)]
@@ -952,11 +958,11 @@ fn promote_bound_worktree_to_main_seed(
     let original_cargo_config = fs::read(&cargo_config_path).ok();
     let validation_started = Instant::now();
     let (content_row_count, validation_timings) =
-        validate_workspace_for_snapshot(repo, target_snapshot_id, &worktree_path, true)?;
+        validate_workspace_for_commit(repo, target_snapshot_id, &worktree_path, true)?;
     let validation_elapsed = elapsed_ms(validation_started);
-    if !local_line_generation_matches(repo, line_name, target_snapshot_id)? {
+    if !local_branch_generation_matches(repo, line_name, target_snapshot_id)? {
         return Err(format!(
-            "Local Line {line_name} advanced while validating {target_snapshot_id}; refusing stale main-seed promotion."
+            "Local Branch {line_name} advanced while validating {target_snapshot_id}; refusing stale main-seed promotion."
         ));
     }
 
@@ -995,7 +1001,7 @@ fn promote_bound_worktree_to_main_seed(
     let refreshed_at = system_event_timestamp();
     let preparation_started = Instant::now();
     let preparation_result = (|| -> Result<(String, usize), String> {
-        let snapshot_rules = snapshot_rules_state_from_snapshot_id(repo, Some(target_snapshot_id))?;
+        let snapshot_rules = commit_rules_state_from_commit_id(repo, Some(target_snapshot_id))?;
         write_promoted_seed_marker(
             &staging_path,
             &PromotedSeedMarker {
@@ -1013,7 +1019,7 @@ fn promote_bound_worktree_to_main_seed(
         materialize_main_seed_cargo_projection(repo, target_snapshot_id, &staging_path)?;
         set_tree_readonly(&staging_path)?;
         let (content_fingerprint, fingerprint_row_count) =
-            main_seed_content_fingerprint(&staging_path)?;
+            main_seed_content_fingerprint(repo, &staging_path, target_snapshot_id)?;
         if fingerprint_row_count != content_row_count {
             return Err(format!(
                 "Promoted main-seed visible row count changed during preparation: expected {content_row_count}, got {fingerprint_row_count}."
@@ -1054,7 +1060,7 @@ fn promote_bound_worktree_to_main_seed(
         }
     };
 
-    if !local_line_generation_matches(repo, line_name, target_snapshot_id)? {
+    if !local_branch_generation_matches(repo, line_name, target_snapshot_id)? {
         restore_promoted_worktree_source(
             &staging_path,
             &worktree_path,
@@ -1062,7 +1068,7 @@ fn promote_bound_worktree_to_main_seed(
             original_cargo_config.as_deref(),
         )?;
         return Err(format!(
-            "Local Line {line_name} advanced before the main-seed swap; refusing stale promotion of {target_snapshot_id}."
+            "Local Branch {line_name} advanced before the main-seed swap; refusing stale promotion of {target_snapshot_id}."
         ));
     }
 
@@ -1085,9 +1091,9 @@ fn promote_bound_worktree_to_main_seed(
         }
     };
     let swap_result = atomic_install_seed_directory(&staging_path, seed_path, &backup_path, || {
-        if !local_line_generation_matches(repo, line_name, target_snapshot_id)? {
+        if !local_branch_generation_matches(repo, line_name, target_snapshot_id)? {
             return Err(format!(
-                "Local Line {line_name} advanced during the main-seed swap; refusing stale promotion of {target_snapshot_id}."
+                "Local Branch {line_name} advanced during the main-seed swap; refusing stale promotion of {target_snapshot_id}."
             ));
         }
         let installed_state = main_seed_state(seed_path);
@@ -1102,8 +1108,7 @@ fn promote_bound_worktree_to_main_seed(
         } else {
             let integrity_detail = RepoRuntime::discover_from_path(seed_path)
                 .and_then(|seed_repo| {
-                    let rules =
-                        snapshot_rules_state_from_snapshot_id(repo, Some(target_snapshot_id))?;
+                    let rules = commit_rules_state_from_commit_id(repo, Some(target_snapshot_id))?;
                     validate_main_seed_baseline(
                         &seed_repo,
                         target_snapshot_id,
@@ -1125,7 +1130,7 @@ fn promote_bound_worktree_to_main_seed(
                 })
                 .unwrap_or_else(|error| format!("integrity probe failed: {error}"));
             Err(format!(
-                "installed CLI main seed does not validate against Snapshot {target_snapshot_id}; state={installed_state:?}; {integrity_detail}"
+                "installed CLI main seed does not validate against Commit {target_snapshot_id}; state={installed_state:?}; {integrity_detail}"
             ))
         }
     });
@@ -1206,7 +1211,7 @@ fn promote_bound_worktree_to_main_seed(
     }))
 }
 
-pub(in crate::primitives) fn sync_main_seed_after_task_land(
+pub(in crate::primitives) fn sync_main_seed_after_task_finish(
     repo: &RepoRuntime,
     task_id: Option<&str>,
     task_status: Option<&str>,
@@ -1260,14 +1265,14 @@ pub(in crate::primitives) fn sync_main_seed_after_task_land(
             RepoFileLock::acquire_blocking(&main_seed_refresh_lock_path(&root_repo, target_line))
                 .map_err(|err| format!("failed to acquire CLI main-seed refresh lock: {err}"))?;
         let lock_elapsed = elapsed_ms(lock_started);
-        if !local_line_generation_matches(&root_repo, target_line, target_snapshot_id)? {
+        if !local_branch_generation_matches(&root_repo, target_line, target_snapshot_id)? {
             return Ok(json!({
                 "status": "skipped",
                 "reason": "stale_local_line_generation",
                 "line_name": target_line,
                 "default_line": default_line,
                 "seed_snapshot_id": target_snapshot_id,
-                "current_snapshot_id": local_line_head_snapshot_id(&root_repo, target_line)?,
+                "current_snapshot_id": local_branch_head_commit_id(&root_repo, target_line)?,
                 "phase_timings_ms": {
                     "lock_wait": lock_elapsed,
                     "total": elapsed_ms(total_started),
@@ -1341,14 +1346,14 @@ pub(in crate::primitives) fn sync_main_seed_after_task_land(
         } else {
             "task_not_completed"
         };
-        if !local_line_generation_matches(&root_repo, target_line, target_snapshot_id)? {
+        if !local_branch_generation_matches(&root_repo, target_line, target_snapshot_id)? {
             return Ok(json!({
                 "status": "skipped",
                 "reason": "stale_local_line_generation",
                 "line_name": target_line,
                 "default_line": default_line,
                 "seed_snapshot_id": target_snapshot_id,
-                "current_snapshot_id": local_line_head_snapshot_id(&root_repo, target_line)?,
+                "current_snapshot_id": local_branch_head_commit_id(&root_repo, target_line)?,
                 "promotion_error": promotion_error,
                 "phase_timings_ms": {
                     "lock_wait": lock_elapsed,
@@ -1457,10 +1462,9 @@ pub(in crate::primitives) fn refresh_main_seed_mirror(
     let backup_path = main_seed_backup_path(seed_path);
     let baseline_seed_state = main_seed_state(seed_path);
     let baseline_seed_snapshot_id =
-        main_seed_refresh_baseline_snapshot_id(&baseline_seed_state, line_name);
+        main_seed_refresh_baseline_commit_id(&baseline_seed_state, line_name);
     let snapshot_rules_started = Instant::now();
-    let target_snapshot_rules =
-        snapshot_rules_state_from_snapshot_id(repo, Some(target_snapshot_id));
+    let target_snapshot_rules = commit_rules_state_from_commit_id(repo, Some(target_snapshot_id));
     let target_snapshot_rules_elapsed = elapsed_ms(snapshot_rules_started);
     let mut baseline_snapshot_id: Option<String> = None;
     let mut copy_strategy: Option<String> = None;
@@ -1473,7 +1477,7 @@ pub(in crate::primitives) fn refresh_main_seed_mirror(
         let target_snapshot_rules = target_snapshot_rules?;
         let baseline_snapshot_available = baseline_seed_snapshot_id
             .as_deref()
-            .map(|snapshot_id| local_snapshot_exists(repo, snapshot_id))
+            .map(|snapshot_id| local_commit_exists(repo, snapshot_id))
             .transpose()?
             .unwrap_or(false);
         let usable_baseline_seed_snapshot_id = if baseline_snapshot_available {
@@ -1559,7 +1563,7 @@ pub(in crate::primitives) fn refresh_main_seed_mirror(
             json!(elapsed_ms(runtime_layout_started)),
         );
         let materialize_started = Instant::now();
-        let plan = materialize_main_seed_snapshot(
+        let plan = materialize_main_seed_commit(
             &seed_repo,
             target_snapshot_id,
             baseline_snapshot_id.as_deref(),
@@ -1675,9 +1679,9 @@ pub(in crate::primitives) fn refresh_main_seed_mirror(
             seed_path,
             &backup_path,
             || {
-                if !local_line_generation_matches(repo, line_name, target_snapshot_id)? {
+                if !local_branch_generation_matches(repo, line_name, target_snapshot_id)? {
                     return Err(format!(
-                        "Local Line {line_name} advanced during CLI main-seed refresh; refusing stale installation of {target_snapshot_id}."
+                        "Local Branch {line_name} advanced during CLI main-seed refresh; refusing stale installation of {target_snapshot_id}."
                     ));
                 }
                 let installed_state = main_seed_state(seed_path);
@@ -1691,7 +1695,7 @@ pub(in crate::primitives) fn refresh_main_seed_mirror(
                     Ok(())
                 } else {
                     Err(format!(
-                        "refreshed CLI main seed does not validate against Snapshot {target_snapshot_id}"
+                        "refreshed CLI main seed does not validate against Commit {target_snapshot_id}"
                     ))
                 }
             },
@@ -1782,7 +1786,7 @@ pub(in crate::primitives) fn refresh_main_seed_mirror(
     }
 }
 
-pub(in crate::primitives) fn ensure_main_seed_mirror_for_snapshot(
+pub(in crate::primitives) fn ensure_main_seed_mirror_for_commit(
     repo: &RepoRuntime,
     line_name: &str,
     target_snapshot_id: &str,
@@ -1861,7 +1865,7 @@ pub fn task_ensure_main_seed_mirror(
             None,
         ));
     }
-    let line_row = match local_line_row(repo, &effective_line_name) {
+    let line_row = match local_branch_row(repo, &effective_line_name) {
         Ok(row) => row,
         Err(_) => {
             return Ok(main_seed_skipped_result(
@@ -1967,8 +1971,8 @@ pub fn task_ensure_main_seed_mirror(
 #[cfg(test)]
 mod selected_binary_main_seed_tests {
     use super::*;
-    use ait_core::line_store::LineStore;
-    use ait_core::local_snapshot::LocalSnapshotWriteStore;
+    use ait_core::branch_store::BranchStore;
+    use ait_core::local_commit::LocalCommitWriteStore;
     use std::path::Path;
     use tempfile::TempDir;
 
@@ -2089,8 +2093,8 @@ mod selected_binary_main_seed_tests {
             None,
         )
         .expect("materialize task worktree");
-        task_start_snapshot_restore(&worktree_repo, Some(&snapshot_id), None)
-            .expect("restore task Snapshot");
+        task_start_commit_restore(&worktree_repo, Some(&snapshot_id), None)
+            .expect("restore task Commit");
         write_json_pretty(
             &worktree_registry_path(&repo, &worktree_name),
             &json!({
@@ -2131,14 +2135,13 @@ mod selected_binary_main_seed_tests {
             .expect("create Binary DB snapshot");
         let snapshot_id = required_string_field(&snapshot, "snapshot_id").expect("snapshot id");
 
-        let (row_count, timings) =
-            validate_workspace_for_snapshot(&repo, &snapshot_id, &root, false)
-                .expect("exact workspace should validate");
+        let (row_count, timings) = validate_workspace_for_commit(&repo, &snapshot_id, &root, false)
+            .expect("exact workspace should validate");
         assert_eq!(row_count, 1);
         assert!(timings["total"].as_f64().is_some());
 
         write_file(&root.join("plain.txt"), "dirty seed\n");
-        let error = validate_workspace_for_snapshot(&repo, &snapshot_id, &root, false)
+        let error = validate_workspace_for_commit(&repo, &snapshot_id, &root, false)
             .expect_err("dirty workspace must not promote");
         assert!(error.contains("size") || error.contains("content"));
     }
@@ -2165,7 +2168,7 @@ mod selected_binary_main_seed_tests {
         let projected =
             upgrade_generated_worktree_cargo_config_text(&root, source).expect("project source");
         write_file(&root.join(WORKTREE_CARGO_CONFIG_RELATIVE_PATH), &projected);
-        let (row_count, _) = validate_workspace_for_snapshot(&repo, &snapshot_id, &root, true)
+        let (row_count, _) = validate_workspace_for_commit(&repo, &snapshot_id, &root, true)
             .expect("exact managed projection should validate");
         assert_eq!(row_count, 1);
 
@@ -2174,9 +2177,9 @@ mod selected_binary_main_seed_tests {
             "managed-test = [\"test\", \"--ignored-change\"]",
         );
         write_file(&root.join(WORKTREE_CARGO_CONFIG_RELATIVE_PATH), &tampered);
-        let error = validate_workspace_for_snapshot(&repo, &snapshot_id, &root, true)
-            .expect_err("hidden managed projection must still match Snapshot source");
-        assert!(error.contains("Managed Cargo file does not match Snapshot"));
+        let error = validate_workspace_for_commit(&repo, &snapshot_id, &root, true)
+            .expect_err("hidden managed projection must still match Commit source");
+        assert!(error.contains("Managed Cargo file does not match Commit"));
     }
 
     #[cfg(target_os = "macos")]
@@ -2480,7 +2483,7 @@ mod selected_binary_main_seed_tests {
     fn retained_seed_backup_is_bounded_and_recovers_missing_seed() {
         let (_temp, repo, snapshot_id, _worktree_path, seed_path) =
             binary_promotion_fixture("RCT-BACKUP");
-        let promoted = sync_main_seed_after_task_land(
+        let promoted = sync_main_seed_after_task_finish(
             &repo,
             Some("RCT-BACKUP"),
             Some("completed"),
@@ -2520,7 +2523,7 @@ mod selected_binary_main_seed_tests {
         let (_temp, repo, snapshot_id, worktree_path, seed_path) =
             binary_promotion_fixture("RCT-PROMOTE");
 
-        let promoted = sync_main_seed_after_task_land(
+        let promoted = sync_main_seed_after_task_finish(
             &repo,
             Some("RCT-PROMOTE"),
             Some("completed"),
@@ -2557,7 +2560,7 @@ mod selected_binary_main_seed_tests {
             seed_path.display()
         );
 
-        let repeated = sync_main_seed_after_task_land(
+        let repeated = sync_main_seed_after_task_finish(
             &repo,
             Some("RCT-PROMOTE"),
             Some("completed"),
@@ -2576,7 +2579,7 @@ mod selected_binary_main_seed_tests {
             let task_id = format!("RCT-BENCH-{iteration:02}");
             let (_temp, repo, snapshot_id, worktree_path, seed_path) =
                 binary_promotion_fixture_with_files(&task_id, 998, None);
-            let promoted = sync_main_seed_after_task_land(
+            let promoted = sync_main_seed_after_task_finish(
                 &repo,
                 Some(&task_id),
                 Some("completed"),
@@ -2608,13 +2611,13 @@ mod selected_binary_main_seed_tests {
     }
 
     #[test]
-    #[ignore = "manual approximately-1,000-file Snapshot refresh fallback benchmark"]
+    #[ignore = "manual approximately-1,000-file Commit refresh fallback benchmark"]
     fn dirty_task_worktree_reports_one_thousand_file_fallback_refresh_timing() {
         let (_temp, repo, snapshot_id, worktree_path, seed_path) =
             binary_promotion_fixture_with_files("RCT-BENCH-FALLBACK", 998, None);
         write_file(&worktree_path.join("plain.txt"), "dirty after ready\n");
 
-        let refreshed = sync_main_seed_after_task_land(
+        let refreshed = sync_main_seed_after_task_finish(
             &repo,
             Some("RCT-BENCH-FALLBACK"),
             Some("completed"),
@@ -2642,7 +2645,7 @@ mod selected_binary_main_seed_tests {
             binary_promotion_fixture("RCT-DIRTY");
         write_file(&worktree_path.join("plain.txt"), "dirty content\n");
 
-        let refreshed = sync_main_seed_after_task_land(
+        let refreshed = sync_main_seed_after_task_finish(
             &repo,
             Some("RCT-DIRTY"),
             Some("completed"),
@@ -2766,7 +2769,7 @@ mod selected_binary_main_seed_tests {
         let (_temp, repo, snapshot_id, worktree_path, seed_path) =
             binary_promotion_fixture("RCT-ACTIVE");
 
-        let refreshed = sync_main_seed_after_task_land(
+        let refreshed = sync_main_seed_after_task_finish(
             &repo,
             Some("RCT-ACTIVE"),
             Some("active"),
@@ -2806,7 +2809,7 @@ mod selected_binary_main_seed_tests {
             .set_line_head("main", Some(&newer_snapshot_id), "2026-07-28T00:00:04Z")
             .expect("advance main");
 
-        let skipped = sync_main_seed_after_task_land(
+        let skipped = sync_main_seed_after_task_finish(
             &repo,
             Some("RCT-STALE"),
             Some("completed"),
@@ -2899,7 +2902,7 @@ mod selected_binary_main_seed_tests {
             .expect("create Binary DB snapshot");
         let snapshot_id = required_string_field(&snapshot, "snapshot_id").expect("snapshot id");
         let snapshot_rules =
-            snapshot_rules_state_from_snapshot_id(&repo, Some(&snapshot_id)).expect("rules");
+            commit_rules_state_from_commit_id(&repo, Some(&snapshot_id)).expect("rules");
         let seed_path = temp.path().join("main-seed");
         let seed_repo = materialize_worktree_runtime_layout(
             &repo,
@@ -2912,7 +2915,7 @@ mod selected_binary_main_seed_tests {
         .expect("materialize seed runtime");
 
         let plan =
-            materialize_main_seed_snapshot(&seed_repo, &snapshot_id, None, &snapshot_rules, 0.0)
+            materialize_main_seed_commit(&seed_repo, &snapshot_id, None, &snapshot_rules, 0.0)
                 .expect("materialize selected Binary DB main seed");
 
         assert_eq!(plan.write_count, 2);
@@ -2942,7 +2945,7 @@ mod selected_binary_main_seed_tests {
             .create_snapshot("fixture-ait", "main", Some("seed links"), false)
             .unwrap();
         let snapshot_id = required_string_field(&snapshot, "snapshot_id").unwrap();
-        let rules = snapshot_rules_state_from_snapshot_id(&repo, Some(&snapshot_id)).unwrap();
+        let rules = commit_rules_state_from_commit_id(&repo, Some(&snapshot_id)).unwrap();
         let seed_path = temp.path().join("main-seed-links");
         let seed = materialize_worktree_runtime_layout(
             &repo,
@@ -2953,7 +2956,7 @@ mod selected_binary_main_seed_tests {
             None,
         )
         .unwrap();
-        materialize_main_seed_snapshot(&seed, &snapshot_id, None, &rules, 0.0).unwrap();
+        materialize_main_seed_commit(&seed, &snapshot_id, None, &rules, 0.0).unwrap();
         for (name, target) in [("alias", "secret.txt"), ("dangling", "missing")] {
             assert!(fs::symlink_metadata(seed_path.join(name))
                 .unwrap()
@@ -2993,8 +2996,8 @@ mod selected_binary_main_seed_tests {
             .expect("create baseline snapshot");
         let baseline_id =
             required_string_field(&baseline, "snapshot_id").expect("baseline snapshot id");
-        let baseline_rules = snapshot_rules_state_from_snapshot_id(&repo, Some(&baseline_id))
-            .expect("baseline rules");
+        let baseline_rules =
+            commit_rules_state_from_commit_id(&repo, Some(&baseline_id)).expect("baseline rules");
         let seed_temp = TempDir::new().expect("seed tempdir");
         let seed_path = seed_temp.path().join("main-seed-corrupt");
         let seed_repo = materialize_worktree_runtime_layout(
@@ -3006,9 +3009,9 @@ mod selected_binary_main_seed_tests {
             None,
         )
         .expect("materialize seed runtime");
-        materialize_main_seed_snapshot(&seed_repo, &baseline_id, None, &baseline_rules, 0.0)
+        materialize_main_seed_commit(&seed_repo, &baseline_id, None, &baseline_rules, 0.0)
             .expect("materialize baseline seed");
-        let clean_plan = materialize_main_seed_snapshot(
+        let clean_plan = materialize_main_seed_commit(
             &seed_repo,
             &baseline_id,
             Some(&baseline_id),
@@ -3050,7 +3053,8 @@ mod selected_binary_main_seed_tests {
             &baseline_id
         ));
         let (forged_fingerprint, forged_row_count) =
-            main_seed_content_fingerprint(&seed_path).expect("fingerprint corrupt seed");
+            main_seed_content_fingerprint(&repo, &seed_path, &baseline_id)
+                .expect("fingerprint corrupt seed");
         let forged_aligned_state = MainSeedState {
             seed_content_fingerprint: Some(forged_fingerprint),
             seed_content_row_count: Some(forged_row_count),
@@ -3069,9 +3073,9 @@ mod selected_binary_main_seed_tests {
             .expect("create target snapshot");
         let target_id = required_string_field(&target, "snapshot_id").expect("target snapshot id");
         let target_rules =
-            snapshot_rules_state_from_snapshot_id(&repo, Some(&target_id)).expect("target rules");
+            commit_rules_state_from_commit_id(&repo, Some(&target_id)).expect("target rules");
 
-        let plan = materialize_main_seed_snapshot(
+        let plan = materialize_main_seed_commit(
             &seed_repo,
             &target_id,
             Some(&baseline_id),

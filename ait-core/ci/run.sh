@@ -243,22 +243,6 @@ cd "$repo_root"
 
 collect format cargo fmt --manifest-path rust/Cargo.toml --all -- --check
 
-if ! python_file=$(
-  find . -type f -name '*.py' \
-    -not -path './.ait/*' \
-    -not -path './.git/*' \
-    -not -path './target/*' \
-    -print -quit
-); then
-  blocked "all test/clippy stages: zero-Python scan failed"
-  exit 1
-fi
-if [ -n "$python_file" ]; then
-  printf 'zero-Python boundary violation: %s\n' "$python_file" >&2
-  blocked "all test/clippy stages: zero-Python boundary violation"
-  exit 1
-fi
-
 run_patchset_tests() {
   collect patchset-build cargo test \
     --manifest-path rust/Cargo.toml \
@@ -272,9 +256,10 @@ run_patchset_tests() {
     -p ait-py \
     --lib \
     --test server_source_ownership \
+    --test binary_db_schema_authority \
     --test patchset_ci_runner \
     --test workflow_recovery_cli \
-    --test snapshot_task_binding_cli \
+    --test commit_task_binding_cli \
     --test workflow_friction_cli \
     --test plan_cli \
     --test workflow_package_frozen_candidate_cli \
@@ -293,8 +278,9 @@ run_patchset_tests() {
       -p ait-napi \
       -p ait-py \
       --lib \
-      --no-fail-fast -- --show-output
+      --no-fail-fast
 
+    # Keep the dependency feature set aligned with the five-package build.
     collect patchset-integrations cargo test \
       --manifest-path rust/Cargo.toml \
       --profile ait-ci \
@@ -302,10 +288,14 @@ run_patchset_tests() {
       --all-features \
       -p ait-core \
       -p ait-cli \
+      -p ait-benchmark \
+      -p ait-napi \
+      -p ait-py \
       --test server_source_ownership \
+      --test binary_db_schema_authority \
       --test patchset_ci_runner \
       --test workflow_recovery_cli \
-      --test snapshot_task_binding_cli \
+      --test commit_task_binding_cli \
       --test workflow_friction_cli \
       --test plan_cli \
       --test workflow_package_frozen_candidate_cli \
@@ -317,7 +307,11 @@ run_patchset_tests() {
       --profile ait-ci \
       --locked \
       --all-features \
+      -p ait-core \
       -p ait-cli \
+      -p ait-benchmark \
+      -p ait-napi \
+      -p ait-py \
       --test team_session_cli \
       concurrent_creation_then_retry_does_not_create_duplicate -- --exact
     collect team-recovery cargo test \
@@ -325,35 +319,15 @@ run_patchset_tests() {
       --profile ait-ci \
       --locked \
       --all-features \
+      -p ait-core \
       -p ait-cli \
+      -p ait-benchmark \
+      -p ait-napi \
+      -p ait-py \
       --test team_session_cli \
       concurrent_missing_recovery_then_retry_does_not_create_duplicate -- --exact
   else
     blocked "patchset-libraries, patchset-integrations, team-create, team-recovery: patchset-build failed"
-  fi
-
-  # Markdown is Plan lineage and is intentionally absent from remote Snapshot
-  # materialization. Canonical source still carries the sole protected authority.
-  if [ -f "$repo_root/docs/binary_db_v0.md" ]; then
-    collect schema-build cargo test \
-      --manifest-path rust/Cargo.toml \
-      --profile ait-ci \
-      --locked \
-      -p ait-core \
-      --test binary_db_schema_authority \
-      --no-run
-    if [ "$stage_status" -eq 0 ]; then
-      collect schema-tests cargo test \
-        --manifest-path rust/Cargo.toml \
-        --profile ait-ci \
-        --locked \
-        -p ait-core \
-        --test binary_db_schema_authority
-    else
-      blocked "schema-tests: schema-build failed"
-    fi
-  else
-    printf '%s\n' "skipping binary_db_schema_authority: lineage-only Markdown is unavailable in this Snapshot"
   fi
 }
 

@@ -371,7 +371,7 @@ impl RepositoryPackInventory {
 
         for snapshot in &self.snapshots {
             require_non_empty(&snapshot.snapshot_id, "snapshot id")?;
-            crate::snapshot_store::validate_snapshot_parent_set(
+            crate::commit_store::validate_commit_parent_set(
                 Some(&snapshot.snapshot_id),
                 &snapshot.parent_snapshot_ids,
                 snapshot.primary_parent_snapshot_id.as_deref(),

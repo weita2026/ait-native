@@ -3,8 +3,8 @@ use crate::json_support::{
     encode_value, encode_value_pretty_with_newline_error_string, parse_value,
 };
 use ait_core::file_io::{FileIoDurabilityStore, FilesystemFileIoStore};
-use ait_core::local_snapshot::{
-    LocalSnapshotBlobReadStore, LocalSnapshotTreeReadStore, SnapshotAuthoringOptions,
+use ait_core::local_commit::{
+    CommitAuthoringOptions, LocalCommitBlobReadStore, LocalCommitTreeReadStore,
 };
 use ait_core::tag_store::{new_tag_record, TagStore};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -771,7 +771,7 @@ fn read_git_batch_payload(reader: &mut impl Read, size: usize) -> Result<Vec<u8>
     reader
         .read_exact(&mut separator)
         .map_err(|error| format!("Missing Git object separator: {error}"))?;
-    if separator != [b'\n'] {
+    if separator != *b"\n" {
         return Err("Invalid Git object content separator.".to_string());
     }
     Ok(bytes)
@@ -1622,7 +1622,7 @@ fn git_import_with_generation(
     }
     if !blockers.is_empty() {
         return Err(format!(
-            "Git import stopped before changing any AIT Snapshot or ref: {}",
+            "Git import stopped before changing any AIT Commit or ref: {}",
             encode_value(&JsonValue::Array(blockers), "Failed to encode Git blockers")?
         ));
     }
@@ -1693,7 +1693,7 @@ fn git_import_with_generation(
         if let Some(snapshot_id) = git_to_snapshot.get(&commit.object_id) {
             if !snapshot_store.snapshot_exists(snapshot_id)? {
                 return Err(format!(
-                    "Git mapping for commit {} points at missing Snapshot {}.",
+                    "Git mapping for commit {} points at missing Commit {}.",
                     commit.object_id, snapshot_id
                 ));
             }
@@ -1728,12 +1728,12 @@ fn git_import_with_generation(
                 &parent_snapshot_ids,
                 (!message.is_empty()).then_some(message.as_str()),
                 false,
-                SnapshotAuthoringOptions {
+                CommitAuthoringOptions {
                     allow_unchanged_tree: true,
                 },
             )?;
             let snapshot_id = json_text(&payload, "snapshot_id")
-                .ok_or_else(|| "Git import Snapshot payload is missing snapshot_id.".to_string())?
+                .ok_or_else(|| "Git import Commit payload is missing snapshot_id.".to_string())?
                 .to_string();
             let locator = content.snapshot_tree_root_locator(&snapshot_id)?;
             let mapping = json!({
@@ -1801,7 +1801,7 @@ fn git_import_with_generation(
         };
         let snapshot_id = git_to_snapshot.get(&head.object_id).ok_or_else(|| {
             format!(
-                "Git branch {} points at commit {} without an imported Snapshot.",
+                "Git branch {} points at commit {} without an imported Commit.",
                 head.source_name, head.object_id
             )
         })?;
@@ -1822,7 +1822,7 @@ fn git_import_with_generation(
                 let expected = previous.and_then(|row| json_text(row, "snapshot_id"));
                 if expected != line.head_snapshot_id.as_deref() {
                     return Err(format!(
-                        "Git import refuses to overwrite AIT line {line_name}: current head {} is not the last imported head {}.",
+                        "Git import refuses to overwrite AIT branch {line_name}: current head {} is not the last imported head {}.",
                         line.head_snapshot_id.as_deref().unwrap_or("none"),
                         expected.unwrap_or("none")
                     ));
@@ -1881,7 +1881,7 @@ fn git_import_with_generation(
         }
         let snapshot_id = git_to_snapshot.get(&tag.peeled_commit_id).ok_or_else(|| {
             format!(
-                "Git tag {} points at commit {} without an imported Snapshot.",
+                "Git tag {} points at commit {} without an imported Commit.",
                 tag.source_ref, tag.peeled_commit_id
             )
         })?;
@@ -2076,7 +2076,7 @@ pub fn git_export(
     }
     let export_refs = selected_export_refs(repo)?;
     if export_refs.is_empty() {
-        return Err("Git export selected no AIT lines or tags with Snapshot heads.".to_string());
+        return Err("Git export selected no AIT branches or tags with Commit heads.".to_string());
     }
     let mut invalid_refs = Vec::new();
     for reference in &export_refs {
@@ -2128,12 +2128,12 @@ pub fn git_export(
         .iter()
         .map(|reference| reference.snapshot_id.clone())
         .collect::<Vec<_>>();
-    let traversal = snapshot_ancestor_closure(
+    let traversal = commit_ancestor_closure(
         &snapshot_store,
         &head_snapshot_ids,
         &BTreeSet::new(),
-        SnapshotParentMode::AllParents,
-        SnapshotDagLimits::default(),
+        CommitParentMode::AllParents,
+        CommitDagLimits::default(),
     )?;
     let interop = InteropStore::new(repo);
     let mut mappings = interop.load_mappings()?;
@@ -2250,7 +2250,7 @@ pub fn git_export(
         if index < next_commit_index {
             let mapping = preferred_commit_mapping(&mappings, snapshot_id).ok_or_else(|| {
                 format!(
-                    "Git export checkpoint skipped Snapshot {snapshot_id} without a persisted mapping."
+                    "Git export checkpoint skipped Commit {snapshot_id} without a persisted mapping."
                 )
             })?;
             let object_id = json_text(mapping, "git_object_id").ok_or_else(|| {
@@ -2268,7 +2268,7 @@ pub fn git_export(
             .map(|parent| {
                 snapshot_to_git.get(parent).cloned().ok_or_else(|| {
                     format!(
-                        "Git export lost parent object mapping for Snapshot {parent} before {snapshot_id}."
+                        "Git export lost parent object mapping for Commit {parent} before {snapshot_id}."
                     )
                 })
             })
@@ -2297,7 +2297,7 @@ pub fn git_export(
             }
             object_id
         };
-        let cache_ref = generated_snapshot_ref(snapshot_id);
+        let cache_ref = generated_commit_ref(snapshot_id);
         git_update_ref(&generated_git_dir, &cache_ref, &git_object_id, None)?;
         snapshot_to_git.insert(snapshot_id.clone(), git_object_id);
         next_commit_index = index + 1;
@@ -2327,7 +2327,7 @@ pub fn git_export(
             .cloned()
             .ok_or_else(|| {
                 format!(
-                    "Git export ref {} lost Snapshot mapping {}.",
+                    "Git export ref {} lost Commit mapping {}.",
                     reference.git_ref_name, reference.snapshot_id
                 )
             })?;
@@ -2345,7 +2345,7 @@ pub fn git_export(
         } else {
             (
                 snapshot_commit_id,
-                generated_snapshot_ref(&reference.snapshot_id),
+                generated_commit_ref(&reference.snapshot_id),
                 "commit".to_string(),
             )
         };
@@ -2753,7 +2753,7 @@ fn preferred_commit_mapping<'a>(
     })
 }
 
-fn generated_snapshot_ref(snapshot_id: &str) -> String {
+fn generated_commit_ref(snapshot_id: &str) -> String {
     format!("refs/ait/snapshots/{}", snapshot_id.to_ascii_lowercase())
 }
 
@@ -2785,7 +2785,7 @@ fn ensure_import_mapping_in_generated(
         let source_git_dir = interop.retained_repository(source_fingerprint);
         if !source_git_dir.exists() {
             return Err(format!(
-                "Retained Git object store for imported Snapshot {snapshot_id} is missing: {}.",
+                "Retained Git object store for imported Commit {snapshot_id} is missing: {}.",
                 source_git_dir.display()
             ));
         }
@@ -2809,7 +2809,7 @@ fn ensure_import_mapping_in_generated(
             None,
         );
         if let Err(prefix_error) = fetch {
-            let cache_ref = generated_snapshot_ref(snapshot_id);
+            let cache_ref = generated_commit_ref(snapshot_id);
             git_repo_bytes_os(
                 generated_git_dir,
                 vec![
@@ -2836,7 +2836,7 @@ fn ensure_import_mapping_in_generated(
     )?;
     git_update_ref(
         generated_git_dir,
-        &generated_snapshot_ref(snapshot_id),
+        &generated_commit_ref(snapshot_id),
         &object_id,
         None,
     )?;
@@ -2853,11 +2853,11 @@ fn build_native_git_commit<S>(
     ait_fingerprint: &str,
 ) -> Result<(String, JsonValue), String>
 where
-    S: SnapshotStore + LocalSnapshotTreeReadStore + LocalSnapshotBlobReadStore + ?Sized,
+    S: CommitStore + LocalCommitTreeReadStore + LocalCommitBlobReadStore + ?Sized,
 {
     let snapshot = snapshot_store
         .snapshot_by_id(snapshot_id)?
-        .ok_or_else(|| format!("Unknown AIT Snapshot: {snapshot_id}"))?;
+        .ok_or_else(|| format!("Unknown AIT Commit: {snapshot_id}"))?;
     let rows = snapshot_store.snapshot_tree_file_rows(Some(snapshot_id))?;
     let temp = TempBuilder::new()
         .prefix("ait-git-export-index-")
@@ -2890,7 +2890,7 @@ where
         .map_err(|_| "git hash-object returned non-UTF-8 object ID.".to_string())?
         .trim()
         .to_string();
-        let git_mode = snapshot_mode_to_git_mode(&row.mode)?;
+        let git_mode = commit_mode_to_git_mode(&row.mode)?;
         git_repo_bytes_os(
             generated_git_dir,
             vec![
@@ -2982,16 +2982,16 @@ where
     Ok((object_id, mapping))
 }
 
-fn snapshot_mode_to_git_mode(mode: &str) -> Result<&'static str, String> {
+fn commit_mode_to_git_mode(mode: &str) -> Result<&'static str, String> {
     let normalized = mode.trim().trim_start_matches("0o");
     let bits = u32::from_str_radix(normalized, 8)
-        .map_err(|_| format!("Invalid AIT Snapshot mode {mode:?}."))?;
+        .map_err(|_| format!("Invalid AIT Commit mode {mode:?}."))?;
     if bits & 0o170000 == 0o120000 {
         return Ok("120000");
     }
     if bits & 0o170000 != 0 && bits & 0o170000 != 0o100000 {
         return Err(format!(
-            "Unsupported AIT Snapshot file type in mode {mode:?}."
+            "Unsupported AIT Commit file type in mode {mode:?}."
         ));
     }
     Ok(if bits & 0o111 != 0 {
@@ -3005,12 +3005,12 @@ fn git_date(created_at: &str) -> Result<String, String> {
     let trimmed = created_at.trim();
     let timestamp = match trimmed.parse::<i64>() {
         Ok(epoch_seconds) => DateTime::<Utc>::from_timestamp(epoch_seconds, 0)
-            .ok_or_else(|| format!("AIT Snapshot epoch timestamp {created_at:?} is out of range."))?
+            .ok_or_else(|| format!("AIT Commit epoch timestamp {created_at:?} is out of range."))?
             .timestamp(),
         Err(_) => DateTime::parse_from_rfc3339(trimmed)
             .map_err(|error| {
                 format!(
-                    "AIT Snapshot timestamp {created_at:?} is neither epoch seconds nor RFC3339: {error}"
+                    "AIT Commit timestamp {created_at:?} is neither epoch seconds nor RFC3339: {error}"
                 )
             })?
             .timestamp(),

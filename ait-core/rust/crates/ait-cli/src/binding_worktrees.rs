@@ -110,7 +110,7 @@ pub fn sync_worktree(
     }
     if request.all_worktrees && request.line_name.is_some() {
         return Err(
-            "--line cannot be combined with --all; each worktree syncs to its own current line"
+            "--branch cannot be combined with --all; each worktree syncs to its own current branch"
                 .to_string(),
         );
     }

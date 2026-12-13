@@ -14,9 +14,10 @@ pub mod write;
 pub use adapters::{LocalContentBinaryDb, RemoteContentBinaryDb, RemoteFsContentBinaryDb};
 pub(crate) use read::BinaryBlobReadSession;
 pub use read::{
-    BinaryBlobView, BinaryDbSnapshotReader, BinaryDbTreeReadCache, BinaryObjectPackMemberView,
-    BinaryObjectPackView, BinarySnapshotView, BinaryTreeEntryView, BinaryTreePackView,
-    BinaryTreeRootLocator, BinaryTreeRootResolver, BinaryTreeView, StaticBinaryTreeRootResolver,
+    BinaryBlobView, BinaryDbCommitReader, BinaryDbSnapshotReader, BinaryDbTreeReadCache,
+    BinaryObjectPackMemberView, BinaryObjectPackView, BinarySnapshotView, BinaryTreeEntryView,
+    BinaryTreePackView, BinaryTreeRootLocator, BinaryTreeRootResolver, BinaryTreeView,
+    StaticBinaryTreeRootResolver,
 };
 pub use schema::{
     BinaryBlobCodec, BinaryBlobRecord, BinaryObjectPackCodec, BinaryObjectPackCompressionKind,
@@ -398,7 +399,14 @@ fn prefixed_hex_key<const N: usize>(value: &str, prefix: &str) -> StoreResult<[u
         .into());
     }
     let mut out = [0_u8; N];
-    for (index, chunk) in hex.as_bytes().chunks_exact(2).enumerate() {
+    for (index, chunk) in hex
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|row| row.as_slice())
+        .enumerate()
+    {
         let hi = hex_nibble(chunk[0]).ok_or_else(|| format!("invalid hex id `{value}`"))?;
         let lo = hex_nibble(chunk[1]).ok_or_else(|| format!("invalid hex id `{value}`"))?;
         out[index] = (hi << 4) | lo;

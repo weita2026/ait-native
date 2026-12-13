@@ -12,7 +12,7 @@ pub(super) struct CaptureContext {
 }
 
 pub(super) fn context(repo: &RepoRuntime) -> Result<CaptureContext, String> {
-    let name = snapshot_remote_name(repo)?;
+    let name = commit_remote_name(repo)?;
     let (row, repo_name) = remote_context(repo, Some(&name), None)?;
     let current = current_worktree_metadata(repo)?.ok_or("Capture worktree is missing")?;
     let metadata = load_worktree_metadata(repo, &current.name)?;
@@ -44,7 +44,7 @@ fn authority_context(
     if payload["snapshot_capture_binding_contract"].as_str()
         != Some(SNAPSHOT_CAPTURE_BINDING_CONTRACT)
     {
-        return Err("Remote authority does not support durable Snapshot capture binding; update the server before capture".to_string());
+        return Err("Remote authority does not support durable Commit capture binding; update the server before capture".to_string());
     }
     Ok(CaptureContext {
         remote,
@@ -128,7 +128,7 @@ pub(super) fn remember_head(
                 && read_binding(repo, &mut ctx, id)?.is_some()
             {
                 return Err(format!(
-                    "Resume pending remote capture {id} before creating another Snapshot"
+                    "Resume pending remote capture {id} before creating another Commit"
                 ));
             }
         } else if pending["expected_head"].as_str() != expected
@@ -196,7 +196,7 @@ fn binding_from_readback(
     snapshot: &JsonValue,
 ) -> Result<Option<SnapshotCaptureBinding>, String> {
     if snapshot["snapshot_id"].as_str() != Some(id) {
-        return Err("Remote capture readback returned a different Snapshot".to_string());
+        return Err("Remote capture readback returned a different Commit".to_string());
     }
     let Some(value) = snapshot.get("capture_binding").filter(|v| !v.is_null()) else {
         return Ok(None);
@@ -204,14 +204,14 @@ fn binding_from_readback(
     let binding = SnapshotCaptureBinding::from_value(value)?;
     let local = snapshot_store(repo)?
         .snapshot_by_id(id)?
-        .ok_or("Capture Snapshot is missing locally")?;
+        .ok_or("Capture Commit is missing locally")?;
     if binding.repository_index != ctx.repository_index
         || binding.snapshot_id != id
         || binding.owner.line_name != local.line_name
         || snapshot["line_name"].as_str() != Some(local.line_name.as_str())
     {
         return Err(
-            "Persisted capture Repository/Snapshot/Line disagrees with local immutable content"
+            "Persisted capture Repository/Commit/Branch disagrees with local immutable content"
                 .to_string(),
         );
     }
@@ -226,7 +226,7 @@ pub(super) fn commit(
 ) -> Result<JsonValue, String> {
     let id = snapshot["snapshot_id"]
         .as_str()
-        .ok_or("Capture Snapshot ID is missing")?;
+        .ok_or("Capture Commit ID is missing")?;
     let expected = SnapshotCaptureBinding {
         repository_index: ctx.repository_index,
         snapshot_id: id.to_string(),
@@ -239,9 +239,9 @@ pub(super) fn commit(
         if read_binding(repo, ctx, id)?.as_ref() == Some(&expected) {
             return Ok(expected.to_value());
         }
-        return Err(format!("Cannot reuse Snapshot {id} as a fresh capture without its exact server-acknowledged capture binding; existing local capture state does not establish authorship."));
+        return Err(format!("Cannot reuse Commit {id} as a fresh capture without its exact server-acknowledged capture binding; existing local capture state does not establish authorship."));
     }
-    let uploaded = super::super::remote_sync::upload_snapshot_capture(
+    let uploaded = super::super::remote_sync::upload_commit_capture(
         repo,
         &mut ctx.remote,
         &ctx.repo_name,
@@ -279,7 +279,7 @@ pub(super) fn verify_existing(
 }
 
 pub(super) fn ownership_rows(repo: &RepoRuntime, ids: &[String]) -> Result<Vec<JsonValue>, String> {
-    let remote_name = snapshot_remote_name(repo)?;
+    let remote_name = commit_remote_name(repo)?;
     ownership_rows_for_remote(repo, ids, Some(&remote_name))
 }
 pub(in crate::primitives) fn ownership_rows_for_remote(

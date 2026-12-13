@@ -5,7 +5,7 @@ fn run_tag(repo: RepoRuntime, command: TagCommand) -> Result<(), String> {
                 &repo,
                 TagCreateRequest {
                     name: args.name,
-                    snapshot_id: args.snapshot,
+                    snapshot_id: args.commit,
                     message: args.message,
                 },
             )?;

@@ -699,6 +699,8 @@ impl OperationalBinaryRuntime {
                 "repository_identity": "binary-repository-index.v0",
                 "worker_job_identity": "binary-worker-job-key.v0",
                 "review_actor_identity_v1": true,
+                "vcs_vocabulary_v1": true,
+                "task_finish_vocabulary_v1": true,
                 "runner_contracts": [NATIVE_JOB_V3_CONTRACT],
             }
         })
@@ -895,20 +897,20 @@ impl OperationalBinaryRuntime {
         self.job_projection(&repository, entry)
     }
 
-    pub(crate) fn snapshot_index_for_id(
+    pub(crate) fn commit_index_for_id(
         &self,
         repository_index: u32,
-        snapshot_id: &str,
+        commit_id: &str,
     ) -> StoreResult<u32> {
         self.repository(repository_index)?
             .authority
-            .snapshot_index_for_id(snapshot_id)
+            .commit_index_for_id(commit_id)
     }
 
-    pub(crate) fn snapshot_workflow_owner(
+    pub(crate) fn commit_workflow_owner(
         &self,
         repository_index: u32,
-        snapshot_id: &str,
+        commit_id: &str,
     ) -> StoreResult<JsonValue> {
         let repository = self.repository(repository_index)?;
         let workflow = BinaryDbServerWorkflowV0Store::new_remote_frozen(
@@ -917,7 +919,7 @@ impl OperationalBinaryRuntime {
         )
         .map_err(BinaryDbError::corruption)?;
         workflow
-            .snapshot_workflow_owner(snapshot_id)
+            .commit_workflow_owner(commit_id)
             .map_err(BinaryDbError::corruption)
     }
 
@@ -969,7 +971,7 @@ impl OperationalBinaryRuntime {
     pub(crate) fn enqueue_repo_ci(
         &self,
         repository_index: u32,
-        snapshot_index: u32,
+        commit_index: u32,
         max_attempts: u16,
     ) -> StoreResult<JsonValue> {
         self.require_active_repository(repository_index)?;
@@ -977,7 +979,7 @@ impl OperationalBinaryRuntime {
         let now = now_s_store()?;
         let entry = repository.authority.enqueue_repo_ci_job(
             &repository.jobs,
-            snapshot_index,
+            commit_index,
             max_attempts,
             now,
             now,
@@ -2086,13 +2088,13 @@ impl OperationalBinaryRuntime {
                 "contract":NATIVE_JOB_V3_CONTRACT,
                 "label":format!("{}/{}",entry.key.repository_index,entry.key.worker_job_index),
                 "source":{"kind":source.format().source_kind(),"repository_index":identity.repository_index,
-                    "package_hash":identity.package_hash,"base_snapshot_id":identity.base_snapshot_id,
-                    "revision_snapshot_id":identity.revision_snapshot_id},
+                    "package_hash":identity.package_hash,"base_snapshot_id":identity.base_commit_id,
+                    "revision_snapshot_id":identity.revision_commit_id},
                 "command":{"argv":[NATIVE_JOB_REPOSITORY_CI_ARGV0,"patchset"]},
                 "timeout_ms":DEFAULT_NATIVE_TIMEOUT_MS,
             }));
         }
-        let (run_mode, snapshot_index) = match entry.record.job_kind {
+        let (run_mode, commit_index) = match entry.record.job_kind {
             WORKER_JOB_KIND_PATCHSET_CI => {
                 let patchset_index =
                     minus_one_required(entry.record.patchset_index_plus1, "patchset.ci Patchset")?;
@@ -2112,7 +2114,7 @@ impl OperationalBinaryRuntime {
                 )))
             }
         };
-        let snapshot_id = repository.authority.snapshot_id_at(snapshot_index)?;
+        let commit_id = repository.authority.commit_id_at(commit_index)?;
         let external_repository_indexes = fixed_external_repository_indexes();
         Ok(json!({
             "contract": NATIVE_JOB_V3_CONTRACT,
@@ -2124,7 +2126,7 @@ impl OperationalBinaryRuntime {
                 "kind": "remote_snapshot",
                 "repository_index": entry.key.repository_index,
                 "repository_name": repository.entry.repo_name,
-                "snapshot_id": snapshot_id,
+                "snapshot_id": commit_id,
                 "external_repository_indexes": external_repository_indexes,
             },
             "command": {
@@ -2169,18 +2171,20 @@ impl OperationalBinaryRuntime {
             let patchset_index =
                 minus_one_required(entry.record.patchset_index_plus1, "patchset.ci Patchset")?;
             let patchset = repository.authority.frozen_patchset_at(patchset_index)?;
-            projection["patchset_ci"] = json!({
-                "patchset_index": patchset_index,
-                "ci_worker_job_index": minus_one(patchset.ci_worker_job_index_plus1),
-                "ci_run_seq": patchset.ci_run_seq,
-                "ci_completed_at_s": patchset.ci_completed_at_s,
-                "selected_suite_count": patchset.ci_selected_suite_count,
-                "suite_result_count": patchset.ci_suite_result_count,
-                "blocking_failure_count": patchset.ci_blocking_failure_count,
-                "overall_status": ci_status_name(patchset.ci_status_bits & 0b11),
-                "tests_status": ci_status_name((patchset.ci_status_bits >> 2) & 0b11),
-                "lint_status": ci_status_name((patchset.ci_status_bits >> 4) & 0b11),
-            });
+            if minus_one(patchset.ci_worker_job_index_plus1) == Some(entry.key.worker_job_index) {
+                projection["patchset_ci"] = json!({
+                    "patchset_index": patchset_index,
+                    "ci_worker_job_index": minus_one(patchset.ci_worker_job_index_plus1),
+                    "ci_run_seq": patchset.ci_run_seq,
+                    "ci_completed_at_s": patchset.ci_completed_at_s,
+                    "selected_suite_count": patchset.ci_selected_suite_count,
+                    "suite_result_count": patchset.ci_suite_result_count,
+                    "blocking_failure_count": patchset.ci_blocking_failure_count,
+                    "overall_status": ci_status_name(patchset.ci_status_bits & 0b11),
+                    "tests_status": ci_status_name((patchset.ci_status_bits >> 2) & 0b11),
+                    "lint_status": ci_status_name((patchset.ci_status_bits >> 4) & 0b11),
+                });
+            }
         }
         Ok(projection)
     }
@@ -2240,9 +2244,9 @@ impl OperationalBinaryRuntime {
                 return None;
             }
             let manifest = manifest.as_ref()?;
-            let target_line_id =
+            let target_branch_id =
                 ait_server_core::foundation::server_content_binary_db::server_line_id_from_index(
-                    source.target_line_index()?,
+                    source.target_branch_index()?,
                 )
                 .ok()?;
             // Selection readback follows manifest order, independently of the
@@ -2264,15 +2268,15 @@ impl OperationalBinaryRuntime {
                             "local_change_id":change.local_change_id,
                             "local_change_ref":change.local_change_ref,
                         })).collect::<Vec<_>>(),
-                        "snapshots":entry.snapshots.iter().map(|snapshot| json!({
-                            "snapshot_id":snapshot.snapshot_id,
+                        "snapshots":entry.commits.iter().map(|snapshot| json!({
+                            "snapshot_id":snapshot.commit_id,
                             "local_change_ref":snapshot.local_change_ref,
                         })).collect::<Vec<_>>(),
                     })
                 })
                 .collect::<Vec<_>>();
-            Some(json!({"target_line":source.target().target_line,
-                "target_line_id":target_line_id,"source_members":source_members}))
+            Some(json!({"target_line":source.target().target_branch,
+                "target_line_id":target_branch_id,"source_members":source_members}))
         })();
         if let Some(selection) = sealed_selection {
             projection["sealed_selection"] = selection;
@@ -2365,8 +2369,8 @@ fn open_repository_runtime(
         })?;
     jobs.recover_prepared_ci_publication(&db)
         .map_err(|error| format!("recover Repository publication: {error}"))?;
-    let native = BinaryDbNativeRepositoryService::new(db.clone()).with_default_line("main");
-    native.ensure_default_line().map_err(|error| {
+    let native = BinaryDbNativeRepositoryService::new(db.clone()).with_default_branch("main");
+    native.ensure_default_branch().map_err(|error| {
         format!(
             "ensure default main Line for Binary Repository {}: {error}",
             entry.repository_index
@@ -3568,9 +3572,8 @@ mod tests {
         assert_eq!(namespace_text([b'R', b'T']), "RT");
     }
 
-    #[test]
-    fn startup_normalizes_active_patchset_before_ci_job_selection() {
-        let directory = TestDirectory::new("startup-patchset-repair");
+    fn patchset_job_runtime_fixture(label: &str) -> (TestDirectory, OperationalBinaryRuntime) {
+        let directory = TestDirectory::new(label);
         let generation = directory.0.join("generation");
         initialize_fresh_generation(&generation, 1_786_000_000)
             .expect("initialize frozen Binary generation");
@@ -3582,21 +3585,21 @@ mod tests {
             StoreGeneration::new(1),
         );
         let lines = ServerBinaryDbLineStore::<_, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(db.clone());
-        let snapshots =
+        let commits =
             ServerBinaryDbSnapshotStore::<_, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(db.clone());
         let line_index = lines.create_line("main", 0, 1).expect("create main Line");
         let payload = ServerBinarySnapshotPayload {
             line_name: "main".to_string(),
             message: Some("activation repair fixture".to_string()),
         };
-        let snapshot_record =
-            |snapshot_id: &str, parent_snapshot_index_plus1: u32| ServerBinarySnapshotRecord {
+        let commit_record =
+            |commit_id: &str, parent_snapshot_index_plus1: u32| ServerBinarySnapshotRecord {
                 actor_index_plus1: 0,
                 snapshot_meta: 0,
                 history_flags: 0,
                 payload_len: 0,
                 payload_offset: 0,
-                snapshot_hash48: server_snapshot_hash48_from_id(snapshot_id)
+                snapshot_hash48: server_snapshot_hash48_from_id(commit_id)
                     .expect("valid fixture Snapshot id"),
                 parent_snapshot_index_plus1,
                 root_tree_pack_index_plus1: 0,
@@ -3609,15 +3612,11 @@ mod tests {
             };
         let base = "SNP-0000000000A1";
         let revision = "SNP-0000000000A2";
-        let base_index = snapshots
-            .append_snapshot(base, snapshot_record(base, 0), &payload)
+        let base_index = commits
+            .append_snapshot(base, commit_record(base, 0), &payload)
             .expect("append base Snapshot");
-        snapshots
-            .append_snapshot(
-                revision,
-                snapshot_record(revision, base_index + 1),
-                &payload,
-            )
+        commits
+            .append_snapshot(revision, commit_record(revision, base_index + 1), &payload)
             .expect("append revision Snapshot");
         lines
             .set_line_head("main", base_index + 1, 1_786_000_001)
@@ -3678,6 +3677,12 @@ mod tests {
             15,
         )
         .expect("repair and open activated frozen generation");
+        (directory, runtime)
+    }
+
+    #[test]
+    fn startup_normalizes_active_patchset_before_ci_job_selection() {
+        let (_directory, runtime) = patchset_job_runtime_fixture("startup-patchset-repair");
         let (_, repaired_db) = runtime.repository_db(0).expect("read repaired Repository");
         let frozen = BinaryDbServerWorkflowV0Store::new_remote_frozen(repaired_db.clone(), "C")
             .expect("construct frozen workflow adapter");
@@ -3735,6 +3740,131 @@ mod tests {
         .expect("decode frozen Patchset");
         assert_eq!(repaired.ci_run_seq, 1);
         assert_eq!(repaired.ci_worker_job_index_plus1, 1);
+    }
+
+    #[test]
+    fn historical_job_projection_does_not_borrow_the_selected_ci_result() {
+        for execution_failure in [false, true] {
+            let (_directory, runtime) = patchset_job_runtime_fixture(if execution_failure {
+                "failed-job-history"
+            } else {
+                "completed-ci-history"
+            });
+            let (_, db) = runtime.repository_db(0).unwrap();
+            let workflow = BinaryDbServerWorkflowV0Store::new_remote_frozen(db, "C").unwrap();
+            let patchset = "RCT-0001/C-01/P-01";
+            workflow
+                .run_patchset_ci(patchset, &json!({"trigger":"manual_rerun"}))
+                .unwrap();
+            let first = runtime.enqueue_patchset_ci(0, 0, false, 1).unwrap();
+            let first_index = first["worker_job_index"].as_u64().unwrap() as u32;
+            assert_eq!(first["patchset_ci"]["ci_completed_at_s"], 0);
+            let claim = runtime
+                .claim_worker_job(
+                    0,
+                    first_index,
+                    &json!({"accepted_runtime_contracts":[NATIVE_JOB_V3_CONTRACT]}),
+                )
+                .unwrap();
+            assert_eq!(
+                claim["claimed_job"]["runtime_request"]["timeout_ms"],
+                900_000
+            );
+            let lease = &claim["claimed_job"];
+            let completion = |status: &str, tests: &str| {
+                json!({
+                    "attempt_count":lease["attempt_count"],"lease_token":lease["lease_token"],
+                    "detail":{"job_kind":WORKER_JOB_KIND_PATCHSET_CI,"result":{
+                        "contract":NATIVE_RESULT_CONTRACT,"status":status,"tests_status":tests,
+                        "suite_result_count":1,"suite_results":[{"suite_id":"repository-ci","status":tests,"blocking":true}]
+                    }}
+                })
+            };
+            if execution_failure {
+                runtime.fail_worker_job(0, first_index, &json!({
+                    "attempt_count":lease["attempt_count"],"lease_token":lease["lease_token"],
+                    "detail":{"retryable":false,"error":"owned fixture execution could not start"}
+                })).unwrap();
+            } else {
+                runtime
+                    .complete_worker_job(0, first_index, &completion("command_failed", "fail"))
+                    .unwrap();
+            }
+            let mut historical = runtime.worker_job(0, first_index, false).unwrap()["job"].clone();
+            if execution_failure {
+                assert_eq!(historical["state"], "failed");
+                assert_eq!(historical["outcome_kind"], WORKER_JOB_OUTCOME_FAILED);
+                assert_eq!(
+                    historical["error_kind"],
+                    WORKER_JOB_ERROR_TERMINAL_EXECUTION
+                );
+            } else {
+                assert_eq!(historical["state"], "succeeded");
+                assert_eq!(historical["outcome_kind"], WORKER_JOB_OUTCOME_COMPLETED);
+                assert_eq!(historical["patchset_ci"]["overall_status"], "fail");
+            }
+            historical.as_object_mut().unwrap().remove("patchset_ci");
+
+            workflow
+                .run_patchset_ci(patchset, &json!({"trigger":"manual_rerun"}))
+                .unwrap();
+            let second = runtime.enqueue_patchset_ci(0, 0, true, 1).unwrap();
+            let second_index = second["worker_job_index"].as_u64().unwrap() as u32;
+            assert_ne!(first_index, second_index);
+            assert_eq!(
+                runtime.worker_job(0, first_index, false).unwrap()["job"],
+                historical
+            );
+            assert_eq!(second["patchset_ci"]["ci_worker_job_index"], second_index);
+            assert_eq!(second["patchset_ci"]["ci_completed_at_s"], 0);
+            let claim = runtime
+                .claim_worker_job(
+                    0,
+                    second_index,
+                    &json!({"accepted_runtime_contracts":[NATIVE_JOB_V3_CONTRACT]}),
+                )
+                .unwrap();
+            let lease = &claim["claimed_job"];
+            runtime.complete_worker_job(0, second_index, &json!({
+                "attempt_count":lease["attempt_count"],"lease_token":lease["lease_token"],
+                "detail":{"job_kind":WORKER_JOB_KIND_PATCHSET_CI,"result":{
+                    "contract":NATIVE_RESULT_CONTRACT,"status":"succeeded","tests_status":"pass",
+                    "suite_result_count":1,"suite_results":[{"suite_id":"repository-ci","status":"pass","blocking":true}]
+                }}
+            })).unwrap();
+            let current = runtime.patchset_ci_jobs(0, 0, 10).unwrap();
+            assert_eq!(current["selected_worker_job_index"], second_index);
+            assert_eq!(
+                current["latest_job"]["patchset_ci"]["overall_status"],
+                "pass"
+            );
+            assert_eq!(
+                current["latest_job"]["patchset_ci"]["blocking_failure_count"],
+                0
+            );
+            assert!(
+                current["latest_job"]["patchset_ci"]["ci_completed_at_s"]
+                    .as_u64()
+                    .unwrap()
+                    > 0
+            );
+            let jobs = runtime.list_worker_jobs(0, None, 10).unwrap();
+            let old = jobs["jobs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|j| j["worker_job_index"] == first_index)
+                .unwrap();
+            assert_eq!(old, &historical);
+            assert!(old.get("patchset_ci").is_none());
+            if execution_failure {
+                let failed = runtime
+                    .list_worker_jobs(0, Some(WORKER_JOB_STATE_FAILED), 10)
+                    .unwrap();
+                assert_eq!(failed["count"], 1);
+                assert_eq!(failed["jobs"][0], historical);
+            }
+        }
     }
 
     #[test]

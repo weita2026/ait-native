@@ -29,9 +29,9 @@ pub use windows_fs::{verify_managed_runtime_source, WindowsManagedSource};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PreparedCiTarget {
-    pub target_line: String,
-    pub base_snapshot_id: String,
-    pub revision_snapshot_id: String,
+    pub target_branch: String,
+    pub base_commit_id: String,
+    pub revision_commit_id: String,
 }
 
 pub struct ManagedCiPackagePaths {
@@ -50,7 +50,7 @@ pub struct ManagedCiPackage {
     sha256: [u8; 32],
     format: PackageFormat,
     target: PreparedCiTarget,
-    target_line_index: Option<u32>,
+    target_branch_index: Option<u32>,
     downloads: Arc<PackageDownloads>,
 }
 
@@ -70,7 +70,7 @@ impl PartialEq for ManagedCiPackage {
             && self.sha256 == other.sha256
             && self.format == other.format
             && self.target == other.target
-            && self.target_line_index == other.target_line_index
+            && self.target_branch_index == other.target_branch_index
     }
 }
 impl Eq for ManagedCiPackage {}
@@ -133,9 +133,9 @@ impl ManagedCiPackage {
         {
             return Err(invalid("prepared CI package and source paths must be separate children of a managed worktree"));
         }
-        if target.target_line.is_empty()
-            || target.base_snapshot_id.is_empty()
-            || target.revision_snapshot_id.is_empty()
+        if target.target_branch.is_empty()
+            || target.base_commit_id.is_empty()
+            || target.revision_commit_id.is_empty()
         {
             return Err(invalid("prepared CI target identity is incomplete"));
         }
@@ -147,7 +147,7 @@ impl ManagedCiPackage {
             sha256,
             format: PackageFormat::V1,
             target,
-            target_line_index: None,
+            target_branch_index: None,
             downloads: Arc::new(PackageDownloads::default()),
         };
         source.verify()?;
@@ -180,14 +180,14 @@ impl ManagedCiPackage {
         &self.target
     }
 
-    pub fn bind_target_line(mut self, line_index: u32) -> StoreResult<Self> {
-        crate::foundation::server_content_binary_db::server_line_id_from_index(line_index)?;
-        self.target_line_index = Some(line_index);
+    pub fn bind_target_branch(mut self, branch_index: u32) -> StoreResult<Self> {
+        crate::foundation::server_content_binary_db::server_line_id_from_index(branch_index)?;
+        self.target_branch_index = Some(branch_index);
         Ok(self)
     }
 
-    pub fn target_line_index(&self) -> Option<u32> {
-        self.target_line_index
+    pub fn target_branch_index(&self) -> Option<u32> {
+        self.target_branch_index
     }
 
     /// Called under Queue ownership before releasing its short validation lock.
@@ -262,8 +262,8 @@ impl ManagedCiPackage {
                 .map(|byte| format!("{byte:02x}"))
                 .collect(),
             worker_job_index: key.worker_job_index,
-            base_snapshot_id: self.target.base_snapshot_id.clone(),
-            revision_snapshot_id: self.target.revision_snapshot_id.clone(),
+            base_commit_id: self.target.base_commit_id.clone(),
+            revision_commit_id: self.target.revision_commit_id.clone(),
         };
         identity.validate()?;
         Ok(identity)
@@ -396,9 +396,9 @@ impl PreparedCiRuntime {
         digest.update(serde_json::to_vec(request).map_err(|error| invalid(&error.to_string()))?);
         if let Some(pin) = &request.target_pin {
             digest.update([1]);
-            digest.update((pin.target_line.len() as u64).to_le_bytes());
-            digest.update(pin.target_line.as_bytes());
-            digest.update(pin.line_index.to_le_bytes());
+            digest.update((pin.target_branch.len() as u64).to_le_bytes());
+            digest.update(pin.target_branch.as_bytes());
+            digest.update(pin.branch_index.to_le_bytes());
         } else {
             digest.update([0]);
         }
@@ -442,12 +442,12 @@ impl PreparedCiRuntime {
         }
         let source = execution.source()?;
         if let Some(pin) = &request.target_pin {
-            let original = source.target_line_index().ok_or_else(|| {
+            let original = source.target_branch_index().ok_or_else(|| {
                 invalid(
                     "TARGET_BINDING_UNAVAILABLE: original package target identity is unavailable",
                 )
             })?;
-            pin.require(&source.target().target_line, original)
+            pin.require(&source.target().target_branch, original)
                 .map_err(|error| invalid(&error))?;
         }
         if source
@@ -821,8 +821,8 @@ impl PreparedCiRuntime {
     pub fn winner(
         &self,
         repository_index: u32,
-        target_line: &str,
-        base_snapshot_id: &str,
+        target_branch: &str,
+        base_commit_id: &str,
     ) -> StoreResult<Option<WorkerJobKey>> {
         let state = self.lock()?;
         Ok(state
@@ -834,8 +834,8 @@ impl PreparedCiRuntime {
                     && !execution.review_released()
                     && execution.success_order.is_some()
                     && execution.source.as_ref().is_some_and(|source| {
-                        source.target.target_line == target_line
-                            && source.target.base_snapshot_id == base_snapshot_id
+                        source.target.target_branch == target_branch
+                            && source.target.base_commit_id == base_commit_id
                             && state.selected.get(&(key.repository_index, source.sha256))
                                 == Some(key)
                     })
@@ -883,9 +883,9 @@ impl PreparedCiRuntime {
                     && !execution.review_released()
                     && execution.success_order.is_some()
                     && execution.source.as_ref().is_some_and(|candidate_source| {
-                        candidate_source.target.target_line == source.target.target_line
-                            && candidate_source.target.base_snapshot_id
-                                == source.target.base_snapshot_id
+                        candidate_source.target.target_branch == source.target.target_branch
+                            && candidate_source.target.base_commit_id
+                                == source.target.base_commit_id
                             && state
                                 .selected
                                 .get(&(candidate.repository_index, candidate_source.sha256))
@@ -908,9 +908,8 @@ impl PreparedCiRuntime {
         for (candidate, execution) in &mut state.executions {
             if candidate.repository_index == key.repository_index
                 && execution.source.as_ref().is_some_and(|candidate_source| {
-                    candidate_source.target.target_line == source.target.target_line
-                        && candidate_source.target.base_snapshot_id
-                            == source.target.base_snapshot_id
+                    candidate_source.target.target_branch == source.target.target_branch
+                        && candidate_source.target.base_commit_id == source.target.base_commit_id
                 })
             {
                 execution.released = true;

@@ -33,7 +33,7 @@ fn identity_command_normalizes_rows_and_derives_patchset_ids() {
 }
 
 #[test]
-fn land_request_command_shapes_payload_freshness_and_alignment() {
+fn finish_request_command_shapes_payload_freshness_and_alignment() {
     let payload = stdout_json(&run_seam(&[
         "land-request",
         "payload",

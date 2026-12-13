@@ -3,8 +3,12 @@ use ait_core::binary_db::{
     AuthorityId, BinaryDbReadTxn, LocalBinaryDbFs, LocalStateScope, StorePath,
 };
 use ait_core::binary_db_generation::admit_activated_binary_db_generation_for_runtime;
+use ait_core::branch_store::{BranchRecord, BranchStore};
 #[cfg(test)]
 use ait_core::change_store::ChangeStore;
+use ait_core::commit_store::{
+    CommitParentLink, CommitParentLinkPage, CommitRecord, CommitStore, CommitStoreResult,
+};
 use ait_core::content_binary_db::{
     tree_id_from_hash80, BinaryDbBlobStore, BinaryDbObjectPackStore, BinaryDbSnapshotStore,
     BinaryDbTreePackStore, BinaryDbTreeReadCache, BinaryDbTreeStore, BinaryObjectPackMemberKind,
@@ -14,15 +18,14 @@ use ait_core::json_support::json;
 use ait_core::json_support::JsonNumber;
 use ait_core::json_support::{JsonMap, JsonValue};
 use ait_core::line_binary_db::BinaryDbLineStore;
-use ait_core::line_store::{LineRecord, LineStore};
+use ait_core::local_commit::{
+    CommitFileRow, CommitPathBlobRow, CommitPathDelta, CommitTreeRootLocator,
+    LocalCommitBlobReadStore, LocalCommitReadStore, LocalCommitTreeReadStore,
+    LocalCommitWriteStore,
+};
 #[cfg(test)]
 use ait_core::local_content_gc::{
     LocalContentOrphanPackPruneStore, LocalContentStatsStore, LocalContentValidationStore,
-};
-use ait_core::local_snapshot::{
-    LocalSnapshotBlobReadStore, LocalSnapshotReadStore, LocalSnapshotTreeReadStore,
-    LocalSnapshotWriteStore, SnapshotFileRow, SnapshotPathBlobRow, SnapshotPathDelta,
-    SnapshotTreeRootLocator,
 };
 use ait_core::pack_substrate::{
     pack_index_checksum_with_format, read_pack_index_with_format, read_tree_pack_index_with_format,
@@ -44,9 +47,6 @@ use ait_core::repository_pack_json::{
 };
 use ait_core::server_operational::{
     RepositoryIndex, ServerRepositoryAuthorityConfig, REPOSITORY_INDEX_CONFIG_KEY,
-};
-use ait_core::snapshot_store::{
-    SnapshotParentLink, SnapshotParentLinkPage, SnapshotRecord, SnapshotStore, SnapshotStoreResult,
 };
 use ait_core::stash_binary_db::BinaryDbStashStore;
 #[cfg(test)]
@@ -88,7 +88,7 @@ pub(crate) fn canonical_repository_directory_name(root: &Path) -> Result<String,
 }
 
 #[cfg(test)]
-pub(crate) fn create_binary_test_snapshot(
+pub(crate) fn create_binary_test_commit(
     repo_root: &str,
     repo_name: &str,
     line_name: &str,
@@ -99,7 +99,7 @@ pub(crate) fn create_binary_test_snapshot(
     let workspace_root = repo.workspace_root();
     let store =
         repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&workspace_root)?;
-    ait_core::local_snapshot::create_snapshot_with_local_snapshot_operation_store(
+    ait_core::local_commit::create_commit_with_local_commit_operation_store(
         &store,
         repo_name,
         line_name,
@@ -231,8 +231,8 @@ pub struct RepoBinaryDbStoreFactory<const WRITE_LAYOUT: u32> {
         Option<std::sync::Arc<std::sync::Mutex<ait_core::binary_db::BinaryDbReadLockSet>>>,
 }
 
-pub type RepoLocalSnapshotOperationStore<const WRITE_LAYOUT: u32> =
-    RepoBinaryDbLocalSnapshotOperationStore<WRITE_LAYOUT>;
+pub type RepoLocalCommitOperationStore<const WRITE_LAYOUT: u32> =
+    RepoBinaryDbLocalCommitOperationStore<WRITE_LAYOUT>;
 pub type RepoLocalContentMaintenanceStore<const WRITE_LAYOUT: u32> =
     LocalContentBinaryDb<WRITE_LAYOUT>;
 pub type RepoStashStore<const WRITE_LAYOUT: u32> =
@@ -244,7 +244,7 @@ pub type RepoRemoteSyncLocalStore<const WRITE_LAYOUT: u32> =
     RepoRemoteSyncBinaryDbLocalStore<WRITE_LAYOUT>;
 
 #[derive(Clone, Debug)]
-pub struct RepoBinaryDbLocalSnapshotOperationStore<const WRITE_LAYOUT: u32> {
+pub struct RepoBinaryDbLocalCommitOperationStore<const WRITE_LAYOUT: u32> {
     defer_line_advance: bool,
     content: LocalContentBinaryDb<WRITE_LAYOUT>,
     lines: BinaryDbLineStore<LocalBinaryDbFs, WRITE_LAYOUT>,
@@ -272,7 +272,7 @@ pub struct RemoteRow {
     pub repo_name: Option<String>,
 }
 
-mod content_snapshot_operations;
+mod content_commit_operations;
 mod remote_clients;
 mod repository_context;
 mod runtime_construction;
@@ -281,7 +281,7 @@ mod selected_storage_adapters;
 pub(crate) use selected_storage_adapters::admission_test_support;
 mod workflow_stores;
 
-use self::content_snapshot_operations::*;
+use self::content_commit_operations::*;
 use self::runtime_construction::*;
 
 #[cfg(test)]

@@ -88,7 +88,7 @@ pub fn queue_summary_read_model(input: &QueueReadModelInput) -> Result<JsonValue
             "task_statuses": task_statuses_for_filter(&normalized_status),
             "queue_change_task_ids": queue_task_ids,
             "queue_change_scope": "selected_tasks_only",
-            "change_inventory_exclude_statuses": [CHANGE_STATUS_ARCHIVED, CHANGE_STATUS_LANDED],
+            "change_inventory_exclude_statuses": [CHANGE_STATUS_ARCHIVED, CHANGE_STATUS_FINISHED],
             "input_counts": {
                 "tasks": input.tasks.len(),
                 "changes": input.changes.len(),
@@ -123,14 +123,14 @@ fn task_queue_entry(
     }
     let mut open_changes = 0;
     let mut reviewable_changes = 0;
-    let mut landed_changes = 0;
+    let mut finished_changes = 0;
     let mut patchset_ids = HashSet::new();
     let mut blocking_reviews = 0;
     let mut missing_attestation = 0;
     let mut tests_pending = 0;
     let mut stale_base = 0;
     let mut policy_pending = 0;
-    let mut ready_to_land = 0;
+    let mut ready_to_finish = 0;
     let mut focus_change: Option<JsonValue> = None;
 
     for change in task_changes {
@@ -154,13 +154,13 @@ fn task_queue_entry(
         let change_status = object_text(change, "status").unwrap_or_default();
         let actionable = !matches!(
             change_status.as_str(),
-            CHANGE_STATUS_LANDED | CHANGE_STATUS_ARCHIVED
+            CHANGE_STATUS_FINISHED | CHANGE_STATUS_ARCHIVED
         );
         if actionable {
             open_changes += 1;
         }
-        if change_status == CHANGE_STATUS_LANDED {
-            landed_changes += 1;
+        if change_status == CHANGE_STATUS_FINISHED {
+            finished_changes += 1;
         }
         if REVIEWABLE_CHANGE_STATES.contains(&change_status.as_str()) {
             reviewable_changes += 1;
@@ -205,7 +205,7 @@ fn task_queue_entry(
                 "review" | "gated" | "approved" | "landable"
             )
         {
-            ready_to_land += 1;
+            ready_to_finish += 1;
         }
         if actionable {
             let mut candidate = task_focus_candidate(
@@ -275,15 +275,15 @@ fn task_queue_entry(
                 .and_then(value_to_text)
                 .unwrap_or_else(|| "At least one linked change needs attention.".to_string()),
         )
-    } else if ready_to_land > 0 {
+    } else if ready_to_finish > 0 {
         (
             "ready_to_land",
-            format!("{ready_to_land} linked change(s) can land now."),
+            format!("{ready_to_finish} linked change(s) can finish now."),
         )
-    } else if open_changes == 0 && landed_changes > 0 {
+    } else if open_changes == 0 && finished_changes > 0 {
         (
             "ready_to_complete",
-            "All linked changes are landed; the task can complete.".to_string(),
+            "All linked changes are finished; the task can complete.".to_string(),
         )
     } else if reviewable_changes > 0 {
         (
@@ -312,7 +312,7 @@ fn task_queue_entry(
             "total": total_changes,
             "open": open_changes,
             "reviewable": reviewable_changes,
-            "landed": landed_changes,
+            "landed": finished_changes,
             "patchsets": patchset_ids.len(),
         },
         "attention": {
@@ -321,7 +321,7 @@ fn task_queue_entry(
             "tests_pending": tests_pending,
             "stale_base": stale_base,
             "policy_pending": policy_pending,
-            "ready_to_land": ready_to_land,
+            "ready_to_land": ready_to_finish,
         },
         "focus_change": focus_change.clone().unwrap_or(JsonValue::Null),
         "ci_summary": focus_change.as_ref().and_then(|candidate| candidate.get("ci_summary")).cloned().unwrap_or(JsonValue::Null),
@@ -421,7 +421,7 @@ fn task_next_action(
         return json!({
             "code": "complete_task",
             "label": "Open task and complete it",
-            "detail": "All linked changes are already landed.",
+            "detail": "All linked changes are already finished.",
             "change_id": null,
         });
     }

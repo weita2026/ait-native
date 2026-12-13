@@ -1,6 +1,6 @@
 use super::*;
 use crate::init_surface::{init_repo, InitRequest};
-use crate::primitives::workflow::task_land_attach_plan_checklist_closeout;
+use crate::primitives::workflow::task_finish_attach_plan_checklist_closeout;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
@@ -102,7 +102,9 @@ fn remote_sync_fixture(automatic: bool, team: bool, omit_taskable_hint: bool) {
     let stopped = stop.clone();
     let worker = std::thread::spawn(move || {
         while !stopped.load(Ordering::SeqCst) {
-            let Some(mut request) = server.recv_timeout(Duration::from_millis(50)).unwrap() else {
+            let Some(mut request) =
+                crate::test_http::recv_timeout(&server, Duration::from_millis(50)).unwrap()
+            else {
                 continue;
             };
             let method = request.method().as_str().to_string();
@@ -224,20 +226,20 @@ fn remote_sync_fixture(automatic: bool, team: bool, omit_taskable_hint: bool) {
     )
     .unwrap();
     let mut output = json!({"patchset_id":"RCT-1/C-01/P-01","apply_status":"done","task":{"task_id":"RCT-1","status":"completed","plan_id":plan_id,"origin_plan_revision_id":revision_id,"plan_item_ref":"remote/ship"}});
-    task_land_attach_plan_checklist_closeout(&repo, &mut output, false, Some("review-server"));
+    task_finish_attach_plan_checklist_closeout(&repo, &mut output, false, Some("review-server"));
     let first = output.clone();
     let after_failure = fs::read_to_string(temp.path().join(artifact)).unwrap();
     assert!(collect_planning_only_artifact_drift_paths(&repo)
         .unwrap()
         .is_empty());
     failing.store(false, Ordering::SeqCst);
-    task_land_attach_plan_checklist_closeout(&repo, &mut output, false, Some("review-server"));
+    task_finish_attach_plan_checklist_closeout(&repo, &mut output, false, Some("review-server"));
     assert!(collect_planning_only_artifact_drift_paths(&repo)
         .unwrap()
         .is_empty());
     let second = output.clone();
     let revisions_after_recovery = state.lock().unwrap().1.len();
-    task_land_attach_plan_checklist_closeout(&repo, &mut output, false, Some("review-server"));
+    task_finish_attach_plan_checklist_closeout(&repo, &mut output, false, Some("review-server"));
     if automatic {
         let local_body =
             fs::read_to_string(temp.path().join(artifact)).unwrap() + "\nLocal author update.\n";

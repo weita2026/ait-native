@@ -622,6 +622,9 @@ mod tests {
         assert_eq!(parse_namespace_ascii("RT").unwrap(), *b"RT");
         assert!(parse_namespace_ascii("R!").is_err());
         assert!(parse_namespace_ascii("RUN").is_err());
-        assert!(parse_namespace_ascii("測").is_err());
+        assert!(parse_namespace_ascii(include_str!(
+            "tests/fixtures/unicode/invalid-namespace.txt"
+        ))
+        .is_err());
     }
 }

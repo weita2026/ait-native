@@ -211,53 +211,53 @@ where
         let mut success = None;
         while let Some(index) = cursor {
             if !seen.insert(index) {
-                return Err("Task Land inventory has a cycle".to_string());
+                return Err("Task Finish inventory has a cycle".to_string());
             }
-            let land = WorkflowBinaryV0Codec::decode_land(
+            let finish = WorkflowBinaryV0Codec::decode_land(
                 &read
                     .read_record_v0(WorkflowBinaryV0Codec::land_file(), index)
                     .map_err(|e| e.to_string())?,
             )
             .map_err(|e| e.to_string())?;
-            if land.task_index != task_index {
-                return Err("Task Land inventory points at another Task".to_string());
+            if finish.task_index != task_index {
+                return Err("Task Finish inventory points at another Task".to_string());
             }
-            if land.land_meta & LAND_TOMBSTONE == 0
-                && land.land_meta & LAND_STATUS_MASK == LAND_STATUS_SUCCEEDED
+            if finish.land_meta & LAND_TOMBSTONE == 0
+                && finish.land_meta & LAND_STATUS_MASK == LAND_STATUS_SUCCEEDED
             {
                 let patchset = self
-                    .read_patchset(read, land.patchset_index)
+                    .read_patchset(read, finish.patchset_index)
                     .map_err(|e| e.to_string())?;
                 self.patchset_owner(read, patchset)?;
                 if patchset.task_index != task_index
-                    || patchset.change_ordinal_plus1 != land.change_ordinal_plus1
+                    || patchset.change_ordinal_plus1 != finish.change_ordinal_plus1
                 {
                     return Err("Successful receipt candidate ownership disagrees".to_string());
                 }
-                if success.replace((index, land)).is_some() {
+                if success.replace((index, finish)).is_some() {
                     return Err("Task has multiple successful receipts; explicit historical disposition is required".to_string());
                 }
             }
-            cursor = land.previous_task_land_index_plus1.checked_sub(1);
+            cursor = finish.previous_task_land_index_plus1.checked_sub(1);
             if cursor.is_some_and(|previous| previous >= index) {
-                return Err("Task Land inventory is not in physical append order".to_string());
+                return Err("Task Finish inventory is not in physical append order".to_string());
             }
         }
         if seen.len() != usize::from(inventory.count) {
-            return Err("Task Land count disagrees".to_string());
+            return Err("Task Finish count disagrees".to_string());
         }
         Ok(success)
     }
 
-    pub(super) fn land_at<A: ReadV0>(&self, read: &A, index: u32) -> Result<JsonValue, String> {
+    pub(super) fn finish_at<A: ReadV0>(&self, read: &A, index: u32) -> Result<JsonValue, String> {
         let record = WorkflowBinaryV0Codec::decode_land(
             &read
                 .read_record_v0(WorkflowBinaryV0Codec::land_file(), index)
-                .map_err(|error| Self::error("Land read", error))?,
+                .map_err(|error| Self::error("Finish read", error))?,
         )
-        .map_err(|error| Self::error("Land decode", error))?;
+        .map_err(|error| Self::error("Finish decode", error))?;
         if record.land_meta & LAND_TOMBSTONE != 0 {
-            return Err(format!("Unknown Land index {index}"));
+            return Err(format!("Unknown Finish index {index}"));
         }
         let patchset = self
             .read_patchset(read, record.patchset_index)
@@ -266,51 +266,51 @@ where
         if record.task_index != patchset.task_index
             || record.change_ordinal_plus1 != patchset.change_ordinal_plus1
         {
-            return Err("Binary DB v0 Land ownership relation disagrees".to_string());
+            return Err("Binary DB v0 Finish ownership relation disagrees".to_string());
         }
-        let line_raw = read
+        let branch_raw = read
             .read_record_v0(
                 crate::foundation::server_content_binary_db::ServerBinaryLineCodec::<1>::record_file(),
                 record.target_line_index_plus1 - 1,
             )
-            .map_err(|error| Self::error("Land target Line read", error))?;
-        let line_record =
+            .map_err(|error| Self::error("Finish target Branch read", error))?;
+        let branch_record =
             crate::foundation::server_content_binary_db::ServerBinaryLineCodec::<1>::decode_record(
-                &line_raw,
+                &branch_raw,
             )
-            .map_err(|error| Self::error("Land target Line decode", error))?;
-        let target_line = self.content_line_name(read, &line_record)?;
-        let snapshot_id = |plus1: u32| -> Result<JsonValue, String> {
+            .map_err(|error| Self::error("Finish target Branch decode", error))?;
+        let target_branch = self.content_branch_name(read, &branch_record)?;
+        let commit_id = |plus1: u32| -> Result<JsonValue, String> {
             plus1
                 .checked_sub(1)
-                .map(|snapshot_index| {
-                    self.content_snapshot_id(read, snapshot_index)
+                .map(|commit_index| {
+                    self.content_commit_id(read, commit_index)
                         .map(JsonValue::String)
-                        .map_err(|error| format!("Land Snapshot read failed: {error}"))
+                        .map_err(|error| format!("Finish Commit read failed: {error}"))
                 })
                 .transpose()
                 .map(|value| value.unwrap_or(JsonValue::Null))
         };
-        let pre_target = snapshot_id(record.pre_land_target_snapshot_index_plus1)?;
-        let landed_snapshot = snapshot_id(record.landed_snapshot_index_plus1)?;
-        let base_snapshot = self
-            .content_snapshot_id(read, patchset.base_snapshot_index)
-            .map_err(|error| format!("Land base Snapshot read failed: {error}"))?;
-        let revision_snapshot = self
-            .content_snapshot_id(read, patchset.revision_snapshot_index)
-            .map_err(|error| format!("Land revision Snapshot read failed: {error}"))?;
+        let pre_target = commit_id(record.pre_land_target_snapshot_index_plus1)?;
+        let result_commit = commit_id(record.landed_snapshot_index_plus1)?;
+        let base_commit = self
+            .content_commit_id(read, patchset.base_snapshot_index)
+            .map_err(|error| format!("Finish base Commit read failed: {error}"))?;
+        let revision_commit = self
+            .content_commit_id(read, patchset.revision_snapshot_index)
+            .map_err(|error| format!("Finish revision Commit read failed: {error}"))?;
         let patchset_summary_raw = read
             .read_payload_v0(
                 WorkflowBinaryV0Codec::patchset_summary_file(),
                 patchset.summary_offset,
                 u32::from(patchset.summary_len),
             )
-            .map_err(|error| Self::error("Land Patchset summary read", error))?;
+            .map_err(|error| Self::error("Finish Patchset summary read", error))?;
         let patchset_summary = WorkflowBinaryV0Codec::decode_single_text_payload(
             &patchset_summary_raw,
-            "Land Patchset summary",
+            "Finish Patchset summary",
         )
-        .map_err(|error| Self::error("Land Patchset summary decode", error))?;
+        .map_err(|error| Self::error("Finish Patchset summary decode", error))?;
         let (source_kind, governance_authority) =
             history_promotion::patchset_governance_projection(patchset_summary);
         let status = match record.land_meta & LAND_STATUS_MASK {
@@ -321,13 +321,13 @@ where
             LAND_STATUS_FAILED => "failed",
             LAND_STATUS_CANCELED => "canceled",
             LAND_STATUS_UPDATING => "updating",
-            _ => return Err("Binary DB v0 Land status is reserved".to_string()),
+            _ => return Err("Binary DB v0 Finish status is reserved".to_string()),
         };
         let mode = match (record.land_meta & LAND_MODE_MASK) >> 5 {
             LAND_MODE_DIRECT => "direct",
             LAND_MODE_MERGE => "merge",
             LAND_MODE_FF_ONLY => "ff-only",
-            _ => return Err("Binary DB v0 Land mode is reserved".to_string()),
+            _ => return Err("Binary DB v0 Finish mode is reserved".to_string()),
         };
         let failure = match record.failure_kind {
             0 => None,
@@ -338,37 +338,37 @@ where
             5 => Some("CONFLICT"),
             6 => Some("TARGET_UPDATE_FAILED"),
             7 => Some("INTERNAL_ERROR"),
-            _ => return Err("Binary DB v0 Land failure kind is reserved".to_string()),
+            _ => return Err("Binary DB v0 Finish failure kind is reserved".to_string()),
         };
-        let line_action = if status != "succeeded" {
+        let branch_action = if status != "succeeded" {
             JsonValue::Null
-        } else if landed_snapshot == pre_target
-            && landed_snapshot.as_str() == Some(revision_snapshot.as_str())
+        } else if result_commit == pre_target
+            && result_commit.as_str() == Some(revision_commit.as_str())
         {
             json!("already_at_selected_patchset_revision")
-        } else if landed_snapshot == pre_target {
+        } else if result_commit == pre_target {
             json!("already_contains_selected_patchset_revision")
         } else {
             json!("moved")
         };
         let result = if status == "succeeded" {
             json!({
-                "landed_snapshot_id": landed_snapshot,
-                "selected_revision_snapshot_id": revision_snapshot,
-                "target_line": target_line,
-                "base_snapshot_id": base_snapshot,
+                "landed_snapshot_id": result_commit,
+                "selected_revision_snapshot_id": revision_commit,
+                "target_line": target_branch,
+                "base_snapshot_id": base_commit,
                 "target_line_head": pre_target,
-                "line_action": line_action,
-                "current_head_contains_selected_revision": line_action == json!("already_contains_selected_patchset_revision"),
-                "snapshot_action": if line_action == json!("already_contains_selected_patchset_revision") { "selected_patchset_revision_already_contained" } else { "selected_patchset_revision" },
+                "line_action": branch_action,
+                "current_head_contains_selected_revision": branch_action == json!("already_contains_selected_patchset_revision"),
+                "snapshot_action": if branch_action == json!("already_contains_selected_patchset_revision") { "selected_patchset_revision_already_contained" } else { "selected_patchset_revision" },
             })
         } else {
             json!({
                 "blocker_class": failure,
-                "target_line": target_line,
+                "target_line": target_branch,
                 "target_line_head": pre_target,
-                "expected_base_snapshot_id": base_snapshot,
-                "selected_revision_snapshot_id": revision_snapshot,
+                "expected_base_snapshot_id": base_commit,
+                "selected_revision_snapshot_id": revision_commit,
                 "current_head_contains_selected_revision": false,
             })
         };
@@ -377,7 +377,7 @@ where
             .map(|(_, change)| self.change_ref(owner.task_index, change.change_ordinal));
         let patchset_id = self.patchset_public_id(patchset);
         Ok(json!({
-            "submission_id": self.land_id(&self.task_id(owner.task_index), record.land_ordinal),
+            "submission_id": self.finish_id(&self.task_id(owner.task_index), record.land_ordinal),
             "actor_key_index": record.actor_index_plus1.checked_sub(1),
             "repository_index": self.repository_index,
             "repo_name": self.db.repo_name().as_str(),
@@ -387,21 +387,21 @@ where
             "change_id": owner.change.map(|(_, change)| format!("C-{:02}", change.change_ordinal + 1)),
             "change_ref": change_ref,
             "patchset_id": patchset_id,
-            "base_snapshot_id": base_snapshot,
-            "revision_snapshot_id": revision_snapshot,
+            "base_snapshot_id": base_commit,
+            "revision_snapshot_id": revision_commit,
             "pre_land_target_snapshot_id": pre_target,
             "target_line_index": record.target_line_index_plus1 - 1,
             "source_kind": source_kind,
             "governance_authority": governance_authority,
-            "target_line": target_line,
+            "target_line": target_branch,
             "mode": mode,
             "status": status,
             "failure_kind": failure,
             "result": result,
             "result_json": serde_json::to_string(&result)
-                .map_err(|error| format!("failed to render derived Land result: {error}"))?,
-            "landed_snapshot_id": landed_snapshot,
-            "line_action": line_action,
+                .map_err(|error| format!("failed to render derived Finish result: {error}"))?,
+            "landed_snapshot_id": result_commit,
+            "line_action": branch_action,
             "created_at": Self::timestamp(record.submitted_at_s)?,
             "updated_at": Self::timestamp(record.updated_at_s)?,
         }))

@@ -46,8 +46,8 @@ pub fn doctor_runtime_root(repo_root: &Path) -> Result<JsonValue, String> {
             "inside_repo": false,
             "outside_repo": false,
             "equals_repo_root": false,
-            "snapshot_ignored": false,
-            "protected_from_snapshots": false,
+            "commit_ignored": false,
+            "protected_from_commits": false,
             "state": "pass",
             "recommended_action": "configure_when_server_is_enabled",
             "reasons": ["No server runtime root is configured."],
@@ -63,8 +63,8 @@ pub fn doctor_runtime_root(repo_root: &Path) -> Result<JsonValue, String> {
     let inside_repo = runtime_rel.is_some();
     let equals_repo_root = resolved_runtime == resolved_root;
     let ignored_runtime_roots = workspace_runtime_roots(&resolved_root);
-    let snapshot_ignored = ignored_runtime_roots.contains(&resolved_runtime);
-    let protected_from_snapshots = !inside_repo || snapshot_ignored;
+    let commit_ignored = ignored_runtime_roots.contains(&resolved_runtime);
+    let protected_from_commits = !inside_repo || commit_ignored;
     let (state, recommended_action, reasons, next_actions) = if equals_repo_root {
         (
             "fail",
@@ -74,7 +74,7 @@ pub fn doctor_runtime_root(repo_root: &Path) -> Result<JsonValue, String> {
                 format!(
                     "Set {RUNTIME_DATA_ENV} to a dedicated directory outside the repo checkout."
                 ),
-                "Move existing server data before creating new snapshots.".to_string(),
+                "Move existing server data before creating new commits.".to_string(),
             ],
         )
     } else if inside_repo {
@@ -82,7 +82,7 @@ pub fn doctor_runtime_root(repo_root: &Path) -> Result<JsonValue, String> {
             "warn",
             "prefer_external_runtime_root",
             vec![
-                "The configured runtime root is inside the repository checkout but is ignored by snapshot/status scans."
+                "The configured runtime root is inside the repository checkout but is ignored by commit/status scans."
                     .to_string(),
             ],
             vec![format!(
@@ -106,8 +106,8 @@ pub fn doctor_runtime_root(repo_root: &Path) -> Result<JsonValue, String> {
         "inside_repo": inside_repo,
         "outside_repo": !inside_repo,
         "equals_repo_root": equals_repo_root,
-        "snapshot_ignored": snapshot_ignored,
-        "protected_from_snapshots": protected_from_snapshots,
+        "commit_ignored": commit_ignored,
+        "protected_from_commits": protected_from_commits,
         "state": state,
         "recommended_action": recommended_action,
         "reasons": reasons,

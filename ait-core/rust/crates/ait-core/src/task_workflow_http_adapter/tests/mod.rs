@@ -9,7 +9,7 @@ use super::{
     evaluate_policy_with_task_workflow_closeout_remote,
     get_attestation_with_task_workflow_closeout_remote,
     get_change_detail_with_task_workflow_task_remote, get_change_with_task_workflow_task_remote,
-    get_land_with_task_workflow_closeout_remote, get_line_with_task_workflow_task_remote,
+    get_finish_with_task_workflow_closeout_remote, get_line_with_task_workflow_task_remote,
     get_patchset_with_task_workflow_closeout_remote, get_policy_with_task_workflow_closeout_remote,
     get_remote_snapshot_with_task_workflow_task_remote,
     get_remote_snapshots_existence_with_task_workflow_task_remote,
@@ -34,17 +34,17 @@ use super::{
     read_task_audit_with_task_workflow_task_remote, read_task_queue_with_task_workflow_task_remote,
     record_review_with_task_workflow_closeout_remote,
     request_review_with_task_workflow_closeout_remote,
-    retry_land_with_task_workflow_closeout_remote,
+    retry_finish_with_task_workflow_closeout_remote,
     run_patchset_ci_with_task_workflow_closeout_remote,
     select_patchset_with_task_workflow_closeout_remote,
-    submit_land_with_task_workflow_closeout_remote,
-    submit_task_land_with_task_workflow_closeout_remote,
+    submit_finish_with_task_workflow_closeout_remote,
+    submit_task_finish_with_task_workflow_closeout_remote,
     update_remote_line_with_task_workflow_task_remote, TaskWorkflowActionMutationReceiptsBuilder,
     TaskWorkflowAttestationReader, TaskWorkflowAttestationRemote, TaskWorkflowAttestationWriter,
-    TaskWorkflowChangeRemote, TaskWorkflowCloseoutRemote, TaskWorkflowHttpClientCloser,
-    TaskWorkflowHttpClientConfig, TaskWorkflowHttpClientInspector, TaskWorkflowHttpClientRemote,
-    TaskWorkflowHttpClientResult, TaskWorkflowHttpClientStats, TaskWorkflowLandReader,
-    TaskWorkflowLandRemote, TaskWorkflowLandRetryer, TaskWorkflowLandSubmitter,
+    TaskWorkflowChangeRemote, TaskWorkflowCloseoutRemote, TaskWorkflowFinishReader,
+    TaskWorkflowFinishRemote, TaskWorkflowFinishRetryer, TaskWorkflowFinishSubmitter,
+    TaskWorkflowHttpClientCloser, TaskWorkflowHttpClientConfig, TaskWorkflowHttpClientInspector,
+    TaskWorkflowHttpClientRemote, TaskWorkflowHttpClientResult, TaskWorkflowHttpClientStats,
     TaskWorkflowLineCloser, TaskWorkflowLineHeadUpdater, TaskWorkflowLineLister,
     TaskWorkflowLineReader, TaskWorkflowLineRemote, TaskWorkflowLineagePayloadBuilder,
     TaskWorkflowMutationReceiptBuilder, TaskWorkflowMutationReceiptRemote,
@@ -80,6 +80,47 @@ struct RecordedHttpRequest {
     body: Option<JsonValue>,
 }
 
+// These domain fixtures retain the legacy wire contract. Validate and answer
+// negotiation separately so the returned trace still counts every domain write.
+fn accept_task_workflow_request(
+    listener: &TcpListener,
+) -> (std::net::TcpStream, RecordedHttpRequest) {
+    let mut negotiated = false;
+    loop {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("accept workflow fixture request: {error}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let request = read_recorded_http_request(&mut stream);
+        if request.target != "/v1/handshake" {
+            return (stream, request);
+        }
+        assert!(!negotiated, "duplicate handshake before domain request");
+        assert_eq!(request.method, "GET");
+        assert!(request.body.is_none());
+        negotiated = true;
+        let body = json!({"ready":true,"contract_version":"ait.agent_server_protocol.v2",
+            "package_version":"1.2.3","authority_backend":"binary_v0",
+            "repository_identity":"repository_index","operational_capabilities":{
+                "contract":crate::server_operational::SERVER_OPERATIONAL_CAPABILITY_CONTRACT}})
+        .to_string();
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+    }
+}
+
 fn serve_task_workflow_json_once(
     response: JsonValue,
 ) -> (
@@ -89,11 +130,7 @@ fn serve_task_workflow_json_once(
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind fixture server");
     let addr = listener.local_addr().expect("fixture server addr");
     let handle = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().expect("accept fixture request");
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .expect("set fixture read timeout");
-        let request = read_recorded_http_request(&mut stream);
+        let (mut stream, request) = accept_task_workflow_request(&listener);
         let response_text = response.to_string();
         let http_response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -131,11 +168,8 @@ fn serve_task_workflow_timeout_then_json(
         let mut requests = Vec::new();
         let mut delayed_first_response = None;
         for attempt in 0..2 {
-            let (mut stream, _) = listener.accept().expect("accept timeout fixture request");
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .expect("set timeout fixture read timeout");
-            requests.push(read_recorded_http_request(&mut stream));
+            let (mut stream, request) = accept_task_workflow_request(&listener);
+            requests.push(request);
             let response_text = response.to_string();
             if attempt == 0 {
                 delayed_first_response = Some(thread::spawn(move || {
@@ -191,13 +225,8 @@ fn serve_task_workflow_repeated_timeouts_then_json(
         let mut requests = Vec::new();
         let mut delayed_responses = Vec::new();
         for attempt in 0..3 {
-            let (mut stream, _) = listener
-                .accept()
-                .expect("accept repeated-timeout fixture request");
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .expect("set repeated-timeout fixture read timeout");
-            requests.push(read_recorded_http_request(&mut stream));
+            let (mut stream, request) = accept_task_workflow_request(&listener);
+            requests.push(request);
             let response_text = response.to_string();
             if attempt < 2 {
                 delayed_responses.push(thread::spawn(move || {
@@ -1292,7 +1321,7 @@ struct FakePolicyRemote;
 struct FakeAttestationRemote;
 
 #[derive(Debug, Default)]
-struct FakeLandRemote;
+struct FakeFinishRemote;
 
 #[derive(Debug, Default)]
 struct FakeRemoteTaskCloserPort;
@@ -1621,7 +1650,7 @@ impl TaskWorkflowPolicyWaiverCreator for FakeCloseoutRemote {
     }
 }
 
-impl TaskWorkflowLandSubmitter for FakeCloseoutRemote {
+impl TaskWorkflowFinishSubmitter for FakeCloseoutRemote {
     fn submit_land(
         &mut self,
         change_id: &str,
@@ -1641,7 +1670,7 @@ impl TaskWorkflowLandSubmitter for FakeCloseoutRemote {
     }
 }
 
-impl TaskWorkflowLandReader for FakeCloseoutRemote {
+impl TaskWorkflowFinishReader for FakeCloseoutRemote {
     fn get_land(
         &mut self,
         submission_id: &str,
@@ -1655,7 +1684,7 @@ impl TaskWorkflowLandReader for FakeCloseoutRemote {
     }
 }
 
-impl TaskWorkflowLandRetryer for FakeCloseoutRemote {
+impl TaskWorkflowFinishRetryer for FakeCloseoutRemote {
     fn retry_land(
         &mut self,
         submission_id: &str,
@@ -2105,13 +2134,13 @@ struct FakePolicyReaderPort;
 struct FakePolicyWaiverCreatorPort;
 
 #[derive(Debug, Default)]
-struct FakeLandSubmitterPort;
+struct FakeFinishSubmitterPort;
 
 #[derive(Debug, Default)]
-struct FakeLandReaderPort;
+struct FakeFinishReaderPort;
 
 #[derive(Debug, Default)]
-struct FakeLandRetryerPort;
+struct FakeFinishRetryerPort;
 
 impl TaskWorkflowAttestationWriter for FakeAttestationRemote {
     fn put_attestation(
@@ -2247,7 +2276,7 @@ impl TaskWorkflowPolicyWaiverCreator for FakePolicyWaiverCreatorPort {
     }
 }
 
-impl TaskWorkflowLandSubmitter for FakeLandRemote {
+impl TaskWorkflowFinishSubmitter for FakeFinishRemote {
     fn submit_land(
         &mut self,
         change_id: &str,
@@ -2267,7 +2296,7 @@ impl TaskWorkflowLandSubmitter for FakeLandRemote {
     }
 }
 
-impl TaskWorkflowLandReader for FakeLandRemote {
+impl TaskWorkflowFinishReader for FakeFinishRemote {
     fn get_land(
         &mut self,
         submission_id: &str,
@@ -2281,7 +2310,7 @@ impl TaskWorkflowLandReader for FakeLandRemote {
     }
 }
 
-impl TaskWorkflowLandRetryer for FakeLandRemote {
+impl TaskWorkflowFinishRetryer for FakeFinishRemote {
     fn retry_land(
         &mut self,
         submission_id: &str,
@@ -2297,7 +2326,7 @@ impl TaskWorkflowLandRetryer for FakeLandRemote {
     }
 }
 
-impl TaskWorkflowLandSubmitter for FakeLandSubmitterPort {
+impl TaskWorkflowFinishSubmitter for FakeFinishSubmitterPort {
     fn submit_land(
         &mut self,
         change_id: &str,
@@ -2317,7 +2346,7 @@ impl TaskWorkflowLandSubmitter for FakeLandSubmitterPort {
     }
 }
 
-impl TaskWorkflowLandReader for FakeLandReaderPort {
+impl TaskWorkflowFinishReader for FakeFinishReaderPort {
     fn get_land(
         &mut self,
         submission_id: &str,
@@ -2331,7 +2360,7 @@ impl TaskWorkflowLandReader for FakeLandReaderPort {
     }
 }
 
-impl TaskWorkflowLandRetryer for FakeLandRetryerPort {
+impl TaskWorkflowFinishRetryer for FakeFinishRetryerPort {
     fn retry_land(
         &mut self,
         submission_id: &str,
@@ -2498,19 +2527,19 @@ impl TaskWorkflowReviewLister for FakeReviewListerPort {
 }
 
 mod attestation;
+mod branch;
 mod change;
 mod client;
 mod closeout;
+mod commit;
+mod finish;
 mod history_promotion;
-mod land;
-mod line;
 mod mutation_receipts;
 mod patchset;
 mod policy;
 mod queue;
 mod repository;
 mod review;
-mod snapshot;
 mod task;
 
 fn expected_actor_body(mut body: JsonValue) -> JsonValue {

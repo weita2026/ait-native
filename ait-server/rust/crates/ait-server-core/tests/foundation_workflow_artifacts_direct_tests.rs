@@ -1,5 +1,5 @@
 use ait_server_core::foundation::workflow_artifacts::{
-    attestation_id_for_patchset, land_submission_id_for_change, release_artifact_media_type,
+    attestation_id_for_patchset, finish_submission_id_for_change, release_artifact_media_type,
     release_formula_payload, review_summary_from_rows, sanitize_release_artifact_path,
     validate_release_artifact_pack, workflow_artifacts_json, ReleaseArtifactPackValidation,
     RELEASE_ARTIFACT_PACK_FORMAT_V1, RELEASE_ARTIFACT_PACK_MANIFEST_ENTRY,
@@ -529,10 +529,10 @@ fn policy_review_and_id_helpers_fail_closed_and_keep_compat_shapes() {
         "AT-RSEP-1"
     );
     assert_eq!(
-        land_submission_id_for_change(" RSEC-1 ", 2).unwrap(),
+        finish_submission_id_for_change(" RSEC-1 ", 2).unwrap(),
         "LAND-RSEC-1-0003"
     );
-    assert!(land_submission_id_for_change("RSEC-1", -1).is_err());
+    assert!(finish_submission_id_for_change("RSEC-1", -1).is_err());
 }
 
 #[test]

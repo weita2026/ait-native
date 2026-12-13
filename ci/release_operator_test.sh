@@ -1575,6 +1575,41 @@ const bomConfigFile = path.join(scope, 'bom-endpoints.json'); json(bomConfigFile
 run(operator, ['validate-config', '--config', bomConfigFile]);
 bomConfig.component_versions = { 'ait-core': '1.2.2' }; json(bomConfigFile, bomConfig);
 run(operator, ['validate-config', '--config', bomConfigFile], 1);
+// Both consumers enforce the same stable and RC coordinator cutover.
+const stableEndpoint = read(endpointFile);
+const rcEndpoint = read(path.join(temporary, 'endpoint-config.json'));
+const rcAuthority = read(path.join(temporary, 'pre-tag-candidate/ait-release.endpoints.authority.json'));
+for (const [version, priorVersion, legacyAccepted] of [
+  ['1.2.1', '1.2.0', true],
+  ['1.2.2', '1.2.1', false],
+  ['1.2.2-rc.2', '1.2.2-rc.1', false],
+  ['1.2.3', '1.2.2', false],
+  ['1.2.3-rc.2', '1.2.3-rc.1', false],
+]) {
+  const rc = version.includes('-rc.');
+  for (const [command, template] of [
+    ['validate-candidate-config', rc ? rcAuthority : authority],
+    ['validate-config', rc ? rcEndpoint : stableEndpoint],
+  ]) {
+    const config = structuredClone(template);
+    Object.assign(config.release, { version, tag: `v${version}`, python_version: version.replace('-rc.', 'rc') });
+    config.endpoints.oci.immutable_tag = version;
+    if (config.pre_tag_qualification) config.pre_tag_qualification.clean_host_rows = 32;
+    if (config.prior_release) config.prior_release = { version: priorVersion, python_version: priorVersion.replace('-rc.', 'rc') };
+    const configPath = path.join(scope, `${command}-${version}.json`);
+    const args = [command, '--config', configPath];
+    json(configPath, config);
+    run(operator, args);
+    const { coordinator_commit } = config.release;
+    delete config.release.coordinator_commit;
+    config.release.coordinator_snapshot = coordinator_commit.replace(/^CMT-/, 'SNP-');
+    json(configPath, config);
+    const rejected = spawnSync(operator, args, { encoding: 'utf8' });
+    assert.equal(rejected.status, legacyAccepted ? 0 : 65, rejected.stderr);
+    if (!legacyAccepted) assert.match(rejected.stderr, /invalid or conflicting coordinator identity/);
+  }
+}
+
 SCOPED_OPERATOR_TEST
 
 printf 'release operator contract: pass\n'

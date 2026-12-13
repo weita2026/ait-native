@@ -1,7 +1,7 @@
 //! A mapped Task needs positive Remote ownership evidence. Its incoming Local
 //! checkpoints are not a claim that every checkpoint was previously published.
 use super::*;
-use ait_core::land_json::LandJson;
+use ait_core::finish_json::FinishJson;
 use ait_core::plan_http_client::PlanHttpClientError;
 
 pub(super) fn unlanded_mapping(
@@ -16,7 +16,8 @@ pub(super) fn unlanded_mapping(
     {
         return Err("Mapped side Task readback has a different origin".into());
     }
-    let receipt = LandJson::stateless().task_successful_receipt(task, task_id, Some(repository))?;
+    let receipt =
+        FinishJson::stateless().task_successful_receipt(task, task_id, Some(repository))?;
     Ok(receipt.is_none()
         && task["status"].as_str() == Some("active")
         && task.get("current_patchset_id") == Some(&JsonValue::Null))
@@ -42,18 +43,37 @@ fn canonical_change(reference: &str, task: &str) -> bool {
     })
 }
 
-/// Only the existing native missing-Snapshot response denotes absent incoming
+/// Only the declared legacy/canonical missing-Commit replies denote absent incoming
 /// content. A missing route/Repository, permission error or transport failure
-/// never supplies authority and cannot be silently treated as a new Snapshot.
-pub(super) fn missing_snapshot(
+/// never supplies authority and cannot be silently treated as a new Commit.
+pub(super) fn missing_commit(
     error: &PlanHttpClientError,
     repo_name: &str,
     repository: u32,
     id: &str,
 ) -> bool {
-    matches!(error, PlanHttpClientError::RemoteResponse { method, status: 404, detail, .. }
-        if method == "GET" && (detail == &format!("Unknown snapshot {id} for repository {repo_name}")
-            || detail == &format!("Unknown snapshot {id} for repository {repository}")))
+    let PlanHttpClientError::RemoteResponse {
+        method,
+        status: 404,
+        detail,
+        ..
+    } = error
+    else {
+        return false;
+    };
+    if method != "GET" {
+        return false;
+    }
+    let Ok(native) = crate::commit_identity::native_commit_id(id) else {
+        return false;
+    };
+    let public = crate::commit_identity::public_commit_id(&native);
+    let repository = repository.to_string();
+    [repo_name, repository.as_str()].iter().any(|repo| {
+        detail == &format!("Unknown snapshot {native} for repository {repo}")
+            || detail == &format!("Unknown Commit {native} for repository {repo}")
+            || detail == &format!("Unknown Commit {public} for repository {repo}")
+    })
 }
 
 fn verify_published_task(
@@ -93,7 +113,7 @@ pub(super) fn verify_published_source_authority(
         let task = required_string_field(entry, "local_task_id")?;
         let anchors = originals
             .get(&task)
-            .ok_or("Published Task has no original Snapshot authority; keep publication held")?;
+            .ok_or("Published Task has no original Commit authority; keep publication held")?;
         verify_published_task(&mut client, &repo_name, repository, &mapped)?;
         if anchors.is_empty() {
             if intermediate_noop(entry, entries.get(position + 1)) {
@@ -102,7 +122,7 @@ pub(super) fn verify_published_source_authority(
                 continue;
             }
             return Err(
-                "Published Task has no original Snapshot authority; keep publication held".into(),
+                "Published Task has no original Commit authority; keep publication held".into(),
             );
         }
         let changes = repo
@@ -134,7 +154,7 @@ pub(super) fn verify_published_source_authority(
         for (id, owner) in anchors {
             let value = match client.get_remote_snapshot(&repo_name, id, false, None) {
                 Ok(value) => value,
-                Err(error) if missing_snapshot(&error, &repo_name, repository, id) => continue,
+                Err(error) if missing_commit(&error, &repo_name, repository, id) => continue,
                 Err(error) => {
                     return Err(format!(
                         "Established origin source authority is unavailable: {error}"
@@ -149,7 +169,7 @@ pub(super) fn verify_published_source_authority(
             }
             let remote_owner = row
                 .get("workflow_owner")
-                .ok_or("Remote Snapshot lacks its typed owner projection")?;
+                .ok_or("Remote Commit lacks its typed owner projection")?;
             if !remote_owner.is_null()
                 && (remote_owner["task_id"].as_str() != Some(mapped.as_str())
                     || remote_owner
@@ -158,30 +178,28 @@ pub(super) fn verify_published_source_authority(
             {
                 return Err("Selected origin conflicts with the original publication authority; do not retarget existing mappings".into());
             }
-            let original = snapshot_by_id_with_snapshot_store(&snapshots, id)?
-                .ok_or("Original publication Snapshot is unavailable")?;
+            let original = commit_by_id_with_commit_store(&snapshots, id)?
+                .ok_or("Original publication Commit is unavailable")?;
             let parents = row["parent_snapshot_ids"]
                 .as_array()
-                .ok_or("Origin Snapshot lacks immutable ordered parents")?
+                .ok_or("Origin Commit lacks immutable ordered parents")?
                 .iter()
                 .map(|id| {
                     id.as_str()
                         .map(str::to_string)
-                        .ok_or("Origin Snapshot has an invalid parent")
+                        .ok_or("Origin Commit has an invalid parent")
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             if row["manifest_hash"].as_str() != Some(original.manifest_hash.as_str())
                 || row["line_name"].as_str() != Some(original.line_name.as_str())
                 || parents != original.parent_snapshot_ids
-                || snapshot_seconds(
+                || commit_seconds(
                     row["created_at"]
                         .as_str()
-                        .ok_or("Origin Snapshot lacks its immutable creation time")?,
-                )? != snapshot_seconds(&original.created_at)?
+                        .ok_or("Origin Commit lacks its immutable creation time")?,
+                )? != commit_seconds(&original.created_at)?
             {
-                return Err(
-                    "Selected origin conflicts with immutable original Snapshot data".into(),
-                );
+                return Err("Selected origin conflicts with immutable original Commit data".into());
             }
             // Existing content may still await its first workflow binding.
             // Server preflight validates that incoming claim. It is never a
@@ -191,16 +209,16 @@ pub(super) fn verify_published_source_authority(
             }
             let remote_change = remote_owner
                 .get("change_ref")
-                .ok_or("Original Remote Snapshot lacks exact Change ownership")?;
+                .ok_or("Original Remote Commit lacks exact Change ownership")?;
             if owner.change_id.is_empty() {
                 if !remote_change.is_null() {
-                    return Err("Published Task-only Snapshot has another Change owner".into());
+                    return Err("Published Task-only Commit has another Change owner".into());
                 }
             } else {
                 let reference = remote_change
                     .as_str()
                     .filter(|id| canonical_change(id, &mapped))
-                    .ok_or("Published Snapshot lacks its exact Remote Change owner")?;
+                    .ok_or("Published Commit lacks its exact Remote Change owner")?;
                 let change = changes
                     .iter()
                     .find(|change| change["change_id"].as_str() == Some(owner.change_id.as_str()))

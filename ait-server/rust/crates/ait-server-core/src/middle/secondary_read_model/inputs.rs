@@ -45,7 +45,7 @@ pub struct ReviewerInboxInput {
     pub attestations: Vec<JsonMap<String, JsonValue>>,
     pub policy_decisions: Vec<JsonMap<String, JsonValue>>,
     pub refs: Vec<JsonMap<String, JsonValue>>,
-    pub land_requests: Vec<JsonMap<String, JsonValue>>,
+    pub finish_requests: Vec<JsonMap<String, JsonValue>>,
 }
 
 impl ReviewerInboxInput {
@@ -69,7 +69,7 @@ impl ReviewerInboxInput {
             attestations: rows.take("attestations"),
             policy_decisions: rows.take("policy_decisions"),
             refs: rows.take("refs"),
-            land_requests: rows.take("land_requests"),
+            finish_requests: rows.take("land_requests"),
         })
     }
 }

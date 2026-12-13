@@ -490,7 +490,7 @@ fn diff_snapshot_manifests_py(
     let new_payload = parse_json_value(new_files, "new_files")?;
     render_json_dict(
         py,
-        diff_snapshot_manifests(&old_payload, &new_payload, old_snapshot_id, new_snapshot_id)
+        diff_commit_manifests(&old_payload, &new_payload, old_snapshot_id, new_snapshot_id)
             .map_err(PyValueError::new_err)?,
     )
 }
@@ -516,14 +516,14 @@ fn snapshot_diff_from_manifests_py(
     let blob_bytes = parse_blob_bytes_map(blob_bytes_by_id)?;
     render_json_dict(
         py,
-        snapshot_diff_from_manifests(
+        commit_diff_from_manifests(
             &old_payload,
             &new_payload,
             &blob_bytes,
             old_snapshot_id,
             new_snapshot_id,
             include_text,
-            max_bytes.unwrap_or(DEFAULT_SNAPSHOT_DIFF_MAX_BYTES),
+            max_bytes.unwrap_or(DEFAULT_COMMIT_DIFF_MAX_BYTES),
         )
         .map_err(PyValueError::new_err)?,
     )

@@ -209,8 +209,8 @@ pub(super) fn run_command_adapter(
         },
         "phase_durations_seconds": {
             "checks": checks_duration_seconds,
-            "snapshot_materialization": config.snapshot_materialization_duration_seconds.clone(),
-            "snapshot_materialization_phases": config.snapshot_materialization_phase_durations.clone(),
+            "snapshot_materialization": config.commit_materialization_duration_seconds.clone(),
+            "snapshot_materialization_phases": config.commit_materialization_phase_durations.clone(),
             "discovery_build": JsonValue::Null,
             "command_discovery": discovery_duration_seconds,
             "test_shards": test_shards_duration_seconds,

@@ -8,8 +8,10 @@ use ait_core::binary_db_generation::{
     snapshot_binary_db_authority_fingerprint, BinaryDbGenerationActivationOptions,
     CaptureBinaryDbGenerationOptions,
 };
+use ait_core::branch_store::BranchStore;
+use ait_core::commit_dag::topological_commit_order;
+use ait_core::commit_store::normalize_commit_parent_set;
 use ait_core::json_support::{json, JsonValue};
-use ait_core::line_store::LineStore;
 use ait_core::plan_http_client::{PlanHttpClientConfig, PlanHttpClientManager};
 use ait_core::remote_store::{ConfigRemoteStore, RemoteRecord, RemoteStore};
 use ait_core::remote_sync_local_store::{
@@ -17,8 +19,6 @@ use ait_core::remote_sync_local_store::{
 };
 use ait_core::repository_pack_json::ZstdImportManifestPayload;
 use ait_core::server_operational::RepositoryIndex;
-use ait_core::snapshot_dag::topological_snapshot_order;
-use ait_core::snapshot_store::normalize_snapshot_parent_set;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::env;
 use std::fs;
@@ -232,8 +232,8 @@ fn collect_reachable_ancestry_with<F>(
 where
     F: FnMut(&str, &str) -> Result<ZstdImportManifestPayload, String>,
 {
-    let limits = ait_core::snapshot_dag::SnapshotDagLimits::default();
-    let head_parents = recovery_manifest_parent_snapshot_ids(&head.manifest)?;
+    let limits = ait_core::commit_dag::CommitDagLimits::default();
+    let head_parents = recovery_manifest_parent_commit_ids(&head.manifest)?;
     let mut pending = VecDeque::new();
     let mut discovered = BTreeSet::from([head.snapshot_id.clone()]);
     let mut parent_map = BTreeMap::from([(head.snapshot_id.clone(), head_parents.clone())]);
@@ -246,19 +246,19 @@ where
     while let Some((snapshot_id, depth)) = pending.pop_front() {
         if depth > limits.max_depth {
             return Err(format!(
-                "remote recovery Snapshot DAG exceeded max_depth {} at {snapshot_id}",
+                "remote recovery Commit DAG exceeded max_depth {} at {snapshot_id}",
                 limits.max_depth
             ));
         }
         if manifests.len() >= limits.max_results {
             return Err(format!(
-                "remote recovery Snapshot DAG exceeded max_results {} at {snapshot_id}",
+                "remote recovery Commit DAG exceeded max_results {} at {snapshot_id}",
                 limits.max_results
             ));
         }
         let manifest = fetch_manifest(repo_name, &snapshot_id)?;
         verify_remote_manifest(&manifest, repo_name, &snapshot_id)?;
-        let parents = recovery_manifest_parent_snapshot_ids(&manifest)?;
+        let parents = recovery_manifest_parent_commit_ids(&manifest)?;
         for parent in &parents {
             if discovered.insert(parent.clone()) {
                 pending.push_back((parent.clone(), depth.saturating_add(1)));
@@ -267,7 +267,7 @@ where
         parent_map.insert(snapshot_id.clone(), parents);
         manifests.insert(snapshot_id, manifest);
     }
-    let order = topological_snapshot_order(&parent_map, &BTreeSet::new()).map_err(|error| {
+    let order = topological_commit_order(&parent_map, &BTreeSet::new()).map_err(|error| {
         if error.contains("Cycle detected") {
             format!("remote snapshot ancestry contains a cycle: {error}")
         } else {
@@ -279,7 +279,7 @@ where
         .map(|snapshot_id| {
             manifests
                 .remove(&snapshot_id)
-                .ok_or_else(|| format!("remote recovery Snapshot DAG lost manifest {snapshot_id}"))
+                .ok_or_else(|| format!("remote recovery Commit DAG lost manifest {snapshot_id}"))
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(RecoveryAncestry {
@@ -287,7 +287,7 @@ where
     })
 }
 
-fn recovery_manifest_parent_snapshot_ids(
+fn recovery_manifest_parent_commit_ids(
     manifest: &ZstdImportManifestPayload,
 ) -> Result<Vec<String>, String> {
     let snapshot = manifest.snapshots.first().ok_or_else(|| {
@@ -296,7 +296,7 @@ fn recovery_manifest_parent_snapshot_ids(
             manifest.snapshot_id
         )
     })?;
-    normalize_snapshot_parent_set(
+    normalize_commit_parent_set(
         Some(&snapshot.snapshot_id),
         Some(snapshot.parent_snapshot_ids.clone()),
         snapshot.primary_parent_snapshot_id.clone(),
@@ -318,7 +318,7 @@ pub fn recover_remote_head(
     let remote_line = client
         .get_line(&repo_name, RECOVERY_LINE_NAME)
         .map_err(|error| format!("failed to read remote line {RECOVERY_LINE_NAME:?}: {error}"))?;
-    verify_remote_line(&remote_line, &repo_name, RECOVERY_LINE_NAME)?;
+    verify_remote_branch(&remote_line, &repo_name, RECOVERY_LINE_NAME)?;
     let snapshot_id = required_text(&remote_line, "head_snapshot_id")?;
     let manifest = client
         .get_remote_zstd_import_manifest(&repo_name, &snapshot_id)
@@ -458,7 +458,7 @@ fn apply_remote_head_recovery(
                     imported.snapshot_id, manifest.snapshot_id
                 ));
             }
-            verify_staged_snapshot_history(&staging_repo, &manifest.snapshot_id, manifest)?;
+            verify_staged_commit_history(&staging_repo, &manifest.snapshot_id, manifest)?;
             downloaded_object_packs =
                 downloaded_object_packs.saturating_add(imported.downloaded_object_packs);
             downloaded_tree_packs =
@@ -525,7 +525,7 @@ fn apply_remote_head_recovery(
     }))
 }
 
-fn verify_staged_snapshot_history(
+fn verify_staged_commit_history(
     repo: &RepoRuntime,
     snapshot_id: &str,
     manifest: &ZstdImportManifestPayload,
@@ -539,7 +539,7 @@ fn verify_staged_snapshot_history(
         .get_snapshot_view(&read, snapshot_id)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("staging snapshot {snapshot_id} is missing after import"))?;
-    let source_parents = recovery_manifest_parent_snapshot_ids(manifest)?;
+    let source_parents = recovery_manifest_parent_commit_ids(manifest)?;
     if snapshot.parent_snapshot_ids != source_parents {
         return Err(format!(
             "staging snapshot {snapshot_id} retained parents {:?}, expected {:?}",
@@ -687,7 +687,7 @@ fn recovery_http_config(
     }
 }
 
-fn verify_remote_line(
+fn verify_remote_branch(
     line: &JsonValue,
     expected_repo_name: &str,
     expected_line_name: &str,
@@ -972,9 +972,9 @@ mod tests {
             "line_name": "main",
             "head_snapshot_id": "SNP-1",
         });
-        assert!(verify_remote_line(&line, "ait-core", "main").is_ok());
-        assert!(verify_remote_line(&line, "other", "main").is_err());
-        assert!(verify_remote_line(&line, "ait-core", "feature").is_err());
+        assert!(verify_remote_branch(&line, "ait-core", "main").is_ok());
+        assert!(verify_remote_branch(&line, "other", "main").is_err());
+        assert!(verify_remote_branch(&line, "ait-core", "feature").is_err());
     }
 
     #[test]

@@ -25,8 +25,7 @@ fn native_acceptance_without_packet_never_uses_summary_or_reconstructs_a_job() {
         let handle = std::thread::spawn(move || {
             let mut reads = Vec::new();
             for _ in 0..2 {
-                let request = server
-                    .recv_timeout(Duration::from_secs(5))
+                let request = crate::test_http::recv_timeout(&server, Duration::from_secs(5))
                     .unwrap()
                     .unwrap();
                 assert_eq!(request.method().as_str(), "GET");

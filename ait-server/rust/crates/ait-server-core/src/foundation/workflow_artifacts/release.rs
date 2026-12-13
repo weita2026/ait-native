@@ -237,10 +237,10 @@ fn release_artifact_pack_content(
 
 pub fn release_row(row: &JsonMap<String, JsonValue>) -> Result<JsonMap<String, JsonValue>, String> {
     let mut out = row.clone();
-    let line = out
+    let branch = out
         .remove("line_name")
         .ok_or_else(|| "Release row is missing `line_name`.".to_string())?;
-    out.insert("line".to_string(), line);
+    out.insert("line".to_string(), branch);
 
     let mut package = JsonMap::new();
     package.insert(

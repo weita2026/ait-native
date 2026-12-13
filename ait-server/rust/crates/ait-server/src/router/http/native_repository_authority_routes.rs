@@ -33,75 +33,76 @@ fn parse_json_body_with_limit<T: DeserializeOwned>(
         .map_err(|error| ApiError::bad_request(format!("{context} must be valid JSON: {error}")))
 }
 
-fn parse_line_name(line_tail: &str) -> Result<String, ApiError> {
-    let line_name = line_tail.trim_matches('/');
-    if line_name.is_empty() {
-        return Err(ApiError::bad_request("line_name path segment is required."));
-    }
-    Ok(line_name.to_string())
-}
-
-fn parse_close_line_name(line_tail: &str) -> Result<String, ApiError> {
-    let line_name = line_tail
-        .strip_suffix(":close")
-        .ok_or_else(|| ApiError::not_found("unknown Line route"))?;
-    parse_line_name(line_name)
-}
-
-fn parse_snapshot_tail(snapshot_tail: &str) -> Result<String, ApiError> {
-    let snapshot_id = snapshot_tail.trim_matches('/');
-    if snapshot_id.is_empty() {
+fn parse_branch_name(branch_tail: &str) -> Result<String, ApiError> {
+    let branch_name = branch_tail.trim_matches('/');
+    if branch_name.is_empty() {
         return Err(ApiError::bad_request(
-            "snapshot_id path segment is required.",
+            "Branch name path segment is required.",
         ));
     }
-    Ok(snapshot_id.to_string())
+    Ok(branch_name.to_string())
 }
 
-pub(super) async fn native_list_repository_lines(
+fn parse_close_branch_name(branch_tail: &str) -> Result<String, ApiError> {
+    let branch_name = branch_tail
+        .strip_suffix(":close")
+        .ok_or_else(|| ApiError::not_found("unknown Branch route"))?;
+    parse_branch_name(branch_name)
+}
+
+fn parse_commit_tail(commit_tail: &str) -> Result<String, ApiError> {
+    let commit_id = commit_tail.trim_matches('/');
+    if commit_id.is_empty() {
+        return Err(ApiError::bad_request("Commit ID path segment is required."));
+    }
+    Ok(commit_id.to_string())
+}
+
+pub(super) async fn native_list_repository_branches(
     State(state): State<ServerState>,
     Path(repository_index): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let service = state.repository_service.clone();
-    let payload = run_repository_call(move || service.list_lines(&repository_index)).await?;
+    let payload = run_repository_call(move || service.list_branches(&repository_index)).await?;
     Ok(ok_json(payload))
 }
 
-pub(super) async fn native_get_repository_line(
+pub(super) async fn native_get_repository_branch(
     State(state): State<ServerState>,
-    Path((repository_index, line_tail)): Path<(String, String)>,
+    Path((repository_index, branch_tail)): Path<(String, String)>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let line_name = parse_line_name(&line_tail)?;
+    let branch_name = parse_branch_name(&branch_tail)?;
     let service = state.repository_service.clone();
     let payload =
-        run_repository_call(move || service.get_line(&repository_index, &line_name)).await?;
+        run_repository_call(move || service.get_branch(&repository_index, &branch_name)).await?;
     Ok(ok_json(payload))
 }
 
-pub(super) async fn native_put_repository_line(
+pub(super) async fn native_put_repository_branch(
     State(state): State<ServerState>,
-    Path((repository_index, line_tail)): Path<(String, String)>,
+    Path((repository_index, branch_tail)): Path<(String, String)>,
     body: Bytes,
 ) -> Result<impl IntoResponse, ApiError> {
-    let line_name = parse_line_name(&line_tail)?;
-    let request = parse_json_body::<LineUpdateRequest>(&body, "Line update payload")?;
+    let branch_name = parse_branch_name(&branch_tail)?;
+    let request = parse_json_body::<BranchUpdateRequest>(&body, "Branch update payload")?;
     let service = state.repository_service.clone();
-    let payload =
-        run_repository_call(move || service.update_line(&repository_index, &line_name, request))
-            .await?;
+    let payload = run_repository_call(move || {
+        service.update_branch(&repository_index, &branch_name, request)
+    })
+    .await?;
     Ok(ok_json(payload))
 }
 
-pub(super) async fn native_post_repository_line(
+pub(super) async fn native_post_repository_branch(
     State(state): State<ServerState>,
-    Path((repository_index, line_tail)): Path<(String, String)>,
+    Path((repository_index, branch_tail)): Path<(String, String)>,
     body: Bytes,
 ) -> Result<impl IntoResponse, ApiError> {
-    let line_name = parse_close_line_name(&line_tail)?;
-    let request = parse_json_body::<LineCloseRequest>(&body, "Line close payload")?;
+    let branch_name = parse_close_branch_name(&branch_tail)?;
+    let request = parse_json_body::<BranchCloseRequest>(&body, "Branch close payload")?;
     let service = state.repository_service.clone();
     let payload =
-        run_repository_call(move || service.close_line(&repository_index, &line_name, request))
+        run_repository_call(move || service.close_branch(&repository_index, &branch_name, request))
             .await?;
     Ok(ok_json(payload))
 }
@@ -224,11 +225,13 @@ pub(super) async fn native_repository_authority_zstd_bulk_commit(
 
 pub(super) async fn native_repository_authority_get_zstd_import_manifest(
     State(state): State<ServerState>,
-    Path((repository_index, snapshot_id)): Path<(String, String)>,
+    Path((repository_index, commit_id)): Path<(String, String)>,
+    vocabulary: Option<axum::Extension<vcs_vocabulary::Vocabulary>>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let commit_id = vcs_vocabulary::request_commit_id(&commit_id, vocabulary)?;
     let runtime = state.runtime_service.clone();
     let result = task::spawn_blocking(move || {
-        runtime.get_repository_zstd_import_manifest(&repository_index, &snapshot_id)
+        runtime.get_repository_zstd_import_manifest(&repository_index, &commit_id)
     })
     .await
     .map_err(|error| {
@@ -479,25 +482,26 @@ async fn stream_zstd_bulk_pack_upload(
     .await
 }
 
-pub(super) async fn native_get_snapshot_tail(
+pub(super) async fn native_get_commit_tail(
     State(state): State<ServerState>,
-    Path((repository_index, snapshot_tail)): Path<(String, String)>,
-    Query(query): Query<SnapshotExportQuery>,
+    Path((repository_index, commit_tail)): Path<(String, String)>,
+    Query(query): Query<CommitExportQuery>,
+    vocabulary: Option<axum::Extension<vcs_vocabulary::Vocabulary>>,
 ) -> Result<Response, ApiError> {
     let service = state.repository_service.clone();
-    let snapshot_id = parse_snapshot_tail(&snapshot_tail)?;
-    let owner_snapshot_id = snapshot_id.clone();
+    let commit_id =
+        vcs_vocabulary::request_commit_id(&parse_commit_tail(&commit_tail)?, vocabulary)?;
+    let owner_commit_id = commit_id.clone();
     let owner_repository_index = parse_canonical_index(&repository_index, "repository_index")?;
     let operational = state.operational_binary.clone();
-    let payload = run_repository_call(move || {
-        service.export_snapshot(&repository_index, &snapshot_id, query)
-    })
-    .await?;
+    let payload =
+        run_repository_call(move || service.export_commit(&repository_index, &commit_id, query))
+            .await?;
     let owner = task::spawn_blocking(move || {
-        operational.snapshot_workflow_owner(owner_repository_index, &owner_snapshot_id)
+        operational.commit_workflow_owner(owner_repository_index, &owner_commit_id)
     })
     .await
-    .map_err(|error| ApiError::internal(format!("Snapshot owner read worker failed: {error}")))?
+    .map_err(|error| ApiError::internal(format!("Commit owner read worker failed: {error}")))?
     .map_err(|error| ApiError::internal(error.to_string()))?;
     let mut payload = payload;
     payload["workflow_owner"] = owner;
@@ -510,19 +514,19 @@ mod request_bounds_tests {
 
     #[test]
     fn repository_control_decode_keeps_defaults_and_the_bulk_transport_budget() {
-        let normal: LineUpdateRequest =
-            parse_json_body(br#"{"head_snapshot_id":null}"#, "Line update payload").unwrap();
-        assert!(normal.head_snapshot_id.is_none());
-        assert!(normal.expected_head_snapshot_id.is_none());
-        assert!(parse_json_body::<LineUpdateRequest>(
+        let normal: BranchUpdateRequest =
+            parse_json_body(br#"{"head_snapshot_id":null}"#, "Branch update payload").unwrap();
+        assert!(normal.head_commit_id.is_none());
+        assert!(normal.expected_head_commit_id.is_none());
+        assert!(parse_json_body::<BranchUpdateRequest>(
             br#"{"head_snapshot_id":3}"#,
-            "Line update payload"
+            "Branch update payload"
         )
         .is_err());
         let large = serde_json::to_vec(&json!({"head_snapshot_id":"x".repeat(
             ait_server_core::foundation::request_json::CONTROL_JSON_MAX_BYTES)}))
         .unwrap();
-        assert!(parse_json_body::<LineUpdateRequest>(&large, "Line update payload").is_err());
+        assert!(parse_json_body::<BranchUpdateRequest>(&large, "Branch update payload").is_err());
         // The same valid JSON remains accepted under the pre-existing bulk
         // transport ceiling; archive/pack compatibility is not narrowed.
         let bulk: JsonValue = parse_json_body_with_limit(

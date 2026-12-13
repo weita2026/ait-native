@@ -29,12 +29,12 @@ async fn native_review_actor_identity_survives_http_and_stored_readback() {
         let line_index = existing
             .map(|(index, _)| index)
             .unwrap_or_else(|| lines.create_line("main", 0, 1).unwrap());
-        let snapshots =
+        let commits =
             ServerBinaryDbSnapshotStore::<_, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(db.clone());
         let base = "SNP-0000000000A1";
         let revision = "SNP-0000000000A2";
-        let append_snapshot = |id, parent, line_index, line_name: &str| {
-            snapshots
+        let append_snapshot = |id, parent, line_index, branch_name: &str| {
+            commits
                 .append_snapshot(
                     id,
                     ServerBinarySnapshotRecord {
@@ -54,7 +54,7 @@ async fn native_review_actor_identity_survives_http_and_stored_readback() {
                         created_at_s: 1,
                     },
                     &ServerBinarySnapshotPayload {
-                        line_name: line_name.to_string(),
+                        line_name: branch_name.to_string(),
                         message: Some("Reviewer fixture".to_string()),
                     },
                 )

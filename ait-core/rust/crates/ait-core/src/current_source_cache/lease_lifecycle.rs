@@ -127,7 +127,27 @@ pub(super) fn pid_is_live(pid: Option<i32>) -> bool {
                 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::Foundation::{ERROR_INVALID_PARAMETER, WAIT_OBJECT_0};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+        };
+
+        // SAFETY: Only request permission to wait, with no handle inheritance.
+        let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid as u32) };
+        if raw.is_null() {
+            // An inaccessible owner is not evidence of an expired lease.
+            return std::io::Error::last_os_error().raw_os_error()
+                != Some(ERROR_INVALID_PARAMETER as i32);
+        }
+        // SAFETY: OpenProcess returned a new, uniquely owned non-null handle.
+        let owner = unsafe { OwnedHandle::from_raw_handle(raw) };
+        // SAFETY: The process handle remains open for this nonblocking poll.
+        unsafe { WaitForSingleObject(owner.as_raw_handle(), 0) != WAIT_OBJECT_0 }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         pid == std::process::id() as i32
     }

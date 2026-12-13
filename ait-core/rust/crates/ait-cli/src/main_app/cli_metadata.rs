@@ -168,17 +168,7 @@ pub(crate) fn parser() -> clap::Command {
 }
 
 pub(crate) fn canonical_path(path: &[String]) -> Vec<String> {
-    let mut path = path.to_vec();
-    if path.first().is_some_and(|segment| segment == "snapshot") {
-        path[0] = "commit".into();
-        if path.get(1).is_some_and(|segment| segment == "create") {
-            path.remove(1);
-        }
-    }
-    if path.first().is_some_and(|segment| segment == "line") {
-        path[0] = "branch".into();
-    }
-    path
+    path.to_vec()
 }
 
 pub(crate) fn canonical_matches(matches: &clap::ArgMatches) -> String {
@@ -188,7 +178,7 @@ pub(crate) fn canonical_matches(matches: &clap::ArgMatches) -> String {
         path.push(name.to_string());
         current = child;
     }
-    if path == ["commit"] || path == ["snapshot", "create"] {
+    if path == ["commit"] {
         "commit.create".into()
     } else {
         canonical_path(&path).join(".")
@@ -347,7 +337,7 @@ fn summary(command: &clap::Command, path: &[String]) -> JsonValue {
     if leaf || path == ["commit"] {
         value["canonical_command"] = json!(if control {
             "help".into()
-        } else if path == ["commit"] || path == ["snapshot", "create"] {
+        } else if path == ["commit"] {
             "commit.create".into()
         } else {
             canonical_path(path).join(".")

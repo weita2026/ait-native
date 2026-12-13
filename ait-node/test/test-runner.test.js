@@ -125,3 +125,35 @@ test("a test failure cannot be masked by a passing required suite", async (conte
   assert.equal(runRequiredSuites([failed, active], options), 1);
   assert.equal(runRequiredSuites([exited, active], options), 1);
 });
+
+test("required suite membership rejects missing and duplicate selections before execution", (context) => {
+  let calls = 0;
+  context.mock.method(childProcess, "spawnSync", () => { calls++; throw new Error("membership must fail before spawning"); });
+  syncBuiltinESMExports();
+  const options = { cwd: "/fixture", requiredFiles: ["one.mjs", "two.mjs"], writeOut: () => {}, writeError: () => {} };
+  try {
+    assert.equal(runRequiredSuites(["one.mjs"], options), 1);
+    assert.equal(runRequiredSuites(["one.mjs", "./one.mjs"], options), 1);
+    assert.equal(runRequiredSuites(["one.mjs", "extra.mjs"], options), 1);
+    assert.equal(calls, 0);
+  } finally { context.mock.restoreAll(); syncBuiltinESMExports(); }
+});
+
+test("required case execution rejects missing duplicate skipped and wrong observations", async (context) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "ait-node-required-cases-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const file = path.join(root, "cases.mjs");
+  const prefix = "import test from 'node:test'; import assert from 'node:assert/strict'; test('other',()=>{});\n";
+  const options = { requiredCases: { [file]: ["required scenario"] }, writeOut: () => {}, writeError: () => {} };
+  for (const body of [
+    "",
+    "test('required scenario',()=>{}); test('required scenario',()=>{});",
+    "test('required scenario',{skip:true},()=>{});",
+    "test('required scenario',()=>assert.equal('observed wrong result','independent expected result'));",
+  ]) {
+    await writeFile(file, prefix + body);
+    assert.equal(runRequiredSuites([file], options), 1, body);
+  }
+  await writeFile(file, prefix + "test('required scenario',()=>assert.equal(2+2,4));");
+  assert.equal(runRequiredSuites([file], options), 0);
+});

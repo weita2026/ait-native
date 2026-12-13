@@ -14,9 +14,9 @@ fn source(root: &Path, name: &str, repository_index: u32, bytes: &[u8]) -> Manag
         },
         Sha256::digest(bytes).into(),
         PreparedCiTarget {
-            target_line: "main".to_string(),
-            base_snapshot_id: "SNP-000000000001".to_string(),
-            revision_snapshot_id: "SNP-000000000002".to_string(),
+            target_branch: "main".to_string(),
+            base_commit_id: "SNP-000000000001".to_string(),
+            revision_commit_id: "SNP-000000000002".to_string(),
         },
     )
     .unwrap()
@@ -49,10 +49,10 @@ fn abandonment(
 ) -> PackageAbandonRequest {
     let mut identity = serde_json::to_value(source.expected_identity(job).unwrap()).unwrap();
     if pinned {
-        identity["target_line"] = serde_json::json!(source.target().target_line);
+        identity["target_line"] = serde_json::json!(source.target().target_branch);
         identity["target_line_id"] = serde_json::json!(
             crate::foundation::server_content_binary_db::server_line_id_from_index(
-                source.target_line_index().unwrap(),
+                source.target_branch_index().unwrap(),
             )
             .unwrap()
         );
@@ -70,7 +70,7 @@ fn abandonment_releases_source_and_evidence_after_stop_and_reader_cleanup_with_e
     let root = tempfile::tempdir().unwrap();
     let runtime = PreparedCiRuntime::default();
     let source = source(root.path(), "cancelled", 0, b"sealed")
-        .bind_target_line(0)
+        .bind_target_branch(0)
         .unwrap();
     let job = key(0, 0);
     let hash = source.sha256();
@@ -140,10 +140,10 @@ fn abandonment_releases_source_and_evidence_after_stop_and_reader_cleanup_with_e
         PackageAbandonState::Abandoned
     );
     let mut changed = request.clone();
-    changed.expected_identity.revision_snapshot_id = "SNP-000000000003".into();
+    changed.expected_identity.revision_commit_id = "SNP-000000000003".into();
     assert!(runtime.request_abandonment(job, &changed, 1).is_err());
     changed = request.clone();
-    changed.target_pin.as_mut().unwrap().line_index = 1;
+    changed.target_pin.as_mut().unwrap().branch_index = 1;
     assert!(runtime.request_abandonment(job, &changed, 1).is_err());
     drop(runtime);
     assert_eq!(
@@ -227,9 +227,9 @@ fn package_inside_test_sources_is_rejected() {
         },
         Sha256::digest(b"bytes").into(),
         PreparedCiTarget {
-            target_line: "main".to_string(),
-            base_snapshot_id: "base".to_string(),
-            revision_snapshot_id: "final".to_string(),
+            target_branch: "main".to_string(),
+            base_commit_id: "base".to_string(),
+            revision_commit_id: "final".to_string(),
         }
     )
     .is_err());

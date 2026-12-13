@@ -39,7 +39,9 @@
   "scripts": {
     "native:build": "node scripts/native-build.mjs build",
     "test": "node scripts/test-runner.mjs",
-    "check": "node --check bin/ait.mjs && node --check src/terminal.js && node --check src/terminal-help.js && node --check src/runtime.js && node --check src/index.js && node --check src/contract.js && node --check scripts/native-build.mjs && node --check scripts/npm-command.mjs && node --check scripts/fixture-payloads.mjs && node --check scripts/installed-smoke.mjs && node --check scripts/package-inventory.mjs && node --check scripts/cargo-version.mjs && node --check scripts/sync-manifests.mjs && node --check release/npm-payload-package.mjs && node --check release/release-adapter.mjs && node --check scripts/test-runner.mjs && node --check src/cli-capture.js && node --check scripts/vocabulary-fixture.mjs && node --check src/cli-metadata.js"
+    "check": "node --check bin/ait.mjs && node --check src/terminal.js && node --check src/terminal-help.js && node --check src/runtime.js && node --check src/index.js && node --check src/contract.js && node --check scripts/native-build.mjs && node --check scripts/npm-command.mjs && node --check scripts/fixture-payloads.mjs && node --check scripts/installed-smoke.mjs && node --check scripts/package-inventory.mjs && node --check scripts/cargo-version.mjs && node --check scripts/sync-manifests.mjs && node --check release/npm-payload-package.mjs && node --check release/release-adapter.mjs && node --check scripts/test-runner.mjs && node --check src/cli-capture.js && node --check scripts/vocabulary-fixture.mjs && node --check src/cli-metadata.js && node --check src/terminal-generated.js && node --check scripts/generate-cli-frontend.mjs && node --check scripts/cli-frontend-model.mjs && node --check scripts/test-selection.mjs && node --check scripts/cli-generated-files.mjs",
+    "generate:cli": "node scripts/generate-cli-frontend.mjs",
+    "check:cli": "node scripts/generate-cli-frontend.mjs --check"
   },
   "bin": {
     "ait": "bin/ait.mjs"

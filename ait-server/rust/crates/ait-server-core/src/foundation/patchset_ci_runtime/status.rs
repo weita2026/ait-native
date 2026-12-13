@@ -44,7 +44,7 @@ fn truncate_ci_evidence_text(text: &str, max_chars: usize) -> String {
     text.chars().take(max_chars).collect()
 }
 
-fn compact_snapshot_materialization_evidence(value: &JsonValue) -> JsonValue {
+fn compact_commit_materialization_evidence(value: &JsonValue) -> JsonValue {
     let mut compact = compact_ci_evidence(value, 5);
     if let Some(object) = compact.as_object_mut() {
         object.insert(
@@ -81,8 +81,8 @@ pub(super) fn build_patchset_ci_detail(
         "execution_profile": config.execution_profile,
         "patchset_id": config.patchset_id,
         "change_id": config.change_id,
-        "base_snapshot_id": config.base_snapshot_id,
-        "revision_snapshot_id": config.revision_snapshot_id,
+        "base_snapshot_id": config.base_commit_id,
+        "revision_snapshot_id": config.revision_commit_id,
         "selected_suite_ids": suite_results.iter().filter_map(|suite| suite.get("suite_id").and_then(JsonValue::as_str)).collect::<Vec<_>>(),
         "blocking_suite_ids": suite_results.iter().filter(|suite| suite.get("blocking").and_then(JsonValue::as_bool) == Some(true)).filter_map(|suite| suite.get("suite_id").and_then(JsonValue::as_str)).collect::<Vec<_>>(),
         "all_patchset_suite_ids": all_patchset_suites.iter().map(|suite| suite.suite_id.trim()).collect::<Vec<_>>(),
@@ -102,9 +102,9 @@ pub(super) fn build_patchset_ci_detail(
     if config.flow.is_tg1_patchset_ci() {
         detail["flow"] = tg1_flow_evidence(config);
     }
-    if let Some(materialization) = &config.snapshot_materialization_result {
+    if let Some(materialization) = &config.commit_materialization_result {
         detail["snapshot_materialization"] =
-            compact_snapshot_materialization_evidence(materialization);
+            compact_commit_materialization_evidence(materialization);
     }
     if let Some(admission) = &config.scheduler_admission {
         detail["scheduler_admission"] = admission.clone();
@@ -393,7 +393,7 @@ mod evidence_tests {
                 })
             })
             .collect::<Vec<_>>();
-        let compact = compact_snapshot_materialization_evidence(&json!({
+        let compact = compact_commit_materialization_evidence(&json!({
             "thread_pool_shards": {"shard_count": 9, "shards": shards},
         }));
         let encoded = serde_json::to_vec(&compact).unwrap();

@@ -2,10 +2,15 @@ fn dispatch_with_args(args: Vec<OsString>) -> ExitCode {
     let (operation, invocation) = crate::cli_result::with_invocation(|| {
         crate::closeout_context::with_cli_closeout(|| run(args))
     });
-    let completion = crate::cli_result::finish_invocation(invocation, operation.map(exit_code_value));
+    let completion =
+        crate::cli_result::finish_invocation(invocation, operation.map(exit_code_value));
     if let Err(error) = completion.write_stdout() {
         let _ = crate::cli_result::diagnostic_for(
-            completion.result["command"].as_str(), "error", "result_output", &error, None,
+            completion.result["command"].as_str(),
+            "error",
+            "result_output",
+            &error,
+            None,
         );
     }
     ExitCode::from(completion.exit_code)
@@ -130,7 +135,7 @@ fn run(mut argv: Vec<OsString>) -> Result<ExitCode, String> {
         Commands::CurrentSourceCache { .. } => {
             unreachable!("current-source-cache is handled before repo discovery")
         }
-        Commands::Line { command } => run_line(repo, command),
+        Commands::Branch { command } => run_branch(repo, command),
         Commands::Git { command } => {
             run_git_command(repo, command)?;
             Ok(ExitCode::SUCCESS)
@@ -239,8 +244,7 @@ fn run(mut argv: Vec<OsString>) -> Result<ExitCode, String> {
             run_change(repo, command)?;
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Snapshot { command } => run_snapshot(repo, command),
-        Commands::Commit(args) => run_snapshot(repo, commit_native_command(args)?),
+        Commands::Commit(args) => run_commit(repo, commit_native_command(args)?),
         Commands::Tag { command } => {
             run_tag(repo, command)?;
             Ok(ExitCode::SUCCESS)
@@ -266,20 +270,20 @@ fn run(mut argv: Vec<OsString>) -> Result<ExitCode, String> {
     }
 }
 
-fn commit_native_command(args: CommitArgs) -> Result<SnapshotCommand, String> {
+fn commit_native_command(args: CommitArgs) -> Result<CommitCommand, String> {
     Ok(match args.command {
         Some(command) => match command {
-            CommitHistoryCommand::List(args) => SnapshotCommand::List(args),
-            CommitHistoryCommand::Show(args) => SnapshotCommand::Show(args),
-            CommitHistoryCommand::Diff(args) => SnapshotCommand::Diff(args),
-            CommitHistoryCommand::RestoreLines(args) => SnapshotCommand::RestoreLines(args),
-            CommitHistoryCommand::Revert(args) => SnapshotCommand::Revert(args),
-            CommitHistoryCommand::Replay(args) => SnapshotCommand::Replay(args),
-            CommitHistoryCommand::Ancestry(args) => SnapshotCommand::Ancestry(args),
-            CommitHistoryCommand::IsAncestor(args) => SnapshotCommand::IsAncestor(args),
-            CommitHistoryCommand::MergeBase(args) => SnapshotCommand::MergeBase(args),
+            CommitHistoryCommand::List(args) => CommitCommand::List(args),
+            CommitHistoryCommand::Show(args) => CommitCommand::Show(args),
+            CommitHistoryCommand::Diff(args) => CommitCommand::Diff(args),
+            CommitHistoryCommand::RestoreLines(args) => CommitCommand::RestoreLines(args),
+            CommitHistoryCommand::Revert(args) => CommitCommand::Revert(args),
+            CommitHistoryCommand::Replay(args) => CommitCommand::Replay(args),
+            CommitHistoryCommand::Ancestry(args) => CommitCommand::Ancestry(args),
+            CommitHistoryCommand::IsAncestor(args) => CommitCommand::IsAncestor(args),
+            CommitHistoryCommand::MergeBase(args) => CommitCommand::MergeBase(args),
         },
-        None => SnapshotCommand::Create(SnapshotCreateArgs {
+        None => CommitCommand::Create(CommitCreateArgs {
             change_id: args
                 .change_id
                 .ok_or("ait commit requires the active Task ID")?,
@@ -297,14 +301,6 @@ fn canonical_parser_argv(args: &[OsString]) -> Vec<OsString> {
         *binary_name = OsString::from("ait");
     } else {
         public_args.push(OsString::from("ait"));
-    }
-    // Normalize only the command tokens. Message text, paths, branch names,
-    // IDs and every semantic argument are passed through unchanged.
-    if public_args.get(1).is_some_and(|value| value == "snapshot") {
-        public_args[1] = OsString::from("commit");
-        if public_args.get(2).is_some_and(|value| value == "create") {
-            public_args.remove(2);
-        }
     }
     public_args
 }

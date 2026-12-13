@@ -1,7 +1,12 @@
 //! Pure native presentation shared with language frontends; no operation executes here.
+use crate::main_app::{
+    branch_cleanup_text, branch_list_text, compact_commit_create_payload,
+    format_commit_ancestry_text, format_commit_identity_text, format_commit_inventory,
+    project_commit_inventory,
+};
 use ait_core::json_support::{json, JsonValue};
 
-pub const SNAPSHOT_QUERY_ERROR_EXIT_CODE: u8 = 2;
+pub const COMMIT_QUERY_ERROR_EXIT_CODE: u8 = 2;
 
 pub fn format_auth_bindings(payload: &JsonValue) -> Result<String, String> {
     let rows = payload
@@ -74,19 +79,19 @@ pub fn format_change_list(
     crate::main_app::format_change_inventory(payload, all, scope)
 }
 
-pub fn format_snapshot_query_error(message: &str) -> String {
+pub fn format_commit_query_error(message: &str) -> String {
     format!("Error: {message}")
 }
 
-pub fn project_snapshot_list(payload: &JsonValue, all: bool) -> JsonValue {
-    crate::main_app::project_snapshot_inventory(payload, all)
+pub fn project_commit_list(payload: &JsonValue, all: bool) -> JsonValue {
+    project_commit_inventory(payload, all)
 }
 
-pub fn format_snapshot_list(payload: &JsonValue, all: bool) -> Result<String, String> {
-    crate::main_app::format_snapshot_inventory(payload, all)
+pub fn format_commit_list(payload: &JsonValue, all: bool) -> Result<String, String> {
+    format_commit_inventory(payload, all)
 }
 
-pub fn format_snapshot_show(inspection: &JsonValue, files: bool) -> Result<String, String> {
+pub fn format_commit_show(inspection: &JsonValue, files: bool) -> Result<String, String> {
     let mut payload = inspection
         .get("payload")
         .ok_or("Commit inspection is missing payload.")?
@@ -97,7 +102,7 @@ pub fn format_snapshot_show(inspection: &JsonValue, files: bool) -> Result<Strin
     let payload =
         crate::cli_result::public_text_data(crate::cli_result::CliCommandId::CommitShow, &payload)?;
     let delta = payload.get("delta").filter(|value| !value.is_null());
-    let mut text = crate::main_app::format_snapshot_identity_text(&payload, delta, !files)?;
+    let mut text = format_commit_identity_text(&payload, delta, !files)?;
     if files {
         if let Some(rows) = payload.get("files").and_then(JsonValue::as_array) {
             text.push_str("\n\nfiles\n");
@@ -110,19 +115,19 @@ pub fn format_snapshot_show(inspection: &JsonValue, files: bool) -> Result<Strin
     Ok(text)
 }
 
-pub fn format_snapshot_ancestry(payload: &JsonValue, all: bool) -> Result<String, String> {
-    crate::main_app::format_snapshot_ancestry_text(payload, all)
+pub fn format_commit_ancestry(payload: &JsonValue, all: bool) -> Result<String, String> {
+    format_commit_ancestry_text(payload, all)
 }
 
-pub fn format_snapshot_is_ancestor(payload: &JsonValue) -> Result<String, String> {
+pub fn format_commit_is_ancestor(payload: &JsonValue) -> Result<String, String> {
     match payload.get("is_ancestor").and_then(JsonValue::as_bool) {
         Some(true) => Ok("ancestor".into()),
         Some(false) => Ok("not ancestor".into()),
-        None => Err("Snapshot ancestry result is missing is_ancestor.".into()),
+        None => Err("Commit ancestry result is missing is_ancestor.".into()),
     }
 }
 
-pub fn format_snapshot_merge_base(payload: &JsonValue) -> Result<String, String> {
+pub fn format_commit_merge_base(payload: &JsonValue) -> Result<String, String> {
     let payload = crate::cli_result::public_text_data(
         crate::cli_result::CliCommandId::CommitMergeBase,
         payload,
@@ -130,7 +135,7 @@ pub fn format_snapshot_merge_base(payload: &JsonValue) -> Result<String, String>
     let ids = payload
         .get("merge_base_snapshot_ids")
         .and_then(JsonValue::as_array)
-        .ok_or("Snapshot merge-base result is missing merge_base_snapshot_ids.")?;
+        .ok_or("Commit merge-base result is missing merge_base_snapshot_ids.")?;
     Ok(ids
         .iter()
         .filter_map(JsonValue::as_str)
@@ -172,7 +177,7 @@ pub fn format_initialize_repository(payload: &JsonValue) -> String {
         } else if team["status"] == "preserved" {
             "Agent Teams assets synchronized; existing session state preserved. Host readiness was not checked.".into()
         } else if let Some(id) = team["session_id"].as_str() {
-            format!("For project requests or questions, contact Newton\nSession ID: {id}\nResume: codex resume {id}")
+            format!("For project requests or questions, contact Newton\nSession ID: {id}\nResume this session in the app where it was created.")
         } else {
             format!("Newton session setup pending: {}", team["detail"])
         };
@@ -211,7 +216,7 @@ pub(crate) fn format_configuration_with_keys(
             text.push_str(&format!("\n{activation}"));
         } else if let Some(id) = deployment["session_id"].as_str() {
             text.push_str(&format!(
-                "\nFor project requests or questions, contact Newton\nSession ID: {id}\nResume: codex resume {id}"
+                "\nFor project requests or questions, contact Newton\nSession ID: {id}\nResume this session in the app where it was created."
             ));
         }
         if let Some(detail) = deployment["detail"].as_str() {
@@ -372,22 +377,22 @@ pub fn format_task_show(payload: &JsonValue) -> Result<String, String> {
     )
 }
 
-pub fn format_line_list(
+pub fn format_branch_list(
     inventory: &JsonValue,
     show_all: bool,
     remote_name: Option<&str>,
 ) -> Result<String, String> {
     let payload = inventory
         .get("payload")
-        .ok_or("Line inventory is missing payload.")?;
-    let current_line = inventory
+        .ok_or("Branch inventory is missing payload.")?;
+    let current_branch = inventory
         .get("current_line")
         .and_then(JsonValue::as_str)
-        .ok_or("Line inventory is missing current_line.")?;
-    crate::main_app::line_list_text(payload, show_all, remote_name, current_line)
+        .ok_or("Branch inventory is missing current_line.")?;
+    branch_list_text(payload, show_all, remote_name, current_branch)
 }
 
-pub fn format_line_cleanup(
+pub fn format_branch_cleanup(
     payload: &JsonValue,
     all: bool,
     include_protected: bool,
@@ -395,7 +400,7 @@ pub fn format_line_cleanup(
     cleanup_kind: Option<&str>,
     limit: Option<usize>,
 ) -> Result<String, String> {
-    crate::main_app::line_cleanup_text(
+    branch_cleanup_text(
         payload,
         all,
         include_protected,
@@ -441,7 +446,7 @@ pub fn format_task_finish(payload: &JsonValue, requested: &str) -> Result<String
     ))
 }
 
-pub fn project_snapshot_capture(payload: &JsonValue, full: bool) -> JsonValue {
+pub fn project_commit_capture(payload: &JsonValue, full: bool) -> JsonValue {
     let mut output = payload.clone();
     if let Some(object) = output.as_object_mut() {
         object.remove("phase_timings_ms");
@@ -449,11 +454,11 @@ pub fn project_snapshot_capture(payload: &JsonValue, full: bool) -> JsonValue {
     if full {
         output
     } else {
-        crate::main_app::compact_snapshot_create_payload(&output)
+        compact_commit_create_payload(&output)
     }
 }
 
-pub fn format_snapshot_capture(payload: &JsonValue) -> Result<String, String> {
+pub fn format_commit_capture(payload: &JsonValue) -> Result<String, String> {
     crate::main_app::result_text(
         "ait-cli commit",
         payload,
@@ -474,7 +479,7 @@ macro_rules! fixed_result_text {
 }
 
 fixed_result_text! {
-    (format_line_create, "ait-cli branch create", &[
+    (format_branch_create, "ait-cli branch create", &[
                     "line_id",
                     "line_name",
                     "status",
@@ -482,14 +487,14 @@ fixed_result_text! {
                     "current_line",
                     "switched",
                 ]),
-    (format_line_switch, "ait-cli branch switch", &[
+    (format_branch_switch, "ait-cli branch switch", &[
                     "line_id",
                     "line_name",
                     "status",
                     "head_snapshot_id",
                     "current_line",
                 ]),
-    (format_line_show, "ait-cli branch show", &[
+    (format_branch_show, "ait-cli branch show", &[
                     "line_id",
                     "line_name",
                     "status",
@@ -498,14 +503,14 @@ fixed_result_text! {
                     "created_at",
                     "updated_at",
                 ]),
-    (format_line_archive, "ait-cli branch archive", &[
+    (format_branch_archive, "ait-cli branch archive", &[
                     "line_id",
                     "line_name",
                     "status",
                     "head_snapshot_id",
                     "archived_at",
                 ]),
-    (format_line_rename, "ait-cli branch rename", &[
+    (format_branch_rename, "ait-cli branch rename", &[
                     "contract",
                     "operation",
                     "line_id",
@@ -514,7 +519,7 @@ fixed_result_text! {
                     "head_snapshot_id",
                     "remote",
                 ]),
-    (format_line_delete, "ait-cli branch delete", &[
+    (format_branch_delete, "ait-cli branch delete", &[
                     "contract",
                     "operation",
                     "line_id",
@@ -526,7 +531,7 @@ fixed_result_text! {
                     "snapshots_deleted",
                     "remote",
                 ]),
-    (format_line_merge, "ait-cli branch merge", &[
+    (format_branch_merge, "ait-cli branch merge", &[
                     "status",
                     "target_line_name",
                     "source_line_name",
@@ -589,7 +594,7 @@ fixed_result_text! {
 }
 
 fixed_result_text! {
-    (format_snapshot_restore_lines, "ait-cli commit restore-lines", &[
+    (format_commit_restore_lines, "ait-cli commit restore-lines", &[
                     "mode",
                     "snapshot_id",
                     "path",
@@ -604,14 +609,14 @@ fixed_result_text! {
                     "creates_snapshot",
                     "applied",
                 ]),
-    (format_snapshot_revert, "ait-cli commit revert", &[
+    (format_commit_revert, "ait-cli commit revert", &[
                     "snapshot_id",
                     "parent_snapshot_id",
                     "current_line",
                     "applied",
                     "affected_path_count",
                 ]),
-    (format_snapshot_replay, "ait-cli commit replay", &[
+    (format_commit_replay, "ait-cli commit replay", &[
                     "snapshot_id",
                     "parent_snapshot_id",
                     "onto_line",
@@ -621,11 +626,11 @@ fixed_result_text! {
                 ]),
 }
 
-pub fn format_snapshot_diff(payload: &JsonValue) -> Result<String, String> {
+pub fn format_commit_diff(payload: &JsonValue) -> Result<String, String> {
     let rows = payload
         .get("files")
         .and_then(JsonValue::as_array)
-        .ok_or("Snapshot diff result requires files.")?;
+        .ok_or("Commit diff result requires files.")?;
     Ok(crate::render::list_text(rows, &["status", "path", "diff"]))
 }
 
@@ -1065,6 +1070,31 @@ fixed_result_text! {
 "activation_lock_protected", "staging_removed"]),
 }
 
+// Keep established Rust formatter entry points without duplicating presentation.
+pub use format_branch_archive as format_line_archive;
+pub use format_branch_cleanup as format_line_cleanup;
+pub use format_branch_create as format_line_create;
+pub use format_branch_delete as format_line_delete;
+pub use format_branch_list as format_line_list;
+pub use format_branch_merge as format_line_merge;
+pub use format_branch_rename as format_line_rename;
+pub use format_branch_show as format_line_show;
+pub use format_branch_switch as format_line_switch;
+pub use format_commit_ancestry as format_snapshot_ancestry;
+pub use format_commit_capture as format_snapshot_capture;
+pub use format_commit_diff as format_snapshot_diff;
+pub use format_commit_is_ancestor as format_snapshot_is_ancestor;
+pub use format_commit_list as format_snapshot_list;
+pub use format_commit_merge_base as format_snapshot_merge_base;
+pub use format_commit_query_error as format_snapshot_query_error;
+pub use format_commit_replay as format_snapshot_replay;
+pub use format_commit_restore_lines as format_snapshot_restore_lines;
+pub use format_commit_revert as format_snapshot_revert;
+pub use format_commit_show as format_snapshot_show;
+pub use project_commit_capture as project_snapshot_capture;
+pub use project_commit_list as project_snapshot_list;
+pub use COMMIT_QUERY_ERROR_EXIT_CODE as SNAPSHOT_QUERY_ERROR_EXIT_CODE;
+
 #[cfg(test)]
 mod tests {
     use super::{format_configuration_with_keys, format_initialize_repository};
@@ -1087,7 +1117,7 @@ mod tests {
         });
         let init_text = format_initialize_repository(&init_payload);
         assert!(init_text.contains(
-            "For project requests or questions, contact Newton\nSession ID: ses-123\nResume: codex resume ses-123"
+            "For project requests or questions, contact Newton\nSession ID: ses-123\nResume this session in the app where it was created."
         ));
 
         let config_payload = json!({
@@ -1102,7 +1132,7 @@ mod tests {
         let config_text =
             format_configuration_with_keys(&config_payload, &["agent_teams"]).unwrap();
         assert!(config_text.contains(
-            "\nFor project requests or questions, contact Newton\nSession ID: ses-456\nResume: codex resume ses-456"
+            "\nFor project requests or questions, contact Newton\nSession ID: ses-456\nResume this session in the app where it was created."
         ));
     }
 }

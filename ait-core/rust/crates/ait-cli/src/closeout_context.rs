@@ -49,12 +49,15 @@ pub(crate) fn release_owned_worktree_cwd(
     })?;
     #[cfg(all(windows, debug_assertions))]
     {
-        use std::io::Write;
-        let _ = writeln!(
-            std::io::stderr().lock(),
-            "worktree-closeout-cwd pid={} before={current:?} after={:?} worktree={worktree:?}",
-            std::process::id(),
-            std::env::current_dir()
+        let _ = crate::cli_result::diagnostic(
+            "info",
+            "worktree_closeout",
+            &format!(
+                "worktree-closeout-cwd pid={} before={current:?} after={:?} worktree={worktree:?}",
+                std::process::id(),
+                std::env::current_dir()
+            ),
+            None,
         );
     }
     Ok(())
@@ -107,7 +110,7 @@ mod tests {
             assert_eq!(std::env::current_dir().unwrap(), before);
             let baseline = fs::remove_dir(&worktree)
                 .expect_err("Windows must retain its current directory handle");
-            eprintln!("windows-closeout-cwd-probe baseline={baseline:?}");
+            println!("windows-closeout-cwd-probe baseline={baseline:?}");
             with_cli_closeout(|| release_owned_worktree_cwd(&authority, &worktree)).unwrap();
             assert_eq!(
                 fs::canonicalize(std::env::current_dir().unwrap()).unwrap(),
@@ -115,7 +118,7 @@ mod tests {
             );
             fs::remove_dir(&worktree).unwrap();
             assert!(authority.is_dir());
-            eprintln!("windows-closeout-cwd-probe own-handoff=Ok exact-worktree-remove=Ok");
+            println!("windows-closeout-cwd-probe own-handoff=Ok exact-worktree-remove=Ok");
             return;
         }
         let temp = tempfile::tempdir().unwrap();
@@ -141,6 +144,13 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        #[cfg(debug_assertions)]
+        {
+            let events = crate::cli_result::read_diagnostics(&output.stderr).unwrap();
+            assert!(events
+                .iter()
+                .any(|event| event["phase"] == "worktree_closeout" && event["level"] == "info"));
+        }
         assert!(!worktree.exists());
     }
 

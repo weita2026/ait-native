@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
+use ait_core::commit_store::CommitStore;
 use ait_core::external::bindings::{
     CommandExternalBindingToolProbe, ExternalBindingValidationRequest, ExternalBindingValidator,
     FilesystemExternalBindingValidator,
@@ -32,19 +33,16 @@ use ait_core::external::update::{
 };
 use ait_core::external::{ExternalError, ExternalResult};
 use ait_core::json_support::{json, JsonValue};
-use ait_core::local_snapshot::{
-    LocalSnapshotBlobReadStore, LocalSnapshotReadStore, LocalSnapshotTreeReadStore,
+use ait_core::local_commit::{
+    LocalCommitBlobReadStore, LocalCommitReadStore, LocalCommitTreeReadStore,
 };
 use ait_core::plan_http_client::{PlanHttpClientConfig, PlanHttpClientManager};
 use ait_core::server_operational::RepositoryIndex;
-use ait_core::snapshot_store::SnapshotStore;
 
 use crate::primitives::{
-    hydrate_remote_snapshot_boundary_for_repo, remote_sync_snapshot_content_complete_for_repo,
+    hydrate_remote_commit_boundary_for_repo, remote_sync_commit_content_complete_for_repo,
 };
-use crate::runtime::{
-    RepoLocalSnapshotOperationStore, RepoRuntime, SNAPSHOT_BINARY_DB_WRITE_LAYOUT,
-};
+use crate::runtime::{RepoLocalCommitOperationStore, RepoRuntime, SNAPSHOT_BINARY_DB_WRITE_LAYOUT};
 
 pub use render::{
     render_external_doctor_text, render_external_link_text, render_external_status_text,
@@ -71,7 +69,7 @@ pub fn external_update(
     for link in read_external_local_links(repo)? {
         options = options.with_local_link_override(link.name, link.path);
     }
-    hydrate_external_update_snapshots(repo, &options)?;
+    hydrate_external_update_commits(repo, &options)?;
     let validation = if options.validate {
         let preflight = stage_external_update_validation(repo, &options)?;
         options.selection = preflight.selection;
@@ -288,7 +286,7 @@ impl<'a> RepoRuntimeExternalUpdateHydrationPorts<'a> {
 struct SelectedExternalSnapshotResolver<const WRITE_LAYOUT: u32> {
     current_repo_name: String,
     current_repository_index: Option<u32>,
-    store: RepoLocalSnapshotOperationStore<WRITE_LAYOUT>,
+    store: RepoLocalCommitOperationStore<WRITE_LAYOUT>,
     manifest_codec: TomlExternalManifestCodec,
 }
 
@@ -297,7 +295,7 @@ impl<const WRITE_LAYOUT: u32> SelectedExternalSnapshotResolver<WRITE_LAYOUT> {
         Ok(Self {
             current_repo_name: repo.repo_name(),
             current_repository_index: repo.repository_index().map(|value| value.get()),
-            store: selected_external_snapshot_store::<WRITE_LAYOUT>(repo)?,
+            store: selected_external_commit_store::<WRITE_LAYOUT>(repo)?,
             manifest_codec: TomlExternalManifestCodec,
         })
     }
@@ -372,13 +370,13 @@ impl<const WRITE_LAYOUT: u32> ExternalSnapshotResolver
 }
 
 struct SelectedExternalContentSource<const WRITE_LAYOUT: u32> {
-    store: RepoLocalSnapshotOperationStore<WRITE_LAYOUT>,
+    store: RepoLocalCommitOperationStore<WRITE_LAYOUT>,
 }
 
 impl<const WRITE_LAYOUT: u32> SelectedExternalContentSource<WRITE_LAYOUT> {
     fn new(repo: &RepoRuntime) -> Result<Self, String> {
         Ok(Self {
-            store: selected_external_snapshot_store::<WRITE_LAYOUT>(repo)?,
+            store: selected_external_commit_store::<WRITE_LAYOUT>(repo)?,
         })
     }
 }
@@ -427,9 +425,9 @@ impl<const WRITE_LAYOUT: u32> ExternalContentSource
     }
 }
 
-fn selected_external_snapshot_store<const WRITE_LAYOUT: u32>(
+fn selected_external_commit_store<const WRITE_LAYOUT: u32>(
     repo: &RepoRuntime,
-) -> Result<RepoLocalSnapshotOperationStore<WRITE_LAYOUT>, String> {
+) -> Result<RepoLocalCommitOperationStore<WRITE_LAYOUT>, String> {
     let workspace_root = repo.authoritative_repo_root();
     repo.local_snapshot_operation_store::<WRITE_LAYOUT>(&workspace_root)
 }
@@ -511,7 +509,7 @@ impl ExternalUpdateHydrationPorts for RepoRuntimeExternalUpdateHydrationPorts<'_
         _repo_name: &str,
         snapshot: &str,
     ) -> Result<bool, String> {
-        remote_sync_snapshot_content_complete_for_repo(self.repo, snapshot)
+        remote_sync_commit_content_complete_for_repo(self.repo, snapshot)
     }
 
     fn line_head_snapshot(
@@ -544,7 +542,7 @@ impl ExternalUpdateHydrationPorts for RepoRuntimeExternalUpdateHydrationPorts<'_
         repo_name: &str,
         snapshot: &str,
     ) -> Result<(), String> {
-        hydrate_remote_snapshot_boundary_for_repo(
+        hydrate_remote_commit_boundary_for_repo(
             self.repo,
             remote,
             RepositoryIndex::new(repository_index),
@@ -555,7 +553,7 @@ impl ExternalUpdateHydrationPorts for RepoRuntimeExternalUpdateHydrationPorts<'_
     }
 }
 
-fn hydrate_external_update_snapshots(
+fn hydrate_external_update_commits(
     repo: &RepoRuntime,
     options: &ExternalUpdateOptions,
 ) -> Result<(), String> {
@@ -830,11 +828,11 @@ impl ExternalRemoteLineHeadSource for RepoRuntimeExternalRemoteLineHeadSource<'_
             })?
             .list_lines(repo_name)
             .map_err(|err| err.to_string())?;
-        Ok(line_head_from_remote_rows(&rows, line))
+        Ok(branch_head_from_remote_rows(&rows, line))
     }
 }
 
-fn line_head_from_remote_rows(rows: &[JsonValue], line: &str) -> Option<String> {
+fn branch_head_from_remote_rows(rows: &[JsonValue], line: &str) -> Option<String> {
     rows.iter().find_map(|row| {
         let object = row.as_object()?;
         let row_line = json_string_field(object.get("line_name"))

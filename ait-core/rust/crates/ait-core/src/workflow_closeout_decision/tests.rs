@@ -155,7 +155,7 @@ fn ready_facts(patchset_ci_status: JsonValue) -> JsonValue {
 }
 
 #[test]
-fn workflow_ready_hands_pending_review_and_policy_to_workflow_land() {
+fn workflow_ready_hands_pending_review_and_policy_to_workflow_finish() {
     let mut facts = ready_facts(passing_ci_status());
     facts["requires_code_review_summary"] = json!(true);
     facts["code_review_summary_count"] = json!(0);
@@ -274,7 +274,7 @@ fn land_facts(patchset_ci_status: JsonValue) -> JsonValue {
 }
 
 #[test]
-fn workflow_land_owns_exact_patchset_ai_review_before_task_land() {
+fn workflow_task_finish_owns_exact_patchset_ai_review_before_task_finish() {
     let mut facts = land_facts(passing_ci_status());
     facts["requires_code_review_summary"] = json!(true);
     facts["code_review_summary_count"] = json!(0);
@@ -288,7 +288,7 @@ fn workflow_land_owns_exact_patchset_ai_review_before_task_land() {
         "land_command": "ait task finish RCC-1"
     });
 
-    let action = workflow_land_next_action(
+    let action = workflow_task_finish_next_action(
         &facts, &commands, true, false, true, true, None, "pass", None, false,
     );
 
@@ -300,7 +300,7 @@ fn workflow_land_owns_exact_patchset_ai_review_before_task_land() {
 }
 
 #[test]
-fn workflow_land_owns_automatic_task_approval() {
+fn workflow_task_finish_owns_automatic_task_approval() {
     let mut facts = land_facts(passing_ci_status());
     facts["task_review_approvals"] = json!(0);
     let commands = json!({
@@ -311,7 +311,7 @@ fn workflow_land_owns_automatic_task_approval() {
         "land_command": "ait task finish RCC-1"
     });
 
-    let action = workflow_land_next_action(
+    let action = workflow_task_finish_next_action(
         &facts, &commands, true, false, true, true, None, "pass", None, false,
     );
 
@@ -323,7 +323,7 @@ fn workflow_land_owns_automatic_task_approval() {
 }
 
 #[test]
-fn workflow_land_owns_pending_policy_evaluation() {
+fn workflow_task_finish_owns_pending_policy_evaluation() {
     let facts = land_facts(passing_ci_status());
     let pending_policy = json!({"decision": "pending"});
     let commands = json!({
@@ -333,7 +333,7 @@ fn workflow_land_owns_pending_policy_evaluation() {
         "land_command": "ait task finish RCC-1"
     });
 
-    let action = workflow_land_next_action(
+    let action = workflow_task_finish_next_action(
         &facts,
         &commands,
         true,
@@ -490,8 +490,8 @@ fn workflow_ready_uses_latest_pass_when_previous_job_remains_queued() {
 }
 
 #[test]
-fn workflow_land_blocks_attestation_only_pass_without_remote_ci() {
-    let action = workflow_land_next_action(
+fn workflow_task_finish_blocks_attestation_only_pass_without_remote_ci() {
+    let action = workflow_task_finish_next_action(
         &land_facts(pending_without_ci_job()),
         &commands_with_patchset_ci(),
         false,

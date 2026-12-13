@@ -3,10 +3,10 @@ use crate::init_surface::{init_repo, InitRequest};
 use ait_core::json_support::json;
 use ait_core::task_workflow_http_adapter::{
     TaskWorkflowActionMutationReceiptsBuilder, TaskWorkflowAttestationReader,
-    TaskWorkflowAttestationWriter, TaskWorkflowHttpClientCloser, TaskWorkflowHttpClientError,
-    TaskWorkflowHttpClientInspector, TaskWorkflowHttpClientResult, TaskWorkflowHttpClientStats,
-    TaskWorkflowLandReader, TaskWorkflowLandRetryer, TaskWorkflowLandSubmitter,
-    TaskWorkflowLineCloser, TaskWorkflowLineReader, TaskWorkflowMutationReceiptBuilder,
+    TaskWorkflowAttestationWriter, TaskWorkflowBranchCloser, TaskWorkflowBranchReader,
+    TaskWorkflowFinishReader, TaskWorkflowFinishRetryer, TaskWorkflowFinishSubmitter,
+    TaskWorkflowHttpClientCloser, TaskWorkflowHttpClientError, TaskWorkflowHttpClientInspector,
+    TaskWorkflowHttpClientResult, TaskWorkflowHttpClientStats, TaskWorkflowMutationReceiptBuilder,
     TaskWorkflowPatchsetCiRunner, TaskWorkflowPatchsetCiStatusReader, TaskWorkflowPatchsetLister,
     TaskWorkflowPatchsetPublisher, TaskWorkflowPatchsetReader, TaskWorkflowPatchsetSelector,
     TaskWorkflowPolicyEvaluator, TaskWorkflowPolicyReader, TaskWorkflowPolicyWaiverCreator,
@@ -59,7 +59,7 @@ fn fake_task_remote_stats(closed: bool) -> TaskWorkflowHttpClientStats {
     }
 }
 
-impl TaskWorkflowLineReader for FakeLineRemote {
+impl TaskWorkflowBranchReader for FakeLineRemote {
     fn get_line(
         &mut self,
         repo_name: &str,
@@ -384,7 +384,7 @@ impl TaskWorkflowPolicyWaiverCreator for FakeWorkflowCloseoutRemote {
     }
 }
 
-impl TaskWorkflowLandSubmitter for FakeWorkflowCloseoutRemote {
+impl TaskWorkflowFinishSubmitter for FakeWorkflowCloseoutRemote {
     fn submit_land(
         &mut self,
         change_id: &str,
@@ -393,7 +393,7 @@ impl TaskWorkflowLandSubmitter for FakeWorkflowCloseoutRemote {
         mode: &str,
         repo_name: Option<&str>,
     ) -> TaskWorkflowHttpClientResult<JsonValue> {
-        let landed_snapshot_id = patchset_id
+        let landed_commit_id = patchset_id
             .and_then(|value| self.patchsets.get(value))
             .and_then(|value| string_field(value, "revision_snapshot_id"));
         let submission = json!({
@@ -406,7 +406,7 @@ impl TaskWorkflowLandSubmitter for FakeWorkflowCloseoutRemote {
             "status": "succeeded",
             "result": {
                 "target_line": target_line,
-                "landed_snapshot_id": landed_snapshot_id,
+                "landed_snapshot_id": landed_commit_id,
             }
         });
         self.land_submissions.push(submission.clone());
@@ -414,7 +414,7 @@ impl TaskWorkflowLandSubmitter for FakeWorkflowCloseoutRemote {
     }
 }
 
-impl TaskWorkflowLandReader for FakeWorkflowCloseoutRemote {
+impl TaskWorkflowFinishReader for FakeWorkflowCloseoutRemote {
     fn get_land(
         &mut self,
         _submission_id: &str,
@@ -424,7 +424,7 @@ impl TaskWorkflowLandReader for FakeWorkflowCloseoutRemote {
     }
 }
 
-impl TaskWorkflowLandRetryer for FakeWorkflowCloseoutRemote {
+impl TaskWorkflowFinishRetryer for FakeWorkflowCloseoutRemote {
     fn retry_land(
         &mut self,
         _submission_id: &str,
@@ -850,7 +850,7 @@ impl TaskWorkflowRemoteChangeReader for FakeWorkflowReadRemote {
     }
 }
 
-impl TaskWorkflowLineReader for FakeWorkflowReadRemote {
+impl TaskWorkflowBranchReader for FakeWorkflowReadRemote {
     fn get_line(
         &mut self,
         repo_name: &str,
@@ -866,7 +866,7 @@ impl TaskWorkflowLineReader for FakeWorkflowReadRemote {
     }
 }
 
-impl TaskWorkflowLineCloser for FakeWorkflowReadRemote {
+impl TaskWorkflowBranchCloser for FakeWorkflowReadRemote {
     fn close_line(
         &mut self,
         repo_name: &str,
@@ -891,8 +891,8 @@ impl TaskWorkflowLineCloser for FakeWorkflowReadRemote {
     }
 }
 
-mod land;
+mod finish;
 mod local;
 mod ready_poll;
-mod task_land;
+mod task_finish;
 mod wait_hint;

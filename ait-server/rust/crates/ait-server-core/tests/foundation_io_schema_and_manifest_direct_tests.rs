@@ -1,12 +1,12 @@
 use ait_server_core::foundation::io::{
-    postgres_schema_ready_key, require_schema_ready, snapshot_manifest_map_from_rows,
+    commit_manifest_map_from_rows, postgres_schema_ready_key, require_schema_ready,
     PostgresSchemaReadyCache,
 };
 use serde_json::Map as JsonMap;
 use serde_json::{json, Value as JsonValue};
 
 #[test]
-fn snapshot_manifest_map_from_rows_shapes_rows_into_map() {
+fn commit_manifest_map_from_rows_shapes_rows_into_map() {
     let rows = json!([
         {
             "path": "nested/file-a.txt",
@@ -28,7 +28,7 @@ fn snapshot_manifest_map_from_rows_shapes_rows_into_map() {
         .as_array()
         .cloned()
         .expect("rows fixture should be an array");
-    let manifest = snapshot_manifest_map_from_rows(&rows).expect("rows should shape into manifest");
+    let manifest = commit_manifest_map_from_rows(&rows).expect("rows should shape into manifest");
     let expected: JsonMap<String, JsonValue> = serde_json::from_value(json!({
         "nested/file-a.txt": {
             "blob_id": "BLB-a",
@@ -49,7 +49,7 @@ fn snapshot_manifest_map_from_rows_shapes_rows_into_map() {
 }
 
 #[test]
-fn snapshot_manifest_map_from_rows_rejects_bad_rows() {
+fn commit_manifest_map_from_rows_rejects_bad_rows() {
     let invalid_rows: Vec<(JsonValue, &str)> = vec![
         (
             json!({
@@ -92,7 +92,7 @@ fn snapshot_manifest_map_from_rows_rejects_bad_rows() {
     ];
 
     for (row, expected_error) in invalid_rows {
-        let actual = snapshot_manifest_map_from_rows(&[row]);
+        let actual = commit_manifest_map_from_rows(&[row]);
         let error = actual.expect_err("invalid manifest row should fail");
         assert!(
             error.contains(expected_error),
@@ -102,10 +102,10 @@ fn snapshot_manifest_map_from_rows_rejects_bad_rows() {
 }
 
 #[test]
-fn snapshot_manifest_map_from_rows_skips_non_object_rows_with_error() {
-    let actual = snapshot_manifest_map_from_rows(&[json!("not-a-row")]);
+fn commit_manifest_map_from_rows_skips_non_object_rows_with_error() {
+    let actual = commit_manifest_map_from_rows(&[json!("not-a-row")]);
     let error = actual.expect_err("non-object rows should fail");
-    assert!(error.contains("snapshot row must be an object"), "{error}");
+    assert!(error.contains("Commit row must be an object"), "{error}");
 }
 
 #[test]

@@ -4,6 +4,7 @@ use ait_core::binary_db_generation::{
     activate_binary_db_generation, capture_binary_db_generation,
     BinaryDbGenerationActivationOptions, CaptureBinaryDbGenerationOptions,
 };
+use ait_core::branch_store::BranchStore;
 use ait_core::content_binary_db::{
     blob_id_from_sha256, object_pack_id_from_hash48, snapshot_id_from_hash48,
     tree_pack_id_from_hash48, BinaryDbContentWriteCoordinator, BinaryDbObjectPackMemberWriteInput,
@@ -12,10 +13,8 @@ use ait_core::content_binary_db::{
     BinarySnapshotRecord,
 };
 use ait_core::json_support::json;
-use ait_core::line_store::LineStore;
-use ait_core::local_snapshot::{
-    LocalSnapshotBlobReadStore, LocalSnapshotReadStore, LocalSnapshotTreeReadStore,
-    LocalSnapshotWriteStore,
+use ait_core::local_commit::{
+    LocalCommitBlobReadStore, LocalCommitReadStore, LocalCommitTreeReadStore, LocalCommitWriteStore,
 };
 use ait_core::pack_substrate::{
     build_pack_members, build_tree_pack_members, default_object_pack_relative_path,

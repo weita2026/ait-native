@@ -236,11 +236,11 @@ fn workflow_history_plan_artifact_path(
     }
 }
 
-fn workflow_history_snapshot_rows(
+fn workflow_history_commit_rows(
     repo: &RepoRuntime,
     local_change_ref: &str,
     pre_land_snapshot_id: &str,
-    landed_snapshot_id: &str,
+    landed_commit_id: &str,
 ) -> Result<Vec<JsonValue>, String> {
     // Source membership follows this receipt's destination path. Secondary
     // parents stay in immutable Snapshot metadata and package FK dependencies;
@@ -248,7 +248,7 @@ fn workflow_history_snapshot_rows(
     let snapshot_store = repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(
         &repo.workspace_root(),
     )?;
-    let mut cursor = landed_snapshot_id.to_string();
+    let mut cursor = landed_commit_id.to_string();
     let mut seen = BTreeSet::new();
     let mut snapshot_ids = Vec::new();
     while cursor != pre_land_snapshot_id {
@@ -257,24 +257,24 @@ fn workflow_history_snapshot_rows(
                 "History receipt primary path is cyclic or exceeds its bounded inventory".into(),
             );
         }
-        let snapshot = snapshot_by_id_with_snapshot_store(&snapshot_store, &cursor)?
-            .ok_or("History receipt Snapshot is unavailable")?;
+        let snapshot = commit_by_id_with_commit_store(&snapshot_store, &cursor)?
+            .ok_or("History receipt Commit is unavailable")?;
         snapshot_ids.push(cursor);
         cursor = snapshot
             .parent_snapshot_ids
             .first()
             .cloned()
-            .ok_or("History receipt base is not on its primary Snapshot path")?;
+            .ok_or("History receipt base is not on its primary Commit path")?;
     }
     snapshot_ids.reverse();
     if snapshot_ids.is_empty() {
         return Err(format!(
-            "Completed local Change {local_change_ref} has an empty Land Snapshot boundary."
+            "Completed local Change {local_change_ref} has an empty Finish Commit boundary."
         ));
     }
     if snapshot_ids.len() > MAX_HISTORY_PROMOTION_SNAPSHOTS_PER_ENTRY {
         return Err(format!(
-            "Completed local Change {local_change_ref} contains {} Snapshots; history promotion is bounded to {} per local Land.",
+            "Completed local Change {local_change_ref} contains {} Commits; history promotion is bounded to {} per local Finish.",
             snapshot_ids.len(),
             MAX_HISTORY_PROMOTION_SNAPSHOTS_PER_ENTRY
         ));
@@ -282,27 +282,27 @@ fn workflow_history_snapshot_rows(
     snapshot_ids
         .into_iter()
         .map(|snapshot_id| {
-            let snapshot = snapshot_by_id_with_snapshot_store(&snapshot_store, &snapshot_id)?
+            let snapshot = commit_by_id_with_commit_store(&snapshot_store, &snapshot_id)?
                 .ok_or_else(|| {
                     format!(
-                        "History promotion Snapshot {snapshot_id} disappeared from local storage."
+                        "History promotion Commit {snapshot_id} disappeared from local storage."
                     )
                 })?;
             Ok(json!({
                 "snapshot_id": snapshot.snapshot_id,
                 "created_at_s": workflow_history_epoch_seconds(
                     Some(&JsonValue::String(snapshot.created_at)),
-                    &format!("Snapshot {snapshot_id} created_at"),
+                    &format!("Commit {snapshot_id} created_at"),
                 )?,
             }))
         })
         .collect()
 }
 
-fn workflow_history_snapshot_parent_ids(snapshot: &JsonValue) -> Result<Vec<String>, String> {
+fn workflow_history_commit_parent_ids(snapshot: &JsonValue) -> Result<Vec<String>, String> {
     if let Some(value) = snapshot.get("parent_snapshot_ids") {
         let values = value.as_array().ok_or_else(|| {
-            "History promotion Snapshot parent_snapshot_ids must be an array.".to_string()
+            "History promotion Commit parent_snapshot_ids must be an array.".to_string()
         })?;
         let mut parents = Vec::with_capacity(values.len());
         let mut seen = BTreeSet::new();
@@ -311,12 +311,12 @@ fn workflow_history_snapshot_parent_ids(snapshot: &JsonValue) -> Result<Vec<Stri
                 .as_str()
                 .and_then(|value| normalized_text(Some(value)))
                 .ok_or_else(|| {
-                    "History promotion Snapshot parent identity must be a non-empty string."
+                    "History promotion Commit parent identity must be a non-empty string."
                         .to_string()
                 })?;
             if !seen.insert(parent.clone()) {
                 return Err(format!(
-                    "History promotion Snapshot contains duplicate parent `{parent}`."
+                    "History promotion Commit contains duplicate parent `{parent}`."
                 ));
             }
             parents.push(parent);
@@ -329,28 +329,28 @@ fn workflow_history_snapshot_parent_ids(snapshot: &JsonValue) -> Result<Vec<Stri
         .collect())
 }
 
-fn workflow_recover_task_owned_pre_land_boundary(
+fn workflow_recover_task_owned_pre_finish_boundary(
     repo: &RepoRuntime,
     change: &JsonValue,
-    landed_snapshot_id: &str,
+    landed_commit_id: &str,
 ) -> Result<String, String> {
     let local_change_id = required_string_field(change, "change_id")?;
     let local_change_ref =
         string_field(change, "change_ref").unwrap_or_else(|| local_change_id.clone());
     let local_task_id = required_string_field(change, "task_id")?;
     let fork_snapshot_id = required_string_field(change, "fork_snapshot_id")?;
-    if landed_snapshot_id == fork_snapshot_id {
+    if landed_commit_id == fork_snapshot_id {
         return Err(format!(
-            "Completed local Change {local_change_ref} has a genuinely empty Land boundary at its fork Snapshot `{landed_snapshot_id}`."
+            "Completed local Change {local_change_ref} has a genuinely empty Finish boundary at its fork Commit `{landed_commit_id}`."
         ));
     }
-    let mut cursor = landed_snapshot_id.to_string();
+    let mut cursor = landed_commit_id.to_string();
     let mut seen = BTreeSet::new();
 
     for _ in 0..MAX_HISTORY_PROMOTION_SNAPSHOTS_PER_ENTRY {
         if !seen.insert(cursor.clone()) {
             return Err(format!(
-                "Completed local Change {local_change_ref} empty-boundary recovery found a Snapshot cycle at `{cursor}`."
+                "Completed local Change {local_change_ref} empty-boundary recovery found a Commit cycle at `{cursor}`."
             ));
         }
         if cursor == fork_snapshot_id {
@@ -361,7 +361,7 @@ fn workflow_recover_task_owned_pre_land_boundary(
             string_field(&snapshot, "snapshot_kind").unwrap_or_else(|| "line".to_string());
         if snapshot_kind != "line" {
             return Err(format!(
-                "Completed local Change {local_change_ref} empty-boundary recovery reached non-Line Snapshot `{cursor}` of kind `{snapshot_kind}`."
+                "Completed local Change {local_change_ref} empty-boundary recovery reached non-Branch Commit `{cursor}` of kind `{snapshot_kind}`."
             ));
         }
         let owners = repo
@@ -372,20 +372,19 @@ fn workflow_recover_task_owned_pre_land_boundary(
             string_field(owner, "task_id").as_deref() == Some(&local_task_id)
                 && string_field(owner, "change_id").as_deref() == Some(&local_change_id)
         }) {
-            if cursor == landed_snapshot_id {
+            if cursor == landed_commit_id {
                 return Err(format!("Completed revision {local_change_ref} has no exact numeric ownership for boundary recovery."));
             }
-            if snapshot_distance_if_ancestor(repo, Some(&fork_snapshot_id), Some(&cursor))?
-                .is_none()
+            if commit_distance_if_ancestor(repo, Some(&fork_snapshot_id), Some(&cursor))?.is_none()
             {
                 return Err(format!("Recovered boundary {cursor} does not descend from exact fork {fork_snapshot_id}."));
             }
             return Ok(cursor);
         }
-        let parents = workflow_history_snapshot_parent_ids(&snapshot)?;
+        let parents = workflow_history_commit_parent_ids(&snapshot)?;
         let [parent] = parents.as_slice() else {
             return Err(format!(
-                "Completed local Change {local_change_ref} empty-boundary recovery requires exactly one parent for Task-owned Snapshot `{cursor}`; found {}.",
+                "Completed local Change {local_change_ref} empty-boundary recovery requires exactly one parent for Task-owned Commit `{cursor}`; found {}.",
                 parents.len()
             ));
         };
@@ -393,7 +392,7 @@ fn workflow_recover_task_owned_pre_land_boundary(
     }
 
     Err(format!(
-        "Completed local Change {local_change_ref} empty-boundary recovery exceeds the bounded maximum of {MAX_HISTORY_PROMOTION_SNAPSHOTS_PER_ENTRY} Task-owned Snapshots."
+        "Completed local Change {local_change_ref} empty-boundary recovery exceeds the bounded maximum of {MAX_HISTORY_PROMOTION_SNAPSHOTS_PER_ENTRY} Task-owned Commits."
     ))
 }
 
@@ -422,13 +421,13 @@ fn workflow_adopt_unowned_direct_boundary(
         let snapshot_line = required_string_field(&snapshot, "line_name")?;
         if snapshot_kind != "line" || snapshot_line != target_line {
             return Err(format!(
-                "Local Land history has a gap before Snapshot `{cursor}`; no landed Change on `{target_line}` owns that target head, and the unowned boundary is not an adoptable direct `{target_line}` Snapshot (kind `{snapshot_kind}`, line `{snapshot_line}`)."
+                "Local Finish history has a gap before Commit `{cursor}`; no finished Change on `{target_line}` owns that target head, and the unowned boundary is not an adoptable direct `{target_line}` Commit (kind `{snapshot_kind}`, line `{snapshot_line}`)."
             ));
         }
-        let parents = workflow_history_snapshot_parent_ids(&snapshot)?;
+        let parents = workflow_history_commit_parent_ids(&snapshot)?;
         let [parent] = parents.as_slice() else {
             return Err(format!(
-                "Local Land history has a gap before Snapshot `{cursor}`; adopting an unowned direct boundary requires exactly one parent, found {}.",
+                "Local Finish history has a gap before Commit `{cursor}`; adopting an unowned direct boundary requires exactly one parent, found {}.",
                 parents.len()
             ));
         };
@@ -436,44 +435,44 @@ fn workflow_adopt_unowned_direct_boundary(
         cursor = parent.clone();
     }
     Err(format!(
-        "Local Land history adoption before Change {local_change_ref} exceeds the bounded maximum of {MAX_HISTORY_PROMOTION_SNAPSHOTS_PER_ENTRY} unowned boundary Snapshots."
+        "Local Finish history adoption before Change {local_change_ref} exceeds the bounded maximum of {MAX_HISTORY_PROMOTION_SNAPSHOTS_PER_ENTRY} unowned boundary Commits."
     ))
 }
 
-pub(super) fn workflow_effective_pre_land_target_snapshot_id(
+pub(super) fn workflow_effective_pre_finish_target_commit_id(
     repo: &RepoRuntime,
     change: &JsonValue,
-    landed_snapshot_id: &str,
+    landed_commit_id: &str,
     recorded_pre_land_snapshot_id: &str,
 ) -> Result<(String, bool), String> {
-    if recorded_pre_land_snapshot_id != landed_snapshot_id {
+    if recorded_pre_land_snapshot_id != landed_commit_id {
         return Ok((recorded_pre_land_snapshot_id.to_string(), false));
     }
-    workflow_recover_task_owned_pre_land_boundary(repo, change, landed_snapshot_id)
+    workflow_recover_task_owned_pre_finish_boundary(repo, change, landed_commit_id)
         .map(|snapshot_id| (snapshot_id, true))
 }
 
-pub(super) fn workflow_history_promotion_fork_snapshot_id(
+pub(super) fn workflow_history_promotion_fork_commit_id(
     repo: &RepoRuntime,
     local_change_ref: &str,
     historical_fork_snapshot_id: &str,
     pre_land_target_snapshot_id: &str,
-    landed_snapshot_id: &str,
+    landed_commit_id: &str,
 ) -> Result<(String, &'static str), String> {
-    if snapshot_distance_if_ancestor(
+    if commit_distance_if_ancestor(
         repo,
         Some(historical_fork_snapshot_id),
-        Some(landed_snapshot_id),
+        Some(landed_commit_id),
     )?
     .is_some()
     {
         return Ok((historical_fork_snapshot_id.to_string(), "historical_fork"));
     }
-    if pre_land_target_snapshot_id != landed_snapshot_id
-        && snapshot_distance_if_ancestor(
+    if pre_land_target_snapshot_id != landed_commit_id
+        && commit_distance_if_ancestor(
             repo,
             Some(pre_land_target_snapshot_id),
-            Some(landed_snapshot_id),
+            Some(landed_commit_id),
         )?
         .is_some()
     {
@@ -483,7 +482,7 @@ pub(super) fn workflow_history_promotion_fork_snapshot_id(
         ));
     }
     Err(format!(
-        "Completed local Change {local_change_ref} landed at `{landed_snapshot_id}`, which descends from neither its historical fork `{historical_fork_snapshot_id}` nor its recorded pre-Land target `{pre_land_target_snapshot_id}`."
+        "Completed local Change {local_change_ref} finished at `{landed_commit_id}`, which descends from neither its historical fork `{historical_fork_snapshot_id}` nor its recorded pre-Finish target `{pre_land_target_snapshot_id}`."
     ))
 }
 
@@ -509,7 +508,7 @@ pub(in crate::primitives) fn workflow_local_history_entries(
                             || reference.rsplit('/').next() == Some(selected_reference)
                     }))
         })
-        .ok_or("Selected work has no exact successful receipt at the requested final Snapshot")?;
+        .ok_or("Selected work has no exact successful receipt at the requested final Commit")?;
     // The native store returns physical receipt order. Later finishes cannot
     // enlarge an already selected source cohort, even at the same anchor.
     let tasks = &tasks[..=selected_position];
@@ -555,9 +554,9 @@ pub(in crate::primitives) fn workflow_local_history_entries(
             }
         }
         let receipt=match advancing.as_slice() {
-            []=>return Err(format!("Local Land history has a gap before Snapshot {cursor}; no successful Task receipt on {target_line} owns that target head.")),
+            []=>return Err(format!("Local Finish history has a gap before Commit {cursor}; no successful Task receipt on {target_line} owns that target head.")),
             [receipt]=>*receipt,
-            _=>return Err(format!("Local Land history is ambiguous at Snapshot {cursor}; multiple advancing Task receipts claim the same target head.")),
+            _=>return Err(format!("Local Finish history is ambiguous at Commit {cursor}; multiple advancing Task receipts claim the same target head.")),
         };
         let task_id = required_string_field(receipt, "task_id")?;
         if !seen_tasks.insert(task_id.clone()) {
@@ -586,7 +585,7 @@ pub(in crate::primitives) fn workflow_local_history_entries(
                     true,
                 )
             } else {
-                workflow_effective_pre_land_target_snapshot_id(
+                workflow_effective_pre_finish_target_commit_id(
                     repo,
                     &change,
                     &cursor,
@@ -614,20 +613,14 @@ pub(in crate::primitives) fn workflow_local_history_entries(
             ));
         }
         let (fork, source) = if let Some(fork) = string_field(&change, "fork_snapshot_id") {
-            workflow_history_promotion_fork_snapshot_id(
-                repo,
-                label,
-                &fork,
-                &fork_boundary,
-                &cursor,
-            )?
+            workflow_history_promotion_fork_commit_id(repo, label, &fork, &fork_boundary, &cursor)?
         } else {
             (fork_boundary, "task_receipt_boundary")
         };
         if let Some(path) = workflow_history_plan_artifact_path(repo, &task)? {
             plan_paths.push(path);
         }
-        let snapshots = workflow_history_snapshot_rows(repo, label, &pre, &cursor)?;
+        let snapshots = workflow_history_commit_rows(repo, label, &pre, &cursor)?;
         let landed_at = workflow_history_epoch_seconds(
             receipt.get("updated_at"),
             &format!("Task {task_id} receipt updated_at"),
@@ -653,7 +646,7 @@ pub(in crate::primitives) fn workflow_local_history_entries(
             .as_str()
             .is_some_and(|id| pending_noops.contains(id))
         {
-            return Err("Selected final no-op has no exactly owned Snapshot boundary".into());
+            return Err("Selected final no-op has no exactly owned Commit boundary".into());
         }
         return Err(format!("Selected local work {selected_reference} is not the final Task in the consecutive receipt chain."));
     }
@@ -734,7 +727,7 @@ pub(super) fn workflow_recover_task_receipt_boundary(
     let mut seen = BTreeSet::new();
     for _ in 0..MAX_HISTORY_PROMOTION_SNAPSHOTS_PER_ENTRY {
         if !seen.insert(cursor.clone()) {
-            return Err("Task receipt boundary contains a Snapshot cycle".into());
+            return Err("Task receipt boundary contains a Commit cycle".into());
         }
         let owners = store
             .snapshot_ownership_rows(std::slice::from_ref(&cursor))
@@ -745,23 +738,23 @@ pub(super) fn workflow_recover_task_receipt_boundary(
         if !owned {
             if cursor == head {
                 return Err(
-                    "Task receipt has no exact numeric Snapshot ownership for boundary recovery"
+                    "Task receipt has no exact numeric Commit ownership for boundary recovery"
                         .into(),
                 );
             }
             return Ok(cursor);
         }
         let snapshot = snapshot_show(repo, &cursor)?;
-        let parents = workflow_history_snapshot_parent_ids(&snapshot)?;
+        let parents = workflow_history_commit_parent_ids(&snapshot)?;
         let [parent] = parents.as_slice() else {
-            return Err("Task receipt boundary requires one exact Snapshot parent".into());
+            return Err("Task receipt boundary requires one exact Commit parent".into());
         };
         cursor = parent.clone();
     }
-    Err("Task receipt boundary exceeds the bounded Snapshot inventory".into())
+    Err("Task receipt boundary exceeds the bounded Commit inventory".into())
 }
 
-pub(in crate::primitives) fn workflow_final_snapshot_candidate_from_entry(
+pub(in crate::primitives) fn workflow_final_commit_candidate_from_entry(
     entry: &JsonValue,
     local_target_head: Option<&str>,
     local_target_head_contains_revision: bool,
@@ -781,7 +774,7 @@ pub(in crate::primitives) fn workflow_final_snapshot_candidate_from_entry(
         format!("Completed local change {local_change_id} is missing landed_snapshot_id.")
     })?;
     let local_target_head = normalized_text(local_target_head).ok_or_else(|| {
-        format!("Local target line `{target_line}` has no head snapshot to promote.")
+        format!("Local target branch `{target_line}` has no head commit to promote.")
     })?;
     let local_target_head_is_revision = local_target_head == revision_snapshot_id;
     let published_descendant_resume = !local_target_head_is_revision
@@ -791,7 +784,7 @@ pub(in crate::primitives) fn workflow_final_snapshot_candidate_from_entry(
             || string_field(&change, "publication_state").as_deref() == Some("published"));
     if !local_target_head_is_revision && !published_descendant_resume {
         return Err(format!(
-            "Completed local change {local_change_id} landed at `{revision_snapshot_id}`, but `{target_line}` is now at `{local_target_head}`. Only the latest completed local change that owns the current target-line head can be promoted; an already-published Change may resume only when Snapshot ancestry proves that the current head contains its published revision. Select the change for `{local_target_head}` or repair the divergent publication state."
+            "Completed local change {local_change_id} finished at `{revision_snapshot_id}`, but `{target_line}` is now at `{local_target_head}`. Only the latest completed local change that owns the current target-line head can be promoted; an already-published Change may resume only when Commit ancestry proves that the current head contains its published revision. Select the change for `{local_target_head}` or repair the divergent publication state."
         ));
     }
     let remote_head_initialization_required = normalized_text(remote_target_head).is_none();
@@ -799,19 +792,19 @@ pub(in crate::primitives) fn workflow_final_snapshot_candidate_from_entry(
         .or_else(|| normalized_text(null_remote_base_snapshot_id))
         .ok_or_else(|| {
             format!(
-                "Remote target line `{target_line}` has no head snapshot and completed local change {local_change_id} has no admissible pre-land bootstrap boundary."
+                "Remote target branch `{target_line}` has no head commit and completed local change {local_change_id} has no admissible pre-land bootstrap boundary."
             )
         })?;
     if remote_head_initialization_required && base_snapshot_id == revision_snapshot_id {
         return Err(format!(
-            "Refusing to initialize null remote `{target_line}` directly at final local Snapshot `{revision_snapshot_id}`; completed local change {local_change_id} requires an earlier pre-land bootstrap boundary."
+            "Refusing to initialize null remote `{target_line}` directly at final local Commit `{revision_snapshot_id}`; completed local change {local_change_id} requires an earlier pre-land bootstrap boundary."
         ));
     }
     let remote_already_contains_revision =
         !remote_head_initialization_required && base_snapshot_id == revision_snapshot_id;
     if !remote_already_contains_revision && remote_to_revision_distance.is_none() {
         return Err(format!(
-            "Final local snapshot `{revision_snapshot_id}` does not descend from remote `{target_line}` head `{base_snapshot_id}`. Pull/reconcile the remote target line and rebase the final local result before promotion."
+            "Final local commit `{revision_snapshot_id}` does not descend from remote `{target_line}` head `{base_snapshot_id}`. Pull/reconcile the remote target branch and rebase the final local result before promotion."
         ));
     }
     let mut candidate = entry
@@ -872,7 +865,7 @@ fn workflow_same_head_published_remote_change_id(
     required_string_field(task, "published_task_id")
 }
 
-pub(in crate::primitives) fn workflow_same_head_remote_land_authority(
+pub(in crate::primitives) fn workflow_same_head_remote_finish_authority(
     entry: &JsonValue,
     remote_task: Option<&JsonValue>,
     revision_snapshot_id: &str,
@@ -880,9 +873,9 @@ pub(in crate::primitives) fn workflow_same_head_remote_land_authority(
     let task_id = workflow_same_head_published_remote_change_id(entry, revision_snapshot_id)?;
     let task =
         remote_task.ok_or("Published remote Task could not be read; actual receipt required")?;
-    let receipt=ait_core::land_json::LandJson::stateless().task_successful_receipt(task,&task_id,None)?.ok_or("Remote Task has no actual successful receipt; imported local completion is not remote acceptance")?;
+    let receipt=ait_core::finish_json::FinishJson::stateless().task_successful_receipt(task,&task_id,None)?.ok_or("Remote Task has no actual successful receipt; imported local completion is not remote acceptance")?;
     if string_field(&receipt, "landed_snapshot_id").as_deref() != Some(revision_snapshot_id) {
-        return Err("Remote Task receipt does not own the exact applied target Snapshot".into());
+        return Err("Remote Task receipt does not own the exact applied target Commit".into());
     }
     if let Some(expected) = string_field(&entry["state"]["change"], "published_change_id") {
         if string_field(&receipt, "change_ref").as_deref() != Some(&expected) {
@@ -899,12 +892,12 @@ pub(super) fn workflow_remote_line_head(
     target: &str,
 ) -> Result<Option<String>, String> {
     if required_string_field(line, "line_name")? != target {
-        return Err("Remote Line lookup returned another target".into());
+        return Err("Remote Branch lookup returned another target".into());
     }
     match line.get("head_snapshot_id") {
         Some(JsonValue::Null) => Ok(None),
         Some(JsonValue::String(id)) if !id.is_empty() && id.trim() == id => Ok(Some(id.clone())),
-        _ => Err("Remote Line requires an explicit nullable head_snapshot_id".into()),
+        _ => Err("Remote Branch requires an explicit nullable head_snapshot_id".into()),
     }
 }
 
@@ -916,7 +909,7 @@ pub(super) fn workflow_null_remote_base_from_entry(
     let receipt = workflow_local_completion_evidence(state);
     let target = required_string_field(receipt, "target_line")?;
     if target != repo.default_line_name() {
-        return Err("Null-head initialization only admits the configured default Line".into());
+        return Err("Null-head initialization only admits the configured default Branch".into());
     }
     let revision = required_string_field(receipt, "landed_snapshot_id")?;
     let recorded = required_string_field(receipt, "pre_land_target_snapshot_id")?;
@@ -930,7 +923,7 @@ pub(super) fn workflow_null_remote_base_from_entry(
             true,
         )
     } else {
-        workflow_effective_pre_land_target_snapshot_id(
+        workflow_effective_pre_finish_target_commit_id(
             repo,
             &state["change"],
             &revision,
@@ -938,7 +931,7 @@ pub(super) fn workflow_null_remote_base_from_entry(
         )?
     };
     if boundary.0 == revision {
-        return Err(format!("Refusing to initialize null remote `{target}` directly at final local Snapshot `{revision}`; an earlier pre-finish boundary is required."));
+        return Err(format!("Refusing to initialize null remote `{target}` directly at final local Commit `{revision}`; an earlier pre-finish boundary is required."));
     }
     Ok(boundary)
 }
@@ -952,18 +945,18 @@ pub(in crate::primitives) fn workflow_initialize_null_remote_base_with_task_remo
     base_snapshot_id: &str,
 ) -> Result<JsonValue, String>
 where
-    R: TaskWorkflowLineReader
+    R: TaskWorkflowBranchReader
         + TaskWorkflowRepositoryReader
         + TaskWorkflowZstdPackUploader
         + ?Sized,
 {
     if target_line != repo.default_line_name() {
         return Err(format!(
-            "Completed-local null-head initialization only admits the configured default Line `{}`; got `{target_line}`.",
+            "Completed-local null-head initialization only admits the configured default Branch `{}`; got `{target_line}`.",
             repo.default_line_name()
         ));
     }
-    let preflight_line = super::super::remote_sync::remote_sync_line_read_with_task_remote(
+    let preflight_line = super::super::remote_sync::remote_sync_branch_read_with_task_remote(
         task_remote,
         repo_name,
         target_line,
@@ -980,7 +973,7 @@ where
             }));
         }
         return Err(format!(
-            "Cannot prepare completed-local promotion: Remote `{}` target Line `{target_line}` moved from null to `{current_head_snapshot_id}` while this promotion selected pre-land base `{base_snapshot_id}`. Refusing to create Remote publication authority from a different base.",
+            "Cannot prepare completed-local promotion: Remote `{}` target Branch `{target_line}` moved from null to `{current_head_snapshot_id}` while this promotion selected pre-land base `{base_snapshot_id}`. Refusing to create Remote publication authority from a different base.",
             remote_row.name,
         ));
     }
@@ -989,7 +982,7 @@ where
     let remote_sync_capabilities =
         RemoteSyncCapabilities::from_server_payload(Some(&remote_repository));
     let initialization =
-        super::super::remote_sync::initialize_remote_null_head_line_with_snapshot_via_zstd(
+        super::super::remote_sync::initialize_remote_null_head_branch_with_commit_via_zstd(
             repo,
             task_remote,
             repo_name,
@@ -999,7 +992,7 @@ where
         );
     match initialization {
         Ok(snapshot_sync) => {
-            let line = super::super::remote_sync::remote_sync_line_read_with_task_remote(
+            let line = super::super::remote_sync::remote_sync_branch_read_with_task_remote(
                 task_remote,
                 repo_name,
                 target_line,
@@ -1007,7 +1000,7 @@ where
             let initialized_head_snapshot_id = workflow_remote_line_head(&line, target_line)?;
             if initialized_head_snapshot_id.as_deref() != Some(base_snapshot_id) {
                 return Err(format!(
-                    "Completed-local null-head initialization returned `{}` for Remote `{}` target Line `{target_line}` instead of selected pre-land base `{base_snapshot_id}`.",
+                    "Completed-local null-head initialization returned `{}` for Remote `{}` target Branch `{target_line}` instead of selected pre-land base `{base_snapshot_id}`.",
                     initialized_head_snapshot_id.as_deref().unwrap_or("null"),
                     remote_row.name,
                 ));
@@ -1022,14 +1015,14 @@ where
             }))
         }
         Err(initialization_error) => {
-            let winner = super::super::remote_sync::remote_sync_line_read_with_task_remote(
+            let winner = super::super::remote_sync::remote_sync_branch_read_with_task_remote(
                 task_remote,
                 repo_name,
                 target_line,
             )
             .map_err(|readback_error| {
                 format!(
-                    "Completed-local null-head initialization failed: {initialization_error} Readback of Remote `{}` target Line `{target_line}` also failed: {readback_error}",
+                    "Completed-local null-head initialization failed: {initialization_error} Readback of Remote `{}` target Branch `{target_line}` also failed: {readback_error}",
                     remote_row.name,
                 )
             })?;
@@ -1046,7 +1039,7 @@ where
                 }));
             }
             Err(format!(
-                "Cannot prepare completed-local promotion: Remote `{}` target Line `{target_line}` was initialized concurrently at `{}` while this promotion selected pre-land base `{base_snapshot_id}`. Refusing to create Remote Task, Change, Patchset, or publication mappings from a different base. Initial synchronization failed: {initialization_error}",
+                "Cannot prepare completed-local promotion: Remote `{}` target Branch `{target_line}` was initialized concurrently at `{}` while this promotion selected pre-land base `{base_snapshot_id}`. Refusing to create Remote Task, Change, Patchset, or publication mappings from a different base. Initial synchronization failed: {initialization_error}",
                 remote_row.name,
                 winner_snapshot_id.as_deref().unwrap_or("null"),
             ))
@@ -1054,7 +1047,7 @@ where
     }
 }
 
-pub(in crate::primitives) fn workflow_final_snapshot_promotion_candidate(
+pub(in crate::primitives) fn workflow_final_commit_promotion_candidate(
     repo: &RepoRuntime,
     change_id: &str,
     remote_name: Option<&str>,
@@ -1078,7 +1071,7 @@ pub(in crate::primitives) fn workflow_final_snapshot_promotion_candidate(
     let revision_snapshot_id = string_field(receipt, "landed_snapshot_id").ok_or_else(|| {
         format!("Completed local change {change_id} is missing landed_snapshot_id.")
     })?;
-    let local_target_head = local_line_head_snapshot_id(&root_repo, &target_line)?;
+    let local_target_head = local_branch_head_commit_id(&root_repo, &target_line)?;
     let (remote_row, repo_name) = remote_context(&root_repo, remote_name, None)?;
     let mut task_remote = http_task_remote(&root_repo, &remote_row)?;
     let remote_line = task_remote
@@ -1089,7 +1082,7 @@ pub(in crate::primitives) fn workflow_final_snapshot_promotion_candidate(
     {
         if target_line != root_repo.default_line_name() {
             return Err(format!(
-                    "Completed-local null-head promotion only admits the configured default Line `{}`; got `{target_line}`.",
+                    "Completed-local null-head promotion only admits the configured default Branch `{}`; got `{target_line}`.",
                     root_repo.default_line_name()
                 ));
         }
@@ -1106,9 +1099,9 @@ pub(in crate::primitives) fn workflow_final_snapshot_promotion_candidate(
             let remote_change = task_remote
                 .get_task(&remote_change_id, Some(&repo_name))
                 .map_err(|err| {
-                    format!("Failed to verify the remote Land for {remote_change_id}: {err}")
+                    format!("Failed to verify the remote Finish for {remote_change_id}: {err}")
                 })?;
-            Some(workflow_same_head_remote_land_authority(
+            Some(workflow_same_head_remote_finish_authority(
                 &entry,
                 Some(&remote_change),
                 &revision_snapshot_id,
@@ -1127,14 +1120,14 @@ pub(in crate::primitives) fn workflow_final_snapshot_promotion_candidate(
         let Some(snapshot_id) = snapshot_id else {
             continue;
         };
-        if !local_snapshot_exists(&root_repo, snapshot_id)? {
+        if !local_commit_exists(&root_repo, snapshot_id)? {
             return Err(format!(
-                "The {label} snapshot `{snapshot_id}` is not present in local storage. Pull/reconcile `{target_line}` from remote `{}` before promotion.",
+                "The {label} commit `{snapshot_id}` is not present in local storage. Pull/reconcile `{target_line}` from remote `{}` before promotion.",
                 remote_row.name
             ));
         }
     }
-    let distance = snapshot_distance_if_ancestor(
+    let distance = commit_distance_if_ancestor(
         &root_repo,
         remote_target_head
             .as_deref()
@@ -1142,15 +1135,13 @@ pub(in crate::primitives) fn workflow_final_snapshot_promotion_candidate(
         Some(&revision_snapshot_id),
     )?;
     let local_target_head_contains_revision = match local_target_head.as_deref() {
-        Some(local_head) if local_head != revision_snapshot_id => snapshot_distance_if_ancestor(
-            &root_repo,
-            Some(&revision_snapshot_id),
-            Some(local_head),
-        )?
-        .is_some(),
+        Some(local_head) if local_head != revision_snapshot_id => {
+            commit_distance_if_ancestor(&root_repo, Some(&revision_snapshot_id), Some(local_head))?
+                .is_some()
+        }
         _ => false,
     };
-    let mut candidate = workflow_final_snapshot_candidate_from_entry(
+    let mut candidate = workflow_final_commit_candidate_from_entry(
         &entry,
         local_target_head.as_deref(),
         local_target_head_contains_revision,
@@ -1170,7 +1161,7 @@ pub(in crate::primitives) fn workflow_final_snapshot_promotion_candidate(
             &revision_snapshot_id,
         )?
     };
-    let aggregate_snapshot_count = local_snapshot_chain_segment(
+    let aggregate_snapshot_count = local_commit_chain_segment(
         &root_repo,
         &base_snapshot_id,
         &revision_snapshot_id,
@@ -1220,7 +1211,7 @@ pub(in crate::primitives) fn workflow_final_snapshot_promotion_candidate(
     Ok(Some(candidate))
 }
 
-pub(in crate::primitives) fn workflow_final_snapshot_promotion_remote_change_id(
+pub(in crate::primitives) fn workflow_final_commit_promotion_remote_change_id(
     candidate: &JsonValue,
 ) -> Result<String, String> {
     let state = &candidate["state"];
@@ -1230,7 +1221,7 @@ pub(in crate::primitives) fn workflow_final_snapshot_promotion_remote_change_id(
         .ok_or_else(|| "Final-snapshot promotion candidate is missing Task identity.".to_string())
 }
 
-pub(in crate::primitives) fn workflow_final_snapshot_promotion_preview(
+pub(in crate::primitives) fn workflow_final_commit_promotion_preview(
     candidate: &JsonValue,
 ) -> Result<JsonValue, String> {
     let state = candidate.get("state").cloned().unwrap_or_else(|| json!({}));
@@ -1272,7 +1263,7 @@ pub(in crate::primitives) fn workflow_final_snapshot_promotion_preview(
         "final_snapshot_promotion": candidate,
         "next_action": {
             "code": "prepare_final_snapshot_promotion",
-            "summary": "Promote the consecutive local Task/Change/Snapshot/Land history and run shared CI once on its aggregate Patchset.",
+            "summary": "Promote the consecutive local Task/Change/Commit/Finish history and run shared CI once on its aggregate Patchset.",
             "detail": format!("Run `ait workflow ready {local_task_id} --apply --remote {remote_name}`. After it is ready, give the Task ID and current Patchset to a reviewer running `ait workflow finish {local_task_id} --apply --remote {remote_name}`."),
             "command": format!("ait workflow ready {local_task_id} --apply --remote {remote_name}"),
         },
@@ -1428,7 +1419,7 @@ pub(super) fn workflow_history_prepare_entries(
                     "History promotion entry is missing landed_at_s.".to_string()
                 })?,
                 "snapshots": entry.get("snapshots").cloned().ok_or_else(|| {
-                    "History promotion entry is missing Snapshot inventory.".to_string()
+                    "History promotion entry is missing Commit inventory.".to_string()
                 })?,
             }))
         })
@@ -1641,16 +1632,16 @@ pub(super) fn workflow_staged_history_prepare_request(
     let stage_base_snapshot_id = entries
         .first()
         .and_then(|entry| string_field(entry, "pre_land_target_snapshot_id"))
-        .ok_or_else(|| "History promotion stage has no base Snapshot boundary.".to_string())?;
+        .ok_or_else(|| "History promotion stage has no base Commit boundary.".to_string())?;
     let stage_revision_snapshot_id = entries
         .last()
         .and_then(|entry| string_field(entry, "landed_snapshot_id"))
-        .ok_or_else(|| "History promotion stage has no revision Snapshot boundary.".to_string())?;
+        .ok_or_else(|| "History promotion stage has no revision Commit boundary.".to_string())?;
     if (stage_ordinal == 0 && stage_base_snapshot_id != base_snapshot_id)
         || (final_stage && stage_revision_snapshot_id != revision_snapshot_id)
     {
         return Err(
-            "History promotion stage does not match its global Snapshot boundary.".to_string(),
+            "History promotion stage does not match its global Commit boundary.".to_string(),
         );
     }
     let idempotency_key = workflow_history_stage_idempotency_key(
@@ -1764,7 +1755,7 @@ pub(super) fn workflow_validate_history_publication_response(
     }).collect()
 }
 
-pub(in crate::primitives) fn workflow_prepare_final_snapshot_promotion(
+pub(in crate::primitives) fn workflow_prepare_final_commit_promotion(
     repo: &RepoRuntime,
     change_id: &str,
     summary: Option<&str>,
@@ -1783,10 +1774,9 @@ pub(in crate::primitives) fn workflow_prepare_final_snapshot_promotion(
     )?;
     let mut candidate = {
         let _range = perfetto_range!("ait.workflow_ready.history_promotion.collect");
-        workflow_final_snapshot_promotion_candidate(&root_repo, change_id, remote_name)?
-            .ok_or_else(|| {
-                format!("Local change {change_id} is not a completed history-promotion candidate.")
-            })?
+        workflow_final_commit_promotion_candidate(&root_repo, change_id, remote_name)?.ok_or_else(
+            || format!("Local change {change_id} is not a completed history-promotion candidate."),
+        )?
     };
     let mut remote_base_initialization = None;
     if candidate
@@ -1815,7 +1805,7 @@ pub(in crate::primitives) fn workflow_prepare_final_snapshot_promotion(
                 &selected_base_snapshot_id,
             )?
         };
-        let mut revalidated = workflow_final_snapshot_promotion_candidate(
+        let mut revalidated = workflow_final_commit_promotion_candidate(
             &root_repo,
             change_id,
             remote_name,
@@ -1836,7 +1826,7 @@ pub(in crate::primitives) fn workflow_prepare_final_snapshot_promotion(
             || revalidated_revision_snapshot_id != selected_revision_snapshot_id
         {
             return Err(format!(
-                "Remote `{}` target Line `{selected_target_line}` changed while completed-local promotion initialized base `{selected_base_snapshot_id}`. Revalidated authority is `{revalidated_base_snapshot_id}` -> `{revalidated_revision_snapshot_id}`; refusing to prepare history from stale authority.",
+                "Remote `{}` target Branch `{selected_target_line}` changed while completed-local promotion initialized base `{selected_base_snapshot_id}`. Revalidated authority is `{revalidated_base_snapshot_id}` -> `{revalidated_revision_snapshot_id}`; refusing to prepare history from stale authority.",
                 remote_row.name,
             ));
         }
@@ -1856,7 +1846,7 @@ pub(in crate::primitives) fn workflow_prepare_final_snapshot_promotion(
         .unwrap_or(false)
     {
         return Err(format!(
-            "Remote target already contains the final local snapshot for {change_id}; no aggregate patchset or CI run is needed. Inspect the remote change/land state instead."
+            "Remote target already contains the final local commit for {change_id}; no aggregate patchset or CI run is needed. Inspect the remote change/land state instead."
         ));
     }
     let state = candidate.get("state").cloned().unwrap_or_else(|| json!({}));
@@ -2172,5 +2162,5 @@ pub(super) fn workflow_prepare_aggregate_correction(
     if !source_task && !legacy_aggregate {
         return Ok(None);
     }
-    Err("AGGREGATE_CORRECTION_SOURCE_UNAVAILABLE: correction/v2 has no binding to the exact original receipt set. Preserve this candidate; no automatic capture, upload, inferred digest or ordinary-publication fallback. For explicit replacement work with original Local source and mappings, finish a genuinely new Local correction Task on its original bound Line, then run ait workflow ready <new-local-task> --apply --remote <remote> --summary <original-description> and complete its new CI/Review/Policy/finish. Preserve terminal original Tasks and old Patchsets. This option does not qualify v2 or replace normal same-Task Change corrections for active Tasks.".into())
+    Err("AGGREGATE_CORRECTION_SOURCE_UNAVAILABLE: correction/v2 has no binding to the exact original receipt set. Preserve this candidate; no automatic capture, upload, inferred digest or ordinary-publication fallback. For explicit replacement work with original Local source and mappings, finish a genuinely new Local correction Task on its original bound Branch, then run ait workflow ready <new-local-task> --apply --remote <remote> --summary <original-description> and complete its new CI/Review/Policy/finish. Preserve terminal original Tasks and old Patchsets. This option does not qualify v2 or replace normal same-Task Change corrections for active Tasks.".into())
 }

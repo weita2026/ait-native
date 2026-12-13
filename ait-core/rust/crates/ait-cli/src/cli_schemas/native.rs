@@ -14,7 +14,8 @@ pub(super) fn augment(defs: &mut JsonValue) {
         "status",
         concat!(
             "status:s exit_code:i? worker_id:s attempt_root:s command:s? duration_ms:n ",
-            "stdout_tail:s stderr_tail:s reason:s detail:s error:s"
+            "stdout_tail:s stderr_tail:s reason:s detail:s error:s server_url:s repository_index:i worker_job_index:i ",
+            "task_id:s expected_identity:JsonObject observed_job:JsonObject observation_error:s wait_for_ci:b patchset_index:i? ci_run_seq:i?"
         ),
     );
     fields(defs, "Lifecycle", "ci_runner_once:CiRunnerOnce");
@@ -147,18 +148,18 @@ pub(super) fn augment(defs: &mut JsonValue) {
     defs["PolicyRule"] = object("", "rule_name:s name:s status:s decision:s passed:b required:b waived:b reason:s message:s evidence:PolicyEvidence");
     defs["PolicyEvidence"] = object("", "patchset_id:s attestation_id:s review_id:s waiver_id:s ci_run_seq:i state:s status:s decision:s");
     defs["Waiver"] = object("", "waiver_id:s patchset_id:s rule_name:s reason:s actor:s expires_at:s? revoked:b created_at:s");
-    defs["Policy"] = object("", "policy_id:s patchset_id:s repository_index:i decision:s status:s passed:b allowed:b blocking:i rules:[PolicyRule] requirements:[PolicyRule] waivers:[Waiver] evaluated_at:s reason:s");
+    defs["Policy"] = object("", "policy_id:s patchset_id:s repository_index:i decision:s status:s passed:b allowed:b blocking:i rules:[PolicyRule] requirements:[PolicyRule] waivers:[Waiver] evaluated_at:s reason:s next_action:NextAction?");
     defs["NativeReceipt"] = object(
         "",
         concat!(
         "repository_index:i task_id:s change_id:s? change_ref:s? patchset_id:s base_snapshot_id:s ",
         "revision_snapshot_id:s target_line:s target_line_id:s? land_id:s land_index:i ",
-        "landed_snapshot_id:s submission_id:s worker_job_index:i status:s outcome:s ",
+        "landed_snapshot_id:s submission_id:s worker_job_index:i status:s outcome:s target_line_index:i? land_seq:i? line_action:JsonValue ",
         "submitted_at:s accepted_at:s created_at:s result:NativeReceiptResult"
     ),
     );
-    defs["NativeReceiptResult"] = object("", "status:s outcome:s blocker_class:s message:s land_id:s submission_id:s target_line:s revision_snapshot_id:s task:Task change:Change? patchset:Patchset");
-    // LandJson::task_successful_receipt retains the actual Remote receipt;
+    defs["NativeReceiptResult"] = object("", "status:s outcome:s blocker_class:s message:s land_id:s submission_id:s target_line:s revision_snapshot_id:s selected_revision_snapshot_id:s? line_action:JsonValue snapshot_action:JsonValue task:Task change:Change? patchset:Patchset");
+    // FinishJson::task_successful_receipt retains the actual Remote receipt;
     // it cannot establish the missing package hash or original Job.
     defs["NativeAcceptedReceipt"] = object(
         "repository_index target_line_index task_id patchset_id submission_id target_line base_snapshot_id revision_snapshot_id landed_snapshot_id created_at updated_at status mode change_id change_ref pre_land_target_snapshot_id",
@@ -166,7 +167,7 @@ pub(super) fn augment(defs: &mut JsonValue) {
             "repository_index:i target_line_index:i task_id:s patchset_id:s submission_id:s ",
             "target_line:s base_snapshot_id:s revision_snapshot_id:s landed_snapshot_id:s ",
             "created_at:s updated_at:s status:s mode:s change_id:s? change_ref:s? ",
-            "pre_land_target_snapshot_id:s?"
+            "pre_land_target_snapshot_id:s? land_seq:i? line_action:JsonValue result:NativeReceiptResult?"
         ),
     );
     defs["NativeAcceptedReceipt"]["properties"]["status"] =

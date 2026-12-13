@@ -646,7 +646,7 @@ fn status_summary_includes_patchset_ci_aggregate_jobs() {
 }
 
 #[test]
-fn status_summary_prefers_embedded_patchset_state_over_landed_stale_rerun() {
+fn status_summary_prefers_embedded_patchset_state_over_finished_stale_rerun() {
     let value = patchset_ci_status_summary_json(&json!({
         "patchset_id": "RP-5",
         "change_id": "RC-5",
@@ -691,7 +691,7 @@ fn status_summary_prefers_embedded_patchset_state_over_landed_stale_rerun() {
 }
 
 #[test]
-fn status_summary_surfaces_reset_after_land_notice() {
+fn status_summary_surfaces_reset_after_finish_notice() {
     let value = patchset_ci_status_summary_json(&json!({
             "patchset_id": "RP-2",
             "change_id": "RC-2",

@@ -289,3 +289,67 @@ def test_release_labels_and_requested_version_are_checked_against_cargo(project,
     (project / "ait-release.json").write_text(json.dumps(manifest))
     with pytest.raises(adapter.ReleaseAdapterError, match="Artifact label"):
         adapter.release_metadata()
+
+
+@pytest.mark.parametrize("declared", [None, "9.0.0", "2.3.4-rc.2", "2.3.4rc2"])
+def test_adapter_rejects_missing_or_mismatched_json_version_without_overriding_it(project, monkeypatch, declared):
+    adapter = load("release_fixture_adapter", ROOT / "release/release_adapter.py")
+    monkeypatch.setattr(adapter, "ROOT", project)
+    monkeypatch.setattr(adapter, "PYPROJECT_PATH", project / "pyproject.toml")
+    template = json.loads((ROOT / "ait-release.json").read_text())
+    if declared is None:
+        template["package"].pop("version")
+    else:
+        template["package"]["version"] = declared
+    path = project / "ait-release.json"
+    path.write_text(json.dumps(template))
+    original = path.read_bytes()
+    with pytest.raises(adapter.ReleaseAdapterError, match="Package version differs"):
+        adapter.release_metadata()
+    assert path.read_bytes() == original
+
+
+def test_adapter_uses_ait_py_own_version_instead_of_other_core_packages(project, monkeypatch):
+    adapter = load("release_fixture_adapter", ROOT / "release/release_adapter.py")
+    monkeypatch.setattr(adapter, "ROOT", project)
+    monkeypatch.setattr(adapter, "PYPROJECT_PATH", project / "pyproject.toml")
+    path = project / "ait-release.json"
+    shutil.copy2(ROOT / "ait-release.json", path)
+    original = path.read_bytes()
+    original_project = (project / "pyproject.toml").read_bytes()
+    assert adapter.release_metadata()["package"]["version"] == "2.3.4rc2"
+    (project / "core/crates/ait-py/Cargo.toml").write_text('[package]\nname="ait-py"\nversion="4.5.6-beta.2"\n')
+    for name, version in (("ait-cli", "8.9.0"), ("ait-core", "0.1.0")):
+        manifest = project / f"core/crates/{name}/Cargo.toml"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(f'[package]\nname="{name}"\nversion="{version}"\n')
+    resolved = adapter.release_metadata()
+    assert resolved["package"]["version"] == "4.5.6b2"
+    assert all("ait_python-4.5.6b2-" in row["path"] for row in resolved["components"][0]["artifacts"])
+    assert path.read_bytes() == original
+    assert (project / "pyproject.toml").read_bytes() == original_project
+
+
+@pytest.mark.parametrize("component", [
+    None, {}, {"name": "ait-core", "version": "0.1.0"},
+    {"name": "ait-py", "version": "9.0.0"},
+    {"name": "ait-py", "version": "2.3.4rc2"},
+])
+def test_sbom_rejects_missing_or_mismatched_cargo_root(project, component):
+    adapter = load("release_fixture_adapter", ROOT / "release/release_adapter.py")
+    selected = cargo.source_metadata(project / "pyproject.toml")
+    sbom = {"metadata": {"component": component}}
+    original = json.dumps(sbom)
+    with pytest.raises(adapter.ReleaseAdapterError, match="SBOM root differs"):
+        adapter.validate_sbom_cargo_identity(sbom, selected)
+    assert json.dumps(sbom) == original
+
+
+def test_sbom_uses_raw_selected_cargo_version_without_rewriting_other_components(project):
+    adapter = load("release_fixture_adapter", ROOT / "release/release_adapter.py")
+    selected = cargo.source_metadata(project / "pyproject.toml")
+    sbom = {"metadata": {"component": {"name": "ait-py", "version": "2.3.4-rc.2"}},
+            "components": [{"name": "ait-core", "version": "0.1.0"}]}
+    original = json.dumps(sbom)
+    adapter.validate_sbom_cargo_identity(sbom, selected)
+    assert json.dumps(sbom) == original

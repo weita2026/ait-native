@@ -32,16 +32,16 @@ fn run_worktree_vocabulary_json(
             &root,
             WorktreeStatusRequest {
                 name: a.name,
-                commit_id: a.snapshot_id,
-                branch_name: a.line_name,
+                commit_id: a.commit_id,
+                branch_name: a.branch_name,
             },
         ),
         WorktreeCommand::Restore(a) => service::cli_worktree_restore(
             &root,
             PublicWorktreeRestoreRequest {
                 name: a.name,
-                commit_id: a.snapshot_id,
-                branch_name: a.line_name,
+                commit_id: a.commit_id,
+                branch_name: a.branch_name,
                 paths: a.paths,
                 force: a.force,
                 dry_run: a.dry_run,
@@ -90,7 +90,7 @@ fn run_worktree_vocabulary_json(
             &root,
             PublicWorktreeSyncRequest {
                 name: a.name,
-                branch_name: a.line_name,
+                branch_name: a.branch_name,
                 all_worktrees: a.all_worktrees,
                 force: a.force,
                 dry_run: a.dry_run,
@@ -123,7 +123,7 @@ fn run_worktree_vocabulary_json(
             &root,
             PublicWorktreeRebaseRequest {
                 name: a.name,
-                onto_branch: a.onto_line,
+                onto_branch: a.onto_branch,
                 continue_rebase: a.continue_rebase,
                 abort_rebase: a.abort_rebase,
                 dry_run: a.dry_run,

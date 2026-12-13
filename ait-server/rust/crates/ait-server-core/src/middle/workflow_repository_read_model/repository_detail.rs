@@ -6,44 +6,44 @@ use super::*;
 
 pub fn repository_detail_read_model(input: &RepositoryDetailInput) -> Result<JsonValue, String> {
     let repo_name = required_text(&input.repository, "repo_name")?;
-    let default_line =
+    let default_branch =
         object_text(&input.repository, "default_line").unwrap_or_else(|| "main".to_string());
-    let context_by_line = input
-        .line_work_contexts
+    let context_by_branch = input
+        .branch_work_contexts
         .iter()
         .filter_map(|ctx| {
-            object_text(ctx, "line_name").map(|line| (line, JsonValue::Object(ctx.clone())))
+            object_text(ctx, "line_name").map(|branch| (branch, JsonValue::Object(ctx.clone())))
         })
         .collect::<HashMap<_, _>>();
 
-    let mut annotated_lines = Vec::new();
-    let mut active_lines = Vec::new();
-    let mut archived_lines = Vec::new();
-    for line in input
-        .lines
+    let mut annotated_branches = Vec::new();
+    let mut active_branches = Vec::new();
+    let mut archived_branches = Vec::new();
+    for branch in input
+        .branches
         .iter()
-        .filter(|line| object_text(line, "repo_name").as_deref() == Some(repo_name.as_str()))
+        .filter(|branch| object_text(branch, "repo_name").as_deref() == Some(repo_name.as_str()))
     {
-        let mut item = line.clone();
+        let mut item = branch.clone();
         let status = object_text(&item, "status").unwrap_or_else(|| "active".to_string());
         item.insert("status".to_string(), json!(status));
-        let line_name = object_text(&item, "line_name").unwrap_or_default();
-        let work_context = if line_name == default_line {
+        let branch_name = object_text(&item, "line_name").unwrap_or_default();
+        let work_context = if branch_name == default_branch {
             JsonValue::Null
         } else {
-            context_by_line
-                .get(&line_name)
+            context_by_branch
+                .get(&branch_name)
                 .cloned()
                 .unwrap_or(JsonValue::Null)
         };
         item.insert("work_context".to_string(), work_context);
         let value = JsonValue::Object(item);
         if value_text(&value, "status").as_deref() == Some("archived") {
-            archived_lines.push(value.clone());
+            archived_branches.push(value.clone());
         } else {
-            active_lines.push(value.clone());
+            active_branches.push(value.clone());
         }
-        annotated_lines.push(value);
+        annotated_branches.push(value);
     }
 
     let jobs = input
@@ -90,13 +90,13 @@ pub fn repository_detail_read_model(input: &RepositoryDetailInput) -> Result<Jso
 
     Ok(json!({
         "repository": JsonValue::Object(input.repository.clone()),
-        "lines": annotated_lines,
-        "active_lines": active_lines,
-        "archived_lines": archived_lines,
+        "lines": annotated_branches,
+        "active_lines": active_branches,
+        "archived_lines": archived_branches,
         "line_summary": {
-            "total_lines": annotated_lines.len(),
-            "active_lines": active_lines.len(),
-            "archived_lines": archived_lines.len(),
+            "total_lines": annotated_branches.len(),
+            "active_lines": active_branches.len(),
+            "archived_lines": archived_branches.len(),
         },
         "jobs": jobs,
         "ci_runs": input.ci_runs.iter().cloned().map(JsonValue::Object).collect::<Vec<_>>(),

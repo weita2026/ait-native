@@ -74,9 +74,9 @@ fn zstd_pull_manifest_request_rejects_invalid_contract_and_duplicate_have_ids() 
             "have_snapshot_ids": ["SNP-A", "SNP-B"],
         }))
         .expect("valid pull-manifest request");
-    assert_eq!(valid.head_snapshot_id, "SNP-HEAD");
+    assert_eq!(valid.head_commit_id, "SNP-HEAD");
     assert_eq!(
-        valid.have_snapshot_ids,
+        valid.have_commit_ids,
         BTreeSet::from(["SNP-A".to_string(), "SNP-B".to_string()])
     );
 
@@ -125,7 +125,7 @@ fn remote_sync_plan_json_parses_strings_objects_nulls_and_missing_fields() {
     assert_eq!(
         request,
         RemoteSyncZstdBulkPlanRequest {
-            snapshot_ids: vec!["SNP-A".to_string(), "SNP-B".to_string()],
+            commit_ids: vec!["SNP-A".to_string(), "SNP-B".to_string()],
             object_pack_ids: vec!["OPK-A".to_string(), "OPK-B".to_string()],
             tree_pack_ids: Vec::new(),
         }
@@ -137,7 +137,7 @@ fn remote_sync_plan_json_parses_strings_objects_nulls_and_missing_fields() {
     assert_eq!(
         missing_fields,
         RemoteSyncZstdBulkPlanRequest {
-            snapshot_ids: Vec::new(),
+            commit_ids: Vec::new(),
             object_pack_ids: Vec::new(),
             tree_pack_ids: Vec::new(),
         }
@@ -147,7 +147,7 @@ fn remote_sync_plan_json_parses_strings_objects_nulls_and_missing_fields() {
 #[test]
 fn remote_sync_plan_json_response_preserves_request_order_and_duplicates() {
     let request = RemoteSyncZstdBulkPlanRequest {
-        snapshot_ids: vec![
+        commit_ids: vec![
             "SNP-B".to_string(),
             "SNP-A".to_string(),
             "SNP-B".to_string(),
@@ -159,7 +159,7 @@ fn remote_sync_plan_json_response_preserves_request_order_and_duplicates() {
         "repo-a",
         &request,
         &RemoteSyncZstdBulkPlanPresence {
-            present_snapshot_ids: BTreeSet::from(["SNP-B".to_string()]),
+            present_commit_ids: BTreeSet::from(["SNP-B".to_string()]),
             present_object_pack_ids: BTreeSet::from(["OPK-A".to_string()]),
             present_tree_pack_ids: BTreeSet::from(["TPK-B".to_string()]),
         },
@@ -212,7 +212,7 @@ fn remote_sync_plan_json_keeps_stable_bad_request_errors() {
 }
 
 #[test]
-fn remote_sync_commit_json_parses_arrays_and_line_update() {
+fn remote_sync_commit_json_parses_arrays_and_branch_update() {
     let payload = json!({
         "object_packs": [{"pack_id": "OPK-A"}],
         "tree_packs": null,
@@ -243,44 +243,45 @@ fn remote_sync_commit_json_parses_arrays_and_line_update() {
         .zstd_bulk_commit_values(object, "tree_locators")
         .expect("missing tree locators should default empty")
         .is_empty());
-    let (line_name, line_update) = contract
-        .line_update_request(object)
+    let (branch_name, branch_update) = contract
+        .branch_update_request(object)
         .expect("line update should parse")
         .expect("line update should be present");
-    assert_eq!(line_name, "main");
-    assert_eq!(line_update.head_snapshot_id.as_deref(), Some("SNP-HEAD"));
+    assert_eq!(branch_name, "main");
+    assert_eq!(branch_update.head_commit_id.as_deref(), Some("SNP-HEAD"));
     assert_eq!(
-        line_update.expected_head_snapshot_id.as_deref(),
+        branch_update.expected_head_commit_id.as_deref(),
         Some("SNP-OLD")
     );
 }
 
 #[test]
-fn remote_sync_line_authority_allows_bootstrap_and_replay_but_rejects_every_initialized_advance() {
-    for (line_name, current, requested) in [
+fn remote_sync_branch_authority_allows_bootstrap_and_replay_but_rejects_every_initialized_advance()
+{
+    for (branch_name, current, requested) in [
         ("main", None, Some("SNP-NEW")),
         ("main", Some("SNP-HEAD"), Some("SNP-HEAD")),
         ("branch-a", None, Some("SNP-NEW")),
         ("feature/task", Some("SNP-HEAD"), Some("SNP-HEAD")),
     ] {
-        require_remote_sync_line_update_authority("main", line_name, current, requested)
+        require_remote_sync_branch_update_authority("main", branch_name, current, requested)
             .expect("allowed remote-sync Line transition");
     }
 
-    for (line_name, requested) in ["main", "branch-a", "feature/task"]
+    for (branch_name, requested) in ["main", "branch-a", "feature/task"]
         .into_iter()
-        .flat_map(|line_name| [Some("SNP-NEW"), None].map(|requested| (line_name, requested)))
+        .flat_map(|branch_name| [Some("SNP-NEW"), None].map(|requested| (branch_name, requested)))
     {
-        let error = require_remote_sync_line_update_authority(
+        let error = require_remote_sync_branch_update_authority(
             "main",
-            line_name,
+            branch_name,
             Some("SNP-OLD"),
             requested,
         )
         .expect_err("every initialized Line must require authoritative Land");
         assert_eq!(error.kind, NativeRepositoryErrorKind::Conflict);
         assert!(error.message.contains("GOVERNED_TARGET_LINE_REQUIRES_LAND"));
-        assert!(error.message.contains("authoritative remote Task Land"));
+        assert!(error.message.contains("authoritative remote Task Finish"));
     }
 }
 
@@ -318,7 +319,7 @@ fn remote_sync_commit_json_keeps_stable_bad_request_errors() {
         .zstd_bulk_commit_object(&payload)
         .expect("payload should be object");
     let error = contract
-        .line_update_request(object)
+        .branch_update_request(object)
         .expect_err("wrong line_update type should fail");
     assert_eq!(error.kind, NativeRepositoryErrorKind::BadRequest);
     assert_eq!(
@@ -339,10 +340,10 @@ fn remote_sync_commit_json_builds_response_shape() {
             skipped_tree_packs: 4,
             upserted_blobs: 5,
             upserted_trees: 6,
-            upserted_snapshots: 7,
-            skipped_snapshots: 8,
-            remote_line: json!({"line_name": "main"}),
-            line_head_updated_after_ingest: true,
+            upserted_commits: 7,
+            skipped_commits: 8,
+            remote_branch: json!({"line_name": "main"}),
+            branch_head_updated_after_ingest: true,
         },
     );
 

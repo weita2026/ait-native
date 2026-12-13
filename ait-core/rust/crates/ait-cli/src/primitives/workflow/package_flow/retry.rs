@@ -1,7 +1,7 @@
 //! Read accepted publication before any source-dependent or mutating work.
 //! The small response cache lives only for this invocation and grants no authority.
 use super::*;
-use ait_core::land_json::LandJson;
+use ait_core::finish_json::FinishJson;
 use ait_core::server_operational::{RepositoryIndex, WorkerJobIndex, WorkerJobKey};
 use ait_core::task_store::TaskStore;
 use ait_core::workflow_package::{
@@ -51,7 +51,7 @@ fn local_anchor(repo: &RepoRuntime, reference: &str) -> Result<Option<LocalAncho
     }))
 }
 
-fn snapshot_owner(
+fn commit_owner(
     value: &JsonValue,
     repository: u32,
     repo_name: &str,
@@ -62,12 +62,12 @@ fn snapshot_owner(
         || row["repository_index"].as_u64() != Some(u64::from(repository))
         || row["snapshot_id"].as_str() != Some(snapshot_id)
     {
-        return Err("Original Snapshot readback belongs to another Repository or Snapshot".into());
+        return Err("Original Commit readback belongs to another Repository or Commit".into());
     }
     let owner = row["workflow_owner"]
         .as_object()
         .filter(|owner| owner.len() == 2 && owner.contains_key("change_ref"))
-        .ok_or("Original Snapshot has no exact governed owner")?;
+        .ok_or("Original Commit has no exact governed owner")?;
     let task = required_string_field(&row["workflow_owner"], "task_id")?;
     match &owner["change_ref"] {
         JsonValue::Null => {}
@@ -80,13 +80,13 @@ fn snapshot_owner(
                         })
                     })
             }) => {}
-        _ => return Err("Original Snapshot Change has a foreign owner or ordinal".into()),
+        _ => return Err("Original Commit Change has a foreign owner or ordinal".into()),
     }
     Ok(task)
 }
 
 fn receipt(task: &JsonValue, task_id: &str, repository: u32) -> Result<JsonValue, String> {
-    LandJson::stateless()
+    FinishJson::stateless()
         .task_successful_receipt(package_response_data(task)?, task_id, Some(repository))?
         .ok_or("The mapped Remote Task has no unique successful aggregate receipt; retain the original explicit package identity")
         .map_err(str::to_string)
@@ -102,7 +102,7 @@ fn verify_known_original_metadata(
     else {
         return Ok(());
     };
-    let Ok(Some(original)) = snapshot_by_id_with_snapshot_store(&store, snapshot_id) else {
+    let Ok(Some(original)) = commit_by_id_with_commit_store(&store, snapshot_id) else {
         return Ok(());
     };
     let row = package_response_data(value)?;
@@ -113,7 +113,7 @@ fn verify_known_original_metadata(
     ] {
         if row.get(field).is_some_and(|actual| actual != &expected) {
             return Err(
-                "Selected origin conflicts with the original immutable Snapshot metadata".into(),
+                "Selected origin conflicts with the original immutable Commit metadata".into(),
             );
         }
     }
@@ -158,7 +158,7 @@ pub(super) fn native_accepted_without_packet(
         None,
     )?;
     let land = client
-        .get_land(&submission_id, Some(repo_name))
+        .get_finish(&submission_id, Some(repo_name))
         .map_err(|error| error.to_string())?;
     let land = package_response_data(&land)?;
     for field in [
@@ -176,11 +176,11 @@ pub(super) fn native_accepted_without_packet(
         "change_ref",
     ] {
         if land.get(field) != receipt.get(field) {
-            return Err("Native successful receipt and Land identity differ".into());
+            return Err("Native successful receipt and Finish identity differ".into());
         }
     }
     if land["repository_index"].as_u64() != Some(u64::from(repository)) {
-        return Err("Native successful Land belongs to another Repository".into());
+        return Err("Native successful Finish belongs to another Repository".into());
     }
     let mut output = apply::state(reference, None, "restore_publication_mappings",
         "The mapped Remote Task has a proven native successful finish. Original packet identity, complete source mapping and cleanup are not established. Preserve that acceptance; do not prepare, rerun CI, apply again or infer missing Local mappings.");
@@ -242,7 +242,7 @@ fn lookup(
                     let value = client
                         .get_remote_snapshot(repo_name, &id, false, None)
                         .map_err(|error| error.to_string())?;
-                    snapshot_owner(&value, identity.repository_index, repo_name, &id)?;
+                    commit_owner(&value, identity.repository_index, repo_name, &id)?;
                     candidate.snapshot = Some(value.clone());
                     Ok(value)
                 }
@@ -258,21 +258,21 @@ fn lookup(
                 }
                 PackageReadResource::Land(id) => {
                     let value = client
-                        .get_land(&id, Some(repo_name))
+                        .get_finish(&id, Some(repo_name))
                         .map_err(|error| error.to_string())?;
                     if let Some(target) = target {
                         let row = package_response_data(&value)?;
                         let index = row["target_line_index"]
                             .as_u64()
                             .and_then(|index| u32::try_from(index).ok())
-                            .ok_or("Successful Land lacks its native target index")?;
+                            .ok_or("Successful Finish lacks its native target index")?;
                         let recorded = WorkflowTargetIdentity::from_native_index(
                             required_string_field(row, "target_line")?,
                             index,
                         )?;
                         if &recorded != target {
                             return Err(
-                                "The successful Land has a different original target identity"
+                                "The successful Finish has a different original target identity"
                                     .into(),
                             );
                         }
@@ -447,7 +447,7 @@ fn workflow_package_accepted_retry_impl(
                         ))
                     }
                 };
-                let owner = snapshot_owner(
+                let owner = commit_owner(
                     &snapshot,
                     repository,
                     &repo_name,
@@ -471,15 +471,15 @@ fn workflow_package_accepted_retry_impl(
         let owner =
             match client.get_remote_snapshot(&repo_name, &anchor.original_final, false, None) {
                 Ok(value) => verify_known_original_metadata(repo, &value, &anchor.original_final)
-                    .and_then(|()| snapshot_owner(&value, repository, &repo_name, &anchor.original_final))
+                    .and_then(|()| commit_owner(&value, repository, &repo_name, &anchor.original_final))
                     .and_then(|owner| {
                         if anchor.mapped.as_ref().is_some_and(|mapped| mapped != &owner) {
-                            return Err("Selected origin conflicts with the original Snapshot's published Task mapping".into());
+                            return Err("Selected origin conflicts with the original Commit's published Task mapping".into());
                         }
                         Ok((owner, Some(value)))
                     }),
                 Err(error)
-                    if anchor.mapped.is_none() && authority::missing_snapshot(
+                    if anchor.mapped.is_none() && authority::missing_commit(
                         &error,
                         &repo_name,
                         repository,
@@ -531,7 +531,7 @@ fn workflow_package_accepted_retry_impl(
     {
         return Ok(stopped(
             Some(&candidate.identity),
-            "The original Local receipt and formal candidate target different Lines.",
+            "The original Local receipt and formal candidate target different Branches.",
         ));
     }
     if let Some(target) = target_identity {
@@ -604,7 +604,7 @@ fn workflow_package_accepted_retry_impl(
             }) {
                 return Ok(stopped(
                     Some(&candidate.identity),
-                    "The pinned final Snapshot belongs to another Local Task.",
+                    "The pinned final Commit belongs to another Local Task.",
                 ));
             }
         }

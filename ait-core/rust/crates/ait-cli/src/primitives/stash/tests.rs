@@ -10,7 +10,7 @@ struct FakeSnapshotKindStore {
     set_calls: RefCell<Vec<(String, String)>>,
 }
 
-impl SnapshotStore for FakeSnapshotKindStore {
+impl CommitStore for FakeSnapshotKindStore {
     fn snapshot_exists(&self, _snapshot_id: &str) -> Result<bool, String> {
         Ok(true)
     }
@@ -18,18 +18,18 @@ impl SnapshotStore for FakeSnapshotKindStore {
     fn snapshot_parent_link(
         &self,
         _snapshot_id: &str,
-    ) -> Result<Option<ait_core::snapshot_store::SnapshotParentLink>, String> {
+    ) -> Result<Option<ait_core::commit_store::CommitParentLink>, String> {
         Ok(None)
     }
 
     fn snapshot_by_id(
         &self,
         _snapshot_id: &str,
-    ) -> Result<Option<ait_core::snapshot_store::SnapshotRecord>, String> {
+    ) -> Result<Option<ait_core::commit_store::CommitRecord>, String> {
         Ok(None)
     }
 
-    fn list_line_snapshots(&self) -> Result<Vec<ait_core::snapshot_store::SnapshotRecord>, String> {
+    fn list_line_snapshots(&self) -> Result<Vec<ait_core::commit_store::CommitRecord>, String> {
         Ok(Vec::new())
     }
 
@@ -137,7 +137,7 @@ fn create_stash_record_reads_snapshot_kind_from_store() {
 fn mark_stash_snapshot_kind_accepts_snapshot_store_trait() {
     let snapshot_store = FakeSnapshotKindStore::default();
 
-    mark_stash_snapshot_kind_with_snapshot_store(&snapshot_store, "SNP-STASH")
+    mark_stash_commit_kind_with_commit_store(&snapshot_store, "SNP-STASH")
         .expect("mark stash snapshot kind through snapshot store");
 
     assert_eq!(

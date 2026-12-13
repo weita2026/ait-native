@@ -151,14 +151,16 @@ impl ServerClient {
             )));
         }
         let claimed = self.claim_binary_job(options.key)?;
-        executor.preflight(&claimed.request).or_else(|error| {
-            self.fail_binary_job(
-                &claimed.proof,
-                &error.bounded_message(MAX_FAILURE_MESSAGE_CHARS),
-                false,
-            )
-            .and(Err(error))
-        })?;
+        executor
+            .preflight_claimed(&claimed.request)
+            .or_else(|error| {
+                self.fail_binary_job(
+                    &claimed.proof,
+                    &error.bounded_message(MAX_FAILURE_MESSAGE_CHARS),
+                    false,
+                )
+                .and(Err(error))
+            })?;
         self.execute_binary_claimed(executor, &claimed, Duration::from_secs(30), None)
     }
 
@@ -269,7 +271,7 @@ impl ServerClient {
             ClaimedJob::Binary(claim) => claim.request.clone(),
             ClaimedJob::Legacy(claim) => compatible_legacy_native_request(claim)?,
         };
-        executor.preflight(&request).or_else(|error| {
+        executor.preflight_claimed(&request).or_else(|error| {
             self.fail_claimed(
                 claimed,
                 &options.worker_id,
@@ -314,8 +316,12 @@ impl ServerClient {
             claim: claimed,
             control: &control,
         };
-        let execution =
-            executor.execute_claimed(&claimed.request, &provider, claimed.proof.key(), &control);
+        let execution = executor.execute_claimed(
+            &claimed.request,
+            &provider,
+            Some(claimed.proof.key()),
+            &control,
+        );
         self.finish_binary_execution(claimed, execution, heartbeat, worker_id)
     }
 
@@ -376,9 +382,30 @@ impl ServerClient {
             worker_id.to_string(),
             heartbeat_interval,
         );
-        let execution =
-            executor.execute_with_control(&request, Some(self), None, &heartbeat.control);
-        if let Err(error) = heartbeat.finish() {
+        let execution = executor.execute_claimed(&request, self, None, &heartbeat.control);
+        self.finish_legacy_execution(
+            claimed,
+            worker_id,
+            execution,
+            heartbeat,
+            executor.isolation_required(),
+        )
+    }
+
+    fn finish_legacy_execution(
+        &self,
+        claimed: &LegacyQueueJob,
+        worker_id: &str,
+        execution: Result<NativeResult, RunnerError>,
+        heartbeat: HeartbeatLease,
+        isolation_required: bool,
+    ) -> Result<JsonValue, RunnerError> {
+        let heartbeat_result = heartbeat.finish();
+        let execution = match execution {
+            Err(error @ RunnerError::Cleanup(_)) if isolation_required => return Err(error),
+            other => other,
+        };
+        if let Err(error) = heartbeat_result {
             return self.fail_legacy_after_claim(claimed.job_id, worker_id, error);
         }
         let result = match execution {
@@ -900,13 +927,13 @@ impl RemoteSnapshotProvider for ServerClient {
         let url = self.repository_pack_url(source, "import-manifests", &source.snapshot_id)?;
         let response = self.auth(self.client.get(url)).send().map_err(|error| {
             RunnerError::ServerUnavailable(format!(
-                "remote Snapshot import manifest request failed: {error}"
+                "remote commit import manifest request failed: {error}"
             ))
         })?;
         decode_bounded_bytes(
             response,
             crate::materialize::MAX_IMPORT_MANIFEST_BYTES,
-            "remote Snapshot import manifest",
+            "remote commit import manifest",
         )
     }
 
@@ -1227,7 +1254,7 @@ fn parse_binary_claim_field(
         }
         _ => {
             return Err(RunnerError::Server(
-                "claimed native-job.v3 requires numeric remote_snapshot or workflow_package source routing".to_string(),
+                "claimed native-job.v3 requires a remote commit with a numeric Repository index or a workflow package".to_string(),
             ));
         }
     }
@@ -1878,39 +1905,45 @@ mod tests {
     }
 
     #[test]
-    fn claim_next_v3_sends_only_numeric_filters_and_pair_contract() {
-        let server = MockServer::start(vec![
-            (200, binary_health()),
-            (200, binary_service("claim", "claimed_job", JsonValue::Null)),
-        ]);
+    fn claim_next_v3_preserves_optional_sdk_filters_and_pair_contract() {
         let source = source("#!/bin/sh\nexit 0\n");
-        let attempts = tempfile::tempdir().expect("attempts");
-        let report = ServerClient::new(&server.url, None)
-            .unwrap()
-            .serve(
-                &executor(&source, &attempts),
-                &ServeOptions {
-                    worker_id: "diagnostic-runner".to_string(),
-                    repository_indexes: vec![RepositoryIndex::new(1), RepositoryIndex::new(4)],
-                    once: true,
-                    poll_interval: Duration::from_millis(5),
-                    heartbeat_interval: Duration::from_secs(60),
-                },
-            )
-            .expect("idle v3");
-        assert_eq!(report["status"], "idle");
-        let requests = server.finish();
-        assert_eq!(requests[1].path, "/v1/native/worker-jobs:claim");
-        assert_eq!(requests[1].body["accepted_job_kinds"], json!([7, 11]));
-        assert_eq!(requests[1].body["repository_indexes"], json!([1, 4]));
-        assert_eq!(
-            requests[1].body["accepted_runtime_contracts"],
-            json!([NATIVE_JOB_CONTRACT, WORKFLOW_PACKAGE_V2_RUNNER_CONTRACT])
-        );
-        let encoded = requests[1].body.to_string();
-        assert!(!encoded.contains("job_id"));
-        assert!(!encoded.contains("repo_name"));
-        assert!(!encoded.contains("worker_id"));
+        for repository_indexes in [
+            Vec::new(),
+            vec![RepositoryIndex::new(1), RepositoryIndex::new(4)],
+        ] {
+            let expected_indexes = json!(repository_indexes);
+            let server = MockServer::start(vec![
+                (200, binary_health()),
+                (200, binary_service("claim", "claimed_job", JsonValue::Null)),
+            ]);
+            let attempts = tempfile::tempdir().expect("attempts");
+            let report = ServerClient::new(&server.url, None)
+                .unwrap()
+                .serve(
+                    &executor(&source, &attempts),
+                    &ServeOptions {
+                        worker_id: "diagnostic-runner".to_string(),
+                        repository_indexes,
+                        once: true,
+                        poll_interval: Duration::from_millis(5),
+                        heartbeat_interval: Duration::from_secs(60),
+                    },
+                )
+                .expect("idle v3");
+            assert_eq!(report["status"], "idle");
+            let requests = server.finish();
+            assert_eq!(requests[1].path, "/v1/native/worker-jobs:claim");
+            assert_eq!(requests[1].body["accepted_job_kinds"], json!([7, 11]));
+            assert_eq!(requests[1].body["repository_indexes"], expected_indexes);
+            assert_eq!(
+                requests[1].body["accepted_runtime_contracts"],
+                json!([NATIVE_JOB_CONTRACT, WORKFLOW_PACKAGE_V2_RUNNER_CONTRACT])
+            );
+            let encoded = requests[1].body.to_string();
+            assert!(!encoded.contains("job_id"));
+            assert!(!encoded.contains("repo_name"));
+            assert!(!encoded.contains("worker_id"));
+        }
     }
 
     #[test]
@@ -2006,6 +2039,17 @@ mod tests {
         wrong_route["runtime_request"]["source"]["repository_index"] = json!(8);
         let payload = binary_service("claim", "claimed_job", wrong_route);
         assert!(parse_binary_claim_field(&payload, "claimed_job", "claim").is_err());
+
+        let mut local_source = binary_claim(key, 2, "00112233445566778899aabbccddeeff", 7);
+        local_source["runtime_request"]["source"] = json!({"kind":"local_directory","path":"."});
+        let payload = binary_service("claim", "claimed_job", local_source);
+        let error = parse_binary_claim_field(&payload, "claimed_job", "claim")
+            .expect_err("Server claims require a governed source");
+        assert!(matches!(
+            error,
+            RunnerError::Server(message)
+                if message == "claimed native-job.v3 requires a remote commit with a numeric Repository index or a workflow package"
+        ));
     }
 
     #[test]
@@ -2191,6 +2235,92 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn isolated_legacy_cleanup_failure_withholds_terminal_requests() {
+        let claimed = LegacyQueueJob {
+            job_id: 41,
+            repo_name: "sample".into(),
+            job_type: "repo.ci".into(),
+            state: "running".into(),
+            payload: JsonValue::Null,
+        };
+        let cleanup_message = "could not confirm isolated container removal";
+
+        for heartbeat_error in [None, Some("fixture heartbeat failed".to_string())] {
+            let server = MockServer::start(vec![(200, legacy_health())]);
+            let client = ServerClient::new(&server.url, None).unwrap();
+            let (stop, stopped) = mpsc::channel();
+            let (joined_probe, thread_finished) = mpsc::channel();
+            let error = Arc::new(Mutex::new(None));
+            let thread_error = Arc::clone(&error);
+            let heartbeat = HeartbeatLease {
+                stop,
+                thread: thread::spawn(move || {
+                    stopped.recv().unwrap();
+                    *thread_error.lock().unwrap() = heartbeat_error;
+                    joined_probe.send(()).unwrap();
+                }),
+                error,
+                control: ExecutionControl::default(),
+            };
+
+            let failure = client
+                .finish_legacy_execution(
+                    &claimed,
+                    "legacy-runner",
+                    Err(RunnerError::Cleanup(cleanup_message.into())),
+                    heartbeat,
+                    true,
+                )
+                .expect_err("unconfirmed cleanup must fail locally");
+            assert!(
+                matches!(&failure, RunnerError::Cleanup(message) if message == cleanup_message),
+                "{failure:?}"
+            );
+            thread_finished.try_recv().expect("heartbeat joined");
+            client.health_payload().expect("mock is listening");
+            let requests = server.finish();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].path, "/healthz");
+        }
+    }
+
+    #[test]
+    fn private_legacy_cleanup_failure_keeps_existing_failure_delivery() {
+        let claim_reply = legacy_service(
+            "claim-next-job",
+            "claimed_job",
+            legacy_job("running", legacy_runtime_request()),
+        );
+        let claimed =
+            parse_legacy_job_field(&claim_reply, "claimed_job", "claim-next-job").unwrap();
+        let server = MockServer::start(vec![(
+            200,
+            legacy_service("fail-job", "job", legacy_job("queued", JsonValue::Null)),
+        )]);
+        let heartbeat = HeartbeatLease::start(Duration::from_secs(60), || Ok(()));
+        let error = ServerClient::new(&server.url, None)
+            .unwrap()
+            .finish_legacy_execution(
+                &claimed,
+                "legacy-runner",
+                Err(RunnerError::Cleanup(
+                    "fixture private cleanup failed".into(),
+                )),
+                heartbeat,
+                false,
+            )
+            .expect_err("private failure still delivers fail-job");
+        assert!(
+            matches!(&error, RunnerError::Process(message) if message.contains("acknowledged fail-job")),
+            "{error:?}"
+        );
+        let requests = server.finish();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path, "/v1/worker-queue/operations/fail-job");
+        assert_eq!(requests[0].body["retryable"], true);
     }
 
     #[test]

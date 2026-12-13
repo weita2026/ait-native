@@ -8,8 +8,8 @@ pub(super) struct PatchsetCiRuntimeConfig {
     pub(super) repo_id: Option<String>,
     pub(super) change_seq: Option<JsonValue>,
     pub(super) patchset_number: Option<JsonValue>,
-    pub(super) base_snapshot_id: String,
-    pub(super) revision_snapshot_id: String,
+    pub(super) base_commit_id: String,
+    pub(super) revision_commit_id: String,
     pub(super) ci_run_seq: u32,
     pub(super) trigger: String,
     pub(super) execution_profile: String,
@@ -24,7 +24,7 @@ pub(super) struct PatchsetCiRuntimeConfig {
     pub(super) materialized_files: Vec<MaterializedFile>,
     pub(super) prewarm_commands: Vec<String>,
     pub(super) main_seed_prewarm: Option<JsonValue>,
-    pub(super) snapshot_materialization_result: Option<JsonValue>,
+    pub(super) commit_materialization_result: Option<JsonValue>,
     pub(super) scheduler_admission: Option<JsonValue>,
     pub(super) suite_pool_tokens: i64,
     pub(super) flow: PatchsetCiFlowConfig,
@@ -47,8 +47,8 @@ impl PatchsetCiRuntimeConfig {
             );
         }
         let repo_name = required_text(change, "repo_name")?;
-        let base_snapshot_id = required_text(patchset, "base_snapshot_id")?;
-        let revision_snapshot_id = required_text(patchset, "revision_snapshot_id")
+        let base_commit_id = required_text(patchset, "base_snapshot_id")?;
+        let revision_commit_id = required_text(patchset, "revision_snapshot_id")
             .or_else(|_| required_text(patchset, "snapshot_id"))?;
         let ci_run_seq = patchset
             .get("ci_run_seq")
@@ -94,8 +94,8 @@ impl PatchsetCiRuntimeConfig {
                 .or_else(|| optional_text(patchset, "repo_id")),
             change_seq: change.get("change_seq").cloned(),
             patchset_number: patchset.get("patchset_number").cloned(),
-            base_snapshot_id,
-            revision_snapshot_id,
+            base_commit_id,
+            revision_commit_id,
             ci_run_seq,
             trigger: optional_text(request, "trigger")
                 .unwrap_or_else(|| "manual_rerun".to_string()),
@@ -113,9 +113,7 @@ impl PatchsetCiRuntimeConfig {
             materialized_files,
             prewarm_commands,
             main_seed_prewarm: request.get("main_seed_prewarm").cloned(),
-            snapshot_materialization_result: request
-                .get("snapshot_materialization_result")
-                .cloned(),
+            commit_materialization_result: request.get("snapshot_materialization_result").cloned(),
             scheduler_admission: request.get("scheduler_admission").cloned().or_else(|| {
                 request
                     .get("snapshot_materialization_result")

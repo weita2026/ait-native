@@ -17,13 +17,12 @@ enum Commands {
     },
     #[command(
         name = "branch",
-        alias = "line",
         about = "Manage named branches and their commit heads.",
         long_about = "Manage named branches and their commit heads. Selecting a branch leaves workspace files unchanged unless restoration is requested."
     )]
-    Line {
+    Branch {
         #[command(subcommand)]
-        command: LineCommand,
+        command: BranchCommand,
     },
     #[command(about = "Import, export, or mirror history between Git and AIT.")]
     Git {
@@ -143,15 +142,6 @@ enum Commands {
     Change {
         #[command(subcommand)]
         command: ChangeCommand,
-    },
-    #[command(
-        hide = true,
-        about = "Compatibility input for commit operations; use ait commit.",
-        long_about = "Compatibility input. Use `ait commit <TASK_ID>` to record work and `ait commit <operation>` to inspect or restore history."
-    )]
-    Snapshot {
-        #[command(subcommand)]
-        command: SnapshotCommand,
     },
     #[command(
         about = "Record work or inspect immutable commit history.",
@@ -312,12 +302,10 @@ enum GcCommand {
 }
 
 #[derive(Args, Clone)]
-struct GcStatsArgs {
-}
+struct GcStatsArgs {}
 
 #[derive(Args, Clone)]
-struct GcValidateArgs {
-}
+struct GcValidateArgs {}
 
 #[derive(Args, Clone)]
 struct GcPruneArgs {
@@ -329,33 +317,33 @@ struct GcPruneArgs {
 }
 
 #[derive(Subcommand)]
-enum LineCommand {
+enum BranchCommand {
     #[command(about = "List active local branches or branches from a remote.")]
-    List(LineListArgs),
+    List(BranchListArgs),
     #[command(about = "Create a new local branch at a commit head.")]
-    Create(LineCreateArgs),
+    Create(BranchCreateArgs),
     #[command(about = "Select a local branch, optionally restoring its files.")]
-    Switch(LineSwitchArgs),
+    Switch(BranchSwitchArgs),
     #[command(about = "Show one local or remote branch and its current head.")]
-    Show(LineShowArgs),
+    Show(BranchShowArgs),
     #[command(about = "Archive a local or remote branch without deleting its commits.")]
-    Archive(LineArchiveArgs),
+    Archive(BranchArchiveArgs),
     #[command(
         about = "Rename a branch while preserving its stable identity and reconciling bound pointers."
     )]
-    Rename(LineRenameArgs),
+    Rename(BranchRenameArgs),
     #[command(
         about = "Delete only a branch ref after binding and unique-history protection checks."
     )]
-    Delete(LineDeleteArgs),
+    Delete(BranchDeleteArgs),
     #[command(
         about = "Merge one branch into the current branch with resumable conflict state and a two-parent commit."
     )]
-    Merge(LineMergeArgs),
+    Merge(BranchMergeArgs),
     #[command(
         about = "Preview idle temporary branches, or archive eligible candidates with --yes."
     )]
-    Cleanup(LineCleanupArgs),
+    Cleanup(BranchCleanupArgs),
 }
 
 #[derive(Subcommand)]
@@ -536,7 +524,7 @@ enum ExternalCommand {
     group(
         ArgGroup::new("target_selection")
             .multiple(false)
-            .args(["snapshot", "latest"])
+            .args(["commit", "latest"])
     )
 )]
 struct ExternalUpdateArgs {
@@ -553,17 +541,17 @@ struct ExternalUpdateArgs {
         conflicts_with_all = ["latest", "locked"],
         help = "Pin NAME to this exact immutable commit before resolving and restoring its files."
     )]
-    snapshot: Option<String>,
+    commit: Option<String>,
     #[arg(
         long,
         requires = "name",
-        conflicts_with_all = ["snapshot", "locked"],
+        conflicts_with_all = ["commit", "locked"],
         help = "Resolve NAME's declared remote and branch head, then persist that exact commit pin."
     )]
     latest: bool,
     #[arg(
         long,
-        conflicts_with_all = ["name", "snapshot", "latest"],
+        conflicts_with_all = ["name", "commit", "latest"],
         help = "Restore external files from the existing drift-free ait-external.lock without resolving or changing pins; active local links are rejected."
     )]
     locked: bool,
@@ -745,7 +733,7 @@ enum DoctorCommand {
 }
 
 #[derive(Args, Clone)]
-struct LineListArgs {
+struct BranchListArgs {
     #[arg(long = "all", conflicts_with = "archived")]
     include_all: bool,
     #[arg(long, conflicts_with = "include_all")]
@@ -757,15 +745,14 @@ struct LineListArgs {
 }
 
 #[derive(Args, Clone)]
-struct LineCreateArgs {
+struct BranchCreateArgs {
     name: String,
     #[arg(
         long = "from-commit",
-        alias = "from-snapshot",
         value_name = "COMMIT",
         help = "Start the new branch at this commit instead of the current branch head."
     )]
-    from_snapshot: Option<String>,
+    from_commit: Option<String>,
     #[arg(long, help = "Select the new branch without changing workspace files.")]
     switch: bool,
     #[arg(skip = true)]
@@ -773,7 +760,7 @@ struct LineCreateArgs {
 }
 
 #[derive(Args, Clone)]
-struct LineSwitchArgs {
+struct BranchSwitchArgs {
     name: String,
     #[arg(
         long,
@@ -791,7 +778,7 @@ struct LineSwitchArgs {
 }
 
 #[derive(Args, Clone)]
-struct LineShowArgs {
+struct BranchShowArgs {
     name: Option<String>,
     #[arg(
         long,
@@ -803,7 +790,7 @@ struct LineShowArgs {
 }
 
 #[derive(Args, Clone)]
-struct LineArchiveArgs {
+struct BranchArchiveArgs {
     name: String,
     #[arg(long)]
     remote: Option<String>,
@@ -812,7 +799,7 @@ struct LineArchiveArgs {
 }
 
 #[derive(Args, Clone)]
-struct LineRenameArgs {
+struct BranchRenameArgs {
     old: String,
     new: String,
     #[arg(long)]
@@ -822,7 +809,7 @@ struct LineRenameArgs {
 }
 
 #[derive(Args, Clone)]
-struct LineDeleteArgs {
+struct BranchDeleteArgs {
     name: String,
     #[arg(long)]
     remote: Option<String>,
@@ -833,7 +820,7 @@ struct LineDeleteArgs {
 }
 
 #[derive(Args, Clone)]
-struct LineMergeArgs {
+struct BranchMergeArgs {
     #[arg(conflicts_with_all = ["continue_merge", "abort_merge"])]
     source: Option<String>,
     #[arg(long, conflicts_with = "abort_merge")]
@@ -847,7 +834,7 @@ struct LineMergeArgs {
 }
 
 #[derive(Args, Clone)]
-struct LineCleanupArgs {
+struct BranchCleanupArgs {
     #[arg(
         long = "idle-for",
         default_value = "7d",
@@ -908,8 +895,7 @@ struct RemoteAddArgs {
 }
 
 #[derive(Args, Clone)]
-struct RemoteListArgs {
-}
+struct RemoteListArgs {}
 
 #[derive(Args, Clone)]
 struct RemoteRecoverHeadArgs {
@@ -1080,8 +1066,12 @@ struct CurrentSourceFingerprintArgs {
 struct ReleaseCandidateCreateArgs {
     #[arg(long)]
     version: String,
-    #[arg(long = "branch", alias = "line", value_name = "BRANCH_NAME", default_value = "main")]
-    line_name: String,
+    #[arg(
+        long = "branch",
+        value_name = "BRANCH_NAME",
+        default_value = "main"
+    )]
+    branch_name: String,
     #[arg(long)]
     profile: Option<String>,
     #[arg(long, value_parser = ["rc", "stable"])]
@@ -1099,8 +1089,12 @@ struct ReleaseCandidateCreateArgs {
 struct ReleaseAdapterArgs {
     #[arg(long)]
     version: String,
-    #[arg(long = "branch", alias = "line", value_name = "BRANCH_NAME", default_value = "main")]
-    line_name: String,
+    #[arg(
+        long = "branch",
+        value_name = "BRANCH_NAME",
+        default_value = "main"
+    )]
+    branch_name: String,
     #[arg(
         long,
         help = "Internal CI selector: build only artifacts declared for this target"
@@ -1394,11 +1388,10 @@ struct PullArgs {
     remote: Option<String>,
     #[arg(
         long = "branch",
-        alias = "line",
         value_name = "BRANCH",
         help = "Import this remote branch and safely create or fast-forward its local branch; defaults to the current local branch."
     )]
-    line: Option<String>,
+    branch: Option<String>,
     #[arg(
         long,
         requires = "restore",
@@ -1430,26 +1423,22 @@ struct PushArgs {
     remote: Option<String>,
     #[arg(
         long = "branch",
-        alias = "line",
         value_name = "BRANCH",
         help = "Upload this local branch instead of the current branch."
     )]
-    line: Option<String>,
+    branch: Option<String>,
     #[arg(skip = true)]
     json: bool,
 }
 
 #[derive(Args, Clone)]
-struct DoctorMemoryRootArgs {
-}
+struct DoctorMemoryRootArgs {}
 
 #[derive(Args, Clone)]
-struct DoctorRuntimeRootArgs {
-}
+struct DoctorRuntimeRootArgs {}
 
 #[derive(Args, Clone)]
-struct DoctorPlanAuthorityArgs {
-}
+struct DoctorPlanAuthorityArgs {}
 
 #[derive(Args, Clone)]
 struct BlameArgs {
@@ -1478,22 +1467,22 @@ struct BlameArgs {
     )]
     end_line: Option<usize>,
     #[arg(
-        long = "commit", alias = "snapshot", value_name = "COMMIT_ID",
+        long = "commit", value_name = "COMMIT_ID",
         conflicts_with_all = ["patchset_id", "plan_id", "plan_ref"],
         help = "Blame against one explicit immutable commit."
     )]
-    snapshot_id: Option<String>,
+    commit_id: Option<String>,
     #[arg(
         long = "via-parent",
         value_name = "VIA_PARENT_COMMIT_ID",
-        requires = "snapshot_id",
+        requires = "commit_id",
         help = "For an explicit merge commit, follow this direct parent instead of the primary parent."
     )]
-    via_parent_snapshot_id: Option<String>,
+    via_parent_commit_id: Option<String>,
     #[arg(
         long = "patchset",
         value_parser = parse_exact_patchset_id,
-        conflicts_with_all = ["snapshot_id", "plan_id", "plan_ref"],
+        conflicts_with_all = ["commit_id", "plan_id", "plan_ref"],
         help = "Resolve one public TASK_ID/P-## Patchset reference to its revision commit before blaming."
     )]
     patchset_id: Option<String>,
@@ -1505,13 +1494,13 @@ struct BlameArgs {
     remote_name: Option<String>,
     #[arg(
         long = "plan-id",
-        conflicts_with_all = ["plan_ref", "snapshot_id", "patchset_id"],
+        conflicts_with_all = ["plan_ref", "commit_id", "patchset_id"],
         help = "Select one current Markdown Plan when the same file path is tracked by multiple current Plans."
     )]
     plan_id: Option<String>,
     #[arg(
         long = "plan-ref",
-        conflicts_with_all = ["plan_id", "snapshot_id", "patchset_id"],
+        conflicts_with_all = ["plan_id", "commit_id", "patchset_id"],
         help = "Select one current Markdown Plan by file selector or reference."
     )]
     plan_ref: Option<String>,
@@ -1520,8 +1509,7 @@ struct BlameArgs {
 }
 
 #[derive(Args, Clone)]
-struct ConfigShowArgs {
-}
+struct ConfigShowArgs {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum ConfigToggleArg {
@@ -1626,7 +1614,10 @@ impl ConfigUnsetKeyArg {
 
 #[derive(Args, Clone)]
 struct ConfigSetArgs {
-    #[arg(long, help = "Select a stable repository industry ID (0 uses the existing AIT workflow) and enable Agent Teams.")]
+    #[arg(
+        long,
+        help = "Select a stable repository industry ID (0 uses the existing AIT workflow) and enable Agent Teams."
+    )]
     industry: Option<i64>,
     #[arg(long, value_parser=["enabled","disabled"])]
     agent_teams: Option<String>,
@@ -1803,7 +1794,7 @@ struct CommitArgs {
     #[command(subcommand)]
     command: Option<CommitHistoryCommand>,
     #[arg(required = true, value_name = "TASK_ID",
-        value_parser = crate::primitives::parse_snapshot_authoring_reference,
+        value_parser = crate::primitives::parse_commit_authoring_reference,
         help = "Active Task or full Task/Change reference owning the current worktree.")]
     change_id: Option<String>,
     #[arg(
@@ -1832,107 +1823,107 @@ enum CommitHistoryCommand {
         about = "List repository-wide local commit history.",
         long_about = "List local commits across every branch without modifying repository state. The default is a bounded recent view. --all returns complete history."
     )]
-    List(SnapshotListArgs),
+    List(CommitListArgs),
     #[command(
         about = "Inspect one immutable local commit.",
         long_about = "Inspect one commit resolved from an exact commit ID or local AIT Tag. Return its identity, tree counts and primary-parent changes. Use --files to select the complete immutable tree inventory."
     )]
-    Show(SnapshotShowArgs),
+    Show(CommitShowArgs),
     #[command(
         about = "Compare two immutable local commits.",
         long_about = "Compare two commits resolved from exact commit IDs or local AIT Tags. Report structural changes and bounded text diffs for eligible files. This command is read-only."
     )]
-    Diff(SnapshotDiffArgs),
+    Diff(CommitDiffArgs),
     #[command(
         name = "restore-lines",
         about = "Preview or apply an exact line range from one commit into the workspace.",
         long_about = "Read one exact immutable commit ID and preview replacement of the same existing regular workspace path at one positive 1-based line or inclusive range. Only --yes applies the selected lines; the command never creates a commit or moves a branch head."
     )]
-    RestoreLines(SnapshotRestoreLinesArgs),
+    RestoreLines(CommitRestoreLinesArgs),
     #[command(
         about = "Remove the current head commit's recorded delta from the workspace.",
         long_about = "Remove one branch commit's primary-parent-to-revision delta from the current workspace. The requested commit must be the current branch head. This does not create a commit, move the current branch head, or mutate remote state."
     )]
-    Revert(SnapshotRevertArgs),
+    Revert(CommitRevertArgs),
     #[command(
         about = "Apply one commit's recorded delta to the current branch workspace.",
         long_about = "Apply one non-root branch commit's primary-parent-to-revision delta to the current branch workspace. This does not create a commit, move the current branch head, or mutate remote state."
     )]
-    Replay(SnapshotReplayArgs),
+    Replay(CommitReplayArgs),
     #[command(
         about = "Query bounded commit ancestors or descendants using metadata-only DAG traversal.",
         long_about = "Query deterministic topological commit ancestry resolved from an exact commit ID or local AIT Tag. Ancestors across all parents are the default; direction, first-parent traversal, depth, and result bounds are explicit. The query commit itself is excluded."
     )]
-    Ancestry(SnapshotAncestryArgs),
+    Ancestry(CommitAncestryArgs),
     #[command(
         name = "is-ancestor",
         about = "Test DAG ancestry; exits 0 when true, 1 when false, and 2 on lookup or storage errors.",
         long_about = "Test whether one commit is reachable as an ancestor of another across the complete parent DAG. Each input accepts an exact commit ID or local AIT Tag. The command exits 0 when true, 1 when false, and 2 on lookup or storage errors."
     )]
-    IsAncestor(SnapshotIsAncestorArgs),
+    IsAncestor(CommitIsAncestorArgs),
     #[command(
         name = "merge-base",
         about = "Find the deterministic best common commit ancestor.",
         long_about = "Find the best common ancestor of two commits resolved from exact commit IDs or local AIT Tags. The default emits one deterministic best base; --all emits every equally best base. The command exits 0 when a base exists, 1 when none exists, and 2 on lookup or storage errors."
     )]
-    MergeBase(SnapshotMergeBaseArgs),
+    MergeBase(CommitMergeBaseArgs),
 }
 
 #[derive(Subcommand)]
-enum SnapshotCommand {
+enum CommitCommand {
     #[command(
         about = "Capture the managed workspace as a new commit.",
         long_about = "Capture the workspace for its active Task or exact Task/Change. Local Tasks persist locally and advance the current branch head. Remote Tasks persist content and exact Task/Change ownership at the pinned server, then advance the current branch head after verified readback. --resume completes an already acknowledged exact remote capture. Run task start first; repository-root commit creation is forbidden."
     )]
-    Create(SnapshotCreateArgs),
+    Create(CommitCreateArgs),
     #[command(
         about = "List repository-wide local commit history.",
         long_about = "List local commits across every branch without modifying repository state. The default is a bounded recent view. --all returns complete history."
     )]
-    List(SnapshotListArgs),
+    List(CommitListArgs),
     #[command(
         about = "Inspect one immutable local commit.",
         long_about = "Inspect one commit resolved from an exact commit ID or local AIT Tag. Return its identity, tree counts and primary-parent changes. Use --files to select the complete immutable tree inventory."
     )]
-    Show(SnapshotShowArgs),
+    Show(CommitShowArgs),
     #[command(
         about = "Compare two immutable local commits.",
         long_about = "Compare two commits resolved from exact commit IDs or local AIT Tags. Report structural changes and bounded text diffs for eligible files. This command is read-only."
     )]
-    Diff(SnapshotDiffArgs),
+    Diff(CommitDiffArgs),
     #[command(
         name = "restore-lines",
         about = "Preview or apply an exact line range from one commit into the workspace.",
         long_about = "Read one exact immutable commit ID and preview replacement of the same existing regular workspace path at one positive 1-based line or inclusive range. Only --yes applies the selected lines; the command never creates a commit or moves a branch head."
     )]
-    RestoreLines(SnapshotRestoreLinesArgs),
+    RestoreLines(CommitRestoreLinesArgs),
     #[command(
         about = "Remove the current head commit's recorded delta from the workspace.",
         long_about = "Remove one branch commit's primary-parent-to-revision delta from the current workspace. The requested commit must be the current branch head. This does not create a commit, move the current branch head, or mutate remote state."
     )]
-    Revert(SnapshotRevertArgs),
+    Revert(CommitRevertArgs),
     #[command(
         about = "Apply one commit's recorded delta to the current branch workspace.",
         long_about = "Apply one non-root branch commit's primary-parent-to-revision delta to the current branch workspace. This does not create a commit, move the current branch head, or mutate remote state."
     )]
-    Replay(SnapshotReplayArgs),
+    Replay(CommitReplayArgs),
     #[command(
         about = "Query bounded commit ancestors or descendants using metadata-only DAG traversal.",
         long_about = "Query deterministic topological commit ancestry resolved from an exact commit ID or local AIT Tag. Ancestors across all parents are the default; direction, first-parent traversal, depth, and result bounds are explicit. The query commit itself is excluded."
     )]
-    Ancestry(SnapshotAncestryArgs),
+    Ancestry(CommitAncestryArgs),
     #[command(
         name = "is-ancestor",
         about = "Test DAG ancestry; exits 0 when true, 1 when false, and 2 on lookup or storage errors.",
         long_about = "Test whether one commit is reachable as an ancestor of another across the complete parent DAG. Each input accepts an exact commit ID or local AIT Tag. The command exits 0 when true, 1 when false, and 2 on lookup or storage errors."
     )]
-    IsAncestor(SnapshotIsAncestorArgs),
+    IsAncestor(CommitIsAncestorArgs),
     #[command(
         name = "merge-base",
         about = "Find the deterministic best common commit ancestor.",
         long_about = "Find the best common ancestor of two commits resolved from exact commit IDs or local AIT Tags. The default emits one deterministic best base; --all emits every equally best base. The command exits 0 when a base exists, 1 when none exists, and 2 on lookup or storage errors."
     )]
-    MergeBase(SnapshotMergeBaseArgs),
+    MergeBase(CommitMergeBaseArgs),
 }
 
 #[derive(Subcommand)]
@@ -2197,10 +2188,7 @@ struct QueryScopeArgs {
 struct PlanListArgs {
     #[command(flatten)]
     scope: QueryScopeArgs,
-    #[arg(
-        long,
-        help = "Include archived Plans in the report."
-    )]
+    #[arg(long, help = "Include archived Plans in the report.")]
     all: bool,
 }
 
@@ -2213,10 +2201,7 @@ struct PlanIdArgs {
     plan_id: String,
     #[command(flatten)]
     scope: QueryScopeArgs,
-    #[arg(
-        long,
-        help = "Include complete revision history in the report."
-    )]
+    #[arg(long, help = "Include complete revision history in the report.")]
     all: bool,
 }
 
@@ -2321,7 +2306,6 @@ enum WorkflowCommand {
 struct TaskStartArgs {
     #[arg(
         long,
-        alias = "target-line",
         value_name = "BRANCH",
         help = "Bind the Task to this existing branch; defaults to main. Direct remote Tasks use main."
     )]
@@ -2487,18 +2471,16 @@ struct ChangeCreateArgs {
     title: String,
     #[arg(
         long = "base-branch",
-        alias = "base-line",
         value_name = "BRANCH",
         help = "Base branch assertion; local revisions default to the current Task branch."
     )]
-    base_line: Option<String>,
+    base_branch: Option<String>,
     #[arg(
         long = "fork-commit",
-        alias = "fork-snapshot",
         value_name = "COMMIT",
         help = "Exact reviewed Task commit assertion; remote revisions use the current Task candidate revision. Record the revision before editing."
     )]
-    fork_snapshot: Option<String>,
+    fork_commit: Option<String>,
     #[arg(
         long,
         conflicts_with = "remote",
@@ -2675,7 +2657,7 @@ struct ChangePublishArgs {
 }
 
 #[derive(Args, Clone)]
-struct SnapshotCreateArgs {
+struct CommitCreateArgs {
     #[arg(
         long = "resume",
         value_name = "COMMIT_ID",
@@ -2685,7 +2667,7 @@ struct SnapshotCreateArgs {
     resume_commit_id: Option<String>,
     #[arg(
         value_name = "TASK_ID",
-        value_parser = crate::primitives::parse_snapshot_authoring_reference,
+        value_parser = crate::primitives::parse_commit_authoring_reference,
         help = "Active Task or full Task/Change reference owning the current worktree."
     )]
     change_id: String,
@@ -2703,7 +2685,7 @@ struct SnapshotCreateArgs {
 }
 
 #[derive(Args, Clone)]
-struct SnapshotListArgs {
+struct CommitListArgs {
     #[arg(
         long,
         help = "Show complete commit history instead of the bounded recent text or JSON view."
@@ -2714,12 +2696,12 @@ struct SnapshotListArgs {
 }
 
 #[derive(Args, Clone)]
-struct SnapshotShowArgs {
+struct CommitShowArgs {
     #[arg(
         value_name = "COMMIT_OR_TAG",
         help = "Exact immutable commit ID or local AIT Tag to inspect."
     )]
-    snapshot_id: String,
+    commit_id: String,
     #[arg(
         long,
         help = "Select the complete immutable commit tree inventory in addition to primary-parent changes."
@@ -2730,21 +2712,21 @@ struct SnapshotShowArgs {
 }
 
 #[derive(Args, Clone)]
-struct SnapshotDiffArgs {
+struct CommitDiffArgs {
     #[arg(
         value_name = "OLD_COMMIT_OR_TAG",
         help = "Exact commit ID or local AIT Tag for the old side."
     )]
-    old_snapshot_id: String,
+    old_commit_id: String,
     #[arg(
         value_name = "NEW_COMMIT_OR_TAG",
         help = "Exact commit ID or local AIT Tag for the new side."
     )]
-    new_snapshot_id: String,
+    new_commit_id: String,
     #[arg(
         long,
         value_name = "BYTES",
-        default_value_t = DEFAULT_SNAPSHOT_DIFF_MAX_BYTES,
+        default_value_t = DEFAULT_COMMIT_DIFF_MAX_BYTES,
         value_parser = parse_positive_usize,
         help = "Maximum old or new file size allowed for text diff generation."
     )]
@@ -2763,12 +2745,12 @@ struct SnapshotDiffArgs {
             .args(["line", "start_line"])
     )
 )]
-struct SnapshotRestoreLinesArgs {
+struct CommitRestoreLinesArgs {
     #[arg(
         value_name = "COMMIT_ID",
         help = "Exact immutable commit ID to read line content from."
     )]
-    snapshot_id: String,
+    commit_id: String,
     #[arg(help = "Existing regular workspace file to update.")]
     path: String,
     #[arg(
@@ -2804,12 +2786,12 @@ struct SnapshotRestoreLinesArgs {
 }
 
 #[derive(Args, Clone)]
-struct SnapshotRevertArgs {
+struct CommitRevertArgs {
     #[arg(
         value_name = "COMMIT_OR_TAG",
         help = "Current branch head commit, identified by exact ID or local AIT Tag."
     )]
-    snapshot_id: String,
+    commit_id: String,
     #[arg(
         long,
         help = "Overwrite unsaved changes on paths selected by the commit delta."
@@ -2825,12 +2807,12 @@ struct SnapshotRevertArgs {
 }
 
 #[derive(Args, Clone)]
-struct SnapshotReplayArgs {
+struct CommitReplayArgs {
     #[arg(
         value_name = "COMMIT_OR_TAG",
         help = "Non-root commit whose recorded delta will be applied to the workspace."
     )]
-    snapshot_id: String,
+    commit_id: String,
     #[arg(
         long,
         value_name = "BRANCH",
@@ -2853,12 +2835,12 @@ struct SnapshotReplayArgs {
 }
 
 #[derive(Args, Clone)]
-struct SnapshotAncestryArgs {
+struct CommitAncestryArgs {
     #[arg(
         value_name = "COMMIT_OR_TAG",
         help = "Exact commit ID or local AIT Tag at the query boundary."
     )]
-    snapshot_id: String,
+    commit_id: String,
     #[arg(
         long,
         conflicts_with = "descendants",
@@ -2879,7 +2861,7 @@ struct SnapshotAncestryArgs {
     #[arg(
         long = "max-depth",
         value_name = "DEPTH",
-        default_value_t = DEFAULT_PUBLIC_SNAPSHOT_ANCESTRY_MAX_DEPTH,
+        default_value_t = DEFAULT_PUBLIC_COMMIT_ANCESTRY_MAX_DEPTH,
         value_parser = parse_positive_usize,
         help = "Stop traversal after this positive edge depth."
     )]
@@ -2887,7 +2869,7 @@ struct SnapshotAncestryArgs {
     #[arg(
         long,
         value_name = "COUNT",
-        default_value_t = DEFAULT_PUBLIC_SNAPSHOT_ANCESTRY_LIMIT,
+        default_value_t = DEFAULT_PUBLIC_COMMIT_ANCESTRY_LIMIT,
         value_parser = parse_positive_usize,
         help = "Admit at most this positive number of results."
     )]
@@ -2902,33 +2884,33 @@ struct SnapshotAncestryArgs {
 }
 
 #[derive(Args, Clone)]
-struct SnapshotIsAncestorArgs {
+struct CommitIsAncestorArgs {
     #[arg(
         value_name = "OLDER_COMMIT_OR_TAG",
         help = "Candidate ancestor, identified by exact commit ID or local AIT Tag."
     )]
-    older_snapshot_id: String,
+    older_commit_id: String,
     #[arg(
         value_name = "NEWER_COMMIT_OR_TAG",
         help = "Candidate descendant, identified by exact commit ID or local AIT Tag."
     )]
-    newer_snapshot_id: String,
+    newer_commit_id: String,
     #[arg(skip = true)]
     json: bool,
 }
 
 #[derive(Args, Clone)]
-struct SnapshotMergeBaseArgs {
+struct CommitMergeBaseArgs {
     #[arg(
         value_name = "LEFT_COMMIT_OR_TAG",
         help = "Left commit, identified by exact ID or local AIT Tag."
     )]
-    left_snapshot_id: String,
+    left_commit_id: String,
     #[arg(
         value_name = "RIGHT_COMMIT_OR_TAG",
         help = "Right commit, identified by exact ID or local AIT Tag."
     )]
-    right_snapshot_id: String,
+    right_commit_id: String,
     #[arg(
         long,
         help = "Emit every equally best common ancestor in deterministic order."
@@ -2993,11 +2975,10 @@ struct TagCreateArgs {
     name: String,
     #[arg(
         long = "commit",
-        alias = "snapshot",
         value_name = "COMMIT_ID",
         help = "Exact existing local commit ID; defaults to the current branch head."
     )]
-    snapshot: Option<String>,
+    commit: Option<String>,
     #[arg(
         long,
         value_name = "MESSAGE",
@@ -3387,18 +3368,16 @@ struct WorktreeStatusArgs {
     name: Option<String>,
     #[arg(
         long = "commit",
-        alias = "snapshot",
         value_name = "COMMIT_ID",
         help = "Compare with this exact local commit instead of a branch head"
     )]
-    snapshot_id: Option<String>,
+    commit_id: Option<String>,
     #[arg(
         long = "branch",
-        alias = "line",
         value_name = "BRANCH_NAME",
         help = "Compare with this local branch head instead of the current branch head"
     )]
-    line_name: Option<String>,
+    branch_name: Option<String>,
     #[arg(long, help = "Show baseline and workspace-root detail in text output")]
     verbose: bool,
     #[arg(skip = true)]
@@ -3414,18 +3393,16 @@ struct WorktreeRestoreArgs {
     name: Option<String>,
     #[arg(
         long = "commit",
-        alias = "snapshot",
         value_name = "COMMIT_ID",
         help = "Restore from this exact local commit; mutually exclusive with --branch"
     )]
-    snapshot_id: Option<String>,
+    commit_id: Option<String>,
     #[arg(
         long = "branch",
-        alias = "line",
         value_name = "BRANCH_NAME",
         help = "Restore from this local branch head; a whole-checkout restore also switches the current branch"
     )]
-    line_name: Option<String>,
+    branch_name: Option<String>,
     #[arg(
         long = "path",
         value_name = "PATH",
@@ -3591,11 +3568,10 @@ struct WorktreeSyncArgs {
     all_worktrees: bool,
     #[arg(
         long = "branch",
-        alias = "line",
         value_name = "BRANCH_NAME",
         help = "Synchronize one worktree to this branch head and make that branch current"
     )]
-    line_name: Option<String>,
+    branch_name: Option<String>,
     #[arg(long, help = "Overwrite unsaved changes while synchronizing")]
     force: bool,
     #[arg(
@@ -3677,7 +3653,7 @@ struct WorktreeRebaseArgs {
         value_name = "BRANCH_NAME",
         help = "Target base branch for a new rebase; omit it to use recorded target metadata"
     )]
-    onto_line: Option<String>,
+    onto_branch: Option<String>,
     #[arg(
         long = "continue",
         help = "commit the resolved conflicted workspace and complete its rebase"
@@ -3773,12 +3749,14 @@ struct WorkflowReadyArgs {
     apply: bool,
     #[arg(
         long = "commit-message",
-        alias = "snapshot-message",
         value_name = "COMMIT_MESSAGE",
         requires = "apply"
     )]
-    snapshot_message: Option<String>,
-    #[arg(long, requires = "apply")]
+    commit_message: Option<String>,
+    #[arg(
+        long,
+        help = "Package description; also seals a read-only completed Local package preview."
+    )]
     summary: Option<String>,
     #[arg(
         long,
@@ -3804,7 +3782,7 @@ struct WorkflowReadyArgs {
         help = "Explicit --license is unsupported by remote compact Attestations."
     )]
     license: Option<String>,
-    #[arg(long = "author-mode", requires = "apply")]
+    #[arg(long = "author-mode")]
     author_mode: Option<ConfigAuthorModeArg>,
     #[arg(
         long,
@@ -3815,7 +3793,7 @@ struct WorkflowReadyArgs {
     #[arg(
         long = "run-ci-once",
         requires = "apply",
-        help = "When Patchset CI is queued with no runner claiming it, run one dedicated `ait-runner serve --once` here and re-apply ready so the CI result is attested in this invocation"
+        help = "Explicit local fallback: run `ait-runner run-job` only for this ready operation's verified Server, repository and never-attempted queued Job. Observe an existing attempt without restarting it. Normal remote CI uses a resident Worker and needs no submitter-side Runner."
     )]
     run_ci_once: bool,
     #[arg(skip = true)]
@@ -3823,7 +3801,7 @@ struct WorkflowReadyArgs {
     #[arg(
         long,
         value_name = "PATH",
-        help = "Exact JSON identity of a formal Patchset or a package hash/Job, Repository and base/final commits."
+        help = "Exact JSON identity of a native package preview, formal Patchset or selected package Job."
     )]
     expected_identity: Option<PathBuf>,
     #[arg(long)]

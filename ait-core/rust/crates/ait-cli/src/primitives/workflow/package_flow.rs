@@ -7,10 +7,10 @@ use super::*;
 use crate::primitives::remote_sync::{
     build_zstd_bulk_local_plan, ordered_object_pack_metadata, ordered_tree_pack_metadata,
 };
-use ait_core::local_snapshot::LocalSnapshotTreeReadStore;
+use ait_core::commit_rebase::CommitFileMap;
+use ait_core::local_commit::LocalCommitTreeReadStore;
 use ait_core::plan_http_client::PlanHttpClientManager;
 use ait_core::repository_pack_json::ZstdBulkCommitRequest;
-use ait_core::snapshot_rebase::SnapshotFileMap;
 use ait_core::workflow_binary_db::SnapshotWorkflowBinding;
 use ait_core::workflow_expected_identity::{
     PackageWorkflowExpectedIdentity, WorkflowProcessPackageExpectedIdentity, WorkflowTargetIdentity,
@@ -25,9 +25,11 @@ use source::{recover_source_history, source_history_unavailable};
 mod ancestry;
 use ancestry::PackageAncestry;
 mod authority;
+mod content;
 mod dependencies;
 use authority::verify_published_source_authority;
 mod apply;
+mod preview;
 mod replay;
 mod retry;
 mod target;
@@ -35,6 +37,7 @@ pub use apply::{
     workflow_package_abandon, workflow_package_finish, workflow_package_ready,
     workflow_package_task_review, PackageReadyOptions,
 };
+pub(crate) use preview::{read_preview_identity, workflow_package_preview_ready};
 pub(crate) use retry::workflow_package_accepted_retry;
 pub use retry::workflow_package_accepted_retry_with_target;
 pub use target::{
@@ -64,6 +67,13 @@ struct PreparedSource {
     package: EncodedWorkflowPackage,
     mappings: Vec<PackageMappingExpectation>,
     remote_target: Option<WorkflowTargetIdentity>,
+    plan_inputs_hash: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreparationMode {
+    Publish,
+    Preview,
 }
 
 fn package_client(
@@ -138,7 +148,7 @@ fn preflight_source_entries(
                 || projection_prefix_len.saturating_add(base.trim().len().saturating_mul(2))
                     > usize::from(u16::MAX)
             {
-                return Err(format!("Source Change in {task_id} exceeds publication UTF-8 payload/projected Line bounds"));
+                return Err(format!("Source Change in {task_id} exceeds publication UTF-8 payload/projected Branch bounds"));
             }
         }
     }
@@ -162,7 +172,7 @@ fn intermediate_noop(entry: &JsonValue, next: Option<&JsonValue>) -> bool {
     pure_noop_entry(entry) && next.is_some()
 }
 
-fn source_files(repo: &RepoRuntime, id: &str) -> Result<SnapshotFileMap, String> {
+fn source_files(repo: &RepoRuntime, id: &str) -> Result<CommitFileMap, String> {
     let store = repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(
         &repo.workspace_root(),
     )?;
@@ -173,10 +183,10 @@ fn source_files(repo: &RepoRuntime, id: &str) -> Result<SnapshotFileMap, String>
         .collect())
 }
 
-fn snapshot_seconds(value: &str) -> Result<u64, String> {
+fn commit_seconds(value: &str) -> Result<u64, String> {
     value.parse().or_else(|_| {
         let time = DateTime::parse_from_rfc3339(value).map_err(|error| error.to_string())?;
-        u64::try_from(time.timestamp()).map_err(|_| "Snapshot time precedes the epoch".into())
+        u64::try_from(time.timestamp()).map_err(|_| "Commit time precedes the epoch".into())
     })
 }
 
@@ -187,6 +197,24 @@ fn prepare_source_history(
     author_mode: Option<&str>,
     summary: Option<&str>,
 ) -> Result<PreparedSource, String> {
+    prepare_source_history_with_mode(
+        repo,
+        remote,
+        reference,
+        author_mode,
+        summary,
+        PreparationMode::Publish,
+    )
+}
+
+fn prepare_source_history_with_mode(
+    repo: &RepoRuntime,
+    remote: &RemoteRow,
+    reference: &str,
+    author_mode: Option<&str>,
+    summary: Option<&str>,
+    mode: PreparationMode,
+) -> Result<PreparedSource, String> {
     ait_core::patchset_summary::require_aggregate_summary(summary)?;
     require_package_origin(remote)?;
     let entry = workflow_completed_local_entry_if_present(repo, reference, Some(&remote.name))?
@@ -196,9 +224,9 @@ fn prepare_source_history(
     let receipt = &entry["state"]["local_finish"];
     let target_line = required_string_field(receipt, "target_line")?;
     let original_revision = required_string_field(receipt, "landed_snapshot_id")?;
-    let local_head = local_line_head_snapshot_id(repo, &target_line)?
+    let local_head = local_branch_head_commit_id(repo, &target_line)?
         .ok_or("Fresh package target has no Local head")?;
-    if snapshot_distance_if_ancestor(repo, Some(&original_revision), Some(&local_head))?.is_none() {
+    if commit_distance_if_ancestor(repo, Some(&original_revision), Some(&local_head))?.is_none() {
         return Err(
             "Fresh package ready requires the completed Task in the current Local target history"
                 .into(),
@@ -206,6 +234,9 @@ fn prepare_source_history(
     }
     let repo_name = remote.repo_name.clone().unwrap_or_else(|| repo.repo_name());
     let mut task_remote = http_task_remote(repo, remote)?;
+    if mode == PreparationMode::Preview {
+        preview::verify_repository(repo, remote, &repo_name)?;
+    }
     let line = task_remote
         .get_line(&repo_name, &target_line)
         .map_err(|error| error.to_string())?;
@@ -213,6 +244,9 @@ fn prepare_source_history(
     let base = if let Some(base) = workflow_remote_line_head(&line, &target_line)? {
         base
     } else {
+        if mode == PreparationMode::Preview {
+            return Err("TARGET_BINDING_UNAVAILABLE: read-only package preparation requires an existing target with a non-null head; initialize it explicitly first".into());
+        }
         let (base, _) = workflow_null_remote_base_from_entry(repo, &entry)?;
         workflow_initialize_null_remote_base_with_task_remote(
             repo,
@@ -226,15 +260,18 @@ fn prepare_source_history(
             .get_line(&repo_name, &target_line)
             .map_err(|error| error.to_string())?;
         if workflow_remote_line_head(&confirmed, &target_line)?.as_deref() != Some(base.as_str()) {
-            return Err("Remote default Line changed after null-head initialization".into());
+            return Err("Remote default Branch changed after null-head initialization".into());
         }
         if target::remote_target(&confirmed, &repo_name, &target_line)? != remote_target {
             return Err("Remote target identity changed during null-head initialization".into());
         }
         base
     };
-    if !remote_sync_snapshot_content_complete_for_repo(repo, &base)? {
-        hydrate_remote_snapshot_boundary_for_repo(
+    if !remote_sync_commit_content_complete_for_repo(repo, &base)? {
+        if mode == PreparationMode::Preview {
+            return Err("Read-only package preparation requires the exact target base content locally; fetch it explicitly first".into());
+        }
+        hydrate_remote_commit_boundary_for_repo(
             repo,
             &remote.name,
             repo.require_repository_index()?,
@@ -249,7 +286,7 @@ fn prepare_source_history(
         &original_revision,
         &base,
     )?;
-    let mut prepared = prepare_source_history_at_base_with_ancestry(
+    let mut prepared = prepare_source_history_at_base_with_mode(
         repo,
         remote,
         &entry,
@@ -257,6 +294,7 @@ fn prepare_source_history(
         author_mode,
         summary,
         Some(&ancestry),
+        mode,
     )?;
     prepared.remote_target = Some(remote_target);
     Ok(prepared)
@@ -282,6 +320,7 @@ fn prepare_source_history_at_base(
     )
 }
 
+#[cfg(test)]
 fn prepare_source_history_at_base_with_ancestry(
     repo: &RepoRuntime,
     remote: &RemoteRow,
@@ -291,6 +330,32 @@ fn prepare_source_history_at_base_with_ancestry(
     summary: Option<&str>,
     ancestry: Option<&PackageAncestry>,
 ) -> Result<PreparedSource, String> {
+    prepare_source_history_at_base_with_mode(
+        repo,
+        remote,
+        entry,
+        base,
+        author_mode,
+        summary,
+        ancestry,
+        PreparationMode::Publish,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the existing producer has an explicit read-only preparation boundary"
+)]
+fn prepare_source_history_at_base_with_mode(
+    repo: &RepoRuntime,
+    remote: &RemoteRow,
+    entry: &JsonValue,
+    base: &str,
+    author_mode: Option<&str>,
+    summary: Option<&str>,
+    ancestry: Option<&PackageAncestry>,
+    mode: PreparationMode,
+) -> Result<PreparedSource, String> {
     ait_core::patchset_summary::require_aggregate_summary(summary)?;
     let reference = required_string_field(&entry["state"]["task"], "task_id")?;
     let receipt = &entry["state"]["local_finish"];
@@ -298,9 +363,12 @@ fn prepare_source_history_at_base_with_ancestry(
     let original_revision = required_string_field(receipt, "landed_snapshot_id")?;
     let common = match ancestry {
         Some(ancestry) => ancestry.common.clone(),
-        None => latest_common_snapshot(repo, &original_revision, Some(base))?
-            .ok_or("Local history has no common Snapshot with its target Line")?,
+        None => latest_common_commit(repo, &original_revision, Some(base))?
+            .ok_or("Local history has no common Commit with its target Branch")?,
     };
+    if mode == PreparationMode::Preview && common != base {
+        return Err("BASE_STALE: read-only package preparation cannot replay Local history; integrate the exact target base locally and finish before previewing".into());
+    }
     let (main_entries, _) = local_completion::workflow_local_history_entries(
         repo,
         &reference,
@@ -359,7 +427,7 @@ fn prepare_source_history_at_base_with_ancestry(
         let mut previous = required_string_field(entry, "pre_land_target_snapshot_id")?;
         for snapshot in entry["snapshots"]
             .as_array()
-            .ok_or("Completed history Snapshot inventory missing")?
+            .ok_or("Completed history Commit inventory missing")?
         {
             let id = required_string_field(snapshot, "snapshot_id")?;
             let owners = tasks
@@ -370,19 +438,19 @@ fn prepare_source_history_at_base_with_ancestry(
             };
             if owner["ownership_source"].as_str() != Some("durable_snapshot_binding") {
                 return Err(
-                    "Package selection requires exact fixed source Snapshot ownership".into(),
+                    "Package selection requires exact fixed source Commit ownership".into(),
                 );
             }
             if owner["task_id"].as_str() != Some(task_id.as_str()) {
-                return Err("Completed history Snapshot belongs to another Task".into());
+                return Err("Completed history Commit belongs to another Task".into());
             }
-            if snapshot_distance_if_ancestor(repo, Some(&previous), Some(&id))?.is_none() {
+            if commit_distance_if_ancestor(repo, Some(&previous), Some(&id))?.is_none() {
                 return Err("Independent source branches require an explicit combined candidate before package selection".into());
             }
-            let source = snapshot_by_id_with_snapshot_store(&snapshot_store, &id)?
-                .ok_or("Source Snapshot disappeared during package selection")?;
+            let source = commit_by_id_with_commit_store(&snapshot_store, &id)?
+                .ok_or("Source Commit disappeared during package selection")?;
             if source.parent_snapshot_ids.is_empty() {
-                return Err("Package source Snapshot has no receipt primary parent".into());
+                return Err("Package source Commit has no receipt primary parent".into());
             }
             source_tasks.insert(task_id.clone());
             previous = id;
@@ -399,7 +467,7 @@ fn prepare_source_history_at_base_with_ancestry(
             || original.is_empty() && intermediate_noop(entry, entries.get(position + 1)))
         {
             return Err(format!(
-                "Source Task {task_id} has no exactly owned Snapshot boundary"
+                "Source Task {task_id} has no exactly owned Commit boundary"
             ));
         }
         for change in tasks
@@ -410,7 +478,7 @@ fn prepare_source_history_at_base_with_ancestry(
             if string_field(&change, "published_change_id").is_none()
                 && !original.iter().any(|(_, owner)| owner.change_id == id)
             {
-                return Err(format!("Source Change {task_id}/{id} has no Snapshot or explicit mapping; publication requires a recoverable source"));
+                return Err(format!("Source Change {task_id}/{id} has no Commit or explicit mapping; publication requires a recoverable source"));
             }
         }
         original_sources.insert(task_id, original);
@@ -441,7 +509,12 @@ fn prepare_source_history_at_base_with_ancestry(
         (entries, original_revision)
     };
     let candidate = json!({"history_entries":entries});
-    workflow_sync_history_plan_artifacts(repo, &remote.name, &candidate)?;
+    let plan_inputs_hash = if mode == PreparationMode::Preview {
+        Some(preview::plan_inputs_hash(repo, remote, &candidate)?)
+    } else {
+        workflow_sync_history_plan_artifacts(repo, &remote.name, &candidate)?;
+        None
+    };
     let legacy = workflow_history_prepare_entries(repo, &candidate)?;
     let mut wire = Vec::new();
     let mut mappings = Vec::new();
@@ -451,7 +524,7 @@ fn prepare_source_history_at_base_with_ancestry(
         content_ids.extend(dependency_rows.keys().cloned());
     }
     if ancestry.is_none() {
-        content_ids.extend(local_snapshot_chain_segment(
+        content_ids.extend(local_commit_chain_segment(
             repo,
             &common,
             base,
@@ -471,17 +544,17 @@ fn prepare_source_history_at_base_with_ancestry(
         // exact governed owners are enumerated in this entry's Snapshot list.
         for snapshot in entry["snapshots"]
             .as_array()
-            .ok_or("Original Snapshot inventory missing")?
+            .ok_or("Original Commit inventory missing")?
         {
             content_ids.insert(required_string_field(snapshot, "snapshot_id")?);
         }
         for (id, owner) in &original_sources[&task_id] {
-            let record = snapshot_by_id_with_snapshot_store(&snapshot_store, id)?
-                .ok_or("Original governed Snapshot is missing")?;
+            let record = commit_by_id_with_commit_store(&snapshot_store, id)?
+                .ok_or("Original governed Commit is missing")?;
             let local_change_ref =
                 (!owner.change_id.is_empty()).then(|| format!("{task_id}/{}", owner.change_id));
             content_ids.insert(id.clone());
-            snapshots.push(json!({"snapshot_id":id,"created_at_s":snapshot_seconds(&record.created_at)?,"local_change_ref":local_change_ref}));
+            snapshots.push(json!({"snapshot_id":id,"created_at_s":commit_seconds(&record.created_at)?,"local_change_ref":local_change_ref}));
             anchors.push(PackageSnapshotOwnerExpectation {
                 snapshot_id: id.clone(),
                 local_change_ref,
@@ -489,7 +562,7 @@ fn prepare_source_history_at_base_with_ancestry(
         }
         if snapshots.is_empty() && !intermediate_noop(entry, entries.get(position + 1)) {
             return Err(format!(
-                "Source Task {task_id} has no exactly owned Snapshot boundary"
+                "Source Task {task_id} has no exactly owned Commit boundary"
             ));
         }
         anchors.sort_by(|left, right| left.snapshot_id.cmp(&right.snapshot_id));
@@ -502,7 +575,7 @@ fn prepare_source_history_at_base_with_ancestry(
                     .iter()
                     .any(|anchor| anchor.local_change_ref.as_deref() == Some(reference.as_str()))
             {
-                return Err(format!("Source Change {reference} has no Snapshot or explicit mapping; publication requires a recoverable source"));
+                return Err(format!("Source Change {reference} has no Commit or explicit mapping; publication requires a recoverable source"));
             }
             let fork = required_string_field(&change, "fork_snapshot_id")?;
             content_ids.insert(fork.clone());
@@ -543,25 +616,44 @@ fn prepare_source_history_at_base_with_ancestry(
         if remote_ancestors.len() > 65536 {
             return Err("Remote ancestry exceeds the bounded package dependency walk".into());
         }
-        if let Some(row) = snapshot_by_id_with_snapshot_store(&snapshot_store, &id)? {
+        if let Some(row) = commit_by_id_with_commit_store(&snapshot_store, &id)? {
             pending.extend(row.parent_snapshot_ids);
         }
     }
     let mut pending = content_ids.iter().cloned().collect::<Vec<_>>();
     while let Some(id) = pending.pop() {
-        let row = snapshot_by_id_with_snapshot_store(&snapshot_store, &id)?
-            .ok_or("Package Snapshot FK dependency is missing")?;
+        let row = commit_by_id_with_commit_store(&snapshot_store, &id)?
+            .ok_or("Package Commit FK dependency is missing")?;
         for parent in row.parent_snapshot_ids {
             if !remote_ancestors.contains(&parent) && content_ids.insert(parent.clone()) {
                 pending.push(parent);
             }
         }
         if content_ids.len() > 65536 {
-            return Err("Package Snapshot dependencies exceed the bounded inventory".into());
+            return Err("Package Commit dependencies exceed the bounded inventory".into());
         }
     }
     let ids = content_ids.into_iter().collect::<Vec<_>>();
-    let plan = build_zstd_bulk_local_plan(repo, &ids, &BTreeSet::new())?;
+    let mut plan = build_zstd_bulk_local_plan(repo, &ids, &BTreeSet::new())?;
+    let mut retained_rows = ancestry
+        .map(|value| value.remote_rows.clone())
+        .unwrap_or_default();
+    retained_rows.extend(dependency_rows);
+    if ancestry.is_some() {
+        ancestry::read_retained_content_rows(
+            repo,
+            &mut dependency_remote,
+            remote,
+            &plan,
+            &remote_ancestors,
+            &mut retained_rows,
+        )?;
+    }
+    let retained = remote_ancestors
+        .union(&retained_rows.keys().cloned().collect())
+        .cloned()
+        .collect();
+    let (objects, trees) = content::export(repo, &mut plan, &retained)?;
     let mut body = ZstdBulkCommitRequest::from_json_rows(
         None,
         None,
@@ -572,38 +664,11 @@ fn prepare_source_history_at_base_with_ancestry(
         plan.snapshots.values().cloned().collect(),
         None,
     )?;
-    if let Some(ancestry) = ancestry {
-        for snapshot in &mut body.snapshots {
-            if let Some(actual) = ancestry.remote_rows.get(&snapshot.snapshot_id) {
-                *snapshot = actual.clone();
-            }
-        }
-    }
     for snapshot in &mut body.snapshots {
-        if let Some(actual) = dependency_rows.get(&snapshot.snapshot_id) {
+        if let Some(actual) = retained_rows.get(&snapshot.snapshot_id) {
             *snapshot = actual.clone();
         }
     }
-    let objects = plan
-        .object_packs
-        .iter()
-        .map(|(id, pack)| {
-            Ok((
-                id.clone(),
-                fs::read(&pack.pack_abs_path).map_err(|error| error.to_string())?,
-            ))
-        })
-        .collect::<Result<BTreeMap<_, _>, String>>()?;
-    let trees = plan
-        .tree_packs
-        .iter()
-        .map(|(id, pack)| {
-            Ok((
-                id.clone(),
-                fs::read(&pack.pack_abs_path).map_err(|error| error.to_string())?,
-            ))
-        })
-        .collect::<Result<BTreeMap<_, _>, String>>()?;
     let history_entries = wire.split_off(side_count);
     let mut side_entries = wire.into_iter();
     for group in &mut side_history {
@@ -629,5 +694,6 @@ fn prepare_source_history_at_base_with_ancestry(
         package,
         mappings,
         remote_target: None,
+        plan_inputs_hash,
     })
 }

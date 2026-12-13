@@ -14,7 +14,7 @@ pub(super) fn change_inventory(input: &QueueReadModelInput, index: &QueueIndex<'
         .filter(|change| {
             !matches!(
                 object_text(change, "status").unwrap_or_default().as_str(),
-                CHANGE_STATUS_LANDED | CHANGE_STATUS_ARCHIVED
+                CHANGE_STATUS_FINISHED | CHANGE_STATUS_ARCHIVED
             )
         })
         .map(|change| {
@@ -54,7 +54,7 @@ pub(super) fn change_inventory(input: &QueueReadModelInput, index: &QueueIndex<'
         "count": items.len(),
         "filters": {
             "repo_name": input.repo_name,
-            "exclude_statuses": [CHANGE_STATUS_ARCHIVED, CHANGE_STATUS_LANDED],
+            "exclude_statuses": [CHANGE_STATUS_ARCHIVED, CHANGE_STATUS_FINISHED],
         },
     })
 }

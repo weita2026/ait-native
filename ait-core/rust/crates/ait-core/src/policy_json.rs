@@ -266,14 +266,14 @@ impl<S> PolicyJson<S> {
             .to_string()
     }
 
-    pub fn workflow_land_policy_has_checks(
+    pub fn workflow_task_finish_policy_has_checks(
         &self,
         policy: Option<&JsonMap<String, JsonValue>>,
     ) -> bool {
         self.policy_has_checks(policy)
     }
 
-    pub fn workflow_land_policy_blocker_detail(
+    pub fn workflow_task_finish_policy_blocker_detail(
         &self,
         policy: Option<&JsonMap<String, JsonValue>>,
         landing_submission_id: Option<&str>,
@@ -306,6 +306,21 @@ impl<S> PolicyJson<S> {
         } else {
             format!("Finish preflight is currently blocked because policy is `{decision}`.")
         }
+    }
+    /// Released Rust spellings delegate to the same Finish policy checks.
+    pub fn workflow_land_policy_has_checks(
+        &self,
+        policy: Option<&JsonMap<String, JsonValue>>,
+    ) -> bool {
+        self.workflow_task_finish_policy_has_checks(policy)
+    }
+    pub fn workflow_land_policy_blocker_detail(
+        &self,
+        policy: Option<&JsonMap<String, JsonValue>>,
+        submission_id: Option<&str>,
+        fallback_decision: Option<&str>,
+    ) -> String {
+        self.workflow_task_finish_policy_blocker_detail(policy, submission_id, fallback_decision)
     }
 }
 

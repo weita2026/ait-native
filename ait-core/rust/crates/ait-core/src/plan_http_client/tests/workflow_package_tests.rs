@@ -302,23 +302,53 @@ fn startup_health_http503_keeps_nullable_progress_and_never_enters_generic_busy_
 
 #[test]
 fn lost_package_finish_response_is_not_automatically_resubmitted_even_with_global_retries() {
-    assert_lost_package_mutation_has_no_transport_replay(false, false);
+    for canonical in [false, true] {
+        assert_lost_package_mutation_has_no_transport_replay(false, false, canonical);
+    }
 }
 
 #[test]
 fn lost_target_bound_finish_never_drops_original_pair_or_replays_as_legacy_input() {
-    assert_lost_package_mutation_has_no_transport_replay(false, true);
+    for canonical in [false, true] {
+        assert_lost_package_mutation_has_no_transport_replay(false, true, canonical);
+    }
 }
 
 #[test]
 fn lost_retained_reprepare_response_is_not_automatically_resubmitted() {
-    assert_lost_package_mutation_has_no_transport_replay(true, false);
+    assert_lost_package_mutation_has_no_transport_replay(true, false, false);
 }
 
-fn assert_lost_package_mutation_has_no_transport_replay(retained: bool, bound: bool) {
+fn assert_lost_package_mutation_has_no_transport_replay(
+    retained: bool,
+    bound: bool,
+    canonical: bool,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let server = thread::spawn(move || {
+        if !retained {
+            let (mut handshake, _) = listener.accept().unwrap();
+            handshake
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 4096];
+            while find_header_end(&request).is_none() {
+                let count = handshake.read(&mut buffer).unwrap();
+                assert!(count > 0);
+                request.extend_from_slice(&buffer[..count]);
+            }
+            assert!(String::from_utf8_lossy(&request).starts_with("GET /v1/handshake "));
+            let body = json!({"ready":true,"authority_backend":"binary_v0",
+            "repository_identity":"repository_index","package_version":"1.2.3",
+            "contract_version":"ait.agent_server_protocol.v2","operational_capabilities":{
+                "contract":crate::server_operational::SERVER_OPERATIONAL_CAPABILITY_CONTRACT,
+                "vcs_vocabulary_v1":!canonical,"task_finish_vocabulary_v1":canonical
+            }})
+            .to_string();
+            write!(handshake, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
         let (mut stream, _) = listener.accept().unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(2)))
@@ -346,6 +376,8 @@ fn assert_lost_package_mutation_has_no_transport_replay(retained: bool, bound: b
         }
         let path = if retained {
             "remote-sync/zstd-bulk/commit"
+        } else if canonical {
+            "task-finish"
         } else {
             "task-land"
         };
@@ -355,13 +387,20 @@ fn assert_lost_package_mutation_has_no_transport_replay(retained: bool, bound: b
             let end = find_header_end(&request).unwrap();
             assert_eq!(request.len(), end);
         }
-        if bound {
+        if !retained {
             let end = find_header_end(&request).unwrap();
             let body: Value = serde_json::from_slice(&request[end..]).unwrap();
-            assert_eq!(body["target_line"], "A");
-            assert_eq!(body["expected_identity"]["target_line"], "A");
-            assert_eq!(body["expected_identity"]["target_line_id"], "LNE-00000001");
-            assert_eq!(body["expected_identity"].as_object().unwrap().len(), 7);
+            let mut expected_identity = json!(identity());
+            if bound {
+                expected_identity["target_line"] = json!("A");
+                expected_identity["target_line_id"] = json!("LNE-00000001");
+            }
+            let expected = json!({"contract":"task-land-package-guarded/v1",
+                "idempotency_key":format!("workflow-package:{}:0","ab".repeat(32)),
+                "actor_key_index":0,"target_line":if bound {"A"} else {"main"},
+                "mode":"direct","expected_identity":expected_identity});
+            assert_eq!(body, expected);
+            assert_eq!(&request[end..], expected.to_string().as_bytes());
         }
         drop(stream);
         listener.set_nonblocking(true).unwrap();

@@ -101,7 +101,12 @@ pub(super) fn raw_revision_slots_pinned(authority: &Path) -> GenerationResult<bo
     if rows.len() < 4 || rows[..4] != 1u32.to_le_bytes() || (rows.len() - 4) % 56 != 0 {
         return Err("cannot capture invalid PlanRevision prefix".into());
     }
-    Ok(rows[4..].chunks_exact(56).any(|row| row[0] & 32 != 0))
+    Ok(rows[4..]
+        .as_chunks::<56>()
+        .0
+        .iter()
+        .map(|row| row.as_slice())
+        .any(|row| row[0] & 32 != 0))
 }
 
 pub(super) fn validate_git_root(

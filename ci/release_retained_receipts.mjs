@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { canonicalCommitId } from "./release_runner_dependency.mjs";
+import { canonicalCommitId, runnerCoreLayout, verifyRunnerCoreLayoutChange, withRunnerSourceAtGit } from "./release_runner_dependency.mjs";
 
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 const readJson = file => JSON.parse(readFileSync(file, "utf8"));
@@ -55,6 +55,10 @@ function publishedSourceFiles(gitRoot, gitCommit, repo, excluded) {
   return expected;
 }
 
+function gitFileIdentity(bytes, mode) {
+  return { mode, blob: createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex"), size: bytes.length };
+}
+
 function verifyCurrentTree(root, expected, declaredDigest) {
   const directories = new Set();
   for (const file of expected.keys()) {
@@ -80,8 +84,7 @@ function verifyCurrentTree(root, expected, declaredDigest) {
       requireMatch(metadata.isFile() && metadata.size === original.size && mode === original.mode,
         `retained source size or Git executable mode differs: ${file}`);
       const bytes = readFileSync(filePath);
-      const blob = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
-      requireMatch(blob === original.blob, `retained source bytes differ from published Git: ${file}`);
+      requireMatch(gitFileIdentity(bytes, mode).blob === original.blob, `retained source bytes differ from published Git: ${file}`);
       inventory.push({ path: Buffer.from(file, "utf8"), row: `${bytes.length}\t${sha256(bytes)}\t${file}\n` });
     }
   }
@@ -125,9 +128,31 @@ function verifyRetainedSources(matrix, published, publicRoot, publishedGitRoot) 
           component.version === job.version)), `retained component version or source commit differs: ${repo}`);
     const excluded = published.gitCommit === published121Git && currentMap.coordinator_commit
       ? published121ControlFiles.get(repo) : undefined;
-    requireMatch(excluded || prior.exported_content_sha256 === current.exported_content_sha256,
+    const layoutChanged = repo === "ait-runner" && runnerCoreLayout(published.mapping) !== runnerCoreLayout(currentMap);
+    requireMatch(excluded || layoutChanged || prior.exported_content_sha256 === current.exported_content_sha256,
       `retained source export digest differs: ${repo}`);
     const expected = publishedSourceFiles(publishedGitRoot, published.gitCommit, repo, excluded);
+    if (layoutChanged) {
+      withRunnerSourceAtGit(publishedGitRoot, published.gitCommit, (original, originalMode) => {
+        const transition = verifyRunnerCoreLayoutChange(original, publicRoot, published.mapping, currentMap, originalMode);
+        for (const relative of transition.removed) {
+          requireMatch(expected.delete(relative.slice("ait-runner/".length)) || excluded === relative.slice("ait-runner/".length),
+            `Runner's original published dependency path was not verified: ${relative}`);
+        }
+        for (const relative of transition.added) {
+          const file = path.join(publicRoot, relative);
+          const mode = (lstatSync(file).mode & 0o100) === 0 ? "100644" : "100755";
+          expected.set(relative.slice("ait-runner/".length), gitFileIdentity(readFileSync(file), mode));
+        }
+        if (transition.beforePath !== transition.afterPath) {
+          const cargo = readFileSync(path.join(original, "ait-runner/Cargo.toml"), "utf8");
+          const originalPath = `path = "${transition.beforePath}"`;
+          requireMatch(cargo.split(originalPath).length === 2, "published Runner Cargo path rewrite is ambiguous");
+          expected.set("Cargo.toml", gitFileIdentity(
+            Buffer.from(cargo.replace(originalPath, `path = "${transition.afterPath}"`)), expected.get("Cargo.toml").mode));
+        }
+      });
+    }
     verifyCurrentTree(path.join(publicRoot, repo), expected, current.exported_content_sha256);
   }
 }

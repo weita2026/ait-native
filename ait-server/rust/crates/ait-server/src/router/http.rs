@@ -8,9 +8,9 @@ use crate::operational_binary_runtime::{
 use crate::runtime_service::ServerRuntimeService;
 use ait_server_core::foundation::agent_protocol::agent_server_protocol_version;
 use ait_server_core::foundation::native_repositories::{
-    LineCloseRequest, LineUpdateRequest, NativeRepositoryError, NativeRepositoryErrorKind,
-    NativeRepositoryService, NativeZstdPackKind, RemoteSyncPlanJson, SnapshotExistsRequest,
-    SnapshotExportQuery, ZSTD_BULK_OBJECT_PACK_MEDIA_TYPE, ZSTD_BULK_TREE_PACK_MEDIA_TYPE,
+    BranchCloseRequest, BranchUpdateRequest, CommitExistsRequest, CommitExportQuery,
+    NativeRepositoryError, NativeRepositoryErrorKind, NativeRepositoryService, NativeZstdPackKind,
+    RemoteSyncPlanJson, ZSTD_BULK_OBJECT_PACK_MEDIA_TYPE, ZSTD_BULK_TREE_PACK_MEDIA_TYPE,
 };
 use ait_server_core::foundation::remote_binary_db::{
     binary_db_runtime_error_kind, BinaryDbErrorKind,
@@ -46,6 +46,7 @@ mod native_repository_authority_routes;
 mod native_workflow;
 mod operational_routes;
 mod state;
+mod vcs_vocabulary;
 
 use common::*;
 use contracts::*;
@@ -58,6 +59,12 @@ use state::*;
 
 const NATIVE_ZSTD_BULK_BODY_LIMIT_BYTES: usize = 2 * 1024 * 1024 * 1024;
 const NATIVE_ZSTD_BULK_UPLOAD_CONCURRENCY: usize = 2;
+const NATIVE_ZSTD_BULK_COMMIT_ROUTE: &str =
+    "/v1/native/repository-authorities/:repository_index/remote-sync/zstd-bulk/commit";
+const LEGACY_TASK_LAND_ROUTE: &str =
+    "/v1/native/repository-authorities/:repository_index/task-land";
+const NATIVE_TASK_FINISH_ROUTE: &str =
+    "/v1/native/repository-authorities/:repository_index/task-finish";
 const SERVICE_ENDPOINTS: &[&str] = &[
     "/healthz",
     "/v1/handshake",
@@ -65,7 +72,12 @@ const SERVICE_ENDPOINTS: &[&str] = &[
     "/v1/native/repository-authorities",
     "/v1/native/repository-authorities/:repository_index",
     "/v1/native/repository-authorities/:repository_index/lines",
+    "/v1/native/repository-authorities/:repository_index/branches",
+    "/v1/native/repository-authorities/:repository_index/commits/:commit_id",
+    "/v1/native/repository-authorities/:repository_index/commits:exists",
     "/v1/native/repository-authorities/:repository_index/tasks",
+    NATIVE_TASK_FINISH_ROUTE,
+    "/v1/native/repository-authorities/:repository_index/finishes/:submission_id",
     "/v1/native/repository-authorities/:repository_index/changes",
     "/v1/native/repository-authorities/:repository_index/sprints",
     "/v1/native/repository-authorities/:repository_index/worker-jobs",
@@ -211,21 +223,39 @@ fn build_router_with_state(state: ServerState) -> Router {
         )
         .route(
             "/v1/native/repository-authorities/:repository_index/lines",
-            get(native_list_repository_lines),
+            get(native_list_repository_branches),
         )
         .route(
-            "/v1/native/repository-authorities/:repository_index/lines/*line_tail",
-            get(native_get_repository_line)
-                .put(native_put_repository_line)
-                .post(native_post_repository_line),
+            "/v1/native/repository-authorities/:repository_index/lines/*branch_tail",
+            get(native_get_repository_branch)
+                .put(native_put_repository_branch)
+                .post(native_post_repository_branch),
+        )
+        .route(
+            "/v1/native/repository-authorities/:repository_index/branches",
+            get(native_list_repository_branches),
+        )
+        .route(
+            "/v1/native/repository-authorities/:repository_index/branches/*branch_tail",
+            get(native_get_repository_branch)
+                .put(native_put_repository_branch)
+                .post(native_post_repository_branch),
         )
         .route(
             "/v1/native/repository-authorities/:repository_index/snapshots:exists",
-            post(native_repository_authority_snapshot_existence),
+            post(native_repository_authority_commit_existence),
         )
         .route(
-            "/v1/native/repository-authorities/:repository_index/snapshots/*snapshot_tail",
-            get(native_get_snapshot_tail),
+            "/v1/native/repository-authorities/:repository_index/snapshots/*commit_tail",
+            get(native_get_commit_tail),
+        )
+        .route(
+            "/v1/native/repository-authorities/:repository_index/commits:exists",
+            post(native_repository_authority_commit_existence),
+        )
+        .route(
+            "/v1/native/repository-authorities/:repository_index/commits/*commit_tail",
+            get(native_get_commit_tail),
         )
         .route(
             "/v1/native/repository-authorities/:repository_index/remote-sync/zstd-bulk/plan",
@@ -233,12 +263,12 @@ fn build_router_with_state(state: ServerState) -> Router {
                 .layer(DefaultBodyLimit::max(NATIVE_ZSTD_BULK_BODY_LIMIT_BYTES)),
         )
         .route(
-            "/v1/native/repository-authorities/:repository_index/remote-sync/zstd-bulk/commit",
+            NATIVE_ZSTD_BULK_COMMIT_ROUTE,
             post(native_repository_authority_zstd_bulk_commit)
                 .layer(DefaultBodyLimit::max(NATIVE_ZSTD_BULK_BODY_LIMIT_BYTES)),
         )
         .route(
-            "/v1/native/repository-authorities/:repository_index/remote-sync/zstd-bulk/import-manifests/:snapshot_id",
+            "/v1/native/repository-authorities/:repository_index/remote-sync/zstd-bulk/import-manifests/:commit_id",
             get(native_repository_authority_get_zstd_import_manifest),
         )
         .route(
@@ -325,11 +355,19 @@ fn build_router_with_state(state: ServerState) -> Router {
         )
         .route(
             "/v1/native/repository-authorities/:repository_index/lands/:submission_id",
-            get(native_workflow::native_get_repository_authority_land),
+            get(native_workflow::native_get_repository_authority_finish),
         )
         .route(
-            "/v1/native/repository-authorities/:repository_index/task-land",
-            post(native_workflow::native_repository_authority_task_land),
+            "/v1/native/repository-authorities/:repository_index/finishes/:submission_id",
+            get(native_workflow::native_get_repository_authority_finish),
+        )
+        .route(
+            LEGACY_TASK_LAND_ROUTE,
+            post(native_workflow::native_repository_authority_task_finish),
+        )
+        .route(
+            NATIVE_TASK_FINISH_ROUTE,
+            post(native_workflow::native_repository_authority_task_finish),
         )
         .route(
             "/v1/native/repository-authorities/:repository_index/history-promotion:prepare",
@@ -368,6 +406,7 @@ fn build_router_with_state(state: ServerState) -> Router {
             "/v1/native/repository-authorities/:repository_index/read/plans/candidate-inputs",
             get(native_read_plan_candidate_inputs),
         )
+        .layer(middleware::from_fn(vcs_vocabulary::normalize))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             restore_upload_failure_cleanup,
@@ -522,10 +561,10 @@ fn is_worker_job_drain_action(remainder: &str) -> bool {
         .any(|operation| action.ends_with(&format!(":{operation}")))
 }
 
-async fn native_repository_authority_snapshot_existence(
+async fn native_repository_authority_commit_existence(
     State(state): State<ServerState>,
     Path((repository_index, action)): Path<(String, String)>,
-    Json(request): Json<SnapshotExistsRequest>,
+    Json(request): Json<CommitExistsRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     if action != ":exists" {
         return Err(ApiError::not_found(format!(
@@ -534,7 +573,7 @@ async fn native_repository_authority_snapshot_existence(
     }
     let service = state.repository_service.clone();
     let payload = native_repository_authority_routes::run_repository_call(move || {
-        service.snapshot_existence(&repository_index, request)
+        service.commit_existence(&repository_index, request)
     })
     .await?;
     Ok(ok_json(payload))

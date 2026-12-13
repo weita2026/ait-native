@@ -9,11 +9,11 @@ pub(super) fn task_review_packet(
 ) -> JsonValue {
     let change_count = value_int(summary, "change_count");
     let open_change_count = value_int(summary, "open_change_count");
-    let landed_change_count = value_int(summary, "landed_change_count");
+    let finished_change_count = value_int(summary, "landed_change_count");
     let patchset_count = value_int(summary, "patchset_count");
-    let shared_boundary_crossed = patchset_count > 0 || landed_change_count > 0;
+    let shared_boundary_crossed = patchset_count > 0 || finished_change_count > 0;
     let mut unresolved_gaps = Vec::new();
-    let mut landable_open_changes = 0_i64;
+    let mut finishable_open_changes = 0_i64;
 
     if change_count == 0 {
         unresolved_gaps.push(json!("No linked change exists yet."));
@@ -22,12 +22,12 @@ pub(super) fn task_review_packet(
         let change_id = value_text_path(row, &["change", "change_id"]).unwrap_or_default();
         if matches!(
             value_text_path(row, &["change", "status"]).as_deref(),
-            Some(CHANGE_STATUS_LANDED | CHANGE_STATUS_ARCHIVED)
+            Some(CHANGE_STATUS_FINISHED | CHANGE_STATUS_ARCHIVED)
         ) {
             continue;
         }
-        if change_is_landable(row) {
-            landable_open_changes += 1;
+        if change_is_finishable(row) {
+            finishable_open_changes += 1;
             continue;
         }
         if row.get("current_patchset").is_none()
@@ -89,13 +89,15 @@ pub(super) fn task_review_packet(
     } else if open_change_count > 0 {
         (
             "complete",
-            format!("{landable_open_changes} linked change(s) are ready for the final land path."),
+            format!(
+                "{finishable_open_changes} linked change(s) are ready for the final finish path."
+            ),
             "land",
         )
     } else {
         (
             "complete",
-            format!("All {landed_change_count} linked change(s) are already landed."),
+            format!("All {finished_change_count} linked change(s) are already finished."),
             if object_text(task, "status").as_deref() == Some("completed") {
                 "stop"
             } else {
@@ -156,7 +158,7 @@ pub(super) fn code_review_packet(
         let change_id = value_text_path(row, &["change", "change_id"]).unwrap_or_default();
         if matches!(
             value_text_path(row, &["change", "status"]).as_deref(),
-            Some(CHANGE_STATUS_LANDED | CHANGE_STATUS_ARCHIVED)
+            Some(CHANGE_STATUS_FINISHED | CHANGE_STATUS_ARCHIVED)
         ) {
             continue;
         }
@@ -239,7 +241,7 @@ pub(super) fn code_review_packet(
     } else if change_rows.iter().any(|row| {
         !matches!(
             value_text_path(row, &["change", "status"]).as_deref(),
-            Some(CHANGE_STATUS_LANDED | CHANGE_STATUS_ARCHIVED)
+            Some(CHANGE_STATUS_FINISHED | CHANGE_STATUS_ARCHIVED)
         ) && (row.get("current_patchset").is_none()
             || row.get("current_patchset") == Some(&JsonValue::Null)
             || row.get("attestation_summary").is_none()
@@ -252,11 +254,11 @@ pub(super) fn code_review_packet(
         "safe_to_promote"
     };
     let promotion_recommendation = if verdict == "safe_to_promote" && open_change_count > 0 {
-        "land when the task outcome is accepted"
+        "finish when the task outcome is accepted"
     } else if verdict == "safe_to_promote" {
-        "complete the task record after confirming the landed outcome"
+        "complete the task record after confirming the finished outcome"
     } else if verdict == "safe_with_minor_followup" {
-        "clear the remaining follow-up before shared landing"
+        "clear the remaining follow-up before shared finish"
     } else {
         "revise the implementation before promotion"
     };
@@ -284,7 +286,7 @@ pub(super) fn combined_review_recommendation(
         value_text(code_review, "verdict").unwrap_or_else(|| "needs_fix".to_string());
     let shared_boundary_crossed = value_bool_path(task_review, &["shared_boundary", "crossed"]);
     let open_change_count = value_int(summary, "open_change_count");
-    let landed_change_count = value_int(summary, "landed_change_count");
+    let finished_change_count = value_int(summary, "landed_change_count");
     let (action, reason) = if task_verdict == "redirect" {
         (
             "change direction",
@@ -293,12 +295,12 @@ pub(super) fn combined_review_recommendation(
     } else if task_verdict == "not_accepted" {
         (
             "stop",
-            "The current task outcome is not accepted, so the implementation should not advance to landing.",
+            "The current task outcome is not accepted, so the implementation should not advance to finish.",
         )
     } else if matches!(code_verdict.as_str(), "needs_fix" | "high_risk") {
         (
             "revise",
-            "Technical safety issues still block promotion or landing.",
+            "Technical safety issues still block promotion or finish.",
         )
     } else if task_verdict == "complete" && code_verdict == "safe_to_promote" {
         (
@@ -325,9 +327,9 @@ pub(super) fn combined_review_recommendation(
     let boundary_summary = if !shared_boundary_crossed {
         "The task is still in local execution space; no shared patchset has been published yet."
     } else if open_change_count > 0 {
-        "The task has crossed into shared workflow and is waiting on the final review/policy/land path."
-    } else if landed_change_count > 0 {
-        "The shared workflow path has already landed; finish the remaining task-level cleanup honestly."
+        "The task has crossed into shared workflow and is waiting on the final review/policy/finish path."
+    } else if finished_change_count > 0 {
+        "The shared workflow path has already finished; finish the remaining task-level cleanup honestly."
     } else {
         "The task is in a shared workflow state."
     };

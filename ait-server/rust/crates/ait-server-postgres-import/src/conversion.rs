@@ -1083,11 +1083,13 @@ fn resolve_job_domain_references(
         | WORKER_JOB_KIND_CONTENT_PACK
         | WORKER_JOB_KIND_RECONCILE_REPO => Ok((None, None)),
         WORKER_JOB_KIND_LAND_PROCESS => {
-            validate_direct_main_land(payload)?;
+            validate_direct_main_finish(payload)?;
             let revision_snapshot_hint =
                 patchset_revision_snapshot_hint(job_kind, payload, result, true)?;
             let submission_id = required_exact_text(payload, "submission_id")?;
-            let patchset_index = repository.domain.direct_main_land_patchset(submission_id)?;
+            let patchset_index = repository
+                .domain
+                .direct_main_finish_patchset(submission_id)?;
             let patchset = repository
                 .domain
                 .patchsets_by_index
@@ -1118,8 +1120,8 @@ fn resolve_job_domain_references(
             }
             validate_patchset_redundancy(payload, repository, change, source_kind, false)?;
             if let Some(land_seq) = optional_positive_u32(payload, "land_seq")? {
-                let land = repository.domain.lands_by_id[submission_id].record;
-                if land_seq != u32::from(land.land_ordinal) + 1 {
+                let finish = repository.domain.lands_by_id[submission_id].record;
+                if land_seq != u32::from(finish.land_ordinal) + 1 {
                     return Err("land.process land_seq disagrees with Land authority".to_string());
                 }
             }
@@ -1173,7 +1175,7 @@ fn resolve_job_domain_references(
                     )?;
                     validate_patchset_redundancy(payload, repository, patchset, source_kind, true)?;
                     let landed_snapshot_id = required_exact_text(payload, "snapshot_id")?;
-                    repository.domain.validate_successful_main_land_snapshot(
+                    repository.domain.validate_successful_main_finish_snapshot(
                         patchset.index,
                         landed_snapshot_id,
                     )?;
@@ -1774,7 +1776,7 @@ fn validate_logical_main(payload: &JsonMap<String, JsonValue>) -> Result<(), Str
     Ok(())
 }
 
-fn validate_direct_main_land(payload: &JsonMap<String, JsonValue>) -> Result<(), String> {
+fn validate_direct_main_finish(payload: &JsonMap<String, JsonValue>) -> Result<(), String> {
     validate_logical_main(payload)?;
     if let Some(mode) = optional_exact_text(payload, "mode")? {
         if mode != "direct" {
@@ -1873,7 +1875,7 @@ fn validate_result_domain_values(
                 && patchset.is_some_and(|patchset| {
                     repository
                         .domain
-                        .validate_successful_main_land_snapshot(patchset.index, value)
+                        .validate_successful_main_finish_snapshot(patchset.index, value)
                         .is_ok()
                 });
             if !admitted_landed_snapshot {
@@ -2498,7 +2500,7 @@ impl WorkerJobDomainAuthority for TargetDomain {
         }
     }
 
-    fn validate_snapshot_index(&self, snapshot_index: u32) -> StoreResult<()> {
+    fn validate_commit_index(&self, snapshot_index: u32) -> StoreResult<()> {
         if self.snapshot_indexes.contains(&snapshot_index) {
             Ok(())
         } else {
@@ -3241,19 +3243,19 @@ mod tests {
     }
 
     #[test]
-    fn land_process_fixed_selector_is_direct_main_only() {
+    fn finish_process_fixed_selector_is_direct_main_only() {
         let direct_main = serde_json::from_value(json!({
             "target_line": "main",
             "mode": "direct"
         }))
         .unwrap();
-        assert!(validate_direct_main_land(&direct_main).is_ok());
+        assert!(validate_direct_main_finish(&direct_main).is_ok());
 
         let gate_mode = serde_json::from_value(json!({"mode": "gate"})).unwrap();
-        assert!(validate_direct_main_land(&gate_mode).is_err());
+        assert!(validate_direct_main_finish(&gate_mode).is_err());
 
         let other_line = serde_json::from_value(json!({"target_line": "feature"})).unwrap();
-        assert!(validate_direct_main_land(&other_line).is_err());
+        assert!(validate_direct_main_finish(&other_line).is_err());
     }
 
     #[test]

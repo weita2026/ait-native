@@ -1,7 +1,6 @@
 #![cfg(test)]
 
 use super::*;
-use crate::binary_db::{BinaryDbReadTxn, BinaryFileId};
 use crate::git_binary_db::GitHistoryStore;
 
 #[test]
@@ -102,8 +101,9 @@ fn last_database_clone_releases_lock_while_an_owned_child_is_before_exec() {
         let mut command = Command::new(std::env::current_exe()?);
         command
             .args([
+                "--list",
                 "--exact",
-                "git_binary_db::bundle::tests::checkpoint_process_child",
+                "git_binary_db::bundle::tests::interrupted_inner_commit_selects_one_complete_archive_in_a_fresh_process",
             ])
             .env_remove("AIT_GIT_BUNDLE_CHILD_ROOT")
             .stdin(Stdio::null())
@@ -356,7 +356,7 @@ fn archive_inventory_bounds_and_inner_widths_are_enforced() {
         checksum(&mut raw[..512]);
         invalid.push(raw);
     }
-    for kind in [b'1', b'2', b'5', b'x', b'L'] {
+    for kind in *b"125xL" {
         let mut raw = tar.clone();
         raw[156] = kind;
         checksum(&mut raw[..512]);
@@ -384,14 +384,10 @@ fn archive_inventory_bounds_and_inner_widths_are_enforced() {
     fs::write(path, good).unwrap();
 }
 
-#[test]
-fn checkpoint_process_child() {
-    let Some(repo) = std::env::var_os("AIT_GIT_BUNDLE_CHILD_ROOT") else {
-        return;
-    };
-    let repo = PathBuf::from(repo);
-    let bundle = GitInteropBundle::open(&repo, true).unwrap();
-    let db = bundle.database(&repo, AuthorityId::new("bundle-crash"));
+#[cfg(unix)]
+fn run_checkpoint_child(repo: &Path) {
+    let bundle = GitInteropBundle::open(repo, true).unwrap();
+    let db = bundle.database(repo, AuthorityId::new("bundle-crash"));
     GitHistoryStore::open(db)
         .unwrap()
         .append_identity(b"Fixture <fixture@local> 1 +0000")
@@ -400,8 +396,12 @@ fn checkpoint_process_child() {
 #[test]
 #[cfg(unix)]
 fn interrupted_inner_commit_selects_one_complete_archive_in_a_fresh_process() {
+    use crate::binary_db::{BinaryDbReadTxn, BinaryFileId};
     use std::os::unix::process::ExitStatusExt;
     use std::process::{Command, Stdio};
+    if let Some(root) = std::env::var_os("AIT_GIT_BUNDLE_CHILD_ROOT") {
+        return run_checkpoint_child(Path::new(&root));
+    }
     for (at, count) in [("before-rename", 0), ("after-rename", 1)] {
         let repo = tempfile::tempdir().unwrap();
         let bundle = GitInteropBundle::open(repo.path(), true).unwrap();
@@ -411,7 +411,7 @@ fn interrupted_inner_commit_selects_one_complete_archive_in_a_fresh_process() {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "git_binary_db::bundle::tests::checkpoint_process_child",
+                "git_binary_db::bundle::tests::interrupted_inner_commit_selects_one_complete_archive_in_a_fresh_process",
                 "--nocapture",
             ])
             .env("AIT_GIT_BUNDLE_CHILD_ROOT", repo.path())

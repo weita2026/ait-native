@@ -24,10 +24,10 @@ pub(super) fn identity_command(operation: &str, payload_json: &str) -> Result<()
     print_json(&identity_json(operation, &payload_value)?)
 }
 
-pub(super) fn land_request_command(operation: &str, payload_json: &str) -> Result<(), String> {
+pub(super) fn finish_request_command(operation: &str, payload_json: &str) -> Result<(), String> {
     let payload_value: JsonValue = serde_json::from_str(payload_json)
         .map_err(|exc| format!("payload_json must be valid JSON: {exc}"))?;
-    print_json(&land_request_json(operation, &payload_value)?)
+    print_json(&finish_request_json(operation, &payload_value)?)
 }
 
 pub(super) fn plan_revision_command(operation: &str, payload_json: &str) -> Result<(), String> {

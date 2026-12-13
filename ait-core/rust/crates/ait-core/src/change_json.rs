@@ -1,5 +1,5 @@
+use crate::finish_json::FinishJson;
 use crate::json_support::{json, JsonMap, JsonValue};
-use crate::land_json::LandJson;
 use crate::plan_http_client::{
     build_plan_http_request_spec, configured_repository_authority_path_segment,
     encode_path_segment, PlanHttpClientConfig, PlanHttpClientError, PlanHttpClientResult,
@@ -227,13 +227,23 @@ impl<S> ChangeJson<S> {
         }))
     }
 
-    pub fn recover_land_submission_from_change_state(
+    pub fn recover_finish_submission_from_change_state(
         &self,
         change: &JsonValue,
         fallback_change_id: &str,
     ) -> Option<JsonValue> {
         let _ = &self.store;
-        LandJson::stateless().recover_land_submission_from_change_state(change, fallback_change_id)
+        FinishJson::stateless()
+            .recover_finish_submission_from_change_state(change, fallback_change_id)
+    }
+
+    /// Released Rust spelling for the same native recovery model.
+    pub fn recover_land_submission_from_change_state(
+        &self,
+        change: &JsonValue,
+        fallback_change_id: &str,
+    ) -> Option<JsonValue> {
+        self.recover_finish_submission_from_change_state(change, fallback_change_id)
     }
 
     #[allow(clippy::too_many_arguments)]

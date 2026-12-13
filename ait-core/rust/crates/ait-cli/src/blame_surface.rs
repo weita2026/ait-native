@@ -1,11 +1,13 @@
 use crate::runtime::{
-    RemoteRow, RepoLocalSnapshotOperationStore, RepoRuntime, SNAPSHOT_BINARY_DB_WRITE_LAYOUT,
+    RemoteRow, RepoLocalCommitOperationStore, RepoRuntime, SNAPSHOT_BINARY_DB_WRITE_LAYOUT,
 };
 use ait_core::change_json::ChangeJson;
+use ait_core::commit_dag::{commit_first_parent_chain, CommitDagLimits};
+use ait_core::commit_json::CommitJson;
+use ait_core::commit_store::CommitStore;
 use ait_core::json_support::{json, JsonMap, JsonValue};
-use ait_core::local_snapshot::{
-    LocalSnapshotBlobReadStore, LocalSnapshotReadStore, LocalSnapshotTreeReadStore,
-    SnapshotPathBlobRow,
+use ait_core::local_commit::{
+    CommitPathBlobRow, LocalCommitBlobReadStore, LocalCommitReadStore, LocalCommitTreeReadStore,
 };
 use ait_core::plan_filesystem::is_lineage_only_markdown_artifact_path;
 use ait_core::plan_http_client::{get_plan_revision, PlanHttpClientConfig};
@@ -13,9 +15,6 @@ use ait_core::plan_store::{
     get_plan_with_plan_store, list_plan_revisions_with_plan_store, list_plans_with_plan_store,
     plan_record_detail_json, plan_record_list_json, plan_revision_record_json,
 };
-use ait_core::snapshot_dag::{snapshot_first_parent_chain, SnapshotDagLimits};
-use ait_core::snapshot_json::SnapshotJson;
-use ait_core::snapshot_store::SnapshotStore;
 use ait_core::task_workflow_http_adapter::{HttpTaskRemote, HttpWorkflowCloseoutRemote};
 use sha2::{Digest, Sha256};
 use similar::{capture_diff_slices, Algorithm, DiffOp};
@@ -42,14 +41,14 @@ pub struct BlameRequest {
 #[derive(Clone, Debug, Default)]
 struct BlameTarget {
     kind: String,
-    line_name: Option<String>,
+    branch_name: Option<String>,
     patchset_id: Option<String>,
     change_id: Option<String>,
     change_ref: Option<String>,
     task_id: Option<String>,
-    base_snapshot_id: Option<String>,
-    revision_snapshot_id: Option<String>,
-    resolved_snapshot_id: Option<String>,
+    base_commit_id: Option<String>,
+    revision_commit_id: Option<String>,
+    resolved_commit_id: Option<String>,
     remote_name: Option<String>,
     repo_name: Option<String>,
 }
@@ -59,7 +58,7 @@ struct BlameComputation {
     public: JsonMap<String, JsonValue>,
 }
 
-struct SnapshotBlameLineage<B: LocalSnapshotBlobReadStore> {
+struct CommitBlameLineage<B: LocalCommitBlobReadStore> {
     blob_store: B,
     chain: Vec<String>,
     path_timeline: CompactPathBlobTimeline,
@@ -68,7 +67,7 @@ struct SnapshotBlameLineage<B: LocalSnapshotBlobReadStore> {
     target_lines: Vec<String>,
 }
 
-trait ReverseSnapshotPathBlobStore {
+trait ReverseCommitPathBlobStore {
     fn visit_reverse_path_blobs(
         &self,
         snapshot_ids: &[String],
@@ -77,9 +76,9 @@ trait ReverseSnapshotPathBlobStore {
     ) -> Result<(), String>;
 }
 
-impl<T> ReverseSnapshotPathBlobStore for T
+impl<T> ReverseCommitPathBlobStore for T
 where
-    T: LocalSnapshotTreeReadStore,
+    T: LocalCommitTreeReadStore,
 {
     fn visit_reverse_path_blobs(
         &self,
@@ -98,7 +97,7 @@ struct CompactPathBlobTimeline {
 }
 
 impl CompactPathBlobTimeline {
-    fn from_rows(snapshot_count: usize, rows: &[SnapshotPathBlobRow]) -> Result<Self, String> {
+    fn from_rows(snapshot_count: usize, rows: &[CommitPathBlobRow]) -> Result<Self, String> {
         let path_id = 0_u32;
         let mut blob_ordinals = BTreeMap::new();
         let mut blob_ids = Vec::new();
@@ -108,15 +107,15 @@ impl CompactPathBlobTimeline {
 
         for row in rows {
             let snapshot_index = u32::try_from(row.snapshot_index)
-                .map_err(|_| "Snapshot path index exceeds u32 capacity.".to_string())?;
+                .map_err(|_| "Commit path index exceeds u32 capacity.".to_string())?;
             if row.snapshot_index >= snapshot_count {
-                return Err("Snapshot path row index is outside the snapshot chain.".to_string());
+                return Err("Commit path row index is outside the commit chain.".to_string());
             }
             let blob_ordinal = if let Some(existing) = blob_ordinals.get(&row.blob_id) {
                 *existing
             } else {
                 if blob_ids.len() >= MISSING_BLOB_ORDINAL as usize {
-                    return Err("Snapshot path blob dictionary exceeds u32 capacity.".to_string());
+                    return Err("Commit path blob dictionary exceeds u32 capacity.".to_string());
                 }
                 let next = blob_ids.len() as u32;
                 blob_ordinals.insert(row.blob_id.clone(), next);
@@ -129,7 +128,7 @@ impl CompactPathBlobTimeline {
                 snapshot_index
                     .checked_sub(previous_snapshot_index)
                     .ok_or_else(|| {
-                        "Snapshot path rows must be ordered by snapshot index.".to_string()
+                        "Commit path rows must be ordered by commit index.".to_string()
                     })?
             };
             encode_u32_varint(snapshot_delta, &mut encoded_entries);
@@ -194,12 +193,12 @@ fn decode_path_blob_ordinals(
         } else {
             previous_snapshot_index
                 .checked_add(snapshot_delta)
-                .ok_or_else(|| "Snapshot path index overflowed while decoding.".to_string())?
+                .ok_or_else(|| "Commit path index overflowed while decoding.".to_string())?
         };
         let index = usize::try_from(snapshot_index)
-            .map_err(|_| "Snapshot path index exceeds usize capacity.".to_string())?;
+            .map_err(|_| "Commit path index exceeds usize capacity.".to_string())?;
         if index >= snapshot_blob_ordinals.len() {
-            return Err("Snapshot path index is outside the decoded chain.".to_string());
+            return Err("Commit path index is outside the decoded chain.".to_string());
         }
         snapshot_blob_ordinals[index] = blob_ordinal;
         previous_snapshot_index = snapshot_index;
@@ -216,16 +215,16 @@ fn decode_u32_varint(encoded_entries: &[u8], offset: &mut usize) -> Result<u32, 
         *offset += 1;
         value |= ((byte & 0x7f) as u32)
             .checked_shl(shift)
-            .ok_or_else(|| "Snapshot path varint overflowed.".to_string())?;
+            .ok_or_else(|| "Commit path varint overflowed.".to_string())?;
         if byte & 0x80 == 0 {
             return Ok(value);
         }
         shift += 7;
         if shift >= 32 {
-            return Err("Snapshot path varint exceeds u32 capacity.".to_string());
+            return Err("Commit path varint exceeds u32 capacity.".to_string());
         }
     }
-    Err("Truncated snapshot path varint.".to_string())
+    Err("Truncated commit path varint.".to_string())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -257,12 +256,12 @@ pub fn blame(repo: &RepoRuntime, request: &BlameRequest) -> Result<JsonValue, St
     let computation = if markdown_lineage {
         if request.snapshot_id.is_some() || request.patchset_id.is_some() {
             return Err(format!(
-                "Path {rel_path} is lineage-only Markdown. `--snapshot` and `--patchset` are not valid for plan-lineage blame."
+                "Path {rel_path} is lineage-only Markdown. `--commit` and `--patchset` are not valid for plan-lineage blame."
             ));
         }
         if request.via_parent_snapshot_id.is_some() {
             return Err(format!(
-                "Path {rel_path} is lineage-only Markdown. `--via-parent` is only valid for Snapshot blame."
+                "Path {rel_path} is lineage-only Markdown. `--via-parent` is only valid for Commit blame."
             ));
         }
         compute_markdown_plan_blame(
@@ -277,7 +276,7 @@ pub fn blame(repo: &RepoRuntime, request: &BlameRequest) -> Result<JsonValue, St
     } else {
         if request.plan_id.is_some() || request.plan_ref.is_some() {
             return Err(format!(
-                "Path {rel_path} uses snapshot lineage. `--plan-id` and `--plan-ref` are only valid for lineage-only Markdown blame."
+                "Path {rel_path} uses commit lineage. `--plan-id` and `--plan-ref` are only valid for lineage-only Markdown blame."
             ));
         }
         let target = {
@@ -291,7 +290,7 @@ pub fn blame(repo: &RepoRuntime, request: &BlameRequest) -> Result<JsonValue, St
         };
         {
             let _range = perfetto_range!("ait.cli.blame.snapshot_compute");
-            compute_snapshot_blame(
+            compute_commit_blame(
                 repo,
                 &rel_path,
                 &target,
@@ -336,16 +335,16 @@ pub fn human_blame_text(payload: &JsonValue) -> String {
                     &string_field_obj(&target, "patchset_id").unwrap_or_default()
                 )
             ));
-            if let Some(base_snapshot_id) = string_field_obj(&target, "base_snapshot_id") {
+            if let Some(base_commit_id) = string_field_obj(&target, "base_snapshot_id") {
                 header.push(format!(
                     "base: {}",
-                    crate::commit_identity::public_commit_id(&base_snapshot_id)
+                    crate::commit_identity::public_commit_id(&base_commit_id)
                 ));
             }
-            if let Some(revision_snapshot_id) = string_field_obj(&target, "revision_snapshot_id") {
+            if let Some(revision_commit_id) = string_field_obj(&target, "revision_snapshot_id") {
                 header.push(format!(
                     "revision: {}",
-                    crate::commit_identity::public_commit_id(&revision_snapshot_id)
+                    crate::commit_identity::public_commit_id(&revision_commit_id)
                 ));
             }
         }
@@ -369,7 +368,7 @@ pub fn human_blame_text(payload: &JsonValue) -> String {
         _ => {
             header.push(format!(
                 "target: current branch {}",
-                current_line_target_name(payload, &target)
+                current_branch_target_name(payload, &target)
             ));
             header.push(format!(
                 "resolved commit: {}",
@@ -444,7 +443,7 @@ pub fn human_blame_text(payload: &JsonValue) -> String {
     output.join("\n")
 }
 
-fn current_line_target_name(payload: &JsonValue, target: &JsonMap<String, JsonValue>) -> String {
+fn current_branch_target_name(payload: &JsonValue, target: &JsonMap<String, JsonValue>) -> String {
     string_field_obj(target, "line_name")
         .or_else(|| string_field(payload, "line_name"))
         .unwrap_or_default()
@@ -470,10 +469,10 @@ fn validate_request(request: &BlameRequest) -> Result<(), String> {
         }
     }
     if request.snapshot_id.is_some() && request.patchset_id.is_some() {
-        return Err("Choose either --snapshot or --patchset.".to_string());
+        return Err("Choose either --commit or --patchset.".to_string());
     }
     if request.via_parent_snapshot_id.is_some() && request.snapshot_id.is_none() {
-        return Err("`--via-parent` requires `--snapshot`.".to_string());
+        return Err("`--via-parent` requires `--commit`.".to_string());
     }
     if request.remote_name.is_some() && request.patchset_id.is_none() {
         return Err("`--remote` is only valid with `--patchset`.".to_string());
@@ -484,10 +483,10 @@ fn validate_request(request: &BlameRequest) -> Result<(), String> {
     if (request.plan_id.is_some() || request.plan_ref.is_some())
         && (request.snapshot_id.is_some() || request.patchset_id.is_some())
     {
-        return Err("Plan selectors cannot be combined with --snapshot or --patchset.".to_string());
+        return Err("Plan selectors cannot be combined with --commit or --patchset.".to_string());
     }
     for (value, label) in [
-        (request.snapshot_id.as_deref(), "--snapshot"),
+        (request.snapshot_id.as_deref(), "--commit"),
         (request.via_parent_snapshot_id.as_deref(), "--via-parent"),
         (request.patchset_id.as_deref(), "--patchset"),
         (request.remote_name.as_deref(), "--remote"),
@@ -523,13 +522,13 @@ fn resolve_blame_target(
         let patchset = closeout_remote
             .get_patchset(&patchset_id, Some(&resolved_repo_name), None)
             .map_err(|err| err.to_string())?;
-        let resolved_snapshot_id = string_field(&patchset, "revision_snapshot_id")
-            .ok_or_else(|| format!("Patchset {patchset_id} is missing a revision snapshot id."))?;
-        if get_local_snapshot_metadata_for_repo(repo, &resolved_snapshot_id).is_err() {
+        let resolved_commit_id = string_field(&patchset, "revision_snapshot_id")
+            .ok_or_else(|| format!("Patchset {patchset_id} is missing a revision commit id."))?;
+        if get_local_commit_metadata_for_repo(repo, &resolved_commit_id).is_err() {
             let resolved_patchset_id =
                 string_field(&patchset, "patchset_id").unwrap_or_else(|| patchset_id.clone());
             return Err(format!(
-                "Patchset {resolved_patchset_id} resolved to revision snapshot {resolved_snapshot_id}, but that snapshot is not available in the local store. Materialize or import the snapshot first."
+                "Patchset {resolved_patchset_id} resolved to revision commit {resolved_commit_id}, but that commit is not available in the local store. Materialize or import the commit first."
             ));
         }
         let (change_id, change_ref, task_id) =
@@ -573,32 +572,32 @@ fn resolve_blame_target(
             change_id,
             change_ref,
             task_id,
-            base_snapshot_id: string_field(&patchset, "base_snapshot_id"),
-            revision_snapshot_id: string_field(&patchset, "revision_snapshot_id"),
-            resolved_snapshot_id: Some(resolved_snapshot_id),
+            base_commit_id: string_field(&patchset, "base_snapshot_id"),
+            revision_commit_id: string_field(&patchset, "revision_snapshot_id"),
+            resolved_commit_id: Some(resolved_commit_id),
             remote_name: Some(remote_row.name),
             repo_name: Some(resolved_repo_name),
             ..BlameTarget::default()
         });
     }
     if let Some(snapshot_id) = normalized_text(snapshot_id) {
-        let snapshot = get_local_snapshot_metadata_for_repo(repo, &snapshot_id)
-            .map_err(|_| format!("Unknown snapshot: {snapshot_id}"))?;
+        let snapshot = get_local_commit_metadata_for_repo(repo, &snapshot_id)
+            .map_err(|_| format!("Unknown commit: {snapshot_id}"))?;
         return Ok(BlameTarget {
             kind: "snapshot".to_string(),
-            resolved_snapshot_id: Some(snapshot_id),
-            line_name: string_field(&snapshot, "line_name"),
+            resolved_commit_id: Some(snapshot_id),
+            branch_name: string_field(&snapshot, "line_name"),
             ..BlameTarget::default()
         });
     }
-    let line_name = repo.current_line_name()?;
-    let line_row = local_snapshot_operation_store(repo)?.get_line(&line_name)?;
-    let resolved_snapshot_id = string_field(&line_row, "head_snapshot_id")
-        .ok_or_else(|| format!("Current line `{line_name}` has no head snapshot to blame."))?;
+    let branch_name = repo.current_line_name()?;
+    let branch_row = local_commit_operation_store(repo)?.get_line(&branch_name)?;
+    let resolved_commit_id = string_field(&branch_row, "head_snapshot_id")
+        .ok_or_else(|| format!("Current branch `{branch_name}` has no head commit to blame."))?;
     Ok(BlameTarget {
         kind: "current_line".to_string(),
-        line_name: Some(line_name),
-        resolved_snapshot_id: Some(resolved_snapshot_id),
+        branch_name: Some(branch_name),
+        resolved_commit_id: Some(resolved_commit_id),
         ..BlameTarget::default()
     })
 }
@@ -717,7 +716,7 @@ fn overlay_change_reference(row: &JsonMap<String, JsonValue>) -> Result<Option<S
         if let (Some(expected), Some(actual)) = (task_id.as_deref(), inferred_task_id.as_deref()) {
             if expected != actual {
                 return Err(format!(
-                    "Snapshot provenance Change `{change_id}` belongs to task `{actual}`, not recorded task `{expected}`."
+                    "Commit provenance Change `{change_id}` belongs to task `{actual}`, not recorded task `{expected}`."
                 ));
             }
         }
@@ -731,7 +730,7 @@ fn overlay_change_reference(row: &JsonMap<String, JsonValue>) -> Result<Option<S
         .map(Some)
 }
 
-fn compute_snapshot_blame(
+fn compute_commit_blame(
     repo: &RepoRuntime,
     rel_path: &str,
     target: &BlameTarget,
@@ -742,13 +741,13 @@ fn compute_snapshot_blame(
 ) -> Result<BlameComputation, String> {
     let _range = perfetto_range!("ait.cli.blame.snapshot");
     let target_snapshot_id = target
-        .resolved_snapshot_id
+        .resolved_commit_id
         .clone()
-        .ok_or_else(|| "Resolved snapshot id is required.".to_string())?;
+        .ok_or_else(|| "Resolved commit id is required.".to_string())?;
     if has_explicit_line_selection(line, start_line, end_line) {
         let mut lineage = {
             let _range = perfetto_range!("ait.cli.blame.lineage_load");
-            load_snapshot_blame_lineage(
+            load_commit_blame_lineage(
                 repo,
                 &target_snapshot_id,
                 rel_path,
@@ -763,7 +762,7 @@ fn compute_snapshot_blame(
         } else {
             {
                 let _range = perfetto_range!("ait.cli.blame.selected_owners");
-                compute_snapshot_selected_line_owners(
+                compute_commit_selected_line_owners(
                     repo,
                     &mut lineage,
                     &target_snapshot_id,
@@ -775,7 +774,7 @@ fn compute_snapshot_blame(
         };
         return {
             let _range = perfetto_range!("ait.cli.blame.result_build");
-            build_snapshot_blame_computation(
+            build_commit_blame_computation(
                 repo,
                 rel_path,
                 target,
@@ -787,7 +786,7 @@ fn compute_snapshot_blame(
             )
         };
     }
-    let (target_lines, owners) = compute_snapshot_line_owners(
+    let (target_lines, owners) = compute_commit_line_owners(
         repo,
         &target_snapshot_id,
         rel_path,
@@ -800,7 +799,7 @@ fn compute_snapshot_blame(
     } else {
         owners[selected_start - 1..selected_end].to_vec()
     };
-    build_snapshot_blame_computation(
+    build_commit_blame_computation(
         repo,
         rel_path,
         target,
@@ -816,7 +815,7 @@ fn compute_snapshot_blame(
     clippy::too_many_arguments,
     reason = "blame computation keeps bounded history inputs and caches explicit"
 )]
-fn build_snapshot_blame_computation(
+fn build_commit_blame_computation(
     repo: &RepoRuntime,
     rel_path: &str,
     target: &BlameTarget,
@@ -839,13 +838,13 @@ fn build_snapshot_blame_computation(
     {
         let _range = perfetto_range!("ait.cli.blame.owner_metadata");
         for snapshot_id in ordered_unique(&snapshot_ids) {
-            let row = get_local_snapshot_metadata_for_repo(repo, &snapshot_id)?;
+            let row = get_local_commit_metadata_for_repo(repo, &snapshot_id)?;
             snapshot_rows.insert(snapshot_id, row);
         }
     }
     let overlay = {
         let _range = perfetto_range!("ait.cli.blame.provenance_overlay");
-        snapshot_overlay(repo, &selected_owner_snapshot_ids, target)?
+        commit_overlay(repo, &selected_owner_snapshot_ids, target)?
     };
     let mut line_rows = Vec::new();
     if selected_start > 0 {
@@ -874,7 +873,7 @@ fn build_snapshot_blame_computation(
     }
     let target_snapshot_row = snapshot_rows
         .get(&target_snapshot_id)
-        .ok_or_else(|| format!("Unknown snapshot: {target_snapshot_id}"))?;
+        .ok_or_else(|| format!("Unknown commit: {target_snapshot_id}"))?;
     let mut public = JsonMap::new();
     public.insert("target".to_string(), target.to_public_json());
     public.insert("path".to_string(), JsonValue::String(rel_path.to_string()));
@@ -1036,13 +1035,13 @@ fn compute_markdown_plan_blame(
     Ok(BlameComputation { public })
 }
 
-fn compute_snapshot_line_owners(
+fn compute_commit_line_owners(
     repo: &RepoRuntime,
     target_snapshot_id: &str,
     rel_path: &str,
     selected_parent_snapshot_id: Option<&str>,
 ) -> Result<(Vec<String>, Vec<String>), String> {
-    let mut lineage = load_snapshot_blame_lineage(
+    let mut lineage = load_commit_blame_lineage(
         repo,
         target_snapshot_id,
         rel_path,
@@ -1072,7 +1071,7 @@ fn compute_snapshot_line_owners(
             let next_lines = blob_text_lines_for_lineage(
                 &mut lineage,
                 &blob_id,
-                &format!("Snapshot {snapshot_id}:{rel_path}"),
+                &format!("Commit {snapshot_id}:{rel_path}"),
             )?;
             previous_lines = next_lines;
             previous_owners = vec![snapshot_id.clone(); previous_lines.len()];
@@ -1086,48 +1085,48 @@ fn compute_snapshot_line_owners(
         let next_lines = blob_text_lines_for_lineage(
             &mut lineage,
             &blob_id,
-            &format!("Snapshot {snapshot_id}:{rel_path}"),
+            &format!("Commit {snapshot_id}:{rel_path}"),
         )?;
         previous_owners =
-            apply_line_diff(&previous_lines, &next_lines, &previous_owners, &snapshot_id);
+            apply_branch_diff(&previous_lines, &next_lines, &previous_owners, &snapshot_id);
         previous_lines = next_lines;
         previous_blob_id = Some(blob_id);
     }
     Ok((target_lines, previous_owners))
 }
 
-fn load_snapshot_blame_lineage(
+fn load_commit_blame_lineage(
     repo: &RepoRuntime,
     target_snapshot_id: &str,
     rel_path: &str,
     preload_all_blobs: bool,
     selected_parent_snapshot_id: Option<&str>,
 ) -> Result<
-    SnapshotBlameLineage<RepoLocalSnapshotOperationStore<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>>,
+    CommitBlameLineage<RepoLocalCommitOperationStore<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>>,
     String,
 > {
     let _range = perfetto_range!("ait.cli.blame.load_lineage");
-    let snapshot_store = {
+    let commit_store = {
         let _range = perfetto_range!("ait.cli.blame.store_select");
-        snapshot_store(repo)?
+        commit_store(repo)?
     };
     let chain = {
         let _range = perfetto_range!("ait.cli.blame.snapshot_chain");
-        snapshot_first_parent_chain(
-            &snapshot_store,
+        commit_first_parent_chain(
+            &commit_store,
             target_snapshot_id,
             selected_parent_snapshot_id,
-            SnapshotDagLimits::default(),
+            CommitDagLimits::default(),
         )?
     };
     if chain.is_empty() {
-        return Err(format!("Unknown snapshot: {target_snapshot_id}"));
+        return Err(format!("Unknown commit: {target_snapshot_id}"));
     }
     let target_pos = chain
         .iter()
         .position(|snapshot_id| snapshot_id == target_snapshot_id)
-        .ok_or_else(|| format!("Unknown snapshot: {target_snapshot_id}"))?;
-    let tree_store = local_snapshot_operation_store(repo)?;
+        .ok_or_else(|| format!("Unknown commit: {target_snapshot_id}"))?;
+    let tree_store = local_commit_operation_store(repo)?;
     let mut path_rows = if preload_all_blobs {
         {
             let _range = perfetto_range!("ait.cli.blame.path_history_bulk_read");
@@ -1155,7 +1154,7 @@ fn load_snapshot_blame_lineage(
         .blob_id_at(target_pos)
         .ok_or_else(|| {
             format!(
-                "Path id {} ({rel_path}) does not exist in snapshot {target_snapshot_id}.",
+                "Path id {} ({rel_path}) does not exist in commit {target_snapshot_id}.",
                 path_timeline.path_id()
             )
         })?
@@ -1165,7 +1164,7 @@ fn load_snapshot_blame_lineage(
     } else {
         vec![target_blob_id.clone()]
     };
-    let blob_store = local_snapshot_operation_store(repo)?;
+    let blob_store = local_commit_operation_store(repo)?;
     let blob_bytes_by_id = {
         let _range = perfetto_range!("ait.cli.blame.target_blob_batch_read");
         blob_store.read_blob_bytes_batch(&blob_ids)?
@@ -1177,10 +1176,10 @@ fn load_snapshot_blame_lineage(
             &target_blob_id,
             &blob_bytes_by_id,
             &mut blob_lines_cache,
-            &format!("Snapshot {target_snapshot_id}:{rel_path}"),
+            &format!("Commit {target_snapshot_id}:{rel_path}"),
         )?
     };
-    Ok(SnapshotBlameLineage {
+    Ok(CommitBlameLineage {
         blob_store,
         chain,
         path_timeline,
@@ -1190,20 +1189,20 @@ fn load_snapshot_blame_lineage(
     })
 }
 
-fn compute_snapshot_selected_line_owners<B>(
+fn compute_commit_selected_line_owners<B>(
     repo: &RepoRuntime,
-    lineage: &mut SnapshotBlameLineage<B>,
+    lineage: &mut CommitBlameLineage<B>,
     target_snapshot_id: &str,
     rel_path: &str,
     selected_start: usize,
     selected_end: usize,
 ) -> Result<Vec<String>, String>
 where
-    B: LocalSnapshotBlobReadStore,
+    B: LocalCommitBlobReadStore,
 {
     let _range = perfetto_range!("ait.cli.blame.selected_line_walk");
-    let tree_store = local_snapshot_operation_store(repo)?;
-    compute_snapshot_selected_line_owners_with_reverse_store(
+    let tree_store = local_commit_operation_store(repo)?;
+    compute_commit_selected_line_owners_with_reverse_store(
         lineage,
         &tree_store,
         target_snapshot_id,
@@ -1213,8 +1212,8 @@ where
     )
 }
 
-fn compute_snapshot_selected_line_owners_with_reverse_store<B, T>(
-    lineage: &mut SnapshotBlameLineage<B>,
+fn compute_commit_selected_line_owners_with_reverse_store<B, T>(
+    lineage: &mut CommitBlameLineage<B>,
     tree_store: &T,
     target_snapshot_id: &str,
     rel_path: &str,
@@ -1222,20 +1221,20 @@ fn compute_snapshot_selected_line_owners_with_reverse_store<B, T>(
     selected_end: usize,
 ) -> Result<Vec<String>, String>
 where
-    B: LocalSnapshotBlobReadStore,
-    T: ReverseSnapshotPathBlobStore,
+    B: LocalCommitBlobReadStore,
+    T: ReverseCommitPathBlobStore,
 {
     let target_pos = lineage
         .chain
         .iter()
         .position(|snapshot_id| snapshot_id == target_snapshot_id)
-        .ok_or_else(|| format!("Unknown snapshot: {target_snapshot_id}"))?;
+        .ok_or_else(|| format!("Unknown commit: {target_snapshot_id}"))?;
     let target_blob_id = lineage
         .path_timeline
         .blob_id_at(target_pos)
         .ok_or_else(|| {
             format!(
-                "Path id {} ({rel_path}) does not exist in snapshot {target_snapshot_id}.",
+                "Path id {} ({rel_path}) does not exist in commit {target_snapshot_id}.",
                 lineage.path_timeline.path_id()
             )
         })?
@@ -1260,13 +1259,13 @@ where
                 let snapshot_id = chain
                     .get(snapshot_index)
                     .cloned()
-                    .ok_or_else(|| "Reverse blame snapshot index is out of bounds.".to_string())?;
+                    .ok_or_else(|| "Reverse blame commit index is out of bounds.".to_string())?;
                 if blob_id.is_some() {
                     oldest_existing_snapshot_id = Some(snapshot_id.clone());
                 }
                 let Some((child_pos, child_blob_id)) = child_state.take() else {
                     let blob_id = blob_id.ok_or_else(|| {
-                        format!("Path {rel_path} does not exist in snapshot {target_snapshot_id}.")
+                        format!("Path {rel_path} does not exist in commit {target_snapshot_id}.")
                     })?;
                     if snapshot_index != target_pos || blob_id != target_blob_id {
                         return Err(
@@ -1291,12 +1290,12 @@ where
                     let child_lines = blob_text_lines_for_lineage(
                         lineage,
                         &child_blob_id,
-                        &format!("Snapshot {child_snapshot_id}:{rel_path}"),
+                        &format!("Commit {child_snapshot_id}:{rel_path}"),
                     )?;
                     let parent_lines = blob_text_lines_for_lineage(
                         lineage,
                         &parent_blob_id,
-                        &format!("Snapshot {parent_snapshot_id}:{rel_path}"),
+                        &format!("Commit {parent_snapshot_id}:{rel_path}"),
                     )?;
                     tracked = map_tracked_lines_to_parent(
                         &parent_lines,
@@ -1367,7 +1366,7 @@ fn compute_markdown_plan_line_owners(
             continue;
         }
         previous_owners =
-            apply_line_diff(&previous_lines, &next_lines, &previous_owners, &revision_id);
+            apply_branch_diff(&previous_lines, &next_lines, &previous_owners, &revision_id);
         previous_lines = next_lines;
     }
     if previous_lines.is_empty() {
@@ -1378,14 +1377,14 @@ fn compute_markdown_plan_line_owners(
     Ok((current_lines, previous_owners, skipped_revision_ids))
 }
 
-fn snapshot_overlay(
+fn commit_overlay(
     repo: &RepoRuntime,
     snapshot_ids: &[String],
     target: &BlameTarget,
 ) -> Result<BTreeMap<String, JsonMap<String, JsonValue>>, String> {
-    let mut direct_rows = crate::primitives::resolved_snapshot_ownership_rows(repo, snapshot_ids)?;
+    let mut direct_rows = crate::primitives::resolved_commit_ownership_rows(repo, snapshot_ids)?;
     if let Some(remote_name) = target.remote_name.as_deref() {
-        let remote_rows = crate::primitives::resolved_remote_snapshot_ownership_rows(
+        let remote_rows = crate::primitives::resolved_remote_commit_ownership_rows(
             repo,
             snapshot_ids,
             Some(remote_name),
@@ -1400,7 +1399,7 @@ fn snapshot_overlay(
         .filter_map(|row| string_field(&row, "snapshot_id").map(|snapshot_id| (snapshot_id, row)))
         .collect::<BTreeMap<_, _>>();
     let mut overlay = BTreeMap::new();
-    let patchset_revision_snapshot_id = target.revision_snapshot_id.clone();
+    let patchset_revision_commit_id = target.revision_commit_id.clone();
     for snapshot_id in snapshot_ids {
         let direct = direct_by_snapshot.get(snapshot_id);
         let mut entry = JsonMap::new();
@@ -1454,7 +1453,7 @@ fn snapshot_overlay(
                     .unwrap_or_else(|| "unknown".to_string()),
             ),
         );
-        if patchset_revision_snapshot_id.as_deref() == Some(snapshot_id.as_str())
+        if patchset_revision_commit_id.as_deref() == Some(snapshot_id.as_str())
             && entry.get("ownership_conflict").and_then(JsonValue::as_bool) != Some(true)
         {
             insert_optional_string(&mut entry, "patchset_id", target.patchset_id.clone());
@@ -1478,7 +1477,7 @@ fn snapshot_overlay(
     }
     {
         let mut change_refs =
-            remote_snapshot_change_candidates(repo, snapshot_ids, target, &overlay)?;
+            remote_commit_change_candidates(repo, snapshot_ids, target, &overlay)?;
         for row in overlay.values() {
             if let Some(change_ref) = overlay_change_reference(row)? {
                 change_refs.push(change_ref);
@@ -1516,7 +1515,7 @@ fn snapshot_overlay(
 
 // An immutable authoring Line is only a lookup hint. Attribution below still
 // requires an exact persisted Patchset revision or accepted Snapshot match.
-fn remote_snapshot_change_candidates(
+fn remote_commit_change_candidates(
     repo: &RepoRuntime,
     snapshot_ids: &[String],
     target: &BlameTarget,
@@ -1533,7 +1532,7 @@ fn remote_snapshot_change_candidates(
         {
             continue;
         }
-        let metadata = get_local_snapshot_metadata_for_repo(repo, id)?;
+        let metadata = get_local_commit_metadata_for_repo(repo, id)?;
         let Some(line) = string_field(&metadata, "line_name") else {
             continue;
         };
@@ -1653,11 +1652,11 @@ fn remote_change_overlay(
             .cloned()
             .unwrap_or_default();
         for patchset in patchsets {
-            let Some(revision_snapshot_id) = string_field(&patchset, "revision_snapshot_id") else {
+            let Some(revision_commit_id) = string_field(&patchset, "revision_snapshot_id") else {
                 continue;
             };
             let row = overlay
-                .entry(revision_snapshot_id)
+                .entry(revision_commit_id)
                 .or_insert_with(JsonMap::new);
             let mut defaults = JsonMap::new();
             insert_optional_string(
@@ -1681,13 +1680,10 @@ fn remote_change_overlay(
             );
             merge_remote_ownership(row, &defaults);
         }
-        let Some(landed_snapshot_id) = string_field_obj(&landing_result, "landed_snapshot_id")
-        else {
+        let Some(landed_commit_id) = string_field_obj(&landing_result, "landed_snapshot_id") else {
             continue;
         };
-        let row = overlay
-            .entry(landed_snapshot_id)
-            .or_insert_with(JsonMap::new);
+        let row = overlay.entry(landed_commit_id).or_insert_with(JsonMap::new);
         let mut defaults = JsonMap::new();
         insert_optional_string(
             &mut defaults,
@@ -1884,7 +1880,7 @@ fn current_plan_for_artifact_path(
             ));
         }
         return Err(format!(
-            "Lineage-only Markdown path {rel_path} is not present in line snapshots and is not yet tracked in local plan lineage. Run `ait plan sync {rel_path}` first."
+            "Lineage-only Markdown path {rel_path} is not present in line commits and is not yet tracked in local plan lineage. Run `ait plan sync {rel_path}` first."
         ));
     }
     if let Some(plan_id) = normalized_text(plan_id) {
@@ -2013,8 +2009,7 @@ fn plan_revision_body_bytes(
         return Ok(current_bytes.to_vec());
     }
     if let Some(blob_id) = blob_id {
-        let blob_store =
-            local_snapshot_operation_store(repo).map_err(PlanRevisionBodyError::Hard)?;
+        let blob_store = local_commit_operation_store(repo).map_err(PlanRevisionBodyError::Hard)?;
         match blob_store.read_blob_bytes(&blob_id) {
             Ok(bytes) => return Ok(bytes),
             Err(_) => {
@@ -2090,21 +2085,21 @@ fn repair_markdown_plan_revision_blob_bytes(
     Some(read_selected_blob_bytes(repo, &materialized_blob_id))
 }
 
-fn local_snapshot_operation_store(
+fn local_commit_operation_store(
     repo: &RepoRuntime,
-) -> Result<RepoLocalSnapshotOperationStore<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>, String> {
+) -> Result<RepoLocalCommitOperationStore<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>, String> {
     let workspace_root = repo.workspace_root();
     repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&workspace_root)
 }
 
-fn snapshot_store(
+fn commit_store(
     repo: &RepoRuntime,
-) -> Result<RepoLocalSnapshotOperationStore<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>, String> {
-    local_snapshot_operation_store(repo)
+) -> Result<RepoLocalCommitOperationStore<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>, String> {
+    local_commit_operation_store(repo)
 }
 
 fn read_selected_blob_bytes(repo: &RepoRuntime, blob_id: &str) -> Result<Vec<u8>, String> {
-    local_snapshot_operation_store(repo)?.read_blob_bytes(blob_id)
+    local_commit_operation_store(repo)?.read_blob_bytes(blob_id)
 }
 
 fn ensure_selected_blob_bytes(
@@ -2118,25 +2113,22 @@ fn ensure_selected_blob_bytes(
     store.ensure_blob_bytes(data, path_hint)
 }
 
-fn get_local_snapshot_metadata_for_repo(
+fn get_local_commit_metadata_for_repo(
     repo: &RepoRuntime,
-    snapshot_id: &str,
+    commit_id: &str,
 ) -> Result<JsonValue, String> {
-    let store = snapshot_store(repo)?;
-    snapshot_metadata_payload_with_store(&store, snapshot_id)
+    let store = commit_store(repo)?;
+    commit_metadata_payload_with_store(&store, commit_id)
 }
 
-fn snapshot_metadata_payload_with_store<S>(
-    store: &S,
-    snapshot_id: &str,
-) -> Result<JsonValue, String>
+fn commit_metadata_payload_with_store<S>(store: &S, commit_id: &str) -> Result<JsonValue, String>
 where
-    S: SnapshotStore + ?Sized,
+    S: CommitStore + ?Sized,
 {
-    let snapshot = store
-        .snapshot_by_id(snapshot_id)?
-        .ok_or_else(|| format!("Unknown snapshot: {snapshot_id}"))?;
-    Ok(SnapshotJson::stateless().snapshot_record_payload(&snapshot))
+    let commit = store
+        .snapshot_by_id(commit_id)?
+        .ok_or_else(|| format!("Unknown commit: {commit_id}"))?;
+    Ok(CommitJson::stateless().commit_record_payload(&commit))
 }
 
 fn blob_text_lines(
@@ -2157,12 +2149,12 @@ fn blob_text_lines(
 }
 
 fn blob_text_lines_for_lineage<B>(
-    lineage: &mut SnapshotBlameLineage<B>,
+    lineage: &mut CommitBlameLineage<B>,
     blob_id: &str,
     label: &str,
 ) -> Result<Vec<String>, String>
 where
-    B: LocalSnapshotBlobReadStore,
+    B: LocalCommitBlobReadStore,
 {
     if let Some(existing) = lineage.blob_lines_cache.get(blob_id) {
         return Ok(existing.clone());
@@ -2194,7 +2186,7 @@ fn current_repo_root_bytes(repo: &RepoRuntime, rel_path: &str) -> Result<Vec<u8>
 }
 
 fn normalize_blame_path(repo: &RepoRuntime, path_value: &str) -> Result<String, String> {
-    let raw = path_value.trim();
+    let raw = path_value;
     if raw.is_empty() {
         return Err("Path is required.".to_string());
     }
@@ -2283,7 +2275,7 @@ fn has_explicit_line_selection(
     line.is_some() || start_line.is_some() || end_line.is_some()
 }
 
-fn apply_line_diff(
+fn apply_branch_diff(
     old_lines: &[String],
     new_lines: &[String],
     old_owners: &[String],
@@ -2640,16 +2632,17 @@ fn sha256_hex(data: &[u8]) -> String {
 
 impl BlameTarget {
     fn to_public_json(&self) -> JsonValue {
+        // Keep the native compatibility keys; CLI projection owns public vocabulary.
         json!({
             "kind": self.kind,
-            "line_name": self.line_name,
+            "line_name": self.branch_name,
             "patchset_id": self.patchset_id,
             "change_id": self.change_id,
             "change_ref": self.change_ref,
             "task_id": self.task_id,
-            "base_snapshot_id": self.base_snapshot_id,
-            "revision_snapshot_id": self.revision_snapshot_id,
-            "resolved_snapshot_id": self.resolved_snapshot_id,
+            "base_snapshot_id": self.base_commit_id,
+            "revision_snapshot_id": self.revision_commit_id,
+            "resolved_snapshot_id": self.resolved_commit_id,
         })
     }
 }

@@ -25,6 +25,7 @@
         "pyproject.toml",
         "ait-external.toml",
         "ait-external.lock",
+        "ci/generate_cli_metadata.py",
         "release/release_adapter.py",
         "release/build_backend.py",
         "src/ait_python/_cargo.py",

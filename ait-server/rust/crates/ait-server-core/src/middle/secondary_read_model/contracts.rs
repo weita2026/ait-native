@@ -78,12 +78,12 @@ pub static REVIEWER_INBOX_ROW_SETS: &[ReadModelRowSetSpec] = &[
     ReadModelRowSetSpec {
         field: "refs",
         required: false,
-        description: "Line refs used for base freshness.",
+        description: "Branch refs used for base freshness.",
     },
     ReadModelRowSetSpec {
         field: "land_requests",
         required: false,
-        description: "Land request rows used for latest landing summary.",
+        description: "Finish request rows used for latest finish summary.",
     },
 ];
 

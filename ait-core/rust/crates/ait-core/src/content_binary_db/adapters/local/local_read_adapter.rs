@@ -1,21 +1,21 @@
 use super::*;
 
-impl<const WRITE_LAYOUT: u32> SnapshotStore for LocalContentBinaryDb<WRITE_LAYOUT> {
-    fn snapshot_exists(&self, snapshot_id: &str) -> SnapshotStoreResult<bool> {
+impl<const WRITE_LAYOUT: u32> CommitStore for LocalContentBinaryDb<WRITE_LAYOUT> {
+    fn snapshot_exists(&self, snapshot_id: &str) -> CommitStoreResult<bool> {
         self.snapshots.snapshot_exists(snapshot_id)
     }
 
     fn snapshot_parent_link(
         &self,
         snapshot_id: &str,
-    ) -> SnapshotStoreResult<Option<SnapshotParentLink>> {
+    ) -> CommitStoreResult<Option<CommitParentLink>> {
         self.snapshots.snapshot_parent_link(snapshot_id)
     }
 
     fn snapshot_parent_links(
         &self,
         snapshot_ids: &[String],
-    ) -> SnapshotStoreResult<Vec<Option<SnapshotParentLink>>> {
+    ) -> CommitStoreResult<Vec<Option<CommitParentLink>>> {
         self.snapshots.snapshot_parent_links(snapshot_ids)
     }
 
@@ -23,31 +23,31 @@ impl<const WRITE_LAYOUT: u32> SnapshotStore for LocalContentBinaryDb<WRITE_LAYOU
         &self,
         cursor: usize,
         limit: usize,
-    ) -> SnapshotStoreResult<SnapshotParentLinkPage> {
+    ) -> CommitStoreResult<CommitParentLinkPage> {
         self.snapshots.snapshot_parent_link_page(cursor, limit)
     }
 
-    fn snapshot_by_id(&self, snapshot_id: &str) -> SnapshotStoreResult<Option<SnapshotRecord>> {
+    fn snapshot_by_id(&self, snapshot_id: &str) -> CommitStoreResult<Option<CommitRecord>> {
         self.snapshots.snapshot_by_id(snapshot_id)
     }
 
-    fn list_line_snapshots(&self) -> SnapshotStoreResult<Vec<SnapshotRecord>> {
+    fn list_line_snapshots(&self) -> CommitStoreResult<Vec<CommitRecord>> {
         self.snapshots.list_line_snapshots()
     }
 
-    fn snapshot_total_bytes(&self, snapshot_id: &str) -> SnapshotStoreResult<Option<i64>> {
+    fn snapshot_total_bytes(&self, snapshot_id: &str) -> CommitStoreResult<Option<i64>> {
         self.snapshots.snapshot_total_bytes(snapshot_id)
     }
 
-    fn snapshot_root_tree_pack_id(&self, snapshot_id: &str) -> SnapshotStoreResult<Option<String>> {
+    fn snapshot_root_tree_pack_id(&self, snapshot_id: &str) -> CommitStoreResult<Option<String>> {
         self.snapshots.snapshot_root_tree_pack_id(snapshot_id)
     }
 
-    fn snapshot_kind(&self, snapshot_id: &str) -> SnapshotStoreResult<Option<String>> {
+    fn snapshot_kind(&self, snapshot_id: &str) -> CommitStoreResult<Option<String>> {
         self.snapshots.snapshot_kind(snapshot_id)
     }
 
-    fn snapshot_chain(&self, snapshot_id: &str) -> SnapshotStoreResult<Vec<String>> {
+    fn snapshot_chain(&self, snapshot_id: &str) -> CommitStoreResult<Vec<String>> {
         self.snapshots.snapshot_chain(snapshot_id)
     }
 
@@ -55,14 +55,14 @@ impl<const WRITE_LAYOUT: u32> SnapshotStore for LocalContentBinaryDb<WRITE_LAYOU
         &self,
         snapshot_id: &str,
         snapshot_kind: &str,
-    ) -> SnapshotStoreResult<usize> {
+    ) -> CommitStoreResult<usize> {
         self.snapshots
             .update_snapshot_kind(snapshot_id, snapshot_kind)
             .map_err(String::from)
     }
 }
 
-impl<const WRITE_LAYOUT: u32> LocalSnapshotWriteStore for LocalContentBinaryDb<WRITE_LAYOUT> {
+impl<const WRITE_LAYOUT: u32> LocalCommitWriteStore for LocalContentBinaryDb<WRITE_LAYOUT> {
     fn create_snapshot(
         &self,
         _repo_name: &str,
@@ -74,13 +74,13 @@ impl<const WRITE_LAYOUT: u32> LocalSnapshotWriteStore for LocalContentBinaryDb<W
     }
 }
 
-impl<const WRITE_LAYOUT: u32> LocalSnapshotReadStore for LocalContentBinaryDb<WRITE_LAYOUT> {
+impl<const WRITE_LAYOUT: u32> LocalCommitReadStore for LocalContentBinaryDb<WRITE_LAYOUT> {
     fn get_snapshot(&self, snapshot_id: &str) -> Result<JsonValue, String> {
         let record = self
             .snapshots
             .snapshot_by_id(snapshot_id)?
             .ok_or_else(|| format!("Unknown snapshot: {snapshot_id}"))?;
-        snapshot_payload_with_files(&self.snapshots, record)
+        commit_payload_with_files(&self.snapshots, record)
     }
 
     fn list_snapshots(&self) -> Result<JsonValue, String> {
@@ -89,7 +89,7 @@ impl<const WRITE_LAYOUT: u32> LocalSnapshotReadStore for LocalContentBinaryDb<WR
             .list_line_snapshot_records_with_manifest_paths()?
             .into_iter()
             .map(|(record, manifest_path)| {
-                snapshot_payload_with_resolved_manifest_path(record, manifest_path)
+                commit_payload_with_resolved_manifest_path(record, manifest_path)
             })
             .collect::<Result<Vec<_>, String>>()?;
         Ok(JsonValue::Array(snapshots))
@@ -100,7 +100,7 @@ impl<const WRITE_LAYOUT: u32> LocalSnapshotReadStore for LocalContentBinaryDb<WR
     }
 }
 
-impl<const WRITE_LAYOUT: u32> LocalSnapshotBlobReadStore for LocalContentBinaryDb<WRITE_LAYOUT> {
+impl<const WRITE_LAYOUT: u32> LocalCommitBlobReadStore for LocalContentBinaryDb<WRITE_LAYOUT> {
     fn read_blob_bytes(&self, blob_id: &str) -> Result<Vec<u8>, String> {
         self.blobs.read_blob_bytes(blob_id)
     }
@@ -113,11 +113,11 @@ impl<const WRITE_LAYOUT: u32> LocalSnapshotBlobReadStore for LocalContentBinaryD
     }
 }
 
-impl<const WRITE_LAYOUT: u32> LocalSnapshotTreeReadStore for LocalContentBinaryDb<WRITE_LAYOUT> {
+impl<const WRITE_LAYOUT: u32> LocalCommitTreeReadStore for LocalContentBinaryDb<WRITE_LAYOUT> {
     fn snapshot_tree_root_locator(
         &self,
         snapshot_id: &str,
-    ) -> Result<SnapshotTreeRootLocator, String> {
+    ) -> Result<CommitTreeRootLocator, String> {
         self.snapshots.snapshot_tree_root_locator(snapshot_id)
     }
 
@@ -129,7 +129,7 @@ impl<const WRITE_LAYOUT: u32> LocalSnapshotTreeReadStore for LocalContentBinaryD
         &self,
         old_snapshot_id: Option<&str>,
         new_snapshot_id: Option<&str>,
-    ) -> Result<SnapshotPathDelta, String> {
+    ) -> Result<CommitPathDelta, String> {
         self.snapshots
             .snapshot_tree_path_delta(old_snapshot_id, new_snapshot_id)
     }
@@ -137,7 +137,7 @@ impl<const WRITE_LAYOUT: u32> LocalSnapshotTreeReadStore for LocalContentBinaryD
     fn snapshot_tree_file_rows(
         &self,
         snapshot_id: Option<&str>,
-    ) -> Result<Vec<SnapshotFileRow>, String> {
+    ) -> Result<Vec<CommitFileRow>, String> {
         self.snapshots.snapshot_tree_file_rows(snapshot_id)
     }
 
@@ -145,7 +145,7 @@ impl<const WRITE_LAYOUT: u32> LocalSnapshotTreeReadStore for LocalContentBinaryD
         &self,
         snapshot_id: &str,
         paths: &[String],
-    ) -> Result<BTreeMap<String, SnapshotFileRow>, String> {
+    ) -> Result<BTreeMap<String, CommitFileRow>, String> {
         self.snapshots
             .snapshot_tree_path_file_rows(snapshot_id, paths)
     }
@@ -171,7 +171,7 @@ impl<const WRITE_LAYOUT: u32> LocalSnapshotTreeReadStore for LocalContentBinaryD
         &self,
         snapshot_ids: &[String],
         path: &str,
-    ) -> Result<Vec<SnapshotPathBlobRow>, String> {
+    ) -> Result<Vec<CommitPathBlobRow>, String> {
         self.snapshots
             .snapshot_tree_path_blob_rows_for_snapshots(snapshot_ids, path)
     }
@@ -195,38 +195,38 @@ impl<const WRITE_LAYOUT: u32> LocalSnapshotTreeReadStore for LocalContentBinaryD
     }
 }
 
-fn snapshot_payload_with_files<const WRITE_LAYOUT: u32>(
+fn commit_payload_with_files<const WRITE_LAYOUT: u32>(
     snapshots: &BinaryDbSnapshotStore<LocalBinaryDbFs, WRITE_LAYOUT>,
-    record: SnapshotRecord,
+    record: CommitRecord,
 ) -> Result<JsonValue, String> {
     let snapshot_id = record.snapshot_id.clone();
-    let mut payload = snapshot_payload_with_manifest_path(snapshots, record)?
+    let mut payload = commit_payload_with_manifest_path(snapshots, record)?
         .as_object()
         .cloned()
         .ok_or_else(|| "snapshot payload must be an object".to_string())?;
     let files = snapshots
         .snapshot_tree_file_rows(Some(&snapshot_id))?
         .into_iter()
-        .map(|row| SnapshotJson::stateless().snapshot_file_row_payload(&row))
+        .map(|row| CommitJson::stateless().commit_file_row_payload(&row))
         .collect();
     payload.insert("files".to_string(), JsonValue::Array(files));
     Ok(JsonValue::Object(payload))
 }
 
-fn snapshot_payload_with_manifest_path<const WRITE_LAYOUT: u32>(
+fn commit_payload_with_manifest_path<const WRITE_LAYOUT: u32>(
     snapshots: &BinaryDbSnapshotStore<LocalBinaryDbFs, WRITE_LAYOUT>,
-    record: SnapshotRecord,
+    record: CommitRecord,
 ) -> Result<JsonValue, String> {
     let manifest_path = snapshots.snapshot_tree_manifest_path(&record.snapshot_id)?;
-    snapshot_payload_with_resolved_manifest_path(record, manifest_path)
+    commit_payload_with_resolved_manifest_path(record, manifest_path)
 }
 
-fn snapshot_payload_with_resolved_manifest_path(
-    record: SnapshotRecord,
+fn commit_payload_with_resolved_manifest_path(
+    record: CommitRecord,
     manifest_path: String,
 ) -> Result<JsonValue, String> {
-    let mut payload = SnapshotJson::stateless()
-        .snapshot_record_payload(&record)
+    let mut payload = CommitJson::stateless()
+        .commit_record_payload(&record)
         .as_object()
         .cloned()
         .ok_or_else(|| "snapshot payload must be an object".to_string())?;

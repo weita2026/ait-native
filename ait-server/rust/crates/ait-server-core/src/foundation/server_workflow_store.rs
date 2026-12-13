@@ -71,7 +71,7 @@ pub trait ServerWorkflowTaskStore: Send + Sync {
         &self,
         repo_name: &str,
         task_ref: &str,
-        target_line: &str,
+        target_branch: &str,
     ) -> Result<JsonValue, String>;
 }
 
@@ -130,22 +130,23 @@ pub trait ServerWorkflowPolicyStore: Send + Sync {
     }
 }
 
-pub trait ServerWorkflowLandStore: Send + Sync {
-    fn resolve_task_land_change_ref(&self, _task_or_change_ref: &str) -> Result<String, String> {
-        Err("Atomic Task Land resolution is unavailable for this workflow backend.".to_string())
+pub trait ServerWorkflowFinishStore: Send + Sync {
+    fn resolve_task_finish_change_ref(&self, _task_or_change_ref: &str) -> Result<String, String> {
+        Err("Atomic Task Finish resolution is unavailable for this workflow backend.".to_string())
     }
 
-    fn submit_task_land(
+    fn submit_task_finish(
         &self,
         _task_or_change_ref: &str,
         _payload: &JsonValue,
     ) -> Result<JsonValue, String> {
-        Err("Atomic Task Land is unavailable for this workflow backend.".to_string())
+        Err("Atomic Task Finish is unavailable for this workflow backend.".to_string())
     }
 
-    fn submit_land(&self, change_id: &str, payload: &JsonValue) -> Result<JsonValue, String>;
+    fn submit_finish(&self, change_id: &str, payload: &JsonValue) -> Result<JsonValue, String>;
 
-    fn get_land(&self, repo_name: Option<&str>, submission_id: &str) -> Result<JsonValue, String>;
+    fn get_finish(&self, repo_name: Option<&str>, submission_id: &str)
+        -> Result<JsonValue, String>;
 }
 
 pub trait ServerWorkflowStore:
@@ -155,7 +156,7 @@ pub trait ServerWorkflowStore:
     + ServerWorkflowPatchsetStore
     + ServerWorkflowAttestationStore
     + ServerWorkflowPolicyStore
-    + ServerWorkflowLandStore
+    + ServerWorkflowFinishStore
     + Any
 {
     fn as_any(&self) -> &dyn Any;
@@ -169,7 +170,7 @@ where
         + ServerWorkflowPatchsetStore
         + ServerWorkflowAttestationStore
         + ServerWorkflowPolicyStore
-        + ServerWorkflowLandStore
+        + ServerWorkflowFinishStore
         + Any,
 {
     fn as_any(&self) -> &dyn Any {

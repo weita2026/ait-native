@@ -262,7 +262,7 @@ pub(super) fn binary_db_reachable_tree_and_blob_state<const WRITE_LAYOUT: u32>(
     // Reachability currently retains every admitted immutable Snapshot. Still
     // validate the full DAG before walking payloads so a corrupt alternate
     // parent can never be ignored by GC or deep validation.
-    topological_snapshot_order(&parent_map, &BTreeSet::new())?;
+    topological_commit_order(&parent_map, &BTreeSet::new())?;
     let mut state = ReachableState {
         blob_ids: BTreeSet::new(),
         tree_ids: BTreeSet::new(),

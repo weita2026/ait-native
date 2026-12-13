@@ -169,7 +169,10 @@ mod tests {
         assert_eq!(value.len() % 2, 0, "hex fixture has complete bytes");
         value
             .as_bytes()
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|row| row.as_slice())
             .map(|pair| {
                 u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16)
                     .expect("conformance fixture hex byte")

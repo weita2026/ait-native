@@ -29,6 +29,81 @@ fn strings(paths: &[&str]) -> Vec<String> {
 
 fn groups(command: Command) -> Vec<Group> {
     let mut groups = Vec::new();
+    let receipt_fields: &[Rename] = &[
+        ("target_line_index", "target_branch_index"),
+        ("land_seq", "finish_seq"),
+        ("land_ordinal", "finish_ordinal"),
+        ("line_action", "branch_action"),
+    ];
+    let result_fields: &[Rename] = &[
+        (
+            "selected_revision_snapshot_id",
+            "selected_revision_commit_id",
+        ),
+        ("line_action", "branch_action"),
+        ("snapshot_action", "commit_action"),
+    ];
+    if is_lifecycle(command) {
+        let receipts = [
+            "/successful_land",
+            "/local_finish",
+            "/task/local_finish",
+            "/items/*/local_finish",
+            "/task/successful_land",
+            "/items/*/successful_land",
+            "/state/task/successful_land",
+            "/land",
+            "/landing_summary",
+            "/state/landing_summary",
+            "/changes/*/landing_summary",
+            "/changes/*/change/landing_summary",
+            "/change/landing_summary",
+        ];
+        groups.push(group(strings(&receipts), receipt_fields));
+        groups.push(group(
+            receipts.iter().map(|path| format!("{path}/result")),
+            result_fields,
+        ));
+        groups.push(group(
+            strings(&["/summary"]),
+            &[("landed_change_count", "finished_change_count")],
+        ));
+    }
+    if command == Command::QueueSummary {
+        groups.push(group(
+            strings(&["/summary"]),
+            &[("ready_to_land_count", "ready_to_finish_count")],
+        ));
+        groups.push(group(
+            strings(&[
+                "/remote/task_queue/summary",
+                "/remote/task_queue/items/*/attention",
+            ]),
+            &[("ready_to_land", "ready_to_finish")],
+        ));
+        groups.push(group(
+            strings(&["/remote/task_queue/items/*/changes"]),
+            &[("landed", "finished")],
+        ));
+        groups.push(group(
+            strings(&["/remote/reviewer_inbox/items/*"]),
+            &[("landing_summary", "finish_summary")],
+        ));
+        groups.push(group(
+            strings(&["/remote/reviewer_inbox/items/*/landing_summary"]),
+            receipt_fields,
+        ));
+        groups.push(group(
+            strings(&["/remote/reviewer_inbox/items/*/landing_summary/result"]),
+            result_fields,
+        ));
+    }
+    if command == Command::TaskAudit {
+        groups.push(group(
+            strings(&["/summary"]),
+            &[("landed_changes", "finished_changes")],
+        ));
+    }
     let fields = COMMIT_ROW
         .iter()
         .chain(COMMIT_ROOT)
@@ -39,6 +114,68 @@ fn groups(command: Command) -> Vec<Group> {
         .copied()
         .filter(|(old, _)| *old != "contract")
         .collect::<Vec<_>>();
+    let receipt_vcs: &[Rename] = &[
+        ("base_snapshot_id", "base_commit_id"),
+        ("revision_snapshot_id", "revision_commit_id"),
+        ("landed_snapshot_id", "result_commit_id"),
+        ("pre_land_target_snapshot_id", "pre_finish_target_commit_id"),
+        ("target_line", "target_branch"),
+        ("target_line_id", "target_branch_id"),
+    ];
+    if is_lifecycle(command) {
+        let paths = [
+            "/successful_land",
+            "/local_finish",
+            "/task/local_finish",
+            "/items/*/local_finish",
+            "/task/successful_land",
+            "/items/*/successful_land",
+            "/state/task/successful_land",
+            "/land",
+            "/landing_summary",
+            "/state/landing_summary",
+            "/changes/*/landing_summary",
+            "/changes/*/change/landing_summary",
+            "/change/landing_summary",
+        ];
+        groups.push(group(strings(&paths), receipt_vcs));
+        groups.push(group(
+            paths.iter().map(|path| format!("{path}/result")),
+            receipt_vcs,
+        ));
+    }
+    if command == Command::QueueSummary {
+        groups.push(group(
+            strings(&[
+                "/local/tasks/*",
+                "/local/changes/*",
+                "/remote/task_queue/items/*",
+                "/remote/task_queue/items/*/task",
+                "/remote/reviewer_inbox/items/*",
+                "/remote/reviewer_inbox/items/*/task",
+            ]),
+            &fields,
+        ));
+        groups.push(group(
+            strings(&[
+                "/local/tasks/*/binding",
+                "/remote/task_queue/items/*/task/binding",
+                "/remote/reviewer_inbox/items/*/task/binding",
+            ]),
+            &fields
+                .iter()
+                .copied()
+                .chain([BINDING_RESULT])
+                .collect::<Vec<_>>(),
+        ));
+        groups.push(group(
+            strings(&[
+                "/remote/reviewer_inbox/items/*/landing_summary",
+                "/remote/reviewer_inbox/items/*/landing_summary/result",
+            ]),
+            receipt_vcs,
+        ));
+    }
     if is_lifecycle(command) {
         groups.push(group(
             strings(&[

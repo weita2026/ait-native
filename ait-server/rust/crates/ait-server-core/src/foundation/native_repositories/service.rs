@@ -29,7 +29,7 @@ mod binary;
 #[path = "service/pack_policy.rs"]
 mod pack_policy;
 
-pub(super) use binary::{binary_created_at_value, binary_json_text, binary_snapshot_id};
+pub(super) use binary::{binary_commit_id, binary_created_at_value, binary_json_text};
 pub use binary::{BinaryDbNativeRepositoryService, PreparedWorkflowPackageContent};
 pub(super) use pack_policy::{
     normalize_status, remote_sync_capabilities, repository_json,
@@ -140,7 +140,7 @@ pub(super) fn path_string(path: &Path) -> String {
 pub(super) struct RepositoryRow {
     pub(super) repo_name: String,
     pub(super) repo_id: String,
-    pub(super) default_line: String,
+    pub(super) default_branch: String,
     pub(super) lifecycle_state: String,
     pub(super) id_namespace_prefix: String,
     pub(super) policy_json: String,

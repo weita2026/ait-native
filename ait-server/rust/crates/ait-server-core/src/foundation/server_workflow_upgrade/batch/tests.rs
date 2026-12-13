@@ -427,8 +427,8 @@ fn historical_and_plan_inputs_validate_before_metadata_replacement() {
     bytes.extend_from_slice(summary);
     patchsets.push(actual);
     paired.insert("patchset.bin".into(), record_file(1, &patchsets));
-    let mut lands = records(&paired, "land.bin", 48).unwrap();
-    let mut actual = lands[0].clone();
+    let mut finishes = records(&paired, "land.bin", 48).unwrap();
+    let mut actual = finishes[0].clone();
     actual[1] = 1;
     set_u32(&mut actual, 8, 1);
     set_u32(&mut actual, 12, 1);
@@ -436,8 +436,8 @@ fn historical_and_plan_inputs_validate_before_metadata_replacement() {
     let time = u64_at(&actual, 28) + 12;
     set_u64(&mut actual, 28, time);
     set_u64(&mut actual, 36, time);
-    lands.push(actual);
-    paired.insert("land.bin".into(), record_file(1, &lands));
+    finishes.push(actual);
+    paired.insert("land.bin".into(), record_file(1, &finishes));
     for (name, ordinal) in [
         ("task_patchset_index.bin", false),
         ("change_patchset_index.bin", true),

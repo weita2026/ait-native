@@ -329,6 +329,11 @@ fn caller_rejects_missing_empty_mismatched_or_unsafe_project_placement_without_m
 
 #[test]
 fn bootstrap_acknowledge_member_creation_and_guidance_refresh_work_end_to_end() {
+    check_gemini_member(2, 1);
+    check_gemini_member(1, 2);
+}
+
+fn check_gemini_member(index: u32, role: u32) {
     let (_dir, repo) = temp_repo();
     let root = repo.authoritative_repo_root();
     let pm_probe = FakeProbe::new(
@@ -371,7 +376,7 @@ fn bootstrap_acknowledge_member_creation_and_guidance_refresh_work_end_to_end() 
 
     // 4. Member creation calls CreateConversation once; repeat ensure returns member_pending.
     let member_created =
-        ensure_with_probe(&repo, &pm_caller_after_title, &pm_probe, 2, Some(1)).unwrap();
+        ensure_with_probe(&repo, &pm_caller_after_title, &pm_probe, index, Some(role)).unwrap();
     assert_eq!(member_created["status"], "pending");
     assert_eq!(member_created["action"], "member_created");
     assert_eq!(member_created["session_id"], DEV_CONV);
@@ -381,7 +386,7 @@ fn bootstrap_acknowledge_member_creation_and_guidance_refresh_work_end_to_end() 
         .to_owned();
 
     let member_retry =
-        ensure_with_probe(&repo, &pm_caller_after_title, &pm_probe, 2, Some(1)).unwrap();
+        ensure_with_probe(&repo, &pm_caller_after_title, &pm_probe, index, Some(role)).unwrap();
     assert_eq!(member_retry["action"], "member_pending");
     assert_eq!(pm_probe.created.lock().unwrap().len(), 1);
 
@@ -390,22 +395,23 @@ fn bootstrap_acknowledge_member_creation_and_guidance_refresh_work_end_to_end() 
         acknowledge_with_probe(&repo, &pm_caller_after_title, &pm_probe, &member_token).is_err()
     );
 
-    // New member conversation acknowledges and binds Agent 2 as Gemini Developer.
+    // New member conversation acknowledges and binds the requested seat.
     let mut dev_probe = FakeProbe::new(&root, DEV_CONV, "/Users/test/.local/bin/agy");
     dev_probe.conversations = Mutex::new(pm_probe.conversations.lock().unwrap().clone());
     let dev_caller = caller(&dev_probe, &root).unwrap().unwrap();
     let dev_ack = acknowledge_with_probe(&repo, &dev_caller, &dev_probe, &member_token).unwrap();
     assert_eq!(dev_ack["status"], "ready");
-    assert_eq!(dev_ack["agent_index"], 2);
+    assert_eq!(dev_ack["agent_index"], index);
     assert!(dev_ack["role_instructions"].as_str().is_some());
 
     let agents = read_agents(&repo).unwrap();
-    assert_eq!(agents[2].provider, SessionProvider::Gemini);
-    assert_eq!(agents[2].session, DEV_CONV);
-    assert_eq!(agents[2].role, Some(1));
+    assert_eq!(agents[index as usize].provider, SessionProvider::Gemini);
+    assert_eq!(agents[index as usize].session, DEV_CONV);
+    assert_eq!(agents[index as usize].role, Some(role));
+    assert!(!registered(&repo).unwrap());
 
     // 5. PM calling ensure on bound member returns member_reload with send_message action.
-    let reload = ensure_with_probe(&repo, &pm_caller_after_title, &pm_probe, 2, None).unwrap();
+    let reload = ensure_with_probe(&repo, &pm_caller_after_title, &pm_probe, index, None).unwrap();
     assert_eq!(reload["status"], "activation_required");
     assert_eq!(reload["action"], "member_reload");
     assert_eq!(reload["app_actions"][0]["tool"], "send_message");

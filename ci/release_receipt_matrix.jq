@@ -63,9 +63,9 @@ def published_receipt($published; $artifact_rows):
 ($family_manifest.components | map(.id) | sort) as $component_ids |
 (["ait", "ait-server", "ait-runner", "ait-python", "ait-node"] | sort) as $current_ids |
 (["ait", "ait-agent", "ait-agent-worker", "ait-server", "ait-runner", "ait-python", "ait-node"] | sort) as $legacy_ids |
-(if $component_ids == $current_ids then 31
- elif $component_ids == $legacy_ids then 43
- else error("unsupported public family component selector") end) as $artifact_count |
+(if $component_ids == $current_ids then true
+ elif $component_ids == $legacy_ids then false
+ else error("unsupported public family component selector") end) as $current |
 ($family_manifest.family.version | split("-")[0] | split(".") | map(tonumber)) as $family_version |
 ($family_version > [1, 2, 1] or any($family_manifest.components[]; has("source_commit"))) as $canonical |
 (if ($published_families | length) == 0 then null
@@ -289,8 +289,9 @@ null
     "family components contain an invalid Snapshot or artifact declaration"
   )
 | ensure(
-    ($platform_contract.targets | length) == 6
-      and ([ $platform_contract.targets[].target ] | unique | length) == 6
+    ([ $platform_contract.targets[] | [.os, .architecture] ] | sort) ==
+      (["linux", "macos", "windows"] | map(. as $os | ["arm64", "x86_64"][] | [$os, .]))
+      and ([ $platform_contract.targets[].target ] | unique | length) == ($platform_contract.targets | length)
       and ([ $platform_contract.targets[].target ] | sort)
         == ($family_manifest.targets | sort);
     "family and native platform target sets differ"
@@ -326,15 +327,29 @@ null
   )
 | ensure(
     ($sources | length) == 5
-      and ($builds | length) == 31
-      and ($artifact_rows | length) == $artifact_count
-      and ([ $builds[].expected_component_artifact_count ] | add) == $artifact_count;
-    "release matrix must resolve to five sources and 31 receipts with the exact current or historical component artifacts"
+      and ($builds | length) == (($sources | length) * ($platform_contract.targets | length) + 1)
+      and ([ $builds[].expected_component_artifact_count ] | add) == ($artifact_rows | length);
+    "release matrix must resolve to five sources with one receipt for every approved target and the npm envelope"
+  )
+| ensure(
+    if $current then
+      ([ $artifact_rows[] | [.repo_name, .component, .kind, .target] ] | sort) ==
+      ([
+        $current_ids[] as $id
+        | $platform_contract.targets[].target as $target
+        | [(if $id == "ait" then "ait-core" else $id end), $id,
+            (if $id == "ait-python" then "python-wheel"
+                 elif $id == "ait-node" then "npm-napi-addon"
+                 else "native-executable" end), $target]
+      ] + [["ait-node", "ait-node", "npm-napi-envelope", "portable"]] | sort)
+    else ($artifact_rows | length) == 43 end;
+    "release matrix component artifacts differ from the exact current or historical coverage"
   )
 | ensure(
     ([ $builds[] | select(.target == "portable") ] | length) == 1
       and ($builds[] | select(.target == "portable") | .repo_name) == "ait-node"
-      and ([ $builds[] | select(.repo_name == "ait-node") ] | length) == 7;
+      and ([ $builds[] | select(.repo_name == "ait-node") ] | length) ==
+        (($platform_contract.targets | length) + 1);
     "ait-node must select one portable envelope and six target addon receipts"
   )
 | (

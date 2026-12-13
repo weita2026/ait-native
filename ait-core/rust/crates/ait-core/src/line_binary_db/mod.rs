@@ -3,10 +3,10 @@ use crate::binary_db::{
     BinaryDbIndexAppender, BinaryDbReadScope, BinaryDbReadTxn, BinaryDbWriteTxn, BinaryFileId,
     BinaryIndexId, BinaryPayloadFileId, StoreResult,
 };
+use crate::branch_store::{BranchRecord, BranchStore, BranchStoreResult};
 use crate::content_binary_db::{
     snapshot_id_from_hash48, snapshot_id_index_key, BinarySnapshotCodec,
 };
-use crate::line_store::{LineRecord, LineStore, LineStoreResult};
 use chrono::{DateTime, SecondsFormat, Utc};
 use std::str;
 
@@ -183,7 +183,7 @@ where
     pub fn list_lines_with_read(
         &self,
         read: &BinaryDbReadTxn<'_, B>,
-    ) -> LineStoreResult<Vec<LineRecord>> {
+    ) -> BranchStoreResult<Vec<BranchRecord>> {
         let Some(layout) = persisted_line_layout(read).map_err(String::from)? else {
             return Ok(Vec::new());
         };
@@ -203,7 +203,7 @@ where
         Ok(lines)
     }
 
-    pub fn line_count_with_read(&self, read: &BinaryDbReadTxn<'_, B>) -> LineStoreResult<usize> {
+    pub fn line_count_with_read(&self, read: &BinaryDbReadTxn<'_, B>) -> BranchStoreResult<usize> {
         let Some(layout) = persisted_line_layout(read).map_err(String::from)? else {
             return Ok(0);
         };
@@ -224,7 +224,7 @@ where
         &self,
         read: &BinaryDbReadTxn<'_, B>,
         line_name: &str,
-    ) -> LineStoreResult<Option<u32>> {
+    ) -> BranchStoreResult<Option<u32>> {
         Ok(find_line_with_persisted_layout(read, line_name)?.map(|(index, _)| index))
     }
 
@@ -232,7 +232,7 @@ where
         &self,
         read: &BinaryDbReadTxn<'_, B>,
         line_name: &str,
-    ) -> LineStoreResult<Option<LineRecord>> {
+    ) -> BranchStoreResult<Option<BranchRecord>> {
         let Some(layout) = persisted_line_layout(read).map_err(String::from)? else {
             return Ok(None);
         };
@@ -262,7 +262,7 @@ where
         updated_at_s: u64,
         archived_at_s: u64,
         head_snapshot_index_plus1: u32,
-    ) -> LineStoreResult<(u32, BinaryLineRecord)>
+    ) -> BranchStoreResult<(u32, BinaryLineRecord)>
     where
         F: BinaryDbFsyncPolicy,
     {
@@ -295,7 +295,7 @@ where
         tx: &mut BinaryDbWriteTxn<'_, B, F>,
         line_index: u32,
         record: &BinaryLineRecord,
-    ) -> LineStoreResult<()>
+    ) -> BranchStoreResult<()>
     where
         F: BinaryDbFsyncPolicy,
     {
@@ -312,7 +312,7 @@ where
         updated_at: Option<&str>,
         archived_at: Option<&str>,
         head_snapshot_id: Option<&str>,
-    ) -> LineStoreResult<u32> {
+    ) -> BranchStoreResult<u32> {
         require_supported_layout::<WRITE_LAYOUT>()?;
         let line_name = normalize_line_name(line_name)?;
         let mut tx = BinaryDbWriteTxn::begin(&self.db, BinaryDbCommandScope::ContentWrite)?;
@@ -337,21 +337,21 @@ where
     }
 }
 
-impl<B, const WRITE_LAYOUT: u32> LineStore for BinaryDbLineStore<B, WRITE_LAYOUT>
+impl<B, const WRITE_LAYOUT: u32> BranchStore for BinaryDbLineStore<B, WRITE_LAYOUT>
 where
     B: BinaryDb + BinaryDbIndexAppender,
 {
-    fn list_lines(&self) -> LineStoreResult<Vec<LineRecord>> {
+    fn list_lines(&self) -> BranchStoreResult<Vec<BranchRecord>> {
         let read = BinaryDbReadTxn::new_for_scope(&self.db, BinaryDbReadScope::Content);
         self.list_lines_with_read(&read)
     }
 
-    fn line_count(&self) -> LineStoreResult<usize> {
+    fn line_count(&self) -> BranchStoreResult<usize> {
         let read = BinaryDbReadTxn::new_for_scope(&self.db, BinaryDbReadScope::Content);
         self.line_count_with_read(&read)
     }
 
-    fn line_by_name(&self, line_name: &str) -> LineStoreResult<Option<LineRecord>> {
+    fn line_by_name(&self, line_name: &str) -> BranchStoreResult<Option<BranchRecord>> {
         let read = BinaryDbReadTxn::new_for_scope(&self.db, BinaryDbReadScope::Content);
         self.line_by_name_with_read(&read, line_name)
     }
@@ -361,7 +361,7 @@ where
         line_name: &str,
         head_snapshot_id: Option<&str>,
         created_at: &str,
-    ) -> LineStoreResult<LineRecord> {
+    ) -> BranchStoreResult<BranchRecord> {
         require_supported_layout::<WRITE_LAYOUT>()?;
         let line_name = normalize_line_name(line_name)?;
         let created_at_s = parse_required_epoch_seconds(created_at, "created_at")?;
@@ -384,7 +384,7 @@ where
         Ok(view)
     }
 
-    fn archive_line(&self, line_name: &str, archived_at: &str) -> LineStoreResult<LineRecord> {
+    fn archive_line(&self, line_name: &str, archived_at: &str) -> BranchStoreResult<BranchRecord> {
         require_supported_layout::<WRITE_LAYOUT>()?;
         let line_name = normalize_line_name(line_name)?;
         let archived_at_s = parse_required_epoch_seconds(archived_at, "archived_at")?;
@@ -408,7 +408,7 @@ where
         old_line_name: &str,
         new_line_name: &str,
         updated_at: &str,
-    ) -> LineStoreResult<LineRecord> {
+    ) -> BranchStoreResult<BranchRecord> {
         require_supported_layout::<WRITE_LAYOUT>()?;
         let old_line_name = normalize_line_name(old_line_name)?;
         let new_line_name = normalize_line_name(new_line_name)?;
@@ -442,7 +442,7 @@ where
         Ok(view)
     }
 
-    fn delete_line(&self, line_name: &str, deleted_at: &str) -> LineStoreResult<LineRecord> {
+    fn delete_line(&self, line_name: &str, deleted_at: &str) -> BranchStoreResult<BranchRecord> {
         require_supported_layout::<WRITE_LAYOUT>()?;
         let line_name = normalize_line_name(line_name)?;
         let deleted_at_s = parse_required_epoch_seconds(deleted_at, "deleted_at")?;
@@ -463,7 +463,7 @@ where
         line_name: &str,
         head_snapshot_id: Option<&str>,
         updated_at: &str,
-    ) -> LineStoreResult<LineRecord> {
+    ) -> BranchStoreResult<BranchRecord> {
         require_supported_layout::<WRITE_LAYOUT>()?;
         let line_name = normalize_line_name(line_name)?;
         let updated_at_s = parse_required_epoch_seconds(updated_at, "updated_at")?;
@@ -484,7 +484,7 @@ where
         expected_head_snapshot_id: Option<&str>,
         head_snapshot_id: Option<&str>,
         updated_at: &str,
-    ) -> LineStoreResult<LineRecord> {
+    ) -> BranchStoreResult<BranchRecord> {
         require_supported_layout::<WRITE_LAYOUT>()?;
         let line_name = normalize_line_name(line_name)?;
         let updated_at_s = parse_required_epoch_seconds(updated_at, "updated_at")?;
@@ -512,7 +512,7 @@ where
         Ok(view)
     }
 
-    fn line_updated_at(&self, line_name: &str) -> LineStoreResult<Option<String>> {
+    fn line_updated_at(&self, line_name: &str) -> BranchStoreResult<Option<String>> {
         Ok(self
             .line_by_name(line_name)?
             .and_then(|line| line.updated_at))
@@ -522,7 +522,7 @@ where
         &self,
         line_name: &str,
         updated_at: Option<&str>,
-    ) -> LineStoreResult<()> {
+    ) -> BranchStoreResult<()> {
         require_supported_layout::<WRITE_LAYOUT>()?;
         let line_name = normalize_line_name(line_name)?;
         let updated_at_s = parse_epoch_seconds(updated_at)?;
@@ -535,7 +535,7 @@ where
         Ok(())
     }
 
-    fn touch_line_updated_at(&self, line_name: &str, updated_at: &str) -> LineStoreResult<()> {
+    fn touch_line_updated_at(&self, line_name: &str, updated_at: &str) -> BranchStoreResult<()> {
         let _ = parse_required_epoch_seconds(updated_at, "updated_at")?;
         self.set_line_updated_at(line_name, Some(updated_at))
     }
@@ -640,7 +640,7 @@ fn line_record_view<A: LineReadAccess>(
     access: &A,
     line_index: u32,
     record: &BinaryLineRecord,
-) -> LineStoreResult<LineRecord> {
+) -> BranchStoreResult<BranchRecord> {
     line_record_view_for_layout(access, line_index, record, BINARY_DB_LINE_LAYOUT_ID)
 }
 
@@ -649,8 +649,8 @@ fn line_record_view_for_layout<A: LineReadAccess>(
     line_index: u32,
     record: &BinaryLineRecord,
     layout: u32,
-) -> LineStoreResult<LineRecord> {
-    Ok(LineRecord {
+) -> BranchStoreResult<BranchRecord> {
+    Ok(BranchRecord {
         line_id: line_identity_from_index(line_index),
         line_name: read_line_name_for_layout(access, record, layout)?,
         status: if record.is_tombstone() {
@@ -689,7 +689,7 @@ fn read_line_name_for_layout<A: LineReadAccess>(
         .to_string())
 }
 
-fn snapshot_id_at<A: LineReadAccess>(access: &A, index: u32) -> LineStoreResult<String> {
+fn snapshot_id_at<A: LineReadAccess>(access: &A, index: u32) -> BranchStoreResult<String> {
     let raw = access.read_record(BinarySnapshotCodec::<1>::record_file(), index)?;
     let record = BinarySnapshotCodec::<1>::decode_record(&raw)?;
     if record.is_tombstone() {
@@ -703,7 +703,7 @@ fn snapshot_id_at<A: LineReadAccess>(access: &A, index: u32) -> LineStoreResult<
 fn resolve_snapshot_index_plus1<A: LineReadAccess>(
     access: &A,
     snapshot_id: Option<&str>,
-) -> LineStoreResult<u32> {
+) -> BranchStoreResult<u32> {
     let Some(snapshot_id) = snapshot_id.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(0);
     };
@@ -784,7 +784,7 @@ fn validate_line_record(record: &BinaryLineRecord) -> StoreResult<()> {
     Ok(())
 }
 
-fn normalize_line_name(line_name: &str) -> LineStoreResult<&str> {
+fn normalize_line_name(line_name: &str) -> BranchStoreResult<&str> {
     let line_name = line_name.trim();
     if line_name.is_empty() {
         Err("line_name must not be empty".to_string())
@@ -793,7 +793,7 @@ fn normalize_line_name(line_name: &str) -> LineStoreResult<&str> {
     }
 }
 
-fn status_fields(status: &str, archived_at: Option<&str>) -> LineStoreResult<(u8, u64)> {
+fn status_fields(status: &str, archived_at: Option<&str>) -> BranchStoreResult<(u8, u64)> {
     match status.trim() {
         "" | "active" => {
             if parse_epoch_seconds(archived_at)? != 0 {
@@ -812,7 +812,7 @@ fn status_fields(status: &str, archived_at: Option<&str>) -> LineStoreResult<(u8
     }
 }
 
-fn parse_required_epoch_seconds(value: &str, field: &str) -> LineStoreResult<u64> {
+fn parse_required_epoch_seconds(value: &str, field: &str) -> BranchStoreResult<u64> {
     let parsed = parse_epoch_seconds(Some(value))?;
     if parsed == 0 {
         Err(format!("{field} must not be empty or zero"))
@@ -821,7 +821,7 @@ fn parse_required_epoch_seconds(value: &str, field: &str) -> LineStoreResult<u64
     }
 }
 
-fn parse_epoch_seconds(value: Option<&str>) -> LineStoreResult<u64> {
+fn parse_epoch_seconds(value: Option<&str>) -> BranchStoreResult<u64> {
     let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(0);
     };
@@ -836,7 +836,7 @@ fn parse_epoch_seconds(value: Option<&str>) -> LineStoreResult<u64> {
         .map_err(|_| format!("Binary DB line timestamp `{value}` is before the Unix epoch"))
 }
 
-fn format_epoch_seconds(value: u64) -> LineStoreResult<Option<String>> {
+fn format_epoch_seconds(value: u64) -> BranchStoreResult<Option<String>> {
     if value == 0 {
         return Ok(None);
     }

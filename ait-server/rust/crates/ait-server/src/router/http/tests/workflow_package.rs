@@ -957,8 +957,8 @@ async fn package_content_preserves_ordered_merge_parents_and_rejects_reassignmen
     assert_eq!(projected["parent_snapshot_id"], BRANCH);
     assert_eq!(projected["parent_snapshot_ids"], json!([BRANCH, REVISION]));
     assert!(projected["workflow_owner"].is_null());
-    package.manifest.content.snapshots[2]["parent_snapshot_id"] = json!(REVISION);
-    package.manifest.content.snapshots[2]["parent_snapshot_ids"] = json!([REVISION, BRANCH]);
+    package.manifest.content.commits[2]["parent_snapshot_id"] = json!(REVISION);
+    package.manifest.content.commits[2]["parent_snapshot_ids"] = json!([REVISION, BRANCH]);
     let error = native
         .prepare_workflow_package_content(&entry.repo_name, &package)
         .err()

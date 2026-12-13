@@ -59,17 +59,20 @@ fn guarded_main_target_rejects_redirected_or_invalid_seals_and_retries_once() {
         invalid["target_line"] = json!(outer);
         invalid["expected_identity"][field] = value;
         let before = authority_bytes(&db);
-        assert!(store.submit_task_land(TASK, &invalid).is_err(), "{invalid}");
+        assert!(
+            store.submit_task_finish(TASK, &invalid).is_err(),
+            "{invalid}"
+        );
         assert_eq!(before, authority_bytes(&db));
     }
     // An unrelated Line may advance without invalidating the original main seal.
     lines.set_line_head("other", 2, 10).unwrap();
-    let accepted = store.submit_task_land(TASK, &seal).unwrap();
+    let accepted = store.submit_task_finish(TASK, &seal).unwrap();
     assert_eq!(accepted["target_line"], "main");
     assert_eq!(accepted["expected_identity"].as_object().unwrap().len(), 4);
     let before = authority_bytes(&db);
     assert_eq!(
-        store.submit_task_land(TASK, &seal).unwrap()["replayed"],
+        store.submit_task_finish(TASK, &seal).unwrap()["replayed"],
         true
     );
     assert_eq!(before, authority_bytes(&db));
@@ -88,7 +91,7 @@ fn task_only_non_main_reports_missing_original_authority_without_applying() {
     let mut seal = request(id, FIRST);
     seal["target_line"] = json!("branch-a");
     let before = authority_bytes(&db);
-    let error = store.submit_task_land(TASK, &seal).unwrap_err();
+    let error = store.submit_task_finish(TASK, &seal).unwrap_err();
     assert!(error.contains("TARGET_BINDING_UNAVAILABLE"), "{error}");
     assert_eq!(before, authority_bytes(&db));
 }
@@ -117,12 +120,12 @@ fn real_change_target_uses_base_line_instead_of_snapshot_authoring_line() {
     redirected["target_line"] = json!("main");
     let before = authority_bytes(&db);
     assert!(store
-        .submit_task_land(TASK, &redirected)
+        .submit_task_finish(TASK, &redirected)
         .unwrap_err()
         .contains("EXPECTED_TARGET_MISMATCH"));
     assert_eq!(before, authority_bytes(&db));
     assert_eq!(
-        store.submit_task_land(TASK, &seal).unwrap()["target_line"],
+        store.submit_task_finish(TASK, &seal).unwrap()["target_line"],
         "branch-a"
     );
     let read = BinaryDbReadTxn::new(&db);

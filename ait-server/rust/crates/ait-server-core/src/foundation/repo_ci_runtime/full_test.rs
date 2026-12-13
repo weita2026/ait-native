@@ -60,7 +60,7 @@ pub(super) fn run_full_test_shard_suite(
     let mut shard_payload = JsonMap::new();
     shard_payload.insert(
         "job_id".to_string(),
-        json!(format!("repo-ci-{}", config.snapshot_id)),
+        json!(format!("repo-ci-{}", config.commit_id)),
     );
     shard_payload.insert("job_type".to_string(), json!("repo.ci"));
     shard_payload.insert(
@@ -82,8 +82,8 @@ pub(super) fn run_full_test_shard_suite(
             "repo_id": config.repo_id,
             "suite_ids": [suite.suite_id.trim()],
             "plane": config.plane,
-            "target_line": config.target_line,
-            "snapshot_id": config.snapshot_id,
+            "target_line": config.target_branch,
+            "snapshot_id": config.commit_id,
         }),
     );
     shard_payload.insert(
@@ -666,7 +666,7 @@ pub(super) fn main_seed_prewarm_payload(
         "source_repo_path".to_string(),
         json!(path_string(&config.workspace_path)),
     );
-    payload.insert("generation_key".to_string(), json!(config.snapshot_id));
+    payload.insert("generation_key".to_string(), json!(config.commit_id));
     payload.insert("parallelism".to_string(), json!(parallelism));
     payload.insert("required_paths".to_string(), json!(required_paths));
     payload.insert(

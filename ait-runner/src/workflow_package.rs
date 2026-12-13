@@ -12,7 +12,7 @@ use crate::RunnerError;
 use crate::control::ExecutionControl;
 use crate::materialize::{
     IMPORT_MANIFEST_CONTRACT, MAX_IMPORT_MANIFEST_BYTES, RemoteMaterialization, RemotePackKind,
-    RemoteSnapshotProvider, RemoteSnapshotReference, materialize_remote_snapshot,
+    RemoteSnapshotProvider, RemoteSnapshotReference, materialize_remote_commit,
 };
 
 pub const WORKFLOW_PACKAGE_MEDIA_TYPE: &str = "application/vnd.ait.workflow-package.v1+zstd";
@@ -108,7 +108,7 @@ pub(crate) fn materialize_workflow_package(
         root: package_root.to_path_buf(),
         control,
     };
-    materialize_remote_snapshot(&packaged, &root_source, workspace, pack_root)
+    materialize_remote_commit(&packaged, &root_source, workspace, pack_root)
 }
 
 struct PackageProvider<'a> {
@@ -415,6 +415,7 @@ fn import_manifest(
     let object = manifest
         .as_object()
         .ok_or_else(|| invalid("package manifest must be an object"))?;
+    let target_branch = manifest["target_line"].as_str();
     let required = [
         "contract",
         "repository_index",
@@ -436,9 +437,7 @@ fn import_manifest(
             != Some(u64::from(source.key.repository_index.get()))
         || manifest["base_snapshot_id"] != source.base_snapshot_id
         || manifest["revision_snapshot_id"] != source.revision_snapshot_id
-        || manifest["target_line"]
-            .as_str()
-            .is_none_or(|text| text.trim().is_empty())
+        || target_branch.is_none_or(|branch| branch.trim().is_empty())
         || manifest["author_mode"]
             .as_str()
             .is_none_or(|text| text.trim().is_empty())
@@ -454,7 +453,7 @@ fn import_manifest(
         ));
     }
     if source.format == WorkflowPackageFormat::V2 {
-        validate_side_history(&manifest)?;
+        validate_side_history(&manifest, target_branch)?;
     }
     let content = manifest["content"]
         .as_object()
@@ -465,7 +464,7 @@ fn import_manifest(
         || !content.get("capture_binding").is_some_and(Value::is_null)
     {
         return Err(invalid(
-            "package content must not publish a Line or capture binding",
+            "package content must not publish a branch or capture binding",
         ));
     }
     let mut members = BTreeSet::new();
@@ -485,33 +484,33 @@ fn import_manifest(
             }
         }
     }
-    let snapshots = content
+    let commits = content
         .get("snapshots")
         .and_then(Value::as_array)
-        .ok_or_else(|| invalid("package Snapshot rows missing"))?;
-    let mut identities = BTreeSet::new();
+        .ok_or_else(|| invalid("package commit rows missing"))?;
+    let mut commit_ids = BTreeSet::new();
     let mut selected = None;
-    for row in snapshots {
-        let id = row["snapshot_id"]
+    for row in commits {
+        let commit_id = row["snapshot_id"]
             .as_str()
-            .ok_or_else(|| invalid("package Snapshot ID missing"))?;
-        if !identities.insert(id) {
-            return Err(invalid("duplicate package Snapshot ID"));
+            .ok_or_else(|| invalid("package commit ID missing"))?;
+        if !commit_ids.insert(commit_id) {
+            return Err(invalid("duplicate package commit ID"));
         }
-        if id == source.revision_snapshot_id {
+        if commit_id == source.revision_snapshot_id {
             selected = Some(row.clone());
         }
     }
-    if !identities.contains(source.base_snapshot_id.as_str()) {
-        return Err(invalid("package base Snapshot is missing"));
+    if !commit_ids.contains(source.base_snapshot_id.as_str()) {
+        return Err(invalid("package base commit is missing"));
     }
-    let selected = selected.ok_or_else(|| invalid("package final tested Snapshot is missing"))?;
+    let selected = selected.ok_or_else(|| invalid("package final tested commit is missing"))?;
     let mut import = Value::Object(content.clone());
     import["contract"] = json!(IMPORT_MANIFEST_CONTRACT);
     import["repo_name"] = json!("workflow-package");
     import["snapshot_id"] = json!(source.revision_snapshot_id);
     // The native materializer walks only this final tree and reachable packs;
-    // original receipt/history Snapshot rows are never imported as an execution.
+    // original receipt/history rows are never imported as an execution.
     import["snapshots"] = json!([selected]);
     Ok((
         serde_json::to_vec(&import).map_err(|error| invalid(error.to_string()))?,
@@ -523,7 +522,7 @@ fn decode_error(error: std::io::Error) -> RunnerError {
     invalid(format!("invalid package archive: {error}"))
 }
 
-fn validate_side_history(manifest: &Value) -> Result<(), RunnerError> {
+fn validate_side_history(manifest: &Value, target_branch: Option<&str>) -> Result<(), RunnerError> {
     let groups = manifest["side_history"]
         .as_array()
         .filter(|groups| !groups.is_empty());
@@ -531,29 +530,30 @@ fn validate_side_history(manifest: &Value) -> Result<(), RunnerError> {
         .as_array()
         .expect("checked history")
         .len();
-    let (Some(groups), "main", 1..=64) = (groups, manifest["target_line"].as_str().unwrap(), count)
-    else {
+    let (Some(groups), Some("main"), 1..=64) = (groups, target_branch, count) else {
         return Err(invalid(
             "v2 requires main and nonempty main and side receipt arrays",
         ));
     };
-    let mut previous = None;
-    let mut names = BTreeSet::new();
+    let mut previous_branch_index = None;
+    let mut branch_names = BTreeSet::new();
     for group in groups {
-        let index = group["local_line_index"]
+        let branch_index = group["local_line_index"]
             .as_u64()
             .and_then(|value| u32::try_from(value).ok());
-        let name = group["local_line_name"].as_str();
+        let branch_name = group["local_line_name"].as_str();
         let entries = group["history_entries"].as_array();
-        let (Some(index), Some(name), Some(entries)) = (index, name, entries) else {
+        let (Some(branch_index), Some(branch_name), Some(entries)) =
+            (branch_index, branch_name, entries)
+        else {
             return Err(invalid("invalid v2 side receipt group"));
         };
         if group.as_object().is_none_or(|group| group.len() != 3)
-            || name.is_empty()
-            || name.trim() != name
-            || name == "main"
-            || !names.insert(name)
-            || previous.is_some_and(|last| last >= index)
+            || branch_name.is_empty()
+            || branch_name.trim() != branch_name
+            || branch_name == "main"
+            || !branch_names.insert(branch_name)
+            || previous_branch_index.is_some_and(|last| last >= branch_index)
             || entries.is_empty()
             || entries.iter().any(|entry| !entry.is_object())
         {
@@ -563,7 +563,7 @@ fn validate_side_history(manifest: &Value) -> Result<(), RunnerError> {
         if count > 64 {
             return Err(invalid("v2 cannot exceed 64 source Task receipts"));
         }
-        previous = Some(index);
+        previous_branch_index = Some(branch_index);
     }
     Ok(())
 }

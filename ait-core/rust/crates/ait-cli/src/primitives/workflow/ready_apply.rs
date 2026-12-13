@@ -398,11 +398,11 @@ where
         None,
     )?;
     if let Some(candidate) =
-        workflow_final_snapshot_promotion_candidate(repo, source_reference, remote_name)?
+        workflow_final_commit_promotion_candidate(repo, source_reference, remote_name)?
     {
         ready_patchset_is_authoritative = true;
         command_change_ref = Some(workflow_completed_local_command_change_ref(&candidate)?);
-        let remote_change_id = workflow_final_snapshot_promotion_remote_change_id(&candidate)?;
+        let remote_change_id = workflow_final_commit_promotion_remote_change_id(&candidate)?;
         let local_change_published = candidate
             .get("state")
             .and_then(|state| state.get("task"))
@@ -451,7 +451,7 @@ where
                 None,
                 None,
             )?;
-            let prepared = workflow_prepare_final_snapshot_promotion(
+            let prepared = workflow_prepare_final_commit_promotion(
                 repo,
                 source_reference,
                 summary,
@@ -514,6 +514,33 @@ where
             continue;
         }
         let mut code = workflow_nested_text(&state, "next_action", "code").unwrap_or_default();
+        if ci_wait_hook.is_some()
+            && code == "run_patchset_ci"
+            && workflow_ready_ci_run_seq(&state) > 0
+            && workflow_nested_text(&state, "patchset", "patchset_id")
+                .is_none_or(|patchset| !ci_requested_patchsets.contains_key(&patchset))
+        {
+            let failed = matches!(
+                state["patchset_ci_status"]["tests_status"].as_str(),
+                Some("fail" | "failed" | "hard_fail" | "soft_fail")
+            ) || state["patchset_ci_status"]["latest_job"]["state"] == "failed";
+            let code = if failed { "ci_failed" } else { "ci_unknown" };
+            let detail = "The explicit one-shot fallback retains this CI run. Its existing result cannot authorize enqueueing or executing another Job; inspect the original Patchset CI.";
+            let command = crate::ci_guidance::inspection_command(&state, remote_name);
+            state["apply_status"] = json!("stopped");
+            state["apply_stopped_reason"] = json!(detail);
+            state["next_action"] = json!({"code":code,"summary":detail,"command":command});
+            state["apply_phase"] =
+                workflow_apply_phase_payload_json("authoritative_resume", code, Some(detail), true);
+            let output = state
+                .as_object()
+                .cloned()
+                .ok_or("CI state must be an object")?;
+            return Ok(workflow_ready_apply_output(
+                output,
+                final_snapshot_promotion.as_ref(),
+            ));
+        }
         let pending_ci_state =
             workflow_ready_ci_pending_wait_state(&state, &code, &ci_requested_patchsets)?;
         if !attempted_pending_waits.contains("waiting_for_ci") {

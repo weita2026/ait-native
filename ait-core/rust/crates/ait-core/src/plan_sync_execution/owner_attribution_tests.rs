@@ -51,52 +51,65 @@ fn transport(responses: Vec<(u16, JsonValue)>) -> (String, thread::JoinHandle<Re
     let handle = thread::spawn(move || {
         let mut requests = Vec::new();
         for (status, payload) in responses {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let mut stream = loop {
-                match listener.accept() {
-                    Ok((stream, _)) => break stream,
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::WouldBlock
-                            && Instant::now() < deadline =>
-                    {
-                        thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(error) => panic!("attribution fixture accept: {error}"),
-                }
-            };
-            stream.set_nonblocking(false).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let mut parts = line.split_whitespace();
-            let method = parts.next().unwrap().to_string();
-            let path = parts.next().unwrap().to_string();
-            let mut length = 0;
             loop {
-                line.clear();
-                assert!(reader.read_line(&mut line).unwrap() > 0);
-                if line == "\r\n" {
-                    break;
-                }
-                if let Some((name, value)) = line.split_once(':') {
-                    if name.eq_ignore_ascii_case("content-length") {
-                        length = value.trim().parse().unwrap();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                let mut stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break stream,
+                        Err(error)
+                            if error.kind() == std::io::ErrorKind::WouldBlock
+                                && Instant::now() < deadline =>
+                        {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(error) => panic!("attribution fixture accept: {error}"),
+                    }
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let mut parts = line.split_whitespace();
+                let method = parts.next().unwrap().to_string();
+                let path = parts.next().unwrap().to_string();
+                let mut length = 0;
+                loop {
+                    line.clear();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':') {
+                        if name.eq_ignore_ascii_case("content-length") {
+                            length = value.trim().parse().unwrap();
+                        }
                     }
                 }
+                let mut bytes = vec![0; length];
+                reader.read_exact(&mut bytes).unwrap();
+                let body = if bytes.is_empty() {
+                    JsonValue::Null
+                } else {
+                    serde_json::from_slice(&bytes).unwrap()
+                };
+                if path == "/v1/handshake" {
+                    assert_eq!(method, "GET");
+                    assert!(body.is_null());
+                    let reply = json!({"ready":true,"contract_version":"ait.agent_server_protocol.v2",
+                    "package_version":"1.2.3","authority_backend":"binary_v0",
+                    "repository_identity":"repository_index","operational_capabilities":{
+                        "contract":crate::server_operational::SERVER_OPERATIONAL_CAPABILITY_CONTRACT}}).to_string();
+                    write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+                    continue;
+                }
+                requests.push((method, path, body));
+                let body = payload.to_string();
+                write!(stream, "HTTP/1.1 {status} response\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                break;
             }
-            let mut bytes = vec![0; length];
-            reader.read_exact(&mut bytes).unwrap();
-            let body = if bytes.is_empty() {
-                JsonValue::Null
-            } else {
-                serde_json::from_slice(&bytes).unwrap()
-            };
-            requests.push((method, path, body));
-            let body = payload.to_string();
-            write!(stream, "HTTP/1.1 {status} response\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
         }
         requests
     });

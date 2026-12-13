@@ -35,7 +35,7 @@ pub use prepared_finish::{PreparedCiCommitted, PreparedCiFinishContext, Prepared
 
 pub const WORKER_QUEUE_LOCK_FILE_NAME: &str = "worker-queue.lock";
 pub const MAX_WORKER_JOB_LIST_LIMIT: usize = 1_000;
-const LAND_PUBLICATION_JOURNAL_FILE_NAME: &str = "server-land.write.journal";
+const FINISH_PUBLICATION_JOURNAL_FILE_NAME: &str = "server-land.write.journal";
 
 const WORKER_JOB_FILE_NAME: &str = "worker_job.bin";
 const WORKER_READY_INDEX_FILE_NAME: &str = "worker_ready.idx";
@@ -105,7 +105,7 @@ impl WorkerJobRetirementBlockers {
 pub trait WorkerJobDomainAuthority: Send + Sync {
     fn validate_patchset_index(&self, patchset_index: u32) -> StoreResult<()>;
 
-    fn validate_snapshot_index(&self, snapshot_index: u32) -> StoreResult<()>;
+    fn validate_commit_index(&self, snapshot_index: u32) -> StoreResult<()>;
 }
 
 #[derive(Clone)]
@@ -1098,7 +1098,7 @@ impl ServerOperationalWorkerJobStore {
             self.domain.validate_patchset_index(index)?;
         }
         if let Some(index) = record.snapshot_index_plus1.checked_sub(1) {
-            self.domain.validate_snapshot_index(index)?;
+            self.domain.validate_commit_index(index)?;
         }
         Ok(())
     }
@@ -1934,7 +1934,7 @@ impl ServerOperationalWorkerJobStore {
     }
 
     fn require_clean_read_state(&self) -> StoreResult<()> {
-        self.require_no_pending_land_journal()?;
+        self.require_no_pending_finish_journal()?;
         for name in [
             WORKER_JOB_REWRITE_FILE_NAME,
             WORKER_JOB_UPDATE_JOURNAL_FILE_NAME,
@@ -1955,12 +1955,14 @@ impl ServerOperationalWorkerJobStore {
     }
 
     fn recover_exclusive_state(&self) -> StoreResult<()> {
-        self.require_no_pending_land_journal()?;
+        self.require_no_pending_finish_journal()?;
         self.recover_job_replacement()
     }
 
-    fn require_no_pending_land_journal(&self) -> StoreResult<()> {
-        let path = self.authority_root.join(LAND_PUBLICATION_JOURNAL_FILE_NAME);
+    fn require_no_pending_finish_journal(&self) -> StoreResult<()> {
+        let path = self
+            .authority_root
+            .join(FINISH_PUBLICATION_JOURNAL_FILE_NAME);
         if path.exists() {
             reject_symlink_or_hardlink_if_present(&path)?;
             return Err(BinaryDbError::retryable_busy(
@@ -2413,7 +2415,7 @@ mod tests {
     #[derive(Debug, Default)]
     struct TestDomainAuthority {
         patchsets: BTreeSet<u32>,
-        snapshots: BTreeSet<u32>,
+        commits: BTreeSet<u32>,
     }
 
     impl WorkerJobDomainAuthority for TestDomainAuthority {
@@ -2427,8 +2429,8 @@ mod tests {
             }
         }
 
-        fn validate_snapshot_index(&self, snapshot_index: u32) -> StoreResult<()> {
-            if self.snapshots.contains(&snapshot_index) {
+        fn validate_commit_index(&self, snapshot_index: u32) -> StoreResult<()> {
+            if self.commits.contains(&snapshot_index) {
                 Ok(())
             } else {
                 Err(invalid(format!(
@@ -2449,7 +2451,7 @@ mod tests {
             Ok(())
         }
 
-        fn validate_snapshot_index(&self, _snapshot_index: u32) -> StoreResult<()> {
+        fn validate_commit_index(&self, _snapshot_index: u32) -> StoreResult<()> {
             self.validation_count.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
@@ -2461,7 +2463,7 @@ mod tests {
             repository_index,
             Arc::new(TestDomainAuthority {
                 patchsets: [2, 4].into_iter().collect(),
-                snapshots: [7, 9].into_iter().collect(),
+                commits: [7, 9].into_iter().collect(),
             }),
         )
     }

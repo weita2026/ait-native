@@ -551,7 +551,7 @@ fn convert_with_disposition(
             }
         }
     }
-    let mut lands = Vec::new();
+    let mut finishes = Vec::new();
     let mut land_task_rows = Vec::new();
     let mut land_old_change_rows = Vec::new();
     let mut land_change_rows = Vec::new();
@@ -620,7 +620,7 @@ fn convert_with_disposition(
             set_u32(&mut raw, 16, 0);
         }
         WorkflowBinaryV0Codec::decode_land_prefix(&raw).map_err(|error| error.to_string())?;
-        lands.push(raw);
+        finishes.push(raw);
     }
     for (task, rows) in &successful {
         if rows.len() > 1 {
@@ -638,7 +638,7 @@ fn convert_with_disposition(
     if missing_receipts != disposition.retained_terminal_task_indices {
         conflicts.push(format!("Completed/no-live-receipt Tasks {missing_receipts:?} differ from exact admitted historical terminal membership"));
     }
-    history::validate_land_disposition(source, disposition, &history)?;
+    history::validate_finish_disposition(source, disposition, &history)?;
     if !conflicts.is_empty() {
         return Err(format!(
             "UNRESOLVED_HISTORICAL_DISPOSITION: {}",
@@ -754,7 +754,7 @@ fn convert_with_disposition(
     files.insert("change.bin".into(), record_file(2, &changes));
     files.insert("change_payload.bin".into(), title_payload);
     files.insert("patchset.bin".into(), record_file(2, &patchsets));
-    files.insert("land.bin".into(), record_file(2, &lands));
+    files.insert("land.bin".into(), record_file(2, &finishes));
     files.insert("snapshot_link.bin".into(), record_file(2, &links));
     files.remove("snapshot_link_payload.bin");
     files.insert(

@@ -2,8 +2,6 @@
 mod environment_contract;
 #[path = "foundation_admin_cache_direct_tests.rs"]
 mod foundation_admin_cache_direct_tests;
-#[path = "foundation_auth_admin_runtime_inventory_direct_tests.rs"]
-mod foundation_auth_admin_runtime_inventory_direct_tests;
 #[path = "foundation_binary_body_route_contract_direct_tests.rs"]
 mod foundation_binary_body_route_contract_direct_tests;
 #[path = "foundation_ci_command_bundle_direct_tests.rs"]
@@ -48,10 +46,6 @@ mod foundation_route_payload_contract_direct_tests;
 mod foundation_scheduler_direct_tests;
 #[path = "foundation_server_auth_policy_direct_tests.rs"]
 mod foundation_server_auth_policy_direct_tests;
-#[path = "foundation_server_context_direct_tests.rs"]
-mod foundation_server_context_direct_tests;
-#[path = "foundation_shared_runtime_policy_direct_tests.rs"]
-mod foundation_shared_runtime_policy_direct_tests;
 #[path = "foundation_test_shard_direct_tests.rs"]
 mod foundation_test_shard_direct_tests;
 #[path = "foundation_test_shard_runner_direct_tests.rs"]

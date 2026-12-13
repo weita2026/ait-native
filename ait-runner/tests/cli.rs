@@ -13,7 +13,7 @@ fn package_declares_the_owner_selected_apache_license() {
     let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let notice = fs::read_to_string(repo_root.join("NOTICE")).expect("NOTICE");
     assert!(notice.contains("ait-runner"));
-    assert!(notice.contains("`ait-core` Snapshot selected by `ait-external.lock`"));
+    assert!(notice.contains("`ait-core` commit selected by `ait-external.lock`"));
     assert_eq!(
         notice
             .matches("----- BEGIN GENERATED THIRD-PARTY NOTICES -----")
@@ -176,6 +176,50 @@ fn execute_rejects_shell_text_before_creating_attempt() {
 }
 
 #[test]
+fn execute_remote_commit_without_a_source_provider_reports_the_commit_requirement() {
+    let source = tempfile::tempdir().expect("source");
+    let attempts = tempfile::tempdir().expect("attempts");
+    let request_file = source.path().join("request.json");
+    let request = json!({
+        "contract": "ait.runner.native-job.v3",
+        "source": {
+            "kind": "remote_snapshot",
+            "repository_index": 4,
+            "repository_name": "fixture",
+            "snapshot_id": "SNP-000000000001"
+        },
+        "command": {"argv": ["./ci/run", "patchset"]}
+    });
+    fs::write(&request_file, request.to_string()).expect("write request");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ait-runner"))
+        .env_remove("AIT_RUNNER_ISOLATION_PROFILE")
+        .arg("execute")
+        .arg("--source-root")
+        .arg(source.path())
+        .arg("--attempt-root")
+        .arg(attempts.path())
+        .arg("--request")
+        .arg(&request_file)
+        .output()
+        .expect("execute CLI");
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let error: JsonValue = serde_json::from_slice(&output.stderr).expect("error JSON");
+    assert_eq!(error["contract"], "ait.runner.error.v1");
+    assert_eq!(
+        error["error"],
+        "invalid native job request: remote commit execution requires an ait-server source provider"
+    );
+    assert_eq!(
+        fs::read_dir(attempts.path())
+            .expect("attempt parent")
+            .count(),
+        0
+    );
+}
+
+#[test]
 fn removed_configuration_environment_cannot_supply_required_cli_arguments() {
     let doctor = Command::new(env!("CARGO_BIN_EXE_ait-runner"))
         .arg("doctor")
@@ -192,6 +236,51 @@ fn removed_configuration_environment_cannot_supply_required_cli_arguments() {
         .expect("run serve argument validation");
     assert!(!serve.status.success());
     assert!(String::from_utf8_lossy(&serve.stderr).contains("--worker-id"));
+}
+
+#[test]
+fn serve_rejects_the_repository_filter_during_argument_parsing() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let attempt_root = temp.path().join("attempts");
+
+    for once in [None, Some("--once")] {
+        let output = Command::new(env!("CARGO_BIN_EXE_ait-runner"))
+            .args([
+                "serve",
+                "--server",
+                "http://127.0.0.1:1",
+                "--worker-id",
+                "fixture-worker",
+            ])
+            .args(once)
+            .args(["--repository-index", "4", "--attempt-root"])
+            .arg(&attempt_root)
+            .output()
+            .expect("parse serve arguments");
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("unexpected argument '--repository-index'")
+        );
+        assert!(!attempt_root.exists());
+    }
+}
+
+#[test]
+fn run_job_requires_both_parts_of_its_numeric_identity() {
+    for (provided, missing) in [
+        ("--repository-index", "--worker-job-index"),
+        ("--worker-job-index", "--repository-index"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_ait-runner"))
+            .args(["run-job", "--server", "http://127.0.0.1:1", provided, "4"])
+            .output()
+            .expect("parse run-job arguments");
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(missing));
+    }
 }
 
 #[test]

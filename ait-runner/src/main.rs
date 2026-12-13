@@ -52,14 +52,12 @@ enum Command {
         #[arg(long)]
         attempt_root: Option<PathBuf>,
     },
-    /// Poll for compatible native jobs, maintain their lease, and deliver results.
+    /// Poll for eligible native jobs within the Server's authorized repository scope.
     Serve {
         #[arg(long)]
         server: String,
         #[arg(long)]
         worker_id: String,
-        #[arg(long = "repository-index")]
-        repository_indexes: Vec<u32>,
         #[arg(long)]
         once: bool,
         #[arg(long, default_value_t = 1_000)]
@@ -99,7 +97,7 @@ fn run(cli: Cli) -> Result<JsonValue, RunnerError> {
         } => {
             let bytes = read_request(&request)?;
             let request = NativeJobRequest::parse_bounded(&bytes)?;
-            let executor = executor(source_root, attempt_root);
+            let executor = executor(source_root, attempt_root)?;
             serde_json::to_value(executor.execute(&request)?).map_err(|error| {
                 RunnerError::Process(format!("could not encode native result: {error}"))
             })
@@ -111,7 +109,8 @@ fn run(cli: Cli) -> Result<JsonValue, RunnerError> {
             source_root,
             attempt_root,
         } => {
-            let executor = executor(source_root, attempt_root);
+            let executor = executor(source_root, attempt_root)?;
+            executor.check_server(&server)?;
             server_client(&server)?.run_job(
                 &executor,
                 &RunJobOptions {
@@ -125,19 +124,19 @@ fn run(cli: Cli) -> Result<JsonValue, RunnerError> {
         Command::Serve {
             server,
             worker_id,
-            repository_indexes,
             once,
             poll_interval_ms,
             heartbeat_interval_ms,
             source_root,
             attempt_root,
         } => {
-            let executor = executor(source_root, attempt_root);
+            let executor = executor(source_root, attempt_root)?;
+            executor.check_server(&server)?;
             server_client(&server)?.serve(
                 &executor,
                 &ServeOptions {
                     worker_id,
-                    repository_indexes: normalize_repository_indexes(repository_indexes),
+                    repository_indexes: Vec::new(),
                     once,
                     poll_interval: Duration::from_millis(poll_interval_ms),
                     heartbeat_interval: Duration::from_millis(heartbeat_interval_ms),
@@ -147,16 +146,6 @@ fn run(cli: Cli) -> Result<JsonValue, RunnerError> {
     }
 }
 
-fn normalize_repository_indexes(indexes: Vec<u32>) -> Vec<RepositoryIndex> {
-    let mut indexes = indexes
-        .into_iter()
-        .map(RepositoryIndex::new)
-        .collect::<Vec<_>>();
-    indexes.sort_unstable();
-    indexes.dedup();
-    indexes
-}
-
 fn server_client(server: &str) -> Result<ServerClient, RunnerError> {
     let token = std::env::var(ait_runner::environment_contract::names::AIT_SERVER_TOKEN)
         .ok()
@@ -164,8 +153,11 @@ fn server_client(server: &str) -> Result<ServerClient, RunnerError> {
     ServerClient::new(server, token)
 }
 
-fn executor(source_root: PathBuf, attempt_root: Option<PathBuf>) -> NativeExecutor {
-    NativeExecutor::new(ExecutorConfig {
+fn executor(
+    source_root: PathBuf,
+    attempt_root: Option<PathBuf>,
+) -> Result<NativeExecutor, RunnerError> {
+    NativeExecutor::from_environment(ExecutorConfig {
         source_root,
         attempt_root: attempt_root.unwrap_or_else(default_attempt_root),
     })

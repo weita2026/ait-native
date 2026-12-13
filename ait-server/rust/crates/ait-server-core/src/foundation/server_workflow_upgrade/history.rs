@@ -43,9 +43,9 @@ pub(super) fn derive_proven_disposition(
     let history = validate_source_history(source, &disposition)?;
     let changes = records(source, "change.bin", 68)?;
     let patchsets = records(source, "patchset.bin", 65)?;
-    let lands = records(source, "land.bin", 48)?;
+    let finishes = records(source, "land.bin", 48)?;
     let mut actual = BTreeSet::new();
-    for (index, row) in lands.iter().enumerate() {
+    for (index, row) in finishes.iter().enumerate() {
         if row[0] & (LAND_TOMBSTONE | LAND_STATUS_MASK) != LAND_STATUS_SUCCEEDED {
             continue;
         }
@@ -64,7 +64,7 @@ pub(super) fn derive_proven_disposition(
             actual.insert(u32_at(change, 16));
         }
     }
-    validate_land_disposition(source, &disposition, &history)?;
+    validate_finish_disposition(source, &disposition, &history)?;
     for (index, task) in records(source, "task.bin", 60)?.iter().enumerate() {
         if task[0] & TASK_META_COMPLETED != 0 && !actual.contains(&(index as u32)) {
             disposition
@@ -82,9 +82,9 @@ pub(super) fn derive_approved_disposition(
 ) -> Result<WorkflowHistoricalDisposition, String> {
     let mut disposition = derive_proven_disposition(source)?;
     let changes = records(source, "change.bin", 68)?;
-    let lands = records(source, "land.bin", 48)?;
+    let finishes = records(source, "land.bin", 48)?;
     let mut actual = BTreeMap::<u32, Vec<usize>>::new();
-    for (index, row) in lands.iter().enumerate() {
+    for (index, row) in finishes.iter().enumerate() {
         if row[0] & (LAND_TOMBSTONE | LAND_STATUS_MASK) == LAND_STATUS_SUCCEEDED
             && !disposition
                 .retired_pseudo_land_indices
@@ -100,8 +100,8 @@ pub(super) fn derive_approved_disposition(
         if rows.len() <= 1 {
             continue;
         }
-        let first = &lands[rows[0]];
-        let later = &lands[rows[1]];
+        let first = &finishes[rows[0]];
+        let later = &finishes[rows[1]];
         if rows.len() != 2
             || first[0] != later[0]
             || first[2..12] != later[2..12]
@@ -235,14 +235,14 @@ fn task_id(value: &Value, task: u32) -> Result<String, String> {
 }
 
 struct SourceContent {
-    snapshots: Vec<ServerBinarySnapshotRecord>,
+    commits: Vec<ServerBinarySnapshotRecord>,
     parents: Vec<Vec<u32>>,
     links: BTreeMap<u32, Vec<Vec<u8>>>,
 }
 
 impl SourceContent {
     fn load(source: &Files) -> Result<Self, String> {
-        let snapshots = records(source, "snapshot.bin", 88)?
+        let commits = records(source, "snapshot.bin", 88)?
             .iter()
             .map(|raw| {
                 ServerBinarySnapshotCodec::<1>::decode_record(raw).map_err(|e| e.to_string())
@@ -252,8 +252,8 @@ impl SourceContent {
         for raw in records(source, "snapshot_parent_edge.bin", 12)? {
             let e = ServerBinarySnapshotParentEdgeCodec::<1>::decode_record(&raw)
                 .map_err(|e| e.to_string())?;
-            if e.child_snapshot_index as usize >= snapshots.len()
-                || e.parent_snapshot_index as usize >= snapshots.len()
+            if e.child_snapshot_index as usize >= commits.len()
+                || e.parent_snapshot_index as usize >= commits.len()
             {
                 return Err("Legacy history Snapshot parent is out of range".into());
             }
@@ -262,8 +262,8 @@ impl SourceContent {
                 .or_default()
                 .push((e.parent_ordinal, e.parent_snapshot_index));
         }
-        let mut parents = Vec::with_capacity(snapshots.len());
-        for (index, row) in snapshots.iter().enumerate() {
+        let mut parents = Vec::with_capacity(commits.len());
+        for (index, row) in commits.iter().enumerate() {
             let mut ordered = edges.remove(&(index as u32)).unwrap_or_default();
             ordered.sort_unstable();
             let linked = if row.has_parent_edges_authority() {
@@ -285,7 +285,7 @@ impl SourceContent {
                     .collect()
             };
             if linked.first().copied() != row.parent_snapshot_index_plus1.checked_sub(1)
-                || linked.iter().any(|&p| p as usize >= snapshots.len())
+                || linked.iter().any(|&p| p as usize >= commits.len())
                 || row.is_remote_head_history_boundary() && !linked.is_empty()
             {
                 return Err("Legacy history Snapshot parent authority disagrees".into());
@@ -297,7 +297,7 @@ impl SourceContent {
             links.entry(u32_at(&row, 20)).or_default().push(row);
         }
         Ok(Self {
-            snapshots,
+            commits,
             parents,
             links,
         })
@@ -305,7 +305,7 @@ impl SourceContent {
 
     fn snapshot(&self, index: u32) -> Result<&ServerBinarySnapshotRecord, String> {
         let row = self
-            .snapshots
+            .commits
             .get(index as usize)
             .ok_or("Legacy history Snapshot is out of range")?;
         if row.is_tombstone() {
@@ -314,7 +314,7 @@ impl SourceContent {
         Ok(row)
     }
 
-    fn snapshot_id(&self, index: u32) -> Result<String, String> {
+    fn commit_id(&self, index: u32) -> Result<String, String> {
         Ok(format!(
             "SNP-{:012X}",
             self.snapshot(index)?.snapshot_hash48
@@ -365,7 +365,7 @@ fn validate_links(
         return Err("Legacy history Snapshot range is empty".into());
     }
     for &snapshot in &wanted {
-        let snapshot_id = content.snapshot_id(snapshot)?;
+        let commit_id = content.commit_id(snapshot)?;
         // A historical association is scoped to this receipt's exact owner.
         // Other Tasks may quote the same immutable content; this check grants
         // no current capture, correction or finish authority.
@@ -377,10 +377,10 @@ fn validate_links(
             .filter(|row| u32_at(row, 12) == task && u32_at(row, 16) == change + 1);
         let link = rows.next()
             .ok_or_else(|| format!(
-                "Legacy history Snapshot Link is missing: Task index {task}, Change index {change}, {snapshot_id}",
+                "Legacy history Snapshot Link is missing: Task index {task}, Change index {change}, {commit_id}",
             ))?;
         if rows.next().is_some() {
-            return Err(format!("Legacy history has duplicate matching Snapshot Links: Task index {task}, Change index {change}, {snapshot_id}"));
+            return Err(format!("Legacy history has duplicate matching Snapshot Links: Task index {task}, Change index {change}, {commit_id}"));
         }
         if link[0] & SNAPSHOT_LINK_TOMBSTONE != 0
             || u32_at(link, 12) != task
@@ -504,21 +504,21 @@ pub(super) fn validate_source_history(
             .checked_sub(1)
             .and_then(|i| lines.get(i as usize))
             .ok_or("Legacy receipt target Line is missing")?;
-        let line_name = std::str::from_utf8(payload(
+        let branch_name = std::str::from_utf8(payload(
             source,
             "line_name_payload.bin",
             u64_at(line, 4),
             u16_at(line, 2) as usize,
         )?)
         .map_err(|e| e.to_string())?;
-        if text(v, "pre_land_target_snapshot_id")? != content.snapshot_id(u32_at(p, 16))?
-            || text(v, "landed_snapshot_id")? != content.snapshot_id(u32_at(p, 20))?
+        if text(v, "pre_land_target_snapshot_id")? != content.commit_id(u32_at(p, 16))?
+            || text(v, "landed_snapshot_id")? != content.commit_id(u32_at(p, 20))?
             || u64_at(p, 24) == 0
             || v["landed_at_s"].as_u64() != Some(u64_at(p, 24))
             || u32_at(p, 40) != 0
             || u16_at(p, 44) != 0
             || u16_at(p, 46) != 0
-            || text(v, "target_line")? != line_name
+            || text(v, "target_line")? != branch_name
             || text(v, "local_change_ref")?
                 != format!(
                     "{}/{}",
@@ -559,8 +559,8 @@ pub(super) fn validate_source_history(
                     changes[change as usize][4] + 1,
                     p[1] + 1
                 )
-            || text(v, "base_snapshot_id")? != content.snapshot_id(u32_at(p, 16))?
-            || text(v, "revision_snapshot_id")? != content.snapshot_id(u32_at(p, 20))?
+            || text(v, "base_snapshot_id")? != content.commit_id(u32_at(p, 16))?
+            || text(v, "revision_snapshot_id")? != content.commit_id(u32_at(p, 20))?
         {
             return Err("Legacy aggregate source owner/candidate differs".into());
         }
@@ -677,7 +677,7 @@ pub(super) fn validate_source_history(
                 let snapshot = expected
                     .iter()
                     .copied()
-                    .find(|&i| content.snapshot_id(i).as_deref() == Ok(id))
+                    .find(|&i| content.commit_id(i).as_deref() == Ok(id))
                     .ok_or("Legacy correction names an unexpected Snapshot")?;
                 if !named_ids.insert(snapshot)
                     || value["created_at_s"].as_u64()
@@ -694,12 +694,12 @@ pub(super) fn validate_source_history(
     Ok(SourceHistory { local })
 }
 
-pub(super) fn validate_land_disposition(
+pub(super) fn validate_finish_disposition(
     source: &Files,
     disposition: &WorkflowHistoricalDisposition,
     history: &SourceHistory,
 ) -> Result<(), String> {
-    let lands = records(source, "land.bin", 48)?;
+    let finishes = records(source, "land.bin", 48)?;
     let ps = records(source, "patchset.bin", 65)?;
     if !disposition
         .retired_pseudo_land_indices
@@ -712,7 +712,7 @@ pub(super) fn validate_land_disposition(
         .iter()
         .chain(&disposition.retired_duplicate_land_indices)
     {
-        let row = lands
+        let row = finishes
             .get(index as usize)
             .ok_or("Historical Land decision is out of range")?;
         if row[0] & (LAND_TOMBSTONE | LAND_STATUS_MASK) != LAND_STATUS_SUCCEEDED {
@@ -753,7 +753,7 @@ pub(super) fn validate_land_disposition(
             if history.local.contains_key(&patch) {
                 return Err("Pseudo-success is not a real duplicate receipt".into());
             }
-            let kept = lands.iter().enumerate().any(|(other, r)| {
+            let kept = finishes.iter().enumerate().any(|(other, r)| {
                 other != index as usize
                     && !disposition
                         .retired_duplicate_land_indices

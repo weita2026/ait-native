@@ -3,7 +3,7 @@ Copyright (c) 2026 Weita and contributors.
 
 Except for separately identified third-party material, `ait-runner` is
 licensed under Apache-2.0. It incorporates Apache-2.0 source from the
-`ait-core` Snapshot selected by `ait-external.lock`; that source remains under
+`ait-core` commit selected by `ait-external.lock`; that source remains under
 its own notices and terms.
 
 The generated section below inventories the complete locked third-party Cargo

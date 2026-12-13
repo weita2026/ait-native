@@ -8,7 +8,7 @@ use crate::primitives::workflow::local_completion::{
     workflow_history_prepare_entries, workflow_history_remote_is_prepared,
     workflow_staged_history_prepare_request, workflow_validate_history_publication_response,
 };
-use crate::primitives::worktree::create_local_line_with_line_store;
+use crate::primitives::worktree::create_local_branch_with_branch_store;
 
 #[test]
 fn workflow_task_input_uses_recorded_cross_ordinal_publication_without_writes() {
@@ -166,7 +166,7 @@ fn completed_task_promotes_multiple_revisions_as_one_receipt() {
         bind_fixture_snapshot(&repo, &task_id, Some(&child), &revision).unwrap();
         previous = revision;
     }
-    set_local_line_head(&repo, "main", Some(&base)).unwrap();
+    set_local_branch_head(&repo, "main", Some(&base)).unwrap();
     task_store
         .finish_local_task(
             &task_id,
@@ -254,7 +254,7 @@ fn patchset_head_relation_preserves_snapshot_direction() {
 }
 
 #[test]
-fn workflow_local_land_sync_remote_info_accepts_line_and_change_remote_traits() {
+fn workflow_local_finish_sync_remote_info_accepts_line_and_change_remote_traits() {
     let mut line_remote = FakeLineRemote {
         lines: BTreeMap::from([(
             "main".to_string(),
@@ -283,7 +283,7 @@ fn workflow_local_land_sync_remote_info_accepts_line_and_change_remote_traits() 
     });
     let result = land_result.get("result").expect("land result object");
 
-    let landed_snapshot_id = workflow_local_land_landed_snapshot_id_with_task_remote(
+    let landed_commit_id = workflow_local_finish_finished_commit_id_with_task_remote(
         &mut line_remote,
         "fixture-ait",
         "main",
@@ -292,10 +292,10 @@ fn workflow_local_land_sync_remote_info_accepts_line_and_change_remote_traits() 
         None,
     );
     let task_id =
-        workflow_local_land_task_id_with_task_remote(&mut change_remote, "fixture-ait", "RCC-1")
+        workflow_local_finish_task_id_with_task_remote(&mut change_remote, "fixture-ait", "RCC-1")
             .expect("remote task id");
 
-    assert_eq!(landed_snapshot_id.as_deref(), Some("SNP-LANDED"));
+    assert_eq!(landed_commit_id.as_deref(), Some("SNP-LANDED"));
     assert_eq!(task_id, "RCT-1");
 }
 
@@ -333,17 +333,17 @@ fn workflow_attach_local_land_sync_accepts_change_and_line_remote_traits() {
         false,
     )
     .expect("create landed snapshot");
-    let landed_snapshot_id =
+    let landed_commit_id =
         required_string_field(&landed_snapshot, "snapshot_id").expect("landed snapshot id");
     let repo = RepoRuntime::discover_from_path(repo_root).expect("repo runtime");
-    set_local_line_head(&repo, "main", Some(&base_snapshot_id)).expect("reset local main");
+    set_local_branch_head(&repo, "main", Some(&base_snapshot_id)).expect("reset local main");
     fs::write(repo_root.join("src.txt"), "base").expect("restore clean base");
     let mut remote = FakeWorkflowReadRemote {
         lines: BTreeMap::from([(
             "main".to_string(),
             json!({
                 "line_name": "main",
-                "head_snapshot_id": landed_snapshot_id
+                "head_snapshot_id": landed_commit_id
             }),
         )]),
         changes: BTreeMap::from([(
@@ -362,7 +362,7 @@ fn workflow_attach_local_land_sync_accepts_change_and_line_remote_traits() {
         }
     });
 
-    let payload = workflow_attach_local_land_sync_with_task_remote(
+    let payload = workflow_attach_local_finish_sync_with_task_remote(
         &repo,
         &mut remote,
         "fixture-ait",
@@ -373,15 +373,15 @@ fn workflow_attach_local_land_sync_accepts_change_and_line_remote_traits() {
     .expect("attach local land sync");
 
     assert_eq!(
-        local_line_head_snapshot_id(&repo, "main")
+        local_branch_head_commit_id(&repo, "main")
             .expect("main head")
             .as_deref(),
-        Some(landed_snapshot_id.as_str())
+        Some(landed_commit_id.as_str())
     );
     assert_eq!(payload["local_sync"]["status"], json!("synced"));
     assert_eq!(
         payload["local_sync"]["landed_snapshot_id"],
-        json!(landed_snapshot_id)
+        json!(landed_commit_id)
     );
     assert_eq!(
         payload["bound_worktree_cleanup"]["reason"],
@@ -398,7 +398,7 @@ fn workflow_attach_local_land_sync_accepts_change_and_line_remote_traits() {
 }
 
 #[test]
-fn workflow_land_submit_action_accepts_change_line_and_closeout_remote_traits() {
+fn workflow_task_finish_submit_action_accepts_change_line_and_closeout_remote_traits() {
     let repo_tmp = tempdir().expect("repo tempdir");
     let repo_root = repo_tmp.path();
     init_repo(&InitRequest {
@@ -431,10 +431,10 @@ fn workflow_land_submit_action_accepts_change_line_and_closeout_remote_traits() 
         false,
     )
     .expect("create landed snapshot");
-    let landed_snapshot_id =
+    let landed_commit_id =
         required_string_field(&landed_snapshot, "snapshot_id").expect("landed snapshot id");
     let repo = RepoRuntime::discover_from_path(repo_root).expect("repo runtime");
-    set_local_line_head(&repo, "main", Some(&base_snapshot_id)).expect("reset local main");
+    set_local_branch_head(&repo, "main", Some(&base_snapshot_id)).expect("reset local main");
     // Exercise a valid clean fast-forward; dirty workspace refusal is
     // covered independently by the atomic synchronization controls.
     fs::write(repo_root.join("src.txt"), "base").expect("restore clean base");
@@ -443,7 +443,7 @@ fn workflow_land_submit_action_accepts_change_line_and_closeout_remote_traits() 
             "main".to_string(),
             json!({
                 "line_name": "main",
-                "head_snapshot_id": landed_snapshot_id
+                "head_snapshot_id": landed_commit_id
             }),
         )]),
         changes: BTreeMap::from([(
@@ -458,7 +458,7 @@ fn workflow_land_submit_action_accepts_change_line_and_closeout_remote_traits() 
     let patchset = json!({
         "patchset_id": "RCP-LAND-1",
         "change_id": "RCC-LAND",
-        "revision_snapshot_id": landed_snapshot_id,
+        "revision_snapshot_id": landed_commit_id,
     });
     let mut closeout_remote = FakeWorkflowCloseoutRemote {
         patchsets: BTreeMap::from([("RCP-LAND-1".to_string(), patchset.clone())]),
@@ -466,7 +466,7 @@ fn workflow_land_submit_action_accepts_change_line_and_closeout_remote_traits() 
     };
     let mut guard_seen = Vec::new();
 
-    let payload = workflow_land_submit_action_with_task_and_closeout_remotes(
+    let payload = workflow_task_finish_submit_action_with_task_and_closeout_remotes(
         &repo,
         &mut task_remote,
         &mut closeout_remote,
@@ -485,10 +485,10 @@ fn workflow_land_submit_action_accepts_change_line_and_closeout_remote_traits() 
     .expect("submit land and attach local sync through trait remotes");
 
     assert_eq!(
-        local_line_head_snapshot_id(&repo, "main")
+        local_branch_head_commit_id(&repo, "main")
             .expect("main head")
             .as_deref(),
-        Some(landed_snapshot_id.as_str())
+        Some(landed_commit_id.as_str())
     );
     assert_eq!(
         guard_seen,
@@ -503,7 +503,7 @@ fn workflow_land_submit_action_accepts_change_line_and_closeout_remote_traits() 
     assert_eq!(payload["result"]["local_sync"]["status"], json!("synced"));
     assert_eq!(
         payload["result"]["local_sync"]["landed_snapshot_id"],
-        json!(landed_snapshot_id)
+        json!(landed_commit_id)
     );
     assert_eq!(
         task_remote.change_requests,
@@ -514,7 +514,7 @@ fn workflow_land_submit_action_accepts_change_line_and_closeout_remote_traits() 
     );
 }
 
-fn completed_local_entry(change_id: &str, landed_snapshot_id: &str) -> JsonValue {
+fn completed_local_entry(change_id: &str, landed_commit_id: &str) -> JsonValue {
     json!({
         "status": "ready",
         "task_id": "LCT-FINAL",
@@ -538,14 +538,14 @@ fn completed_local_entry(change_id: &str, landed_snapshot_id: &str) -> JsonValue
                 "status": "landed",
                 "publication_state": "local_draft",
                 "base_line": "main",
-                "landed_snapshot_id": landed_snapshot_id,
+                "landed_snapshot_id": landed_commit_id,
             },
         },
     })
 }
 
-fn published_completed_local_entry(change_id: &str, landed_snapshot_id: &str) -> JsonValue {
-    let mut entry = completed_local_entry(change_id, landed_snapshot_id);
+fn published_completed_local_entry(change_id: &str, landed_commit_id: &str) -> JsonValue {
+    let mut entry = completed_local_entry(change_id, landed_commit_id);
     entry["state"]["task"]["publication_state"] = json!("published");
     entry["state"]["task"]["published_task_id"] = json!("RCT-REMOTE");
     entry["state"]["change"]["publication_state"] = json!("published");
@@ -555,7 +555,7 @@ fn published_completed_local_entry(change_id: &str, landed_snapshot_id: &str) ->
 
 #[test]
 fn completed_local_finish_keeps_the_published_aggregate_patchset_authoritative() {
-    let candidate = workflow_final_snapshot_candidate_from_entry(
+    let candidate = workflow_final_commit_candidate_from_entry(
         &published_completed_local_entry("C-01", "SNP-N"),
         Some("SNP-N"),
         false,
@@ -580,7 +580,7 @@ fn completed_local_finish_keeps_the_published_aggregate_patchset_authoritative()
 
 #[test]
 fn unfinished_or_direct_remote_finish_retains_workspace_authoring_checks() {
-    let unpublished = workflow_final_snapshot_candidate_from_entry(
+    let unpublished = workflow_final_commit_candidate_from_entry(
         &completed_local_entry("C-01", "SNP-N"),
         Some("SNP-N"),
         false,
@@ -601,7 +601,7 @@ fn unfinished_or_direct_remote_finish_retains_workspace_authoring_checks() {
 
 #[test]
 fn final_snapshot_promotion_aggregates_remote_head_to_latest_local_head() {
-    let candidate = workflow_final_snapshot_candidate_from_entry(
+    let candidate = workflow_final_commit_candidate_from_entry(
         &completed_local_entry("LCC-FINAL", "SNP-N"),
         Some("SNP-N"),
         false,
@@ -623,7 +623,7 @@ fn final_snapshot_promotion_aggregates_remote_head_to_latest_local_head() {
 
 #[test]
 fn final_snapshot_promotion_null_remote_selects_exact_pre_land_base() {
-    let candidate = workflow_final_snapshot_candidate_from_entry(
+    let candidate = workflow_final_commit_candidate_from_entry(
         &completed_local_entry("LCC-FINAL", "SNP-N"),
         Some("SNP-N"),
         false,
@@ -645,7 +645,7 @@ fn final_snapshot_promotion_null_remote_selects_exact_pre_land_base() {
 
 #[test]
 fn final_snapshot_promotion_null_remote_rejects_final_snapshot_as_base() {
-    let error = workflow_final_snapshot_candidate_from_entry(
+    let error = workflow_final_commit_candidate_from_entry(
         &completed_local_entry("LCC-FINAL", "SNP-N"),
         Some("SNP-N"),
         false,
@@ -661,7 +661,7 @@ fn final_snapshot_promotion_null_remote_rejects_final_snapshot_as_base() {
 
 #[test]
 fn final_snapshot_promotion_preview_uses_an_exact_local_change_reference() {
-    let mut candidate = workflow_final_snapshot_candidate_from_entry(
+    let mut candidate = workflow_final_commit_candidate_from_entry(
         &completed_local_entry("C-01", "SNP-N"),
         Some("SNP-N"),
         false,
@@ -672,7 +672,7 @@ fn final_snapshot_promotion_preview_uses_an_exact_local_change_reference() {
     .expect("final snapshot candidate");
     candidate["remote_name"] = json!("origin");
 
-    let preview = workflow_final_snapshot_promotion_preview(&candidate)
+    let preview = workflow_final_commit_promotion_preview(&candidate)
         .expect("final snapshot promotion preview");
 
     assert_eq!(preview["change_id"], "C-01");
@@ -689,7 +689,7 @@ fn final_snapshot_promotion_preview_uses_an_exact_local_change_reference() {
 
 #[test]
 fn final_snapshot_promotion_rejects_an_older_completed_local_row() {
-    let error = workflow_final_snapshot_candidate_from_entry(
+    let error = workflow_final_commit_candidate_from_entry(
         &completed_local_entry("LCC-OLDER", "SNP-N-MINUS-ONE"),
         Some("SNP-N"),
         true,
@@ -705,7 +705,7 @@ fn final_snapshot_promotion_rejects_an_older_completed_local_row() {
 
 #[test]
 fn published_final_snapshot_promotion_resumes_from_a_proven_local_descendant() {
-    let candidate = workflow_final_snapshot_candidate_from_entry(
+    let candidate = workflow_final_commit_candidate_from_entry(
         &published_completed_local_entry("C-01", "SNP-PUBLISHED"),
         Some("SNP-NEWER-LOCAL"),
         true,
@@ -730,7 +730,7 @@ fn published_final_snapshot_promotion_resumes_from_a_proven_local_descendant() {
 
 #[test]
 fn published_final_snapshot_promotion_rejects_a_non_descendant_local_head() {
-    let error = workflow_final_snapshot_candidate_from_entry(
+    let error = workflow_final_commit_candidate_from_entry(
         &published_completed_local_entry("C-01", "SNP-PUBLISHED"),
         Some("SNP-DIVERGED-LOCAL"),
         false,
@@ -740,13 +740,13 @@ fn published_final_snapshot_promotion_rejects_a_non_descendant_local_head() {
     )
     .expect_err("published promotion must not resume from divergent local history");
 
-    assert!(error.contains("may resume only when Snapshot ancestry proves"));
+    assert!(error.contains("may resume only when Commit ancestry proves"));
     assert!(error.contains("SNP-DIVERGED-LOCAL"));
 }
 
 #[test]
 fn final_snapshot_promotion_rejects_remote_divergence_before_publish() {
-    let error = workflow_final_snapshot_candidate_from_entry(
+    let error = workflow_final_commit_candidate_from_entry(
         &completed_local_entry("LCC-FINAL", "SNP-N"),
         Some("SNP-N"),
         false,
@@ -762,7 +762,7 @@ fn final_snapshot_promotion_rejects_remote_divergence_before_publish() {
 
 #[test]
 fn same_head_promotion_rejects_unpublished_local_authority() {
-    let error = workflow_same_head_remote_land_authority(
+    let error = workflow_same_head_remote_finish_authority(
         &completed_local_entry("LCC-FINAL", "SNP-N"),
         None,
         "SNP-N",
@@ -774,7 +774,7 @@ fn same_head_promotion_rejects_unpublished_local_authority() {
 
 #[test]
 fn same_head_promotion_rejects_published_but_unlanded_remote_change() {
-    let error = workflow_same_head_remote_land_authority(
+    let error = workflow_same_head_remote_finish_authority(
         &published_completed_local_entry("LCC-FINAL", "SNP-N"),
         Some(&json!({
             "task_id":"RCT-REMOTE", "status":"active", "successful_land":null,
@@ -799,19 +799,19 @@ fn actual_remote_task_receipt_fixture(snapshot: &str) -> JsonValue {
 
 #[test]
 fn same_head_promotion_rejects_mismatched_remote_landed_snapshot() {
-    let error = workflow_same_head_remote_land_authority(
+    let error = workflow_same_head_remote_finish_authority(
         &published_completed_local_entry("LCC-FINAL", "SNP-N"),
         Some(&actual_remote_task_receipt_fixture("SNP-OTHER")),
         "SNP-N",
     )
     .expect_err("mismatched remote Land must not own a same-head target Line");
 
-    assert!(error.contains("does not own the exact applied target Snapshot"));
+    assert!(error.contains("does not own the exact applied target Commit"));
 }
 
 #[test]
 fn same_head_promotion_accepts_actual_task_receipt_independent_of_current_candidate() {
-    let authority = workflow_same_head_remote_land_authority(
+    let authority = workflow_same_head_remote_finish_authority(
         &published_completed_local_entry("LCC-FINAL", "SNP-N"),
         Some(&actual_remote_task_receipt_fixture("SNP-N")),
         "SNP-N",
@@ -943,7 +943,7 @@ fn history_promotion_uses_rebased_pre_land_target_as_remote_fork() {
     .expect("base snapshot");
     let base_snapshot_id = required_string_field(&base, "snapshot_id").unwrap();
     let repo = RepoRuntime::discover_from_path(temp.path()).expect("rebased history runtime");
-    create_local_line_with_line_store(
+    create_local_branch_with_branch_store(
         &repo.line_store().unwrap(),
         "feature/old-main",
         Some(&base_snapshot_id),
@@ -987,7 +987,7 @@ fn history_promotion_uses_rebased_pre_land_target_as_remote_fork() {
     .unwrap();
     let change_ref = required_string_field(&change, "change_ref").unwrap();
 
-    set_local_line_head(&repo, "main", Some(&base_snapshot_id)).expect("replace local main");
+    set_local_branch_head(&repo, "main", Some(&base_snapshot_id)).expect("replace local main");
     fs::write(temp.path().join("history.txt"), "replacement main")
         .expect("replacement main fixture");
     let replacement = create_local_snapshot(
@@ -999,8 +999,8 @@ fn history_promotion_uses_rebased_pre_land_target_as_remote_fork() {
     )
     .expect("replacement main snapshot");
     let replacement_snapshot_id = required_string_field(&replacement, "snapshot_id").unwrap();
-    let feature_line = task_feature_line_name(&task_id).unwrap();
-    create_local_line_with_line_store(
+    let feature_line = task_feature_branch_name(&task_id).unwrap();
+    create_local_branch_with_branch_store(
         &repo.line_store().unwrap(),
         &feature_line,
         Some(&replacement_snapshot_id),
@@ -1016,12 +1016,12 @@ fn history_promotion_uses_rebased_pre_land_target_as_remote_fork() {
         false,
     )
     .expect("rebased landed snapshot");
-    let landed_snapshot_id = required_string_field(&landed, "snapshot_id").unwrap();
+    let landed_commit_id = required_string_field(&landed, "snapshot_id").unwrap();
     finish_fixture_revision(
         &repo,
         &change_ref,
         "main",
-        &landed_snapshot_id,
+        &landed_commit_id,
         Some(&replacement_snapshot_id),
     )
     .unwrap();
@@ -1032,7 +1032,7 @@ fn history_promotion_uses_rebased_pre_land_target_as_remote_fork() {
         &change_ref,
         "main",
         &replacement_snapshot_id,
-        &landed_snapshot_id,
+        &landed_commit_id,
     )
     .expect("rebased history promotion");
     assert_eq!(entries.len(), 1);
@@ -1079,7 +1079,7 @@ fn history_promotion_rejects_unrelated_historical_and_pre_land_forks() {
     let base_snapshot_id = required_string_field(&base, "snapshot_id").unwrap();
     let repo = RepoRuntime::discover_from_path(temp.path()).unwrap();
     let branch_snapshot = |line: &str, value: &str| {
-        create_local_line_with_line_store(
+        create_local_branch_with_branch_store(
             &repo.line_store().unwrap(),
             line,
             Some(&base_snapshot_id),
@@ -1099,14 +1099,14 @@ fn history_promotion_rejects_unrelated_historical_and_pre_land_forks() {
     };
     let historical_fork = branch_snapshot("feature/historical", "historical fork");
     let pre_land_target = branch_snapshot("feature/pre-land", "unrelated pre-land");
-    let landed_snapshot_id = branch_snapshot("feature/landed", "unrelated landed");
+    let landed_commit_id = branch_snapshot("feature/landed", "unrelated landed");
     let error =
-        crate::primitives::workflow::local_completion::workflow_history_promotion_fork_snapshot_id(
+        crate::primitives::workflow::local_completion::workflow_history_promotion_fork_commit_id(
             &repo,
             "LT-0001/C-01",
             &historical_fork,
             &pre_land_target,
-            &landed_snapshot_id,
+            &landed_commit_id,
         )
         .unwrap_err();
     assert!(error.contains("descends from neither"), "{error}");
@@ -1201,12 +1201,12 @@ fn history_promotion_adopts_unowned_direct_boundary_snapshot() {
         false,
     )
     .unwrap();
-    let landed_snapshot_id = required_string_field(&landed, "snapshot_id").unwrap();
+    let landed_commit_id = required_string_field(&landed, "snapshot_id").unwrap();
     finish_fixture_revision(
         &repo,
         &change_ref,
         "main",
-        &landed_snapshot_id,
+        &landed_commit_id,
         Some(&orphan_snapshot_id),
     )
     .unwrap();
@@ -1217,7 +1217,7 @@ fn history_promotion_adopts_unowned_direct_boundary_snapshot() {
         &change_ref,
         "main",
         &base_snapshot_id,
-        &landed_snapshot_id,
+        &landed_commit_id,
     )
     .expect("adopted history");
 
@@ -1238,7 +1238,7 @@ fn history_promotion_adopts_unowned_direct_boundary_snapshot() {
         .filter_map(|row| row["snapshot_id"].as_str())
         .collect();
     assert!(chain.contains(&orphan_snapshot_id.as_str()));
-    assert!(chain.contains(&landed_snapshot_id.as_str()));
+    assert!(chain.contains(&landed_commit_id.as_str()));
     assert_eq!(
         entries.first().unwrap()["adopted_boundary_snapshot_ids"],
         json!([])
@@ -1407,8 +1407,8 @@ fn history_promotion_recovers_empty_boundary_from_all_task_owned_snapshots() {
     )
     .unwrap();
     let change_ref = required_string_field(&change, "change_ref").unwrap();
-    let feature_line = task_feature_line_name(&task_id).unwrap();
-    create_local_line_with_line_store(
+    let feature_line = task_feature_branch_name(&task_id).unwrap();
+    create_local_branch_with_branch_store(
         &repo.line_store().unwrap(),
         &feature_line,
         Some(&base_snapshot_id),
@@ -1441,12 +1441,12 @@ fn history_promotion_recovers_empty_boundary_from_all_task_owned_snapshots() {
         false,
     )
     .expect("second Task snapshot");
-    let landed_snapshot_id = required_string_field(&landed, "snapshot_id").unwrap();
+    let landed_commit_id = required_string_field(&landed, "snapshot_id").unwrap();
     finish_fixture_revision(
         &repo,
         &change_ref,
         "main",
-        &landed_snapshot_id,
+        &landed_commit_id,
         Some(&base_snapshot_id),
     )
     .unwrap();
@@ -1463,7 +1463,7 @@ fn history_promotion_recovers_empty_boundary_from_all_task_owned_snapshots() {
         &change_ref,
         "main",
         &base_snapshot_id,
-        &landed_snapshot_id,
+        &landed_commit_id,
     )
     .expect("recover Task-owned boundary");
 
@@ -1475,7 +1475,7 @@ fn history_promotion_recovers_empty_boundary_from_all_task_owned_snapshots() {
     );
     assert_eq!(entries[0]["snapshots"].as_array().unwrap().len(), 2);
     let stored = workflow_local_change_read_with_change_store(&change_store, &change_ref).unwrap();
-    assert_eq!(stored["pre_land_target_snapshot_id"], landed_snapshot_id);
+    assert_eq!(stored["pre_land_target_snapshot_id"], landed_commit_id);
 }
 
 #[test]
@@ -1506,8 +1506,8 @@ fn history_promotion_keeps_content_unchanged_task_owned_rebase_as_one_boundary()
     )
     .unwrap();
     let reference = required_string_field(&change, "change_ref").unwrap();
-    let line = task_feature_line_name(&task_id).unwrap();
-    create_local_line_with_line_store(
+    let line = task_feature_branch_name(&task_id).unwrap();
+    create_local_branch_with_branch_store(
         &repo.line_store().unwrap(),
         &line,
         Some(&integrated),
@@ -1524,7 +1524,7 @@ fn history_promotion_keeps_content_unchanged_task_owned_rebase_as_one_boundary()
             std::slice::from_ref(&integrated),
             Some("Task-owned rebase receipt"),
             false,
-            ait_core::local_snapshot::SnapshotAuthoringOptions {
+            ait_core::local_commit::CommitAuthoringOptions {
                 allow_unchanged_tree: true,
             },
         )
@@ -1634,7 +1634,7 @@ fn history_promotion_rejects_genuinely_empty_boundary_at_change_fork() {
     )
     .expect_err("genuinely empty Land must fail closed");
 
-    assert!(error.contains("genuinely empty Land boundary"));
+    assert!(error.contains("genuinely empty Finish boundary"));
     assert!(error.contains(&existing_target_snapshot_id));
 }
 
@@ -1689,7 +1689,7 @@ fn history_promotion_publishes_ambiguous_child_ids_by_exact_change_reference() {
         );
     }
     assert_eq!(
-        task_land_exact_atomic_reference(&repo, &final_change_ref).unwrap(),
+        task_finish_exact_atomic_reference(&repo, &final_change_ref).unwrap(),
         "RT-0010/C-01"
     );
 }
@@ -2010,7 +2010,7 @@ fn same_head_atomic_sync_skips_line_write_and_main_seed_refresh() {
     .unwrap();
     let snapshot_id = required_string_field(&snapshot, "snapshot_id").unwrap();
     let repo = RepoRuntime::discover_from_path(temp.path()).unwrap();
-    let result = workflow_attach_local_land_sync_from_atomic_response(
+    let result = workflow_attach_local_finish_sync_from_atomic_response(
         &repo,
         "RCT-1",
         &json!({"status": "succeeded"}),
@@ -2032,7 +2032,12 @@ fn same_head_atomic_sync_skips_line_write_and_main_seed_refresh() {
         "local_line_sync": result["local_sync"].clone(),
     });
     let output_snapshot_id = output["landed_snapshot_id"].as_str().map(str::to_string);
-    task_land_attach_cli_main_seed_sync(&repo, &mut output, "main", output_snapshot_id.as_deref());
+    task_finish_attach_cli_main_seed_sync(
+        &repo,
+        &mut output,
+        "main",
+        output_snapshot_id.as_deref(),
+    );
     assert_eq!(output["main_seed_sync"]["status"], "skipped");
     assert_eq!(
         output["main_seed_sync"]["reason"],
@@ -2062,7 +2067,7 @@ fn descendant_atomic_sync_preserves_the_newer_local_head_and_main_seed() {
         false,
     )
     .unwrap();
-    let landed_snapshot_id = required_string_field(&landed, "snapshot_id").unwrap();
+    let landed_commit_id = required_string_field(&landed, "snapshot_id").unwrap();
     fs::write(temp.path().join("line.txt"), "newer local work\n").unwrap();
     let local = create_local_snapshot(
         temp.path().to_string_lossy().as_ref(),
@@ -2075,17 +2080,17 @@ fn descendant_atomic_sync_preserves_the_newer_local_head_and_main_seed() {
     let local_snapshot_id = required_string_field(&local, "snapshot_id").unwrap();
     let repo = RepoRuntime::discover_from_path(temp.path()).unwrap();
 
-    let result = workflow_attach_local_land_sync_from_atomic_response(
+    let result = workflow_attach_local_finish_sync_from_atomic_response(
         &repo,
         "RCT-1",
         &json!({"status": "succeeded"}),
         "main",
-        &landed_snapshot_id,
+        &landed_commit_id,
     )
     .unwrap();
 
     assert_eq!(
-        local_line_head_snapshot_id(&repo, "main")
+        local_branch_head_commit_id(&repo, "main")
             .unwrap()
             .as_deref(),
         Some(local_snapshot_id.as_str())
@@ -2113,14 +2118,14 @@ fn descendant_atomic_sync_preserves_the_newer_local_head_and_main_seed() {
     let mut output = json!({
         "apply_status": "done",
         "target_line": "main",
-        "landed_snapshot_id": landed_snapshot_id,
+        "landed_snapshot_id": landed_commit_id,
         "local_line_sync": result["local_sync"].clone(),
     });
     let output_landed_snapshot_id = output["landed_snapshot_id"]
         .as_str()
         .map(str::to_string)
         .unwrap();
-    task_land_attach_cli_main_seed_sync(
+    task_finish_attach_cli_main_seed_sync(
         &repo,
         &mut output,
         "main",
@@ -2158,7 +2163,7 @@ fn divergent_atomic_sync_preserves_local_head_and_disjoint_workspace_files() {
     .unwrap();
     let base_snapshot_id = required_string_field(&base, "snapshot_id").unwrap();
     let repo = RepoRuntime::discover_from_path(temp.path()).unwrap();
-    create_local_line_with_line_store(
+    create_local_branch_with_branch_store(
         &repo.line_store().unwrap(),
         "remote-candidate",
         Some(&base_snapshot_id),
@@ -2191,14 +2196,14 @@ fn divergent_atomic_sync_preserves_local_head_and_disjoint_workspace_files() {
     )
     .unwrap();
     let remote_snapshot_id = required_string_field(&remote, "snapshot_id").unwrap();
-    assert!(snapshot_distance_if_ancestor(
+    assert!(commit_distance_if_ancestor(
         &repo,
         Some(&remote_snapshot_id),
         Some(&local_snapshot_id)
     )
     .unwrap()
     .is_none());
-    assert!(snapshot_distance_if_ancestor(
+    assert!(commit_distance_if_ancestor(
         &repo,
         Some(&local_snapshot_id),
         Some(&remote_snapshot_id)
@@ -2212,7 +2217,7 @@ fn divergent_atomic_sync_preserves_local_head_and_disjoint_workspace_files() {
     )
     .unwrap();
 
-    let result = workflow_attach_local_land_sync_from_atomic_response(
+    let result = workflow_attach_local_finish_sync_from_atomic_response(
         &repo,
         "RCT-1",
         &json!({"status": "succeeded"}),
@@ -2221,7 +2226,7 @@ fn divergent_atomic_sync_preserves_local_head_and_disjoint_workspace_files() {
     )
     .unwrap();
 
-    let head_after = local_line_head_snapshot_id(&repo, "main").unwrap();
+    let head_after = local_branch_head_commit_id(&repo, "main").unwrap();
     let local_after = fs::read_to_string(temp.path().join("local-feature.txt")).ok();
     let remote_file_after = temp.path().join("release-fix.txt").exists();
     assert!(
@@ -2246,14 +2251,15 @@ fn divergent_atomic_sync_preserves_local_head_and_disjoint_workspace_files() {
     );
     let mut output = json!({"apply_status":"done","target_line":"main",
         "landed_snapshot_id":remote_snapshot_id,"local_line_sync":result["local_sync"]});
-    task_land_attach_cli_main_seed_sync(&repo, &mut output, "main", Some(&remote_snapshot_id));
+    task_finish_attach_cli_main_seed_sync(&repo, &mut output, "main", Some(&remote_snapshot_id));
     assert_eq!(
         output["main_seed_sync"]["reason"],
         "local_reconciliation_required"
     );
     assert_eq!(output["main_seed_sync"]["snapshot_id"], local_snapshot_id);
     let cleanup =
-        super::super::task_land::task_land_force_bound_worktree_cleanup(&repo, &output).unwrap();
+        super::super::task_finish::task_finish_force_bound_worktree_cleanup(&repo, &output)
+            .unwrap();
     assert_eq!(cleanup["status"], "deferred");
     assert_eq!(cleanup["removed"], false);
 }
@@ -2291,7 +2297,7 @@ fn atomic_sync_fast_forward_fixture() -> (tempfile::TempDir, RepoRuntime, String
     .unwrap();
     let accepted = required_string_field(&accepted, "snapshot_id").unwrap();
     let repo = RepoRuntime::discover_from_path(temp.path()).unwrap();
-    set_local_line_head(&repo, "main", Some(&base)).unwrap();
+    set_local_branch_head(&repo, "main", Some(&base)).unwrap();
     fs::write(temp.path().join("line.txt"), "base\n").unwrap();
     (temp, repo, base, accepted)
 }
@@ -2300,7 +2306,7 @@ fn atomic_sync_fast_forward_fixture() -> (tempfile::TempDir, RepoRuntime, String
 fn fast_forward_atomic_sync_restores_clean_delta_and_retry_preserves_later_work() {
     let (temp, repo, _, accepted) = atomic_sync_fast_forward_fixture();
     let acknowledgement = json!({"status":"succeeded","receipt":{"id":"accepted-once"}});
-    let result = workflow_attach_local_land_sync_from_atomic_response(
+    let result = workflow_attach_local_finish_sync_from_atomic_response(
         &repo,
         "RCT-1",
         &acknowledgement,
@@ -2315,7 +2321,7 @@ fn fast_forward_atomic_sync_restores_clean_delta_and_retry_preserves_later_work(
         "accepted release repair\n"
     );
     assert_eq!(
-        local_line_head_snapshot_id(&repo, "main")
+        local_branch_head_commit_id(&repo, "main")
             .unwrap()
             .as_deref(),
         Some(accepted.as_str())
@@ -2330,7 +2336,7 @@ fn fast_forward_atomic_sync_restores_clean_delta_and_retry_preserves_later_work(
     )
     .unwrap();
     let later = required_string_field(&later, "snapshot_id").unwrap();
-    let retry = workflow_attach_local_land_sync_from_atomic_response(
+    let retry = workflow_attach_local_finish_sync_from_atomic_response(
         &repo,
         "RCT-1",
         &acknowledgement,
@@ -2341,7 +2347,7 @@ fn fast_forward_atomic_sync_restores_clean_delta_and_retry_preserves_later_work(
     assert_eq!(retry["receipt"], acknowledgement["receipt"]);
     assert_eq!(retry["local_sync"]["status"], "local_descendant_preserved");
     assert_eq!(
-        local_line_head_snapshot_id(&repo, "main")
+        local_branch_head_commit_id(&repo, "main")
             .unwrap()
             .as_deref(),
         Some(later.as_str())
@@ -2374,9 +2380,9 @@ fn atomic_sync_holds_unavailable_snapshot_without_authority_or_workspace_writes(
             *foreign_snapshot = required_string_field(&snapshot, "snapshot_id").unwrap();
         }
         if case == 2 {
-            set_local_line_head(&repo, "main", None).unwrap();
+            set_local_branch_head(&repo, "main", None).unwrap();
         }
-        let before = local_line_head_snapshot_id(&repo, "main").unwrap();
+        let before = local_branch_head_commit_id(&repo, "main").unwrap();
         let target = if case == 2 {
             accepted.as_str()
         } else if let Some((_, _, _, foreign_snapshot)) = foreign.as_ref() {
@@ -2384,7 +2390,7 @@ fn atomic_sync_holds_unavailable_snapshot_without_authority_or_workspace_writes(
         } else {
             "SNP-FFFFFFFFFFFF"
         };
-        let result = workflow_attach_local_land_sync_from_atomic_response(
+        let result = workflow_attach_local_finish_sync_from_atomic_response(
             &repo,
             "RCT-1",
             &json!({"status":"succeeded"}),
@@ -2397,7 +2403,7 @@ fn atomic_sync_holds_unavailable_snapshot_without_authority_or_workspace_writes(
             result["local_sync"]["reason"],
             "local_reconciliation_required"
         );
-        assert_eq!(local_line_head_snapshot_id(&repo, "main").unwrap(), before);
+        assert_eq!(local_branch_head_commit_id(&repo, "main").unwrap(), before);
         assert_eq!(
             fs::read_to_string(temp.path().join("line.txt")).unwrap(),
             "base\n"
@@ -2409,9 +2415,9 @@ fn atomic_sync_holds_unavailable_snapshot_without_authority_or_workspace_writes(
 #[test]
 fn same_head_atomic_sync_preserves_unsaved_files_and_defers_incomplete_restore_recovery() {
     let (temp, repo, _, accepted) = atomic_sync_fast_forward_fixture();
-    set_local_line_head(&repo, "main", Some(&accepted)).unwrap();
+    set_local_branch_head(&repo, "main", Some(&accepted)).unwrap();
     // A prior head commit does not prove workspace restoration completed.
-    let result = workflow_attach_local_land_sync_from_atomic_response(
+    let result = workflow_attach_local_finish_sync_from_atomic_response(
         &repo,
         "RCT-1",
         &json!({"status":"succeeded"}),
@@ -2424,7 +2430,7 @@ fn same_head_atomic_sync_preserves_unsaved_files_and_defers_incomplete_restore_r
         "local_reconciliation_required"
     );
     assert_eq!(
-        local_line_head_snapshot_id(&repo, "main")
+        local_branch_head_commit_id(&repo, "main")
             .unwrap()
             .as_deref(),
         Some(accepted.as_str())
@@ -2454,7 +2460,7 @@ fn atomic_sync_holds_dirty_and_differently_pinned_workspaces_before_head_update(
             fs::write(temp.path().join("line.txt"), "unsaved local edit\n").unwrap();
         }
         let expected = fs::read(temp.path().join("line.txt")).unwrap();
-        let result = workflow_attach_local_land_sync_from_atomic_response(
+        let result = workflow_attach_local_finish_sync_from_atomic_response(
             &repo,
             "RCT-1",
             &json!({"status":"succeeded"}),
@@ -2467,7 +2473,7 @@ fn atomic_sync_holds_dirty_and_differently_pinned_workspaces_before_head_update(
             "{result}"
         );
         assert_eq!(
-            local_line_head_snapshot_id(&repo, "main")
+            local_branch_head_commit_id(&repo, "main")
                 .unwrap()
                 .as_deref(),
             Some(base.as_str())
@@ -2516,7 +2522,7 @@ fn atomic_sync_holds_wrong_bound_invocation_and_other_root_pin() {
             .insert("worktree_name".into(), json!("accepted-task"));
         invoking.worktree_config_path = Some(worktree.join(".ait-worktree.json"));
         let receipt = json!({"status":"succeeded","receipt":{"id":"accepted-once"}});
-        let result = workflow_attach_local_land_sync_from_atomic_response(
+        let result = workflow_attach_local_finish_sync_from_atomic_response(
             &invoking,
             if wrong_task { "RCT-2" } else { "RCT-1" },
             &receipt,
@@ -2530,29 +2536,22 @@ fn atomic_sync_holds_wrong_bound_invocation_and_other_root_pin() {
         );
         assert_eq!(result["receipt"], receipt["receipt"]);
         assert_eq!(
-            local_line_head_snapshot_id(&repo, "main").unwrap(),
+            local_branch_head_commit_id(&repo, "main").unwrap(),
             Some(base)
         );
         assert_eq!(fs::read(temp.path().join("line.txt")).unwrap(), b"base\n");
     }
 }
 
-#[test]
-fn atomic_sync_process_probe() {
+fn run_atomic_sync_process_probe(bytes: &[u8]) {
     use std::io::Write;
-    let path = std::env::current_dir()
-        .unwrap()
-        .join(".atomic-sync-probe.json");
-    let Ok(bytes) = fs::read(path) else {
-        return;
-    };
-    let request: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    let request: JsonValue = serde_json::from_slice(bytes).unwrap();
     let mut stream = std::net::TcpStream::connect(request["address"].as_str().unwrap()).unwrap();
     stream.write_all(b"ready\n").unwrap();
     let repo =
         RepoRuntime::discover_from_path(std::path::Path::new(request["root"].as_str().unwrap()))
             .unwrap();
-    let result = workflow_attach_local_land_sync_from_atomic_response(
+    let result = workflow_attach_local_finish_sync_from_atomic_response(
         &repo,
         "RCT-1",
         &json!({"status":"succeeded","receipt":"accepted-once"}),
@@ -2566,6 +2565,13 @@ fn atomic_sync_process_probe() {
 #[test]
 fn atomic_sync_waits_for_local_finish_and_rechecks_the_committed_local_head() {
     use std::io::{BufRead, BufReader, Read};
+    const PROBE: &str = ".atomic-sync-probe.json";
+    let root = std::env::current_dir().unwrap();
+    match fs::read(root.join(PROBE)) {
+        Ok(bytes) => return run_atomic_sync_process_probe(&bytes),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => panic!("cannot read atomic sync probe: {error}"),
+    }
     let (temp, repo, _, accepted) = atomic_sync_fast_forward_fixture();
     let edit = tempdir().unwrap();
     let edit_path = edit.path().canonicalize().unwrap().join("author");
@@ -2587,10 +2593,10 @@ fn atomic_sync_waits_for_local_finish_and_rechecks_the_committed_local_head() {
     let task_id = required_string_field(&task, "task_id").unwrap();
     let author = RepoRuntime::discover_from_path(&edit_path).unwrap();
     fs::write(edit_path.join("feature.txt"), "future Local feature\n").unwrap();
-    let local = snapshot_create_for_reference(&author, &task_id, Some("pending feature")).unwrap();
+    let local = commit_create_for_reference(&author, &task_id, Some("pending feature")).unwrap();
     let local = required_string_field(&local, "snapshot_id").unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    fs::write(temp.path().join(".atomic-sync-probe.json"), json!({
+    fs::write(temp.path().join(PROBE), json!({
         "address":listener.local_addr().unwrap().to_string(), "root":temp.path(), "accepted":accepted,
     }).to_string()).unwrap();
     let root_lock = crate::workspace_lock::WorkspaceCommandLock::acquire(
@@ -2601,7 +2607,7 @@ fn atomic_sync_waits_for_local_finish_and_rechecks_the_committed_local_head() {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "primitives::workflow::tests::local::atomic_sync_process_probe",
+            "primitives::workflow::tests::local::atomic_sync_waits_for_local_finish_and_rechecks_the_committed_local_head",
         ])
         .current_dir(temp.path())
         .env_remove(ait_core::environment_contract::names::AIT_WORKSPACE_LOCK_OWNER_TOKEN)
@@ -2616,7 +2622,7 @@ fn atomic_sync_waits_for_local_finish_and_rechecks_the_committed_local_head() {
     let mut ready = String::new();
     stream.read_line(&mut ready).unwrap();
     assert_eq!(ready, "ready\n");
-    let finished = super::super::task_land::task_land_apply_local(
+    let finished = super::super::task_finish::task_finish_apply_local(
         &author,
         &task_id,
         None,
@@ -2643,7 +2649,7 @@ fn atomic_sync_waits_for_local_finish_and_rechecks_the_committed_local_head() {
         "local_reconciliation_required"
     );
     assert_eq!(
-        local_line_head_snapshot_id(&repo, "main")
+        local_branch_head_commit_id(&repo, "main")
             .unwrap()
             .as_deref(),
         Some(local.as_str())
@@ -2678,7 +2684,7 @@ fn finish_fixture_revision(
         .rsplit_once('/')
         .ok_or("fixture requires exact Change")?;
     bind_fixture_snapshot(repo, task, Some(change), snapshot_id)?;
-    super::workflow_local_change_land_with_change_store(
+    super::workflow_local_change_finish_with_change_store(
         &repo.change_store()?,
         change_ref,
         target,
@@ -2785,7 +2791,7 @@ fn task_only_receipt_fixture() -> (tempfile::TempDir, RepoRuntime, String, Strin
     .unwrap();
     let candidate = required_string_field(&snapshot, "snapshot_id").unwrap();
     bind_fixture_snapshot(&repo, &task_id, None, &candidate).unwrap();
-    set_local_line_head(&repo, "main", Some(&base_id)).unwrap();
+    set_local_branch_head(&repo, "main", Some(&base_id)).unwrap();
     store
         .finish_local_task(&task_id, &candidate, "main", Some(&base_id), None, None)
         .unwrap();
@@ -3016,7 +3022,9 @@ fn published_local_ready_requires_source_qualification_and_retries_keep_remote_i
         let log = requests.clone();
         let patchset_id = id.to_string();
         let handle = std::thread::spawn(move || {
-            while let Some(request) = server.recv_timeout(Duration::from_millis(500)).unwrap() {
+            while let Some(request) =
+                crate::test_http::recv_timeout(&server, Duration::from_millis(500)).unwrap()
+            {
                 let method = request.method().as_str().to_string();
                 let url = request.url().to_string();
                 let path = url.split('?').next().unwrap();

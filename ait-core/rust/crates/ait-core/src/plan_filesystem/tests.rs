@@ -78,6 +78,27 @@ fn temp_dir(prefix: &str) -> PathBuf {
     path
 }
 
+#[cfg(unix)]
+#[test]
+fn workspace_relative_projection_rejects_raw_bytes_before_lossy_aliasing() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let root = Path::new("/workspace");
+    let invalid = root.join(OsString::from_vec(b"bad-\xff".to_vec()));
+    for path in [invalid.clone(), invalid.join("child.md")] {
+        let error = workspace_relative_string(root, &path).unwrap_err();
+        let message = format!("{error:?}");
+        assert!(message.contains("not valid UTF-8"), "{message}");
+        assert!(message.contains("\\\\xFF"), "{message}");
+        assert!(!message.contains('\u{fffd}'), "{message}");
+    }
+    assert_eq!(
+        workspace_relative_string(root, &root.join("bad-\u{fffd}")).unwrap(),
+        "bad-\u{fffd}"
+    );
+}
+
 fn direct_external_declaration(
     name: &str,
     repo_name: &str,
@@ -209,6 +230,64 @@ fn workspace_ignore_directory_rules_prune_directory_entries() {
         .iter()
         .any(|path| path.starts_with("generated/")));
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn tracked_workspace_entries_survive_file_directory_and_self_ignore_rules() {
+    let root = temp_dir("plan-filesystem-tracked-ignore");
+    fs::create_dir_all(root.join("hidden/nested")).unwrap();
+    fs::write(
+        root.join(".aitignore"),
+        ".aitignore\ntracked.txt\nhidden/\n",
+    )
+    .unwrap();
+    fs::write(root.join("tracked.txt"), "tracked\n").unwrap();
+    fs::write(root.join("hidden/nested/kept.txt"), "kept\n").unwrap();
+    fs::write(root.join("hidden/new.txt"), "new ignored\n").unwrap();
+    let paths = [
+        ".aitignore",
+        "tracked.txt",
+        "hidden/nested/kept.txt",
+        "hidden/deleted.txt",
+    ]
+    .map(str::to_string);
+    let entries =
+        list_workspace_entries_with_tracked_paths(root.to_str().unwrap(), None, None, &paths)
+            .unwrap();
+    assert_eq!(
+        entries.files,
+        vec![".aitignore", "hidden/nested/kept.txt", "tracked.txt"]
+    );
+    assert!(entries
+        .files
+        .iter()
+        .all(|path| entries.file_metadata.contains_key(path)));
+    assert!(
+        list_visible_workspace_paths(root.to_str().unwrap(), None, None)
+            .unwrap()
+            .is_empty()
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn tracked_workspace_entries_preserve_operational_and_symlink_directory_boundaries() {
+    use std::os::unix::fs::symlink;
+    let root = temp_dir("plan-filesystem-tracked-ignore-boundary");
+    let outside = temp_dir("plan-filesystem-tracked-ignore-outside");
+    fs::create_dir_all(root.join(".ait")).unwrap();
+    fs::write(root.join(".ait/state.txt"), "operational").unwrap();
+    fs::write(outside.join("private.txt"), "outside").unwrap();
+    symlink(&outside, root.join("hidden")).unwrap();
+    fs::write(root.join(".aitignore"), "hidden/\n").unwrap();
+    let paths = [".ait/state.txt", "hidden/private.txt"].map(str::to_string);
+    let entries =
+        list_workspace_entries_with_tracked_paths(root.to_str().unwrap(), None, None, &paths)
+            .unwrap();
+    assert!(!entries.files.iter().any(|path| paths.contains(path)));
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(outside).unwrap();
 }
 
 #[cfg(unix)]
@@ -739,6 +818,92 @@ fn resolve_repo_artifact_path_canonicalizes_symlinked_absolute_targets() {
     );
 
     fs::remove_file(alias).unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn workspace_recursive_ignore_segments_match_zero_one_and_deep_directories() {
+    let rules = parse_workspace_ignore_rules("**/temp\n");
+    for path in ["temp", "one/temp", "one/two/temp", "temp/child.txt"] {
+        assert!(
+            workspace_path_is_ignored_for_rules(Path::new(path), &rules),
+            "{path}"
+        );
+    }
+    for path in ["template", "one/temp.txt", "one/prefix-temp"] {
+        assert!(
+            !workspace_path_is_ignored_for_rules(Path::new(path), &rules),
+            "{path}"
+        );
+    }
+
+    let anchored = parse_workspace_ignore_rules("/build/**/temp\n");
+    for path in [
+        "build/temp",
+        "build/one/temp",
+        "build/one/two/temp/file.txt",
+    ] {
+        assert!(
+            workspace_path_is_ignored_for_rules(Path::new(path), &anchored),
+            "{path}"
+        );
+    }
+    for path in ["temp", "one/build/temp", "build/template"] {
+        assert!(
+            !workspace_path_is_ignored_for_rules(Path::new(path), &anchored),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn workspace_other_wildcards_keep_their_existing_path_decisions() {
+    for (pattern, path, ignored) in [
+        ("/a/*/temp", "a/temp", false),
+        ("/a/*/temp", "a/one/two/temp", true),
+        ("/a/?/temp", "a/x/temp", true),
+        ("/a/?/temp", "a/xx/temp", false),
+        ("/a/**tail/temp", "a/temp", false),
+        ("/a/**tail/temp", "a/one/tail/temp", true),
+        ("/a/***/temp", "a/temp", false),
+        ("/a/***/temp", "a/one/temp", true),
+        ("/a/**", "a", false),
+        ("/a/**", "a/one/two", true),
+        ("/literal.[x]/temp", "literal.[x]/temp", true),
+        ("/literal.[x]/temp", "literal.ax/temp", false),
+    ] {
+        let rules = parse_workspace_ignore_rules(pattern);
+        assert_eq!(
+            workspace_path_is_ignored_for_rules(Path::new(path), &rules),
+            ignored,
+            "{pattern}: {path}"
+        );
+    }
+}
+
+#[test]
+fn workspace_recursive_directory_ignore_preserves_negation_and_file_controls() {
+    let root = temp_dir("plan-filesystem-recursive-ignore");
+    fs::write(root.join(".aitignore"), "**/temp/\n!**/temp/keep.txt\n").unwrap();
+    for directory in ["temp", "one/temp", "one/two/temp", ".ait/private/temp"] {
+        fs::create_dir_all(root.join(directory)).unwrap();
+        fs::write(root.join(directory).join("keep.txt"), "keep\n").unwrap();
+        fs::write(root.join(directory).join("skip.txt"), "skip\n").unwrap();
+    }
+    fs::create_dir(root.join("files")).unwrap();
+    fs::write(root.join("files/temp"), "file control\n").unwrap();
+    fs::write(root.join("template"), "name control\n").unwrap();
+    assert_eq!(
+        list_visible_workspace_paths(root.to_str().unwrap(), None, None).unwrap(),
+        vec![
+            ".aitignore",
+            "files/temp",
+            "one/temp/keep.txt",
+            "one/two/temp/keep.txt",
+            "temp/keep.txt",
+            "template"
+        ]
+    );
     fs::remove_dir_all(root).unwrap();
 }
 

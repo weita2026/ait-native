@@ -215,7 +215,7 @@ pub fn workflow_artifacts_json(operation: &str, request: &JsonValue) -> Result<J
                 })?;
             Ok(json!({
                 "contract": WORKFLOW_ARTIFACTS_CONTRACT,
-                "submission_id": land_submission_id_for_change(&change_id, prior_request_count)?,
+                "submission_id": finish_submission_id_for_change(&change_id, prior_request_count)?,
             }))
         }
         other => Err(format!(

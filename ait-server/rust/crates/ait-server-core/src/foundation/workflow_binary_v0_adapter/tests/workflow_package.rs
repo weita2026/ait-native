@@ -20,7 +20,7 @@ impl WorkerJobDomainAuthority for Domain {
     fn validate_patchset_index(&self, _: u32) -> StoreResult<()> {
         Ok(())
     }
-    fn validate_snapshot_index(&self, _: u32) -> StoreResult<()> {
+    fn validate_commit_index(&self, _: u32) -> StoreResult<()> {
         Ok(())
     }
 }
@@ -54,7 +54,7 @@ fn publish_rebased_history(with_noop: bool) {
     let lines = ServerBinaryDbLineStore::<_, 1>::new(db.clone());
     lines.set_line_head("main", 2, 3).unwrap();
     let source_line = lines.create_line("feature/package", 0, 1).unwrap();
-    let snapshots = ServerBinaryDbSnapshotStore::<_, 1>::new(db.clone());
+    let commits = ServerBinaryDbSnapshotStore::<_, 1>::new(db.clone());
     let mut original_parent = 0;
     let mut tested_parent = 1;
     let mut entries = Vec::new();
@@ -91,7 +91,7 @@ fn publish_rebased_history(with_noop: bool) {
                     total_bytes: 0,
                     created_at_s: (time + step) as u64,
                 };
-                *parent = snapshots
+                *parent = commits
                     .append_snapshot(
                         &id,
                         record,
@@ -144,9 +144,9 @@ fn publish_rebased_history(with_noop: bool) {
         },
         Sha256::digest(b"sealed fixture package").into(),
         PreparedCiTarget {
-            target_line: "main".into(),
-            base_snapshot_id: manifest.base_snapshot_id.clone(),
-            revision_snapshot_id: manifest.revision_snapshot_id.clone(),
+            target_branch: "main".into(),
+            base_commit_id: manifest.base_commit_id.clone(),
+            revision_commit_id: manifest.revision_commit_id.clone(),
         },
     )
     .unwrap();
@@ -274,7 +274,7 @@ fn publish_rebased_history(with_noop: bool) {
         assert_eq!(read.record_count(crate::foundation::server_content_binary_db::ServerBinaryLineCodec::<1>::record_file()).unwrap(), 2);
         for name in ["feature/package", "feature/lct-1122"] {
             let projected =
-                crate::foundation::workflow_package::projected_package_line("RCPT-0001", name)
+                crate::foundation::workflow_package::projected_package_branch("RCPT-0001", name)
                     .unwrap();
             assert!(lines.line_by_name(&read, &projected).unwrap().is_none());
         }
@@ -306,7 +306,7 @@ fn publish_rebased_history(with_noop: bool) {
             "local_line_index":1,"local_line_name":"unintroduced","history_entries":[{
                 "local_task_id":"LSET-2002","expected_remote_task_id":null,
                 "task":{"title":"Unintroduced no-op","intent":"Must not create a mapping"},
-                "pre_land_target_snapshot_id":manifest.base_snapshot_id,"landed_snapshot_id":manifest.base_snapshot_id,
+                "pre_land_target_snapshot_id":manifest.base_commit_id,"landed_snapshot_id":manifest.base_commit_id,
                 "landed_at_s":15,"changes":[],"snapshots":[]
             }]
         }])).unwrap());
@@ -508,7 +508,7 @@ fn publish_rebased_history(with_noop: bool) {
         .into_iter()
         .map(|name| {
             let name =
-                crate::foundation::workflow_package::projected_package_line("RCPT-0001", name)
+                crate::foundation::workflow_package::projected_package_branch("RCPT-0001", name)
                     .unwrap();
             let record = lines
                 .line_by_name(&BinaryDbReadTxn::new(&db), &name)
@@ -558,7 +558,7 @@ fn publish_rebased_history(with_noop: bool) {
             )
             .unwrap();
             if snapshot.snapshot_hash48
-                == server_snapshot_hash48_from_id(&manifest.history_entries[0].landed_snapshot_id)
+                == server_snapshot_hash48_from_id(&manifest.history_entries[0].result_commit_id)
                     .unwrap()
             {
                 assert_eq!(link.task_index, 0);
@@ -726,8 +726,8 @@ fn publish_rebased_history(with_noop: bool) {
     let original_receipt = read
         .read_record(WorkflowBinaryV0Codec::patchset_file(), 0)
         .unwrap();
-    let (_, template) = snapshots
-        .snapshot_by_id(&read, &manifest.revision_snapshot_id)
+    let (_, template) = commits
+        .snapshot_by_id(&read, &manifest.revision_commit_id)
         .unwrap()
         .unwrap();
     drop(read);
@@ -737,7 +737,7 @@ fn publish_rebased_history(with_noop: bool) {
         (original_id, original_parent, 210),
         (tested_id, tested_parent, 400),
     ] {
-        snapshots
+        commits
             .append_snapshot(
                 id,
                 ServerBinarySnapshotRecord {
@@ -786,11 +786,11 @@ fn publish_rebased_history(with_noop: bool) {
                 Some(mapped["remote_change_ref"].as_str().unwrap().into());
         }
     }
-    extended.base_snapshot_id = manifest.revision_snapshot_id.clone();
-    extended.revision_snapshot_id = tested_id.into();
+    extended.base_commit_id = manifest.revision_commit_id.clone();
+    extended.revision_commit_id = tested_id.into();
     extended.summary = Some("Overlapping source batch".into());
     extended.history_entries.push(serde_json::from_value(json!({"local_task_id":"LSET-1006","expected_remote_task_id":null,"task":{"title":"Source 6","intent":"Extend already published history"},
-        "pre_land_target_snapshot_id":manifest.history_entries.last().unwrap().landed_snapshot_id,"landed_snapshot_id":original_id,"landed_at_s":220,"changes":[],
+        "pre_land_target_snapshot_id":manifest.history_entries.last().unwrap().result_commit_id,"landed_snapshot_id":original_id,"landed_at_s":220,"changes":[],
         "snapshots":[{"snapshot_id":original_id,"created_at_s":210,"local_change_ref":null},{"snapshot_id":tested_id,"created_at_s":400,"local_change_ref":null}]})).unwrap());
     let extended_worktree = root.path().join("managed/extended");
     fs::create_dir_all(extended_worktree.join("source")).unwrap();
@@ -809,9 +809,9 @@ fn publish_rebased_history(with_noop: bool) {
         },
         Sha256::digest(b"sealed extended package").into(),
         PreparedCiTarget {
-            target_line: "main".into(),
-            base_snapshot_id: extended.base_snapshot_id.clone(),
-            revision_snapshot_id: extended.revision_snapshot_id.clone(),
+            target_branch: "main".into(),
+            base_commit_id: extended.base_commit_id.clone(),
+            revision_commit_id: extended.revision_commit_id.clone(),
         },
     )
     .unwrap();
@@ -897,7 +897,7 @@ fn publish_rebased_history(with_noop: bool) {
             .local_change_ref
             .replace(&original_label, &entry.local_task_id);
     }
-    for snapshot in &mut entry.snapshots {
+    for snapshot in &mut entry.commits {
         snapshot.local_change_ref = snapshot
             .local_change_ref
             .as_ref()
@@ -970,23 +970,21 @@ fn publish_rebased_history(with_noop: bool) {
     let mut wrong_explicit = independent.clone();
     wrong_explicit.history_entries[0].expected_remote_task_id = Some(first_remote.into());
     let mut wrong_receipt = extended.clone();
-    wrong_receipt.history_entries[0].landed_snapshot_id = extended.base_snapshot_id.clone();
+    wrong_receipt.history_entries[0].result_commit_id = extended.base_commit_id.clone();
     let mut mixed_owners = independent.clone();
     mixed_owners.history_entries[0].expected_remote_task_id = Some(first_remote.into());
     for entry in manifest
         .history_entries
         .iter()
-        .filter(|entry| !entry.snapshots.is_empty())
+        .filter(|entry| !entry.commits.is_empty())
         .take(2)
         .collect::<Vec<_>>()
         .into_iter()
         .rev()
     {
-        let mut snapshot = entry.snapshots[0].clone();
+        let mut snapshot = entry.commits[0].clone();
         snapshot.local_change_ref = None;
-        mixed_owners.history_entries[0]
-            .snapshots
-            .insert(0, snapshot);
+        mixed_owners.history_entries[0].commits.insert(0, snapshot);
     }
     for (candidate, expected_error) in [
         (&wrong_explicit, "immutable Remote Task/Plan mapping"),
@@ -1050,7 +1048,7 @@ fn publish_rebased_history(with_noop: bool) {
                     .into(),
             );
         } else {
-            entry.snapshots[3].local_change_ref = Some(duplicate.local_change_ref.clone());
+            entry.commits[3].local_change_ref = Some(duplicate.local_change_ref.clone());
         }
         entry.changes.push(duplicate);
         let invalid = workflow

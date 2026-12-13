@@ -227,10 +227,12 @@ if grep -F "${inventory_message}" "${temporary_root}/exact.stderr" >/dev/null; t
   fail 'the exact contract dossier was rejected by the inventory gate'
 fi
 
-node --input-type=module - "${promotion}" <<'PROTECTED_COUNT_TEST'
+node --input-type=module - "${promotion}" "${repo_root}/ci/release_clean_host.mjs" <<'PROTECTED_COUNT_TEST'
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+const { requiredCleanHostRows } = await import(pathToFileURL(process.argv[3]));
 const source = readFileSync(process.argv[2], 'utf8');
 const filter = source.match(/--argjson packages "\$\{packages\}" '([\s\S]*?)\n  ' >"\$\{evidence_output\}"/)[1];
 for (const [version, channel, tag, expected] of [
@@ -242,6 +244,7 @@ for (const [version, channel, tag, expected] of [
   const args = ['-n'];
   for (const name of new Set([...filter.matchAll(/\$([a-zA-Z_][a-zA-Z_0-9]*)/g)].map(match => match[1]))) {
     if (name === 'packages') args.push('--argjson', name, '[]');
+    else if (name === 'clean_host_rows') args.push('--argjson', name, String(requiredCleanHostRows(values)));
     else args.push('--arg', name, values[name] ?? 'fixture');
   }
   const result = spawnSync('jq', [...args, filter], { encoding: 'utf8' });

@@ -6,6 +6,7 @@ pub const ENVIRONMENT_CONTRACT_VERSION: &str = "ait.runner.environment-contract/
 pub enum EnvironmentVariableScope {
     ChildProcess,
     RuntimeCredential,
+    RuntimeConfiguration,
 }
 
 impl EnvironmentVariableScope {
@@ -13,6 +14,7 @@ impl EnvironmentVariableScope {
         match self {
             Self::ChildProcess => "child_process",
             Self::RuntimeCredential => "runtime_credential",
+            Self::RuntimeConfiguration => "runtime_configuration",
         }
     }
 }
@@ -62,6 +64,7 @@ pub mod names {
     pub const AIT_RUNNER_ATTEMPT_ROOT: &str = "AIT_RUNNER_ATTEMPT_ROOT";
     pub const AIT_RUNNER_WORKSPACE: &str = "AIT_RUNNER_WORKSPACE";
     pub const AIT_SERVER_TOKEN: &str = "AIT_SERVER_TOKEN";
+    pub const AIT_RUNNER_ISOLATION_PROFILE: &str = "AIT_RUNNER_ISOLATION_PROFILE";
 }
 
 pub const ENVIRONMENT_VARIABLES: &[EnvironmentVariableContract] = &[
@@ -78,6 +81,13 @@ pub const ENVIRONMENT_VARIABLES: &[EnvironmentVariableContract] = &[
         secret: false,
         family: false,
         description: "Runner-owned root of the current execution attempt, injected into the child process.",
+    },
+    EnvironmentVariableContract {
+        name: names::AIT_RUNNER_ISOLATION_PROFILE,
+        scope: EnvironmentVariableScope::RuntimeConfiguration,
+        secret: false,
+        family: false,
+        description: "Absolute operator-owned Docker isolation profile; setting it requires isolated execution.",
     },
     EnvironmentVariableContract {
         name: names::AIT_RUNNER_WORKSPACE,

@@ -144,7 +144,7 @@ fn ancestry_recovery_does_not_offer_a_patchset_republish_command() {
 }
 
 #[test]
-fn workflow_land_full_read_model_preserves_patchset_ci_status() {
+fn workflow_task_finish_full_read_model_preserves_patchset_ci_status() {
     let facts = json!({
         "change": {"change_id": "RCC-1", "base_line": "main"},
         "task": {"task_id": "RCT-1", "status": "active"},
@@ -197,7 +197,7 @@ fn workflow_land_full_read_model_preserves_patchset_ci_status() {
     });
 
     let model =
-        project_workflow_land_full_read_model(&facts, &commands, &json!({"value": true}), false)
+        project_workflow_finish_full_read_model(&facts, &commands, &json!({"value": true}), false)
             .unwrap();
 
     assert_eq!(

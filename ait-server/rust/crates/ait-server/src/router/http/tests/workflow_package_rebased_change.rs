@@ -2,7 +2,7 @@ use super::*;
 use ait_server_core::foundation::server_content_binary_db::{
     ServerBinaryDbSnapshotStore, ServerBinaryLineCodec,
 };
-use ait_server_core::foundation::workflow_package::{projected_package_line, WorkflowPackage};
+use ait_server_core::foundation::workflow_package::{projected_package_branch, WorkflowPackage};
 
 const FORK: &str = "SNP-000000000008";
 const ORIGINAL_WORK: &str = "SNP-000000000009";
@@ -161,11 +161,11 @@ async fn package_accepts_prior_local_rebase_owners_and_preserves_exact_mapped_re
         2
     );
     let (_, db) = f.delta.state.operational_binary.repository_db(1).unwrap();
-    let snapshots = ServerBinaryDbSnapshotStore::<_, 1>::new(db.clone());
+    let commits = ServerBinaryDbSnapshotStore::<_, 1>::new(db.clone());
     let lines = ServerBinaryDbLineStore::<_, 1>::new(db.clone());
     let read = BinaryDbReadTxn::new(&db);
-    let fork_index = snapshots.snapshot_by_id(&read, FORK).unwrap().unwrap().0;
-    let last_fork = snapshots
+    let fork_index = commits.snapshot_by_id(&read, FORK).unwrap().unwrap().0;
+    let last_fork = commits
         .snapshot_by_id(&read, ORIGINAL_CHANGE)
         .unwrap()
         .unwrap()
@@ -180,7 +180,7 @@ async fn package_accepts_prior_local_rebase_owners_and_preserves_exact_mapped_re
         let record = WorkflowBinaryV0Codec::decode_change(bytes).unwrap();
         assert_eq!(record.fork_snapshot_index_plus1, expected + 1);
     }
-    let name = projected_package_line(
+    let name = projected_package_branch(
         published["entries"][1]["remote_task_id"].as_str().unwrap(),
         "feature/source",
     )
@@ -211,7 +211,7 @@ async fn package_accepts_prior_local_rebase_owners_and_preserves_exact_mapped_re
         (RECEIPT, 2),
         (TESTED_CHANGE, 2),
     ] {
-        let index = snapshots.snapshot_by_id(&read, id).unwrap().unwrap().0;
+        let index = commits.snapshot_by_id(&read, id).unwrap().unwrap().0;
         let link = links
             .iter()
             .find(|link| link.content_snapshot_index == index)
@@ -246,7 +246,7 @@ async fn package_accepts_prior_local_rebase_owners_and_preserves_exact_mapped_re
     extend_with_task_only_suffix(&mut f.delta.manifest, &published);
     let before_invalid = authority_counts(&f.delta.state);
     for (kind, expected) in [
-        ("missing-fork", "Required Snapshot"),
+        ("missing-fork", "Required Commit"),
         ("mapped-fork", "title/base/fork differs"),
         ("mapped-base", "projected base"),
         ("foreign-task", "owners conflict"),
@@ -254,7 +254,7 @@ async fn package_accepts_prior_local_rebase_owners_and_preserves_exact_mapped_re
         ("task-only-owner", "exact Task/Change owner differs"),
         ("immutable-parent", "immutable"),
         ("immutable-message", "immutable canonical content"),
-        ("missing-parent", "Required Snapshot"),
+        ("missing-parent", "Required Commit"),
         ("cyclic-parent", "cycle"),
         ("receipt-chain", "discontinuous"),
         ("tested-chain", "Tested revision does not descend"),

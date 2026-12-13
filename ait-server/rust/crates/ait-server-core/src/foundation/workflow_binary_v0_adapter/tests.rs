@@ -15,7 +15,7 @@ use crate::foundation::server_content_binary_db::{
 use crate::foundation::server_plan_binary_db::BinaryDbServerPlanService;
 use crate::foundation::server_queue_binary_db::BinaryDbServerWorkflowReadModelService;
 use crate::foundation::server_workflow_store::{
-    ServerWorkflowAttestationStore, ServerWorkflowChangeStore, ServerWorkflowLandStore,
+    ServerWorkflowAttestationStore, ServerWorkflowChangeStore, ServerWorkflowFinishStore,
     ServerWorkflowPatchsetStore, ServerWorkflowPolicyStore, ServerWorkflowReviewStore,
     ServerWorkflowTaskStore,
 };
@@ -130,20 +130,20 @@ fn seed_content(db: &TestDb) {
     const REVISION_ONE: &str = "SNP-0000000000A2";
     const REVISION_TWO: &str = "SNP-0000000000A3";
     let lines = ServerBinaryDbLineStore::<_, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(db.clone());
-    let snapshots =
+    let commits =
         ServerBinaryDbSnapshotStore::<_, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(db.clone());
     let line_index = lines.create_line("main", 0, 1).expect("create main Line");
     let payload = ServerBinarySnapshotPayload {
         line_name: "main".to_string(),
         message: Some("Binary DB v0 adapter fixture".to_string()),
     };
-    let record = |snapshot_id: &str, parent_snapshot_index_plus1: u32| ServerBinarySnapshotRecord {
+    let record = |commit_id: &str, parent_snapshot_index_plus1: u32| ServerBinarySnapshotRecord {
         actor_index_plus1: 0,
         snapshot_meta: 0,
         history_flags: 0,
         payload_len: 0,
         payload_offset: 0,
-        snapshot_hash48: server_snapshot_hash48_from_id(snapshot_id)
+        snapshot_hash48: server_snapshot_hash48_from_id(commit_id)
             .expect("valid fixture Snapshot id"),
         parent_snapshot_index_plus1,
         root_tree_pack_index_plus1: 0,
@@ -154,13 +154,13 @@ fn seed_content(db: &TestDb) {
         total_bytes: 0,
         created_at_s: 1,
     };
-    let base_index = snapshots
+    let base_index = commits
         .append_snapshot(BASE, record(BASE, 0), &payload)
         .expect("append base Snapshot");
-    let revision_one_index = snapshots
+    let revision_one_index = commits
         .append_snapshot(REVISION_ONE, record(REVISION_ONE, base_index + 1), &payload)
         .expect("append first revision Snapshot");
-    snapshots
+    commits
         .append_snapshot(
             REVISION_TWO,
             record(REVISION_TWO, revision_one_index + 1),
@@ -250,7 +250,7 @@ fn activation_repair_normalizes_active_patchset_ci_job_locator() {
 
 pub(super) fn seed_history_content(db: &TestDb, local_land_count: usize) -> Vec<String> {
     let lines = ServerBinaryDbLineStore::<_, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(db.clone());
-    let snapshots =
+    let commits =
         ServerBinaryDbSnapshotStore::<_, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(db.clone());
     let line_index = lines
         .create_line("main", 0, 1)
@@ -259,17 +259,17 @@ pub(super) fn seed_history_content(db: &TestDb, local_land_count: usize) -> Vec<
         line_name: "main".to_string(),
         message: Some("History promotion fixture".to_string()),
     };
-    let mut snapshot_ids = Vec::with_capacity(local_land_count + 1);
+    let mut commit_ids = Vec::with_capacity(local_land_count + 1);
     let mut parent_index_plus1 = 0;
     for ordinal in 0..=local_land_count {
-        let snapshot_id = format!("SNP-{:012X}", ordinal + 1);
+        let commit_id = format!("SNP-{:012X}", ordinal + 1);
         let record = ServerBinarySnapshotRecord {
             actor_index_plus1: 0,
             snapshot_meta: 0,
             history_flags: 0,
             payload_len: 0,
             payload_offset: 0,
-            snapshot_hash48: server_snapshot_hash48_from_id(&snapshot_id)
+            snapshot_hash48: server_snapshot_hash48_from_id(&commit_id)
                 .expect("valid history Snapshot id"),
             parent_snapshot_index_plus1: parent_index_plus1,
             root_tree_pack_index_plus1: 0,
@@ -280,20 +280,20 @@ pub(super) fn seed_history_content(db: &TestDb, local_land_count: usize) -> Vec<
             total_bytes: 0,
             created_at_s: u64::try_from(ordinal + 1).unwrap(),
         };
-        let snapshot_index = snapshots
-            .append_snapshot(&snapshot_id, record, &payload)
+        let snapshot_index = commits
+            .append_snapshot(&commit_id, record, &payload)
             .expect("append history Snapshot");
         parent_index_plus1 = snapshot_index + 1;
-        snapshot_ids.push(snapshot_id);
+        commit_ids.push(commit_id);
     }
     lines
         .set_line_head("main", 1, 2)
         .expect("set history main base");
-    snapshot_ids
+    commit_ids
 }
 
-pub(super) fn history_promotion_request(snapshot_ids: &[String]) -> JsonValue {
-    let entries = snapshot_ids
+pub(super) fn history_promotion_request(commit_ids: &[String]) -> JsonValue {
+    let entries = commit_ids
         .windows(2)
         .enumerate()
         .map(|(ordinal, boundary)| {
@@ -329,8 +329,8 @@ pub(super) fn history_promotion_request(snapshot_ids: &[String]) -> JsonValue {
         "contract":"history-promotion-prepare/v3",
         "idempotency_key": "history-promotion:ten-local-lands",
         "target_line": "main",
-        "base_snapshot_id": snapshot_ids.first().unwrap(),
-        "revision_snapshot_id": snapshot_ids.last().unwrap(),
+        "base_snapshot_id": commit_ids.first().unwrap(),
+        "revision_snapshot_id": commit_ids.last().unwrap(),
         "author_mode": "ai_with_human_review",
         "summary": "Promote ten local lands",
         "entries": entries
@@ -338,11 +338,11 @@ pub(super) fn history_promotion_request(snapshot_ids: &[String]) -> JsonValue {
 }
 
 pub(super) fn staged_history_promotion_request(
-    snapshot_ids: &[String],
+    commit_ids: &[String],
     stage_ordinal: usize,
     previous_stage_patchset_id: Option<&str>,
 ) -> JsonValue {
-    let all_entries = history_promotion_request(snapshot_ids)["entries"]
+    let all_entries = history_promotion_request(commit_ids)["entries"]
         .as_array()
         .expect("history promotion entries")
         .clone();
@@ -353,16 +353,16 @@ pub(super) fn staged_history_promotion_request(
         "contract": "history-promotion-prepare/v3",
         "promotion_id": format!(
             "history-promotion:{}:{}",
-            snapshot_ids.first().unwrap(),
-            snapshot_ids.last().unwrap()
+            commit_ids.first().unwrap(),
+            commit_ids.last().unwrap()
         ),
         "idempotency_key": format!("history-promotion:65-local-lands:stage-{stage_ordinal}"),
         "target_line": "main",
-        "base_snapshot_id": snapshot_ids.first().unwrap(),
-        "revision_snapshot_id": snapshot_ids.last().unwrap(),
+        "base_snapshot_id": commit_ids.first().unwrap(),
+        "revision_snapshot_id": commit_ids.last().unwrap(),
         "stage_ordinal": stage_ordinal,
-        "stage_base_snapshot_id": snapshot_ids[stage_start],
-        "stage_revision_snapshot_id": snapshot_ids[stage_end],
+        "stage_base_snapshot_id": commit_ids[stage_start],
+        "stage_revision_snapshot_id": commit_ids[stage_end],
         "previous_stage_patchset_id": previous_stage_patchset_id,
         "total_entry_count": all_entries.len(),
         "final_stage": final_stage,
@@ -977,10 +977,10 @@ fn task_local_short_change_selectors_are_unique_only_with_task_context() {
 }
 
 #[test]
-fn queue_latest_succeeded_lands_selects_once_per_change_and_fails_closed() {
+fn queue_latest_succeeded_finishes_selects_once_per_change_and_fails_closed() {
     let db = initialized_db("queue-latest-succeeded-lands");
     let store = BinaryDbServerWorkflowV0Store::new(db);
-    let land = |change_index: u32, land_ordinal: u8, status: u8, tombstone: bool| {
+    let finish = |change_index: u32, land_ordinal: u8, status: u8, tombstone: bool| {
         let succeeded = status == LAND_STATUS_SUCCEEDED;
         V0LandRecord {
             actor_index_plus1: 0,
@@ -1006,20 +1006,20 @@ fn queue_latest_succeeded_lands_selects_once_per_change_and_fails_closed() {
         }
     };
     let records = [
-        land(0, 0, LAND_STATUS_SUCCEEDED, false),
-        land(0, 5, LAND_STATUS_FAILED, false),
-        land(0, 2, LAND_STATUS_SUCCEEDED, false),
-        land(0, 1, LAND_STATUS_SUCCEEDED, false),
-        land(1, 4, LAND_STATUS_SUCCEEDED, true),
-        land(1, 1, LAND_STATUS_SUCCEEDED, false),
-        land(0, 2, LAND_STATUS_SUCCEEDED, false),
+        finish(0, 0, LAND_STATUS_SUCCEEDED, false),
+        finish(0, 5, LAND_STATUS_FAILED, false),
+        finish(0, 2, LAND_STATUS_SUCCEEDED, false),
+        finish(0, 1, LAND_STATUS_SUCCEEDED, false),
+        finish(1, 4, LAND_STATUS_SUCCEEDED, true),
+        finish(1, 1, LAND_STATUS_SUCCEEDED, false),
+        finish(0, 2, LAND_STATUS_SUCCEEDED, false),
     ]
     .into_iter()
     .map(|record| WorkflowBinaryV0Codec::encode_land(record).expect("encode fixture Land"))
     .collect::<Vec<_>>();
 
     assert!(store
-        .latest_succeeded_lands_from_records(&records)
+        .latest_succeeded_finishes_from_records(&records)
         .unwrap_err()
         .contains("multiple successful receipts"));
     let unambiguous = [
@@ -1029,7 +1029,7 @@ fn queue_latest_succeeded_lands_selects_once_per_change_and_fails_closed() {
         records[5].clone(),
     ];
     let latest = store
-        .latest_succeeded_lands_from_records(&unambiguous)
+        .latest_succeeded_finishes_from_records(&unambiguous)
         .unwrap();
     assert_eq!(latest.len(), 2);
     assert_eq!(latest[&0].1.land_ordinal, 0);
@@ -1037,13 +1037,13 @@ fn queue_latest_succeeded_lands_selects_once_per_change_and_fails_closed() {
 
     let malformed = vec![vec![0_u8; 35]];
     let error = store
-        .latest_succeeded_lands_from_records(&malformed)
+        .latest_succeeded_finishes_from_records(&malformed)
         .expect_err("malformed Land row must fail closed");
-    assert!(error.contains("queue Land decode"));
+    assert!(error.contains("queue Finish decode"));
 }
 
 #[test]
-fn change_list_projects_greatest_successful_land_from_one_inventory() {
+fn change_list_projects_greatest_successful_finish_from_one_inventory() {
     let db = initialized_db("change-list-linear-lands");
     seed_content(&db);
     let store = BinaryDbServerWorkflowV0Store::new(db.clone());
@@ -1071,13 +1071,13 @@ fn change_list_projects_greatest_successful_land_from_one_inventory() {
             .expect("create Change");
     }
 
-    let land = |change_index: u32,
-                change_ordinal: u8,
-                land_ordinal: u8,
-                status: u8,
-                tombstone: bool,
-                landed_snapshot_index_plus1: u32,
-                updated_at_s: u64| V0LandRecord {
+    let finish = |change_index: u32,
+                  change_ordinal: u8,
+                  land_ordinal: u8,
+                  status: u8,
+                  tombstone: bool,
+                  landed_snapshot_index_plus1: u32,
+                  updated_at_s: u64| V0LandRecord {
         actor_index_plus1: 0,
         land_meta: status
             | if status == LAND_STATUS_SUCCEEDED {
@@ -1100,11 +1100,11 @@ fn change_list_projects_greatest_successful_land_from_one_inventory() {
         target_line_index_plus1: 1,
     };
     let fixture_lands = [
-        land(0, 0, 0, LAND_STATUS_SUCCEEDED, false, 1, 10),
-        land(0, 0, 3, LAND_STATUS_FAILED, false, 0, 20),
-        land(0, 0, 2, LAND_STATUS_SUCCEEDED, false, 2, 30),
-        land(0, 0, 4, LAND_STATUS_SUCCEEDED, true, 3, 40),
-        land(1, 1, 0, LAND_STATUS_FAILED, false, 0, 50),
+        finish(0, 0, 0, LAND_STATUS_SUCCEEDED, false, 1, 10),
+        finish(0, 0, 3, LAND_STATUS_FAILED, false, 0, 20),
+        finish(0, 0, 2, LAND_STATUS_SUCCEEDED, false, 2, 30),
+        finish(0, 0, 4, LAND_STATUS_SUCCEEDED, true, 3, 40),
+        finish(1, 1, 0, LAND_STATUS_FAILED, false, 0, 50),
     ];
     let mut write = BinaryDbWriteTxn::begin(&db, BinaryDbCommandScope::ServerWorkflow)
         .expect("begin Land fixture transaction");
@@ -1153,7 +1153,7 @@ fn change_reads_project_selected_patchset_without_snapshot_tree_hydration() {
     let patchset_error = store
         .get_patchset(Some("repo"), "T-0001/C-01/P-01")
         .expect_err("Patchset detail still materializes exact diff statistics");
-    assert!(patchset_error.contains("Patchset Snapshot Tree comparison"));
+    assert!(patchset_error.contains("Patchset Commit Tree comparison"));
 
     let projection = store
         .queue_projection_values_nonblocking()
@@ -1326,7 +1326,7 @@ fn actor_lookup_decodes_plus_one_targets_and_preserves_collision_candidates() {
     assert_eq!(u32::from_le_bytes(raw[24..28].try_into().unwrap()), 2);
 }
 
-fn atomic_task_land_request(task_or_change_ref: &str) -> JsonValue {
+fn atomic_task_finish_request(task_or_change_ref: &str) -> JsonValue {
     json!({"actor_key_index":0,
         "contract":"task-land-atomic/v2",
         "idempotency_key": format!("atomic-land:{task_or_change_ref}"),
@@ -1336,8 +1336,8 @@ fn atomic_task_land_request(task_or_change_ref: &str) -> JsonValue {
     })
 }
 
-fn guarded_atomic_task_land_request() -> JsonValue {
-    let mut payload = atomic_task_land_request("T-0001");
+fn guarded_atomic_task_finish_request() -> JsonValue {
+    let mut payload = atomic_task_finish_request("T-0001");
     payload["contract"] = json!("task-land-atomic-guarded/v2");
     payload["expected_identity"] = json!({
         "repository_index":7, "patchset_id":"T-0001/P-01",
@@ -1347,28 +1347,28 @@ fn guarded_atomic_task_land_request() -> JsonValue {
 }
 
 #[test]
-fn guarded_atomic_task_land_preserves_legacy_and_identical_replay() {
+fn guarded_atomic_task_finish_preserves_legacy_and_identical_replay() {
     let db = initialized_db("guarded-atomic-replay");
     seed_content(&db);
     let store = BinaryDbServerWorkflowV0Store::new(db.clone()).with_repository_index(7);
-    prepare_ready_atomic_task_land(&store, "SNP-0000000000A2");
-    let request = guarded_atomic_task_land_request();
-    let first = store.submit_task_land("T-0001", &request).unwrap();
+    prepare_ready_atomic_task_finish(&store, "SNP-0000000000A2");
+    let request = guarded_atomic_task_finish_request();
+    let first = store.submit_task_finish("T-0001", &request).unwrap();
     assert_eq!(first["contract"], "task-land-atomic-guarded/v2");
     assert_eq!(first["expected_identity"], request["expected_identity"]);
     assert_eq!(first["repository_index"], 7);
     assert_eq!(first["task_status"], "completed");
-    let replay = store.submit_task_land("T-0001", &request).unwrap();
+    let replay = store.submit_task_finish("T-0001", &request).unwrap();
     assert_eq!(replay["replayed"], true);
     assert_eq!(replay["landed_snapshot_id"], first["landed_snapshot_id"]);
     let legacy = store
-        .submit_task_land("T-0001", &atomic_task_land_request("T-0001"))
+        .submit_task_finish("T-0001", &atomic_task_finish_request("T-0001"))
         .unwrap();
     assert_eq!(legacy["contract"], "task-land-atomic/v2");
     assert_eq!(legacy["replayed"], true);
     let mut changed = request;
     changed["expected_identity"]["revision_snapshot_id"] = json!("SNP-0000000000A3");
-    assert!(store.submit_task_land("T-0001", &changed).is_err());
+    assert!(store.submit_task_finish("T-0001", &changed).is_err());
     let read = BinaryDbReadTxn::new(&db);
     assert_eq!(
         read.record_count(WorkflowBinaryV0Codec::land_file())
@@ -1378,7 +1378,7 @@ fn guarded_atomic_task_land_preserves_legacy_and_identical_replay() {
 }
 
 #[test]
-fn guarded_atomic_task_land_wrong_repo_patchset_revision_base_fail_before_append() {
+fn guarded_atomic_task_finish_wrong_repo_patchset_revision_base_fail_before_append() {
     for (field, value) in [
         ("repository_index", json!(8)),
         ("patchset_id", json!("T-0002/P-01")),
@@ -1388,10 +1388,10 @@ fn guarded_atomic_task_land_wrong_repo_patchset_revision_base_fail_before_append
         let db = initialized_db(&format!("guarded-atomic-{field}"));
         seed_content(&db);
         let store = BinaryDbServerWorkflowV0Store::new(db.clone()).with_repository_index(7);
-        prepare_ready_atomic_task_land(&store, "SNP-0000000000A2");
-        let mut request = guarded_atomic_task_land_request();
+        prepare_ready_atomic_task_finish(&store, "SNP-0000000000A2");
+        let mut request = guarded_atomic_task_finish_request();
         request["expected_identity"][field] = value;
-        let error = store.submit_task_land("T-0001", &request).unwrap_err();
+        let error = store.submit_task_finish("T-0001", &request).unwrap_err();
         assert!(
             error.contains("EXPECTED_CANDIDATE_MISMATCH"),
             "{field}: {error}"
@@ -1408,14 +1408,14 @@ fn guarded_atomic_task_land_wrong_repo_patchset_revision_base_fail_before_append
 }
 
 #[test]
-fn guarded_atomic_task_land_revalidates_competing_selection_after_admission() {
+fn guarded_atomic_task_finish_revalidates_competing_selection_after_admission() {
     let db = initialized_db("guarded-atomic-selection-race");
     seed_content(&db);
     let store = BinaryDbServerWorkflowV0Store::new(db.clone()).with_repository_index(7);
-    prepare_ready_atomic_task_land(&store, "SNP-0000000000A2");
-    let result = store.submit_task_land_after_prepare_for_test(
+    prepare_ready_atomic_task_finish(&store, "SNP-0000000000A2");
+    let result = store.submit_task_finish_after_prepare_for_test(
         "T-0001",
-        &guarded_atomic_task_land_request(),
+        &guarded_atomic_task_finish_request(),
         || {
             store.publish_patchset("T-0001/C-01", &json!({"actor_key_index":0,
             "base_snapshot_id":"SNP-0000000000A1", "revision_snapshot_id":"SNP-0000000000A3",
@@ -1443,33 +1443,33 @@ fn guarded_atomic_task_land_revalidates_competing_selection_after_admission() {
 }
 
 #[test]
-fn guarded_atomic_task_land_never_ignores_guard_under_legacy_contract_or_unscoped_store() {
+fn guarded_atomic_task_finish_never_ignores_guard_under_legacy_contract_or_unscoped_store() {
     let db = initialized_db("guarded-atomic-contract");
     seed_content(&db);
     let store = BinaryDbServerWorkflowV0Store::new(db.clone());
-    prepare_ready_atomic_task_land(&store, "SNP-0000000000A2");
-    let mut request = guarded_atomic_task_land_request();
+    prepare_ready_atomic_task_finish(&store, "SNP-0000000000A2");
+    let mut request = guarded_atomic_task_finish_request();
     assert!(store
-        .submit_task_land("T-0001", &request)
+        .submit_task_finish("T-0001", &request)
         .unwrap_err()
         .contains("numeric Repository"));
     request["contract"] = json!("task-land-atomic/v2");
     assert!(store
-        .submit_task_land("T-0001", &request)
+        .submit_task_finish("T-0001", &request)
         .unwrap_err()
         .contains("requires task-land-atomic-guarded"));
 }
 
 #[test]
-fn guarded_atomic_task_land_rejects_advanced_head_and_mismatched_legacy_receipt() {
+fn guarded_atomic_task_finish_rejects_advanced_head_and_mismatched_legacy_receipt() {
     let db = initialized_db("guarded-atomic-legacy-receipt");
     seed_content(&db);
     let store = BinaryDbServerWorkflowV0Store::new(db.clone()).with_repository_index(7);
-    prepare_ready_atomic_task_land(&store, "SNP-0000000000A2");
+    prepare_ready_atomic_task_finish(&store, "SNP-0000000000A2");
     let lines = ServerBinaryDbLineStore::<_, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(db.clone());
     lines.set_line_head("main", 3, 3).unwrap();
     let error = store
-        .submit_task_land("T-0001", &guarded_atomic_task_land_request())
+        .submit_task_finish("T-0001", &guarded_atomic_task_finish_request())
         .unwrap_err();
     assert!(error.contains("REMOTE_APPLY_RECEIPT_MISSING"));
     assert_eq!(
@@ -1479,7 +1479,7 @@ fn guarded_atomic_task_land_rejects_advanced_head_and_mismatched_legacy_receipt(
         0
     );
     let unguarded = store
-        .submit_task_land("T-0001", &atomic_task_land_request("T-0001"))
+        .submit_task_finish("T-0001", &atomic_task_finish_request("T-0001"))
         .unwrap_err();
     assert!(unguarded.contains("REMOTE_APPLY_RECEIPT_MISSING"));
     assert_eq!(
@@ -1491,12 +1491,12 @@ fn guarded_atomic_task_land_rejects_advanced_head_and_mismatched_legacy_receipt(
 }
 
 #[test]
-fn guarded_atomic_task_land_rejects_invalidated_or_withdrawn_before_append() {
+fn guarded_atomic_task_finish_rejects_invalidated_or_withdrawn_before_append() {
     for flag in [1, 2] {
         let db = initialized_db(&format!("guarded-atomic-nonlive-{flag}"));
         seed_content(&db);
         let store = BinaryDbServerWorkflowV0Store::new(db.clone()).with_repository_index(7);
-        prepare_ready_atomic_task_land(&store, "SNP-0000000000A2");
+        prepare_ready_atomic_task_finish(&store, "SNP-0000000000A2");
         let read = BinaryDbReadTxn::new(&db);
         let mut patchset = WorkflowBinaryV0Codec::decode_patchset(
             &read
@@ -1512,7 +1512,7 @@ fn guarded_atomic_task_land_rejects_invalidated_or_withdrawn_before_append() {
             .unwrap();
         tx.commit().unwrap();
         let error = store
-            .submit_task_land("T-0001", &guarded_atomic_task_land_request())
+            .submit_task_finish("T-0001", &guarded_atomic_task_finish_request())
             .unwrap_err();
         assert!(error.contains("EXPECTED_CANDIDATE_MISMATCH"));
         assert_eq!(
@@ -1524,15 +1524,15 @@ fn guarded_atomic_task_land_rejects_invalidated_or_withdrawn_before_append() {
     }
 }
 
-fn prepare_ready_atomic_task_land(
+fn prepare_ready_atomic_task_finish(
     store: &BinaryDbServerWorkflowV0Store<TestDb>,
-    revision_snapshot_id: &str,
+    revision_commit_id: &str,
 ) {
     store
         .create_task(
             "repo",
             &json!({"actor_key_index":0,
-                "title": "Ready Atomic Task Land",
+                "title": "Ready Atomic Task Finish",
                 "intent": "Prepare an already-ready selected Patchset"
             }),
         )
@@ -1542,7 +1542,7 @@ fn prepare_ready_atomic_task_land(
             "repo",
             &json!({"actor_key_index":0,
                 "task_id": "T-0001",
-                "title": "Ready Atomic Task Land Change",
+                "title": "Ready Atomic Task Finish Change",
                 "base_line": "main"
             }),
         )
@@ -1552,7 +1552,7 @@ fn prepare_ready_atomic_task_land(
             "T-0001/C-01",
             &json!({"actor_key_index":0,
                 "base_snapshot_id": "SNP-0000000000A1",
-                "revision_snapshot_id": revision_snapshot_id,
+                "revision_snapshot_id": revision_commit_id,
                 "summary": "ready atomic Task Land",
                 "author_mode": "ai_with_human_review"
             }),
@@ -1586,7 +1586,7 @@ fn prepare_ready_atomic_task_land(
 }
 
 #[test]
-fn atomic_task_land_commits_land_change_task_and_line_and_replays_without_append() {
+fn atomic_task_finish_commits_finish_change_task_and_line_and_replays_without_append() {
     let db = initialized_db("atomic-task-land");
     seed_content(&db);
     let store = BinaryDbServerWorkflowV0Store::new(db.clone());
@@ -1594,7 +1594,7 @@ fn atomic_task_land_commits_land_change_task_and_line_and_replays_without_append
         .create_task(
             "repo",
             &json!({"actor_key_index":0,
-                "title": "Atomic Task Land",
+                "title": "Atomic Task Finish",
                 "intent": "Close all Task Land state in one transaction"
             }),
         )
@@ -1604,7 +1604,7 @@ fn atomic_task_land_commits_land_change_task_and_line_and_replays_without_append
             "repo",
             &json!({"actor_key_index":0,
                 "task_id": "T-0001",
-                "title": "Atomic Task Land Change",
+                "title": "Atomic Task Finish Change",
                 "base_line": "main"
             }),
         )
@@ -1646,9 +1646,9 @@ fn atomic_task_land_commits_land_change_task_and_line_and_replays_without_append
         "pass"
     );
 
-    let request = atomic_task_land_request("T-0001");
+    let request = atomic_task_finish_request("T-0001");
     let landed = store
-        .submit_task_land("T-0001", &request)
+        .submit_task_finish("T-0001", &request)
         .expect("atomically land Task");
     assert_eq!(landed["contract"], "task-land-atomic/v2");
     assert_eq!(landed["replayed"], false);
@@ -1666,7 +1666,7 @@ fn atomic_task_land_commits_land_change_task_and_line_and_replays_without_append
     assert_eq!(landed["land"]["landed_snapshot_id"], "SNP-0000000000A2");
 
     let replayed = store
-        .submit_task_land("T-0001", &request)
+        .submit_task_finish("T-0001", &request)
         .expect("replay atomic Task Land");
     assert_eq!(replayed["replayed"], true);
     assert_eq!(
@@ -1698,14 +1698,14 @@ fn atomic_task_land_commits_land_change_task_and_line_and_replays_without_append
 }
 
 #[test]
-fn task_audit_terminal_status_precedes_landed_change_readiness() {
+fn task_audit_terminal_status_precedes_finished_change_readiness() {
     let db = initialized_db("task-audit-terminal-precedence");
     seed_content(&db);
     let store = BinaryDbServerWorkflowV0Store::new(db);
-    prepare_ready_atomic_task_land(&store, "SNP-0000000000A2");
+    prepare_ready_atomic_task_finish(&store, "SNP-0000000000A2");
 
     store
-        .submit_land(
+        .submit_finish(
             "T-0001/C-01",
             &json!({"actor_key_index":0,
                 "target_line": "main",
@@ -1736,11 +1736,11 @@ fn task_audit_terminal_status_precedes_landed_change_readiness() {
 }
 
 #[test]
-fn atomic_task_land_rolls_back_when_response_projection_fails() {
+fn atomic_task_finish_rolls_back_when_response_projection_fails() {
     let db = initialized_db("atomic-task-land-response-projection-rollback");
     seed_content(&db);
     let store = BinaryDbServerWorkflowV0Store::new(db.clone());
-    prepare_ready_atomic_task_land(&store, "SNP-0000000000A2");
+    prepare_ready_atomic_task_finish(&store, "SNP-0000000000A2");
 
     let read = BinaryDbReadTxn::new(&db);
     let mut task = WorkflowBinaryV0Codec::decode_task(
@@ -1767,7 +1767,7 @@ fn atomic_task_land_rolls_back_when_response_projection_fails() {
         .expect("commit invalid Task projection fixture");
 
     let error = store
-        .submit_task_land("T-0001", &atomic_task_land_request("T-0001"))
+        .submit_task_finish("T-0001", &atomic_task_finish_request("T-0001"))
         .expect_err("response projection failure must abort atomic Task Land");
     assert!(error.contains("plan_revision.bin"), "{error}");
 
@@ -1801,18 +1801,18 @@ fn atomic_task_land_rolls_back_when_response_projection_fails() {
 }
 
 #[test]
-fn atomic_task_land_rejects_a_diverged_target_line_without_mutation() {
+fn atomic_task_finish_rejects_a_diverged_target_line_without_mutation() {
     let db = initialized_db("atomic-task-land-diverged-line");
     seed_content(&db);
     let store = BinaryDbServerWorkflowV0Store::new(db.clone());
-    prepare_ready_atomic_task_land(&store, "SNP-0000000000A3");
+    prepare_ready_atomic_task_finish(&store, "SNP-0000000000A3");
     let lines = ServerBinaryDbLineStore::<_, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(db.clone());
     lines
         .set_line_head("main", 2, 3)
         .expect("advance main away from the selected Patchset base");
 
     let error = store
-        .submit_task_land("T-0001", &atomic_task_land_request("T-0001"))
+        .submit_task_finish("T-0001", &atomic_task_finish_request("T-0001"))
         .expect_err("diverged target Line must fail closed");
     assert!(error.contains("TASK_LAND_TARGET_LINE_BLOCKED"), "{error}");
     assert_eq!(
@@ -1838,11 +1838,11 @@ fn atomic_task_land_rejects_a_diverged_target_line_without_mutation() {
 }
 
 #[test]
-fn atomic_task_land_rolls_back_land_change_and_line_when_task_completion_fails() {
+fn atomic_task_finish_rolls_back_finish_change_and_line_when_task_completion_fails() {
     let db = initialized_db("atomic-task-land-terminal-task");
     seed_content(&db);
     let store = BinaryDbServerWorkflowV0Store::new(db.clone());
-    prepare_ready_atomic_task_land(&store, "SNP-0000000000A2");
+    prepare_ready_atomic_task_finish(&store, "SNP-0000000000A2");
     store
         .close_task(
             "T-0001",
@@ -1851,7 +1851,7 @@ fn atomic_task_land_rolls_back_land_change_and_line_when_task_completion_fails()
         .expect("abandon Task before Land");
 
     let error = store
-        .submit_task_land("T-0001/C-01", &atomic_task_land_request("T-0001/C-01"))
+        .submit_task_finish("T-0001/C-01", &atomic_task_finish_request("T-0001/C-01"))
         .expect_err("terminal Task must roll back the atomic Land transaction");
     assert!(error.contains("terminal"), "{error}");
     assert_eq!(
@@ -1878,7 +1878,7 @@ fn atomic_task_land_rolls_back_land_change_and_line_when_task_completion_fails()
 }
 
 #[test]
-fn atomic_task_land_rejects_non_ready_and_ambiguous_task_without_mutation() {
+fn atomic_task_finish_rejects_non_ready_and_ambiguous_task_without_mutation() {
     let db = initialized_db("atomic-task-land-preconditions");
     seed_content(&db);
     let store = BinaryDbServerWorkflowV0Store::new(db.clone());
@@ -1886,7 +1886,7 @@ fn atomic_task_land_rejects_non_ready_and_ambiguous_task_without_mutation() {
         .create_task(
             "repo",
             &json!({"actor_key_index":0,
-                "title": "Atomic Task Land preconditions",
+                "title": "Atomic Task Finish preconditions",
                 "intent": "Reject incomplete closeout"
             }),
         )
@@ -1914,7 +1914,7 @@ fn atomic_task_land_rejects_non_ready_and_ambiguous_task_without_mutation() {
         .expect("publish non-ready Patchset");
 
     let not_ready = store
-        .submit_task_land("T-0001/C-01", &atomic_task_land_request("T-0001/C-01"))
+        .submit_task_finish("T-0001/C-01", &atomic_task_finish_request("T-0001/C-01"))
         .expect_err("non-ready Task Land must fail");
     assert!(not_ready.contains("TASK_LAND_NOT_READY"), "{not_ready}");
     assert_eq!(
@@ -1941,11 +1941,11 @@ fn atomic_task_land_rejects_non_ready_and_ambiguous_task_without_mutation() {
         )
         .expect("create second Change");
     assert_eq!(
-        store.resolve_task_land_change_ref("T-0001").unwrap(),
+        store.resolve_task_finish_change_ref("T-0001").unwrap(),
         "T-0001"
     );
     let wrong_change = store
-        .submit_task_land("T-0001/C-02", &atomic_task_land_request("T-0001/C-02"))
+        .submit_task_finish("T-0001/C-02", &atomic_task_finish_request("T-0001/C-02"))
         .unwrap_err();
     assert!(
         wrong_change.contains("different Task or explicit Change"),
@@ -1954,7 +1954,7 @@ fn atomic_task_land_rejects_non_ready_and_ambiguous_task_without_mutation() {
 }
 
 #[test]
-fn runtime_writes_keep_patch_review_policy_and_land_ordinals_in_v0_scope() {
+fn runtime_writes_keep_patch_review_policy_and_finish_ordinals_in_v0_scope() {
     let db = initialized_db("ordinal-scopes");
     seed_content(&db);
     let store = BinaryDbServerWorkflowV0Store::new_frozen(db.clone());
@@ -2094,8 +2094,8 @@ fn runtime_writes_keep_patch_review_policy_and_land_ordinals_in_v0_scope() {
     assert_eq!(policy_two["policy_decision_id"], "T-0001/C-01/P-02/K-01");
     assert_eq!(policy_two["decision"], "pass");
 
-    let land = store
-        .submit_land(
+    let finish = store
+        .submit_finish(
             "T-0001/C-01",
             &json!({"actor_key_index":0,
                 "submission_id": "T-0001/L-01",
@@ -2106,8 +2106,8 @@ fn runtime_writes_keep_patch_review_policy_and_land_ordinals_in_v0_scope() {
             }),
         )
         .expect("land selected Patchset");
-    assert_eq!(land["submission_id"], "T-0001/L-01");
-    assert_eq!(land["status"], "succeeded");
+    assert_eq!(finish["submission_id"], "T-0001/L-01");
+    assert_eq!(finish["status"], "succeeded");
 
     validate_frozen_server_workflow_v0(&db).expect("validate exact frozen v0 authority");
     let read = BinaryDbReadTxn::new(&db);

@@ -46,7 +46,7 @@ fn public_cli_identity_help_is_ait() {
         .find(|child| child["name"] == "branch")
         .unwrap();
     assert_eq!(branch["kind"], "namespace");
-    assert_eq!(branch["aliases"], serde_json::json!(["line"]));
+    assert_eq!(branch["aliases"], serde_json::json!([]));
     assert!(!children.iter().any(|child| child["name"] == "line"));
     assert_eq!(
         children
@@ -107,6 +107,66 @@ fn public_cli_identity_errors_use_ait_usage() {
         .as_str()
         .unwrap()
         .contains("ait-cli"));
+}
+
+#[test]
+fn retired_vcs_names_are_unknown_commands_for_operations_and_help() {
+    for name in ["snapshot", "line"] {
+        for args in [
+            vec![name],
+            vec![name, "list"],
+            vec![name, "--help"],
+            vec!["help", name],
+        ] {
+            let (output, result) = invoke(&args);
+            assert_eq!(output.status.code(), Some(2), "{args:?}: {result}");
+            assert_eq!(result["outcome"], "error", "{args:?}: {result}");
+            assert_eq!(result["error"]["code"], "cli.invalid_usage");
+            assert_eq!(result["error"]["details"]["kind"], "unknown_command");
+        }
+    }
+}
+
+#[test]
+fn canonical_vcs_refusals_keep_branch_commit_wording_and_leave_history_unchanged() {
+    let root = TempDir::new().unwrap();
+    let run = |args: &[&str]| {
+        let output = ait_command()
+            .current_dir(root.path())
+            .args(args)
+            .output()
+            .unwrap();
+        let result = cli_result::result(&output);
+        (output, result)
+    };
+    let (initialized, result) = run(&["init"]);
+    assert!(initialized.status.success(), "{result}");
+    let sentinel = root.path().join("sentinel.rs");
+    std::fs::write(&sentinel, "preserve this workspace\n").unwrap();
+    let (listed, before) = run(&["commit", "list", "--all"]);
+    assert!(listed.status.success(), "{before}");
+    for (args, message) in [
+        (vec!["worktree", "restore", "--branch", "main", "--path", "sentinel.rs", "--dry-run"],
+            "Branch main has no head Commit to restore selected paths from."),
+        (vec!["commit", "LCT-0001", "--message", "refused authoring"],
+            "Commit creation requires an active Task worktree; repository-root authoring is forbidden."),
+    ] {
+        let (output, result) = run(&args);
+        assert_eq!(output.status.code(), Some(1), "{result}");
+        assert_eq!(result["outcome"], "error");
+        assert_eq!(result["error"]["code"], "NATIVE_OPERATION_FAILED");
+        assert_eq!(result["error"]["message"], message);
+    }
+    let (listed, after) = run(&["commit", "list", "--all"]);
+    assert!(listed.status.success(), "{after}");
+    assert_eq!(after["data"], before["data"]);
+    let (shown, branch) = run(&["branch", "show", "main"]);
+    assert!(shown.status.success(), "{branch}");
+    assert_eq!(branch["data"]["head_commit_id"], Value::Null);
+    assert_eq!(
+        std::fs::read_to_string(sentinel).unwrap(),
+        "preserve this workspace\n"
+    );
 }
 
 #[test]
@@ -203,7 +263,7 @@ fn root_and_nested_help_forms_share_the_native_control() {
         ),
         (vec!["commit", "--help"], serde_json::json!(["commit"])),
         (
-            vec!["help", "snapshot", "diff"],
+            vec!["help", "commit", "diff"],
             serde_json::json!(["commit", "diff"]),
         ),
     ] {
@@ -214,21 +274,22 @@ fn root_and_nested_help_forms_share_the_native_control() {
 }
 
 #[test]
-fn packaged_snapshot_help_matches_the_canonical_cli_and_native_help() {
+fn packaged_commit_help_matches_the_canonical_cli_and_native_help() {
     let metadata = ait_cli::cli_metadata_asset::packaged_inventory().unwrap();
     assert!(metadata["commands"]
         .as_array()
         .unwrap()
         .iter()
         .any(|entry| {
-            entry["parser_path"] == serde_json::json!(["ait", "snapshot", "create"])
+            entry["parser_path"] == serde_json::json!(["ait", "commit"])
                 && entry["canonical_command"] == "commit.create"
         }));
     let help = &metadata["controls"]["help"];
+    assert!(help.get("snapshot").is_none());
+    assert!(help.get("line").is_none());
     for (path, canonical) in [
-        (&["snapshot"][..], "commit"),
-        (&["snapshot", "create"][..], "commit"),
-        (&["snapshot", "diff"][..], "commit.diff"),
+        (&["commit"][..], "commit"),
+        (&["commit", "diff"][..], "commit.diff"),
     ] {
         let native_path = path
             .iter()
@@ -239,11 +300,10 @@ fn packaged_snapshot_help_matches_the_canonical_cli_and_native_help() {
         let (output, installed) = invoke(&args);
         assert!(output.status.success(), "{args:?}");
         assert_eq!(native.exit_code, 0);
-        assert_eq!(help[path.join(".")], help[canonical]);
         assert_eq!(help[canonical], native.to_value());
         assert_eq!(native.result, installed);
     }
-    let children = help["snapshot"]["result"]["data"]["children"]
+    let children = help["commit"]["result"]["data"]["children"]
         .as_array()
         .unwrap();
     for child in children {
@@ -378,9 +438,9 @@ fn removed_flags_are_pre_entry_errors_and_corrected_tokens_redact_secrets() {
 #[test]
 fn output_option_spelling_can_be_an_actual_argument_value() {
     for args in [
-        vec!["snapshot", "show", "--", "--json"],
+        vec!["commit", "show", "--", "--json"],
         vec!["task", "start", "--title=--full", "--intent=literal value"],
-        vec!["snapshot", "create", "LCT-1", "--message=--include-text"],
+        vec!["commit", "LCT-1", "--message=--include-text"],
     ] {
         let (_, result) = invoke(&args);
         assert_ne!(

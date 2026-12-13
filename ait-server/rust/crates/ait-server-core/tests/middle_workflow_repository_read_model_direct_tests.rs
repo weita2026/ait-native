@@ -56,7 +56,7 @@ fn contracts_name_rust_ownership_and_row_sets() {
 }
 
 #[test]
-fn task_workflow_detail_projects_complete_landable_workflow() {
+fn task_workflow_detail_projects_complete_finishable_workflow() {
     let input = TaskWorkflowDetailInput::from_value(&json!({
         "task": {
             "task_id": "T-1",

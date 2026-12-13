@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import { npmInvocation, spawnNpmSync } from "../scripts/npm-command.mjs";
 import { detectRuntimeLibc } from "../src/runtime.js";
 import { stageSelectedCore } from "./core-source-fixture.mjs";
+import { CLI_GENERATED_FILES } from "../scripts/cli-generated-files.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PACKAGER = path.join(ROOT, "release", "npm-payload-package.mjs");
@@ -111,6 +112,10 @@ test("the packager accepts historical source spelling and emits canonical commit
   await mkdir(source);
   for (const entry of ["release", "scripts", "src", "lib", "package.json", "LICENSE", "NOTICE", "ait-external.toml", "ait-external.lock", "ait-release.json"]) {
     await cp(path.join(ROOT, entry), path.join(source, entry), { recursive: true });
+  }
+  for (const entry of CLI_GENERATED_FILES.filter((entry) => entry.scope === "test")) {
+    await mkdir(path.dirname(path.join(source, entry.path)), { recursive: true });
+    await cp(path.join(ROOT, entry.path), path.join(source, entry.path));
   }
   await stageSelectedCore(ROOT, source);
   const contractPath = path.join(source, "lib", "npm-payload-contract.json");

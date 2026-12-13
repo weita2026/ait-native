@@ -11,24 +11,23 @@ use ait_core::json_support::{json, JsonValue};
 use clap::{error::ErrorKind, Parser};
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::Write;
+#[cfg(unix)]
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use crate::agent_teams::claude_desktop::uuid_shaped;
 use crate::filesystem_permissions::set_portable_mode;
-use crate::json_support::{
-    encode_value_pretty_with_newline_error_string, parse_slice_value, parse_value,
-};
+#[cfg(unix)]
+use crate::json_support::parse_slice_value;
+use crate::json_support::{encode_value_pretty_with_newline_error_string, parse_value};
 
 pub(crate) const SIDECAR_ID: &str = "ait-contacts-bridge";
 const SIDECAR_BINARY: &str = "ait-antigravity-sidecar";
-const MAX_BODY_BYTES: usize = 1024 * 1024;
-const MAX_HEADER_BYTES: usize = 64 * 1024;
-const AGENTAPI_OUTPUT_LIMIT: usize = 1024 * 1024;
-const AGENTAPI_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(unix)]
 const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
-const STATUS_LS_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Status metadata returned by Sidecar `GET /status?conversation_id=<UUID>`.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -64,7 +63,7 @@ pub fn entry() -> u8 {
     #[cfg(not(unix))]
     {
         eprintln!("ait-antigravity-sidecar: Unix domain sockets are unsupported on this platform");
-        return 1;
+        1
     }
 
     #[cfg(unix)]
@@ -88,6 +87,7 @@ pub(crate) fn default_socket_path(app_data_dir: &Path) -> PathBuf {
 
 /// Resolve the socket path from `ANTIGRAVITY_EXECUTABLE_DATA_DIR`, falling back
 /// to `<ANTIGRAVITY_APP_DATA_DIR>/sidecar_data/ait-contacts-bridge/data/bridge.sock`.
+#[cfg(any(unix, test))]
 pub(crate) fn resolve_socket_path(env: impl Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
     if let Some(exec_dir) = env("ANTIGRAVITY_EXECUTABLE_DATA_DIR").filter(|v| !v.is_empty()) {
         return Ok(PathBuf::from(exec_dir).join("bridge.sock"));
@@ -100,6 +100,7 @@ pub(crate) fn resolve_socket_path(env: impl Fn(&str) -> Option<String>) -> Resul
 
 /// Resolve `agentapi` at `<ANTIGRAVITY_APP_DATA_DIR>/bin/agentapi`, falling back
 /// to `agentapi` on `PATH`.
+#[cfg(any(unix, test))]
 pub(crate) fn resolve_agentapi_path(env: impl Fn(&str) -> Option<String>) -> PathBuf {
     if let Some(app_dir) = env("ANTIGRAVITY_APP_DATA_DIR").filter(|v| !v.is_empty()) {
         let bundled = Path::new(&app_dir).join("bin").join("agentapi");
@@ -374,6 +375,12 @@ mod unix_server {
     use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
+
+    const MAX_BODY_BYTES: usize = 1024 * 1024;
+    const MAX_HEADER_BYTES: usize = 64 * 1024;
+    const AGENTAPI_OUTPUT_LIMIT: usize = 1024 * 1024;
+    const AGENTAPI_TIMEOUT: Duration = Duration::from_secs(30);
+    const STATUS_LS_TIMEOUT: Duration = Duration::from_secs(3);
 
     static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -1260,6 +1267,7 @@ mod unix_server {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::filesystem_permissions::portable_mode;
     use std::collections::BTreeMap;
     #[cfg(unix)]
@@ -1270,6 +1278,7 @@ mod tests {
         Arc,
     };
 
+    #[cfg(unix)]
     const CONV_ID: &str = "11111111-1111-4111-8111-111111111111";
 
     #[test]

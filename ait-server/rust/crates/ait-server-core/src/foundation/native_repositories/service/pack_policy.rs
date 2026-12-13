@@ -9,7 +9,7 @@ pub(in crate::foundation::native_repositories) fn repository_json(row: Repositor
     json!({
         "repo_name": row.repo_name,
         "repo_id": row.repo_id,
-        "default_line": row.default_line,
+        "default_line": row.default_branch,
         "lifecycle_state": row.lifecycle_state,
         "id_namespace_prefix": row.id_namespace_prefix,
         "policy": parse_policy_json(row.policy_json.as_str()),

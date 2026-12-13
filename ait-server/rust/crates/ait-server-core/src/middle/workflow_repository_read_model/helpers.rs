@@ -6,7 +6,7 @@ pub(super) struct WorkflowDetailIndex<'a> {
     reviews_by_change: HashMap<String, Vec<&'a JsonMap<String, JsonValue>>>,
     attestations_by_patchset: HashMap<String, &'a JsonMap<String, JsonValue>>,
     policies_by_patchset: HashMap<String, &'a JsonMap<String, JsonValue>>,
-    lands_by_change: HashMap<String, Vec<&'a JsonMap<String, JsonValue>>>,
+    finishes_by_change: HashMap<String, Vec<&'a JsonMap<String, JsonValue>>>,
     refs_by_repo_line: HashMap<(String, String), String>,
     deltas_by_patchset: HashMap<String, &'a JsonMap<String, JsonValue>>,
     events: Vec<&'a JsonMap<String, JsonValue>>,
@@ -79,27 +79,29 @@ impl<'a> WorkflowDetailIndex<'a> {
                 }
             }
         }
-        for land in &input.land_requests {
-            if let Some(change_id) = object_text(land, "change_id") {
+        for finish in &input.finish_requests {
+            if let Some(change_id) = object_text(finish, "change_id") {
                 index
-                    .lands_by_change
+                    .finishes_by_change
                     .entry(change_id)
                     .or_default()
-                    .push(land);
+                    .push(finish);
             }
         }
-        for lands in index.lands_by_change.values_mut() {
-            lands.sort_by(|left, right| {
+        for finishes in index.finishes_by_change.values_mut() {
+            finishes.sort_by(|left, right| {
                 object_text(right, "created_at").cmp(&object_text(left, "created_at"))
             });
         }
         for row in &input.refs {
-            if let (Some(repo_name), Some(line_name), Some(head)) = (
+            if let (Some(repo_name), Some(branch_name), Some(head)) = (
                 object_text(row, "repo_name"),
                 object_text(row, "line_name"),
                 object_text(row, "head_snapshot_id").or_else(|| object_text(row, "snapshot_id")),
             ) {
-                index.refs_by_repo_line.insert((repo_name, line_name), head);
+                index
+                    .refs_by_repo_line
+                    .insert((repo_name, branch_name), head);
             }
         }
         for delta in &input.patchset_deltas {
@@ -217,17 +219,17 @@ impl<'a> WorkflowDetailIndex<'a> {
         }))
     }
 
-    pub(super) fn latest_land_summary(&self, change_id: &str) -> Option<JsonValue> {
-        let land = self.lands_by_change.get(change_id)?.first()?;
-        let result = parse_json_field(land, "result_json")
-            .or_else(|| land.get("result").cloned())
+    pub(super) fn latest_finish_summary(&self, change_id: &str) -> Option<JsonValue> {
+        let finish = self.finishes_by_change.get(change_id)?.first()?;
+        let result = parse_json_field(finish, "result_json")
+            .or_else(|| finish.get("result").cloned())
             .unwrap_or_else(|| json!({}));
         Some(json!({
-            "submission_id": land.get("submission_id").cloned().unwrap_or(JsonValue::Null),
-            "change_id": land.get("change_id").cloned().unwrap_or(JsonValue::Null),
-            "patchset_id": land.get("patchset_id").cloned().unwrap_or(JsonValue::Null),
-            "target_line": land.get("target_line").cloned().unwrap_or(JsonValue::Null),
-            "status": land.get("status").cloned().unwrap_or(JsonValue::Null),
+            "submission_id": finish.get("submission_id").cloned().unwrap_or(JsonValue::Null),
+            "change_id": finish.get("change_id").cloned().unwrap_or(JsonValue::Null),
+            "patchset_id": finish.get("patchset_id").cloned().unwrap_or(JsonValue::Null),
+            "target_line": finish.get("target_line").cloned().unwrap_or(JsonValue::Null),
+            "status": finish.get("status").cloned().unwrap_or(JsonValue::Null),
             "blocker_class": result.get("code")
                 .or_else(|| result.get("blocker_class"))
                 .cloned()
@@ -236,14 +238,14 @@ impl<'a> WorkflowDetailIndex<'a> {
                 .or_else(|| result.get("suggested_action"))
                 .cloned()
                 .unwrap_or(JsonValue::Null),
-            "updated_at": land.get("updated_at").cloned().unwrap_or(JsonValue::Null),
+            "updated_at": finish.get("updated_at").cloned().unwrap_or(JsonValue::Null),
             "result": result,
         }))
     }
 
-    pub(super) fn line_head(&self, repo_name: &str, line_name: &str) -> Option<String> {
+    pub(super) fn branch_head(&self, repo_name: &str, branch_name: &str) -> Option<String> {
         self.refs_by_repo_line
-            .get(&(repo_name.to_string(), line_name.to_string()))
+            .get(&(repo_name.to_string(), branch_name.to_string()))
             .cloned()
     }
 
@@ -279,10 +281,10 @@ impl<'a> WorkflowDetailIndex<'a> {
     }
 }
 
-pub(super) fn change_is_landable(row: &JsonValue) -> bool {
+pub(super) fn change_is_finishable(row: &JsonValue) -> bool {
     if matches!(
         value_text_path(row, &["change", "status"]).as_deref(),
-        Some(CHANGE_STATUS_LANDED | CHANGE_STATUS_ARCHIVED)
+        Some(CHANGE_STATUS_FINISHED | CHANGE_STATUS_ARCHIVED)
     ) {
         return true;
     }

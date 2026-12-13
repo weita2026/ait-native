@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { isUtf8 } from "node:buffer";
 import { lstat, readFile, readdir } from "node:fs/promises";
 import path from "node:path";
+import { CLI_GENERATED_FILES } from "./cli-generated-files.mjs";
+
+export const GENERATED_CLI_FILES = Object.freeze(CLI_GENERATED_FILES.filter((entry) => entry.scope === "runtime").map((entry) => entry.path));
 
 export const ENVELOPE_FILES = Object.freeze([
   "LICENSE", "NOTICE", "README.md", "bin/ait.mjs",
-  "lib/npm-payload-contract.json", "lib/cli-control-metadata.json", "package.json",
+  "lib/npm-payload-contract.json", ...GENERATED_CLI_FILES, "package.json",
   "src/cli-capture.js", "src/cli-metadata.js", "src/contract.js", "src/errors.js", "src/index.d.ts",
   "src/index.js", "src/runtime.js", "src/terminal.js", "src/terminal-help.js",
 ]);
@@ -13,6 +16,13 @@ export const ENVELOPE_FILES = Object.freeze([
 export const ADDON_FILES = Object.freeze([
   "LICENSE", "NOTICE", "native/ait_napi.node", "package.json", "provenance.json",
 ]);
+
+export async function assertInstalledCliMetadata(packageRoot, sourceRoot) {
+  for (const relative of GENERATED_CLI_FILES) {
+    assert.deepEqual(await readFile(path.join(packageRoot, relative)), await readFile(path.join(sourceRoot, relative)),
+      `installed CLI metadata differs from the selected source: ${relative}`);
+  }
+}
 
 function range(bytes, offset, size, label) {
   assert.ok(Number.isSafeInteger(offset) && offset >= 0 && size >= 0 && offset + size <= bytes.length,

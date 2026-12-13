@@ -229,7 +229,7 @@ fn planning_only_guard_rejects_tracked_markdown_drift() {
     let err = guard_no_planning_only_artifact_drift(&repo, "ait snapshot create")
         .expect_err("dirty tracked markdown should block workflow authoring");
     assert_markdown_guard_error("shared guard", err);
-    let err = land_show(&repo, "SUB-0001", None, None)
+    let err = finish_show(&repo, "SUB-0001", None, None)
         .expect_err("submission inspection should preserve the Markdown guard");
     assert!(err.contains("submission inspection"), "{err}");
     assert_markdown_guard_error("submission inspection", err);
@@ -318,7 +318,7 @@ fn markdown_drift_blocks_requested_mutating_workflow_surfaces() {
 
     assert_markdown_guard_error(
         "snapshot create",
-        snapshot_create_in_current_workspace(&repo, Some("blocked"))
+        commit_create_in_current_workspace(&repo, Some("blocked"))
             .expect_err("snapshot should block"),
     );
     assert_markdown_guard_error(
@@ -394,7 +394,7 @@ fn markdown_drift_blocks_requested_mutating_workflow_surfaces() {
     );
     assert_markdown_guard_error(
         "land submit",
-        land_submit(&repo, "RCC-GUARD", Some("RCP-GUARD"), "main", "merge", None)
+        finish_submit(&repo, "RCC-GUARD", Some("RCP-GUARD"), "main", "merge", None)
             .expect_err("land submit should block"),
     );
 }
@@ -436,7 +436,7 @@ fn markdown_drift_blocks_ready_but_not_remote_land_actions() {
         )
         .expect_err("workflow ready attestation should block"),
     );
-    let error = workflow_land_apply_action(
+    let error = workflow_task_finish_apply_action(
         &repo,
         "evaluate_policy",
         &state,
@@ -474,7 +474,7 @@ fn remote_land_action_does_not_wait_for_plan_writer_lock() {
     });
     let (sender, receiver) = mpsc::channel();
     let handle = std::thread::spawn(move || {
-        let result = workflow_land_apply_action(
+        let result = workflow_task_finish_apply_action(
             &repo,
             "evaluate_policy",
             &state,
@@ -949,7 +949,7 @@ fn workflow_command_hints_preserve_explicit_remote_scope() {
         json!("ait workflow finish RCT-9 --apply --remote mirror")
     );
 
-    let land = workflow_land_command_hints(
+    let land = workflow_task_finish_command_hints(
         &repo,
         "RCT-9/C-01",
         Some("mirror"),
@@ -999,7 +999,7 @@ fn workflow_review_hints_distinguish_required_and_automatic_task_review_owners()
     let required_repo =
         RepoRuntime::discover_from_path(required_tmp.path()).expect("required repo runtime");
     let patchset = json!({"patchset_id":"RCT-9/C-01/P-02"});
-    let required = workflow_land_command_hints(
+    let required = workflow_task_finish_command_hints(
         &required_repo,
         "RCT-9/C-01",
         Some("mirror"),
@@ -1026,7 +1026,7 @@ fn workflow_review_hints_distinguish_required_and_automatic_task_review_owners()
     );
     let automatic_repo =
         RepoRuntime::discover_from_path(automatic_tmp.path()).expect("automatic repo runtime");
-    let automatic = workflow_land_command_hints(
+    let automatic = workflow_task_finish_command_hints(
         &automatic_repo,
         "RCT-9/C-01",
         Some("mirror"),
@@ -1056,7 +1056,7 @@ fn workflow_review_hints_distinguish_required_and_automatic_task_review_owners()
     );
     let unnamed_repo =
         RepoRuntime::discover_from_path(unnamed_tmp.path()).expect("unnamed repo runtime");
-    let unnamed = workflow_land_command_hints(
+    let unnamed = workflow_task_finish_command_hints(
         &unnamed_repo,
         "RCT-9/C-01",
         Some("mirror"),

@@ -337,7 +337,7 @@ fn family_distribution_identity(
     Ok(text)
 }
 
-fn family_snapshot_id_with_mode(
+fn family_commit_id_with_mode(
     value: Option<&JsonValue>,
     context: &str,
     canonical_cmt_only: bool,
@@ -376,7 +376,7 @@ pub(super) fn family_commit_field(
     legacy_key: &str,
 ) -> Result<String, String> {
     let canonical = match object.get(canonical_key) {
-        Some(value) => Some(family_snapshot_id_with_mode(
+        Some(value) => Some(family_commit_id_with_mode(
             Some(value),
             &format!("{context}.{canonical_key}"),
             true,
@@ -384,7 +384,7 @@ pub(super) fn family_commit_field(
         None => None,
     };
     let legacy = match object.get(legacy_key) {
-        Some(value) => Some(family_snapshot_id_with_mode(
+        Some(value) => Some(family_commit_id_with_mode(
             Some(value),
             &format!("{context}.{legacy_key}"),
             false,
@@ -1453,7 +1453,7 @@ fn family_manifest_from_bundle(bundle: &ReleaseBundle) -> Result<FamilyReleaseMa
         .get(FAMILY_RELEASE_MANIFEST_PATH)
         .ok_or_else(|| {
             format!(
-                "Release source Snapshot is missing required file: {FAMILY_RELEASE_MANIFEST_PATH}"
+                "Release source Commit is missing required file: {FAMILY_RELEASE_MANIFEST_PATH}"
             )
         })?;
     if entry.data.len() > MAX_FAMILY_MANIFEST_BYTES {
@@ -1478,20 +1478,20 @@ fn family_manifest_sha256(bundle: &ReleaseBundle) -> Result<String, String> {
         .map(|entry| sha256_hex(&entry.data))
         .ok_or_else(|| {
             format!(
-                "Release source Snapshot is missing required file: {FAMILY_RELEASE_MANIFEST_PATH}"
+                "Release source Commit is missing required file: {FAMILY_RELEASE_MANIFEST_PATH}"
             )
         })
 }
 
-fn family_line_bundle(repo: &RepoRuntime, line_name: &str) -> Result<ReleaseBundle, String> {
-    let line = release_local_line_row(repo, line_name)?;
+fn family_branch_bundle(repo: &RepoRuntime, line_name: &str) -> Result<ReleaseBundle, String> {
+    let line = release_local_branch_row(repo, line_name)?;
     let snapshot_id = string_field(&line, "head_snapshot_id")
-        .ok_or_else(|| format!("Line {line_name} does not have a head Snapshot yet."))?;
-    release_snapshot_bundle(repo, &snapshot_id)
+        .ok_or_else(|| format!("Branch {line_name} does not have a head Commit yet."))?;
+    release_commit_bundle(repo, &snapshot_id)
 }
 
 pub fn family_manifest_exists(repo: &RepoRuntime, line_name: &str) -> Result<bool, String> {
-    Ok(family_line_bundle(repo, line_name)?
+    Ok(family_branch_bundle(repo, line_name)?
         .files
         .contains_key(FAMILY_RELEASE_MANIFEST_PATH))
 }
@@ -1528,7 +1528,7 @@ fn family_candidate_record(
     line_name: &str,
     requested_channel: Option<&str>,
 ) -> Result<JsonValue, String> {
-    let bundle = family_line_bundle(repo, line_name)?;
+    let bundle = family_branch_bundle(repo, line_name)?;
     let manifest = family_manifest_from_bundle(&bundle)?;
     if version.trim() != manifest.family.version {
         return Err(format!(
@@ -1613,7 +1613,7 @@ fn family_candidate_record_from_public_source(
         );
     }
     if line_name.trim() != "main" {
-        return Err("Public Git family coordination requires exact Line \"main\".".to_string());
+        return Err("Public Git family coordination requires exact Branch \"main\".".to_string());
     }
     let (authority, manifest) = public_git_source_authority(repo, Some(public_source_root))?
         .ok_or_else(|| "Public Git source mapping is unavailable.".to_string())?;
@@ -1790,7 +1790,7 @@ fn hash_regular_file(path: &Path, context: &str) -> Result<(u64, String), String
     let mut file = File::open(path).map_err(io_error)?;
     let mut digest = Sha256::new();
     let mut total = 0_u64;
-    let mut buffer = [0_u8; 1024 * 1024];
+    let mut buffer = vec![0_u8; 1024 * 1024];
     loop {
         let read = file.read(&mut buffer).map_err(io_error)?;
         if read == 0 {
@@ -2220,7 +2220,7 @@ fn load_family_candidate(
     };
     if canonical_family_record(&candidate)? != canonical_family_record(&expected)? {
         return Err(format!(
-            "Family release candidate dossier {release_id} does not match its immutable Snapshot manifest."
+            "Family release candidate dossier {release_id} does not match its immutable Commit manifest."
         ));
     }
     Ok(candidate)
@@ -2549,7 +2549,7 @@ fn inspect_family_receipts(
         match expected_repositories.get(&component.source_repository) {
             Some(snapshot) if snapshot != &component.source_snapshot => {
                 return Err(format!(
-                    "Family source repository {:?} is bound to conflicting Snapshots {:?} and {:?}; repository license material requires one exact source identity.",
+                    "Family source repository {:?} is bound to conflicting Commits {:?} and {:?}; repository license material requires one exact source identity.",
                     component.source_repository, snapshot, component.source_snapshot
                 ));
             }
@@ -2600,7 +2600,7 @@ fn inspect_family_receipts(
         if let Some(expected_contract) = &receipt_contract {
             if expected_contract != &contract {
                 return Err(
-                    "Component receipt directory mixes selected-Snapshot and public-Git authority contracts."
+                    "Component receipt directory mixes selected-Commit and public-Git authority contracts."
                         .to_string(),
                 );
             }
@@ -2694,7 +2694,7 @@ fn inspect_family_receipts(
         })?;
         if &receipt_snapshot != expected_repository_snapshot {
             return Err(format!(
-                "Component receipt {receipt_relative} source Snapshot {receipt_snapshot:?} does not match repository {receipt_repo:?} family authority {expected_repository_snapshot:?}."
+                "Component receipt {receipt_relative} source Commit {receipt_snapshot:?} does not match repository {receipt_repo:?} family authority {expected_repository_snapshot:?}."
             ));
         }
         let receipt_target = match receipt.get("target") {
@@ -2741,7 +2741,7 @@ fn inspect_family_receipts(
                 };
                 if declared_path != required_path {
                     return Err(format!(
-                        "Family source repository {receipt_repo:?} {material_role} material must use exact Snapshot path {required_path:?}, got {declared_path:?}."
+                        "Family source repository {receipt_repo:?} {material_role} material must use exact Commit path {required_path:?}, got {declared_path:?}."
                     ));
                 }
                 let source_relative = family_relative_path(
@@ -3058,7 +3058,7 @@ fn inspect_family_receipts(
     let mut checks = vec![
         check_result(
             "family_candidate_integrity",
-            "Family candidate matches its immutable Snapshot manifest",
+            "Family candidate matches its immutable Commit manifest",
             "pass",
             format!(
                 "Verified candidate {release_id} and family manifest SHA-256 {}.",
@@ -3107,10 +3107,10 @@ fn inspect_family_receipts(
         ),
         check_result(
             "license_material",
-            "Every source repository supplies exact Snapshot-bound LICENSE and NOTICE material",
+            "Every source repository supplies exact Commit-bound LICENSE and NOTICE material",
             "pass",
             format!(
-                "Verified and deduplicated {} license-material file(s) across {} source repository Snapshot(s).",
+                "Verified and deduplicated {} license-material file(s) across {} source repository Commit(s).",
                 license_material.len(),
                 expected_repositories.len()
             ),
@@ -3123,7 +3123,7 @@ fn inspect_family_receipts(
             "Every component receipt binds current or unchanged published source authority",
             "pass",
             format!(
-                "Verified commit {git_commit}, mapping SHA-256 {}, and coordinator Snapshot {}.",
+                "Verified commit {git_commit}, mapping SHA-256 {}, and coordinator Commit {}.",
                 authority.mapping_sha256, authority.coordinator_snapshot
             ),
             false,
@@ -3791,7 +3791,7 @@ fn validate_frozen_family_manifest(
         match expected_repositories.get(&component.source_repository) {
             Some(snapshot) if snapshot != &component.source_snapshot => {
                 return Err(format!(
-                    "Frozen family source repository {:?} is bound to conflicting Snapshots.",
+                    "Frozen family source repository {:?} is bound to conflicting Commits.",
                     component.source_repository
                 ));
             }
@@ -3858,7 +3858,7 @@ fn validate_frozen_family_manifest(
             family_commit_field(object, &context, "source_commit", "source_snapshot")?;
         if &source_snapshot != expected_snapshot {
             return Err(format!(
-                "{context} source Snapshot differs from the family component authority."
+                "{context} source Commit differs from the family component authority."
             ));
         }
         let material_role = family_identifier(

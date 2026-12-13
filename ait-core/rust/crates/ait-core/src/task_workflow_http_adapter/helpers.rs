@@ -1,5 +1,5 @@
+use crate::finish_json::FinishJson;
 use crate::json_support::JsonValue as Value;
-use crate::land_json::LandJson;
 use crate::task_json::TaskJson;
 use crate::task_workflow_remote_traits::TaskWorkflowHttpClientError;
 use std::env;
@@ -96,18 +96,18 @@ pub(super) fn normalize_optional_text(value: Option<&Value>) -> Option<String> {
 }
 
 pub(super) fn change_has_landed_status(change: &Value) -> bool {
-    LandJson::stateless().change_has_landed_status(change)
+    FinishJson::stateless().change_has_finished_status(change)
 }
 
 pub(super) fn change_has_landing_evidence(change: &Value) -> bool {
-    LandJson::stateless().change_has_landing_evidence(change)
+    FinishJson::stateless().change_has_finish_evidence(change)
 }
 
 pub(super) fn recover_land_submission_from_change_state(
     change: &Value,
     fallback_change_id: &str,
 ) -> Option<Value> {
-    LandJson::stateless().recover_land_submission_from_change_state(change, fallback_change_id)
+    FinishJson::stateless().recover_finish_submission_from_change_state(change, fallback_change_id)
 }
 
 pub(super) fn recover_closed_task_from_state(

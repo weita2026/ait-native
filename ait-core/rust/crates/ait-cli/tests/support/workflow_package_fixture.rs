@@ -5,11 +5,11 @@ use crate::{cli_binary, native_home};
 
 use ait_cli::init_surface::{init_repo, InitRequest};
 use ait_cli::runtime::RepoRuntime;
+use ait_core::branch_store::BranchStore;
+use ait_core::commit_store::{CommitRecord, CommitStore};
 use ait_core::json_support::{json, JsonValue};
-use ait_core::line_store::LineStore;
-use ait_core::local_snapshot::SnapshotAuthoringOptions;
+use ait_core::local_commit::{CommitAuthoringOptions, LocalCommitTreeReadStore};
 use ait_core::remote_store::{RemoteAddRecord, RemoteStore};
-use ait_core::snapshot_store::{SnapshotRecord, SnapshotStore};
 use ait_core::task_store::TaskStore;
 use ait_core::workflow_package::inspect_workflow_package_manifest;
 use sha2::{Digest, Sha256};
@@ -86,6 +86,7 @@ pub fn cli(root: &Path, args: &[&str]) -> JsonValue {
 #[derive(Clone)]
 pub struct Batch {
     pub manifest: JsonValue,
+    pub target_id: String,
     pub bytes: Vec<u8>,
     pub identity: JsonValue,
     pub evidence: BTreeMap<String, JsonValue>,
@@ -93,7 +94,17 @@ pub struct Batch {
 }
 
 pub struct RemoteState {
+    pub canonical_vcs: bool,
+    pub missing_commit_reply: Option<(u16, String)>,
     pub head: String,
+    pub retained_snapshots: BTreeMap<String, JsonValue>,
+    pub target_name: String,
+    pub target_id: String,
+    pub target_missing: bool,
+    pub target_null_head: bool,
+    pub target_reads: usize,
+    pub plan_drift_on_second_target_read: Option<PathBuf>,
+    pub lose_prepare_response: bool,
     pub batches: Vec<Batch>,
     pub mappings: BTreeMap<String, String>,
     pub requests: Vec<(String, String)>,
@@ -113,7 +124,9 @@ pub struct RemoteState {
     pub snapshot_authority_override: Option<JsonValue>,
     pub package_execution_override: Option<JsonValue>,
     pub job_override: Option<JsonValue>,
+    pub worker_jobs_override: Option<JsonValue>,
     pub pending_execution_reads: usize,
+    pub abandon_response: Option<(u16, &'static str)>,
     pub job_read_status: Option<u16>,
     pub reset_jobs: BTreeSet<usize>,
     pub reset_mode_available: bool,
@@ -128,7 +141,7 @@ fn assert_package_request_identity(actual: &JsonValue, batch: &Batch) {
     let mut expected = batch.identity.clone();
     if actual.get("target_line").is_some() || actual.get("target_line_id").is_some() {
         expected["target_line"] = batch.manifest["target_line"].clone();
-        expected["target_line_id"] = json!("LNE-00000001");
+        expected["target_line_id"] = json!(batch.target_id);
     }
     assert_eq!(actual, &expected);
 }
@@ -143,6 +156,17 @@ fn response(
     state: &mut RemoteState,
 ) -> (u16, JsonValue) {
     state.requests.push((method.into(), path.into()));
+    if method == "GET" && path == "/v1/handshake" {
+        assert!(bytes.is_empty());
+        let mut handshake = json!({"ready":true,"contract_version":"ait.agent_server_protocol.v2",
+                "package_version":"1.2.3","authority_backend":"binary_v0",
+                "repository_identity":"repository_index","operational_capabilities":{
+                    "contract":ait_core::server_operational::SERVER_OPERATIONAL_CAPABILITY_CONTRACT}});
+        if state.canonical_vcs {
+            handshake["operational_capabilities"]["vcs_vocabulary_v1"] = json!(true);
+        }
+        return (200, handshake);
+    }
     if method == "GET" && path == "/healthz" {
         return (
             200,
@@ -152,14 +176,55 @@ fn response(
     if method == "GET" && path == "/v1/native/repository-authorities/0/changes" {
         return (200, json!([]));
     }
-    if method == "GET" && path.ends_with("/lines/main") {
+    if method == "GET" {
+        if let Some(id) = path.strip_prefix("/v1/native/repository-authorities/0/commits/") {
+            let id =
+                ait_core::commit_identity::native_commit_id(id.split('?').next().unwrap()).unwrap();
+            if let Some(row) = state.retained_snapshots.get(&id) {
+                return (200, canonical_commit_read(row.clone()));
+            }
+            let (status, detail) = state
+                .missing_commit_reply
+                .clone()
+                .unwrap_or_else(|| (404, format!("Unknown Commit {id} for repository fixture")));
+            return (status, json!({"detail":detail}));
+        }
+    }
+    let canonical_branch = path.ends_with(&format!("/branches/{}", state.target_name));
+    if method == "GET"
+        && (canonical_branch || path.ends_with(&format!("/lines/{}", state.target_name)))
+    {
+        state.target_reads += 1;
+        if state.target_reads == 2 {
+            if let Some(path) = state.plan_drift_on_second_target_read.take() {
+                let mut text = fs::read_to_string(&path).unwrap();
+                text.push_str("\nPlan edited while the native package was being verified.\n");
+                fs::write(path, text).unwrap();
+            }
+        }
+        if state.target_missing {
+            return (404, json!({"detail":"Target is missing"}));
+        }
+        if canonical_branch {
+            return (
+                200,
+                json!({"repo_name":"fixture","branch_name":state.target_name,"branch_id":state.target_id,
+                "status":"active","archived_at":null,"head_commit_id":if state.target_null_head { JsonValue::Null } else { json!(ait_core::commit_identity::public_commit_id(&state.head)) }}),
+            );
+        }
         return (
             200,
-            json!({"repo_name":"fixture","line_name":"main","line_id":"LNE-00000001",
-                "status":"active","archived_at":null,"head_snapshot_id":state.head}),
+            json!({"repo_name":"fixture","line_name":state.target_name,"line_id":state.target_id,
+                "status":"active","archived_at":null,"head_snapshot_id":if state.target_null_head { JsonValue::Null } else { json!(state.head) }}),
         );
     }
-    if method == "GET" && path == "/v1/native/repository-authorities/0" {
+    if method == "GET"
+        && matches!(
+            path,
+            "/v1/native/repository-authorities/0"
+                | "/v1/native/repository-authorities/0?vocabulary=canonical"
+        )
+    {
         return (
             200,
             json!({"contract":"ait.server.repository-authority.v1",
@@ -169,6 +234,12 @@ fn response(
     }
     if method == "POST" && path == "/v1/native/repository-authorities" {
         return (200, json!({"repository_index":0,"actor_key_index":0}));
+    }
+    if method == "GET" && path.starts_with("/v1/native/repository-authorities/0/worker-jobs?") {
+        return state.worker_jobs_override.clone().map_or_else(
+            || (404, json!({"detail":"Job listing is unavailable"})),
+            |jobs| (200, jobs),
+        );
     }
     if method == "POST" && path.ends_with("/remote-sync/zstd-bulk/commit") {
         assert_eq!(actor, Some("0"));
@@ -212,6 +283,31 @@ fn response(
             return (200, state.reprepare_response_override.clone().unwrap_or_else(|| json!({"expected_identity":state.batches[new].identity,"ci_state":"passed","reused":reused})));
         }
         let manifest = inspect_workflow_package_manifest(bytes).unwrap();
+        for row in manifest["content"]["snapshots"].as_array().unwrap() {
+            let id = row["snapshot_id"].as_str().unwrap();
+            let canonical = state.retained_snapshots.get(id).or_else(|| {
+                state
+                    .batches
+                    .iter()
+                    .filter(|batch| batch.accepted.is_some())
+                    .find_map(|batch| {
+                        batch.manifest["content"]["snapshots"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .find(|snapshot| snapshot["snapshot_id"] == id)
+                    })
+            });
+            if canonical.is_some_and(|canonical| {
+                row["root_tree_pack_id"] != canonical["root_tree_pack_id"]
+                    || row["root_entry_ordinal"] != canonical["root_entry_ordinal"]
+            }) {
+                return (
+                    409,
+                    json!({"detail":"Package Snapshot differs from its immutable canonical root"}),
+                );
+            }
+        }
         let actual_hash = format!("{:x}", Sha256::digest(bytes));
         assert_eq!(hash, Some(actual_hash.as_str()));
         assert_eq!(manifest["base_snapshot_id"], state.head);
@@ -219,11 +315,15 @@ fn response(
         let identity = json!({"repository_index":0,"package_hash":actual_hash,"worker_job_index":state.batches.len(),"base_snapshot_id":manifest["base_snapshot_id"],"revision_snapshot_id":manifest["revision_snapshot_id"]});
         state.batches.push(Batch {
             manifest,
+            target_id: state.target_id.clone(),
             bytes: bytes.to_vec(),
             identity: identity.clone(),
             evidence: BTreeMap::new(),
             accepted: None,
         });
+        if std::mem::take(&mut state.lose_prepare_response) {
+            return (408, json!({"detail":"Prepare acknowledgement was lost"}));
+        }
         return (
             200,
             json!({"expected_identity":identity,"ci_state":"passed","reused":false}),
@@ -264,6 +364,16 @@ fn response(
         let body: JsonValue = serde_json::from_slice(bytes).unwrap();
         assert_package_request_identity(&body["expected_identity"], batch);
         assert_eq!(body["actor_key_index"], 0);
+        if body["contract"] == "workflow-package-abandon/v1" {
+            let (status, progress) = state
+                .abandon_response
+                .expect("configured abandonment fixture");
+            assert_eq!(body.as_object().unwrap().len(), 4);
+            return (
+                status,
+                json!({"expected_identity":batch.identity,"state":progress}),
+            );
+        }
         let operation = body["operation"].as_str().unwrap();
         let payload = &body["payload"];
         if operation == "attestation" {
@@ -372,6 +482,42 @@ fn response(
     panic!("Unexpected frozen-candidate request {method} {path}");
 }
 
+fn canonical_commit_read(mut row: JsonValue) -> JsonValue {
+    for (legacy, canonical, identity) in [
+        ("snapshot_id", "commit_id", true),
+        ("parent_snapshot_id", "parent_commit_id", true),
+        (
+            "primary_parent_snapshot_id",
+            "primary_parent_commit_id",
+            true,
+        ),
+        ("parent_snapshot_ids", "parent_commit_ids", true),
+        ("snapshot_kind", "commit_kind", false),
+        ("line_name", "branch_name", false),
+    ] {
+        if let Some(mut value) = row.as_object_mut().unwrap().remove(legacy) {
+            if identity {
+                match &mut value {
+                    JsonValue::String(id) => {
+                        *id = ait_core::commit_identity::public_commit_id(id).into_owned()
+                    }
+                    JsonValue::Array(ids) => {
+                        for id in ids {
+                            *id = json!(ait_core::commit_identity::public_commit_id(
+                                id.as_str().unwrap()
+                            ));
+                        }
+                    }
+                    JsonValue::Null => {}
+                    _ => panic!("invalid fixture Commit identity"),
+                }
+            }
+            row[canonical] = value;
+        }
+    }
+    row
+}
+
 fn formal_receipt(batch: &Batch) -> JsonValue {
     let accepted = batch.accepted.as_ref().unwrap();
     let task = accepted["entries"].as_array().unwrap().last().unwrap()["remote_task_id"]
@@ -393,6 +539,11 @@ fn formal_read(path: &str, state: &RemoteState) -> Option<(u16, JsonValue)> {
     let id = id.replace("%2F", "/").replace("%2f", "/");
     if state.fail_formal_reads {
         return Some((503, json!({"detail":"Required formal read is unavailable"})));
+    }
+    if kind == "/snapshots/" {
+        if let Some(row) = state.retained_snapshots.get(&id) {
+            return Some((200, row.clone()));
+        }
     }
     for (index, batch) in state.batches.iter().enumerate() {
         let Some(accepted) = &batch.accepted else {
@@ -457,11 +608,12 @@ fn formal_read(path: &str, state: &RemoteState) -> Option<(u16, JsonValue)> {
                             .unwrap();
                         // The native HTTP route projects repo_id to repository_index
                         // before appending the governed workflow owner.
-                        let mut value = json!({"repo_name":"fixture","repository_index":0,"snapshot_id":id,
-                            "parent_snapshot_ids":metadata["parent_snapshot_ids"],
-                            "manifest_hash":metadata["manifest_hash"],"line_name":metadata["line_name"],
-                            "capture_binding":null,
-                            "workflow_owner":{"task_id":remote,"change_ref":change}});
+                        let mut value = metadata.clone();
+                        value["repo_name"] = json!("fixture");
+                        value["repository_index"] = json!(0);
+                        value["remote_head_history_boundary"] = json!(false);
+                        value["capture_binding"] = JsonValue::Null;
+                        value["workflow_owner"] = json!({"task_id":remote,"change_ref":change});
                         if let Some(overrides) = &state.snapshot_authority_override {
                             for (field, replacement) in overrides.as_object().unwrap() {
                                 value[field] = replacement.clone();
@@ -552,7 +704,7 @@ impl Fixture {
                 &[],
                 Some("Fixture base"),
                 false,
-                SnapshotAuthoringOptions::default(),
+                CommitAuthoringOptions::default(),
                 None,
             )
             .unwrap()["snapshot_id"]
@@ -579,8 +731,27 @@ impl Fixture {
                 created_at: "2026-10-23T00:00:00Z".into(),
             })
             .unwrap();
+        let content = repo.local_content_maintenance_store::<1>().unwrap();
+        let record = content.snapshots().snapshot_by_id(&base).unwrap().unwrap();
+        let root_locator = content.snapshot_tree_root_locator(&base).unwrap();
+        let retained_base = json!({"repo_name":repo_name,"repository_index":0,"snapshot_id":base,
+            "remote_head_history_boundary":false,"parent_snapshot_ids":record.parent_snapshot_ids,
+            "primary_parent_snapshot_id":null,"parent_snapshot_id":null,
+            "root_tree_pack_id":root_locator.root_tree_pack_id,"root_entry_ordinal":root_locator.root_entry_ordinal,
+            "manifest_hash":record.manifest_hash,"message":record.message,"line_name":record.line_name,
+            "snapshot_kind":record.snapshot_kind,"file_count":record.file_count,"total_bytes":record.total_bytes,"created_at":record.created_at});
         let state = Arc::new(Mutex::new(RemoteState {
+            canonical_vcs: false,
+            missing_commit_reply: None,
             head: base.clone(),
+            retained_snapshots: BTreeMap::from([(base.clone(), retained_base)]),
+            target_name: "main".into(),
+            target_id: "LNE-00000001".into(),
+            target_missing: false,
+            target_null_head: false,
+            target_reads: 0,
+            plan_drift_on_second_target_read: None,
+            lose_prepare_response: false,
             batches: Vec::new(),
             mappings: BTreeMap::new(),
             requests: Vec::new(),
@@ -600,7 +771,9 @@ impl Fixture {
             snapshot_authority_override: None,
             package_execution_override: None,
             job_override: None,
+            worker_jobs_override: None,
             pending_execution_reads: 0,
+            abandon_response: None,
             job_read_status: None,
             reset_jobs: BTreeSet::new(),
             reset_mode_available: false,
@@ -668,7 +841,7 @@ impl Fixture {
     pub fn repo(&self) -> RepoRuntime {
         RepoRuntime::discover_from_path(&self.root).unwrap()
     }
-    pub fn snapshots(&self) -> Vec<SnapshotRecord> {
+    pub fn snapshots(&self) -> Vec<CommitRecord> {
         self.repo()
             .local_snapshot_operation_store::<1>(&self.root)
             .unwrap()
@@ -786,13 +959,7 @@ impl Fixture {
         fs::write(edit.join("second.txt"), "second\n").unwrap();
         let fork = cli(
             &edit,
-            &[
-                "snapshot",
-                "create",
-                &b,
-                "--message",
-                "Reviewed initial fixture work",
-            ],
+            &["commit", &b, "--message", "Reviewed initial fixture work"],
         )["commit_id"]
             .as_str()
             .unwrap()
@@ -805,7 +972,7 @@ impl Fixture {
                 &b,
                 "--title",
                 "Fixture reviewed correction",
-                "--fork-snapshot",
+                "--fork-commit",
                 &fork,
                 "--local",
             ],
@@ -875,7 +1042,7 @@ impl Fixture {
                 std::slice::from_ref(&self.base),
                 Some("Competing Remote target"),
                 false,
-                SnapshotAuthoringOptions::default(),
+                CommitAuthoringOptions::default(),
                 None,
             )
             .unwrap()["snapshot_id"]

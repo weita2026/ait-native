@@ -258,11 +258,11 @@ fn assert_unknown_subcommand_fails_closed(repo: &TempDir, args: &[&str], expecte
 }
 
 #[test]
-fn unsupported_snapshot_subcommand_fails_closed() {
+fn unsupported_commit_subcommand_fails_closed() {
     let repo = make_repo();
     assert_unknown_subcommand_fails_closed(
         &repo,
-        &["snapshot", "legacy-export", "SNP-1"],
+        &["commit", "legacy-export", "SNP-1"],
         "cannot be used with",
     );
 }

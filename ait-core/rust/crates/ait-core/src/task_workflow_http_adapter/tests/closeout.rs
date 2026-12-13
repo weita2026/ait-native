@@ -190,7 +190,7 @@ fn task_workflow_closeout_remote_helpers_accept_trait_object() {
         "ci"
     );
     assert_eq!(
-        submit_land_with_task_workflow_closeout_remote(
+        submit_finish_with_task_workflow_closeout_remote(
             remote_port,
             "C-1",
             Some("RCP-1"),
@@ -202,12 +202,12 @@ fn task_workflow_closeout_remote_helpers_accept_trait_object() {
         "LAND-1"
     );
     assert_eq!(
-        get_land_with_task_workflow_closeout_remote(remote_port, "LAND-1", Some("repo")).unwrap()
+        get_finish_with_task_workflow_closeout_remote(remote_port, "LAND-1", Some("repo")).unwrap()
             ["status"],
         "queued"
     );
     assert_eq!(
-        retry_land_with_task_workflow_closeout_remote(
+        retry_finish_with_task_workflow_closeout_remote(
             remote_port,
             "LAND-1",
             Some("retry"),

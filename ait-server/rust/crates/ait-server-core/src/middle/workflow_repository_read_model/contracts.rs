@@ -24,12 +24,12 @@ pub static TASK_WORKFLOW_DETAIL_ROW_SETS: &[ReadModelRowSetSpec] = &[
     ReadModelRowSetSpec {
         field: "policy_decisions",
         required: false,
-        description: "Policy decision rows used for landability and review packets.",
+        description: "Policy decision rows used for finish readiness and review packets.",
     },
     ReadModelRowSetSpec {
         field: "land_requests",
         required: false,
-        description: "Land request rows used for latest land summary.",
+        description: "Finish request rows used for latest finish summary.",
     },
     ReadModelRowSetSpec {
         field: "refs",

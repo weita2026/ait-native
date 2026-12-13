@@ -62,10 +62,10 @@ pub(super) fn release_check_with_compileall_policy(
             "fail"
         },
         match &export_ok {
-            Ok(true) => "Snapshot exported to an isolated source tree with pyproject.toml present."
+            Ok(true) => "Commit exported to an isolated source tree with pyproject.toml present."
                 .to_string(),
-            Ok(false) => "Snapshot export did not include pyproject.toml.".to_string(),
-            Err(err) => format!("Snapshot export failed: {err}"),
+            Ok(false) => "Commit export did not include pyproject.toml.".to_string(),
+            Err(err) => format!("Commit export failed: {err}"),
         },
         !export_ok.as_ref().copied().unwrap_or(false),
     ));
@@ -663,7 +663,7 @@ pub fn release_native_bundle(
 
 pub fn release_artifact_smoke(repo: &RepoRuntime) -> Result<JsonValue, String> {
     let line_name = repo.current_line_name()?;
-    let line = release_local_line_row(repo, &line_name)?;
+    let line = release_local_branch_row(repo, &line_name)?;
     let snapshot_id = required_string_field(&line, "head_snapshot_id")?;
     let profile = require_profile("local-cli")?;
     let bundle = release_source_bundle(repo, &snapshot_id, &profile)?;
@@ -734,18 +734,18 @@ pub fn release_artifact_smoke(repo: &RepoRuntime) -> Result<JsonValue, String> {
     }))
 }
 
-pub(super) fn release_snapshot_bundle(
+pub(super) fn release_commit_bundle(
     repo: &RepoRuntime,
     snapshot_id: &str,
 ) -> Result<ReleaseBundle, String> {
     let workspace_root = repo.workspace_root();
     let store =
         repo.local_snapshot_operation_store::<SNAPSHOT_BINARY_DB_WRITE_LAYOUT>(&workspace_root)?;
-    let raw = export_snapshot_source_manifest_with_store(snapshot_id, &repo.repo_name(), &store)?;
+    let raw = export_commit_source_manifest_with_store(snapshot_id, &repo.repo_name(), &store)?;
     let blob_ids = raw
         .get("files")
         .and_then(JsonValue::as_array)
-        .ok_or_else(|| "Snapshot source manifest is missing files.".to_string())?
+        .ok_or_else(|| "Commit source manifest is missing files.".to_string())?
         .iter()
         .map(|row| required_string_field(row, "blob_id"))
         .collect::<Result<Vec<_>, _>>()?;
@@ -759,7 +759,7 @@ pub(super) fn release_source_bundle(
     snapshot_id: &str,
     profile: &ReleaseProfile,
 ) -> Result<ReleaseBundle, String> {
-    let mut bundle = release_snapshot_bundle(repo, snapshot_id)?;
+    let mut bundle = release_commit_bundle(repo, snapshot_id)?;
     let mut files = bundle.files;
     supplement_workspace_file(repo, &mut files, "pyproject.toml");
     for path in profile
@@ -794,12 +794,12 @@ pub(super) fn bundle_file_map(
     for row in bundle
         .get("files")
         .and_then(JsonValue::as_array)
-        .ok_or_else(|| "Snapshot source manifest is missing files.".to_string())?
+        .ok_or_else(|| "Commit source manifest is missing files.".to_string())?
     {
         let path = required_string_field(row, "path")?;
         let blob_id = required_string_field(row, "blob_id")?;
         let data = bytes_by_blob_id.get(&blob_id).cloned().ok_or_else(|| {
-            format!("Snapshot source file {path:?} is missing blob {blob_id} content.")
+            format!("Commit source file {path:?} is missing blob {blob_id} content.")
         })?;
         let mode = string_field(row, "mode").unwrap_or_else(|| "0644".to_string());
         files.insert(path.clone(), BundleEntry { path, data, mode });

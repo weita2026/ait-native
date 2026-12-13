@@ -1,8 +1,8 @@
 use super::*;
 
 pub(super) fn build_rename_hints(
-    old_map: &BTreeMap<String, SnapshotFileRow>,
-    new_map: &BTreeMap<String, SnapshotFileRow>,
+    old_map: &BTreeMap<String, CommitFileRow>,
+    new_map: &BTreeMap<String, CommitFileRow>,
     added: &[String],
     deleted: &[String],
 ) -> Vec<RenameHint> {

@@ -6,9 +6,12 @@ use std::time::Duration;
 
 use crate::json_support::JsonValue as Value;
 use reqwest::blocking::{Client, Response};
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, CONTENT_TYPE};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::{Method, Url};
 
+use super::credentials::{
+    current_provider, ProjectCredential, ProjectCredentialProvider, ProjectScope,
+};
 use crate::json_support::JsonCodec;
 use crate::server_operational::RepositoryIndex;
 
@@ -84,7 +87,7 @@ const RETRYABLE_BUSY_READ_BACKOFF: Duration = Duration::from_millis(250);
 
 pub type PlanHttpClientResult<T> = Result<T, PlanHttpClientError>;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PlanHttpClientConfig {
     pub base_url: String,
     /// Repository authority selected by `.ait/config.json` for repository-local
@@ -95,6 +98,20 @@ pub struct PlanHttpClientConfig {
     pub retry_attempts: usize,
     pub retry_backoff_ms: u64,
     pub pool_max_idle_per_host: usize,
+}
+
+impl std::fmt::Debug for PlanHttpClientConfig {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlanHttpClientConfig")
+            .field("base_url", &self.base_url)
+            .field("repository_index", &self.repository_index)
+            .field("header_names", &self.headers.keys().collect::<Vec<_>>())
+            .field("default_timeout_ms", &self.default_timeout_ms)
+            .field("retry_attempts", &self.retry_attempts)
+            .field("retry_backoff_ms", &self.retry_backoff_ms)
+            .field("pool_max_idle_per_host", &self.pool_max_idle_per_host)
+            .finish()
+    }
 }
 
 impl Default for PlanHttpClientConfig {
@@ -126,10 +143,17 @@ pub struct PlanHttpClientStats {
 #[derive(Debug)]
 pub struct PlanHttpClientManager {
     pub(crate) config: PlanHttpClientConfig,
+    credential: ProjectCredential,
+    trusted_roots: Vec<reqwest::Certificate>,
     /// Attribution resolved for one caller operation, never persisted or shared
     /// between Repository authorities.
     pub(crate) actor_context: Option<(RepositoryIndex, u32)>,
     pub(crate) actor_registration: Option<super::actor_registration::RequestActorRegistration>,
+    peer_vocabulary: Option<(
+        String,
+        Option<RepositoryIndex>,
+        super::finish_vocabulary::PeerVocabulary,
+    )>,
     pub(crate) client: Option<Client>,
     pub(crate) request_count: usize,
     pub(crate) retry_count: usize,
@@ -138,12 +162,31 @@ pub struct PlanHttpClientManager {
 
 impl PlanHttpClientManager {
     pub fn new(config: PlanHttpClientConfig) -> PlanHttpClientResult<Self> {
+        Self::with_credential_provider(config, current_provider().as_ref())
+    }
+
+    pub(super) fn with_credential_provider(
+        config: PlanHttpClientConfig,
+        provider: &dyn ProjectCredentialProvider,
+    ) -> PlanHttpClientResult<Self> {
         let normalized_config = normalize_client_config(config)?;
-        let client = build_client(&normalized_config)?;
+        let mut credential = ProjectCredential::resolve(&normalized_config, provider)?;
+        let trust_scope = ProjectScope::from_base(&normalized_config.base_url, true);
+        let trusted_roots = trust_scope
+            .as_ref()
+            .map(|scope| provider.trusted_root_certificates(scope))
+            .unwrap_or_default();
+        if let Some(scope) = trust_scope.filter(|_| !trusted_roots.is_empty()) {
+            credential.bind_trust_scope(scope);
+        }
+        let client = build_client(&normalized_config, credential.scope(), &trusted_roots)?;
         Ok(Self {
             config: normalized_config,
+            credential,
+            trusted_roots,
             actor_context: None,
             actor_registration: None,
+            peer_vocabulary: None,
             client: Some(client),
             request_count: 0,
             retry_count: 0,
@@ -166,15 +209,168 @@ impl PlanHttpClientManager {
 
     pub fn close(&mut self) -> PlanHttpClientStats {
         self.client = None;
+        self.credential = ProjectCredential::default();
         self.actor_context = None;
         self.actor_registration = None;
+        self.peer_vocabulary = None;
         self.closed = true;
         self.inspect()
     }
 
     pub(super) fn execute_json(
         &mut self,
+        spec: PlanHttpRequestSpec,
+    ) -> PlanHttpClientResult<Option<Value>> {
+        self.preflight_workflow_actor(&spec)?;
+        let refreshing_handshake = spec.method == "GET" && spec.path == "/v1/handshake";
+        if refreshing_handshake {
+            self.peer_vocabulary = None;
+        }
+        let trusted_handshake = refreshing_handshake
+            && join_url(&self.config.base_url, "/v1/handshake")?.as_str() == spec.url;
+        let shape = super::vcs_vocabulary::surface(&spec);
+        let finish_shape = super::finish_vocabulary::surface(&spec);
+        let finish_model = super::finish_vocabulary::read_model(&spec);
+        let selected = if shape.is_some() || finish_shape.is_some() {
+            Some(self.select_peer_vocabulary(&spec)?)
+        } else {
+            None
+        };
+        use super::vcs_vocabulary::Vocabulary;
+        let finish_vocabulary = selected.map_or(Vocabulary::Legacy, |peer| peer.finish);
+        let package_exchange =
+            finish_shape == Some(super::finish_vocabulary::Surface::PackageApply);
+        let vcs_vocabulary = selected.map(|peer| {
+            if (finish_shape.is_some() || finish_model.is_some()) && !package_exchange {
+                peer.finish
+            } else {
+                peer.vcs
+            }
+        });
+        let finish_canonical = finish_vocabulary == Vocabulary::Canonical
+            && vcs_vocabulary == Some(Vocabulary::Canonical);
+        let mut spec =
+            super::finish_vocabulary::adapt_route(spec, finish_shape, finish_vocabulary)?;
+        if finish_model.is_some() && !package_exchange {
+            if let Some(body) = spec.body.take() {
+                spec.body = Some(super::finish_vocabulary::translate(
+                    body,
+                    finish_canonical,
+                    finish_canonical,
+                    false,
+                )?);
+            }
+        }
+        let mut spec = match (shape, vcs_vocabulary) {
+            (Some(shape), Some(vocabulary)) => {
+                super::vcs_vocabulary::adapt_request(spec, shape, vocabulary)?
+            }
+            _ => spec,
+        };
+        if super::finish_vocabulary::dedicated(finish_shape, finish_vocabulary) {
+            spec.query_pairs.retain(|(key, _)| key != "vocabulary");
+            super::vcs_vocabulary::rebuild_url(&mut spec)?;
+        }
+        let headers = spec.headers.clone();
+        let allow_transport_retry = (shape.is_none() && finish_shape.is_none())
+            || matches!(spec.method.as_str(), "GET" | "HEAD");
+        self.execute_json_inner(spec, allow_transport_retry)
+            .and_then(|payload| {
+                if let Some(value) = &payload {
+                    self.credential.validate_json_response(value, &headers)?;
+                }
+                if trusted_handshake {
+                    self.peer_vocabulary = payload
+                        .as_ref()
+                        .and_then(|value| {
+                            super::finish_vocabulary::PeerVocabulary::from_handshake(value).ok()
+                        })
+                        .map(|vocabulary| {
+                            (
+                                self.config.base_url.clone(),
+                                self.config.repository_index,
+                                vocabulary,
+                            )
+                        });
+                }
+                let payload = match (payload, shape, vcs_vocabulary) {
+                    (Some(value), Some(shape), Some(vocabulary)) => {
+                        super::vcs_vocabulary::native_response(value, shape, vocabulary).map(Some)
+                    }
+                    (payload, _, _) => Ok(payload),
+                }?;
+                if let Some(model) = finish_model.filter(|_| !package_exchange) {
+                    payload
+                        .map(|mut value| {
+                            crate::finish_json::project_finish_read_model(
+                                &mut value,
+                                model,
+                                false,
+                                finish_canonical,
+                            )
+                            .map_err(PlanHttpClientError::Invalid)?;
+                            super::finish_vocabulary::translate(
+                                value,
+                                false,
+                                false,
+                                finish_canonical,
+                            )
+                        })
+                        .transpose()
+                } else {
+                    Ok(payload)
+                }
+            })
+            .map_err(|error| self.credential.redact_error(error, &headers))
+    }
+
+    fn select_peer_vocabulary(
+        &mut self,
+        spec: &PlanHttpRequestSpec,
+    ) -> PlanHttpClientResult<super::finish_vocabulary::PeerVocabulary> {
+        let mut expected = join_url(&self.config.base_url, &spec.path)?;
+        if !spec.query_pairs.is_empty() {
+            let mut pairs = expected.query_pairs_mut();
+            for (key, value) in &spec.query_pairs {
+                pairs.append_pair(key, value);
+            }
+        }
+        if expected.as_str() != spec.url {
+            return Err(PlanHttpClientError::Invalid(
+                "VCS request must use the same configured authority as its handshake".into(),
+            ));
+        }
+        let request_repository = spec
+            .path
+            .strip_prefix("/v1/native/repository-authorities/")
+            .and_then(|tail| tail.split('/').next())
+            .filter(|value| !value.is_empty())
+            .map(|repository| {
+                repository
+                    .parse::<u32>()
+                    .map(RepositoryIndex::new)
+                    .map_err(|_| {
+                        PlanHttpClientError::Invalid(
+                            "VCS request Repository authority must be a numeric index".into(),
+                        )
+                    })
+            })
+            .transpose()?;
+        if let Some((base_url, repository, vocabulary)) = &self.peer_vocabulary {
+            if base_url == &self.config.base_url && repository == &request_repository {
+                return Ok(*vocabulary);
+            }
+        }
+        let handshake = self.get_server_handshake()?;
+        let vocabulary = super::finish_vocabulary::PeerVocabulary::from_handshake(&handshake)?;
+        self.peer_vocabulary = Some((self.config.base_url.clone(), request_repository, vocabulary));
+        Ok(vocabulary)
+    }
+
+    fn execute_json_inner(
+        &mut self,
         mut spec: PlanHttpRequestSpec,
+        allow_transport_retry: bool,
     ) -> PlanHttpClientResult<Option<Value>> {
         if self.closed {
             return Err(PlanHttpClientError::Closed(
@@ -182,8 +378,21 @@ impl PlanHttpClientManager {
             ));
         }
         require_secure_transport(&spec.url)?;
+        let scope =
+            self.credential
+                .request_scope(&self.config.base_url, &spec.url, &spec.headers)?;
+        let authorization = self.credential.header(&spec.headers)?;
         self.attach_workflow_actor(&mut spec)?;
-        let Some(client) = self.client.as_ref() else {
+        let scoped = if scope.as_ref() != self.credential.scope() {
+            Some(build_client(
+                &self.config,
+                scope.as_ref(),
+                &self.trusted_roots,
+            )?)
+        } else {
+            None
+        };
+        let Some(client) = scoped.as_ref().or(self.client.as_ref()) else {
             return Err(PlanHttpClientError::Closed(
                 "Rust plan HTTP client manager is not available.".to_string(),
             ));
@@ -192,7 +401,7 @@ impl PlanHttpClientManager {
         let mut busy_read_retry_count = 0usize;
         loop {
             self.request_count += 1;
-            match perform_request(client, &spec) {
+            match perform_request(client, &spec, authorization.as_ref()) {
                 Ok(response) => match parse_response_payload(&spec.method, &spec.url, response) {
                     Ok(payload) => return Ok(payload),
                     Err(err) => {
@@ -207,7 +416,8 @@ impl PlanHttpClientManager {
                     }
                 },
                 Err(err)
-                    if should_retry_transport_error(&err)
+                    if allow_transport_retry
+                        && should_retry_transport_error(&err)
                         && transport_attempt < self.config.retry_attempts =>
                 {
                     self.retry_count += 1;
@@ -226,17 +436,27 @@ impl PlanHttpClientManager {
     pub fn get_upgrade_health(
         &mut self,
     ) -> PlanHttpClientResult<crate::workflow_admission::UpgradeHealth> {
+        self.get_upgrade_health_inner()
+            .map_err(|error| self.credential.redact_error(error, &self.config.headers))
+    }
+
+    fn get_upgrade_health_inner(
+        &mut self,
+    ) -> PlanHttpClientResult<crate::workflow_admission::UpgradeHealth> {
         let spec = super::build_get_server_health_request_spec(&self.config)?;
         if self.closed {
             return Err(PlanHttpClientError::Closed("HTTP client is closed".into()));
         }
         require_secure_transport(&spec.url)?;
+        self.credential
+            .request_scope(&self.config.base_url, &spec.url, &spec.headers)?;
+        let authorization = self.credential.header(&spec.headers)?;
         let client = self
             .client
             .as_ref()
             .ok_or_else(|| PlanHttpClientError::Closed("HTTP client is unavailable".into()))?;
         self.request_count += 1;
-        let response = perform_request(client, &spec)
+        let response = perform_request(client, &spec, authorization.as_ref())
             .map_err(|error| map_transport_error(&spec.method, &spec.url, error))?;
         let status = response.status().as_u16();
         if !matches!(status, 200 | 503) {
@@ -251,6 +471,8 @@ impl PlanHttpClientManager {
             .map_err(|error| map_transport_error(&spec.method, &spec.url, error))?;
         let value = JsonCodec::parse_value_with_error_prefix(&body, "Invalid health JSON")
             .map_err(|error| PlanHttpClientError::Remote(error.to_string()))?;
+        self.credential
+            .validate_json_response(&value, &spec.headers)?;
         let health = crate::workflow_admission::UpgradeHealth::from_value(&value)
             .map_err(PlanHttpClientError::Remote)?;
         if health.ready != (status == 200) {
@@ -265,12 +487,77 @@ impl PlanHttpClientManager {
         &mut self,
         spec: PlanHttpBytesRequestSpec,
     ) -> PlanHttpClientResult<Vec<u8>> {
+        let headers = spec.headers.clone();
+        self.execute_bytes_inner(spec)
+            .and_then(|payload| {
+                self.credential
+                    .validate_bytes_response(&payload, &headers)?;
+                Ok(payload)
+            })
+            .map_err(|error| self.credential.redact_error(error, &headers))
+    }
+
+    pub(super) fn execute_bytes_json(
+        &mut self,
+        spec: PlanHttpBytesRequestSpec,
+    ) -> PlanHttpClientResult<Option<Value>> {
+        let method = spec.method.clone();
+        let url = spec.url.clone();
+        let headers = spec.headers.clone();
+        let bytes = self.execute_bytes(spec)?;
+        self.decode_json_bytes_response(&method, &url, &headers, bytes)
+    }
+
+    pub(super) fn decode_json_bytes_response(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &BTreeMap<String, String>,
+        bytes: Vec<u8>,
+    ) -> PlanHttpClientResult<Option<Value>> {
+        let result = if bytes.is_empty() {
+            Ok(None)
+        } else {
+            JsonCodec::parse_slice_with_error_prefix(
+                &bytes,
+                &format!("{method} {url} failed: invalid JSON response"),
+            )
+            .map(Some)
+            .map_err(|error| PlanHttpClientError::Remote(error.to_string()))
+        };
+        result
+            .and_then(|payload| {
+                if let Some(value) = &payload {
+                    self.credential.validate_json_response(value, headers)?;
+                }
+                Ok(payload)
+            })
+            .map_err(|error| self.credential.redact_error(error, headers))
+    }
+
+    fn execute_bytes_inner(
+        &mut self,
+        spec: PlanHttpBytesRequestSpec,
+    ) -> PlanHttpClientResult<Vec<u8>> {
         if self.closed {
             return Err(PlanHttpClientError::Closed(
                 "Rust plan HTTP client manager is already closed.".to_string(),
             ));
         }
-        let Some(client) = self.client.as_ref() else {
+        let scope =
+            self.credential
+                .request_scope(&self.config.base_url, &spec.url, &spec.headers)?;
+        let authorization = self.credential.header(&spec.headers)?;
+        let scoped = if scope.as_ref() != self.credential.scope() {
+            Some(build_client(
+                &self.config,
+                scope.as_ref(),
+                &self.trusted_roots,
+            )?)
+        } else {
+            None
+        };
+        let Some(client) = scoped.as_ref().or(self.client.as_ref()) else {
             return Err(PlanHttpClientError::Closed(
                 "Rust plan HTTP client manager is not available.".to_string(),
             ));
@@ -280,7 +567,7 @@ impl PlanHttpClientManager {
         let mut busy_read_retry_count = 0usize;
         loop {
             self.request_count += 1;
-            match perform_bytes_request(client, &spec) {
+            match perform_bytes_request(client, &spec, authorization.as_ref()) {
                 Ok(response) => {
                     match parse_bytes_response_payload(&spec.method, &spec.url, response) {
                         Ok(payload) => return Ok(payload),
@@ -342,6 +629,8 @@ impl PlanHttpClientManager {
         let mut output = Vec::with_capacity(specs.len());
         for chunk in specs.chunks(parallelism) {
             let config = self.config.clone();
+            let credential = self.credential.clone();
+            let trusted_roots = self.trusted_roots.clone();
             let chunk_results = thread::scope(|scope| {
                 let handles = chunk
                     .iter()
@@ -349,11 +638,16 @@ impl PlanHttpClientManager {
                     .map(|spec| {
                         let client = shared_client.clone();
                         let worker_config = config.clone();
+                        let worker_credential = credential.clone();
+                        let worker_roots = trusted_roots.clone();
                         scope.spawn(move || {
                             let mut worker = PlanHttpClientManager {
                                 config: worker_config,
+                                credential: worker_credential,
+                                trusted_roots: worker_roots,
                                 actor_context: None,
                                 actor_registration: None,
+                                peer_vocabulary: None,
                                 client: Some(client),
                                 request_count: 0,
                                 retry_count: 0,
@@ -564,10 +858,27 @@ fn require_secure_transport(value: &str) -> PlanHttpClientResult<()> {
     ))
 }
 
-fn build_client(config: &PlanHttpClientConfig) -> PlanHttpClientResult<Client> {
-    let mut builder = Client::builder()
+fn build_client(
+    config: &PlanHttpClientConfig,
+    scope: Option<&ProjectScope>,
+    roots: &[reqwest::Certificate],
+) -> PlanHttpClientResult<Client> {
+    let mut builder = Client::builder();
+    for certificate in roots {
+        builder = builder.add_root_certificate(certificate.clone());
+    }
+    build_client_from(config, scope, builder)
+}
+
+fn build_client_from(
+    config: &PlanHttpClientConfig,
+    scope: Option<&ProjectScope>,
+    builder: reqwest::blocking::ClientBuilder,
+) -> PlanHttpClientResult<Client> {
+    let scope = scope.cloned();
+    let mut builder = builder
         .pool_max_idle_per_host(config.pool_max_idle_per_host)
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
             if attempt.previous().len() >= 10 {
                 return attempt.error("Plan HTTP redirect limit exceeded");
             }
@@ -576,6 +887,13 @@ fn build_client(config: &PlanHttpClientConfig) -> PlanHttpClientResult<Client> {
                     && attempt.previous().iter().any(|url| url.scheme() == "https"))
             {
                 return attempt.error("Plan HTTP refused an insecure redirect");
+            }
+            if scope
+                .as_ref()
+                .is_some_and(|scope| !scope.allows(attempt.url().as_str()))
+            {
+                return attempt
+                    .error("Plan HTTP refused a redirect outside the selected credential project");
             }
             attempt.follow()
         }));
@@ -593,16 +911,18 @@ fn build_client(config: &PlanHttpClientConfig) -> PlanHttpClientResult<Client> {
 fn perform_request(
     client: &Client,
     spec: &PlanHttpRequestSpec,
+    authorization: Option<&HeaderValue>,
 ) -> Result<Response, reqwest::Error> {
     let method = Method::from_bytes(spec.method.as_bytes()).unwrap_or(Method::GET);
     let mut request = client.request(method, &spec.url);
     request = request.timeout(Duration::from_millis(spec.timeout_ms));
     let mut header_map = HeaderMap::new();
     for (key, value) in &spec.headers {
-        if let (Ok(name), Ok(header_value)) = (
+        if let (Ok(name), Ok(mut header_value)) = (
             HeaderName::from_bytes(key.as_bytes()),
             HeaderValue::from_str(value),
         ) {
+            header_value.set_sensitive(true);
             header_map.insert(name, header_value);
         }
     }
@@ -610,6 +930,9 @@ fn perform_request(
         header_map.insert(ACCEPT, HeaderValue::from_static("application/json"));
     }
     request = request.headers(header_map);
+    if let Some(value) = authorization {
+        request = request.header(AUTHORIZATION, value.clone());
+    }
     if let Some(body) = &spec.body {
         request = request
             .header(CONTENT_TYPE, "application/json")
@@ -621,16 +944,18 @@ fn perform_request(
 fn perform_bytes_request(
     client: &Client,
     spec: &PlanHttpBytesRequestSpec,
+    authorization: Option<&HeaderValue>,
 ) -> Result<Response, reqwest::Error> {
     let method = Method::from_bytes(spec.method.as_bytes()).unwrap_or(Method::GET);
     let mut request = client.request(method, &spec.url);
     request = request.timeout(Duration::from_millis(spec.timeout_ms));
     let mut header_map = HeaderMap::new();
     for (key, value) in &spec.headers {
-        if let (Ok(name), Ok(header_value)) = (
+        if let (Ok(name), Ok(mut header_value)) = (
             HeaderName::from_bytes(key.as_bytes()),
             HeaderValue::from_str(value),
         ) {
+            header_value.set_sensitive(true);
             header_map.insert(name, header_value);
         }
     }
@@ -638,6 +963,9 @@ fn perform_bytes_request(
         header_map.insert(ACCEPT, HeaderValue::from_static("*/*"));
     }
     request = request.headers(header_map);
+    if let Some(value) = authorization {
+        request = request.header(AUTHORIZATION, value.clone());
+    }
     if let Some(body) = &spec.body {
         request = request.body(body.clone());
     }

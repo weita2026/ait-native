@@ -55,8 +55,8 @@ use ait_core::diagnostics::{
 };
 use ait_core::json_support::{json, JsonNumber as Number, JsonValue};
 use ait_core::object_diff::{
-    artifact_blob_id, diff_snapshot_manifests, snapshot_diff_from_manifests,
-    DEFAULT_SNAPSHOT_DIFF_MAX_BYTES,
+    artifact_blob_id, commit_diff_from_manifests, diff_commit_manifests,
+    DEFAULT_COMMIT_DIFF_MAX_BYTES,
 };
 use ait_core::pack_substrate as plan_pack_substrate;
 use ait_core::plan_application::{
@@ -209,12 +209,12 @@ use ait_core::worker_manifest::{
     select_telegram_worker_json, worker_manifest_ir_version, worker_manifest_schema_json,
 };
 use ait_core::workflow_closeout_facts::{
-    workflow_land_full_facts as build_rust_workflow_land_full_facts,
-    workflow_land_phase_facts as build_rust_workflow_land_phase_facts,
-    workflow_landed_facts as build_rust_workflow_landed_facts,
+    workflow_finished_facts as build_rust_workflow_landed_facts,
     workflow_ready_facts as build_rust_workflow_ready_facts,
+    workflow_task_finish_full_facts as build_rust_workflow_land_full_facts,
+    workflow_task_finish_phase_facts as build_rust_workflow_land_phase_facts,
 };
-use ait_core::workflow_closeout_read_model::project_workflow_land_phase_read_model as project_rust_workflow_land_phase_read_model;
+use ait_core::workflow_closeout_read_model::project_workflow_finish_phase_read_model as project_rust_workflow_land_phase_read_model;
 use ait_core::workflow_closeout_remote::{
     workflow_remote_action_mutation_receipts as rust_workflow_remote_action_mutation_receipts,
     workflow_remote_mutation_receipt as rust_workflow_remote_mutation_receipt,
@@ -253,8 +253,8 @@ include!("task_workflow.rs");
 include!("binding_operations.rs");
 include!("binding_plans.rs");
 include!("binding_workflows.rs");
-include!("binding_snapshots.rs");
-include!("binding_lines.rs");
+include!("binding_commits.rs");
+include!("binding_branches.rs");
 include!("binding_repositories.rs");
 include!("binding_changes.rs");
 include!("binding_stash.rs");
@@ -387,8 +387,8 @@ mod callback_boundary_tests {
         ),
         ("binding_plans.rs", include_str!("binding_plans.rs")),
         ("binding_workflows.rs", include_str!("binding_workflows.rs")),
-        ("binding_snapshots.rs", include_str!("binding_snapshots.rs")),
-        ("binding_lines.rs", include_str!("binding_lines.rs")),
+        ("binding_commits.rs", include_str!("binding_commits.rs")),
+        ("binding_branches.rs", include_str!("binding_branches.rs")),
         ("binding_changes.rs", include_str!("binding_changes.rs")),
         ("binding_stash.rs", include_str!("binding_stash.rs")),
         ("binding_tags.rs", include_str!("binding_tags.rs")),

@@ -50,29 +50,32 @@ pub fn build_task_audit_verdict_payload(
         .map_err(Error::from_reason)
 }
 #[napi]
-pub fn workflow_landed_facts(state: JsonInput) -> Result<JsonValue> {
-    facts::workflow_landed_facts(&state).map_err(Error::from_reason)
+pub fn workflow_finished_facts(state: JsonInput) -> Result<JsonValue> {
+    facts::workflow_finished_facts(&state).map_err(Error::from_reason)
 }
 #[napi]
-pub fn workflow_land_full_facts(state: JsonInput) -> Result<JsonValue> {
-    facts::workflow_land_full_facts(&state).map_err(Error::from_reason)
+pub fn workflow_task_finish_full_facts(state: JsonInput) -> Result<JsonValue> {
+    facts::workflow_task_finish_full_facts(&state).map_err(Error::from_reason)
 }
 #[napi]
 pub fn workflow_ready_facts(state: JsonInput) -> Result<JsonValue> {
     facts::workflow_ready_facts(&state).map_err(Error::from_reason)
 }
 #[napi]
-pub fn workflow_land_phase_facts(state: JsonInput, ready_state: JsonInput) -> Result<JsonValue> {
-    facts::workflow_land_phase_facts(&state, &ready_state).map_err(Error::from_reason)
-}
-#[napi]
-pub fn project_workflow_land_phase_read_model(
+pub fn workflow_task_finish_phase_facts(
     state: JsonInput,
     ready_state: JsonInput,
 ) -> Result<JsonValue> {
-    let facts =
-        facts::workflow_land_phase_facts(&state, &ready_state).map_err(Error::from_reason)?;
-    ait_core::workflow_closeout_read_model::project_workflow_land_phase_read_model(&facts)
+    facts::workflow_task_finish_phase_facts(&state, &ready_state).map_err(Error::from_reason)
+}
+#[napi]
+pub fn project_workflow_finish_phase_read_model(
+    state: JsonInput,
+    ready_state: JsonInput,
+) -> Result<JsonValue> {
+    let facts = facts::workflow_task_finish_phase_facts(&state, &ready_state)
+        .map_err(Error::from_reason)?;
+    ait_core::workflow_closeout_read_model::project_workflow_finish_phase_read_model(&facts)
         .map_err(Error::from_reason)
 }
 #[napi]
@@ -136,13 +139,17 @@ pub fn workflow_ready_payload_direct(
         .map_err(Error::from_reason)
 }
 #[napi]
-pub fn workflow_land_payload_direct(
+pub fn workflow_task_finish_payload_direct(
     root: String,
     change_id: String,
     remote_name: Option<String>,
 ) -> Result<JsonValue> {
-    primitives::workflow_land_payload(&repository(&root)?, &change_id, remote_name.as_deref())
-        .map_err(Error::from_reason)
+    primitives::workflow_task_finish_payload(
+        &repository(&root)?,
+        &change_id,
+        remote_name.as_deref(),
+    )
+    .map_err(Error::from_reason)
 }
 #[napi(object)]
 #[derive(Default)]
@@ -188,7 +195,7 @@ pub struct WorkflowLandDirectOptions {
     pub reviewer: Option<String>,
 }
 #[napi]
-pub fn workflow_land_apply_direct(
+pub fn workflow_task_finish_apply_direct(
     root: String,
     change_id: String,
     options: Option<WorkflowLandDirectOptions>,
@@ -233,23 +240,23 @@ impl From<WorkflowProjectionContext> for ait_core::workflow_context_sdk::Workflo
     }
 }
 #[napi]
-pub fn project_workflow_landed_read_model(
+pub fn project_workflow_finished_read_model(
     context: WorkflowProjectionContext,
     state: JsonInput,
 ) -> Result<JsonValue> {
-    ait_core::workflow_context_sdk::project_workflow_landed_read_model_for_context(
+    ait_core::workflow_context_sdk::project_workflow_finished_read_model_for_context(
         &ait_core::workflow_context_sdk::WorkflowContextData::from(context),
         &state,
     )
     .map_err(|error| Error::from_reason(error.to_string()))
 }
 #[napi]
-pub fn project_workflow_land_full_read_model(
+pub fn project_workflow_finish_full_read_model(
     context: WorkflowProjectionContext,
     state: JsonInput,
     apply_owned_continuation: bool,
 ) -> Result<JsonValue> {
-    ait_core::workflow_context_sdk::project_workflow_land_full_read_model_for_context(
+    ait_core::workflow_context_sdk::project_workflow_finish_full_read_model_for_context(
         &ait_core::workflow_context_sdk::WorkflowContextData::from(context),
         &state,
         apply_owned_continuation,
@@ -273,3 +280,10 @@ pub fn project_workflow_ready_read_model(
     )
     .map_err(|error| Error::from_reason(error.to_string()))
 }
+
+// Released Rust entry points retain the same operation.
+pub use workflow_finished_facts as workflow_landed_facts;
+pub use workflow_task_finish_apply_direct as workflow_land_apply_direct;
+pub use workflow_task_finish_full_facts as workflow_land_full_facts;
+pub use workflow_task_finish_payload_direct as workflow_land_payload_direct;
+pub use workflow_task_finish_phase_facts as workflow_land_phase_facts;

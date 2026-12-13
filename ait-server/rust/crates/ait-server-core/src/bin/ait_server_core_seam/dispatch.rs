@@ -72,7 +72,7 @@ pub(super) fn run() -> ExitCode {
         Some("land-request") => {
             let operation = required_arg("operation", args.next())?;
             let payload_json = payload_arg("payload_json", args.next())?;
-            land_request_command(&operation, &payload_json)
+            finish_request_command(&operation, &payload_json)
         }
         Some("identity") => {
             let operation = required_arg("operation", args.next())?;

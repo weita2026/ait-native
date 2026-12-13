@@ -388,7 +388,10 @@ pub(super) fn validate_current(repo: &Path, authority: &Path) -> GenerationResul
         return Err("Unsupported current Change profile".into());
     }
     let changes = bytes[4..]
-        .chunks_exact(68)
+        .as_chunks::<68>()
+        .0
+        .iter()
+        .map(|row| row.as_slice())
         .map(LocalChangeRecord::decode)
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;

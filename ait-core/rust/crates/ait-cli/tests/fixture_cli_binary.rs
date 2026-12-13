@@ -24,7 +24,11 @@ fn probe(root: &Path, supplied: Option<&OsStr>, package: bool) -> Output {
     .unwrap();
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
-        .args(["cli_selection_probe", "--exact", "--nocapture"])
+        .args([
+            "installed_cli_selection_preserves_unset_and_runs_the_supplied_executable",
+            "--exact",
+            "--nocapture",
+        ])
         .current_dir(root);
     if let Some(value) = supplied {
         command.env("AIT_TEST_CLI_BIN", value);
@@ -42,12 +46,7 @@ fn probe(root: &Path, supplied: Option<&OsStr>, package: bool) -> Output {
     command.output().unwrap()
 }
 
-#[test]
-fn cli_selection_probe() {
-    let root = std::env::current_dir().unwrap();
-    let Ok(mode) = fs::read_to_string(root.join(PROBE)) else {
-        return;
-    };
+fn run_cli_selection_probe(root: &Path, mode: &str) {
     if mode == "package" {
         let _fixture = package_fixture::Fixture::new();
     } else {
@@ -55,7 +54,7 @@ fn cli_selection_probe() {
             "selected={}",
             cli_binary::selected(env!("CARGO_BIN_EXE_ait-cli")).display()
         );
-        let output = workflow_process::cli(&root, &["init"], None);
+        let output = workflow_process::cli(root, &["init"], None);
         assert!(
             output.status.success(),
             "{}",
@@ -66,6 +65,12 @@ fn cli_selection_probe() {
 
 #[test]
 fn installed_cli_selection_preserves_unset_and_runs_the_supplied_executable() {
+    let root = std::env::current_dir().unwrap();
+    match fs::read_to_string(root.join(PROBE)) {
+        Ok(mode) => return run_cli_selection_probe(&root, &mode),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => panic!("cannot read CLI selection probe: {error}"),
+    }
     let cargo = Path::new(env!("CARGO_BIN_EXE_ait-cli"));
     assert_eq!(cli_binary::select(cargo, None).unwrap(), cargo);
     let temp = tempfile::tempdir().unwrap();

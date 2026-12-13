@@ -1,5 +1,5 @@
 use super::actor_plan::call;
-use super::snapshot_capture::CaptureCli;
+use super::commit_capture::CaptureCli;
 use super::*;
 use ait_server_core::foundation::workflow_binary_v0::WorkflowBinaryV0Codec;
 use std::sync::Mutex;

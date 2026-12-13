@@ -705,16 +705,16 @@ where
         if self.task_has_legacy_summary(&tx, owner.task_index)? {
             return Err("LEGACY_PATCHSET_QUALIFICATION_UNAVAILABLE: ordinary refresh cannot establish the original source set; explicitly prepare a sourced package".into());
         }
-        let snapshots =
+        let commits =
             ServerBinaryDbSnapshotStore::<D, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(self.db.clone());
-        let (base, base_record) = snapshots
+        let (base, base_record) = commits
             .snapshot_by_id_in_write(&tx, &base_id)
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("Unknown base Snapshot {base_id}"))?;
-        let (revision, revision_record) = snapshots
+            .ok_or_else(|| format!("Unknown base Commit {base_id}"))?;
+        let (revision, revision_record) = commits
             .snapshot_by_id_in_write(&tx, &revision_id)
             .map_err(|e| e.to_string())?
-            .ok_or_else(|| format!("Unknown revision Snapshot {revision_id}"))?;
+            .ok_or_else(|| format!("Unknown revision Commit {revision_id}"))?;
         let content = ServerBinaryRepositoryContentStore::new(self.db.clone());
         content
             .snapshot_file_map_in_write(&tx, &base_record)

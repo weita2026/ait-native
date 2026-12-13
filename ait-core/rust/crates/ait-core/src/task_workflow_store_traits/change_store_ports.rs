@@ -33,7 +33,7 @@ pub trait TaskWorkflowChangeCloser {
     fn close_change(&self, change_id: &str, status: &str) -> PlanStoreResult<Value>;
 }
 
-pub trait TaskWorkflowChangeLander {
+pub trait TaskWorkflowChangeFinisher {
     fn land_change(
         &self,
         change_id: &str,
@@ -41,6 +41,21 @@ pub trait TaskWorkflowChangeLander {
         landed_snapshot_id: &str,
         pre_land_target_snapshot_id: Option<&str>,
     ) -> PlanStoreResult<Value>;
+
+    fn finish_change(
+        &self,
+        change_id: &str,
+        target_branch: &str,
+        result_commit_id: &str,
+        pre_finish_target_commit_id: Option<&str>,
+    ) -> PlanStoreResult<Value> {
+        self.land_change(
+            change_id,
+            target_branch,
+            result_commit_id,
+            pre_finish_target_commit_id,
+        )
+    }
 }
 
 pub trait TaskWorkflowChangePublisher {
@@ -58,7 +73,7 @@ pub trait TaskWorkflowChangeStore:
     + TaskWorkflowChangeReader
     + TaskWorkflowChangeCreator
     + TaskWorkflowChangeCloser
-    + TaskWorkflowChangeLander
+    + TaskWorkflowChangeFinisher
     + TaskWorkflowChangePublisher
 {
 }
@@ -68,7 +83,7 @@ impl<S> TaskWorkflowChangeStore for S where
         + TaskWorkflowChangeReader
         + TaskWorkflowChangeCreator
         + TaskWorkflowChangeCloser
-        + TaskWorkflowChangeLander
+        + TaskWorkflowChangeFinisher
         + TaskWorkflowChangePublisher
         + ?Sized
 {

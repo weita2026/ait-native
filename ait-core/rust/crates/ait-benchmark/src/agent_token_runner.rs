@@ -1331,7 +1331,13 @@ where
     let mut runs = Vec::new();
     let mut stop_reason = None;
 
-    'pairs: for pair in entries.chunks_exact(2).take(requested_pair_count) {
+    'pairs: for pair in entries
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|row| row.as_slice())
+        .take(requested_pair_count)
+    {
         let pair_start = runs.len();
         for entry in pair {
             let run = execute_lane(entry)?;
@@ -1386,7 +1392,13 @@ pub fn run_agent_token_campaign(
     if !schedule.entries.len().is_multiple_of(2) {
         return Err("Agent-token schedule does not contain complete two-lane pairs".to_string());
     }
-    for pair in schedule.entries.chunks_exact(2) {
+    for pair in schedule
+        .entries
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|row| row.as_slice())
+    {
         let modes = pair.iter().map(|entry| entry.mode).collect::<BTreeSet<_>>();
         if pair[0].workload_id != pair[1].workload_id
             || pair[0].attempt != pair[1].attempt
@@ -8057,7 +8069,7 @@ fn validate_agent_token_campaign_evidence_internal(
         errors.push("schedule entry_count does not match entries".to_string());
     }
     if schedule.entries.len() % 2 != 0
-        || schedule.entries.chunks_exact(2).any(|pair| {
+        || schedule.entries.as_chunks::<2>().0.iter().any(|pair| {
             pair[0].workload_id != pair[1].workload_id
                 || pair[0].attempt != pair[1].attempt
                 || pair.iter().map(|entry| entry.mode).collect::<BTreeSet<_>>()

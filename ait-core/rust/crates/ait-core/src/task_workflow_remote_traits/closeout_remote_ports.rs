@@ -1,6 +1,6 @@
 use super::attestation_remote_ports::TaskWorkflowAttestationRemote;
+use super::finish_remote_ports::TaskWorkflowFinishRemote;
 use super::http_client_remote_ports::TaskWorkflowHttpClientRemote;
-use super::land_remote_ports::TaskWorkflowLandRemote;
 use super::mutation_receipt_remote_ports::TaskWorkflowMutationReceiptRemote;
 use super::patchset_ci_remote_ports::TaskWorkflowPatchsetCiRemote;
 use super::patchset_remote_ports::TaskWorkflowPatchsetRemote;
@@ -16,7 +16,7 @@ pub trait TaskWorkflowCloseoutRemote:
     + TaskWorkflowReviewRemote
     + TaskWorkflowAttestationRemote
     + TaskWorkflowPolicyRemote
-    + TaskWorkflowLandRemote
+    + TaskWorkflowFinishRemote
     + TaskWorkflowRemoteTaskCloser
 {
 }
@@ -29,7 +29,7 @@ impl<R> TaskWorkflowCloseoutRemote for R where
         + TaskWorkflowReviewRemote
         + TaskWorkflowAttestationRemote
         + TaskWorkflowPolicyRemote
-        + TaskWorkflowLandRemote
+        + TaskWorkflowFinishRemote
         + TaskWorkflowRemoteTaskCloser
         + ?Sized
 {

@@ -1,6 +1,6 @@
 use super::*;
+use crate::commit_json::CommitJson;
 use crate::json_support::{json, JsonMap as Map, JsonNumber as Number, JsonValue};
-use crate::snapshot_json::SnapshotJson;
 use similar::{ChangeTag, TextDiff};
 use std::collections::{BTreeMap, BTreeSet};
 

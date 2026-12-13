@@ -44,19 +44,6 @@ cd "$repo_root"
 
 cargo fmt --manifest-path rust/Cargo.toml --all -- --check
 
-python_file=$(
-  find . -type f -name '*.py' \
-    -not -path './.ait/*' \
-    -not -path './.ait-runtime/*' \
-    -not -path './.ait-external/*' \
-    -not -path './rust/target/*' \
-    -print -quit
-)
-if [ -n "$python_file" ]; then
-  echo "Python source is forbidden in ait-server: $python_file" >&2
-  exit 1
-fi
-
 run_patchset_gate() {
   cargo test \
     --manifest-path rust/Cargo.toml \

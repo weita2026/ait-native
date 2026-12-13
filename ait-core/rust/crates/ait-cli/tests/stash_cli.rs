@@ -62,9 +62,9 @@ fn native_stash_cli_preserves_the_complete_binary_db_lifecycle() {
 
     let base = run_json(
         worktree.as_path(),
-        &["snapshot", "create", "LT-0001", "--message", "base"],
+        &["commit", "LT-0001", "--message", "base"],
     );
-    let base_snapshot_id = base["commit_id"].as_str().unwrap().to_string();
+    let base_commit_id = base["commit_id"].as_str().unwrap().to_string();
 
     ait_cli()
         .current_dir(&worktree)
@@ -83,8 +83,8 @@ fn native_stash_cli_preserves_the_complete_binary_db_lifecycle() {
     let stash_id = saved["stash_id"].as_str().unwrap().to_string();
     assert_eq!(saved["commit_kind"], "stash");
     assert_eq!(saved["workspace_cleared"], true);
-    assert_eq!(saved["branch_head_commit_id_before"], base_snapshot_id);
-    assert_eq!(saved["branch_head_commit_id_after"], base_snapshot_id);
+    assert_eq!(saved["branch_head_commit_id_before"], base_commit_id);
+    assert_eq!(saved["branch_head_commit_id_after"], base_commit_id);
     assert_eq!(fs::read_to_string(&work).unwrap(), "base\n");
 
     let listed = run_json(worktree.as_path(), &["stash", "list"])["items"].clone();
@@ -147,7 +147,7 @@ fn native_stash_cli_preserves_the_complete_binary_db_lifecycle() {
 }
 
 #[test]
-fn native_stash_cli_rejects_cross_line_restore_without_mutation() {
+fn native_stash_cli_rejects_cross_branch_restore_without_mutation() {
     let temp = TempDir::new().unwrap();
     let root = temp.path();
     let worktree = init_authoring_worktree(root);
@@ -156,10 +156,10 @@ fn native_stash_cli_rejects_cross_line_restore_without_mutation() {
 
     let base = run_json(
         worktree.as_path(),
-        &["snapshot", "create", "LT-0001", "--message", "base"],
+        &["commit", "LT-0001", "--message", "base"],
     );
-    let base_snapshot_id = base["commit_id"].as_str().unwrap().to_string();
-    let task_line = run_json(worktree.as_path(), &["status"])["current_branch"]
+    let base_commit_id = base["commit_id"].as_str().unwrap().to_string();
+    let task_branch = run_json(worktree.as_path(), &["status"])["current_branch"]
         .as_str()
         .unwrap()
         .to_string();
@@ -173,7 +173,7 @@ fn native_stash_cli_rejects_cross_line_restore_without_mutation() {
 
     run_json(
         worktree.as_path(),
-        &["line", "create", "feature/other", "--switch"],
+        &["branch", "create", "feature/other", "--switch"],
     );
     fs::write(&work, "dirty on feature/other\n").unwrap();
 
@@ -200,10 +200,11 @@ fn native_stash_cli_rejects_cross_line_restore_without_mutation() {
             "{error}"
         );
         assert!(
-            error.contains(&format!("saved from branch {task_line}")),
+            error.contains(&format!("saved from branch {task_branch}")),
             "{error}"
         );
         assert!(error.contains("current branch is feature/other"), "{error}");
+        assert!(!error.contains("ait worktree restore"), "{error}");
         assert!(error.contains("--force only overwrites"), "{error}");
 
         assert_eq!(
@@ -212,10 +213,10 @@ fn native_stash_cli_rejects_cross_line_restore_without_mutation() {
         );
         let status = run_json(worktree.as_path(), &["status"]);
         assert_eq!(status["current_branch"], "feature/other");
-        let current_line = run_json(worktree.as_path(), &["line", "show", "feature/other"]);
-        assert_eq!(current_line["head_commit_id"], base_snapshot_id);
-        let source_line = run_json(worktree.as_path(), &["line", "show", &task_line]);
-        assert_eq!(source_line["head_commit_id"], base_snapshot_id);
+        let current_branch = run_json(worktree.as_path(), &["branch", "show", "feature/other"]);
+        assert_eq!(current_branch["head_commit_id"], base_commit_id);
+        let source_branch = run_json(worktree.as_path(), &["branch", "show", &task_branch]);
+        assert_eq!(source_branch["head_commit_id"], base_commit_id);
         let stashes = run_json(worktree.as_path(), &["stash", "list"])["items"].clone();
         assert_eq!(stashes.as_array().unwrap().len(), 1);
         assert_eq!(stashes[0]["stash_id"], stash_id);
@@ -243,4 +244,66 @@ fn native_stash_cli_help_and_missing_errors_are_self_owned() {
         .assert()
         .failure()
         .stdout(predicate::str::contains("Unknown stash: STH-MISSING"));
+}
+
+#[test]
+fn closed_task_stash_guides_selected_recovery_without_dropping_or_moving_heads() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let worktree = init_authoring_worktree(root);
+    let file = worktree.join("work.txt");
+    fs::write(&file, "base\n").unwrap();
+    run_json(&worktree, &["commit", "LT-0001", "--message", "base"]);
+    fs::write(&file, "parked\n").unwrap();
+    let saved = run_json(&worktree, &["stash", "save"]);
+    let id = saved["stash_id"].as_str().unwrap();
+    let commit = saved["commit_id"].as_str().unwrap();
+    let finish = run_json(&worktree, &["task", "finish", "LT-0001", "--local"]);
+    assert_eq!(finish["bound_worktree_cleanup"]["status"], "removed");
+    assert_eq!(finish["bound_branch_closeout"]["status"], "archived");
+    assert!(!worktree.exists());
+
+    let branches = run_json(root, &["branch", "list", "--all"]);
+    let shown = run_json(root, &["stash", "show", id]);
+    assert_eq!(shown["commit_id"], commit);
+    assert_eq!(run_json(root, &["stash", "list"])["items"][0], shown);
+    let restore = format!("ait worktree restore --commit {commit} --path <repo-relative-path>");
+    for (op, force) in [("apply", false), ("pop", false), ("pop", true)] {
+        let mut command = ait_cli();
+        command.current_dir(root).args(["stash", op, id]);
+        if force {
+            command.arg("--force");
+        }
+        let rejected = command.assert().failure();
+        let error = result_reader::error_text(rejected.get_output());
+        for expected in [
+            format!("ait stash {op}"),
+            "requires a task-bound worktree".to_string(),
+            format!("ait stash show {id}"),
+            format!("{restore} --dry-run"),
+            format!("`{restore}`"),
+        ] {
+            assert!(error.contains(&expected), "{error}");
+        }
+        assert!(!error.contains("Switch to branch"), "{error}");
+    }
+    let work = root.join("work.txt");
+    let outside = root.join("outside.txt");
+    fs::write(&outside, "untouched\n").unwrap();
+    let args = [
+        "worktree", "restore", "--commit", commit, "--path", "work.txt",
+    ];
+    let preview = run_json(root, &[&args[..], &["--dry-run"]].concat());
+    assert_eq!(preview["applied"], false);
+    assert_eq!(preview["plan"]["write_paths"][0], "work.txt");
+    assert_eq!(fs::read(&work).unwrap(), b"base\n");
+    assert_eq!(run_json(root, &args)["applied"], true);
+    assert_eq!(fs::read(&work).unwrap(), b"parked\n");
+    fs::write(&work, "local edit\n").unwrap();
+    ait_cli().current_dir(root).args(args).assert().failure();
+    assert_eq!(fs::read(&work).unwrap(), b"local edit\n");
+    assert_eq!(fs::read(&outside).unwrap(), b"untouched\n");
+    assert_eq!(run_json(root, &["branch", "list", "--all"]), branches);
+    assert_eq!(run_json(root, &["stash", "show", id]), shown);
+    assert!(!worktree.exists());
 }

@@ -734,7 +734,7 @@ fn validate_generic_dependency_files(
         Ok(())
     } else {
         Err(format!(
-            "Generic release dependency-authority files are missing from the selected Snapshot: {}.",
+            "Generic release dependency-authority files are missing from the selected Commit: {}.",
             missing.join(", ")
         ))
     }
@@ -755,7 +755,7 @@ fn validate_generic_license_files(
         Ok(())
     } else {
         Err(format!(
-            "Generic release license-material files are missing from the selected Snapshot: {}.",
+            "Generic release license-material files are missing from the selected Commit: {}.",
             missing.join(", ")
         ))
     }
@@ -825,7 +825,7 @@ fn validate_generic_release_identity(
             != Some(&expected_definition)
     {
         return Err(
-            "Generic release adapter identity no longer matches the candidate-bound Snapshot manifest."
+            "Generic release adapter identity no longer matches the candidate-bound Commit manifest."
                 .to_string(),
         );
     }
@@ -838,10 +838,10 @@ fn generic_release_adapter_record(
     line_name: &str,
     requested_target: Option<&str>,
 ) -> Result<JsonValue, String> {
-    let line = release_local_line_row(repo, line_name)?;
+    let line = release_local_branch_row(repo, line_name)?;
     let snapshot_id = string_field(&line, "head_snapshot_id")
-        .ok_or_else(|| format!("Line {line_name} does not have a head snapshot yet."))?;
-    let bundle = release_snapshot_bundle(repo, &snapshot_id)?;
+        .ok_or_else(|| format!("Branch {line_name} does not have a head Commit yet."))?;
+    let bundle = release_commit_bundle(repo, &snapshot_id)?;
     let adapter = generic_release_adapter_from_bundle(&bundle)?;
     let adapter = adapter.resolved_for_version(version)?;
     let resolved_version = adapter.package.resolve_version(version)?;
@@ -1001,13 +1001,13 @@ fn generic_component_working_directory(
     };
     let metadata = fs::symlink_metadata(&working_directory).map_err(|error| {
         format!(
-            "Component {} working directory is missing from the Snapshot export: {} ({error}).",
+            "Component {} working directory is missing from the Commit export: {} ({error}).",
             component.id, component.working_directory
         )
     })?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err(format!(
-            "Component {} working directory must be a real directory inside the Snapshot export: {}.",
+            "Component {} working directory must be a real directory inside the Commit export: {}.",
             component.id, component.working_directory
         ));
     }
@@ -1015,7 +1015,7 @@ fn generic_component_working_directory(
     let canonical_working = working_directory.canonicalize().map_err(io_error)?;
     if !canonical_working.starts_with(canonical_source) {
         return Err(format!(
-            "Component {} working directory escapes the isolated Snapshot export: {}.",
+            "Component {} working directory escapes the isolated Commit export: {}.",
             component.id, component.working_directory
         ));
     }
@@ -1312,7 +1312,7 @@ fn generic_component_test_check(
                 &format!("Generic adapter tests pass for component {}", component.id),
                 "pass",
                 format!(
-                    "Executed {} direct prepare/test command(s) in an isolated Snapshot export.",
+                    "Executed {} direct prepare/test command(s) in an isolated Commit export.",
                     evidence.len()
                 ),
                 false,
@@ -1349,7 +1349,7 @@ fn generic_release_check_record(
 ) -> Result<JsonValue, String> {
     let snapshot_id = required_string_field(record, "snapshot_id")?;
     let line_name = required_string_field(record, "line")?;
-    let bundle = release_snapshot_bundle(repo, &snapshot_id)?;
+    let bundle = release_commit_bundle(repo, &snapshot_id)?;
     let adapter = generic_release_adapter_from_bundle(&bundle)?;
     validate_generic_release_identity(record, &adapter, &bundle)?;
     let adapter = adapter.resolved_for_version(&required_string_field(record, "version")?)?;
@@ -1372,7 +1372,7 @@ fn generic_release_check_record(
     ));
     checks.push(check_result(
         "adapter_contract",
-        "Snapshot-owned generic release adapter contract is valid",
+        "Commit-owned generic release adapter contract is valid",
         "pass",
         format!(
             "Validated {} selected component(s), {} selected artifact(s), target {}, and manifest SHA-256 {}.",
@@ -1399,14 +1399,14 @@ fn generic_release_check_record(
         .cloned();
     let mut export_check = check_result(
         "snapshot_export",
-        "Selected Snapshot exports into an isolated generic release source tree",
+        "Selected Commit exports into an isolated generic release source tree",
         if export_ok { "pass" } else { "fail" },
         match &export {
             Ok(_) if export_ok => {
-                format!("Snapshot exported with {GENERIC_RELEASE_MANIFEST_PATH} present.")
+                format!("Commit exported with {GENERIC_RELEASE_MANIFEST_PATH} present.")
             }
-            Ok(_) => format!("Snapshot export did not include {GENERIC_RELEASE_MANIFEST_PATH}."),
-            Err(error) => format!("Snapshot export failed: {error}"),
+            Ok(_) => format!("Commit export did not include {GENERIC_RELEASE_MANIFEST_PATH}."),
+            Err(error) => format!("Commit export failed: {error}"),
         },
         !export_ok,
     );
@@ -1421,7 +1421,7 @@ fn generic_release_check_record(
     checks.push(export_check);
     checks.push(check_result(
         "dependency_authority",
-        "Declared dependency-authority files are present in the selected Snapshot",
+        "Declared dependency-authority files are present in the selected Commit",
         "pass",
         format!(
             "Validated {} dependency-authority file declaration(s).",
@@ -1506,7 +1506,7 @@ fn generic_release_check_record(
             json!({
                 "code": "build_adapter",
                 "detail": format!(
-                    "Run `ait release adapter build --version {} --line {}{}` to build the exact checked Snapshot selection.",
+                    "Run `ait release adapter build --version {} --branch {}{}` to build the exact checked Commit selection.",
                     required_string_field(record, "version")?,
                     required_string_field(record, "line")?,
                     target
@@ -1518,7 +1518,7 @@ fn generic_release_check_record(
         } else {
             json!({
                 "code": "resolve_checks",
-                "detail": "Resolve blocking generic adapter checks, create a new Snapshot, and rerun the adapter check.",
+                "detail": "Resolve blocking generic adapter checks, create a new Commit, and rerun the adapter check.",
             })
         },
     );
@@ -1619,7 +1619,7 @@ fn collect_generic_artifact(
     let canonical_source = source_path.canonicalize().map_err(io_error)?;
     if !canonical_source.starts_with(&canonical_source_root) {
         return Err(format!(
-            "Component {} declared artifact {} escapes the isolated Snapshot export.",
+            "Component {} declared artifact {} escapes the isolated Commit export.",
             component.id, artifact.path
         ));
     }
@@ -1695,7 +1695,7 @@ fn collect_generic_license_material(
     let canonical_source = source_path.canonicalize().map_err(io_error)?;
     if !canonical_source.starts_with(&canonical_source_root) {
         return Err(format!(
-            "Declared generic release {} material {} escapes the isolated Snapshot export.",
+            "Declared generic release {} material {} escapes the isolated Commit export.",
             license_file.role, license_file.path
         ));
     }
@@ -2042,7 +2042,7 @@ pub fn release_adapter_build_for_target(
             .and_then(JsonValue::as_u64)
             .unwrap_or_default();
         return Err(format!(
-            "Generic release adapter build is blocked by {blocking} check(s). Run `ait release adapter check --version {} --line {}{}` and resolve the recorded failures.",
+            "Generic release adapter build is blocked by {blocking} check(s). Run `ait release adapter check --version {} --branch {}{}` and resolve the recorded failures.",
             version.trim(),
             line_name.trim(),
             normalize_generic_target(target)?
@@ -2051,7 +2051,7 @@ pub fn release_adapter_build_for_target(
         ));
     }
     let snapshot_id = required_string_field(&record, "snapshot_id")?;
-    let bundle = release_snapshot_bundle(repo, &snapshot_id)?;
+    let bundle = release_commit_bundle(repo, &snapshot_id)?;
     let adapter = generic_release_adapter_from_bundle(&bundle)?;
     validate_generic_release_identity(&record, &adapter, &bundle)?;
     let adapter = adapter.resolved_for_version(&required_string_field(&record, "version")?)?;
@@ -2721,14 +2721,14 @@ mod tests {
         assert!(
             validate_generic_release_identity(&projected_definition, &adapter, &bundle)
                 .unwrap_err()
-                .contains("candidate-bound Snapshot manifest")
+                .contains("candidate-bound Commit manifest")
         );
         let mut wrong_hash = record;
         wrong_hash["metadata"]["release_adapter"]["manifest_sha256"] = json!("0".repeat(64));
         assert!(
             validate_generic_release_identity(&wrong_hash, &adapter, &bundle)
                 .unwrap_err()
-                .contains("candidate-bound Snapshot manifest")
+                .contains("candidate-bound Commit manifest")
         );
     }
 
@@ -2760,6 +2760,7 @@ mod tests {
         })
     }
 
+    #[cfg(unix)]
     fn test_repo(root: &Path) -> RepoRuntime {
         RepoRuntime {
             root: root.to_path_buf(),

@@ -59,12 +59,12 @@ impl<S> AsyncJobJson<S> {
         transport::row_to_job_impl(row)
     }
 
-    pub fn land_request_payload(
+    pub fn finish_request_payload(
         &self,
         row: &JsonMap<String, JsonValue>,
     ) -> Result<JsonMap<String, JsonValue>, String> {
         let _ = &self.store;
-        transport::land_request_payload_impl(row)
+        transport::finish_request_payload_impl(row)
     }
 
     pub fn phase_timings_from_result(

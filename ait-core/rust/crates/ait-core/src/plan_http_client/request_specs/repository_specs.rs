@@ -3,14 +3,14 @@ use super::*;
 pub fn build_ensure_repository_request_spec(
     config: &PlanHttpClientConfig,
     repo_name: &str,
-    default_line: &str,
+    default_branch: &str,
     policy: Option<&Value>,
     id_namespace_prefix: Option<&str>,
 ) -> PlanHttpClientResult<PlanHttpRequestSpec> {
     let repo_name = require_non_empty_text(repo_name, "repo_name")?;
-    if require_non_empty_text(default_line, "default_line")? != "main" {
+    if require_non_empty_text(default_branch, "default_branch")? != "main" {
         return Err(PlanHttpClientError::Invalid(
-            "Binary Repository registration requires logical default Line main.".to_string(),
+            "Binary Repository registration requires logical default Branch main.".to_string(),
         ));
     }
     let namespace =
@@ -414,57 +414,134 @@ pub fn build_reconcile_repo_request_spec(
     )
 }
 
+pub fn build_get_branch_request_spec(
+    config: &PlanHttpClientConfig,
+    _repo_name: &str,
+    branch_name: &str,
+) -> PlanHttpClientResult<PlanHttpRequestSpec> {
+    build_get_branch_request_spec_for_collection(config, branch_name, "branches", "branch_name")
+}
+
+/// Preserve the prepared legacy route for stable direct Rust callers.
 pub fn build_get_line_request_spec(
     config: &PlanHttpClientConfig,
     _repo_name: &str,
-    line_name: &str,
+    branch_name: &str,
+) -> PlanHttpClientResult<PlanHttpRequestSpec> {
+    build_get_branch_request_spec_for_collection(config, branch_name, "lines", "line_name")
+}
+
+fn build_get_branch_request_spec_for_collection(
+    config: &PlanHttpClientConfig,
+    branch_name: &str,
+    collection: &str,
+    field: &str,
 ) -> PlanHttpClientResult<PlanHttpRequestSpec> {
     let repository_index = configured_repository_authority_path_segment(config)?;
-    let line_name = require_non_empty_text(line_name, "line_name")?;
+    let branch_name = require_non_empty_text(branch_name, field)?;
     plan_http_transport::build_request_spec(
         config,
         Method::GET,
         &format!(
-            "/v1/native/repository-authorities/{repository_index}/lines/{}",
-            encode_path_segment(&line_name)
+            "/v1/native/repository-authorities/{repository_index}/{collection}/{}",
+            encode_path_segment(&branch_name)
         ),
         Vec::new(),
         None,
     )
 }
 
+pub fn build_list_branches_request_spec(
+    config: &PlanHttpClientConfig,
+    _repo_name: &str,
+) -> PlanHttpClientResult<PlanHttpRequestSpec> {
+    build_list_branches_request_spec_for_collection(config, "branches")
+}
+
+/// Preserve the prepared legacy route for stable direct Rust callers.
 pub fn build_list_lines_request_spec(
     config: &PlanHttpClientConfig,
     _repo_name: &str,
+) -> PlanHttpClientResult<PlanHttpRequestSpec> {
+    build_list_branches_request_spec_for_collection(config, "lines")
+}
+
+fn build_list_branches_request_spec_for_collection(
+    config: &PlanHttpClientConfig,
+    collection: &str,
 ) -> PlanHttpClientResult<PlanHttpRequestSpec> {
     let repository_index = configured_repository_authority_path_segment(config)?;
     plan_http_transport::build_request_spec(
         config,
         Method::GET,
-        &format!("/v1/native/repository-authorities/{repository_index}/lines"),
+        &format!("/v1/native/repository-authorities/{repository_index}/{collection}"),
         Vec::new(),
         None,
     )
 }
 
+pub fn build_update_remote_branch_request_spec(
+    config: &PlanHttpClientConfig,
+    _repo_name: &str,
+    branch_name: &str,
+    head_commit_id: Option<&str>,
+    expected_head_commit_id: Option<&str>,
+) -> PlanHttpClientResult<PlanHttpRequestSpec> {
+    let repository_index = configured_repository_authority_path_segment(config)?;
+    let branch_name = require_non_empty_text(branch_name, "branch_name")?;
+    let mut body = Map::new();
+    body.insert(
+        "head_commit_id".to_string(),
+        optional_public_commit_json(head_commit_id)?,
+    );
+    if expected_head_commit_id.is_some() {
+        body.insert(
+            "expected_head_commit_id".to_string(),
+            optional_public_commit_json(expected_head_commit_id)?,
+        );
+    }
+    plan_http_transport::build_request_spec(
+        config,
+        Method::PUT,
+        &format!(
+            "/v1/native/repository-authorities/{repository_index}/branches/{}",
+            encode_path_segment(&branch_name)
+        ),
+        Vec::new(),
+        Some(Value::Object(body)),
+    )
+}
+
+fn optional_public_commit_json(value: Option<&str>) -> PlanHttpClientResult<Value> {
+    let Some(value) = normalize_optional_text(value) else {
+        return Ok(Value::Null);
+    };
+    let native =
+        crate::commit_identity::native_commit_id(&value).map_err(PlanHttpClientError::Invalid)?;
+    Ok(Value::String(
+        crate::commit_identity::public_commit_id(&native).into_owned(),
+    ))
+}
+
+/// Preserve legacy field names, IDs and omitted versus explicit-null expectations.
 pub fn build_update_remote_line_request_spec(
     config: &PlanHttpClientConfig,
     _repo_name: &str,
-    line_name: &str,
-    head_snapshot_id: Option<&str>,
-    expected_head_snapshot_id: Option<&str>,
+    branch_name: &str,
+    head_commit_id: Option<&str>,
+    expected_head_commit_id: Option<&str>,
 ) -> PlanHttpClientResult<PlanHttpRequestSpec> {
     let repository_index = configured_repository_authority_path_segment(config)?;
-    let line_name = require_non_empty_text(line_name, "line_name")?;
+    let branch_name = require_non_empty_text(branch_name, "line_name")?;
     let mut body = Map::new();
     body.insert(
         "head_snapshot_id".to_string(),
-        optional_json_string(head_snapshot_id),
+        optional_json_string(head_commit_id),
     );
-    if expected_head_snapshot_id.is_some() {
+    if expected_head_commit_id.is_some() {
         body.insert(
             "expected_head_snapshot_id".to_string(),
-            optional_json_string(expected_head_snapshot_id),
+            optional_json_string(expected_head_commit_id),
         );
     }
     plan_http_transport::build_request_spec(
@@ -472,41 +549,42 @@ pub fn build_update_remote_line_request_spec(
         Method::PUT,
         &format!(
             "/v1/native/repository-authorities/{repository_index}/lines/{}",
-            encode_path_segment(&line_name)
+            encode_path_segment(&branch_name)
         ),
         Vec::new(),
         Some(Value::Object(body)),
     )
 }
 
+/// Prepared legacy lifecycle request; the server does not mount `:rename`.
 #[allow(clippy::too_many_arguments)]
-pub fn build_rename_remote_line_request_spec(
+pub fn build_rename_remote_branch_request_spec(
     config: &PlanHttpClientConfig,
     _repo_name: &str,
-    old_line_name: &str,
-    new_line_name: &str,
-    expected_line_id: &str,
-    expected_head_snapshot_id: Option<&str>,
+    old_branch_name: &str,
+    new_branch_name: &str,
+    expected_branch_id: &str,
+    expected_head_commit_id: Option<&str>,
     idempotency_key: &str,
 ) -> PlanHttpClientResult<PlanHttpRequestSpec> {
     let repository_index = configured_repository_authority_path_segment(config)?;
-    let old_line_name = require_non_empty_text(old_line_name, "old_line_name")?;
-    let new_line_name = require_non_empty_text(new_line_name, "new_line_name")?;
-    let expected_line_id = require_non_empty_text(expected_line_id, "expected_line_id")?;
+    let old_branch_name = require_non_empty_text(old_branch_name, "old_line_name")?;
+    let new_branch_name = require_non_empty_text(new_branch_name, "new_line_name")?;
+    let expected_branch_id = require_non_empty_text(expected_branch_id, "expected_line_id")?;
     let idempotency_key = require_non_empty_text(idempotency_key, "idempotency_key")?;
     let body = Value::Object(Map::from_iter([
         (
             "contract".to_string(),
             Value::String("line-lifecycle/v1".to_string()),
         ),
-        ("new_line_name".to_string(), Value::String(new_line_name)),
+        ("new_line_name".to_string(), Value::String(new_branch_name)),
         (
             "expected_line_id".to_string(),
-            Value::String(expected_line_id),
+            Value::String(expected_branch_id),
         ),
         (
             "expected_head_snapshot_id".to_string(),
-            optional_json_string(expected_head_snapshot_id),
+            optional_json_string(expected_head_commit_id),
         ),
         (
             "idempotency_key".to_string(),
@@ -518,24 +596,25 @@ pub fn build_rename_remote_line_request_spec(
         Method::POST,
         &format!(
             "/v1/native/repository-authorities/{repository_index}/lines/{}:rename",
-            encode_path_segment(&old_line_name)
+            encode_path_segment(&old_branch_name)
         ),
         Vec::new(),
         Some(body),
     )
 }
 
-pub fn build_delete_remote_line_request_spec(
+/// Prepared legacy lifecycle request; the server does not mount `:delete`.
+pub fn build_delete_remote_branch_request_spec(
     config: &PlanHttpClientConfig,
     _repo_name: &str,
-    line_name: &str,
-    expected_line_id: &str,
-    expected_head_snapshot_id: Option<&str>,
+    branch_name: &str,
+    expected_branch_id: &str,
+    expected_head_commit_id: Option<&str>,
     idempotency_key: &str,
 ) -> PlanHttpClientResult<PlanHttpRequestSpec> {
     let repository_index = configured_repository_authority_path_segment(config)?;
-    let line_name = require_non_empty_text(line_name, "line_name")?;
-    let expected_line_id = require_non_empty_text(expected_line_id, "expected_line_id")?;
+    let branch_name = require_non_empty_text(branch_name, "line_name")?;
+    let expected_branch_id = require_non_empty_text(expected_branch_id, "expected_line_id")?;
     let idempotency_key = require_non_empty_text(idempotency_key, "idempotency_key")?;
     let body = Value::Object(Map::from_iter([
         (
@@ -544,11 +623,11 @@ pub fn build_delete_remote_line_request_spec(
         ),
         (
             "expected_line_id".to_string(),
-            Value::String(expected_line_id),
+            Value::String(expected_branch_id),
         ),
         (
             "expected_head_snapshot_id".to_string(),
-            optional_json_string(expected_head_snapshot_id),
+            optional_json_string(expected_head_commit_id),
         ),
         (
             "idempotency_key".to_string(),
@@ -560,24 +639,44 @@ pub fn build_delete_remote_line_request_spec(
         Method::POST,
         &format!(
             "/v1/native/repository-authorities/{repository_index}/lines/{}:delete",
-            encode_path_segment(&line_name)
+            encode_path_segment(&branch_name)
         ),
         Vec::new(),
         Some(body),
     )
 }
 
-pub fn build_get_remote_snapshot_request_spec(
+pub use self::build_delete_remote_branch_request_spec as build_delete_remote_line_request_spec;
+pub use self::build_rename_remote_branch_request_spec as build_rename_remote_line_request_spec;
+
+pub fn build_get_remote_commit_request_spec(
     config: &PlanHttpClientConfig,
     repo_name: &str,
-    snapshot_id: &str,
+    commit_id: &str,
     include_content: bool,
     path: Option<&str>,
 ) -> PlanHttpClientResult<PlanHttpRequestSpec> {
-    SnapshotJson::stateless().build_get_remote_snapshot_request_spec(
+    CommitJson::stateless().build_get_remote_commit_request_spec(
         config,
         repo_name,
-        snapshot_id,
+        commit_id,
+        include_content,
+        path,
+    )
+}
+
+/// Preserve the prepared legacy route and native identity for direct Rust callers.
+pub fn build_get_remote_snapshot_request_spec(
+    config: &PlanHttpClientConfig,
+    repo_name: &str,
+    commit_id: &str,
+    include_content: bool,
+    path: Option<&str>,
+) -> PlanHttpClientResult<PlanHttpRequestSpec> {
+    CommitJson::stateless().build_get_remote_snapshot_request_spec(
+        config,
+        repo_name,
+        commit_id,
         include_content,
         path,
     )
@@ -740,16 +839,16 @@ pub fn build_get_remote_zstd_tree_pack_request_spec(
 pub fn build_get_remote_zstd_import_manifest_request_spec(
     config: &PlanHttpClientConfig,
     repo_name: &str,
-    snapshot_id: &str,
+    commit_id: &str,
 ) -> PlanHttpClientResult<PlanHttpRequestSpec> {
-    let snapshot_id = require_non_empty_text(snapshot_id, "snapshot_id")?;
+    let commit_id = require_non_empty_text(commit_id, "commit_id")?;
     let mut spec = plan_http_transport::build_request_spec(
         config,
         Method::GET,
         &remote_sync_path(
             config,
             repo_name,
-            &format!("import-manifests/{}", encode_path_segment(&snapshot_id)),
+            &format!("import-manifests/{}", encode_path_segment(&commit_id)),
         )?,
         Vec::new(),
         None,
@@ -777,14 +876,21 @@ pub fn build_get_remote_zstd_pull_manifest_request_spec(
     Ok(spec)
 }
 
+pub fn build_get_remote_commits_existence_request_spec(
+    config: &PlanHttpClientConfig,
+    repo_name: &str,
+    commit_ids: &[String],
+) -> PlanHttpClientResult<PlanHttpRequestSpec> {
+    CommitJson::stateless()
+        .build_get_remote_commits_existence_request_spec(config, repo_name, commit_ids)
+}
+
+/// Preserve the prepared legacy body and native IDs for direct Rust callers.
 pub fn build_get_remote_snapshots_existence_request_spec(
     config: &PlanHttpClientConfig,
     repo_name: &str,
-    snapshot_ids: &[String],
+    commit_ids: &[String],
 ) -> PlanHttpClientResult<PlanHttpRequestSpec> {
-    SnapshotJson::stateless().build_get_remote_snapshots_existence_request_spec(
-        config,
-        repo_name,
-        snapshot_ids,
-    )
+    CommitJson::stateless()
+        .build_get_remote_snapshots_existence_request_spec(config, repo_name, commit_ids)
 }

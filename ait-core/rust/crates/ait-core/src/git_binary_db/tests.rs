@@ -168,6 +168,10 @@ mod tree_cache_pressure;
 #[test]
 #[ignore = "explicit representative mapping/MD admission timing"]
 fn representative_mapping_md_admission_cost() {
+    assert_mapping_binding_reuse(128, 8192, true);
+}
+
+fn assert_mapping_binding_reuse(blobs_per_kind: usize, blob_size: usize, measure: bool) {
     let temp = tempdir().unwrap();
     let workspace = temp.path().join("native");
     let interop = db(&temp.path().join("interop"), &workspace);
@@ -190,9 +194,9 @@ fn representative_mapping_md_admission_cost() {
             hash: [9; 8],
         })
         .unwrap();
-    let bodies = (0..256usize)
+    let bodies = (0..2 * blobs_per_kind)
         .map(|i| {
-            let mut body = vec![b'x'; 8192];
+            let mut body = vec![b'x'; blob_size];
             body[..8].copy_from_slice(&(i as u64).to_le_bytes());
             body
         })
@@ -201,29 +205,34 @@ fn representative_mapping_md_admission_cost() {
         .iter()
         .map(|body| git_object_id(GitObjectKind::Blob, body))
         .collect::<Vec<_>>();
-    for offset in [0usize, 128] {
-        let inputs = (offset..offset + 128)
-            .map(|i| GitObjectInput {
-                kind: GitObjectKind::Blob,
-                format: 1,
-                object_id: &ids[i],
-                body: &bodies[i],
-            })
-            .collect::<Vec<_>>();
-        objects.put_batch(source, &inputs).unwrap();
-    }
+    let put_blobs = |repository| {
+        for (ids, bodies) in ids.chunks(128).zip(bodies.chunks(128)) {
+            let inputs = ids
+                .iter()
+                .zip(bodies)
+                .map(|(object_id, body)| GitObjectInput {
+                    kind: GitObjectKind::Blob,
+                    format: 1,
+                    object_id,
+                    body,
+                })
+                .collect::<Vec<_>>();
+            objects.put_batch(repository, &inputs).unwrap();
+        }
+    };
+    put_blobs(source);
     let mut tree = Vec::new();
     let mut code = Vec::new();
     let mut names = Vec::new();
     for (i, oid) in ids.iter().enumerate() {
-        let name = if i < 128 {
+        let name = if i < blobs_per_kind {
             format!("code{i:03}.txt")
         } else {
             format!("doc{i:03}.md")
         };
         tree.extend_from_slice(format!("100644 {name}\0").as_bytes());
         tree.extend_from_slice(oid);
-        if i < 128 {
+        if i < blobs_per_kind {
             code.push((
                 name.clone(),
                 objects
@@ -256,7 +265,7 @@ fn representative_mapping_md_admission_cost() {
         .put(source, GitObjectKind::Commit, 1, &commit, &raw)
         .unwrap();
     let mut documents = RawGitDocumentStore::open(interop.clone(), content.clone()).unwrap();
-    let inputs = (128..256)
+    let inputs = (blobs_per_kind..bodies.len())
         .map(|i| RawGitDocumentInput {
             path: &names[i],
             mode: 0o644,
@@ -301,21 +310,7 @@ fn representative_mapping_md_admission_cost() {
             "representative-mirror",
         )
         .unwrap();
-    for offset in [0usize, 128] {
-        objects
-            .put_batch(
-                mirror,
-                &(offset..offset + 128)
-                    .map(|i| GitObjectInput {
-                        kind: GitObjectKind::Blob,
-                        format: 1,
-                        object_id: &ids[i],
-                        body: &bodies[i],
-                    })
-                    .collect::<Vec<_>>(),
-            )
-            .unwrap();
-    }
+    put_blobs(mirror);
     objects
         .put(mirror, GitObjectKind::Tree, 1, &tree_id, &tree)
         .unwrap();
@@ -334,7 +329,7 @@ fn representative_mapping_md_admission_cost() {
     duplicate.generation_index = second_generation;
     history.append_commit(duplicate).unwrap();
     crate::binary_db::read_profile::reset();
-    let started = std::time::Instant::now();
+    let started = measure.then(std::time::Instant::now);
     validate_git_content_closure(&objects, &history, &documents, &content).unwrap();
     let counts = crate::binary_db::read_profile::snapshot();
     assert_eq!(counts["mapping_binding_validations"].0, 1);
@@ -391,7 +386,7 @@ fn representative_mapping_md_admission_cost() {
     assert!(!counts.contains_key("mapping_binding_reuses"));
     let mut bad_code = code.clone();
     bad_code[0].1 = objects
-        .get_record(source, 1, &ids[128])
+        .get_record(source, 1, &ids[blobs_per_kind])
         .unwrap()
         .unwrap()
         .content_blob_index;
@@ -422,15 +417,18 @@ fn representative_mapping_md_admission_cost() {
             .unwrap_err()
             .contains("differs from raw source tree")
     );
-    println!(
-        "mapping admission code_files=128 md_files=128 raw_bytes=2097152 wall_seconds={:.6}",
-        started.elapsed().as_secs_f64()
-    );
+    if let Some(started) = started {
+        println!(
+            "mapping admission code_files={blobs_per_kind} md_files={blobs_per_kind} raw_bytes={} wall_seconds={:.6}",
+            bodies.len() * blob_size,
+            started.elapsed().as_secs_f64()
+        );
+    }
 }
 
 #[test]
 fn repeated_mapping_binding_reuses_only_identical_verified_components() {
-    representative_mapping_md_admission_cost();
+    assert_mapping_binding_reuse(2, 32, false);
 }
 
 #[test]
@@ -661,7 +659,10 @@ fn retained_partial_object_readback_and_new_batch_cost() {
     let readback = started.elapsed().as_secs_f64();
     let bytes = fs::read(workspace.join(".ait/git-interop/v1/binary-v0/git_object.bin")).unwrap();
     let stored = bytes[4..]
-        .chunks_exact(32)
+        .as_chunks::<32>()
+        .0
+        .iter()
+        .map(|row| row.as_slice())
         .map(|row| {
             row[12..32]
                 .iter()
@@ -735,12 +736,8 @@ fn retained_partial_object_readback_and_new_batch_cost() {
     }
 }
 
-#[test]
-fn raw_document_crash_child() {
-    let Some(root) = std::env::var_os("AIT_RAW_GIT_DOC_TEST_ROOT") else {
-        return;
-    };
-    let root = std::path::PathBuf::from(root);
+#[cfg(unix)]
+fn run_raw_document_crash_child(root: &std::path::Path) -> ! {
     let workspace = root.join("native");
     let mut documents = RawGitDocumentStore::open(
         db(&root.join("interop"), &workspace),
@@ -773,6 +770,9 @@ fn raw_document_crash_child() {
 #[test]
 fn raw_document_sigkill_preserves_complete_revision_slots_before_plan_publication() {
     use std::os::unix::process::ExitStatusExt;
+    if let Some(root) = std::env::var_os("AIT_RAW_GIT_DOC_TEST_ROOT") {
+        run_raw_document_crash_child(std::path::Path::new(&root));
+    }
     struct ChildGuard(std::process::Child);
     impl Drop for ChildGuard {
         fn drop(&mut self) {
@@ -794,7 +794,7 @@ fn raw_document_sigkill_preserves_complete_revision_slots_before_plan_publicatio
         Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                "git_binary_db::tests::raw_document_crash_child",
+                "git_binary_db::tests::raw_document_sigkill_preserves_complete_revision_slots_before_plan_publication",
                 "--nocapture",
             ])
             .env("AIT_RAW_GIT_DOC_TEST_ROOT", temp.path())
@@ -1095,7 +1095,10 @@ fn text(bytes: &[u8]) -> String {
 }
 fn oid(hex: &str) -> Vec<u8> {
     hex.as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|row| row.as_slice())
         .map(|part| u8::from_str_radix(std::str::from_utf8(part).unwrap(), 16).unwrap())
         .collect()
 }
@@ -1284,17 +1287,17 @@ fn native_git_history_survives_odb_removal_and_shares_blobs() {
         .iter()
         .chain(&pack_files)
         .all(|path| { path.extension().is_none_or(|extension| extension != "json") }));
-    let binary_bytes: u64 = binary_files
-        .iter()
-        .map(|path| fs::metadata(path).unwrap().len())
-        .sum();
-    let pack_bytes: u64 = pack_files
-        .iter()
-        .map(|path| fs::metadata(path).unwrap().len())
-        .sum();
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
+        let binary_bytes: u64 = binary_files
+            .iter()
+            .map(|path| fs::metadata(path).unwrap().len())
+            .sum();
+        let pack_bytes: u64 = pack_files
+            .iter()
+            .map(|path| fs::metadata(path).unwrap().len())
+            .sum();
         let allocated_bytes: u64 = binary_files
             .iter()
             .chain(&pack_files)

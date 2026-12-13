@@ -240,7 +240,7 @@ fn mock_task_only_finish_requires_real_candidate_evidence_and_keeps_change_null(
     assert_eq!(status, 200);
     assert!(response["change"].is_null());
     assert!(response["change_ref"].is_null());
-    let receipt = ait_core::land_json::LandJson::stateless()
+    let receipt = ait_core::finish_json::FinishJson::stateless()
         .task_successful_receipt(&response["task"], "RT-2", Some(7))
         .unwrap()
         .unwrap();
@@ -470,6 +470,9 @@ fn fake_remote_capture_readback_and_presence_preserve_exact_owner() {
     };
     assert_eq!(read()["capture_binding"], request["capture_binding"]);
     assert_eq!(read()["line_name"], "feature/rt-2");
+    assert_eq!(read()["repository_index"], 7);
+    assert_eq!(read()["repo_name"], "fixture-ait");
+    assert_eq!(read()["remote_head_history_boundary"], false);
     assert_eq!(
         snapshot_remote_call(
             &state,
@@ -537,6 +540,33 @@ fn fake_remote_capture_readback_and_presence_preserve_exact_owner() {
         200
     );
     assert!(state.lock().unwrap().remote_head_snapshot_id.is_none());
+}
+
+#[test]
+fn fake_remote_snapshot_readback_keeps_explicit_authority_conflicts() {
+    for (field, value) in [
+        ("repository_index", json!(8)),
+        ("repo_name", json!("foreign-repository")),
+        ("remote_head_history_boundary", json!(true)),
+        ("repository_index", JsonValue::Null),
+    ] {
+        let state = snapshot_remote_state();
+        let id = "SNP-000000000013";
+        let mut request = snapshot_capture_request(id);
+        request["snapshots"][0][field] = value.clone();
+        assert_eq!(
+            snapshot_remote_call(&state, "POST", SNAPSHOT_COMMIT_ROUTE, request).0,
+            200
+        );
+        let read = snapshot_remote_call(
+            &state,
+            "GET",
+            &format!("snapshots/{id}?include_content=false"),
+            JsonValue::Null,
+        )
+        .1;
+        assert_eq!(read[field], value, "{field}");
+    }
 }
 
 #[test]

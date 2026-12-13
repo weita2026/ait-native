@@ -2,6 +2,8 @@
 mod cli_binary;
 #[path = "support/native_home.rs"]
 mod native_home;
+#[path = "support/native_http.rs"]
+mod native_http;
 #[path = "support/cli_result.rs"]
 mod result_reader;
 use ait_cli::init_surface::{init_repo as initialize_repo, InitRequest};
@@ -146,7 +148,8 @@ fn spawn_plan_sync_server(
         let mut received_request = false;
         loop {
             let timeout = if received_request { 1 } else { 10 };
-            let Some(mut request) = server.recv_timeout(Duration::from_secs(timeout)).unwrap()
+            let Some(mut request) =
+                native_http::recv_timeout(&server, Duration::from_secs(timeout)).unwrap()
             else {
                 break;
             };
@@ -324,9 +327,14 @@ fn local_plan_commands_work_end_to_end() {
         row["head_artifact_path"].as_str() == Some("CLAUDE.md")
             && row["head_artifact_heading"].as_str() == Some("CLAUDE")
     }));
-    assert!(rows
+    let example = rows
         .iter()
-        .any(|row| row["plan_id"].as_str() == Some(plan_id.as_str())));
+        .find(|row| row["plan_id"].as_str() == Some(plan_id.as_str()))
+        .expect("synced example Plan is listed");
+    assert_eq!(
+        example["head_artifact_heading"].as_str(),
+        Some("Ship the first standalone shell")
+    );
 
     let show = json_output(root, &["plan", "show", &plan_id]);
     assert_eq!(show["plan_id"].as_str(), Some(plan_id.as_str()));
@@ -776,19 +784,6 @@ fn structured_plan_sync_failure_is_json_and_exits_nonzero() {
         .unwrap();
     assert_eq!(payload["status"], "failed");
     assert!(result_reader::error_text(&output).contains("Plan sync failed"));
-}
-
-#[test]
-fn text_list_output_smoke_contains_title() {
-    let temp = init_repo();
-    let root = temp.path();
-    let _ = json_output(root, &["plan", "sync", "docs/sprints/example.md"]);
-    cargo_bin()
-        .current_dir(root)
-        .args(["plan", "list"])
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("Ship the first standalone shell"));
 }
 
 #[test]

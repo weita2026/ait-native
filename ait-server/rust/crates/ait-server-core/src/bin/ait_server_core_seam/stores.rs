@@ -119,7 +119,7 @@ pub(super) fn server_storage_command(operation: &str, payload_json: &str) -> Res
         "build-tree-records" => {
             revision_trees::build_tree_records(required_value(obj, "file_entries")?)
         }
-        "build-snapshot-id" => revision_trees::build_snapshot_id(&payload),
+        "build-snapshot-id" => revision_trees::build_commit_id(&payload),
         _ => Err(format!("Unsupported server-storage operation: {operation}")),
     }?;
     print_json(&result)

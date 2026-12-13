@@ -3,6 +3,8 @@
 mod cli_binary;
 #[path = "support/native_home.rs"]
 mod native_home;
+#[path = "support/native_http.rs"]
+mod native_http;
 #[path = "support/cli_result.rs"]
 mod result_reader;
 
@@ -39,7 +41,9 @@ impl InspectionRemote {
         let stopped = stop.clone();
         let worker = thread::spawn(move || {
             while !stopped.load(Ordering::SeqCst) {
-                let Some(request) = server.recv_timeout(Duration::from_millis(50)).unwrap() else {
+                let Some(request) =
+                    native_http::recv_timeout(&server, Duration::from_millis(50)).unwrap()
+                else {
                     continue;
                 };
                 let method = request.method().as_str().to_string();

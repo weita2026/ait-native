@@ -2,11 +2,11 @@
 use ait_core::json_support::{json, JsonMap, JsonValue};
 use quote::ToTokens;
 use sha2::{Digest, Sha256};
-use syn::parse::Parser;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
+use syn::parse::Parser;
 
 fn camel(value: &str) -> String {
     value
@@ -252,7 +252,10 @@ pub(super) fn generate() -> JsonValue {
         )),
     );
     let mut files = source_files(&napi);
-    files.extend([py.join("binding_cli_completions.rs"), py.join("cli_result.rs")]);
+    files.extend([
+        py.join("binding_cli_completions.rs"),
+        py.join("cli_result.rs"),
+    ]);
     let descriptors = crate::cli_result::command_descriptors();
     let mut typed = Vec::new();
     for file in files {
@@ -290,21 +293,34 @@ pub(super) fn generate() -> JsonValue {
                         ));
                     }
                 }
-                syn::Item::Macro(item) if
-                    (python && item.mac.path.is_ident("cli_vocabulary_facade"))
-                    || (!python && item.mac.path.is_ident("facade") && module == "cli_result") =>
+                syn::Item::Macro(item)
+                    if (python && item.mac.path.is_ident("cli_vocabulary_facade"))
+                        || (!python
+                            && item.mac.path.is_ident("facade")
+                            && module == "cli_result") =>
                 {
-                    let args = syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated
-                        .parse2(item.mac.tokens).unwrap().into_iter().collect::<Vec<_>>();
+                    let args =
+                        syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated
+                            .parse2(item.mac.tokens)
+                            .unwrap()
+                            .into_iter()
+                            .collect::<Vec<_>>();
                     let name = if python {
-                        let syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(name), .. }) = &args[1] else {
+                        let syn::Expr::Lit(syn::ExprLit {
+                            lit: syn::Lit::Str(name),
+                            ..
+                        }) = &args[1]
+                        else {
                             panic!("Vocabulary facade requires its exact Python export");
                         };
                         name.value()
                     } else {
                         args[0].to_token_stream().to_string()
                     };
-                    let descriptor = descriptors.as_array().unwrap().iter()
+                    let descriptor = descriptors
+                        .as_array()
+                        .unwrap()
+                        .iter()
                         .find(|descriptor| descriptor["rust_export"] == name)
                         .unwrap_or_else(|| panic!("Missing typed request descriptor for {name}"));
                     typed.push((python, name, source_path.clone(), descriptor));
@@ -320,16 +336,20 @@ pub(super) fn generate() -> JsonValue {
         let mut properties = JsonMap::new();
         for field in descriptor["request"]["fields"].as_array().unwrap() {
             let key = field["name"].as_str().unwrap();
-            if field["required"] == true { required.push(key); }
+            if field["required"] == true {
+                required.push(key);
+            }
             let mut schema = field.as_object().unwrap().clone();
-            for control in ["name", "required", "nullable"] { schema.remove(control); }
+            for control in ["name", "required", "nullable"] {
+                schema.remove(control);
+            }
             let mut schema = JsonValue::Object(schema);
             if field["nullable"] == true {
                 schema = json!({"anyOf":[schema,{"type":"null"}],"default":field["default"]});
             }
             properties.insert(key.into(), schema);
         }
-        result[if python {"python"} else {"napi"}][&name] = json!({
+        result[if python { "python" } else { "napi" }][&name] = json!({
            "export":if python {name.clone()} else {camel(&name)},
            "source_path":source,"parameters":["root","request"],
            "request_schema":{"type":"object","required":["root","request"],"additionalProperties":false,

@@ -8,14 +8,58 @@ mod package_fixture;
 #[path = "support/cli_result.rs"]
 mod result_reader;
 use ait_core::json_support::{json, JsonValue};
-use ait_core::local_snapshot::LocalSnapshotTreeReadStore;
+use ait_core::local_commit::LocalCommitTreeReadStore;
 use package_fixture::*;
 use std::fs;
 use std::path::Path;
 use std::process::Output;
 
+#[path = "support/workflow_ci_guidance.rs"]
+mod ci_guidance;
 #[path = "support/workflow_package_routed_resume.rs"]
 mod routed_resume;
+
+#[test]
+fn package_abandon_cli_preserves_compact_progress_and_exact_identity() {
+    let fixture = Fixture::new();
+    let (task, edit) = fixture.start("abandon-package");
+    fs::write(edit.join("package.txt"), "isolated package\n").unwrap();
+    fixture.finish_local(&task, &edit);
+    let ready = fixture.ready(&task, None);
+    let identity = &ready["expected_identity"];
+    assert!(identity["worker_job_index"].is_number(), "{ready}");
+    let pin = fixture.identity(identity, "abandon.json");
+    let selector = format!("@{}", pin.display());
+    let original = fixture.task(&task);
+
+    for (status, server_state, progress, exit, outcome) in [
+        (503, "unknown", "unknown", 1, "blocked"),
+        (202, "abandoning", "abandoning", 1, "blocked"),
+        (200, "abandoned", "abandoned", 0, "ok"),
+    ] {
+        fixture.state.lock().unwrap().abandon_response = Some((status, server_state));
+        let output = run(
+            &fixture.root,
+            &["task", "abandon", &selector, "--remote", "origin"],
+        );
+        let envelope: JsonValue = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(exit), "{envelope}");
+        assert_eq!(envelope["command"], "task.abandon");
+        assert_eq!(envelope["outcome"], outcome, "{envelope}");
+        assert!(envelope.get("error").is_none(), "{envelope}");
+        let data = &envelope["data"];
+        assert_eq!(data["state"], progress);
+        assert_eq!(data["complete"], exit == 0);
+        assert_eq!(&data["expected_identity"], identity);
+        if progress == "unknown" {
+            assert!(data["detail"]
+                .as_str()
+                .unwrap()
+                .contains("Abandonment was not confirmed"));
+        }
+    }
+    assert_eq!(fixture.task(&task), original);
+}
 
 #[test]
 fn concurrent_config_publication_preserves_cli_and_sdk_admission_identity() {
@@ -1017,7 +1061,7 @@ fn fresh_team_default_uses_independent_review_and_real_policy_still_blocks_human
         state.expected_reviewer = "Fixture initiator";
         state.policy_requires_human = true;
     }
-    let mut args = vec![
+    let args = [
         "workflow",
         "finish",
         selected,
@@ -1030,7 +1074,6 @@ fn fresh_team_default_uses_independent_review_and_real_policy_still_blocks_human
         REVIEW,
     ];
     let blocked = run(&fixture.root, &args);
-    args.clear();
     let value = output_json(&blocked);
     assert_eq!(value["next_action"]["code"], "finish_incomplete", "{value}");
     assert_eq!(value["expected_identity"], identity);

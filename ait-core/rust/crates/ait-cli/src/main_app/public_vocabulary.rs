@@ -2,7 +2,7 @@ fn emit_cli_completion(completion: crate::cli_result::CliCompletion) -> Result<E
     #[cfg(feature = "perfetto-tracing")]
     let _render_range = match completion.result["command"].as_str() {
         Some("commit.create") => Some(perfetto_range!("ait.cli.snapshot_create.render")),
-        Some("commit.list") => Some(perfetto_range!("ait.cli.snapshot_list.render")),
+        Some("commit.list") => Some(perfetto_range!("ait.cli.commit_list.render")),
         Some("status") => Some(perfetto_range!("ait.cli.status.render")),
         Some("diff") => Some(perfetto_range!("ait.cli.diff.render")),
         Some("blame") => Some(perfetto_range!("ait.cli.blame.render")),
@@ -44,16 +44,16 @@ fn public_vocabulary_json_command(command: &Commands) -> Option<crate::cli_resul
                 Some(CommitHistoryCommand::MergeBase(_)) => Id::CommitMergeBase,
             })
         }
-        Commands::Line { command } if branch_json_requested(command) => Some(match command {
-            LineCommand::List(_) => Id::BranchList,
-            LineCommand::Show(_) => Id::BranchShow,
-            LineCommand::Create(_) => Id::BranchCreate,
-            LineCommand::Switch(_) => Id::BranchSwitch,
-            LineCommand::Archive(_) => Id::BranchArchive,
-            LineCommand::Rename(_) => Id::BranchRename,
-            LineCommand::Delete(_) => Id::BranchDelete,
-            LineCommand::Merge(_) => Id::BranchMerge,
-            LineCommand::Cleanup(_) => Id::BranchCleanup,
+        Commands::Branch { command } if branch_json_requested(command) => Some(match command {
+            BranchCommand::List(_) => Id::BranchList,
+            BranchCommand::Show(_) => Id::BranchShow,
+            BranchCommand::Create(_) => Id::BranchCreate,
+            BranchCommand::Switch(_) => Id::BranchSwitch,
+            BranchCommand::Archive(_) => Id::BranchArchive,
+            BranchCommand::Rename(_) => Id::BranchRename,
+            BranchCommand::Delete(_) => Id::BranchDelete,
+            BranchCommand::Merge(_) => Id::BranchMerge,
+            BranchCommand::Cleanup(_) => Id::BranchCleanup,
         }),
         Commands::Task { command } if task_json_requested(command) => Some(match command {
             TaskCommand::Start(_) => Id::TaskStart,
@@ -75,26 +75,26 @@ fn public_vocabulary_json_command(command: &Commands) -> Option<crate::cli_resul
     }
 }
 
-fn commit_json_requested(command: &SnapshotCommand) -> bool {
+fn commit_json_requested(command: &CommitCommand) -> bool {
     match command {
-        SnapshotCommand::Create(args) => args.json,
-        SnapshotCommand::List(args) => args.json,
-        SnapshotCommand::Show(args) => args.json,
-        SnapshotCommand::Diff(args) => args.json,
-        SnapshotCommand::RestoreLines(args) => args.json,
-        SnapshotCommand::Revert(args) => args.json,
-        SnapshotCommand::Replay(args) => args.json,
-        SnapshotCommand::Ancestry(args) => args.json,
-        SnapshotCommand::IsAncestor(args) => args.json,
-        SnapshotCommand::MergeBase(args) => args.json,
+        CommitCommand::Create(args) => args.json,
+        CommitCommand::List(args) => args.json,
+        CommitCommand::Show(args) => args.json,
+        CommitCommand::Diff(args) => args.json,
+        CommitCommand::RestoreLines(args) => args.json,
+        CommitCommand::Revert(args) => args.json,
+        CommitCommand::Replay(args) => args.json,
+        CommitCommand::Ancestry(args) => args.json,
+        CommitCommand::IsAncestor(args) => args.json,
+        CommitCommand::MergeBase(args) => args.json,
     }
 }
 
-fn run_commit_json(repo: &RepoRuntime, command: SnapshotCommand) -> Result<ExitCode, String> {
+fn run_commit_json(repo: &RepoRuntime, command: CommitCommand) -> Result<ExitCode, String> {
     use crate::cli_result::{self as service, requests::*};
     let root = repo.workspace_root();
     let completion = match command {
-        SnapshotCommand::Create(args) => service::cli_commit_create(
+        CommitCommand::Create(args) => service::cli_commit_create(
             &root,
             CommitCreateRequest {
                 task_ref: args.change_id,
@@ -102,28 +102,28 @@ fn run_commit_json(repo: &RepoRuntime, command: SnapshotCommand) -> Result<ExitC
                 resume_commit_id: args.resume_commit_id,
             },
         ),
-        SnapshotCommand::List(args) => {
+        CommitCommand::List(args) => {
             service::cli_commit_list(&root, CommitListRequest { all: args.all })
         }
-        SnapshotCommand::Show(args) => service::cli_commit_show(
+        CommitCommand::Show(args) => service::cli_commit_show(
             &root,
             CommitShowRequest {
-                commit_id: args.snapshot_id,
+                commit_id: args.commit_id,
                 files: args.files,
             },
         ),
-        SnapshotCommand::Diff(args) => service::cli_commit_diff(
+        CommitCommand::Diff(args) => service::cli_commit_diff(
             &root,
             CommitDiffRequest {
-                old_commit_id: args.old_snapshot_id,
-                new_commit_id: args.new_snapshot_id,
+                old_commit_id: args.old_commit_id,
+                new_commit_id: args.new_commit_id,
                 max_bytes: args.max_bytes,
             },
         ),
-        SnapshotCommand::RestoreLines(args) => service::cli_commit_restore_lines(
+        CommitCommand::RestoreLines(args) => service::cli_commit_restore_lines(
             &root,
             CommitRestoreLinesRequest {
-                commit_id: args.snapshot_id,
+                commit_id: args.commit_id,
                 path: args.path,
                 line: args.line,
                 start_line: args.start_line,
@@ -131,45 +131,45 @@ fn run_commit_json(repo: &RepoRuntime, command: SnapshotCommand) -> Result<ExitC
                 apply: args.yes,
             },
         ),
-        SnapshotCommand::Revert(args) => service::cli_commit_revert(
+        CommitCommand::Revert(args) => service::cli_commit_revert(
             &root,
             CommitRevertRequest {
-                commit_id: args.snapshot_id,
+                commit_id: args.commit_id,
                 force: args.force,
                 dry_run: args.dry_run,
             },
         ),
-        SnapshotCommand::Replay(args) => service::cli_commit_replay(
+        CommitCommand::Replay(args) => service::cli_commit_replay(
             &root,
             CommitReplayRequest {
-                commit_id: args.snapshot_id,
+                commit_id: args.commit_id,
                 onto_branch: args.onto,
                 force: args.force,
                 dry_run: args.dry_run,
             },
         ),
-        SnapshotCommand::Ancestry(args) => service::cli_commit_ancestry(
+        CommitCommand::Ancestry(args) => service::cli_commit_ancestry(
             &root,
             CommitAncestryRequest {
-                commit_id: args.snapshot_id,
+                commit_id: args.commit_id,
                 descendants: args.descendants,
                 first_parent: args.first_parent,
                 max_depth: args.max_depth,
                 limit: args.limit,
             },
         ),
-        SnapshotCommand::IsAncestor(args) => service::cli_commit_is_ancestor(
+        CommitCommand::IsAncestor(args) => service::cli_commit_is_ancestor(
             &root,
             CommitIsAncestorRequest {
-                older_commit_id: args.older_snapshot_id,
-                newer_commit_id: args.newer_snapshot_id,
+                older_commit_id: args.older_commit_id,
+                newer_commit_id: args.newer_commit_id,
             },
         ),
-        SnapshotCommand::MergeBase(args) => service::cli_commit_merge_base(
+        CommitCommand::MergeBase(args) => service::cli_commit_merge_base(
             &root,
             CommitMergeBaseRequest {
-                left_commit_id: args.left_snapshot_id,
-                right_commit_id: args.right_snapshot_id,
+                left_commit_id: args.left_commit_id,
+                right_commit_id: args.right_commit_id,
                 all: args.all,
             },
         ),
@@ -177,25 +177,25 @@ fn run_commit_json(repo: &RepoRuntime, command: SnapshotCommand) -> Result<ExitC
     emit_cli_completion(completion)
 }
 
-fn branch_json_requested(command: &LineCommand) -> bool {
+fn branch_json_requested(command: &BranchCommand) -> bool {
     match command {
-        LineCommand::List(args) => args.json,
-        LineCommand::Create(args) => args.json,
-        LineCommand::Switch(args) => args.json,
-        LineCommand::Show(args) => args.json,
-        LineCommand::Archive(args) => args.json,
-        LineCommand::Rename(args) => args.json,
-        LineCommand::Delete(args) => args.json,
-        LineCommand::Merge(args) => args.json,
-        LineCommand::Cleanup(args) => args.json,
+        BranchCommand::List(args) => args.json,
+        BranchCommand::Create(args) => args.json,
+        BranchCommand::Switch(args) => args.json,
+        BranchCommand::Show(args) => args.json,
+        BranchCommand::Archive(args) => args.json,
+        BranchCommand::Rename(args) => args.json,
+        BranchCommand::Delete(args) => args.json,
+        BranchCommand::Merge(args) => args.json,
+        BranchCommand::Cleanup(args) => args.json,
     }
 }
 
-fn run_branch_json(repo: &RepoRuntime, command: LineCommand) -> Result<ExitCode, String> {
+fn run_branch_json(repo: &RepoRuntime, command: BranchCommand) -> Result<ExitCode, String> {
     use crate::cli_result::{self as service, requests::*};
     let root = repo.workspace_root();
     let completion = match command {
-        LineCommand::List(args) => service::cli_branch_list(
+        BranchCommand::List(args) => service::cli_branch_list(
             &root,
             BranchListRequest {
                 all: args.include_all,
@@ -203,22 +203,22 @@ fn run_branch_json(repo: &RepoRuntime, command: LineCommand) -> Result<ExitCode,
                 remote_name: args.remote,
             },
         ),
-        LineCommand::Show(args) => service::cli_branch_show(
+        BranchCommand::Show(args) => service::cli_branch_show(
             &root,
             BranchShowRequest {
                 name: args.name,
                 remote_name: args.remote,
             },
         ),
-        LineCommand::Create(args) => service::cli_branch_create(
+        BranchCommand::Create(args) => service::cli_branch_create(
             &root,
             BranchCreateRequest {
                 name: args.name,
-                from_commit_id: args.from_snapshot,
+                from_commit_id: args.from_commit,
                 switch: args.switch,
             },
         ),
-        LineCommand::Switch(args) => service::cli_branch_switch(
+        BranchCommand::Switch(args) => service::cli_branch_switch(
             &root,
             BranchSwitchRequest {
                 name: args.name,
@@ -226,14 +226,14 @@ fn run_branch_json(repo: &RepoRuntime, command: LineCommand) -> Result<ExitCode,
                 force: args.force,
             },
         ),
-        LineCommand::Archive(args) => service::cli_branch_archive(
+        BranchCommand::Archive(args) => service::cli_branch_archive(
             &root,
             BranchArchiveRequest {
                 name: args.name,
                 remote_name: args.remote,
             },
         ),
-        LineCommand::Rename(args) => service::cli_branch_rename(
+        BranchCommand::Rename(args) => service::cli_branch_rename(
             &root,
             BranchRenameRequest {
                 old_name: args.old,
@@ -241,7 +241,7 @@ fn run_branch_json(repo: &RepoRuntime, command: LineCommand) -> Result<ExitCode,
                 remote_name: args.remote,
             },
         ),
-        LineCommand::Delete(args) => service::cli_branch_delete(
+        BranchCommand::Delete(args) => service::cli_branch_delete(
             &root,
             BranchDeleteRequest {
                 name: args.name,
@@ -249,7 +249,7 @@ fn run_branch_json(repo: &RepoRuntime, command: LineCommand) -> Result<ExitCode,
                 apply: args.yes,
             },
         ),
-        LineCommand::Merge(args) => service::cli_branch_merge(
+        BranchCommand::Merge(args) => service::cli_branch_merge(
             &root,
             BranchMergeRequest {
                 source: args.source,
@@ -258,7 +258,7 @@ fn run_branch_json(repo: &RepoRuntime, command: LineCommand) -> Result<ExitCode,
                 abort_merge: args.abort_merge,
             },
         ),
-        LineCommand::Cleanup(args) => service::cli_branch_cleanup(
+        BranchCommand::Cleanup(args) => service::cli_branch_cleanup(
             &root,
             BranchCleanupRequest {
                 idle_for: args.idle_for,
@@ -280,9 +280,10 @@ fn other_vocabulary_json_command(command: &Commands) -> Option<crate::cli_result
             command: QueueCommand::Summary(a),
         } if a.json => Some(Id::QueueSummary),
         Commands::Review {
-            command: ReviewCommand::Code {
-                command: ReviewCodeCommand::Template(_),
-            },
+            command:
+                ReviewCommand::Code {
+                    command: ReviewCodeCommand::Template(_),
+                },
         } => Some(Id::ReviewCodeTemplate),
         Commands::Workflow {
             command: WorkflowCommand::Guide(_),
@@ -327,9 +328,10 @@ fn run_other_vocabulary_json(
     let root = repo.workspace_root();
     Some(match command {
         Commands::Review {
-            command: ReviewCommand::Code {
-                command: ReviewCodeCommand::Template(args),
-            },
+            command:
+                ReviewCommand::Code {
+                    command: ReviewCodeCommand::Template(args),
+                },
         } => service::cli_review_code_template(&root, Some(args.style.as_str())),
         Commands::Workflow {
             command: WorkflowCommand::Guide(args),
@@ -351,7 +353,7 @@ fn run_other_vocabulary_json(
                 &root,
                 PublicExternalUpdateRequest {
                     name: a.name.clone(),
-                    commit_id: a.snapshot.clone(),
+                    commit_id: a.commit.clone(),
                     latest: a.latest,
                     locked: a.locked,
                     validate: a.validate,
@@ -380,8 +382,8 @@ fn run_other_vocabulary_json(
                 line: a.line,
                 start_line: a.start_line,
                 end_line: a.end_line,
-                commit_id: a.snapshot_id.clone(),
-                via_parent_commit_id: a.via_parent_snapshot_id.clone(),
+                commit_id: a.commit_id.clone(),
+                via_parent_commit_id: a.via_parent_commit_id.clone(),
                 patchset_id: a.patchset_id.clone(),
                 remote_name: a.remote_name.clone(),
                 plan_id: a.plan_id.clone(),
@@ -392,7 +394,7 @@ fn run_other_vocabulary_json(
             &root,
             PublicPullRequest {
                 remote_name: a.remote.clone(),
-                branch_name: a.line.clone(),
+                branch_name: a.branch.clone(),
                 merge: a.merge,
                 restore: a.restore,
                 force: a.force,
@@ -402,7 +404,7 @@ fn run_other_vocabulary_json(
             &root,
             PublicPushRequest {
                 remote_name: a.remote.clone(),
-                branch_name: a.line.clone(),
+                branch_name: a.branch.clone(),
             },
         ),
         Commands::Tag { command } => match command {
@@ -410,7 +412,7 @@ fn run_other_vocabulary_json(
                 &root,
                 PublicTagCreateRequest {
                     name: a.name.clone(),
-                    commit_id: a.snapshot.clone(),
+                    commit_id: a.commit.clone(),
                     message: a.message.clone(),
                 },
             ),
@@ -564,7 +566,7 @@ fn run_workflow_vocabulary_json(
                 apply: args.apply,
                 remote_name: args.remote,
                 expected_identity_path: args.expected_identity,
-                commit_message: args.snapshot_message,
+                commit_message: args.commit_message,
                 summary: args.summary,
                 tests: args.tests,
                 lint: args.lint,

@@ -207,6 +207,310 @@ fn existing_enable_preserves_uncertain_or_mismatched_owners_without_host_inspect
     }
 }
 
+fn bound_owner() -> TempDir {
+    let temp = fixture();
+    let offer = enable(&temp, "caller", true);
+    title_action(&temp, &offer);
+    acknowledge(&temp, &offer, true);
+    let root = temp.path();
+    fs::remove_file(root.join("active-role")).unwrap();
+    fs::remove_file(root.join("writer-busy")).unwrap();
+    temp
+}
+
+fn archived_owner_with_device_drift() -> (TempDir, String, String) {
+    let temp = bound_owner();
+    let root = temp.path();
+    fs::write(root.join("caller.archived"), "").unwrap();
+    fs::write(root.join("caller.not-loaded"), "").unwrap();
+    let host = root.join(".ait/team-session-bootstrap/agent-0.host");
+    let current = fs::read_to_string(&host).unwrap();
+    let (home, identity) = current.split_once('\n').unwrap();
+    let (device, inode) = identity.split_once(':').unwrap();
+    let old_device = device.parse::<u64>().unwrap() ^ 1;
+    let previous = format!("{home}\n{old_device}:{inode}");
+    fs::write(host, &previous).unwrap();
+    (temp, previous, current)
+}
+
+#[test]
+fn same_store_ensure_offers_archived_owner_and_preserves_live_owner() {
+    use std::os::unix::fs::MetadataExt;
+
+    let temp = bound_owner();
+    let root = temp.path();
+    let ops = root.join(".ait/team-session-bootstrap");
+    let host = ops.join("agent-0.host");
+    let receipt = ops.join("agent-0.role-loaded");
+    let journal = ops.join("agent-0.activation");
+    let agents = root.join(".ait/binary-db/agents.bin");
+    let prior = fs::read(&journal).unwrap();
+    let scope = fs::read(&host).unwrap();
+    let host_inode = fs::metadata(&host).unwrap().ino();
+    let binding = fs::read(&agents).unwrap();
+    let loaded = fs::read(&receipt).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<JsonValue>(&prior).unwrap()["phase"],
+        "complete"
+    );
+
+    let live = ensure_owner(&temp, "replacement", true);
+    assert_eq!(live["status"], "ready");
+    assert_eq!(live["session_id"], "caller");
+    assert_eq!(fs::read(&journal).unwrap(), prior);
+    assert_eq!(fs::read(&agents).unwrap(), binding);
+
+    let archived = root.join("caller.archived");
+    fs::write(&archived, "").unwrap();
+    fs::write(root.join("caller.not-loaded"), "").unwrap();
+    let offer = ensure_owner(&temp, "replacement", true);
+    assert_eq!(offer["status"], "activation_required", "{offer}");
+    assert_eq!(offer["session_id"], "replacement");
+    assert_eq!(offer["previous_session_id"], "caller");
+    assert_eq!(offer["replacement_reason"], "archived");
+    let retry = ensure_owner(&temp, "replacement", true);
+    assert_eq!(retry["activation_token"], offer["activation_token"]);
+    assert_eq!(fs::read(&agents).unwrap(), binding);
+    assert_eq!(fs::read(&receipt).unwrap(), loaded);
+    assert_eq!(fs::read(&host).unwrap(), scope);
+    assert_eq!(fs::metadata(&host).unwrap().ino(), host_inode);
+
+    title_action(&temp, &offer);
+    fs::remove_file(&archived).unwrap();
+    assert_eq!(
+        ensure_owner(&temp, "replacement", false)["status"],
+        "pending"
+    );
+    assert_eq!(
+        acknowledge_as(&temp, "replacement", &offer, false)["status"],
+        "pending"
+    );
+    assert_eq!(fs::read(&agents).unwrap(), binding);
+    assert_eq!(fs::read(&receipt).unwrap(), loaded);
+    assert_eq!(fs::read(&host).unwrap(), scope);
+
+    fs::write(&archived, "").unwrap();
+    let ready = acknowledge_as(&temp, "replacement", &offer, true);
+    assert_eq!(ready["session_id"], "replacement");
+    assert_eq!(ready["role_revision_index"], offer["role_revision_index"]);
+    let role: JsonValue = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+    assert_eq!(role["session_id"], "replacement");
+    assert_eq!(role["revision"], offer["role_revision_index"]);
+    assert_eq!(role["delivery_method"], "caller_acknowledged");
+    let receipt_inode = fs::metadata(&receipt).unwrap().ino();
+    assert_eq!(
+        acknowledge_as(&temp, "replacement", &offer, true)["status"],
+        "ready"
+    );
+    assert_eq!(fs::metadata(&receipt).unwrap().ino(), receipt_inode);
+    assert_eq!(fs::read(&host).unwrap(), scope);
+    assert_eq!(fs::metadata(&host).unwrap().ino(), host_inode);
+    assert!(!root.join("count").exists());
+}
+
+#[test]
+fn device_drift_ensure_offers_archived_newton_then_acknowledges_once() {
+    use std::os::unix::fs::MetadataExt;
+
+    let (temp, previous, current) = archived_owner_with_device_drift();
+    let root = temp.path();
+    let ops = root.join(".ait/team-session-bootstrap");
+    let other = fixture::run(
+        &temp,
+        &["team", "session", "ensure", "--agent", "6", "--role", "1"],
+        true,
+    );
+    let other_loaded = fs::read(ops.join("agent-6.role-loaded")).unwrap();
+    let agents = root.join(".ait/binary-db/agents.bin");
+    let original = fs::read(&agents).unwrap();
+    let loaded_path = ops.join("agent-0.role-loaded");
+    let old_role = fs::read(&loaded_path).unwrap();
+    let host = ops.join("agent-0.host");
+    let journal = ops.join("agent-0.activation");
+
+    let enabled = enable(&temp, "replacement", true);
+    assert_eq!(enabled["status"], "preserved");
+    assert_eq!(enabled["session_id"], "caller");
+    assert_eq!(fs::read_to_string(&host).unwrap(), previous);
+    assert_eq!(
+        ensure_owner(&temp, other["session_id"].as_str().unwrap(), false)["status"],
+        "pending"
+    );
+    assert_eq!(fs::read(&agents).unwrap(), original);
+
+    let offer = ensure_owner(&temp, "replacement", true);
+    assert_eq!(offer["status"], "activation_required", "{offer}");
+    assert_eq!(offer["session_id"], "replacement");
+    assert_eq!(offer["previous_session_id"], "caller");
+    assert_eq!(offer["replacement_reason"], "archived");
+    assert_eq!(
+        offer["app_actions"][0]["arguments"]["threadId"],
+        "replacement"
+    );
+    assert!(offer["role_instructions"].is_string());
+    let retry = ensure_owner(&temp, "replacement", true);
+    assert_eq!(retry["activation_token"], offer["activation_token"]);
+    assert!(retry["role_instructions"].is_null());
+    assert_eq!(fs::read(&agents).unwrap(), original);
+    assert_eq!(fs::read(&loaded_path).unwrap(), old_role);
+    assert_eq!(fs::read_to_string(&host).unwrap(), previous);
+
+    assert_eq!(ensure_owner(&temp, "foreign", false)["status"], "pending");
+    assert_eq!(
+        acknowledge_as(&temp, "foreign", &offer, false)["status"],
+        "pending"
+    );
+    title_action(&temp, &offer);
+    fs::write(&host, &current).unwrap();
+    let changed = acknowledge_as(&temp, "replacement", &offer, false);
+    assert!(changed["detail"]
+        .as_str()
+        .unwrap()
+        .contains("host evidence changed"));
+    assert_eq!(fs::read(&agents).unwrap(), original);
+    fs::write(&host, &previous).unwrap();
+    fs::remove_file(root.join("caller.archived")).unwrap();
+    let restored = acknowledge_as(&temp, "replacement", &offer, false);
+    assert!(
+        restored["detail"]
+            .as_str()
+            .unwrap()
+            .contains("not verified as archived"),
+        "{restored}"
+    );
+    assert_eq!(fs::read(&agents).unwrap(), original);
+    assert_eq!(fs::read_to_string(&host).unwrap(), previous);
+
+    let saved_offer = fs::read(&journal).unwrap();
+    let mut interrupted: JsonValue = serde_json::from_slice(&saved_offer).unwrap();
+    interrupted["phase"] = "acknowledged".into();
+    fs::write(&journal, interrupted.to_string()).unwrap();
+    assert_eq!(
+        ensure_owner(&temp, "replacement", false)["status"],
+        "pending"
+    );
+    assert_eq!(fs::read(&agents).unwrap(), original);
+    assert_eq!(fs::read_to_string(&host).unwrap(), previous);
+
+    fs::write(root.join("caller.archived"), "").unwrap();
+    fs::write(&journal, saved_offer).unwrap();
+    let ready = acknowledge_as(&temp, "replacement", &offer, true);
+    assert_eq!(ready["status"], "ready");
+    assert_eq!(ready["session_id"], "replacement");
+    assert_eq!(ready["role_revision_index"], offer["role_revision_index"]);
+    assert_eq!(fs::read_to_string(&host).unwrap(), current);
+    assert_eq!(
+        fs::read(ops.join("agent-6.role-loaded")).unwrap(),
+        other_loaded
+    );
+    let receipt: JsonValue = serde_json::from_slice(&fs::read(&loaded_path).unwrap()).unwrap();
+    assert_eq!(receipt["session_id"], "replacement");
+    assert_eq!(receipt["revision"], offer["role_revision_index"]);
+    assert_eq!(receipt["delivery_method"], "caller_acknowledged");
+    let receipt_inode = fs::metadata(&loaded_path).unwrap().ino();
+    interrupted["phase"] = "acknowledged".into();
+    fs::write(&journal, interrupted.to_string()).unwrap();
+    assert_eq!(ensure_owner(&temp, "replacement", true)["status"], "ready");
+    assert_eq!(fs::metadata(&loaded_path).unwrap().ino(), receipt_inode);
+    let repeated = acknowledge_as(&temp, "replacement", &offer, true);
+    assert_eq!(repeated["status"], "ready");
+    assert_eq!(repeated["session_id"], ready["session_id"]);
+    assert_eq!(
+        repeated["role_revision_index"],
+        ready["role_revision_index"]
+    );
+    assert_eq!(fs::metadata(&loaded_path).unwrap().ino(), receipt_inode);
+    let contacts = fixture::run(&temp, &["team", "contacts"], true);
+    let members = contacts["members"].as_array().unwrap();
+    let seat = |index: u32| {
+        members
+            .iter()
+            .find(|member| member["agent_index"] == index)
+            .unwrap()
+    };
+    assert_eq!(seat(0)["session_id"], "replacement");
+    assert_eq!(
+        seat(0)["loaded_role_revision_index"],
+        offer["role_revision_index"]
+    );
+    assert_eq!(seat(6)["session_id"], other["session_id"]);
+    assert_eq!(
+        seat(6)["loaded_role_revision_index"],
+        other["role_revision_index"]
+    );
+    assert_eq!(fs::read_to_string(root.join("count")).unwrap().trim(), "1");
+}
+
+#[test]
+fn device_drift_ensure_preserves_fence_when_evidence_is_unproven() {
+    let (temp, previous, _) = archived_owner_with_device_drift();
+    let root = temp.path();
+    fs::remove_file(root.join("caller.not-loaded")).unwrap();
+    let ops = root.join(".ait/team-session-bootstrap");
+    let host = ops.join("agent-0.host");
+    let original = fs::read(root.join(".ait/binary-db/agents.bin")).unwrap();
+    let activation = fs::read(ops.join("agent-0.activation")).unwrap();
+
+    for marker in [
+        "caller.missing",
+        "caller.denied",
+        "caller.system-error",
+        "caller.wrong-workspace",
+        "bad-cursor",
+        "replacement.wrong-workspace",
+        ".ait/team-session-bootstrap/agent-0.pending",
+        ".ait/team-session-bootstrap/agent-0.assignment",
+    ] {
+        let marker = root.join(marker);
+        fs::write(&marker, "").unwrap();
+        let blocked = ensure_owner(&temp, "replacement", false);
+        assert_eq!(blocked["status"], "pending", "{blocked}");
+        assert_eq!(fs::read_to_string(&host).unwrap(), previous);
+        assert_eq!(
+            fs::read(ops.join("agent-0.activation")).unwrap(),
+            activation
+        );
+        fs::remove_file(marker).unwrap();
+    }
+
+    fs::remove_file(root.join("caller.archived")).unwrap();
+    assert_eq!(
+        ensure_owner(&temp, "replacement", false)["status"],
+        "pending"
+    );
+    fs::write(root.join("caller.archived"), "").unwrap();
+    let (path, identity) = previous.split_once('\n').unwrap();
+    let (device, inode) = identity.split_once(':').unwrap();
+    for scope in [
+        format!("{path}-foreign\n{identity}"),
+        format!("{path}\n{device}:{}", inode.parse::<u64>().unwrap() ^ 1),
+        format!("{path}\ninvalid:{inode}"),
+    ] {
+        fs::write(&host, &scope).unwrap();
+        assert_eq!(
+            ensure_owner(&temp, "replacement", false)["status"],
+            "pending"
+        );
+        assert_eq!(fs::read_to_string(&host).unwrap(), scope);
+    }
+    fs::remove_file(&host).unwrap();
+    assert_eq!(
+        ensure_owner(&temp, "replacement", false)["status"],
+        "pending"
+    );
+    assert!(!host.exists());
+    assert_eq!(
+        fs::read(root.join(".ait/binary-db/agents.bin")).unwrap(),
+        original
+    );
+    assert_eq!(
+        fs::read(ops.join("agent-0.activation")).unwrap(),
+        activation
+    );
+    assert!(!root.join("replacement.project").exists());
+    assert!(!root.join("count").exists());
+}
+
 #[test]
 fn pending_initial_offer_refresh_requires_explicit_ensure_from_its_original_caller() {
     let temp = fixture();

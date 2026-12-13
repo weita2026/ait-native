@@ -76,6 +76,13 @@ fn compact_http_fixture() -> (String, thread::JoinHandle<Vec<(String, JsonValue)
     response["ci_backed"] = json!(false);
     response["evaluation_summary"] = json!({"tests":"none", "lint":"none"});
     let responses = [
+        (
+            200,
+            json!({"ready":true,"contract_version":"ait.agent_server_protocol.v2",
+                "package_version":"1.2.3","authority_backend":"binary_v0",
+                "repository_identity":"repository_index","operational_capabilities":{
+                    "contract":ait_core::server_operational::SERVER_OPERATIONAL_CAPABILITY_CONTRACT}}),
+        ),
         (200, candidate.clone()),
         (
             200,
@@ -247,9 +254,11 @@ fn compact_attestation_uses_the_actual_pyo3_boundary() {
         assert!(error.is_instance_of::<PyTypeError>(py));
     });
     let requests = server.join().unwrap();
-    assert_eq!(requests.len(), 5);
-    assert!(requests[4].0.starts_with("PUT "));
+    assert_eq!(requests.len(), 6);
+    assert_eq!(requests[0].0, "GET /v1/handshake HTTP/1.1\r\n");
+    assert!(requests[0].1.is_null());
+    assert!(requests[5].0.starts_with("PUT "));
     let mut expected = statement();
     expected["author_mode"] = json!("ai_with_human_review");
-    assert_eq!(requests[4].1, expected);
+    assert_eq!(requests[5].1, expected);
 }

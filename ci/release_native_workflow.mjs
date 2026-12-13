@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { gzipSync, gunzipSync, inflateRawSync } from "node:zlib";
-import { isBomCutoverVersion, nativeCommitId } from "./release_runner_dependency.mjs";
+import { isBomCutoverVersion, nativeCommitId, parseExternalRows, validateExternalRowSchema } from "./release_runner_dependency.mjs";
 
 const SNAPSHOT = /^SNP-[0-9A-F]{12}$/;
 const COMMIT = /^CMT-[0-9A-F]{12}$/;
@@ -171,6 +171,23 @@ export function externalStatus(result) {
     return { ...fields, snapshot: pin };
   });
   return { externals, lock_drifts: data.lock_drifts };
+}
+
+export function verifyRehearsalExternalLock(file, { name, branch, commit, allowRecordedLegacy = false }) {
+  if (!COMMIT.test(commit)) throw new Error("Rehearsal external lock requires an expected CMT- commit");
+  const direct = parseExternalRows(file, "node", { requireWriterSyntax: true }).filter(row => (row.parent_path ?? "") === "");
+  if (direct.length !== 1 || direct[0].name !== name) {
+    throw new Error("Rehearsal external lock must contain the one expected direct dependency");
+  }
+  const row = direct[0];
+  const { pin, branch: lockedBranch } = validateExternalRowSchema(row, { context: "Rehearsal external lock" });
+  if (!Object.hasOwn(row, "commit") &&
+      !(allowRecordedLegacy && Object.hasOwn(row, "line") && SNAPSHOT.test(row.snapshot))) {
+    throw new Error("Rehearsal external lock must use canonical branch/commit fields");
+  }
+  if (lockedBranch !== branch || nativeCommitId(pin) !== nativeCommitId(commit)) {
+    throw new Error("Rehearsal external lock branch or commit differs from the selected source");
+  }
 }
 
 export function cliResultData(value, operation) {

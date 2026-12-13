@@ -312,7 +312,7 @@ mod tests {
         authority.coordinator_snapshot = "SNP-FFFFFFFFFFFF".to_string();
         authority.mapping_sha256 = "f".repeat(64);
         authority.content_sha256 = "e".repeat(64);
-        let (_, paths) = component_receipt_paths(&root).unwrap();
+        let (root, paths) = component_receipt_paths(&root).unwrap();
         assert_eq!(paths.len(), 12);
         for path in paths {
             let bytes = fs::read(&path).unwrap();

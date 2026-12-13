@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { readFile, readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { sameSourceCommit } from "../src/contract.js";
 
@@ -27,14 +27,13 @@ export async function verifyPublicVocabulary({ root, runtime, cli, readCliCaptur
   const commits = [];
   const storedSnapshots = [];
   let finishAccepted = false;
+  let finishAttempted = false;
   let mergeTaskId;
   try {
     const canonicalCleanup = publicCli(root, "branch.cleanup", "branch", "cleanup", "--limit", "0");
-    const legacyCleanup = publicCli(root, "branch.cleanup", "line", "cleanup", "--limit", "0");
     assert.equal(canonicalCleanup.status, 1);
     assert.equal(canonicalCleanup.result.outcome, "error");
     assert.notEqual(canonicalCleanup.result.error.code, "INVALID_REQUEST");
-    assert.deepEqual(legacyCleanup, canonicalCleanup);
     const preview = publicCli(root, "worktree.cleanup", "worktree", "cleanup", "--dry-run", "--limit", "0");
     assert.equal(preview.status, 0);
     assert.equal(preview.result.outcome, "ok");
@@ -44,10 +43,10 @@ export async function verifyPublicVocabulary({ root, runtime, cli, readCliCaptur
     for (let index = 0; index < 30; index += 1) {
       await writeFile(path.join(editRoot, `inventory-${index}.txt`), `Immutable inventory ${index}\n`);
     }
-    for (const [index, prefix] of [["commit"], ["snapshot", "create"]].entries()) {
+    for (const [index, message] of messages.entries()) {
       const before = runtime.taskWorkflowSnapshotList(editRoot).length;
       await writeFile(path.join(editRoot, filename), index === 0 ? "first line\n" : "second snapshot\n");
-      const captured = publicCli(editRoot, "commit.create", ...prefix, taskId, "-m", messages[index]);
+      const captured = publicCli(editRoot, "commit.create", "commit", taskId, "-m", message);
       assert.equal(captured.status, 0);
       assert.equal(captured.result.data.task_id, taskId);
       const history = runtime.taskWorkflowSnapshotList(editRoot);
@@ -62,14 +61,12 @@ export async function verifyPublicVocabulary({ root, runtime, cli, readCliCaptur
       storedSnapshots.push(record.snapshot_id);
     }
     const canonicalHistory = publicCli(editRoot, "commit.list", "commit", "list", "--all");
-    const compatibilityHistory = publicCli(editRoot, "commit.list", "snapshot", "list", "--all");
     assert.equal(canonicalHistory.status, 0);
-    assert.deepEqual(canonicalHistory, compatibilityHistory);
     assert.deepEqual(canonicalHistory.result, runtime.cliCommitList(editRoot, { all: true }).result);
     const diff = publicCli(editRoot, "commit.diff", "commit", "diff", ...commits);
     assert.equal(diff.status, 0);
     assert.deepEqual(diff.result, runtime.cliCommitDiff(editRoot, { old_commit_id: commits[0], new_commit_id: commits[1] }).result);
-    assert.deepEqual(publicCli(editRoot, "commit.diff", "snapshot", "diff", storedSnapshots[0], commits[1]), diff);
+    assert.deepEqual(publicCli(editRoot, "commit.diff", "commit", "diff", storedSnapshots[0], commits[1]), diff);
     assert.equal(diff.result.data.old_commit_id, commits[0]);
     assert.equal(diff.result.data.new_commit_id, commits[1]);
     const changed = diff.result.data.files.find((file) => file.path === filename);
@@ -86,8 +83,8 @@ export async function verifyPublicVocabulary({ root, runtime, cli, readCliCaptur
     assert.deepEqual(complete.result, runtime.cliCommitShow(editRoot, { commit_id: commits[1], files: true }).result);
     assert.ok(complete.result.data.files.length >= 31);
     assert.equal(complete.result.data.tree_inventory.completeness, "complete");
-    assert.deepEqual(publicCli(editRoot, "commit.show", "snapshot", "show", storedSnapshots[1], "--files"), complete);
-    assert.deepEqual(publicCli(editRoot, "commit.show", "snapshot", "show", storedSnapshots[1]), child);
+    assert.deepEqual(publicCli(editRoot, "commit.show", "commit", "show", storedSnapshots[1], "--files"), complete);
+    assert.deepEqual(publicCli(editRoot, "commit.show", "commit", "show", storedSnapshots[1]), child);
     const tag = runtime.tagCreate(editRoot, "literal-snapshot-line-tag", "Keep Tag selector semantics");
     assert.equal(tag.snapshot_id, storedSnapshots[1]);
     const tagged = publicCli(editRoot, "commit.show", "commit", "show", "literal-snapshot-line-tag");
@@ -110,9 +107,56 @@ export async function verifyPublicVocabulary({ root, runtime, cli, readCliCaptur
       assert.ok(missing.result.error.message.length > 0);
     }
 
+    const rejectedRoot = path.join(path.dirname(root), "retired VCS worktree");
+    const beforeRetired = () => ({
+      tasks: runtime.taskWorkflowTaskList(root, { local: true, all: true }),
+      worktrees: runtime.taskWorkflowWorktreeList(root, { refreshStatus: false }),
+      branches: runtime.lineInventory(root, { includeAll: true }),
+      commits: runtime.taskWorkflowSnapshotList(root),
+      tags: runtime.tagList(root),
+    });
+    const originalState = beforeRetired();
+    const originalFiles = await readdir(editRoot);
+    const originalContent = await readFile(path.join(editRoot, filename));
+    const retiredOptions = [
+      [["pull"], "line", originalBranch],
+      [["push"], "line", originalBranch],
+      [["blame", filename], "snapshot", commits[1]],
+      [["branch", "create", "retired-option-branch"], "from-snapshot", commits[1]],
+      [["workflow", "ready", taskId, "--apply"], "snapshot-message", "Must not apply"],
+      [["task", "start", "--title", "Refused", "--intent", "No mutation", "--local", "--edit-root", rejectedRoot], "target-line", originalBranch],
+      [["change", "create", taskId, "--title", "Refused", "--local"], "base-line", originalBranch],
+      [["change", "create", taskId, "--title", "Refused", "--local"], "fork-snapshot", commits[1]],
+      [["worktree", "status"], "snapshot", commits[1]],
+      [["worktree", "status"], "line", originalBranch],
+      [["worktree", "restore"], "snapshot", commits[1]],
+      [["worktree", "restore"], "line", originalBranch],
+      [["worktree", "sync"], "line", originalBranch],
+      [["tag", "create", "retired-option-tag", "--message", "Refused"], "snapshot", commits[1]],
+      [["release", "adapter", "check", "--version", runtime.version()], "line", originalBranch],
+      [["release", "adapter", "build", "--version", runtime.version()], "line", originalBranch],
+      [["release", "candidate", "create", "--version", runtime.version()], "line", originalBranch],
+    ];
+    for (const [args, retired, value] of retiredOptions) {
+      for (const option of [[`--${retired}`, value], [`--${retired}=${value}`]]) {
+        const rejected = publicCli(editRoot, null, ...args, ...option);
+        assert.equal(rejected.status, 2, runtime.encodeJson(rejected.result));
+        assert.equal(rejected.result.data.operation_started, false);
+        assert.equal(rejected.result.error.details.kind, "unknown_option");
+        assert.equal(rejected.result.error.details.argument, `--${retired}`);
+        assert.deepEqual(beforeRetired(), originalState);
+        assert.deepEqual(await readdir(editRoot), originalFiles);
+        assert.deepEqual(await readFile(path.join(editRoot, filename)), originalContent);
+        await assert.rejects(stat(rejectedRoot), { code: "ENOENT" });
+      }
+    }
+    const blamed = publicCli(editRoot, "blame", "blame", filename, "--commit", commits[1], "--line", "1");
+    assert.equal(blamed.status, 0, runtime.encodeJson(blamed.result));
+    assert.deepEqual(blamed.result, runtime.cliBlame(editRoot, { path: filename, commit_id: commits[1], line: 1 }).result);
+
     for (const [index, input] of [
       ["snapshot-line-earlier", commits[0], "branch", "--from-commit"],
-      ["snapshot-line-later", storedSnapshots[1], "line", "--from-snapshot"],
+      ["snapshot-line-later", storedSnapshots[1], "branch", "--from-commit"],
     ].entries()) {
       const [name, id, namespace, flag] = input;
       assert.equal(publicCli(root, "branch.create", namespace, "create", name, flag, id).status, 0);
@@ -148,14 +192,20 @@ export async function verifyPublicVocabulary({ root, runtime, cli, readCliCaptur
     assert.match(runtime.encodeJson(refused.result), /--message/);
     assert.equal(runtime.lineShow(root, originalBranch).head_snapshot_id, branchHead);
     assert.equal(runtime.taskWorkflowTaskShow(root, taskId, { local: true }).status, "active");
+    finishAttempted = true;
     const finished = publicCli(editRoot, "task.finish", "task", "finish", taskId, "--local",
       "--message", "Finish literal snapshot line");
-    const landed = runtime.lineShow(root, originalBranch).head_snapshot_id;
-    finishAccepted = typeof landed === "string" && landed !== branchHead;
-    assert.ok(finishAccepted, runtime.encodeJson(finished.result));
+    const receipt = finished.result.data.local_finish;
+    assert.equal(receipt?.status, "succeeded", runtime.encodeJson(finished.result));
+    assert.equal(receipt.task_id, taskId);
+    assert.equal(receipt.target_branch, originalBranch);
+    assert.match(receipt.result_commit_id, /^CMT-[0-9A-Fa-f]{12}$/);
+    assert.equal(receipt.result_commit_id, finished.result.data.result_commit_id);
+    assert.ok(sameSourceCommit(receipt.pre_finish_target_commit_id, branchHead));
+    finishAccepted = true;
+    assert.ok(sameSourceCommit(runtime.lineShow(root, originalBranch).head_snapshot_id, receipt.result_commit_id));
     assert.ok(["ok", "partial"].includes(finished.result.outcome));
     const historyAfterFinish = runtime.taskWorkflowSnapshotList(root);
-    assert.ok(finished.result.data.local_finish && typeof finished.result.data.local_finish === "object");
     const retried = publicCli(root, "task.finish", "task", "finish", taskId, "--local");
     assert.equal(retried.status, 0, runtime.encodeJson(retried.result));
     assert.deepEqual(retried.result.data.local_finish, finished.result.data.local_finish);
@@ -163,18 +213,19 @@ export async function verifyPublicVocabulary({ root, runtime, cli, readCliCaptur
     const completed = publicCli(root, "task.show", "task", "show", taskId, "--local");
     assert.equal(completed.status, 0);
     assert.equal(completed.result.data.task_id, taskId);
+    assert.deepEqual(completed.result.data.local_finish, receipt);
     assert.equal(runtime.taskWorkflowTaskShow(root, taskId, { local: true }).status, "completed");
 
     await writeFile(path.join(root, filename), "unrestored snapshot line\n");
     assert.equal(publicCli(root, "branch.switch", "branch", "switch", "snapshot-line-earlier").status, 0);
     assert.equal(await readFile(path.join(root, filename), "utf8"), "unrestored snapshot line\n");
-    assert.equal(publicCli(root, "branch.switch", "line", "switch", "snapshot-line-earlier", "--restore", "--force").status, 0);
+    assert.equal(publicCli(root, "branch.switch", "branch", "switch", "snapshot-line-earlier", "--restore", "--force").status, 0);
     assert.equal(await readFile(path.join(root, filename), "utf8"), "first line\n");
     const missing = publicCli(root, "commit.show", "commit", "show", "missing-snapshot-line-tag");
     assert.equal(missing.status, 1);
     assert.equal(missing.result.outcome, "error");
     assert.ok(missing.result.error.message.length > 0);
-    const recovered = publicCli(root, "commit.show", "snapshot", "show", storedSnapshots[1]);
+    const recovered = publicCli(root, "commit.show", "commit", "show", storedSnapshots[1]);
     assert.equal(recovered.status, 0);
     assert.deepEqual(recovered.result, runtime.cliCommitShow(root, { commit_id: commits[1] }).result);
 
@@ -252,11 +303,42 @@ export async function verifyPublicVocabulary({ root, runtime, cli, readCliCaptur
     verifyExport(legacyTarget);
     assert.deepEqual(sourceState(), beforeExport);
     assert.equal(await readFile(path.join(root, filename), "utf8"), "first line\n");
+
+    const targetBranch = "node-finish-target";
+    const unchangedBranchHead = runtime.lineShow(root, "snapshot-line-earlier").head_snapshot_id;
+    const unchangedMainHead = runtime.lineShow(root, "main").head_snapshot_id;
+    assert.equal(publicCli(root, "branch.create", "branch", "create", targetBranch, "--from-commit", commits[0]).status, 0);
+    const targetEditRoot = path.join(path.dirname(root), "non-main finish worktree");
+    const targetStart = publicCli(root, "task.start", "task", "start", "--title", "Non-main Finish fixture",
+      "--intent", "Verify exact target receipt", "--target-branch", targetBranch, "--local", "--edit-root", targetEditRoot);
+    assert.equal(targetStart.status, 0, runtime.encodeJson(targetStart.result));
+    const targetTask = targetStart.result.data.task_id;
+    assert.equal(targetStart.result.data.binding.target_branch, targetBranch);
+    await writeFile(path.join(targetEditRoot, "non-main.txt"), "Independent target result\n");
+    const targetCommit = publicCli(targetEditRoot, "commit.create", "commit", targetTask, "-m", "Non-main result");
+    assert.equal(targetCommit.status, 0, runtime.encodeJson(targetCommit.result));
+    const targetFinish = publicCli(targetEditRoot, "task.finish", "task", "finish", targetTask, "--local");
+    const targetReceipt = targetFinish.result.data.local_finish;
+    assert.equal(targetReceipt?.status, "succeeded", runtime.encodeJson(targetFinish.result));
+    assert.equal(targetReceipt.task_id, targetTask);
+    assert.equal(targetReceipt.target_branch, targetBranch);
+    assert.equal(targetReceipt.result_commit_id, targetCommit.result.data.commit_id);
+    assert.ok(sameSourceCommit(runtime.lineShow(root, targetBranch).head_snapshot_id, targetReceipt.result_commit_id));
+    const targetHistory = runtime.taskWorkflowSnapshotList(root);
+    const targetRetry = publicCli(root, "task.finish", "task", "finish", targetTask, "--local");
+    assert.equal(targetRetry.status, 0, runtime.encodeJson(targetRetry.result));
+    assert.deepEqual(targetRetry.result.data.local_finish, targetReceipt);
+    assert.deepEqual(runtime.taskWorkflowSnapshotList(root), targetHistory);
+    const targetShow = publicCli(root, "task.show", "task", "show", targetTask, "--local");
+    assert.equal(targetShow.status, 0, runtime.encodeJson(targetShow.result));
+    assert.deepEqual(targetShow.result.data.local_finish, targetReceipt);
+    assert.equal(runtime.lineShow(root, "snapshot-line-earlier").head_snapshot_id, unchangedBranchHead);
+    assert.equal(runtime.lineShow(root, "main").head_snapshot_id, unchangedMainHead);
   } finally {
     if (mergeTaskId) {
       try { runtime.taskAbandon(root, mergeTaskId, { local: true }); } catch { /* The fixture owns the explicit worktree. */ }
     }
-    if (!finishAccepted) {
+    if (!finishAccepted && !finishAttempted) {
       try { runtime.taskAbandon(root, taskId, { local: true }); } catch { /* The fixture owns the explicit worktree. */ }
     }
   }

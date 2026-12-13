@@ -6013,7 +6013,12 @@ mod tests {
         assert_eq!(schedule.entry_count, 200);
         assert_eq!(schedule.entries.len(), 200);
         assert_eq!(schedule.entries[..10].len(), 10);
-        for pair in schedule.entries[..10].chunks_exact(2) {
+        for pair in schedule.entries[..10]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|row| row.as_slice())
+        {
             assert_eq!(pair[0].workload_id, pair[1].workload_id);
             assert_eq!(pair[0].attempt, pair[1].attempt);
             assert_eq!(
@@ -6950,7 +6955,13 @@ mod tests {
                 .len(),
             8
         );
-        for pair in first.entries.chunks_exact(2) {
+        for pair in first
+            .entries
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|row| row.as_slice())
+        {
             assert_eq!(pair[0].attempt, pair[1].attempt);
             assert_eq!(pair[0].workload_id, pair[1].workload_id);
             assert_eq!(pair[1].randomized_order, pair[0].randomized_order + 1);
@@ -6965,7 +6976,10 @@ mod tests {
         assert_eq!(
             first
                 .entries
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|row| row.as_slice())
                 .map(|pair| pair[0].mode)
                 .collect::<BTreeSet<_>>(),
             BTreeSet::from([
@@ -6973,11 +6987,17 @@ mod tests {
                 AgentTokenMode::AitLinearSingleSession,
             ])
         );
-        assert!(first.entries.chunks_exact(4).all(|block| {
-            block[0].attempt == block[3].attempt
-                && block[0].randomized_order == 1
-                && block[3].randomized_order == 4
-        }));
+        assert!(first
+            .entries
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|row| row.as_slice())
+            .all(|block| {
+                block[0].attempt == block[3].attempt
+                    && block[0].randomized_order == 1
+                    && block[3].randomized_order == 4
+            }));
     }
 
     fn synthetic_run(

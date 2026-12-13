@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn workflow_land_step(
+pub(super) fn workflow_task_finish_step(
     code: &str,
     label: &str,
     status: &str,

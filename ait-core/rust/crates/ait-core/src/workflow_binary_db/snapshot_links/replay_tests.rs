@@ -397,9 +397,8 @@ fn failed_replay_batch_rolls_back_content_links_and_owner_indexes() {
 
 #[test]
 fn five_completed_tasks_replay_atomically_on_one_new_chain_without_replacing_receipts_or_maps() {
-    use crate::snapshot_rebase::{
-        plan_snapshot_history_rebase, SnapshotFileMap, SnapshotHistoryBoundary,
-        SnapshotReplayParent,
+    use crate::commit_rebase::{
+        plan_commit_history_rebase, CommitFileMap, CommitHistoryBoundary, CommitReplayParent,
     };
     let temp = TempDir::new().unwrap();
     let store = fixture(&temp);
@@ -426,19 +425,19 @@ fn five_completed_tasks_replay_atomically_on_one_new_chain_without_replacing_rec
             )
             .unwrap();
         }
-        boundaries.push(SnapshotHistoryBoundary {
+        boundaries.push(CommitHistoryBoundary {
             base_snapshot_id: previous,
             snapshot_id: source.clone(),
             metadata: TaskStore::get_task(&store, &owner.task_id).unwrap(),
             owner,
-            base_files: SnapshotFileMap::new(),
-            files: SnapshotFileMap::new(),
+            base_files: CommitFileMap::new(),
+            files: CommitFileMap::new(),
         });
         previous = source;
     }
     let target = "SNP-000000000020";
     append_checkpoint(&store, target, &base);
-    let steps = plan_snapshot_history_rebase(target, &SnapshotFileMap::new(), &boundaries).unwrap();
+    let steps = plan_commit_history_rebase(target, &CommitFileMap::new(), &boundaries).unwrap();
     let new_ids = (0..5)
         .map(|index| format!("SNP-{:012X}", 100 + index))
         .collect::<Vec<_>>();
@@ -448,8 +447,8 @@ fn five_completed_tasks_replay_atomically_on_one_new_chain_without_replacing_rec
         .map(|(index, step)| {
             assert!(step.reuse_snapshot_id.is_none());
             let parent = match &step.parent {
-                SnapshotReplayParent::Existing(id) => id,
-                SnapshotReplayParent::Replayed(previous) => &new_ids[*previous],
+                CommitReplayParent::Existing(id) => id,
+                CommitReplayParent::Replayed(previous) => &new_ids[*previous],
             };
             input(&step.source.snapshot_id, &new_ids[index], parent)
         })

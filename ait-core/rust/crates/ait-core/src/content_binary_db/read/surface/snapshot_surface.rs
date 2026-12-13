@@ -62,7 +62,7 @@ where
 
     pub fn list_line_snapshot_records_with_manifest_paths(
         &self,
-    ) -> StoreResult<Vec<(SnapshotRecord, String)>> {
+    ) -> StoreResult<Vec<(CommitRecord, String)>> {
         let _range = crate::perfetto_range!("ait.core.snapshot.list_line_with_manifest_paths");
         let read = self.begin_read_txn();
         let views = {
@@ -247,11 +247,11 @@ where
     }
 }
 
-impl<B, const WRITE_LAYOUT: u32> SnapshotStore for BinaryDbSnapshotStore<B, WRITE_LAYOUT>
+impl<B, const WRITE_LAYOUT: u32> CommitStore for BinaryDbSnapshotStore<B, WRITE_LAYOUT>
 where
     B: BinaryDb,
 {
-    fn snapshot_exists(&self, snapshot_id: &str) -> SnapshotStoreResult<bool> {
+    fn snapshot_exists(&self, snapshot_id: &str) -> CommitStoreResult<bool> {
         require_non_empty(snapshot_id, "snapshot_id")?;
         let read = self.begin_read_txn();
         Ok(get_snapshot_record_by_id::<B, WRITE_LAYOUT>(&read, snapshot_id)?.is_some())
@@ -260,7 +260,7 @@ where
     fn snapshot_parent_link(
         &self,
         snapshot_id: &str,
-    ) -> SnapshotStoreResult<Option<SnapshotParentLink>> {
+    ) -> CommitStoreResult<Option<CommitParentLink>> {
         require_non_empty(snapshot_id, "snapshot_id")?;
         self.snapshot_parent_links(&[snapshot_id.to_string()])?
             .into_iter()
@@ -271,7 +271,7 @@ where
     fn snapshot_parent_links(
         &self,
         snapshot_ids: &[String],
-    ) -> SnapshotStoreResult<Vec<Option<SnapshotParentLink>>> {
+    ) -> CommitStoreResult<Vec<Option<CommitParentLink>>> {
         let read = self.begin_read_txn();
         snapshot_ids
             .iter()
@@ -289,7 +289,7 @@ where
                         .collect::<Vec<_>>();
                 let (primary_parent_snapshot_id, parent_snapshot_id) =
                     compatibility_parent_projections(&parent_snapshot_ids);
-                Ok(Some(SnapshotParentLink {
+                Ok(Some(CommitParentLink {
                     snapshot_id: snapshot_id_from_hash48(record.snapshot_hash48()),
                     parent_snapshot_ids,
                     primary_parent_snapshot_id,
@@ -303,7 +303,7 @@ where
         &self,
         cursor: usize,
         limit: usize,
-    ) -> SnapshotStoreResult<SnapshotParentLinkPage> {
+    ) -> CommitStoreResult<CommitParentLinkPage> {
         if limit == 0 {
             return Err("Snapshot parent-link page limit must be greater than zero.".to_string());
         }
@@ -311,7 +311,7 @@ where
         let Some(layout) =
             persisted_content_layout(&read, SNAPSHOT_BIN, SNAPSHOT_RECORD_SIZE, "snapshot")?
         else {
-            return Ok(SnapshotParentLinkPage {
+            return Ok(CommitParentLinkPage {
                 links: Vec::new(),
                 next_cursor: None,
             });
@@ -341,20 +341,20 @@ where
                     .collect::<Vec<_>>();
             let (primary_parent_snapshot_id, parent_snapshot_id) =
                 compatibility_parent_projections(&parent_snapshot_ids);
-            links.push(SnapshotParentLink {
+            links.push(CommitParentLink {
                 snapshot_id: snapshot_id_from_hash48(record.snapshot_hash48()),
                 parent_snapshot_ids,
                 primary_parent_snapshot_id,
                 parent_snapshot_id,
             });
         }
-        Ok(SnapshotParentLinkPage {
+        Ok(CommitParentLinkPage {
             links,
             next_cursor: (end < snapshot_count).then_some(end),
         })
     }
 
-    fn snapshot_by_id(&self, snapshot_id: &str) -> SnapshotStoreResult<Option<SnapshotRecord>> {
+    fn snapshot_by_id(&self, snapshot_id: &str) -> CommitStoreResult<Option<CommitRecord>> {
         require_non_empty(snapshot_id, "snapshot_id")?;
         let read = self.begin_read_txn();
         Ok(self
@@ -363,7 +363,7 @@ where
             .transpose()?)
     }
 
-    fn list_line_snapshots(&self) -> SnapshotStoreResult<Vec<SnapshotRecord>> {
+    fn list_line_snapshots(&self) -> CommitStoreResult<Vec<CommitRecord>> {
         let read = self.begin_read_txn();
         Ok(self
             .list_snapshot_views(&read)?
@@ -373,7 +373,7 @@ where
             .collect::<StoreResult<Vec<_>>>()?)
     }
 
-    fn snapshot_total_bytes(&self, snapshot_id: &str) -> SnapshotStoreResult<Option<i64>> {
+    fn snapshot_total_bytes(&self, snapshot_id: &str) -> CommitStoreResult<Option<i64>> {
         require_non_empty(snapshot_id, "snapshot_id")?;
         let read = self.begin_read_txn();
         self.get_snapshot_view(&read, snapshot_id)?
@@ -385,7 +385,7 @@ where
             .transpose()
     }
 
-    fn snapshot_root_tree_pack_id(&self, snapshot_id: &str) -> SnapshotStoreResult<Option<String>> {
+    fn snapshot_root_tree_pack_id(&self, snapshot_id: &str) -> CommitStoreResult<Option<String>> {
         require_non_empty(snapshot_id, "snapshot_id")?;
         let read = self.begin_read_txn();
         Ok(self
@@ -393,7 +393,7 @@ where
             .and_then(|view| view.root_tree_pack_id))
     }
 
-    fn snapshot_kind(&self, snapshot_id: &str) -> SnapshotStoreResult<Option<String>> {
+    fn snapshot_kind(&self, snapshot_id: &str) -> CommitStoreResult<Option<String>> {
         require_non_empty(snapshot_id, "snapshot_id")?;
         let read = self.begin_read_txn();
         Ok(self
@@ -401,7 +401,7 @@ where
             .map(|view| view.snapshot_kind))
     }
 
-    fn snapshot_chain(&self, snapshot_id: &str) -> SnapshotStoreResult<Vec<String>> {
+    fn snapshot_chain(&self, snapshot_id: &str) -> CommitStoreResult<Vec<String>> {
         require_non_empty(snapshot_id, "snapshot_id")?;
         let read = self.begin_read_txn();
         let Some((mut current_index, mut current_record)) =
@@ -436,7 +436,7 @@ where
         &self,
         snapshot_id: &str,
         snapshot_kind: &str,
-    ) -> SnapshotStoreResult<usize> {
+    ) -> CommitStoreResult<usize> {
         self.update_snapshot_kind(snapshot_id, snapshot_kind)
             .map_err(String::from)
     }
@@ -662,7 +662,7 @@ where
     let (primary_parent_snapshot_id, parent_snapshot_id) =
         compatibility_parent_projections(&parent_snapshot_ids);
     let snapshot_id = snapshot_id_from_hash48(record.snapshot_hash48());
-    validate_snapshot_parent_set(
+    validate_commit_parent_set(
         Some(&snapshot_id),
         &parent_snapshot_ids,
         primary_parent_snapshot_id.as_deref(),
@@ -785,8 +785,8 @@ pub(super) fn tree_entry_record_from_view(
     })
 }
 
-pub(super) fn snapshot_record_from_view(view: BinarySnapshotView) -> StoreResult<SnapshotRecord> {
-    Ok(SnapshotRecord {
+pub(super) fn snapshot_record_from_view(view: BinarySnapshotView) -> StoreResult<CommitRecord> {
+    Ok(CommitRecord {
         snapshot_id: view.snapshot_id,
         parent_snapshot_ids: view.parent_snapshot_ids,
         primary_parent_snapshot_id: view.primary_parent_snapshot_id,

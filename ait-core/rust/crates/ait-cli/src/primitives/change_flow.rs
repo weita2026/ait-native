@@ -3,7 +3,7 @@ use super::*;
 mod abandon_cleanup;
 mod attestation;
 mod change;
-mod land;
+mod finish;
 mod patchset;
 mod policy;
 mod review;
@@ -17,7 +17,7 @@ pub use change::{
     change_close, change_list, change_publish, change_replay, change_revert, change_show,
 };
 pub use change::{change_create, change_create_revision};
-pub use land::{land_retry, land_show, land_submit};
+pub use finish::{finish_retry, finish_show, finish_submit};
 pub use patchset::{
     patchset_ci_status, patchset_list, patchset_publish, patchset_publish_explicit,
     patchset_rerun_ci, patchset_select, patchset_show,
@@ -41,13 +41,13 @@ pub(super) use attestation::{
 pub(super) use change::change_create_remote_flow_with_task_remote;
 #[allow(unused_imports)]
 pub(super) use change::{
-    change_base_line_head_with_task_remote, change_base_line_read_with_task_remote,
-    change_close_with_task_remote, change_create_remote_lineage_with_task_remote,
-    change_create_remote_revision_with_remotes, change_create_with_task_remote,
-    change_list_with_task_remote, change_local_close_with_change_store,
-    change_local_create_with_change_store, change_local_list_with_change_store,
-    change_local_mark_published_with_change_store, change_local_read_with_change_store,
-    change_show_with_task_remote, change_snapshot_lineage_with_snapshot_store,
+    change_base_branch_head_with_task_remote, change_base_branch_read_with_task_remote,
+    change_close_with_task_remote, change_commit_lineage_with_commit_store,
+    change_create_remote_lineage_with_task_remote, change_create_remote_revision_with_remotes,
+    change_create_with_task_remote, change_list_with_task_remote,
+    change_local_close_with_change_store, change_local_create_with_change_store,
+    change_local_list_with_change_store, change_local_mark_published_with_change_store,
+    change_local_read_with_change_store, change_show_with_task_remote,
     validate_short_remote_change_id,
 };
 #[cfg(test)]
@@ -55,7 +55,7 @@ pub(super) use change::{
     change_publish_with_local_stores_and_task_remote, change_publish_with_task_remote,
 };
 #[allow(unused_imports)]
-pub(super) use land::{
+pub(super) use finish::{
     land_retry_with_closeout_remote, land_show_with_closeout_remote,
     land_submit_flow_with_task_and_closeout_remotes, land_submit_with_closeout_remote,
 };
@@ -94,3 +94,5 @@ pub(super) use task_lifecycle::task_complete_with_closeout_remote;
 
 #[cfg(test)]
 mod tests;
+
+pub use finish::{land_retry, land_show, land_submit};

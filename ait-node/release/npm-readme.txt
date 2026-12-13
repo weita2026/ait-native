@@ -37,6 +37,9 @@ the configured local or reviewed closeout path.
 For a reviewed remote flow, the author prepares the exact Patchset with
 `ait workflow ready <task-id> --apply`; the reviewer records the decision
 and finishes it with `ait workflow finish <task-id> --apply`.
+Ordinary remote and package CI uses the Server's resident Worker without
+implicitly starting a local Runner. Explicit `--run-ci-once` selects only the
+original ready operation's Worker Job. Pending or failed CI blocks Finish.
 
 ## Node.js API
 
@@ -75,7 +78,7 @@ diffs are included by default, with `--max-bytes` retaining its generation bound
 Published 1.2.0 artifacts retain their original output contract.
 
 Task admission defaults to main. Use `--target-branch NAME` for an independent
-local branch. The compatibility input `--target-line` selects the same branch.
+local branch. The former `--target-line` spelling is rejected before mutation.
 Direct remote admission accepts main. The native binding preserves the selected
 target through later commits, finish and recovery.
 Start sprint-bound work from the card's exact item ref:
@@ -96,15 +99,23 @@ to record work, `ait commit list|show|diff` for history, and
 commits. Branch switch without --restore only selects; --restore also restores
 workspace files. The migrated CLI shows CMT- followed by the original 12
 hexadecimal digits. Both CMT- and SNP- inputs identify the same commit.
-Native wire records and shared package metadata keep their SNP- spelling.
+Persistent native records and historical evidence retain their original identities.
 File line numbers and commit restore-lines keep their original meaning.
 
-Canonical and compatibility command spellings produce the same v2 result.
-Raw Snapshot/Line SDK APIs remain available. cliCommandInventory() lists the
+Use the canonical Commit and Branch commands and VCS options. The retired
+snapshot/line commands and VCS option aliases are rejected before mutation;
+file-line selectors such as blame --line remain available.
+Published Snapshot/Line SDK compatibility APIs remain available. cliCommandInventory() lists the
 named CLI methods and their request schemas. readCliCapture validates
 recorded pre-envelope/v1/v2 results against explicit producer-operation context
 and returns the same value. It never renames fields, IDs, wire evidence or user
 text. A package version alone does not prove the native interface is present.
+
+`cliTaskFinish` returns the canonical CLI completion and exact local receipt.
+`taskWorkflowTaskFinish` uses public Finish fields; the published low-level
+`taskWorkflowTaskLand` API retains its native result model. Finish helpers keep
+their published Land aliases. Verify the exact receipt and `result_commit_id`
+before treating an apply as successful, and retry closeout with the same Task.
 
 The complete product, platform, source, and licensing contract is published
 at <https://github.com/weita2026/ait-native/blob/main/docs/distribution.md>.

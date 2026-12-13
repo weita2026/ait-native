@@ -42,11 +42,19 @@ pub(in crate::pack_substrate) fn write_zstd_chunked_container_with_layout(
 ) -> Result<ZstdChunkedPackIndex, String> {
     let path = PathBuf::from(pack_path);
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| format!("failed to create zstd pack parent directory: {err}"))?;
+        std::fs::create_dir_all(parent).map_err(|err| {
+            format!(
+                "failed to create zstd pack parent directory {}: {err}",
+                parent.display()
+            )
+        })?;
     }
-    let mut file =
-        File::create(&path).map_err(|err| format!("failed to create zstd pack archive: {err}"))?;
+    let mut file = File::create(&path).map_err(|err| {
+        format!(
+            "failed to create zstd pack archive {}: {err}",
+            path.display()
+        )
+    })?;
 
     let canonical;
     let plan = if let Some(layout) = layout {

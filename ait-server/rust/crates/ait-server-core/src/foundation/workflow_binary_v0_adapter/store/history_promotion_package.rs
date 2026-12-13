@@ -32,7 +32,7 @@ where
         &self,
         job: WorkerJobEntry,
         request: &PackageFinishRequest,
-        target: Option<&crate::foundation::workflow_package_contract::LineTargetPin>,
+        target: Option<&crate::foundation::workflow_package_contract::BranchTargetPin>,
     ) -> Result<Option<JsonValue>, String> {
         if self.repository_index != Some(request.expected_identity.repository_index)
             || job.key.repository_index != request.expected_identity.repository_index
@@ -41,14 +41,14 @@ where
         {
             return Err("Accepted package request identity differs".into());
         }
-        let Some((patchset, land)) = self.native_package_acceptance(job)? else {
+        let Some((patchset, finish)) = self.native_package_acceptance(job)? else {
             return Ok(None);
         };
         let read = BinaryDbReadTxn::new(&self.db);
-        if self.content_snapshot_id(&read, patchset.base_snapshot_index)?
-            != request.expected_identity.base_snapshot_id
-            || self.content_snapshot_id(&read, patchset.revision_snapshot_index)?
-                != request.expected_identity.revision_snapshot_id
+        if self.content_commit_id(&read, patchset.base_snapshot_index)?
+            != request.expected_identity.base_commit_id
+            || self.content_commit_id(&read, patchset.revision_snapshot_index)?
+                != request.expected_identity.revision_commit_id
         {
             return Err("Accepted original Job/Patchset identity differs".into());
         }
@@ -59,17 +59,17 @@ where
             _ => return Err("Unsupported package finish mode".into()),
         };
         let (line_index, _) = ServerBinaryDbLineStore::<D, 1>::new(self.db.clone())
-            .line_by_name(&read, &request.target_line)
+            .line_by_name(&read, &request.target_branch)
             .map_err(|error| error.to_string())?
-            .ok_or("Accepted target Line is missing")?;
+            .ok_or("Accepted target Branch is missing")?;
         if let Some(target) = target {
-            target.require(&request.target_line, line_index)?;
+            target.require(&request.target_branch, line_index)?;
         }
-        if land.actor_index_plus1.checked_sub(1) != Some(request.actor_key_index)
-            || land.target_line_index_plus1.checked_sub(1) != Some(line_index)
-            || (land.land_meta & LAND_MODE_MASK) >> 5 != mode
+        if finish.actor_index_plus1.checked_sub(1) != Some(request.actor_key_index)
+            || finish.target_line_index_plus1.checked_sub(1) != Some(line_index)
+            || (finish.land_meta & LAND_MODE_MASK) >> 5 != mode
         {
-            return Err("Immutable package Land differs from requested acceptance".into());
+            return Err("Immutable package Finish differs from requested acceptance".into());
         }
         let task_id = self.task_id(patchset.task_index);
         // The echoed pin has not re-established the deleted compressed packet.
@@ -77,7 +77,7 @@ where
         Ok(Some(
             json!({"outcome":"incomplete","expected_identity":request.expected_identity,
             "patchset_id":self.patchset_public_id(patchset),
-            "submission_id":self.land_id(&task_id,land.land_ordinal),"entries":[]}),
+            "submission_id":self.finish_id(&task_id,finish.land_ordinal),"entries":[]}),
         ))
     }
 
@@ -106,22 +106,22 @@ where
         if patchset.ci_worker_job_index_plus1.checked_sub(1) != Some(job.key.worker_job_index) {
             return Err("Accepted original Job/Patchset identity differs".into());
         }
-        let (_, land) = self
+        let (_, finish) = self
             .task_successful_receipt(&read, patchset.task_index)?
-            .ok_or("Bound original Job has no successful Land")?;
+            .ok_or("Bound original Job has no successful Finish")?;
         let task = self
             .read_task(&read, patchset.task_index)
             .map_err(|error| error.to_string())?;
         if task.task_meta & TASK_META_COMPLETED == 0
-            || land.patchset_index != index
-            || land.pre_land_target_snapshot_index_plus1.checked_sub(1)
+            || finish.patchset_index != index
+            || finish.pre_land_target_snapshot_index_plus1.checked_sub(1)
                 != Some(patchset.base_snapshot_index)
-            || land.landed_snapshot_index_plus1.checked_sub(1)
+            || finish.landed_snapshot_index_plus1.checked_sub(1)
                 != Some(patchset.revision_snapshot_index)
         {
-            return Err("Immutable package Land differs from its native candidate".into());
+            return Err("Immutable package Finish differs from its native candidate".into());
         }
-        Ok(Some((patchset, land)))
+        Ok(Some((patchset, finish)))
     }
 
     /// A selected accepted Job proves native receipt facts, never a packet hash.
@@ -139,8 +139,8 @@ where
         }
         manifest.validate()?;
         if manifest.repository_index != identity.repository_index
-            || manifest.base_snapshot_id != identity.base_snapshot_id
-            || manifest.revision_snapshot_id != identity.revision_snapshot_id
+            || manifest.base_commit_id != identity.base_commit_id
+            || manifest.revision_commit_id != identity.revision_commit_id
         {
             return Err("Package history differs from selected execution".into());
         }
@@ -246,8 +246,8 @@ where
         )?;
         let package = &prepared.manifest;
         if package.repository_index != identity.repository_index
-            || package.base_snapshot_id != identity.base_snapshot_id
-            || package.revision_snapshot_id != identity.revision_snapshot_id
+            || package.base_commit_id != identity.base_commit_id
+            || package.revision_commit_id != identity.revision_commit_id
         {
             return Err("Publication package execution differs".into());
         }
@@ -257,33 +257,30 @@ where
             .ok_or("AGGREGATE_DESCRIPTION_REQUIRED: supply the original aggregate description")?;
         let now = Self::now_s()?;
         let (target_index, line) = ServerBinaryDbLineStore::<D, 1>::new(self.db.clone())
-            .line_by_name_in_write(tx, &package.target_line)
+            .line_by_name_in_write(tx, &package.target_branch)
             .map_err(|error| error.to_string())?
-            .ok_or("Package target Line is missing")?;
+            .ok_or("Package target Branch is missing")?;
         if line.is_archived() || line.is_tombstone() {
             return Err("TARGET_LINE_UNAVAILABLE: original package target is not active".into());
         }
         match original_target_index {
             Some(original) if original != target_index => {
                 return Err(
-                    "EXPECTED_TARGET_MISMATCH: original package target Line was replaced".into(),
+                    "EXPECTED_TARGET_MISMATCH: original package target Branch was replaced".into(),
                 );
             }
-            None if package.target_line != "main" => {
+            None if package.target_branch != "main" => {
                 return Err(
                     "TARGET_BINDING_UNAVAILABLE: package has no original target identity".into(),
                 );
             }
             _ => {}
         }
-        let tested_base = self.snapshot_index_in_history_write(
+        let tested_base =
+            self.commit_index_in_history_write(tx, &package.base_commit_id, "tested package base")?;
+        let tested_revision = self.commit_index_in_history_write(
             tx,
-            &package.base_snapshot_id,
-            "tested package base",
-        )?;
-        let tested_revision = self.snapshot_index_in_history_write(
-            tx,
-            &package.revision_snapshot_id,
+            &package.revision_commit_id,
             "tested package revision",
         )?;
         if line.head_snapshot_index() != Some(tested_base) {
@@ -301,7 +298,7 @@ where
             &[ServerBinaryLineCodec::<1>::name_index()],
         )
         .map_err(|e| e.to_string())?;
-        let lines = ServerBinaryDbLineStore::<D, 1>::new(self.db.clone());
+        let branches = ServerBinaryDbLineStore::<D, 1>::new(self.db.clone());
         let mut mappings = Vec::new();
         let mut final_task = None;
         for ((entry, &binding), resolved) in package
@@ -334,21 +331,21 @@ where
                 let owner = if let Some(owner) = resolved.existing {
                     owner
                 } else {
-                    let fork = self.snapshot_index_in_history_write(
+                    let fork = self.commit_index_in_history_write(
                         tx,
                         &resolved.fork,
                         "projected Change fork",
                     )?;
-                    if lines
+                    if branches
                         .line_by_name_in_write(tx, &resolved.base)
                         .map_err(|e| e.to_string())?
                         .is_none()
                     {
-                        lines
+                        branches
                             .create_line_in_tx(tx, &resolved.base, fork + 1, now)
                             .map_err(|e| e.to_string())?;
                     }
-                    lines
+                    branches
                         .materialize_package_line_in_tx(tx, &resolved.base, fork, now, false)
                         .map_err(|e| e.to_string())?;
                     let mut payload = change.change.clone();
@@ -376,31 +373,31 @@ where
                 changes.insert(change.local_change_ref.as_str(), owner);
             }
             for (name, fork) in newly_materialized {
-                lines
+                branches
                     .materialize_package_line_in_tx(tx, &name, fork, now, true)
                     .map_err(|e| e.to_string())?;
             }
-            for snapshot in &entry.snapshots {
-                let index = self.snapshot_index_in_history_write(
+            for snapshot in &entry.commits {
+                let index = self.commit_index_in_history_write(
                     tx,
-                    &snapshot.snapshot_id,
-                    "source owned Snapshot",
+                    &snapshot.commit_id,
+                    "source owned Commit",
                 )?;
                 let owner = match snapshot.local_change_ref.as_deref() {
                     None => WorkflowOwner {
                         task_index,
                         change: None,
                     },
-                    Some(r) => *changes.get(r).ok_or("Source Snapshot Change missing")?,
+                    Some(r) => *changes.get(r).ok_or("Source Commit Change missing")?,
                 };
-                if let Some(existing) = conversion.owners.get(&snapshot.snapshot_id) {
+                if let Some(existing) = conversion.owners.get(&snapshot.commit_id) {
                     if existing.task_index != owner.task_index
                         || existing.change.map(|(i, _)| i) != owner.change.map(|(i, _)| i)
                     {
-                        return Err("Source Snapshot exact numeric owner conflicts".into());
+                        return Err("Source Commit exact numeric owner conflicts".into());
                     }
                 } else {
-                    self.append_numeric_snapshot_link(tx, owner, index, 0)?;
+                    self.append_numeric_commit_link(tx, owner, index, 0)?;
                 }
             }
             mappings.push(json!({"local_task_id":entry.local_task_id,"remote_task_id":self.task_id(task_index),"changes":change_mappings}));
@@ -454,16 +451,16 @@ where
         )?;
         self.evaluate_policy_in_write(tx, &patchset_id, now)?;
         let formal = json!({"contract":"task-land-atomic-guarded/v2","actor_key_index":actor_key_index,"idempotency_key":identity.idempotency_key(),"task_or_change_ref":owner_ref,
-            "target_line":package.target_line,"mode":mode,"patchset_id":patchset_id,"expected_head_snapshot_id":package.base_snapshot_id,
-            "expected_identity":{"repository_index":identity.repository_index,"patchset_id":patchset_id,"base_snapshot_id":identity.base_snapshot_id,"revision_snapshot_id":identity.revision_snapshot_id}});
-        let (_, land_index, _) = self.submit_land_in_write(tx, &owner_ref, &formal, true)?;
-        let land = WorkflowBinaryV0Codec::decode_land(
+            "target_line":package.target_branch,"mode":mode,"patchset_id":patchset_id,"expected_head_snapshot_id":package.base_commit_id,
+            "expected_identity":{"repository_index":identity.repository_index,"patchset_id":patchset_id,"base_snapshot_id":identity.base_commit_id,"revision_snapshot_id":identity.revision_commit_id}});
+        let (_, land_index, _) = self.submit_finish_in_write(tx, &owner_ref, &formal, true)?;
+        let finish = WorkflowBinaryV0Codec::decode_land(
             &tx.read_record(WorkflowBinaryV0Codec::land_file(), land_index)
                 .map_err(|error| error.to_string())?,
         )
         .map_err(|error| error.to_string())?;
         Ok(PreparedCiPublication {
-            result: json!({"outcome":"confirmed","expected_identity":identity,"patchset_id":patchset_id,"submission_id":self.land_id(&self.task_id(owner.task_index),land.land_ordinal),"entries":mappings}),
+            result: json!({"outcome":"confirmed","expected_identity":identity,"patchset_id":patchset_id,"submission_id":self.finish_id(&self.task_id(owner.task_index),finish.land_ordinal),"entries":mappings}),
             patchset_index: index,
             land_index,
         })

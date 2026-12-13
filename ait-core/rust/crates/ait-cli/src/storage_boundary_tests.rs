@@ -145,8 +145,8 @@ fn shared_storage_traits_are_backend_neutral() {
         ),
         ("crates/ait-core/src/task_store/mod.rs", &["TaskStore"]),
         ("crates/ait-core/src/change_store/mod.rs", &["ChangeStore"]),
-        ("crates/ait-core/src/line_store.rs", &["LineStore"]),
-        ("crates/ait-core/src/snapshot_store.rs", &["SnapshotStore"]),
+        ("crates/ait-core/src/branch_store.rs", &["BranchStore"]),
+        ("crates/ait-core/src/commit_store.rs", &["CommitStore"]),
         (
             "crates/ait-core/src/remote_sync_local_store/models_contracts.rs",
             &["RemoteSyncZstdImportSource"],

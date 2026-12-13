@@ -86,6 +86,7 @@ test("release adapter declares the portable envelope and six native addons", asy
     "bin/ait.mjs",
     "src/terminal.js",
     "src/terminal-help.js",
+    "src/terminal-generated.js",
     "ci/generate_notice.sh",
     "lib/npm-payload-contract.json",
     "src/runtime.js",
@@ -96,6 +97,11 @@ test("release adapter declares the portable envelope and six native addons", asy
     "scripts/fixture-payloads.mjs",
     "scripts/package-inventory.mjs",
     "scripts/sync-manifests.mjs",
+    "scripts/generate-cli-frontend.mjs",
+    "scripts/cli-frontend-model.mjs",
+    "scripts/test-selection.mjs",
+    "scripts/cli-generated-files.mjs",
+    "test/fixtures/native-ready-handshake.json",
   ]) {
     assert.equal(component.dependency_files.includes(dependency), true);
   }

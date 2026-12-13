@@ -39,12 +39,12 @@ pub static QUEUE_SUMMARY_ROW_SETS: &[ReadModelRowSetSpec] = &[
     ReadModelRowSetSpec {
         field: "refs",
         required: false,
-        description: "Line ref rows used for base freshness checks.",
+        description: "Branch ref rows used for base freshness checks.",
     },
     ReadModelRowSetSpec {
         field: "ci_statuses",
         required: false,
-        description: "Patchset CI status rows used for remote land gate summaries.",
+        description: "Patchset CI status rows used for remote finish gate summaries.",
     },
 ];
 

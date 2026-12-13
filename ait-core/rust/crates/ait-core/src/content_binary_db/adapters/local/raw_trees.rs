@@ -77,17 +77,17 @@ impl<const W: u32> LocalContentBinaryDb<W> {
         &self,
         repo_name: &str,
         namespace: &str,
-        steps: &[crate::snapshot_rebase::SnapshotHistoryRebaseStep<'_, M>],
-    ) -> Result<Vec<SnapshotRecord>, String> {
+        steps: &[crate::commit_rebase::CommitHistoryRebaseStep<'_, M>],
+    ) -> Result<Vec<CommitRecord>, String> {
+        use crate::commit_rebase::CommitReplayParent;
         use crate::content_binary_db::BinaryDbSnapshotReplayWriteInput;
-        use crate::snapshot_rebase::SnapshotReplayParent;
         use crate::workflow_binary_db::BinaryDbWorkflowStore;
         let workflow = BinaryDbWorkflowStore::<_, W>::new_with_namespace(
             self.db().clone(),
             repo_name,
             namespace,
         );
-        let mut results = Vec::<SnapshotRecord>::with_capacity(steps.len());
+        let mut results = Vec::<CommitRecord>::with_capacity(steps.len());
         let mut pending = Vec::new();
         let mut session = RawTreeSession::default();
         for (ordinal, step) in steps.iter().enumerate() {
@@ -118,8 +118,8 @@ impl<const W: u32> LocalContentBinaryDb<W> {
                 return Err("Replay source Task has no completed successful receipt".into());
             }
             let parent = match &step.parent {
-                SnapshotReplayParent::Existing(id) => id.clone(),
-                SnapshotReplayParent::Replayed(index) if *index < ordinal => {
+                CommitReplayParent::Existing(id) => id.clone(),
+                CommitReplayParent::Replayed(index) if *index < ordinal => {
                     results[*index].snapshot_id.clone()
                 }
                 _ => return Err("Replay parent does not precede its child".into()),
@@ -184,7 +184,7 @@ impl<const W: u32> LocalContentBinaryDb<W> {
                 .ensure_raw_trees_with_mode_encoding(&[files], &mut session, true)?
                 .remove(0);
             let parents = vec![parent];
-            let (snapshot_id, manifest_hash) = build_snapshot_id_with_parents(
+            let (snapshot_id, manifest_hash) = build_commit_id_with_parents(
                 repo_name,
                 &source.line_name,
                 &parents,
@@ -241,7 +241,7 @@ impl<const W: u32> LocalContentBinaryDb<W> {
                     created_at: created_at.clone(),
                 },
             });
-            results.push(SnapshotRecord {
+            results.push(CommitRecord {
                 snapshot_id,
                 parent_snapshot_ids: parents.clone(),
                 primary_parent_snapshot_id: parents.first().cloned(),
@@ -300,7 +300,7 @@ impl<const W: u32> LocalContentBinaryDb<W> {
             return Err("code Snapshot cannot own Markdown artifacts".into());
         }
         let (parents, _, _) =
-            normalize_snapshot_parent_set(None, Some(parents.to_vec()), None, None)?;
+            normalize_commit_parent_set(None, Some(parents.to_vec()), None, None)?;
         let root = self
             .ensure_raw_trees_with_mode_encoding(&[files.to_vec()], session, true)?
             .remove(0);
@@ -313,7 +313,7 @@ impl<const W: u32> LocalContentBinaryDb<W> {
                 .ok_or_else(|| "projected parent Snapshot missing".into());
         }
         let message = normalize_optional_text(message);
-        let (snapshot_id, manifest_hash) = build_snapshot_id_with_parents(
+        let (snapshot_id, manifest_hash) = build_commit_id_with_parents(
             repo_name,
             line_name,
             &parents,
@@ -403,7 +403,7 @@ impl<const W: u32> LocalContentBinaryDb<W> {
                     return Err("unsupported native artifact mode".into());
                 }
                 let blob = self.blobs.blob_view_at(&read, *index)?;
-                entries.push(SnapshotFileEntry {
+                entries.push(CommitFileEntry {
                     path: path.clone(),
                     blob_id: blob.blob_id,
                     size_bytes: i64::try_from(blob.size_bytes)

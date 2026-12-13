@@ -415,7 +415,7 @@ fn batch_manifest(
     template: &JsonValue,
     target: &str,
     entries: Vec<JsonValue>,
-    snapshots: Vec<JsonValue>,
+    commits: Vec<JsonValue>,
 ) -> JsonValue {
     let mut manifest = template.clone();
     manifest["target_line"] = json!(target);
@@ -423,7 +423,7 @@ fn batch_manifest(
     manifest["base_snapshot_id"] = entries[0]["pre_land_target_snapshot_id"].clone();
     manifest["revision_snapshot_id"] = entries.last().unwrap()["landed_snapshot_id"].clone();
     manifest["history_entries"] = json!(entries);
-    manifest["content"]["snapshots"] = json!(snapshots);
+    manifest["content"]["snapshots"] = json!(commits);
     manifest
 }
 

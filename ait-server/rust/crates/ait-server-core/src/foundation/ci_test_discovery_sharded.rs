@@ -178,8 +178,8 @@ pub fn ci_test_discovery_sharded_run_json(request: &JsonValue) -> Result<JsonVal
         },
         "phase_durations_seconds": {
             "checks": checks_duration_seconds,
-            "snapshot_materialization": config.snapshot_materialization_duration_seconds.clone(),
-            "snapshot_materialization_phases": config.snapshot_materialization_phase_durations.clone(),
+            "snapshot_materialization": config.commit_materialization_duration_seconds.clone(),
+            "snapshot_materialization_phases": config.commit_materialization_phase_durations.clone(),
             "discovery_build": discovery_build_duration_seconds,
             "test_shards": test_shards_duration_seconds,
             "doc_tests": doc_tests_duration_seconds,

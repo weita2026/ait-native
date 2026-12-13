@@ -25,23 +25,23 @@ pub(in crate::primitives) fn worktree_restore_unlocked(
     dry_run: bool,
 ) -> Result<JsonValue, String> {
     if snapshot_id.is_some() && line_name.is_some() {
-        return Err("Choose either snapshot_id or line_name, not both.".to_string());
+        return Err("Choose either a Commit or a Branch source, not both.".to_string());
     }
     if !paths.is_empty() && snapshot_id.is_none() && line_name.is_none() {
-        return Err("Selected-path restore requires --snapshot or --line".to_string());
+        return Err("Selected-path restore requires --commit or --branch".to_string());
     }
     let target_repo = resolve_worktree_content_repo(repo, name)?;
     let current_line_name = target_repo.current_line_name()?;
-    let current_line_row = local_line_row(&target_repo, &current_line_name)?;
+    let current_line_row = local_branch_row(&target_repo, &current_line_name)?;
     let baseline_snapshot_id = string_field(&current_line_row, "head_snapshot_id");
     let target_line_name = normalized_text(line_name).unwrap_or_else(|| current_line_name.clone());
     let target_snapshot_id = match normalized_text(snapshot_id) {
         Some(value) => Some(crate::commit_identity::native_commit_id(&value)?),
-        None => local_line_head_snapshot_id(&target_repo, &target_line_name)?,
+        None => local_branch_head_commit_id(&target_repo, &target_line_name)?,
     };
     if !paths.is_empty() && target_snapshot_id.is_none() {
         return Err(format!(
-            "Line {target_line_name} has no head snapshot to restore selected paths from."
+            "Branch {target_line_name} has no head Commit to restore selected paths from."
         ));
     }
 
@@ -108,7 +108,7 @@ pub(in crate::primitives) fn worktree_restore_unlocked(
     }
     if line_name.is_some() && paths.is_empty() {
         if !dry_run {
-            set_runtime_current_line(&target_repo, &target_line_name)?;
+            set_runtime_current_branch(&target_repo, &target_line_name)?;
         }
         result_obj.insert(
             "current_line".to_string(),
@@ -137,7 +137,7 @@ pub fn worktree_sync(
             .current_line_name()
             .unwrap_or_else(|_| "main".to_string())
     });
-    let target_snapshot_id = local_line_head_snapshot_id(&worktree_repo, &target_line_name)?;
+    let target_snapshot_id = local_branch_head_commit_id(&worktree_repo, &target_line_name)?;
     let baseline_snapshot_id = worktree_repo
         .config
         .get("materialized_snapshot_id")
@@ -191,7 +191,7 @@ pub fn worktree_sync(
         materialize_worktree_cargo_config(&repo.authoritative_repo_root(), &worktree_path)?;
         worktree_repo.set_worktree_materialized_snapshot(target_snapshot_id.as_deref())?;
         if current_line_before != target_line_name {
-            set_worktree_current_line(&worktree_repo, &target_line_name)?;
+            set_worktree_current_branch(&worktree_repo, &target_line_name)?;
             restore_data
                 .as_object_mut()
                 .expect("sync restore payload")
@@ -334,8 +334,8 @@ pub fn worktree_recreate(
         .ok_or_else(|| format!("Worktree {worktree_name} has no registered line to recreate."))?;
 
     let mut candidates = Vec::new();
-    if let Some(snapshot_id) = local_line_head_snapshot_id(repo, &line_name)? {
-        if local_snapshot_exists(repo, &snapshot_id)? {
+    if let Some(snapshot_id) = local_branch_head_commit_id(repo, &line_name)? {
+        if local_commit_exists(repo, &snapshot_id)? {
             candidates.push(json!({
                 "source": "current_line_head",
                 "snapshot_id": snapshot_id,
@@ -345,7 +345,7 @@ pub fn worktree_recreate(
         }
     }
     if let Some(snapshot_id) = metadata_string(&metadata, "fork_snapshot_id") {
-        if local_snapshot_exists(repo, &snapshot_id)? {
+        if local_commit_exists(repo, &snapshot_id)? {
             candidates.push(json!({
                 "source": "fork_snapshot",
                 "snapshot_id": snapshot_id,
@@ -448,20 +448,20 @@ pub fn worktree_recreate(
         }
         create_directory_link(alias_path, &target_path)?;
     }
-    let line_row = match local_line_row(&worktree_repo, &line_name) {
+    let line_row = match local_branch_row(&worktree_repo, &line_name) {
         Ok(row) => row,
-        Err(_) => create_local_line(&worktree_repo, &line_name, Some(&chosen_snapshot_id))?,
+        Err(_) => create_local_branch(&worktree_repo, &line_name, Some(&chosen_snapshot_id))?,
     };
     let current_head_snapshot_id = string_field(&line_row, "head_snapshot_id");
     if current_head_snapshot_id.is_none()
         || (current_head_snapshot_id.as_deref() != Some(chosen_snapshot_id.as_str())
             && current_head_snapshot_id
                 .as_deref()
-                .is_some_and(|value| !local_snapshot_exists(repo, value).unwrap_or(false)))
+                .is_some_and(|value| !local_commit_exists(repo, value).unwrap_or(false)))
     {
-        set_local_line_head(&worktree_repo, &line_name, Some(&chosen_snapshot_id))?;
+        set_local_branch_head(&worktree_repo, &line_name, Some(&chosen_snapshot_id))?;
     }
-    set_worktree_current_line(&worktree_repo, &line_name)?;
+    set_worktree_current_branch(&worktree_repo, &line_name)?;
     restore_workspace_all(&worktree_repo, Some(&chosen_snapshot_id), None, true, false)?;
     materialize_worktree_docs_symlink(&repo.authoritative_repo_root(), &target_path)?;
     materialize_worktree_cargo_config(&repo.authoritative_repo_root(), &target_path)?;

@@ -13,26 +13,8 @@ fn candidate_sequence(
     let handle = thread::spawn(move || {
         let mut requests = Vec::new();
         for response in responses {
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            let mut stream = loop {
-                match listener.accept() {
-                    Ok((stream, _)) => break stream,
-                    Err(error)
-                        if error.kind() == std::io::ErrorKind::WouldBlock
-                            && std::time::Instant::now() < deadline =>
-                    {
-                        thread::sleep(Duration::from_millis(5))
-                    }
-                    Err(error) => panic!(
-                        "candidate fixture: {error}; received {} requests",
-                        requests.len()
-                    ),
-                }
-            };
-            stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            requests.push(read_recorded_http_request(&mut stream));
+            let (mut stream, request) = accept_task_workflow_request(&listener);
+            requests.push(request);
             let body = response.to_string();
             write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
         }

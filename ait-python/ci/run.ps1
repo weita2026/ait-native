@@ -110,33 +110,33 @@ def normalize_commit(value, *, canonical=False):
 
 def resolve_commit(mapping, label):
     has_commit = "commit" in mapping
-    has_snapshot = "snapshot" in mapping
+    has_legacy_commit = "snapshot" in mapping
     commit_id = normalize_commit(mapping.get("commit"), canonical=True) if has_commit else None
-    snapshot_id = normalize_commit(mapping.get("snapshot")) if has_snapshot else None
+    legacy_commit_id = normalize_commit(mapping.get("snapshot")) if has_legacy_commit else None
     if has_commit and commit_id is None:
         raise SystemExit(f"{label} has invalid 'commit'")
-    if has_snapshot and snapshot_id is None:
+    if has_legacy_commit and legacy_commit_id is None:
         raise SystemExit(f"{label} has invalid 'snapshot'")
-    if has_commit and has_snapshot and commit_id != snapshot_id:
+    if has_commit and has_legacy_commit and commit_id != legacy_commit_id:
         raise SystemExit(f"{label} has conflicting 'commit' and 'snapshot'")
     if commit_id is not None:
         return commit_id
-    if snapshot_id is not None:
-        return snapshot_id
+    if legacy_commit_id is not None:
+        return legacy_commit_id
     raise SystemExit(f"{label} is missing 'commit' or 'snapshot'")
 
 def resolve_branch(mapping, label):
     has_branch = "branch" in mapping
-    has_line = "line" in mapping
+    has_legacy_branch = "line" in mapping
     branch = mapping.get("branch") if has_branch else None
-    line = mapping.get("line") if has_line else None
+    legacy_branch = mapping.get("line") if has_legacy_branch else None
     if has_branch and (not isinstance(branch, str) or not branch.strip()):
         raise SystemExit(f"{label} has invalid 'branch'")
-    if has_line and (not isinstance(line, str) or not line.strip()):
+    if has_legacy_branch and (not isinstance(legacy_branch, str) or not legacy_branch.strip()):
         raise SystemExit(f"{label} has invalid 'line'")
-    if has_branch and has_line and branch != line:
+    if has_branch and has_legacy_branch and branch != legacy_branch:
         raise SystemExit(f"{label} has conflicting 'branch' and 'line'")
-    return branch if has_branch else line
+    return branch if has_branch else legacy_branch
 
 lock_path = pathlib.Path(sys.argv[1])
 marker_path = pathlib.Path(sys.argv[2])

@@ -141,7 +141,7 @@ fn change_json_recovers_land_submission_from_change_state() {
     let json = ChangeJson::stateless();
 
     let recovered = json
-        .recover_land_submission_from_change_state(
+        .recover_finish_submission_from_change_state(
             &json!({
                 "change_id": "RCC-1",
                 "landing_summary": {

@@ -444,35 +444,39 @@ fn repository_docs_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../docs")
 }
 
-type BinaryDbV0Read = Result<Vec<u8>, (ErrorKind, String)>;
+type BinaryDbV0Read = Result<Option<Vec<u8>>, String>;
 
 fn binary_db_v0_bytes() -> &'static BinaryDbV0Read {
     static BYTES: OnceLock<BinaryDbV0Read> = OnceLock::new();
     BYTES.get_or_init(|| {
         let path = repository_docs_dir().join("binary_db_v0.md");
-        std::fs::read(&path).map_err(|error| {
-            (
-                error.kind(),
-                format!(
-                    "failed to read protected authority {}: {error}",
-                    path.display()
-                ),
+        let read_error = |error| {
+            format!(
+                "failed to read protected authority {}: {error}",
+                path.display()
             )
-        })
+        };
+        match std::fs::symlink_metadata(&path) {
+            // Probe the directory entry first so a broken authority symlink
+            // is a read failure, rather than a doc-free checkout.
+            Ok(_) => std::fs::read(&path).map(Some).map_err(read_error),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(read_error(error)),
+        }
     })
 }
 
 macro_rules! binary_db_v0_bytes_or_skip {
     () => {{
         match binary_db_v0_bytes() {
-            Ok(bytes) => bytes.as_slice(),
-            Err((ErrorKind::NotFound, _)) => {
+            Ok(Some(bytes)) => bytes.as_slice(),
+            Ok(None) => {
                 eprintln!(
                     "skipping Binary DB authority-byte assertion: lineage-only docs/binary_db_v0.md is unavailable"
                 );
                 return;
             }
-            Err((_, message)) => panic!("{message}"),
+            Err(message) => panic!("{message}"),
         }
     }};
 }
@@ -779,15 +783,19 @@ fn binary_db_v0_defines_the_global_registry_and_repository_local_jobs() {
 }
 
 #[test]
-fn binary_db_v0_admits_only_the_exact_git_object_document_amendment() {
+fn native_git_object_and_document_widths_match_v0() {
     use ait_core::git_binary_db::{
         GIT_COMMIT_MAPPING_RECORD_SIZE, GIT_DOCUMENT_VERSION_DESCRIPTOR_SIZE,
         GIT_OBJECT_RECORD_SIZE,
     };
-    let authority = std::str::from_utf8(binary_db_v0_bytes_or_skip!()).unwrap();
     assert_eq!(GIT_OBJECT_RECORD_SIZE, 32);
     assert_eq!(GIT_COMMIT_MAPPING_RECORD_SIZE, 100);
     assert_eq!(GIT_DOCUMENT_VERSION_DESCRIPTOR_SIZE, 48);
+}
+
+#[test]
+fn binary_db_v0_admits_only_the_exact_git_object_document_amendment() {
+    let authority = std::str::from_utf8(binary_db_v0_bytes_or_skip!()).unwrap();
     for layout in [
         "GitObjectRecord — git_object.bin:\nu8  object_type_kind\nu8  object_format_kind\nu16 reserved0\nu32 repository_index\nu32 content_blob_index\nu8  git_object_id[20]",
         "GitDocumentVersionDescriptor — existing Blob body, no .bin header:\nu32 plan_revision_index\nu16 git_mode\nu16 reserved0\nu64 raw_body_length\nu8  raw_body_sha256[32]",
@@ -1322,35 +1330,42 @@ fn superseded_binary_db_schema_documents_are_absent() {
 }
 
 #[test]
-fn agent_lookup_amendment_and_native_widths_agree() {
+fn native_agent_lookup_metadata_and_widths_match_v0() {
     use ait_core::agent_binary_db::{agents_file, members_file, roles_file, teams_file};
-    let authority = std::str::from_utf8(binary_db_v0_bytes_or_skip!()).unwrap();
-    assert!(authority.contains("AGENT_TEAM_MEMBERSHIP_RECORD_SIZE = 16\n\nAgentTeamMembershipRecord — agent_team_membership.bin:\nu8  membership_meta\nu8  reserved0\nu16 reserved1\nu32 team_index\nu32 agent_index\nu32 role_index_plus1"));
-    assert!(
-        authority.contains("AgentTeamRecord.team_meta:\nbits 0..6 reserved = 0\nbit 7 archived")
-    );
     assert_eq!(agents_file().record_size(), 16);
     assert_eq!(agents_file().layout_id(), 2);
-    assert!(authority.contains("AgentRecord.session_meta (agents.bin layout 2):\nbits 0..2 binding_provider enum\n0x00 unbound\n0x01 Codex\n0x02 Claude\n0x03 OpenCode\n0x04 Gemini\n0x05..0x07 reserved (rejected)\nbits 3..7 reserved = 0"));
-    assert!(authority.contains("Published v1.2.0 layout 1 admits only 0 and 1"));
-    assert!(authority.contains("development layout 1 also admits 3 as Claude"));
-    assert!(authority.contains("Fresh pools initialize 100 records"));
-    assert!(authority.contains("historical source-validated 100-to-50 conversion remains frozen"));
     assert_eq!(roles_file().record_size(), 8);
     assert_eq!(roles_file().layout_id(), 1);
     assert_eq!(teams_file().record_size(), 20);
     assert_eq!(teams_file().layout_id(), 1);
     assert_eq!(members_file().record_size(), 16);
     assert_eq!(members_file().layout_id(), 1);
-    assert!(authority.contains("Length\nalone is insufficient"));
-    assert!(authority.contains("They ignore bit0 and never infer registration"));
     assert!(ait_core::agent_binary_db::validate_team_metadata(1).is_err());
 }
 
 #[test]
-fn local_task_receipt_and_compact_snapshot_links_use_layout_two() {
+fn binary_db_v0_documents_the_agent_lookup_amendment() {
+    let authority = std::str::from_utf8(binary_db_v0_bytes_or_skip!()).unwrap();
+    assert!(authority.contains("AGENT_TEAM_MEMBERSHIP_RECORD_SIZE = 16\n\nAgentTeamMembershipRecord — agent_team_membership.bin:\nu8  membership_meta\nu8  reserved0\nu16 reserved1\nu32 team_index\nu32 agent_index\nu32 role_index_plus1"));
+    assert!(
+        authority.contains("AgentTeamRecord.team_meta:\nbits 0..6 reserved = 0\nbit 7 archived")
+    );
+    assert!(authority.contains("AgentRecord.session_meta (agents.bin layout 2):\nbits 0..2 binding_provider enum\n0x00 unbound\n0x01 Codex\n0x02 Claude\n0x03 OpenCode\n0x04 Gemini\n0x05..0x07 reserved (rejected)\nbits 3..7 reserved = 0"));
+    assert!(authority.contains("Published v1.2.0 layout 1 admits only 0 and 1"));
+    assert!(authority.contains("development layout 1 also admits 3 as Claude"));
+    assert!(authority.contains("Fresh pools initialize 100 records"));
+    assert!(authority.contains("historical source-validated 100-to-50 conversion remains frozen"));
+    assert!(authority.contains("Length\nalone is insufficient"));
+    assert!(authority.contains("They ignore bit0 and never infer registration"));
+}
+
+#[test]
+fn native_local_receipt_and_snapshot_link_layouts_match_v0() {
     use ait_core::binary_db::LocalBinaryDbFs;
-    use ait_core::workflow_binary_db::BinaryDbWorkflowStore;
+    use ait_core::workflow_binary_db::{
+        BinaryDbWorkflowStore, AUTHORITATIVE_SNAPSHOT_LINK_RECORD_SIZE,
+        REMOTE_MIRROR_SNAPSHOT_LINK_RECORD_SIZE, SNAPSHOT_LINK_LAYOUT_ID,
+    };
     type Workflow = BinaryDbWorkflowStore<LocalBinaryDbFs, 1>;
     assert_eq!(Workflow::land_record_file().layout_id(), 2);
     assert_eq!(Workflow::land_record_file().record_size(), 44);
@@ -1358,6 +1373,13 @@ fn local_task_receipt_and_compact_snapshot_links_use_layout_two() {
     assert_eq!(Workflow::task_record_file().record_size(), 64);
     assert_eq!(Workflow::change_record_file().layout_id(), 1);
     assert_eq!(Workflow::change_record_file().record_size(), 68);
+    assert_eq!(SNAPSHOT_LINK_LAYOUT_ID, 2);
+    assert_eq!(AUTHORITATIVE_SNAPSHOT_LINK_RECORD_SIZE, 22);
+    assert_eq!(REMOTE_MIRROR_SNAPSHOT_LINK_RECORD_SIZE, 34);
+}
+
+#[test]
+fn binary_db_v0_documents_the_local_task_receipt_boundary() {
     let authority = std::str::from_utf8(binary_db_v0_bytes_or_skip!()).unwrap();
     for invariant in [
         "zero or one receipt",

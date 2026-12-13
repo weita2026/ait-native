@@ -61,7 +61,7 @@ fn preserve_from_developer(
 
 #[test]
 fn init_and_config_preserve_owner_developer_and_workflow_without_host_access() {
-    use ait_core::{line_store::LineStore, local_snapshot::LocalSnapshotWriteStore};
+    use ait_core::{line_store::BranchStore, local_snapshot::LocalCommitWriteStore};
     let temp = fixture();
     let repo = bind_developer(&temp);
     ait_core::task_workflow_store::create_task_with_task_workflow_task_store(
@@ -240,7 +240,7 @@ fn new_init_four_seats_and_repeated_enable_preserve_newton() {
         }
         assert_eq!(
             guidance
-                .matches("Rebase as needed when main or the target Line advances")
+                .matches("Rebase as needed when main or the target Branch advances")
                 .count(),
             1
         );

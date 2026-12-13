@@ -346,7 +346,7 @@ fn tg1_shard_runner_request(
         "payload": {
             "repo_name": config.repo_name,
             "patchset_id": config.patchset_id,
-            "revision_snapshot_id": config.revision_snapshot_id,
+            "revision_snapshot_id": config.revision_commit_id,
             "suite_id": suite.suite_id.trim(),
         },
         "test_items": normalized_node_ids,

@@ -108,6 +108,8 @@ stage_receipt=${publication_stage}/ait-release.endpoint-publication.json
 assets=${publication_stage}/assets
 evidence_root=${publication_stage}/evidence
 mkdir -p "${evidence_root}"
+bash "$(dirname -- "${operation_owner}")/release_operator.sh" validate-config \
+  --config "${endpoint_config}" >/dev/null
 
 if ! jq -e --arg expected "$(sha256_file "${endpoint_config}")" --slurpfile config "${endpoint_config}" '
   .contract == "ait.release.family.endpoint-publication/v1" and
@@ -1930,7 +1932,7 @@ case "${mode}" in
             candidate_artifact_digest: $candidate_artifact_digest,
             aggregate_artifact_digest: $aggregate_artifact_digest,
             aggregate_status_sha256: $aggregate_status_sha256,
-            clean_host_rows: (if $version == "1.2.0" and $channel == "stable" and $tag == "v1.2.0" then 24 else 32 end)
+            clean_host_rows: $config[0].pre_tag_qualification.clean_host_rows
           },
           mutation: {
             artifact_rebuild: false,

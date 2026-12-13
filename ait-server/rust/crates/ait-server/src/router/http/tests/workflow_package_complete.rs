@@ -9,6 +9,9 @@ use ait_server_core::foundation::server_operational_worker_jobs::{
 use ait_server_core::foundation::workflow_binary_v0_adapter::BinaryDbServerWorkflowV0Store;
 use ait_server_core::foundation::workflow_package_contract::PackageFinishRequest;
 
+#[path = "workflow_package_finish_vocabulary.rs"]
+mod finish_vocabulary;
+
 #[path = "workflow_package_rebased_change.rs"]
 mod rebased_change;
 
@@ -115,7 +118,7 @@ async fn finish(app: &Router, identity: &JsonValue) -> (StatusCode, JsonValue) {
     call(
         app,
         "POST",
-        &format!("{ROUTE}/task-land"),
+        &format!("{ROUTE}/task-finish"),
         Some(finish_request(identity)),
     )
     .await
@@ -259,7 +262,7 @@ async fn complete_fixture(root: &FsPath, invalid: Option<&str>) -> CompleteFixtu
     f.manifest["history_entries"].as_array_mut().unwrap().push(json!({"local_task_id":"LSET-0002","expected_remote_task_id":null,"task":{"title":"Original mixed source","intent":"Keep original and rebased owners exact"},"pre_land_target_snapshot_id":REVISION,"landed_snapshot_id":ORIGINAL_CHANGE,"landed_at_s":550,
         "changes":[{"local_change_id":"C-01","local_change_ref":"LSET-0002/C-01","expected_remote_change_ref":null,"change":{"title":"Actual source Change","base_line":"main","fork_snapshot_id":REVISION}}],
         "snapshots":[{"snapshot_id":ORIGINAL_TASK,"created_at_s":400,"local_change_ref":null},{"snapshot_id":ORIGINAL_CHANGE,"created_at_s":500,"local_change_ref":"LSET-0002/C-01"},{"snapshot_id":TESTED_TASK,"created_at_s":600,"local_change_ref":null},{"snapshot_id":TESTED_CHANGE,"created_at_s":700,"local_change_ref":"LSET-0002/C-01"}]}));
-    let snapshots = [
+    let commits = [
         (ORIGINAL_TASK, REVISION, 400),
         (ORIGINAL_CHANGE, ORIGINAL_TASK, 500),
         (TESTED_TASK, PEER, 600),
@@ -275,7 +278,7 @@ async fn complete_fixture(root: &FsPath, invalid: Option<&str>) -> CompleteFixtu
         row
     })
     .collect::<Vec<_>>();
-    f.manifest["content"]["snapshots"] = json!(snapshots);
+    f.manifest["content"]["snapshots"] = json!(commits);
     f.manifest["content"]["tree_packs"] = json!(tree_packs);
     f.manifest["content"]["tree_locators"] = json!(tree_locators);
     (f.raw, f.hash) = archive(&f.manifest, &members);
@@ -308,7 +311,7 @@ impl WorkerJobDomainAuthority for ReadDomain {
     ) -> ait_server_core::foundation::remote_binary_db::StoreResult<()> {
         Ok(())
     }
-    fn validate_snapshot_index(
+    fn validate_commit_index(
         &self,
         _: u32,
     ) -> ait_server_core::foundation::remote_binary_db::StoreResult<()> {
@@ -652,7 +655,9 @@ fn retained_members(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn package_projection_materializes_exact_forks_archives_last_new_and_preserves_authoring() {
-    use ait_server_core::foundation::workflow_package::{projected_package_line, WorkflowPackage};
+    use ait_server_core::foundation::workflow_package::{
+        projected_package_branch, WorkflowPackage,
+    };
     let root = TestDirectory::new("package-line-projection");
     let mut f = complete_fixture(root.path(), None).await;
     let package = WorkflowPackage::unpack(
@@ -664,7 +669,7 @@ async fn package_projection_materializes_exact_forks_archives_last_new_and_prese
     )
     .unwrap();
     let members = retained_members(&package);
-    let source_name = "feature/local/中文";
+    let source_name = include_str!("fixtures/unicode/source-line.txt");
     let entry = &mut f.delta.manifest["history_entries"][1];
     entry["changes"] = json!([
         {"local_change_id":"C-03","local_change_ref":"LSET-0002/C-03","expected_remote_change_ref":null,"change":{"title":"First historical Change","base_line":source_name,"fork_snapshot_id":REVISION}},
@@ -690,7 +695,7 @@ async fn package_projection_materializes_exact_forks_archives_last_new_and_prese
         .rsplit_once('-')
         .unwrap()
         .0;
-    let projected = projected_package_line(&format!("{prefix}-0002"), source_name).unwrap();
+    let projected = projected_package_branch(&format!("{prefix}-0002"), source_name).unwrap();
     for row in f.delta.manifest["content"]["snapshots"]
         .as_array_mut()
         .unwrap()
@@ -715,13 +720,13 @@ async fn package_projection_materializes_exact_forks_archives_last_new_and_prese
     let (status, result) = finish(&f.delta.app, identity).await;
     assert_eq!(status, StatusCode::OK, "{result}");
     let task_id = result["entries"][1]["remote_task_id"].as_str().unwrap();
-    let projected = projected_package_line(task_id, source_name).unwrap();
+    let projected = projected_package_branch(task_id, source_name).unwrap();
     let (_, db) = f.delta.state.operational_binary.repository_db(1).unwrap();
     let read = BinaryDbReadTxn::new(&db);
     let lines = ServerBinaryDbLineStore::<_, 1>::new(db.clone());
     let (line_index, line) = lines.line_by_name(&read, &projected).unwrap().unwrap();
-    let snapshots = ait_server_core::foundation::server_content_binary_db::ServerBinaryDbSnapshotStore::<_, 1>::new(db.clone());
-    let (fork, _) = snapshots
+    let commits = ait_server_core::foundation::server_content_binary_db::ServerBinaryDbSnapshotStore::<_, 1>::new(db.clone());
+    let (fork, _) = commits
         .snapshot_by_id(&read, ORIGINAL_TASK)
         .unwrap()
         .unwrap();
@@ -738,7 +743,7 @@ async fn package_projection_materializes_exact_forks_archives_last_new_and_prese
         assert_eq!(record.base_line_index_plus1, line_index + 1);
         assert_eq!(
             record.fork_snapshot_index_plus1,
-            snapshots
+            commits
                 .snapshot_by_id(&read, expected_fork)
                 .unwrap()
                 .unwrap()
@@ -747,14 +752,14 @@ async fn package_projection_materializes_exact_forks_archives_last_new_and_prese
         );
     }
     for id in [ORIGINAL_TASK, ORIGINAL_CHANGE, TESTED_TASK, TESTED_CHANGE] {
-        let (_, record) = snapshots.snapshot_by_id(&read, id).unwrap().unwrap();
+        let (_, record) = commits.snapshot_by_id(&read, id).unwrap().unwrap();
         assert_eq!(record.line_index_plus1, 0);
     }
     let native_line = f
         .delta
         .state
         .repository_service
-        .get_line("1", &projected)
+        .get_branch("1", &projected)
         .unwrap();
     let (status, detail) = call(
         &f.delta.app,
@@ -790,7 +795,9 @@ async fn package_projection_materializes_exact_forks_archives_last_new_and_prese
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn package_preflight_rejects_independent_reference_classes_without_jobs_or_lines() {
-    use ait_server_core::foundation::workflow_package::{projected_package_line, WorkflowPackage};
+    use ait_server_core::foundation::workflow_package::{
+        projected_package_branch, WorkflowPackage,
+    };
     let root = TestDirectory::new("package-preflight-reference-classes");
     let f = complete_fixture(root.path(), None).await;
     let package = WorkflowPackage::unpack(
@@ -812,12 +819,12 @@ async fn package_preflight_rejects_independent_reference_classes_without_jobs_or
         ("missing-description", "AGGREGATE_DESCRIPTION_REQUIRED"),
         ("machine-description", "human description text"),
         ("task-limit", "64 source Tasks"),
-        ("no-anchor-task", "no Snapshot anchor"),
-        ("no-anchor-change", "no owned Snapshot anchor"),
-        ("fork", "Required Snapshot"),
+        ("no-anchor-task", "no Commit anchor"),
+        ("no-anchor-change", "no owned Commit anchor"),
+        ("fork", "Required Commit"),
         ("plan", "Plan"),
-        ("line-length", "Projected Line exceeds"),
-        ("no-op", "Final aggregate Snapshot"),
+        ("line-length", "Projected Branch exceeds"),
+        ("no-op", "Final aggregate Commit"),
         ("terminal", "terminal"),
         (
             "snapshot-message",
@@ -863,7 +870,7 @@ async fn package_preflight_rejects_independent_reference_classes_without_jobs_or
             }
             "line-length" => {
                 manifest["history_entries"][1]["changes"][0]["change"]["base_line"] =
-                    json!("界".repeat(11000))
+                    json!(include_str!("fixtures/unicode/multibyte-character.txt").repeat(11000))
             }
             "no-op" => {
                 manifest["history_entries"][1]["snapshots"] = json!([]);
@@ -915,7 +922,7 @@ async fn package_preflight_rejects_independent_reference_classes_without_jobs_or
         .rsplit_once('-')
         .unwrap()
         .0;
-    let name = projected_package_line(&format!("{prefix}-0002"), "main").unwrap();
+    let name = projected_package_branch(&format!("{prefix}-0002"), "main").unwrap();
     drop(read);
     let lines = ServerBinaryDbLineStore::<_, 1>::new(db.clone());
     lines.create_line(&name, 2, 300).unwrap();

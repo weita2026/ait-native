@@ -236,7 +236,7 @@ fn run_diff(repo: RepoRuntime, args: DiffArgs) -> Result<(), String> {
     let _command_range = perfetto_range!("ait.cli.diff.command");
     let payload = {
         let _range = perfetto_range!("ait.cli.diff.compute");
-        workspace_dirty_diff(&repo, &args.paths, DEFAULT_SNAPSHOT_DIFF_MAX_BYTES)?
+        workspace_dirty_diff(&repo, &args.paths, DEFAULT_COMMIT_DIFF_MAX_BYTES)?
     };
     let _range = perfetto_range!("ait.cli.diff.render");
     print_json(&payload)
@@ -317,11 +317,11 @@ pub(crate) fn workspace_diff_text_stdout(payload: &JsonValue) -> Result<String, 
     Ok(output)
 }
 fn run_pull(repo: RepoRuntime, args: PullArgs) -> Result<(), String> {
-    let payload = crate::binding_services::pull_repository(
+    let payload = crate::binding_services::pull_repository_branch(
         &repo,
-        &crate::binding_services::PullRequest {
+        &crate::binding_services::RepositoryPullRequest {
             remote_name: args.remote,
-            line_name: args.line,
+            branch_name: args.branch,
             merge: args.merge,
             restore: args.restore,
             force: args.force,
@@ -333,11 +333,11 @@ fn run_pull(repo: RepoRuntime, args: PullArgs) -> Result<(), String> {
 }
 
 fn run_push(repo: RepoRuntime, args: PushArgs) -> Result<(), String> {
-    let payload = crate::binding_services::push_repository(
+    let payload = crate::binding_services::push_repository_branch(
         &repo,
-        &crate::binding_services::RemoteSyncRequest {
+        &crate::binding_services::RepositoryPushRequest {
             remote_name: args.remote,
-            line_name: args.line,
+            branch_name: args.branch,
         },
     )?;
     {

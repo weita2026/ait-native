@@ -19,7 +19,7 @@ def test_installed_extension_retains_core_and_shared_helpers() -> None:
     assert isinstance(runtime.call("worker_manifest_default_config"), dict)
     assert runtime.call("plan_filesystem_normalize_markdown_artifact_path", "docs/plan.md") == "docs/plan.md"
     for name in (
-        "task_workflow_task_land",
+        "task_workflow_task_finish",
         "task_workflow_task_list",
         "plan_application_build_list",
         "team_contacts_operation",
@@ -30,3 +30,5 @@ def test_installed_extension_retains_core_and_shared_helpers() -> None:
         "cli_team_session_acknowledge",
     ):
         assert callable(runtime.resolve_callable(name))
+    # Published SDK spelling remains an intentional compatibility alias.
+    assert callable(runtime.resolve_callable("task_workflow_task_land"))

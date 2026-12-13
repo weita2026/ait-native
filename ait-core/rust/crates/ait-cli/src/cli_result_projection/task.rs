@@ -106,12 +106,12 @@ pub(super) fn compact_admission(data: &mut JsonValue) {
 
 pub(super) fn compact_finish(data: &mut JsonValue) {
     // These constants describe implementation policy, not this operation's result.
-    remove(data, &["task_land_contract", "phase_timings_ms"]);
+    remove(data, &["task_finish_contract", "phase_timings_ms"]);
     let phases = [
         ("local_sync", "local_branch_sync"),
         ("main_seed_sync", "main_seed_sync"),
         ("bound_worktree_cleanup", "bound_worktree_cleanup"),
-        ("atomic_task_land", "atomic_task_land"),
+        ("atomic_task_finish", "atomic_task_finish"),
     ]
     .map(|(child, root)| (child, data.get(root).cloned()));
     if let Some(actions) = data
@@ -129,14 +129,14 @@ pub(super) fn compact_finish(data: &mut JsonValue) {
         }
     }
     let local_finish = data.get("local_finish").cloned();
-    let land = data.get("land").cloned();
+    let finish = data.get("finish").cloned();
     if data.get("task").is_some() {
         let task = &mut data["task"];
         if task.get("local_finish") == local_finish.as_ref() {
             remove(task, &["local_finish"]);
         }
-        if land.is_some() && task.get("successful_land") == land.as_ref() {
-            remove(task, &["successful_land"]);
+        if finish.is_some() && task.get("successful_finish") == finish.as_ref() {
+            remove(task, &["successful_finish"]);
         }
         remove(
             task,

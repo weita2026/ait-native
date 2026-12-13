@@ -7,7 +7,7 @@ use ait_server_core::foundation::remote_binary_db::sync_filesystem_file;
 use ait_server_core::foundation::workflow_package::{WorkflowPackage, WorkflowPackageManifest};
 use ait_server_core::foundation::workflow_package_contract::parse_package_hash;
 use ait_server_core::foundation::workflow_package_contract::{
-    LineTargetPin, PackageAbandonRequest, PackageEvidenceRequest, PackageFinishRequest,
+    BranchTargetPin, PackageAbandonRequest, PackageEvidenceRequest, PackageFinishRequest,
 };
 
 #[path = "workflow_packages/cleanup.rs"]
@@ -31,9 +31,9 @@ impl OperationalBinaryRuntime {
         .map_err(invalid)?;
         manifest.require_format(source.format()).map_err(invalid)?;
         let target = source.target();
-        if manifest.target_line != target.target_line
-            || manifest.base_snapshot_id != target.base_snapshot_id
-            || manifest.revision_snapshot_id != target.revision_snapshot_id
+        if manifest.target_branch != target.target_branch
+            || manifest.base_commit_id != target.base_commit_id
+            || manifest.revision_commit_id != target.revision_commit_id
         {
             return Err(invalid(
                 "Sealed manifest differs from the selected managed target",
@@ -49,13 +49,15 @@ impl OperationalBinaryRuntime {
     ) -> StoreResult<u32> {
         let line = repository
             .native
-            .get_line(&repository.entry.repo_name, target)
+            .get_branch(&repository.entry.repo_name, target)
             .map_err(|error| invalid(error.to_string()))?;
         if line["status"] != "active" {
-            return Err(invalid("TARGET_LINE_UNAVAILABLE: target Line is archived"));
+            return Err(invalid(
+                "TARGET_LINE_UNAVAILABLE: target Branch is archived",
+            ));
         }
         let id = line["line_id"].as_str().ok_or_else(|| {
-            invalid("TARGET_BINDING_UNAVAILABLE: target Line has no native identity")
+            invalid("TARGET_BINDING_UNAVAILABLE: target Branch has no native identity")
         })?;
         ait_server_core::foundation::server_content_binary_db::server_line_index_from_id(id)
     }
@@ -64,17 +66,17 @@ impl OperationalBinaryRuntime {
         &self,
         repository: &OperationalRepositoryRuntime,
         source: &ManagedCiPackage,
-        pin: Option<&LineTargetPin>,
+        pin: Option<&BranchTargetPin>,
     ) -> StoreResult<u32> {
-        let target = &source.target().target_line;
-        if target != "main" && (pin.is_none() || source.target_line_index().is_none()) {
+        let target = &source.target().target_branch;
+        if target != "main" && (pin.is_none() || source.target_branch_index().is_none()) {
             return Err(invalid("TARGET_BINDING_UNAVAILABLE: non-main package requires its original prepared target identity"));
         }
         let current = self.package_target_index(repository, target)?;
-        let original = source.target_line_index().unwrap_or(current);
+        let original = source.target_branch_index().unwrap_or(current);
         if original != current {
             return Err(invalid(
-                "EXPECTED_TARGET_MISMATCH: original prepared target Line was renamed or replaced",
+                "EXPECTED_TARGET_MISMATCH: original prepared target Branch was renamed or replaced",
             ));
         }
         if let Some(pin) = pin {
@@ -140,8 +142,8 @@ impl OperationalBinaryRuntime {
         payload: &JsonValue,
     ) -> StoreResult<JsonValue> {
         let request = PackageFinishRequest::parse(payload).map_err(invalid)?;
-        let target_pin = LineTargetPin::from_request(payload).map_err(invalid)?;
-        if request.target_line != "main" && target_pin.is_none() {
+        let target_pin = BranchTargetPin::from_request(payload).map_err(invalid)?;
+        if request.target_branch != "main" && target_pin.is_none() {
             return Err(invalid(
                 "TARGET_IDENTITY_REQUIRED: non-main finish requires its original target seal",
             ));
@@ -171,7 +173,7 @@ impl OperationalBinaryRuntime {
             .jobs
             .get(request.expected_identity.worker_job_index)?;
         // Immutable acceptance wins over missing temporary state. Hash here is
-        // caller input; formal state proves the exact original Job/P/Land.
+        // caller input; formal state proves the exact original Job/P/Finish.
         if let Some(result) = workflow
             .lookup_workflow_package_finish_with_target(job, &request, target_pin.as_ref())
             .map_err(invalid)?
@@ -179,7 +181,7 @@ impl OperationalBinaryRuntime {
             let execution = repository.jobs.prepared_ci_runtime();
             if let Some(source) = execution.committed_source(job.key)? {
                 if source.expected_identity(job.key).map_err(invalid)? != request.expected_identity
-                    || source.target().target_line != request.target_line
+                    || source.target().target_branch != request.target_branch
                 {
                     return Err(invalid(
                         "Package finish differs from its retained original source",
@@ -227,7 +229,7 @@ impl OperationalBinaryRuntime {
         }
         let source = repository.jobs.prepared_ci_runtime().source(job.key)?;
         if source.expected_identity(job.key).map_err(invalid)? != request.expected_identity
-            || source.target().target_line != request.target_line
+            || source.target().target_branch != request.target_branch
         {
             return Err(invalid("Package finish differs from the selected source"));
         }
@@ -321,7 +323,7 @@ impl OperationalBinaryRuntime {
         payload: &JsonValue,
     ) -> StoreResult<JsonValue> {
         let request = PackageEvidenceRequest::parse(payload).map_err(invalid)?;
-        let target_pin = LineTargetPin::from_request(payload).map_err(invalid)?;
+        let target_pin = BranchTargetPin::from_request(payload).map_err(invalid)?;
         if request.expected_identity.repository_index != repository_index
             || request.expected_identity.worker_job_index != worker_job_index
         {
@@ -486,8 +488,8 @@ impl OperationalBinaryRuntime {
                         }
                         let identity = ait_server_core::foundation::workflow_package_contract::PackageExpectedIdentity {
                             repository_index, worker_job_index: key.worker_job_index,
-                            package_hash: hash_text.to_string(), base_snapshot_id: package.manifest.base_snapshot_id.clone(),
-                            revision_snapshot_id: package.manifest.revision_snapshot_id.clone(),
+                            package_hash: hash_text.to_string(), base_commit_id: package.manifest.base_commit_id.clone(),
+                            revision_commit_id: package.manifest.revision_commit_id.clone(),
                         };
                         let content_result = repository.native.prepare_workflow_package_content(&repository.entry.repo_name, &package);
                         let history_result = workflow.preflight_workflow_package_history(&package.manifest, &identity);
@@ -495,7 +497,7 @@ impl OperationalBinaryRuntime {
                         if let Err(error) = content_result { failures.push(format!("content: {error}")); }
                         if let Err(error) = history_result { failures.push(format!("history: {error}")); }
                         if !failures.is_empty() { return Err(invalid(failures.join("; "))); }
-                        let target_index = self.package_target_index(&repository, &package.manifest.target_line)?;
+                        let target_index = self.package_target_index(&repository, &package.manifest.target_branch)?;
                         let source = worktree.join("source");
                         repository
                             .native
@@ -520,11 +522,11 @@ impl OperationalBinaryRuntime {
                             },
                             hash,
                             PreparedCiTarget {
-                                target_line: package.manifest.target_line,
-                                base_snapshot_id: package.manifest.base_snapshot_id,
-                                revision_snapshot_id: package.manifest.revision_snapshot_id,
+                                target_branch: package.manifest.target_branch,
+                                base_commit_id: package.manifest.base_commit_id,
+                                revision_commit_id: package.manifest.revision_commit_id,
                             },
-                        )?.with_format(format).bind_target_line(target_index)
+                        )?.with_format(format).bind_target_branch(target_index)
                     })();
                     result.map_err(|error| {
                         self.preparation_cleanup_error(

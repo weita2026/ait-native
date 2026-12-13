@@ -6,8 +6,8 @@ fn run_change(repo: RepoRuntime, command: ChangeCommand) -> Result<(), String> {
                 &crate::binding_changes::ChangeCreateRequest {
                     task_id: args.task_id,
                     title: args.title,
-                    base_line: args.base_line,
-                    fork_snapshot: args.fork_snapshot,
+                    base_line: args.base_branch,
+                    fork_snapshot: args.fork_commit,
                     scope: crate::binding_changes::ChangeScope {
                         local: args.local,
                         remote_name: args.remote,

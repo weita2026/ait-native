@@ -1,10 +1,12 @@
 use super::*;
 
-pub(super) fn snapshot_diff_from_tree_result(
-    mut tree_result: SnapshotTreeDiffState,
+// Keep the native diff payload's established identity keys. Negotiated HTTP
+// projection changes vocabulary at the transport boundary.
+pub(super) fn commit_diff_from_tree_result(
+    mut tree_result: CommitTreeDiffState,
     blob_bytes_by_id: &BTreeMap<String, Vec<u8>>,
-    old_snapshot_id: Option<&str>,
-    new_snapshot_id: Option<&str>,
+    old_commit_id: Option<&str>,
+    new_commit_id: Option<&str>,
     include_text: bool,
     max_bytes: usize,
 ) -> Result<JsonValue, String> {
@@ -24,7 +26,7 @@ pub(super) fn snapshot_diff_from_tree_result(
     if include_text {
         for file_row in tree_result.file_entries.iter_mut() {
             let Some(file_map) = file_row.as_object_mut() else {
-                return Err("snapshot diff file row must be an object".to_string());
+                return Err("commit diff file row must be an object".to_string());
             };
             let status = string_field(file_map, "status")?;
             if !matches!(status.as_str(), "modified" | "added" | "deleted") {
@@ -47,8 +49,8 @@ pub(super) fn snapshot_diff_from_tree_result(
                 &path,
                 old_row,
                 new_row,
-                old_snapshot_id,
-                new_snapshot_id,
+                old_commit_id,
+                new_commit_id,
                 max_bytes,
             );
             total_insertions += text_diff.insertions;
@@ -58,8 +60,8 @@ pub(super) fn snapshot_diff_from_tree_result(
     }
 
     Ok(json!({
-        "old_snapshot_id": old_snapshot_id,
-        "new_snapshot_id": new_snapshot_id,
+        "old_snapshot_id": old_commit_id,
+        "new_snapshot_id": new_commit_id,
         "text_max_bytes": if include_text {Some(max_bytes)} else {None},
         "added": tree_result.added,
         "deleted": tree_result.deleted,
@@ -72,21 +74,21 @@ pub(super) fn snapshot_diff_from_tree_result(
             "files_changed": files_changed,
             "insertions": total_insertions,
             "deletions": total_deletions,
-            "old_snapshot_id": old_snapshot_id,
-            "new_snapshot_id": new_snapshot_id,
+            "old_snapshot_id": old_commit_id,
+            "new_snapshot_id": new_commit_id,
         },
     }))
 }
 
-pub(super) fn diff_snapshot_trees<S: SnapshotReader + ?Sized>(
-    snapshot_reader: &S,
+pub(super) fn diff_commit_trees<S: CommitReader + ?Sized>(
+    commit_reader: &S,
     old_root_tree_id: Option<&str>,
     new_root_tree_id: Option<&str>,
-) -> Result<SnapshotTreeDiffState, String> {
+) -> Result<CommitTreeDiffState, String> {
     let mut tree_cache = BTreeMap::new();
-    let mut state = SnapshotTreeDiffState::default();
+    let mut state = CommitTreeDiffState::default();
     diff_tree_entries(
-        snapshot_reader,
+        commit_reader,
         old_root_tree_id,
         new_root_tree_id,
         "",
@@ -96,23 +98,23 @@ pub(super) fn diff_snapshot_trees<S: SnapshotReader + ?Sized>(
     Ok(state)
 }
 
-pub(super) fn diff_tree_entries<S: SnapshotReader + ?Sized>(
-    snapshot_reader: &S,
+pub(super) fn diff_tree_entries<S: CommitReader + ?Sized>(
+    commit_reader: &S,
     old_tree_id: Option<&str>,
     new_tree_id: Option<&str>,
     prefix: &str,
-    tree_cache: &mut BTreeMap<String, BTreeMap<String, SnapshotTreeEntry>>,
-    state: &mut SnapshotTreeDiffState,
+    tree_cache: &mut BTreeMap<String, BTreeMap<String, CommitTreeEntry>>,
+    state: &mut CommitTreeDiffState,
 ) -> Result<(), String> {
     if old_tree_id == new_tree_id && old_tree_id.is_some() {
         return Ok(());
     }
     let old_entries = match old_tree_id {
-        Some(tree_id) => load_tree_entries(snapshot_reader, tree_id, tree_cache)?,
+        Some(tree_id) => load_tree_entries(commit_reader, tree_id, tree_cache)?,
         None => BTreeMap::new(),
     };
     let new_entries = match new_tree_id {
-        Some(tree_id) => load_tree_entries(snapshot_reader, tree_id, tree_cache)?,
+        Some(tree_id) => load_tree_entries(commit_reader, tree_id, tree_cache)?,
         None => BTreeMap::new(),
     };
     let names = old_entries
@@ -124,16 +126,16 @@ pub(super) fn diff_tree_entries<S: SnapshotReader + ?Sized>(
         let path = join_tree_path(prefix, &name);
         match (old_entries.get(&name), new_entries.get(&name)) {
             (None, Some(new_entry)) => {
-                collect_added_entry(snapshot_reader, new_entry, &path, tree_cache, state)?
+                collect_added_entry(commit_reader, new_entry, &path, tree_cache, state)?
             }
             (Some(old_entry), None) => {
-                collect_deleted_entry(snapshot_reader, old_entry, &path, tree_cache, state)?
+                collect_deleted_entry(commit_reader, old_entry, &path, tree_cache, state)?
             }
             (Some(old_entry), Some(new_entry)) => {
                 match (old_entry.entry_type.as_str(), new_entry.entry_type.as_str()) {
                     ("tree", "tree") => {
                         diff_tree_entries(
-                            snapshot_reader,
+                            commit_reader,
                             Some(&old_entry.target_id),
                             Some(&new_entry.target_id),
                             &path,
@@ -145,14 +147,8 @@ pub(super) fn diff_tree_entries<S: SnapshotReader + ?Sized>(
                         record_blob_change(&path, old_entry, new_entry, state)?;
                     }
                     _ => {
-                        collect_deleted_entry(
-                            snapshot_reader,
-                            old_entry,
-                            &path,
-                            tree_cache,
-                            state,
-                        )?;
-                        collect_added_entry(snapshot_reader, new_entry, &path, tree_cache, state)?;
+                        collect_deleted_entry(commit_reader, old_entry, &path, tree_cache, state)?;
+                        collect_added_entry(commit_reader, new_entry, &path, tree_cache, state)?;
                     }
                 }
             }
@@ -162,84 +158,84 @@ pub(super) fn diff_tree_entries<S: SnapshotReader + ?Sized>(
     Ok(())
 }
 
-pub(super) fn collect_added_entry<S: SnapshotReader + ?Sized>(
-    snapshot_reader: &S,
-    entry: &SnapshotTreeEntry,
+pub(super) fn collect_added_entry<S: CommitReader + ?Sized>(
+    commit_reader: &S,
+    entry: &CommitTreeEntry,
     path: &str,
-    tree_cache: &mut BTreeMap<String, BTreeMap<String, SnapshotTreeEntry>>,
-    state: &mut SnapshotTreeDiffState,
+    tree_cache: &mut BTreeMap<String, BTreeMap<String, CommitTreeEntry>>,
+    state: &mut CommitTreeDiffState,
 ) -> Result<(), String> {
     if entry.entry_type == "tree" {
-        let rows = collect_subtree_rows(snapshot_reader, &entry.target_id, path, tree_cache)?;
+        let rows = collect_subtree_rows(commit_reader, &entry.target_id, path, tree_cache)?;
         for row in rows.into_values() {
             push_added_row(state, row);
         }
         return Ok(());
     }
-    push_added_row(state, snapshot_file_row_from_tree_entry(path, entry)?);
+    push_added_row(state, commit_file_row_from_tree_entry(path, entry)?);
     Ok(())
 }
 
-pub(super) fn collect_deleted_entry<S: SnapshotReader + ?Sized>(
-    snapshot_reader: &S,
-    entry: &SnapshotTreeEntry,
+pub(super) fn collect_deleted_entry<S: CommitReader + ?Sized>(
+    commit_reader: &S,
+    entry: &CommitTreeEntry,
     path: &str,
-    tree_cache: &mut BTreeMap<String, BTreeMap<String, SnapshotTreeEntry>>,
-    state: &mut SnapshotTreeDiffState,
+    tree_cache: &mut BTreeMap<String, BTreeMap<String, CommitTreeEntry>>,
+    state: &mut CommitTreeDiffState,
 ) -> Result<(), String> {
     if entry.entry_type == "tree" {
-        let rows = collect_subtree_rows(snapshot_reader, &entry.target_id, path, tree_cache)?;
+        let rows = collect_subtree_rows(commit_reader, &entry.target_id, path, tree_cache)?;
         for row in rows.into_values() {
             push_deleted_row(state, row);
         }
         return Ok(());
     }
-    push_deleted_row(state, snapshot_file_row_from_tree_entry(path, entry)?);
+    push_deleted_row(state, commit_file_row_from_tree_entry(path, entry)?);
     Ok(())
 }
 
-pub(super) fn collect_subtree_rows<S: SnapshotReader + ?Sized>(
-    snapshot_reader: &S,
+pub(super) fn collect_subtree_rows<S: CommitReader + ?Sized>(
+    commit_reader: &S,
     tree_id: &str,
     prefix: &str,
-    tree_cache: &mut BTreeMap<String, BTreeMap<String, SnapshotTreeEntry>>,
-) -> Result<BTreeMap<String, SnapshotFileRow>, String> {
+    tree_cache: &mut BTreeMap<String, BTreeMap<String, CommitTreeEntry>>,
+) -> Result<BTreeMap<String, CommitFileRow>, String> {
     let mut rows = BTreeMap::new();
-    collect_tree_file_rows(snapshot_reader, tree_id, prefix, tree_cache, &mut rows)?;
+    collect_tree_file_rows(commit_reader, tree_id, prefix, tree_cache, &mut rows)?;
     Ok(rows)
 }
 
-pub(super) fn collect_tree_file_rows<S: SnapshotReader + ?Sized>(
-    snapshot_reader: &S,
+pub(super) fn collect_tree_file_rows<S: CommitReader + ?Sized>(
+    commit_reader: &S,
     tree_id: &str,
     prefix: &str,
-    tree_cache: &mut BTreeMap<String, BTreeMap<String, SnapshotTreeEntry>>,
-    rows: &mut BTreeMap<String, SnapshotFileRow>,
+    tree_cache: &mut BTreeMap<String, BTreeMap<String, CommitTreeEntry>>,
+    rows: &mut BTreeMap<String, CommitFileRow>,
 ) -> Result<(), String> {
-    let entries = load_tree_entries(snapshot_reader, tree_id, tree_cache)?;
+    let entries = load_tree_entries(commit_reader, tree_id, tree_cache)?;
     for (name, entry) in entries {
         let path = join_tree_path(prefix, &name);
         if entry.entry_type == "tree" {
-            collect_tree_file_rows(snapshot_reader, &entry.target_id, &path, tree_cache, rows)?;
+            collect_tree_file_rows(commit_reader, &entry.target_id, &path, tree_cache, rows)?;
             continue;
         }
         rows.insert(
             path.clone(),
-            snapshot_file_row_from_tree_entry(&path, &entry)?,
+            commit_file_row_from_tree_entry(&path, &entry)?,
         );
     }
     Ok(())
 }
 
-pub(super) fn load_tree_entries<S: SnapshotReader + ?Sized>(
-    snapshot_reader: &S,
+pub(super) fn load_tree_entries<S: CommitReader + ?Sized>(
+    commit_reader: &S,
     tree_id: &str,
-    tree_cache: &mut BTreeMap<String, BTreeMap<String, SnapshotTreeEntry>>,
-) -> Result<BTreeMap<String, SnapshotTreeEntry>, String> {
+    tree_cache: &mut BTreeMap<String, BTreeMap<String, CommitTreeEntry>>,
+) -> Result<BTreeMap<String, CommitTreeEntry>, String> {
     if let Some(entries) = tree_cache.get(tree_id) {
         return Ok(entries.clone());
     }
-    let payload = snapshot_reader
+    let payload = commit_reader
         .read_tree_payload(tree_id)?
         .ok_or_else(|| format!("missing tree payload `{tree_id}`"))?;
     let entries = parse_tree_entries(tree_id, &payload)?;
@@ -250,7 +246,7 @@ pub(super) fn load_tree_entries<S: SnapshotReader + ?Sized>(
 pub(super) fn parse_tree_entries(
     tree_id: &str,
     payload: &JsonValue,
-) -> Result<BTreeMap<String, SnapshotTreeEntry>, String> {
+) -> Result<BTreeMap<String, CommitTreeEntry>, String> {
     let rows = match payload {
         JsonValue::Object(map) => map
             .get("entries")
@@ -285,7 +281,7 @@ pub(super) fn parse_tree_entries(
         };
         out.insert(
             entry_name,
-            SnapshotTreeEntry {
+            CommitTreeEntry {
                 entry_type,
                 target_id: required_text_field(row_obj, "target_id")?,
                 size_bytes: match row_obj.get("size_bytes") {
@@ -300,16 +296,16 @@ pub(super) fn parse_tree_entries(
     Ok(out)
 }
 
-pub(super) fn snapshot_file_row_from_tree_entry(
+pub(super) fn commit_file_row_from_tree_entry(
     path: &str,
-    entry: &SnapshotTreeEntry,
-) -> Result<SnapshotFileRow, String> {
+    entry: &CommitTreeEntry,
+) -> Result<CommitFileRow, String> {
     if entry.entry_type != "blob" {
         return Err(format!(
             "tree entry `{path}` must be a blob to build a file-row payload"
         ));
     }
-    Ok(SnapshotFileRow {
+    Ok(CommitFileRow {
         path: path.to_string(),
         blob_id: Some(entry.target_id.clone()),
         size_bytes: entry.size_bytes,
@@ -327,12 +323,12 @@ pub(super) fn size_bytes_changed(old_size: Option<i64>, new_size: Option<i64>) -
 
 pub(super) fn record_blob_change(
     path: &str,
-    old_entry: &SnapshotTreeEntry,
-    new_entry: &SnapshotTreeEntry,
-    state: &mut SnapshotTreeDiffState,
+    old_entry: &CommitTreeEntry,
+    new_entry: &CommitTreeEntry,
+    state: &mut CommitTreeDiffState,
 ) -> Result<(), String> {
-    let old_row = snapshot_file_row_from_tree_entry(path, old_entry)?;
-    let new_row = snapshot_file_row_from_tree_entry(path, new_entry)?;
+    let old_row = commit_file_row_from_tree_entry(path, old_entry)?;
+    let new_row = commit_file_row_from_tree_entry(path, new_entry)?;
     let mode_only = old_row.mode_int != new_row.mode_int && old_row.blob_id == new_row.blob_id;
     let content_changed = old_row.blob_id != new_row.blob_id
         || size_bytes_changed(old_row.size_bytes, new_row.size_bytes);
@@ -357,7 +353,7 @@ pub(super) fn record_blob_change(
     Ok(())
 }
 
-pub(super) fn push_added_row(state: &mut SnapshotTreeDiffState, row: SnapshotFileRow) {
+pub(super) fn push_added_row(state: &mut CommitTreeDiffState, row: CommitFileRow) {
     let path = row.path.clone();
     state.added.push(path.clone());
     state.new_rows.insert(path.clone(), row.clone());
@@ -369,7 +365,7 @@ pub(super) fn push_added_row(state: &mut SnapshotTreeDiffState, row: SnapshotFil
     }));
 }
 
-pub(super) fn push_deleted_row(state: &mut SnapshotTreeDiffState, row: SnapshotFileRow) {
+pub(super) fn push_deleted_row(state: &mut CommitTreeDiffState, row: CommitFileRow) {
     let path = row.path.clone();
     state.deleted.push(path.clone());
     state.old_rows.insert(path.clone(), row.clone());
@@ -389,28 +385,28 @@ pub(super) fn join_tree_path(prefix: &str, name: &str) -> String {
     }
 }
 
-pub fn diff_snapshot_manifests(
+pub fn diff_commit_manifests(
     old_files: &JsonValue,
     new_files: &JsonValue,
-    old_snapshot_id: Option<&str>,
-    new_snapshot_id: Option<&str>,
+    old_commit_id: Option<&str>,
+    new_commit_id: Option<&str>,
 ) -> Result<JsonValue, String> {
-    SnapshotJson::stateless().diff_snapshot_manifests(
+    CommitJson::stateless().diff_commit_manifests(
         old_files,
         new_files,
-        old_snapshot_id,
-        new_snapshot_id,
+        old_commit_id,
+        new_commit_id,
     )
 }
 
-pub(crate) fn diff_snapshot_manifests_impl(
+pub(crate) fn diff_commit_manifests_impl(
     old_files: &JsonValue,
     new_files: &JsonValue,
-    old_snapshot_id: Option<&str>,
-    new_snapshot_id: Option<&str>,
+    old_commit_id: Option<&str>,
+    new_commit_id: Option<&str>,
 ) -> Result<JsonValue, String> {
-    let old_map = coerce_snapshot_manifest(old_files)?;
-    let new_map = coerce_snapshot_manifest(new_files)?;
+    let old_map = coerce_commit_manifest(old_files)?;
+    let new_map = coerce_commit_manifest(new_files)?;
     let old_keys = old_map.keys().cloned().collect::<BTreeSet<_>>();
     let new_keys = new_map.keys().cloned().collect::<BTreeSet<_>>();
 
@@ -423,7 +419,7 @@ pub(crate) fn diff_snapshot_manifests_impl(
     for path in &added {
         let new_row = new_map
             .get(path)
-            .ok_or_else(|| format!("missing added path `{path}` in new snapshot manifest"))?;
+            .ok_or_else(|| format!("missing added path `{path}` in new commit manifest"))?;
         file_entries.push(json!({
             "path": path,
             "status": "added",
@@ -435,7 +431,7 @@ pub(crate) fn diff_snapshot_manifests_impl(
     for path in &deleted {
         let old_row = old_map
             .get(path)
-            .ok_or_else(|| format!("missing deleted path `{path}` in old snapshot manifest"))?;
+            .ok_or_else(|| format!("missing deleted path `{path}` in old commit manifest"))?;
         file_entries.push(json!({
             "path": path,
             "status": "deleted",
@@ -447,10 +443,10 @@ pub(crate) fn diff_snapshot_manifests_impl(
     for path in old_keys.intersection(&new_keys) {
         let old_row = old_map
             .get(path)
-            .ok_or_else(|| format!("missing shared path `{path}` in old snapshot manifest"))?;
+            .ok_or_else(|| format!("missing shared path `{path}` in old commit manifest"))?;
         let new_row = new_map
             .get(path)
-            .ok_or_else(|| format!("missing shared path `{path}` in new snapshot manifest"))?;
+            .ok_or_else(|| format!("missing shared path `{path}` in new commit manifest"))?;
         let mode_only = old_row.mode_int != new_row.mode_int && old_row.blob_id == new_row.blob_id;
         let content_changed = old_row.blob_id != new_row.blob_id
             || size_bytes_changed(old_row.size_bytes, new_row.size_bytes);
@@ -478,8 +474,8 @@ pub(crate) fn diff_snapshot_manifests_impl(
     let files_changed = added.len() + deleted.len() + modified.len() + mode_changed.len();
 
     Ok(json!({
-        "old_snapshot_id": old_snapshot_id,
-        "new_snapshot_id": new_snapshot_id,
+        "old_snapshot_id": old_commit_id,
+        "new_snapshot_id": new_commit_id,
         "added": added,
         "deleted": deleted,
         "modified": modified,
@@ -495,53 +491,53 @@ pub(crate) fn diff_snapshot_manifests_impl(
     }))
 }
 
-pub fn snapshot_diff_from_manifests(
+pub fn commit_diff_from_manifests(
     old_files: &JsonValue,
     new_files: &JsonValue,
     blob_bytes_by_id: &BTreeMap<String, Vec<u8>>,
-    old_snapshot_id: Option<&str>,
-    new_snapshot_id: Option<&str>,
+    old_commit_id: Option<&str>,
+    new_commit_id: Option<&str>,
     include_text: bool,
     max_bytes: usize,
 ) -> Result<JsonValue, String> {
-    SnapshotJson::stateless().snapshot_diff_from_manifests(
+    CommitJson::stateless().commit_diff_from_manifests(
         old_files,
         new_files,
         blob_bytes_by_id,
-        old_snapshot_id,
-        new_snapshot_id,
+        old_commit_id,
+        new_commit_id,
         include_text,
         max_bytes,
     )
 }
 
-pub(crate) fn snapshot_diff_from_manifests_impl(
+pub(crate) fn commit_diff_from_manifests_impl(
     old_files: &JsonValue,
     new_files: &JsonValue,
     blob_bytes_by_id: &BTreeMap<String, Vec<u8>>,
-    old_snapshot_id: Option<&str>,
-    new_snapshot_id: Option<&str>,
+    old_commit_id: Option<&str>,
+    new_commit_id: Option<&str>,
     include_text: bool,
     max_bytes: usize,
 ) -> Result<JsonValue, String> {
-    let old_map = coerce_snapshot_manifest(old_files)?;
-    let new_map = coerce_snapshot_manifest(new_files)?;
+    let old_map = coerce_commit_manifest(old_files)?;
+    let new_map = coerce_commit_manifest(new_files)?;
     let mut result =
-        diff_snapshot_manifests_impl(old_files, new_files, old_snapshot_id, new_snapshot_id)?;
+        diff_commit_manifests_impl(old_files, new_files, old_commit_id, new_commit_id)?;
     let Some(root) = result.as_object_mut() else {
-        return Err("snapshot diff payload must be an object".to_string());
+        return Err("commit diff payload must be an object".to_string());
     };
     {
         let Some(summary) = root.get_mut("summary").and_then(JsonValue::as_object_mut) else {
-            return Err("snapshot diff payload summary must be an object".to_string());
+            return Err("commit diff payload summary must be an object".to_string());
         };
         summary.insert(
             "old_snapshot_id".to_string(),
-            optional_string_json(old_snapshot_id),
+            optional_string_json(old_commit_id),
         );
         summary.insert(
             "new_snapshot_id".to_string(),
-            optional_string_json(new_snapshot_id),
+            optional_string_json(new_commit_id),
         );
     }
 
@@ -550,14 +546,14 @@ pub(crate) fn snapshot_diff_from_manifests_impl(
     }
 
     let Some(files) = root.get_mut("files").and_then(JsonValue::as_array_mut) else {
-        return Err("snapshot diff payload files must be a list".to_string());
+        return Err("commit diff payload files must be a list".to_string());
     };
     let mut total_insertions = 0usize;
     let mut total_deletions = 0usize;
 
     for file_row in files.iter_mut() {
         let Some(file_map) = file_row.as_object_mut() else {
-            return Err("snapshot diff file row must be an object".to_string());
+            return Err("commit diff file row must be an object".to_string());
         };
         let status = string_field(file_map, "status")?;
         if !matches!(status.as_str(), "modified" | "added" | "deleted") {
@@ -580,8 +576,8 @@ pub(crate) fn snapshot_diff_from_manifests_impl(
             &path,
             old_row,
             new_row,
-            old_snapshot_id,
-            new_snapshot_id,
+            old_commit_id,
+            new_commit_id,
             max_bytes,
         );
         total_insertions += text_diff.insertions;
@@ -591,7 +587,7 @@ pub(crate) fn snapshot_diff_from_manifests_impl(
 
     root.insert("text_max_bytes".into(), json!(max_bytes));
     let Some(summary) = root.get_mut("summary").and_then(JsonValue::as_object_mut) else {
-        return Err("snapshot diff payload summary must be an object".to_string());
+        return Err("commit diff payload summary must be an object".to_string());
     };
     summary.insert(
         "insertions".to_string(),

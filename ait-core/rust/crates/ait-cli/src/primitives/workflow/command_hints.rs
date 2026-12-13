@@ -34,7 +34,7 @@ pub(in crate::primitives) fn workflow_patchset_ci_catalog_path(root: &Path) -> O
     catalog_path.is_file().then_some(catalog_path)
 }
 
-pub(in crate::primitives) fn workflow_land_patchset_command(
+pub(in crate::primitives) fn workflow_task_finish_patchset_command(
     task_id: &str,
     remote_name: Option<&str>,
     patchset: Option<&JsonValue>,
@@ -85,7 +85,7 @@ pub(in crate::primitives) fn workflow_ready_command_hints(
     let patchset_id = patchset
         .and_then(|value| string_field(value, "patchset_id"))
         .map(|value| ait_core::public_references::public_patchset_reference(&value));
-    let publish_command = workflow_land_patchset_command(
+    let publish_command = workflow_task_finish_patchset_command(
         task_id,
         remote_name,
         patchset,
@@ -137,7 +137,7 @@ pub(in crate::primitives) fn workflow_ready_command_hints(
     clippy::too_many_arguments,
     reason = "command hints keep each independently available workflow command explicit"
 )]
-pub(in crate::primitives) fn workflow_land_command_hints(
+pub(in crate::primitives) fn workflow_task_finish_command_hints(
     repo: &RepoRuntime,
     _change_id: &str,
     remote_name: Option<&str>,
@@ -161,7 +161,7 @@ pub(in crate::primitives) fn workflow_land_command_hints(
         format!("ait workflow ready {task_id} --apply"),
         remote_name,
     );
-    let publish_command = workflow_land_patchset_command(
+    let publish_command = workflow_task_finish_patchset_command(
         task_id,
         remote_name,
         patchset,

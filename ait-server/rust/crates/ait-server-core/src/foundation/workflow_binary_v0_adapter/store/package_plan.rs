@@ -4,7 +4,7 @@ use super::*;
 use crate::foundation::server_content_binary_db::{
     server_line_name_hash64, server_snapshot_hash48_from_id,
 };
-use crate::foundation::workflow_package::projected_package_line;
+use crate::foundation::workflow_package::projected_package_branch;
 
 pub(super) struct ResolvedChange {
     pub existing: Option<WorkflowOwner>,
@@ -23,19 +23,19 @@ pub(super) struct PackageConversion {
 }
 
 #[derive(Clone)]
-struct Snapshot {
+struct Commit {
     index: Option<u32>,
     parents: Vec<String>,
     created_at_s: u64,
 }
-struct Snapshots<'a, A> {
+struct Commits<'a, A> {
     read: &'a A,
     incoming: BTreeMap<String, &'a JsonValue>,
-    loaded: BTreeMap<String, Snapshot>,
+    loaded: BTreeMap<String, Commit>,
     edges: Option<BTreeMap<u32, Vec<(u16, u32)>>>,
 }
-impl<'a, A: ReadV0> Snapshots<'a, A> {
-    fn get(&mut self, id: &str) -> Result<Snapshot, String> {
+impl<'a, A: ReadV0> Commits<'a, A> {
+    fn get(&mut self, id: &str) -> Result<Commit, String> {
         if let Some(value) = self.loaded.get(id) {
             return Ok(value.clone());
         }
@@ -60,10 +60,10 @@ impl<'a, A: ReadV0> Snapshots<'a, A> {
                 continue;
             }
             if record.is_tombstone() {
-                return Err(format!("Snapshot {id} is retired"));
+                return Err(format!("Commit {id} is retired"));
             }
             if stored.replace((index, record)).is_some() {
-                return Err(format!("Snapshot {id} is ambiguous"));
+                return Err(format!("Commit {id} is ambiguous"));
             }
         }
         let parents = if let Some((index, record)) = &stored {
@@ -105,17 +105,17 @@ impl<'a, A: ReadV0> Snapshots<'a, A> {
                     || edges.first().map(|(_, p)| *p)
                         != record.parent_snapshot_index_plus1.checked_sub(1)
                 {
-                    return Err(format!("Snapshot {id} ordered parents conflict"));
+                    return Err(format!("Commit {id} ordered parents conflict"));
                 }
                 edges
                     .into_iter()
-                    .map(|(_, p)| snapshot_id(self.read, p))
+                    .map(|(_, p)| commit_id(self.read, p))
                     .collect::<Result<Vec<_>, _>>()?
             } else {
                 record
                     .parent_snapshot_index_plus1
                     .checked_sub(1)
-                    .map(|p| snapshot_id(self.read, p))
+                    .map(|p| commit_id(self.read, p))
                     .transpose()?
                     .into_iter()
                     .collect()
@@ -128,23 +128,23 @@ impl<'a, A: ReadV0> Snapshots<'a, A> {
             let incoming_parents = json_parents(row)?;
             let time = row["created_at"]
                 .as_str()
-                .ok_or("Source Snapshot time missing")?;
+                .ok_or("Source Commit time missing")?;
             let time = chrono::DateTime::parse_from_rfc3339(time)
                 .map_err(|e| e.to_string())?
                 .timestamp();
-            let time = u64::try_from(time).map_err(|_| "Source Snapshot time is negative")?;
+            let time = u64::try_from(time).map_err(|_| "Source Commit time is negative")?;
             if stored.as_ref().is_some_and(|(_, r)| r.created_at_s != time)
                 || stored.is_some() && parents != incoming_parents
             {
-                return Err(format!("Snapshot {id} immutable time/parents differ"));
+                return Err(format!("Commit {id} immutable time/parents differ"));
             }
             (incoming_parents, time)
         } else if let Some((_, record)) = &stored {
             (parents, record.created_at_s)
         } else {
-            return Err(format!("Required Snapshot {id} is missing"));
+            return Err(format!("Required Commit {id} is missing"));
         };
-        let value = Snapshot {
+        let value = Commit {
             index: stored.map(|(i, _)| i),
             parents,
             created_at_s,
@@ -176,11 +176,11 @@ impl<'a, A: ReadV0> Snapshots<'a, A> {
                 continue;
             }
             if !active.insert(id.clone()) {
-                return Err("Package Snapshot ancestry is cyclic".into());
+                return Err("Package Commit ancestry is cyclic".into());
             }
-            let snapshot = self.get(&id)?;
+            let commit = self.get(&id)?;
             pending.push((id, true));
-            for parent in snapshot.parents.into_iter().rev() {
+            for parent in commit.parents.into_iter().rev() {
                 pending.push((parent, false));
             }
         }
@@ -250,7 +250,7 @@ impl<'a, A: ReadV0> Snapshots<'a, A> {
 fn require_receipt_chain(entries: &[PackageHistoryEntry]) -> Result<(), String> {
     if entries
         .windows(2)
-        .any(|pair| pair[0].landed_snapshot_id != pair[1].pre_land_target_snapshot_id)
+        .any(|pair| pair[0].result_commit_id != pair[1].pre_finish_target_commit_id)
     {
         return Err("Original Local receipts are discontinuous".into());
     }
@@ -258,38 +258,34 @@ fn require_receipt_chain(entries: &[PackageHistoryEntry]) -> Result<(), String> 
 }
 
 fn is_pure_noop(entry: &PackageHistoryEntry) -> bool {
-    entry.pre_land_target_snapshot_id == entry.landed_snapshot_id
+    entry.pre_finish_target_commit_id == entry.result_commit_id
         && entry.changes.is_empty()
-        && entry.snapshots.is_empty()
+        && entry.commits.is_empty()
 }
 
 fn validate_mixed_sources<A: ReadV0>(
     package: &WorkflowPackageManifest,
-    snapshots: &mut Snapshots<'_, A>,
+    commits: &mut Commits<'_, A>,
     tested_scope: &BTreeSet<String>,
 ) -> Result<(), String> {
     let Some(groups) = &package.side_history else {
         return Ok(());
     };
-    let tested = snapshots
-        .first_parent_interval(&package.base_snapshot_id, &package.revision_snapshot_id)?;
+    let tested =
+        commits.first_parent_interval(&package.base_commit_id, &package.revision_commit_id)?;
     let main = &package.history_entries;
-    let original_base = &main[0].pre_land_target_snapshot_id;
-    let original_tip = &main
-        .last()
-        .expect("checked main history")
-        .landed_snapshot_id;
-    let original = snapshots.first_parent_interval(original_base, original_tip)?;
+    let original_base = &main[0].pre_finish_target_commit_id;
+    let original_tip = &main.last().expect("checked main history").result_commit_id;
+    let original = commits.first_parent_interval(original_base, original_tip)?;
     let mut original_order = original.iter().rev();
     for (position, entry) in main.iter().enumerate() {
         // Receipt advancement is independent of owned checkpoints. Empty-row
         // admission and exact numeric ownership are validated separately.
-        if position + 1 < main.len()
-            && entry.pre_land_target_snapshot_id == entry.landed_snapshot_id
+        if position + 1 < main.len() && entry.pre_finish_target_commit_id == entry.result_commit_id
         {
             continue;
         }
-        if !original_order.any(|id| id == &entry.landed_snapshot_id) {
+        if !original_order.any(|id| id == &entry.result_commit_id) {
             return Err("A main receipt is outside its original first-parent interval".into());
         }
     }
@@ -302,26 +298,23 @@ fn validate_mixed_sources<A: ReadV0>(
             if is_pure_noop(entry) {
                 continue;
             }
-            let tip = entry.landed_snapshot_id.as_str();
-            let base = entry.pre_land_target_snapshot_id.as_str();
+            let tip = entry.result_commit_id.as_str();
+            let base = entry.pre_finish_target_commit_id.as_str();
             if !tested_scope.contains(tip)
                 || !side_tips.insert(tip)
-                || !snapshots.incoming.contains_key(tip)
-                || !entry
-                    .snapshots
-                    .iter()
-                    .any(|snapshot| snapshot.snapshot_id == tip)
-                || snapshots.first_parent_interval(base, tip)?.is_empty()
+                || !commits.incoming.contains_key(tip)
+                || !entry.commits.iter().any(|commit| commit.commit_id == tip)
+                || commits.first_parent_interval(base, tip)?.is_empty()
             {
                 return Err(format!(
                     "Side receipt {tip} lacks an exact advancing source in the tested DAG"
                 ));
             }
-            let prior = snapshots.ancestors(base)?;
-            let landed = snapshots.ancestors(tip)?;
-            if entry.snapshots.iter().any(|snapshot| {
-                let id = &snapshot.snapshot_id;
-                !landed.contains(id) || prior.contains(id) || !tested_scope.contains(id)
+            let prior = commits.ancestors(base)?;
+            let applied = commits.ancestors(tip)?;
+            if entry.commits.iter().any(|commit| {
+                let id = &commit.commit_id;
+                !applied.contains(id) || prior.contains(id) || !tested_scope.contains(id)
             }) {
                 return Err(format!(
                     "Side receipt {tip} contains ownership outside its selected cutoff"
@@ -337,25 +330,20 @@ fn validate_mixed_sources<A: ReadV0>(
             );
         }
     }
-    let tested_edges = snapshots.introducing_edges(&tested, &side_tips)?;
-    if original != tested && snapshots.introducing_edges(&original, &side_tips)? != tested_edges {
+    let tested_edges = commits.introducing_edges(&tested, &side_tips)?;
+    if original != tested && commits.introducing_edges(&original, &side_tips)? != tested_edges {
         return Err("Tested main replay changed an original secondary merge parent".into());
     }
 
-    let roots = std::iter::once(package.base_snapshot_id.as_str())
-        .chain(std::iter::once(package.revision_snapshot_id.as_str()))
+    let roots = std::iter::once(package.base_commit_id.as_str())
+        .chain(std::iter::once(package.revision_commit_id.as_str()))
         .chain(package.publication_entries().flat_map(|entry| {
             [
-                entry.pre_land_target_snapshot_id.as_str(),
-                entry.landed_snapshot_id.as_str(),
+                entry.pre_finish_target_commit_id.as_str(),
+                entry.result_commit_id.as_str(),
             ]
             .into_iter()
-            .chain(
-                entry
-                    .snapshots
-                    .iter()
-                    .map(|snapshot| snapshot.snapshot_id.as_str()),
-            )
+            .chain(entry.commits.iter().map(|commit| commit.commit_id.as_str()))
             .chain(
                 entry
                     .changes
@@ -363,13 +351,13 @@ fn validate_mixed_sources<A: ReadV0>(
                     .filter_map(|change| change.change["fork_snapshot_id"].as_str()),
             )
         }));
-    let required = snapshots.ancestors_of(roots)?;
-    if snapshots.incoming.keys().any(|id| !required.contains(id)) {
-        return Err("Mixed package includes unrelated Snapshot content".into());
+    let required = commits.ancestors_of(roots)?;
+    if commits.incoming.keys().any(|id| !required.contains(id)) {
+        return Err("Mixed package includes unrelated Commit content".into());
     }
     Ok(())
 }
-fn snapshot_id(read: &impl ReadV0, index: u32) -> Result<String, String> {
+fn commit_id(read: &impl ReadV0, index: u32) -> Result<String, String> {
     let record = ServerBinarySnapshotCodec::<2>::decode_record(
         &read
             .read_record_v0(ServerBinarySnapshotCodec::<2>::record_file(), index)
@@ -377,7 +365,7 @@ fn snapshot_id(read: &impl ReadV0, index: u32) -> Result<String, String> {
     )
     .map_err(|e| e.to_string())?;
     if record.is_tombstone() {
-        return Err("Required parent Snapshot is retired".into());
+        return Err("Required parent Commit is retired".into());
     }
     Ok(server_snapshot_id_from_hash48(record.snapshot_hash48))
 }
@@ -385,12 +373,12 @@ fn json_parents(row: &JsonValue) -> Result<Vec<String>, String> {
     if let Some(parents) = row.get("parent_snapshot_ids") {
         return parents
             .as_array()
-            .ok_or("Snapshot parents must be an array")?
+            .ok_or("Commit parents must be an array")?
             .iter()
             .map(|p| {
                 p.as_str()
                     .map(str::to_string)
-                    .ok_or("Snapshot parent must be text".into())
+                    .ok_or("Commit parent must be text".into())
             })
             .collect();
     }
@@ -401,7 +389,7 @@ fn json_parents(row: &JsonValue) -> Result<Vec<String>, String> {
         .into_iter()
         .collect())
 }
-fn line(
+fn branch(
     read: &impl ReadV0,
     name: &str,
 ) -> Result<
@@ -436,7 +424,7 @@ fn line(
             continue;
         }
         if r.is_tombstone() || found.replace((i, r)).is_some() {
-            return Err(format!("Projected Line {name} is retired or ambiguous"));
+            return Err(format!("Projected Branch {name} is retired or ambiguous"));
         }
     }
     Ok(found)
@@ -480,20 +468,20 @@ where
         prepared: &PreparedWorkflowPackageHistory,
     ) -> Result<PackageConversion, String> {
         let package = &prepared.manifest;
-        if package.base_snapshot_id == package.revision_snapshot_id {
+        if package.base_commit_id == package.revision_commit_id {
             return Err("Final no-op requires exact existing formal readback; new CI cannot publish an existing head".into());
         }
-        let mut snapshots = Snapshots {
+        let mut commits = Commits {
             read,
             incoming: package
                 .content
-                .snapshots
+                .commits
                 .iter()
                 .map(|row| {
                     Ok((
                         row["snapshot_id"]
                             .as_str()
-                            .ok_or("Incoming Snapshot ID missing")?
+                            .ok_or("Incoming Commit ID missing")?
                             .to_string(),
                         row,
                     ))
@@ -504,42 +492,42 @@ where
         };
         let mut errors = prepared.binding_errors.clone();
         let mut selected = BTreeMap::new();
-        // Decode only required source content; unrelated Snapshot records are not loaded.
+        // Decode only required source content; unrelated Commit records are not loaded.
         for entry in package.publication_entries() {
             // Prior-history anchors may be outside the newly replayed scope.
             // Resolve their numeric owners too, without transferring ownership.
             if is_pure_noop(entry) {
-                if let Ok(value) = snapshots.get(&entry.landed_snapshot_id) {
+                if let Ok(value) = commits.get(&entry.result_commit_id) {
                     if let Some(index) = value.index {
-                        selected.insert(index, entry.landed_snapshot_id.clone());
+                        selected.insert(index, entry.result_commit_id.clone());
                     }
                 }
             }
-            for snapshot in &entry.snapshots {
-                match snapshots.get(&snapshot.snapshot_id) {
-                    Ok(value) if value.created_at_s == snapshot.created_at_s => {
+            for commit in &entry.commits {
+                match commits.get(&commit.commit_id) {
+                    Ok(value) if value.created_at_s == commit.created_at_s => {
                         if let Some(index) = value.index {
-                            selected.insert(index, snapshot.snapshot_id.clone());
+                            selected.insert(index, commit.commit_id.clone());
                         }
                     }
                     Ok(_) => errors.push(format!(
-                        "{}: immutable Snapshot time differs",
+                        "{}: immutable Commit time differs",
                         entry.local_task_id
                     )),
                     Err(error) => errors.push(error),
                 }
             }
         }
-        if let Ok(snapshot) = snapshots.get(&package.revision_snapshot_id) {
-            if let Some(index) = snapshot.index {
-                selected.insert(index, package.revision_snapshot_id.clone());
+        if let Ok(commit) = commits.get(&package.revision_commit_id) {
+            if let Some(index) = commit.index {
+                selected.insert(index, package.revision_commit_id.clone());
             }
         }
-        let prior_history = snapshots.ancestors(&package.base_snapshot_id);
+        let prior_history = commits.ancestors(&package.base_commit_id);
         let replay_scope = (|| -> Result<BTreeSet<String>, String> {
             let base = prior_history.as_ref().map_err(Clone::clone)?;
-            let tested = snapshots.ancestors(&package.revision_snapshot_id)?;
-            if !tested.contains(&package.base_snapshot_id) {
+            let tested = commits.ancestors(&package.revision_commit_id)?;
+            if !tested.contains(&package.base_commit_id) {
                 return Err("Tested revision does not descend from package base".into());
             }
             Ok(tested.difference(base).cloned().collect())
@@ -549,13 +537,13 @@ where
         // existing owner in the same pass; publication never relinks it.
         if let Ok(scope) = &replay_scope {
             for id in scope {
-                if let Some(index) = snapshots.get(id)?.index {
+                if let Some(index) = commits.get(id)?.index {
                     selected.insert(index, id.clone());
                 }
             }
         }
         // There is no content-owner secondary index in v0. One required family
-        // traversal resolves all selected owners, rather than a proof per Snapshot.
+        // traversal resolves all selected owners, rather than a proof per Commit.
         let mut owners = BTreeMap::new();
         let mut owner_counts = BTreeMap::<u32, usize>::new();
         for i in 0..read
@@ -586,10 +574,10 @@ where
             };
             if link.link_meta & SNAPSHOT_LINK_TOMBSTONE != 0
                 || owners.insert(id.clone(), owner).is_some()
-                || snapshots.get(id)?.created_at_s != link.created_at_s
+                || commits.get(id)?.created_at_s != link.created_at_s
             {
                 return Err(
-                    "Source numeric Snapshot owner is duplicate, retired or inconsistent".into(),
+                    "Source numeric Commit owner is duplicate, retired or inconsistent".into(),
                 );
             }
         }
@@ -615,21 +603,21 @@ where
             .local_task_id;
         let main_start = prepared.bindings.len() - package.history_entries.len();
         let mixed_main_history = if package.side_history.is_some() {
-            let primary = snapshots
-                .first_parent_interval(&package.base_snapshot_id, &package.revision_snapshot_id)?;
-            let ancestry = snapshots.ancestors(&package.revision_snapshot_id)?;
+            let primary = commits
+                .first_parent_interval(&package.base_commit_id, &package.revision_commit_id)?;
+            let ancestry = commits.ancestors(&package.revision_commit_id)?;
             Some((primary, ancestry))
         } else {
             None
         };
-        let replays_main = package.history_entries[0].pre_land_target_snapshot_id
-            != package.base_snapshot_id
+        let replays_main = package.history_entries[0].pre_finish_target_commit_id
+            != package.base_commit_id
             || package
                 .history_entries
                 .last()
                 .expect("checked history")
-                .landed_snapshot_id
-                != package.revision_snapshot_id;
+                .result_commit_id
+                != package.revision_commit_id;
         for (position, (entry, &binding)) in package
             .publication_entries()
             .zip(&prepared.bindings)
@@ -654,8 +642,8 @@ where
                     .as_deref()
                     .map(|id| self.task_index_for_id(read, id))
                     .transpose()?;
-                for snapshot in &entry.snapshots {
-                    if let Some(owner) = owners.get(&snapshot.snapshot_id) {
+                for commit in &entry.commits {
+                    if let Some(owner) = owners.get(&commit.commit_id) {
                         if entry.expected_remote_task_id.is_none() {
                             return Err("SOURCE_MAPPING_UNAVAILABLE: existing source ownership requires its explicit Remote Task mapping".into());
                         }
@@ -666,15 +654,15 @@ where
                     }
                 }
                 let intermediate_noop = is_pure_noop(entry) && &entry.local_task_id != final_task;
-                snapshots.get(&entry.pre_land_target_snapshot_id)?;
-                let landed = snapshots.get(&entry.landed_snapshot_id)?;
-                if known.is_none() && entry.snapshots.is_empty() && !intermediate_noop {
-                    return Err("Source Task has no Snapshot anchor or exact mapping".into());
+                commits.get(&entry.pre_finish_target_commit_id)?;
+                let applied = commits.get(&entry.result_commit_id)?;
+                if known.is_none() && entry.commits.is_empty() && !intermediate_noop {
+                    return Err("Source Task has no Commit anchor or exact mapping".into());
                 }
                 if intermediate_noop {
-                    let anchor = &entry.landed_snapshot_id;
+                    let anchor = &entry.result_commit_id;
                     if !(chain_anchors.contains(anchor)
-                        || landed.index.is_some()
+                        || applied.index.is_some()
                             && prior_history
                                 .as_ref()
                                 .is_ok_and(|prior| prior.contains(anchor)))
@@ -689,22 +677,22 @@ where
                         return Err("Pure no-op source aliases its anchor author Task".into());
                     }
                 }
-                let rows = entry.snapshots.iter().map(|s| Ok(json!({"snapshot_id":s.snapshot_id,"parent_snapshot_ids":snapshots.get(&s.snapshot_id)?.parents}))).collect::<Result<Vec<_>, String>>()?;
-                crate::foundation::workflow_package::validate_snapshot_order(&rows)?;
-                let original_scope = snapshots.ancestors(&entry.landed_snapshot_id)?;
-                if !original_scope.contains(&entry.pre_land_target_snapshot_id) {
+                let rows = entry.commits.iter().map(|s| Ok(json!({"snapshot_id":s.commit_id,"parent_snapshot_ids":commits.get(&s.commit_id)?.parents}))).collect::<Result<Vec<_>, String>>()?;
+                crate::foundation::workflow_package::validate_commit_order(&rows)?;
+                let original_scope = commits.ancestors(&entry.result_commit_id)?;
+                if !original_scope.contains(&entry.pre_finish_target_commit_id) {
                     return Err("Original receipt endpoints do not form a content chain".into());
                 }
                 if let Some((tested_primary, _)) = main_history {
-                    let prior = snapshots.ancestors(&entry.pre_land_target_snapshot_id)?;
-                    for snapshot in &entry.snapshots {
-                        let id = &snapshot.snapshot_id;
+                    let prior = commits.ancestors(&entry.pre_finish_target_commit_id)?;
+                    for commit in &entry.commits {
+                        let id = &commit.commit_id;
                         let original = original_scope.contains(id) && !prior.contains(id);
                         let replayed = replays_main && tested_primary.contains(id);
                         // The mapped-owner checks below validate the exact stored Task and
                         // optional Change for a detached checkpoint.
                         if !original && !replayed && !owners.contains_key(id) {
-                            return Err(format!("Main source Snapshot {id} is outside its original and tested history"));
+                            return Err(format!("Main source Commit {id} is outside its original and tested history"));
                         }
                     }
                 }
@@ -757,10 +745,10 @@ where
                     )
                     .map_err(|_| "Change payload exceeds u16 byte capacity")?;
                     let source_base = Self::required_text(&change.change, "base_line")?;
-                    projected_package_line(&longest_task, &source_base)?;
-                    let base = projected_package_line(&self.task_id(task_index), &source_base)?;
+                    projected_package_branch(&longest_task, &source_base)?;
+                    let base = projected_package_branch(&self.task_id(task_index), &source_base)?;
                     let fork = Self::required_text(&change.change, "fork_snapshot_id")?;
-                    let fork_snapshot = snapshots.get(&fork)?;
+                    let fork_commit = commits.get(&fork)?;
                     let mut owner = change
                         .expected_remote_change_ref
                         .as_deref()
@@ -768,16 +756,16 @@ where
                         .transpose()?;
                     let mut anchored = false;
                     // Native Local rebase preserves Change provenance and
-                    // its creation fork while moving Snapshot ancestry.
-                    for snapshot in entry
-                        .snapshots
+                    // its creation fork while moving Commit ancestry.
+                    for commit in entry
+                        .commits
                         .iter()
                         .filter(|s| s.local_change_ref.as_deref() == Some(&change.local_change_ref))
                     {
                         anchored = true;
-                        if let Some(actual) = owners.get(&snapshot.snapshot_id) {
+                        if let Some(actual) = owners.get(&commit.commit_id) {
                             if owner.is_some_and(|old| !same_owner(old, *actual)) {
-                                return Err("Source Change exact Snapshot owners conflict".into());
+                                return Err("Source Change exact Commit owners conflict".into());
                             }
                             owner = Some(*actual);
                         }
@@ -799,11 +787,11 @@ where
                         )
                         .map_err(|e| e.to_string())?
                         .to_string();
-                        let projected = line(read, &base)?.ok_or("Mapped Change has no proven projected base; legacy association is unknown")?;
+                        let projected = branch(read, &base)?.ok_or("Mapped Change has no proven projected base; legacy association is unknown")?;
                         if stored_title != title
                             || record.base_line_index_plus1 != projected.0 + 1
                             || Some(record.fork_snapshot_index_plus1)
-                                != fork_snapshot.index.and_then(|i| i.checked_add(1))
+                                != fork_commit.index.and_then(|i| i.checked_add(1))
                         {
                             return Err("Mapped Change immutable title/base/fork differs; legacy association is unknown".into());
                         }
@@ -813,7 +801,7 @@ where
                         proven_lines.insert(base.clone());
                     } else {
                         if !anchored {
-                            return Err("New source Change has no owned Snapshot anchor".into());
+                            return Err("New source Change has no owned Commit anchor".into());
                         }
                         if package.side_history.is_some()
                             && !original_scope.contains(&fork)
@@ -846,24 +834,24 @@ where
                         ))
                     })
                     .collect::<BTreeMap<_, _>>();
-                for snapshot in &entry.snapshots {
-                    let Some(actual) = owners.get(&snapshot.snapshot_id) else {
+                for commit in &entry.commits {
+                    let Some(actual) = owners.get(&commit.commit_id) else {
                         continue;
                     };
-                    let expected_change = snapshot
+                    let expected_change = commit
                         .local_change_ref
                         .as_deref()
                         .map(|reference| {
                             mapped_changes
                                 .get(reference)
                                 .copied()
-                                .ok_or("Stored Snapshot requires its exact mapped Change owner")
+                                .ok_or("Stored Commit requires its exact mapped Change owner")
                         })
                         .transpose()?;
                     if actual.task_index != task_index
                         || actual.change.map(|(index, _)| index) != expected_change
                     {
-                        return Err("Stored Snapshot exact Task/Change owner differs".into());
+                        return Err("Stored Commit exact Task/Change owner differs".into());
                     }
                 }
                 let new_changes = changes.iter().filter(|c| c.existing.is_none()).count();
@@ -871,9 +859,11 @@ where
                     return Err("Terminal Remote Task cannot accept new Changes".into());
                 }
                 for change in &changes {
-                    if line(read, &change.base)?.is_some() && !proven_lines.contains(&change.base) {
+                    if branch(read, &change.base)?.is_some() && !proven_lines.contains(&change.base)
+                    {
                         return Err(
-                            "Projected Line name collision lacks exact mapped Change proof".into(),
+                            "Projected Branch name collision lacks exact mapped Change proof"
+                                .into(),
                         );
                     }
                 }
@@ -899,13 +889,13 @@ where
                     return Err("Patchset64/Task capacity exhausted".into());
                 }
                 let new_links = entry
-                    .snapshots
+                    .commits
                     .iter()
-                    .filter(|s| !owners.contains_key(&s.snapshot_id))
+                    .filter(|s| !owners.contains_key(&s.commit_id))
                     .count();
                 if terminal && new_links != 0 {
                     return Err(
-                        "A terminal published source cannot acquire new Snapshot ownership".into(),
+                        "A terminal published source cannot acquire new Commit ownership".into(),
                     );
                 }
                 let allocated_links = known
@@ -918,18 +908,18 @@ where
                 if allocated_links.max(*owner_counts.get(&task_index).unwrap_or(&0)) + new_links
                     > 256
                 {
-                    return Err("Snapshot-owner256/Task capacity exhausted".into());
+                    return Err("Commit-owner256/Task capacity exhausted".into());
                 }
                 if final_entry {
-                    let lands = known
+                    let finishes = known
                         .map(|t| {
                             self.task_inventory(read, "task_land_index.bin", t)
                                 .map(|r| usize::from(r.count))
                         })
                         .transpose()?
                         .unwrap_or(0);
-                    if lands >= 64 {
-                        return Err("Land64/Task capacity exhausted".into());
+                    if finishes >= 64 {
+                        return Err("Finish64/Task capacity exhausted".into());
                     }
                     let attests = known
                         .map(|t| {
@@ -945,14 +935,14 @@ where
                         return Err("Attestation64/Task capacity exhausted".into());
                     }
                     if !entry
-                        .snapshots
+                        .commits
                         .iter()
-                        .any(|s| s.snapshot_id == package.revision_snapshot_id)
+                        .any(|s| s.commit_id == package.revision_commit_id)
                         && owners
-                            .get(&package.revision_snapshot_id)
+                            .get(&package.revision_commit_id)
                             .is_none_or(|o| o.task_index != task_index)
                     {
-                        return Err("Final aggregate Snapshot has no exact final source Task ownership; no-op form is unsupported".into());
+                        return Err("Final aggregate Commit has no exact final source Task ownership; no-op form is unsupported".into());
                     }
                 }
                 Ok(ResolvedEntry {
@@ -964,14 +954,14 @@ where
             match result {
                 Ok(resolved) => {
                     if entry
-                        .snapshots
+                        .commits
                         .iter()
-                        .any(|s| s.snapshot_id == entry.landed_snapshot_id)
+                        .any(|s| s.commit_id == entry.result_commit_id)
                         || owners
-                            .get(&entry.landed_snapshot_id)
+                            .get(&entry.result_commit_id)
                             .is_some_and(|owner| owner.task_index == resolved.task_index)
                     {
-                        chain_anchors.insert(entry.landed_snapshot_id.clone());
+                        chain_anchors.insert(entry.result_commit_id.clone());
                     }
                     entries.push(resolved);
                 }
@@ -982,26 +972,26 @@ where
         // and existing dependency ownership are separate from receipt reuse.
         let replay = (|| -> Result<(), String> {
             let scope = replay_scope.as_ref().map_err(Clone::clone)?;
-            validate_mixed_sources(package, &mut snapshots, scope)?;
+            validate_mixed_sources(package, &mut commits, scope)?;
             let source = package
                 .publication_entries()
-                .flat_map(|e| e.snapshots.iter().map(|s| s.snapshot_id.as_str()))
+                .flat_map(|e| e.commits.iter().map(|s| s.commit_id.as_str()))
                 .collect::<BTreeSet<_>>();
             for id in scope {
                 if !source.contains(id.as_str()) && !owners.contains_key(id) {
-                    return Err(format!("UNMAPPED_INTEGRATION_SOURCE: Snapshot {id} has no explicit package source or existing Remote owner; publish its original target history before integration"));
+                    return Err(format!("UNMAPPED_INTEGRATION_SOURCE: Commit {id} has no explicit package source or existing Remote owner; publish its original target history before integration"));
                 }
             }
-            let target =
-                line(read, package.target_line.trim())?.ok_or("Package target Line is missing")?;
+            let target = branch(read, package.target_branch.trim())?
+                .ok_or("Package target Branch is missing")?;
             if target.1.is_archived()
                 || target
                     .1
                     .head_snapshot_index()
-                    .map(|i| snapshot_id(read, i))
+                    .map(|i| commit_id(read, i))
                     .transpose()?
                     .as_deref()
-                    != Some(&package.base_snapshot_id)
+                    != Some(&package.base_commit_id)
             {
                 return Err(
                     "STALE_TARGET_LINE: tested package base moved or target archived".into(),
@@ -1019,8 +1009,8 @@ where
             .count();
         let new_links = package
             .publication_entries()
-            .flat_map(|entry| &entry.snapshots)
-            .filter(|snapshot| !owners.contains_key(&snapshot.snapshot_id))
+            .flat_map(|entry| &entry.commits)
+            .filter(|commit| !owners.contains_key(&commit.commit_id))
             .count();
         let new_lines = entries
             .iter()
@@ -1030,19 +1020,19 @@ where
             .collect::<BTreeSet<_>>()
             .into_iter()
             .try_fold(0u32, |count, name| {
-                Ok::<_, String>(count + u32::from(line(read, name)?.is_none()))
+                Ok::<_, String>(count + u32::from(branch(read, name)?.is_none()))
             })?;
         for (file, added, name) in [
             (WorkflowBinaryV0Codec::change_file(), new_changes, "Change"),
             (
                 WorkflowBinaryV0Codec::snapshot_link_file(),
                 new_links,
-                "Snapshot owner",
+                "Commit owner",
             ),
             (
                 ServerBinaryLineCodec::<1>::record_file(),
                 new_lines as usize,
-                "Line",
+                "Branch",
             ),
         ] {
             if read

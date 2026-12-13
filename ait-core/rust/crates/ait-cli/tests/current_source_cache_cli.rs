@@ -223,14 +223,8 @@ fn current_source_cache_contract_runs_without_repo_and_isolates_fingerprints() {
     assert_eq!(base["core_source_fingerprint"], "core-a");
     assert_eq!(base["worker_id"], "shared");
     assert_ne!(base["build_key"], changed["build_key"]);
-    assert!(base["cache_root"]
-        .as_str()
-        .unwrap()
-        .starts_with(namespace_root.to_str().unwrap()));
-    assert!(base["target_dir"]
-        .as_str()
-        .unwrap()
-        .ends_with("/cargo-target"));
+    assert!(Path::new(base["cache_root"].as_str().unwrap()).starts_with(&namespace_root));
+    assert!(Path::new(base["target_dir"].as_str().unwrap()).ends_with("cargo-target"));
 }
 
 #[test]
@@ -329,6 +323,22 @@ fn current_source_cache_lifecycle_commands_activate_release_and_prune() {
         &format!(
             "{{\"state\":\"ready\",\"build_key\":\"{stale_build_key}\",\"last_used_at\":1,\"size_bytes\":13}}\n"
         ),
+    );
+
+    // Keep the exited child's handle open while the CLI distinguishes its
+    // stale lease from the live parent lease on Windows.
+    let mut former_owner = cargo_bin()
+        .current_dir(temp.path())
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    assert!(former_owner.wait().unwrap().success());
+    let former_pid = former_owner.id();
+    let stale_leases = Path::new(stale["leases_dir"].as_str().unwrap());
+    write_file(
+        &stale_leases.join(format!("{former_pid}-shared.json")),
+        &format!(r#"{{"pid":{former_pid},"worker_id":"shared","build_key":"{stale_build_key}"}}"#),
     );
 
     let owner_pid = std::process::id().to_string();

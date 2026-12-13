@@ -241,20 +241,20 @@ pub(in crate::primitives) fn worktree_retarget_summary_with_authority(
     authoritative_target_base_snapshot_id: Option<&str>,
 ) -> Result<JsonMap<String, JsonValue>, String> {
     let snapshot_store = snapshot_store(repo)?;
-    let mut distance_cache = SnapshotAncestorDistanceCache::default();
+    let mut distance_cache = CommitAncestorDistanceCache::default();
     let mut snapshot_distance = |ancestor_snapshot_id: Option<&str>, snapshot_id: Option<&str>| {
-        snapshot_distance_if_ancestor_with_snapshot_store_and_cache(
+        commit_distance_if_ancestor_with_commit_store_and_cache(
             &snapshot_store,
             ancestor_snapshot_id,
             snapshot_id,
             &mut distance_cache,
         )
     };
-    let target_base_line = effective_worktree_target_base_line(metadata, authoritative_change);
+    let target_base_line = effective_worktree_target_base_branch(metadata, authoritative_change);
     let target_base_snapshot_id = match normalized_text(authoritative_target_base_snapshot_id) {
         Some(snapshot_id) => Some(snapshot_id),
         None => match target_base_line.as_deref() {
-            Some(line_name) => local_line_head_snapshot_id(repo, line_name)?,
+            Some(line_name) => local_branch_head_commit_id(repo, line_name)?,
             None => None,
         },
     };
@@ -284,11 +284,8 @@ pub(in crate::primitives) fn worktree_retarget_summary_with_authority(
     }
     if fork_snapshot_id.is_none() {
         if let Some(head_snapshot_id) = normalized_text(head_snapshot_id) {
-            fork_snapshot_id = latest_common_snapshot(
-                repo,
-                &head_snapshot_id,
-                target_base_snapshot_id.as_deref(),
-            )?;
+            fork_snapshot_id =
+                latest_common_commit(repo, &head_snapshot_id, target_base_snapshot_id.as_deref())?;
         }
     }
     let needs_retarget = target_base_line.is_some()
@@ -457,7 +454,7 @@ fn worktree_summary_from_metadata_with_retarget(
         let verified_status = (|| -> Result<(String, Option<String>, JsonValue), String> {
             let verified_current_line = worktree_repo.current_line_name()?;
             let verified_head_snapshot =
-                local_line_head_snapshot_id(worktree_repo, verified_current_line.as_str())?;
+                local_branch_head_commit_id(worktree_repo, verified_current_line.as_str())?;
             let status = if persist_status_cache {
                 workspace_delta_payload(worktree_repo, verified_head_snapshot.as_deref(), None)?
             } else {
@@ -482,14 +479,14 @@ fn worktree_summary_from_metadata_with_retarget(
                 status_checked_at = Some(system_event_timestamp());
                 clean = status.get("clean").and_then(JsonValue::as_bool);
                 changed_count = status.get("changed_count").and_then(JsonValue::as_i64);
-                modified_paths = json_string_list(status.get("modified_paths"));
-                missing_paths = json_string_list(status.get("missing_paths"));
-                untracked_paths = json_string_list(status.get("untracked_paths"));
+                modified_paths = json_path_list(status.get("modified_paths"));
+                missing_paths = json_path_list(status.get("missing_paths"));
+                untracked_paths = json_path_list(status.get("untracked_paths"));
             }
             Err(_) => {
                 if head_snapshot_id.is_none() {
                     if let Some(line_name) = current_line_name.as_deref() {
-                        head_snapshot_id = local_line_head_snapshot_id(repo, line_name)?;
+                        head_snapshot_id = local_branch_head_commit_id(repo, line_name)?;
                     }
                 }
                 if let Some((
@@ -534,7 +531,7 @@ fn worktree_summary_from_metadata_with_retarget(
             .and_then(|value| normalized_text(Some(value)))
             .or(current_line_name);
         if let Some(line_name) = current_line_name.as_deref() {
-            head_snapshot_id = local_line_head_snapshot_id(repo, line_name)?;
+            head_snapshot_id = local_branch_head_commit_id(repo, line_name)?;
         }
         if let Some((
             cached_workspace_status,
@@ -570,7 +567,7 @@ fn worktree_summary_from_metadata_with_retarget(
     } else if worktree_path.as_ref().is_some_and(|path| path.is_dir()) {
         status_label = "detached".to_string();
     } else if let Some(line_name) = current_line_name.as_deref() {
-        head_snapshot_id = local_line_head_snapshot_id(repo, line_name)?;
+        head_snapshot_id = local_branch_head_commit_id(repo, line_name)?;
     }
 
     let is_current = worktree_path.as_ref().is_some_and(|path| {

@@ -30,7 +30,7 @@ impl HttpWorkflowCloseoutRemote {
             )
         })?;
         let task = self.manager.get_task(&task_id, repo_name)?;
-        crate::land_json::LandJson::stateless()
+        crate::finish_json::FinishJson::stateless()
             .task_successful_receipt(
                 &task,
                 &task_id,

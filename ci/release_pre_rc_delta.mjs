@@ -4,7 +4,8 @@ import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { CLI_INVENTORY_PATHS, CLI_INVENTORY_VERSION_MARKER, CORE_CLI_CONFORMANCE_PATH, cliInventoryText, projectCoreCliInventoryVersion,
   projectCoreCliConformanceVersion } from "./release_native_workflow.mjs";
-import { isBomCutoverVersion, isCmtCommitId, nativeCommitId } from "./release_runner_dependency.mjs";
+import { isBomCutoverVersion, isCmtCommitId, nativeCommitId, runnerCoreLayout,
+  verifyRunnerCoreLayoutChange, withRunnerSourceAtGit } from "./release_runner_dependency.mjs";
 
 function fail(message) {
   process.stderr.write(`${message}\n`);
@@ -482,11 +483,34 @@ const structuralAuthorityPaths = new Set([
   "ait-core/ait-release-family.json",
   "ait-core/ci/release_repository_authorities.json",
 ]);
-const changed = git(["diff", "--name-only", "-z", qualifiedCommit, releaseCommit], null)
+const changed = git(["diff", "--no-renames", "--name-only", "-z", qualifiedCommit, releaseCommit], null)
   .toString("utf8")
   .split("\0")
   .filter(Boolean);
 if (changed.length === 0) fail("release delta is empty");
+
+let runnerLayoutChange;
+const runnerLayoutPaths = new Set();
+if (runnerCoreLayout(qualifiedMapping) !== runnerCoreLayout(releaseMapping)) {
+  try {
+    if (runnerCoreLayout(qualifiedMapping) !== "retained" || runnerCoreLayout(releaseMapping) !== "shared") {
+      fail("release delta may only resolve an overlaid qualification Runner to shared Core");
+    }
+    runnerLayoutChange = withRunnerSourceAtGit(repository, qualifiedCommit, (prior, priorMode) =>
+      withRunnerSourceAtGit(repository, releaseCommit, (current, currentMode) =>
+        verifyRunnerCoreLayoutChange(prior, current, qualifiedMapping, releaseMapping, priorMode, currentMode)));
+    for (const relative of [...runnerLayoutChange.removed, ...runnerLayoutChange.added]) {
+      runnerLayoutPaths.add(relative);
+    }
+    const rewritesCargoPath = runnerLayoutChange.beforePath !== runnerLayoutChange.afterPath;
+    if (!runnerLayoutChange.sameReceipt || ![...runnerLayoutPaths].every(relative => changed.includes(relative)) ||
+        (rewritesCargoPath && !changed.includes("ait-runner/Cargo.toml"))) {
+      fail("release delta does not preserve the Runner Core receipt or complete the declared layout change");
+    }
+  } catch (error) {
+    fail(error.message);
+  }
+}
 
 const cliVersionAssets = new Map(Object.entries(CLI_INVENTORY_PATHS).map(([component, relative]) =>
   [`ait-${component}/${relative}`, {
@@ -546,7 +570,9 @@ for (const [relative, { repo, compressed, project, name }] of cliVersionAssets) 
 
 const normalizedPaths = [];
 for (const relativePath of changed) {
-  if (relativePath.startsWith("ait-runner/.ait-external/ait-core/")) {
+  if (runnerLayoutPaths.has(relativePath)) continue;
+  if (relativePath === "ait-runner/source-cache.evidence.json" ||
+      relativePath.startsWith("ait-runner/.ait-external/ait-core/")) {
     fail(`release version-only delta changes immutable Runner Core source: ${relativePath}`);
   }
   if (structuralAuthorityPaths.has(relativePath)) continue;
@@ -575,7 +601,13 @@ for (const relativePath of changed) {
   // deliberately avoided because engine code-size limits reject patterns
   // built from large lockfiles.
   const qualifiedText = before.toString("utf8");
-  const releaseText = after.toString("utf8");
+  let releaseText = after.toString("utf8");
+  if (relativePath === "ait-runner/Cargo.toml" && runnerLayoutChange?.beforePath !== runnerLayoutChange?.afterPath) {
+    const { beforePath, afterPath } = runnerLayoutChange;
+    const selectedPath = `path = "${afterPath}"`;
+    if (releaseText.split(selectedPath).length !== 2) fail("release delta has an ambiguous Runner Cargo path rewrite");
+    releaseText = releaseText.replace(selectedPath, `path = "${beforePath}"`);
+  }
   const orderedTransitions = [...tokenTransitions].sort(
     (a, b) => b.qualified.length - a.qualified.length,
   );

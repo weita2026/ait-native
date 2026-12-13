@@ -14,7 +14,7 @@ use crate::foundation::server_plan_binary_db::{
 };
 use crate::foundation::server_workflow_store::{
     patchset_ci_trigger_requests_new_run, ServerWorkflowAttestationStore,
-    ServerWorkflowChangeStore, ServerWorkflowLandStore, ServerWorkflowPatchsetStore,
+    ServerWorkflowChangeStore, ServerWorkflowFinishStore, ServerWorkflowPatchsetStore,
     ServerWorkflowPolicyStore, ServerWorkflowReviewStore, ServerWorkflowStore,
     ServerWorkflowTaskStore,
 };
@@ -49,20 +49,20 @@ mod actors;
 #[path = "store/history_promotion.rs"]
 mod history_promotion;
 pub use actors::UserActorIdentity;
+#[path = "store/commit_capture.rs"]
+mod commit_capture;
 #[path = "store/ownership.rs"]
 mod ownership;
 #[path = "store/package_evidence.rs"]
 mod package_evidence;
 #[path = "store/patch_review.rs"]
 mod patch_review;
-#[path = "store/policy_land.rs"]
-mod policy_land;
-#[path = "store/snapshot_capture.rs"]
-mod snapshot_capture;
+#[path = "store/policy_finish.rs"]
+mod policy_finish;
 #[path = "store/task_change.rs"]
 mod task_change;
-#[path = "store/task_land.rs"]
-mod task_land;
+#[path = "store/task_finish.rs"]
+mod task_finish;
 
 use ownership::WorkflowOwner;
 
@@ -196,7 +196,7 @@ where
         format!("{patchset_id}/K-{:02}", ordinal + 1)
     }
 
-    fn land_id(&self, change_ref: &str, ordinal: u8) -> String {
+    fn finish_id(&self, change_ref: &str, ordinal: u8) -> String {
         format!("{change_ref}/L-{:02}", ordinal + 1)
     }
 
@@ -529,7 +529,7 @@ where
             .map(|(_, patchset)| self.patchset_public_id(patchset));
         let successful_land = self
             .task_successful_receipt(read, task_index)?
-            .map(|(index, _)| self.land_at(read, index))
+            .map(|(index, _)| self.finish_at(read, index))
             .transpose()?;
         Ok(json!({
             "task_id": self.task_id(task_index),
@@ -769,7 +769,7 @@ where
         found.ok_or_else(|| format!("Unknown Patchset {patchset_id}"))
     }
 
-    fn content_line_name<A: ReadV0>(
+    fn content_branch_name<A: ReadV0>(
         &self,
         read: &A,
         record: &crate::foundation::server_content_binary_db::ServerBinaryLineRecord,
@@ -780,11 +780,11 @@ where
                 record.line_name_offset,
                 u32::from(record.line_name_len),
             )
-            .map_err(|error| Self::error("Line name read", error))?;
-        String::from_utf8(raw).map_err(|error| format!("Line name is not UTF-8: {error}"))
+            .map_err(|error| Self::error("Branch name read", error))?;
+        String::from_utf8(raw).map_err(|error| format!("Branch name is not UTF-8: {error}"))
     }
 
-    fn content_snapshot_id<A: ReadV0>(
+    fn content_commit_id<A: ReadV0>(
         &self,
         read: &A,
         snapshot_index: u32,
@@ -794,11 +794,11 @@ where
                 ServerBinarySnapshotCodec::<2>::record_file(),
                 snapshot_index,
             )
-            .map_err(|error| Self::error("Snapshot read", error))?;
+            .map_err(|error| Self::error("Commit read", error))?;
         let record = ServerBinarySnapshotCodec::<2>::decode_record(&raw)
-            .map_err(|error| Self::error("Snapshot decode", error))?;
+            .map_err(|error| Self::error("Commit decode", error))?;
         if record.is_tombstone() {
-            return Err(format!("Snapshot index {snapshot_index} is tombstoned"));
+            return Err(format!("Commit index {snapshot_index} is tombstoned"));
         }
         Ok(server_snapshot_id_from_hash48(record.snapshot_hash48))
     }
@@ -833,19 +833,19 @@ where
                 crate::foundation::server_content_binary_db::ServerBinaryLineCodec::<1>::record_file(),
                 record.base_line_index_plus1 - 1,
             )
-            .map_err(|error| Self::error("Change base Line read", error))?;
+            .map_err(|error| Self::error("Change base Branch read", error))?;
         let line_record =
             crate::foundation::server_content_binary_db::ServerBinaryLineCodec::<1>::decode_record(
                 &line_record,
             )
-            .map_err(|error| Self::error("Change base Line decode", error))?;
-        let base_line = self.content_line_name(read, &line_record)?;
-        let fork_snapshot_id = record
+            .map_err(|error| Self::error("Change base Branch decode", error))?;
+        let base_branch = self.content_branch_name(read, &line_record)?;
+        let fork_commit_id = record
             .fork_snapshot_index_plus1
             .checked_sub(1)
             .map(|snapshot_index| {
-                self.content_snapshot_id(read, snapshot_index)
-                    .map_err(|error| format!("Change fork Snapshot read failed: {error}"))
+                self.content_commit_id(read, snapshot_index)
+                    .map_err(|error| format!("Change fork Commit read failed: {error}"))
             })
             .transpose()?;
         let (current_patchset_id, current_patchset_number) =
@@ -853,27 +853,27 @@ where
         let current_patchset_number = current_patchset_number.unwrap_or(0);
         let latest_success = match precomputed_latest_success {
             Some(latest_success) => latest_success,
-            None => self.latest_succeeded_land(read, index)?,
+            None => self.latest_succeeded_finish(read, index)?,
         };
-        let (target_line, landed_at, landed_snapshot_id) = match latest_success {
-            Some((_land_index, land)) => {
+        let (target_branch, landed_at, result_commit_id) = match latest_success {
+            Some((_land_index, finish)) => {
                 let line_raw_record = read.read_record_v0(
                     crate::foundation::server_content_binary_db::ServerBinaryLineCodec::<1>::record_file(),
-                    land.target_line_index_plus1 - 1,
-                ).map_err(|error| Self::error("Land target Line read", error))?;
+                    finish.target_line_index_plus1 - 1,
+                ).map_err(|error| Self::error("Finish target Branch read", error))?;
                 let line_record = crate::foundation::server_content_binary_db::ServerBinaryLineCodec::<1>::decode_record(&line_raw_record)
-                    .map_err(|error| Self::error("Land target Line decode", error))?;
-                let landed_snapshot_index = land
+                    .map_err(|error| Self::error("Finish target Branch decode", error))?;
+                let landed_snapshot_index = finish
                     .landed_snapshot_index_plus1
                     .checked_sub(1)
                     .ok_or_else(|| {
-                        "Binary DB v0 successful Land is missing its landed Snapshot reference"
+                        "Binary DB v0 successful Finish is missing its landed Commit reference"
                             .to_string()
                     })?;
                 (
-                    json!(self.content_line_name(read, &line_record)?),
-                    Self::timestamp(land.updated_at_s)?,
-                    json!(self.content_snapshot_id(read, landed_snapshot_index)?),
+                    json!(self.content_branch_name(read, &line_record)?),
+                    Self::timestamp(finish.updated_at_s)?,
+                    json!(self.content_commit_id(read, landed_snapshot_index)?),
                 )
             }
             None => (JsonValue::Null, JsonValue::Null, JsonValue::Null),
@@ -904,14 +904,14 @@ where
             "repo_id": self.db.repo_id().as_str(),
             "task_id": self.task_id(record.task_index),
             "title": title,
-            "base_line": base_line,
-            "fork_snapshot_id": fork_snapshot_id,
-            "forked_from_line": base_line,
+            "base_line": base_branch,
+            "fork_snapshot_id": fork_commit_id,
+            "forked_from_line": base_branch,
             "status": status,
             "current_patchset_number": current_patchset_number,
             "current_patchset_id": current_patchset_id,
-            "target_line": target_line,
-            "landed_snapshot_id": landed_snapshot_id,
+            "target_line": target_branch,
+            "landed_snapshot_id": result_commit_id,
             "created_at": Self::timestamp(record.created_at_s)?,
             "updated_at": Self::timestamp(record.updated_at_s)?,
             "landed_at": landed_at,
@@ -972,12 +972,12 @@ where
                 .map_err(|error| Self::error("Patchset summary decode", error))?;
         let (source_kind, governance_authority) =
             history_promotion::patchset_governance_projection(summary);
-        let base_snapshot_id = self
-            .content_snapshot_id(read, record.base_snapshot_index)
-            .map_err(|error| format!("Patchset base Snapshot read failed: {error}"))?;
-        let revision_snapshot_id = self
-            .content_snapshot_id(read, record.revision_snapshot_index)
-            .map_err(|error| format!("Patchset revision Snapshot read failed: {error}"))?;
+        let base_commit_id = self
+            .content_commit_id(read, record.base_snapshot_index)
+            .map_err(|error| format!("Patchset base Commit read failed: {error}"))?;
+        let revision_commit_id = self
+            .content_commit_id(read, record.revision_snapshot_index)
+            .map_err(|error| format!("Patchset revision Commit read failed: {error}"))?;
         let author_mode = match (record.patchset_meta & PATCHSET_AUTHOR_MODE_MASK) >> 2 {
             0 => "human_only",
             1 => "human_with_ai_assist",
@@ -1017,8 +1017,8 @@ where
             "change_id": owner.change.map(|(_, change)| format!("C-{:02}", change.change_ordinal + 1)),
             "change_ref": change_ref,
             "patchset_number": u64::from(record.patch_ordinal) + 1,
-            "base_snapshot_id": base_snapshot_id,
-            "revision_snapshot_id": revision_snapshot_id,
+            "base_snapshot_id": base_commit_id,
+            "revision_snapshot_id": revision_commit_id,
             "summary": crate::foundation::patchset_summary::patchset_summary_description(summary),
             "source_kind": source_kind,
             "governance_authority": governance_authority,
@@ -1051,9 +1051,9 @@ where
         base_snapshot_index: u32,
         revision_snapshot_index: u32,
     ) -> Result<JsonValue, String> {
-        let base = self.snapshot_file_map(read, base_snapshot_index)?;
-        let revision = self.snapshot_file_map(read, revision_snapshot_index)?;
-        Self::diff_stats_from_snapshot_maps(&base, &revision)
+        let base = self.commit_file_map(read, base_snapshot_index)?;
+        let revision = self.commit_file_map(read, revision_snapshot_index)?;
+        Self::diff_stats_from_commit_maps(&base, &revision)
     }
 
     fn patchset_diff_stats_in_write<F>(
@@ -1065,12 +1065,12 @@ where
     where
         F: BinaryDbFsyncPolicy,
     {
-        let base = self.snapshot_file_map_in_write(write, base_snapshot_index)?;
-        let revision = self.snapshot_file_map_in_write(write, revision_snapshot_index)?;
-        Self::diff_stats_from_snapshot_maps(&base, &revision)
+        let base = self.commit_file_map_in_write(write, base_snapshot_index)?;
+        let revision = self.commit_file_map_in_write(write, revision_snapshot_index)?;
+        Self::diff_stats_from_commit_maps(&base, &revision)
     }
 
-    fn diff_stats_from_snapshot_maps(
+    fn diff_stats_from_commit_maps(
         base: &BTreeMap<String, ServerBinarySnapshotFileIdentity>,
         revision: &BTreeMap<String, ServerBinarySnapshotFileIdentity>,
     ) -> Result<JsonValue, String> {
@@ -1102,7 +1102,7 @@ where
         }))
     }
 
-    fn snapshot_file_map_in_write<F>(
+    fn commit_file_map_in_write<F>(
         &self,
         write: &BinaryDbWriteTxn<'_, D, F>,
         snapshot_index: u32,
@@ -1116,20 +1116,20 @@ where
                     ServerBinarySnapshotCodec::<2>::record_file(),
                     snapshot_index,
                 )
-                .map_err(|error| Self::error("Patchset Snapshot read", error))?,
+                .map_err(|error| Self::error("Patchset Commit read", error))?,
         )
-        .map_err(|error| Self::error("Patchset Snapshot decode", error))?;
+        .map_err(|error| Self::error("Patchset Commit decode", error))?;
         if record.is_tombstone() {
             return Err(format!(
-                "Binary DB v0 Patchset references tombstoned Snapshot {snapshot_index}"
+                "Binary DB v0 Patchset references tombstoned Commit {snapshot_index}"
             ));
         }
         ServerBinaryRepositoryContentStore::new(self.db.clone())
             .snapshot_file_map_in_write(write, &record)
-            .map_err(|error| Self::error("Patchset Snapshot Tree comparison", error))
+            .map_err(|error| Self::error("Patchset Commit Tree comparison", error))
     }
 
-    fn snapshot_file_map(
+    fn commit_file_map(
         &self,
         read: &BinaryDbReadTxn<'_, D>,
         snapshot_index: u32,
@@ -1140,17 +1140,17 @@ where
                     ServerBinarySnapshotCodec::<2>::record_file(),
                     snapshot_index,
                 )
-                .map_err(|error| Self::error("Patchset Snapshot read", error))?,
+                .map_err(|error| Self::error("Patchset Commit read", error))?,
         )
-        .map_err(|error| Self::error("Patchset Snapshot decode", error))?;
+        .map_err(|error| Self::error("Patchset Commit decode", error))?;
         if record.is_tombstone() {
             return Err(format!(
-                "Binary DB v0 Patchset references tombstoned Snapshot {snapshot_index}"
+                "Binary DB v0 Patchset references tombstoned Commit {snapshot_index}"
             ));
         }
         ServerBinaryRepositoryContentStore::new(self.db.clone())
             .snapshot_file_map_with_read(read, &record)
-            .map_err(|error| Self::error("Patchset Snapshot Tree comparison", error))
+            .map_err(|error| Self::error("Patchset Commit Tree comparison", error))
     }
 
     fn queue_patchset_at(
@@ -1176,14 +1176,14 @@ where
         .map_err(|e| e.to_string())?;
         let (source_kind, governance_authority) =
             history_promotion::patchset_governance_projection(summary);
-        let snapshots =
+        let commits =
             ServerBinaryDbSnapshotStore::<D, SERVER_CONTENT_BINARY_LAYOUT_ID>::new(self.db.clone());
-        let base_snapshot_id = snapshots
+        let base_commit_id = commits
             .snapshot_id_at(read, record.base_snapshot_index)
-            .map_err(|error| Self::error("queue Patchset base Snapshot read", error))?;
-        let revision_snapshot_id = snapshots
+            .map_err(|error| Self::error("queue Patchset base Commit read", error))?;
+        let revision_commit_id = commits
             .snapshot_id_at(read, record.revision_snapshot_index)
-            .map_err(|error| Self::error("queue Patchset revision Snapshot read", error))?;
+            .map_err(|error| Self::error("queue Patchset revision Commit read", error))?;
         let change_ref = owner
             .change
             .map(|(_, change)| self.change_ref(owner.task_index, change.change_ordinal));
@@ -1204,8 +1204,8 @@ where
         "lint_status":ci_status_name(record.ci_status(CI_STATUS_LINT_SHIFT)),
         "selected_suite_count":record.ci_selected_suite_count,"suite_result_count":record.ci_suite_result_count,
         "blocking_failure_count":record.ci_blocking_failure_count},
-                "base_snapshot_id": base_snapshot_id,
-                "revision_snapshot_id": revision_snapshot_id,
+                "base_snapshot_id": base_commit_id,
+                "revision_snapshot_id": revision_commit_id,
                 "created_at": Self::timestamp(record.created_at_s)?,
             }))
     }
@@ -1227,7 +1227,7 @@ where
         .map_err(|error| Self::error("owner ordinal index decode", error))
     }
 
-    fn latest_succeeded_land<A: ReadV0>(
+    fn latest_succeeded_finish<A: ReadV0>(
         &self,
         read: &A,
         change_index: u32,
@@ -1240,22 +1240,22 @@ where
             .filter(|(_, receipt)| receipt.change_ordinal_plus1 == change.change_ordinal + 1))
     }
 
-    pub(super) fn latest_succeeded_lands_from_records(
+    pub(super) fn latest_succeeded_finishes_from_records(
         &self,
         records: &[Vec<u8>],
     ) -> Result<BTreeMap<u32, (u32, V0LandRecord)>, String> {
         let mut latest = BTreeMap::new();
         for (index, raw) in records.iter().enumerate() {
-            let land = WorkflowBinaryV0Codec::decode_land(raw)
-                .map_err(|error| Self::error("queue Land decode", error))?;
-            if land.land_meta & LAND_TOMBSTONE != 0
-                || land.land_meta & LAND_STATUS_MASK != LAND_STATUS_SUCCEEDED
+            let finish = WorkflowBinaryV0Codec::decode_land(raw)
+                .map_err(|error| Self::error("queue Finish decode", error))?;
+            if finish.land_meta & LAND_TOMBSTONE != 0
+                || finish.land_meta & LAND_STATUS_MASK != LAND_STATUS_SUCCEEDED
             {
                 continue;
             }
             let index = u32::try_from(index)
-                .map_err(|_| "Binary DB v0 queue Land index exceeds u32".to_string())?;
-            if latest.insert(land.task_index, (index, land)).is_some() {
+                .map_err(|_| "Binary DB v0 queue Finish index exceeds u32".to_string())?;
+            if latest.insert(finish.task_index, (index, finish)).is_some() {
                 return Err(
                     "Task has multiple successful receipts; historical disposition required"
                         .to_string(),
@@ -1265,7 +1265,7 @@ where
         Ok(latest)
     }
 
-    fn latest_succeeded_lands(
+    fn latest_succeeded_finishes(
         &self,
         read: &BinaryDbReadTxn<'_, D>,
         trace_name: &'static str,
@@ -1277,11 +1277,11 @@ where
         let file = WorkflowBinaryV0Codec::land_file();
         let count = read
             .record_count(file.clone())
-            .map_err(|error| Self::error("queue Land count", error))?;
+            .map_err(|error| Self::error("queue Finish count", error))?;
         let records = read
             .read_records(file, 0, count)
-            .map_err(|error| Self::error("queue Land range read", error))?;
-        self.latest_succeeded_lands_from_records(&records)
+            .map_err(|error| Self::error("queue Finish range read", error))?;
+        self.latest_succeeded_finishes_from_records(&records)
     }
 
     fn latest_policy_decision<A: ReadV0>(
@@ -1435,9 +1435,9 @@ where
         let change_count = read
             .record_count(WorkflowBinaryV0Codec::change_file())
             .map_err(|error| Self::error("queue Change count", error))?;
-        let latest_succeeded_lands = self.latest_succeeded_lands(
+        let latest_succeeded_finishes = self.latest_succeeded_finishes(
             &read,
-            "ait.server.queue_projection.workflow_v0_latest_succeeded_lands",
+            "ait.server.queue_projection.workflow_v0_latest_succeeded_finishes",
         )?;
         let mut changes = Vec::new();
         for index in 0..change_count {
@@ -1450,11 +1450,11 @@ where
                         &read,
                         index,
                         Some(
-                            latest_succeeded_lands
+                            latest_succeeded_finishes
                                 .get(&record.task_index)
                                 .copied()
-                                .filter(|(_, land)| {
-                                    land.change_ordinal_plus1 == record.change_ordinal + 1
+                                .filter(|(_, finish)| {
+                                    finish.change_ordinal_plus1 == record.change_ordinal + 1
                                 }),
                         ),
                     )?,
@@ -1751,7 +1751,7 @@ where
                 .is_some_and(|value| snapshot_live.get(value as usize).copied() != Some(true))
         {
             return Err(format!(
-                "Binary DB v0 Change {index} has an invalid Line/Snapshot relation"
+                "Binary DB v0 Change {index} has an invalid Branch/Commit relation"
             ));
         }
         if record.lifecycle() != CHANGE_LIFECYCLE_ARCHIVED && record.archived_at_s != 0 {
@@ -1828,7 +1828,7 @@ where
                 != Some(true)
         {
             return Err(format!(
-                "Binary DB v0 Patchset {index} has an invalid Change/Snapshot relation"
+                "Binary DB v0 Patchset {index} has an invalid Change/Commit relation"
             ));
         }
         let summary = read
@@ -2040,7 +2040,7 @@ where
             || !linked_content.insert((record.task_index, record.change_index_plus1, record.content_snapshot_index))
         {
             return Err(format!(
-                "Snapshot Link {index} has invalid or duplicate Task/content ownership"
+                "Commit Link {index} has invalid or duplicate Task/content ownership"
             ));
         }
         let snapshot = ServerBinarySnapshotCodec::<2>::decode_record(
@@ -2053,14 +2053,14 @@ where
         )
         .map_err(|e| e.to_string())?;
         if record.created_at_s != snapshot.created_at_s {
-            return Err("Snapshot Link immutable timestamp differs".to_string());
+            return Err("Commit Link immutable timestamp differs".to_string());
         }
         if let Some(change_index) = record.change_index_plus1.checked_sub(1) {
             let change = changes
                 .get(change_index as usize)
-                .ok_or("Snapshot Link Change is out of range")?;
+                .ok_or("Commit Link Change is out of range")?;
             if change.task_index != record.task_index {
-                return Err("Snapshot Link Change belongs to another Task".to_string());
+                return Err("Commit Link Change belongs to another Task".to_string());
             }
             snapshot_change_items.push((index, change_index));
         }
@@ -2214,7 +2214,9 @@ where
         .map_err(|error| BinaryDbServerWorkflowV0Store::<D>::error("validation", error))?;
         let patchset = patchsets
             .get(record.patchset_index as usize)
-            .ok_or_else(|| format!("Binary DB v0 Land {index} has an invalid accepted Patchset"))?;
+            .ok_or_else(|| {
+                format!("Binary DB v0 Finish {index} has an invalid accepted Patchset")
+            })?;
         if record.change_ordinal_plus1 != patchset.change_ordinal_plus1
             || patchset.task_index != record.task_index
             || !task_land_ordinals
@@ -2231,7 +2233,7 @@ where
                 .is_some_and(|value| snapshot_live.get(value as usize).copied() != Some(true))
         {
             return Err(format!(
-                "Binary DB v0 Land {index} ownership/Snapshot relation disagrees"
+                "Binary DB v0 Finish {index} ownership/Commit relation disagrees"
             ));
         }
         if record
@@ -2242,7 +2244,7 @@ where
             != Some(true)
         {
             return Err(format!(
-                "Binary DB v0 Land {index} has an invalid target Line"
+                "Binary DB v0 Finish {index} has an invalid target Branch"
             ));
         }
         if record.land_meta & LAND_TOMBSTONE == 0
@@ -2253,23 +2255,23 @@ where
             }
             let task = tasks
                 .get(record.task_index as usize)
-                .ok_or("Land Task is out of range")?;
+                .ok_or("Finish Task is out of range")?;
             if task.task_meta & TASK_META_COMPLETED == 0 {
                 return Err("Successful Remote receipt has an incomplete Task".to_string());
             }
-            // Historical acceptance is the native Land/Task fact. A legacy
+            // Historical acceptance is the native Finish/Task fact. A legacy
             // description cannot create or erase an already committed result.
             if let Some(ordinal) = record.change_ordinal_plus1.checked_sub(1) {
                 let change_index = *change_by_owner
                     .get(&(record.task_index, ordinal))
-                    .ok_or("Land explicit Change is missing")?;
+                    .ok_or("Finish explicit Change is missing")?;
                 succeeded_land_by_change[change_index as usize] = true;
             }
         }
         if let Some(ordinal) = record.change_ordinal_plus1.checked_sub(1) {
             let change_index = *change_by_owner
                 .get(&(record.task_index, ordinal))
-                .ok_or("Land explicit Change is missing")?;
+                .ok_or("Finish explicit Change is missing")?;
             land_change_items.push((
                 index,
                 change_index,
@@ -2286,7 +2288,7 @@ where
     for (index, change) in changes.iter().enumerate() {
         if (change.lifecycle() == CHANGE_LIFECYCLE_LANDED) != succeeded_land_by_change[index] {
             return Err(format!(
-                "Binary DB v0 Change {index} lifecycle disagrees with successful Land authority"
+                "Binary DB v0 Change {index} lifecycle disagrees with successful Finish authority"
             ));
         }
     }
@@ -2326,7 +2328,7 @@ where
         &read_inventory_indexes(&read, "task_review_index.bin", task_count)?,
         &review_task_items,
     )?;
-    validate_snapshot_owner_indexes(
+    validate_commit_owner_indexes(
         &read_ordinal_indexes(&read, "task_snapshot_index.bin", task_count)?,
         &read_inventory_indexes(&read, "change_snapshot_index.bin", change_count)?,
         &snapshot_task_items,
@@ -2353,12 +2355,12 @@ where
         &policy_task_items,
     )?;
     validate_ordinal_chains(
-        "Change Land",
+        "Change Finish",
         &read_ordinal_indexes(&read, "change_land_index.bin", change_count)?,
         &land_change_items,
     )?;
     validate_inventory_chains(
-        "Task Land",
+        "Task Finish",
         &read_inventory_indexes(&read, "task_land_index.bin", task_count)?,
         &land_task_items,
     )?;
@@ -2492,7 +2494,7 @@ fn validate_inventory_chains(
     Ok(())
 }
 
-fn validate_snapshot_owner_indexes(
+fn validate_commit_owner_indexes(
     tasks: &[V0OrdinalIndexRecord],
     changes: &[V0InventoryIndexRecord],
     task_links: &[(u32, u32, u8)],
@@ -2514,7 +2516,7 @@ fn validate_snapshot_owner_indexes(
             || expected.next_ordinal != u8::try_from(rows.len()).unwrap_or(u8::MAX)
         {
             return Err(format!(
-                "Task {task} Snapshot owner index disagrees with allocated numeric links"
+                "Task {task} Commit owner index disagrees with allocated numeric links"
             ));
         }
     }
@@ -2528,7 +2530,7 @@ fn validate_snapshot_owner_indexes(
             || expected.latest_index_plus1 != rows.iter().max().map_or(0, |index| index + 1)
         {
             return Err(format!(
-                "Change {change} Snapshot owner index disagrees with numeric links"
+                "Change {change} Commit owner index disagrees with numeric links"
             ));
         }
     }

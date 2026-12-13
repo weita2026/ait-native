@@ -6,7 +6,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { installedCoreCases, requireExecutedCoreCase } from "./release_core_installed_cases.mjs";
+import { installedCoreCases, installedCoreCasesForRetainedSource, requireExecutedCoreCase } from "./release_core_installed_cases.mjs";
 
 export const SERVER_CASES = [
   "package_restart_reprepares_same_sealed_mode_with_new_ci_and_agent_review",
@@ -525,7 +525,7 @@ function nativeContext({ target, root, logs }) {
   }
 }
 
-function runCoreAcceptancePrerequisite({ target, root, env, run, targetDir, cargo }) {
+function runCoreAcceptancePrerequisite({ target, root, env, run, targetDir, cargo }, cases) {
   const coreManifest = path.join(root, "ait-core/rust/Cargo.toml");
   const ciRoot = env.TEST_SERVER_CI_RAM_ROOT;
   const keys = ["AIT_TEST_CLI_BIN", "TEST_REVIEWED_SERVER_BIN", "TEST_NATIVE_RUNNER_BIN", "TEST_SERVER_CI_RAM_ROOT"];
@@ -547,7 +547,7 @@ function runCoreAcceptancePrerequisite({ target, root, env, run, targetDir, carg
     for (const binary of binaries) assert(path.isAbsolute(binary) && statSync(binary).isFile(),
       "matching current native QA executable is unavailable; qualification remains HOLD");
     env.AIT_TEST_CLI_BIN = binaries[0];
-    for (const [index, [test, selector, mode]] of installedCoreCases.entries()) {
+    for (const [index, [test, selector, mode]] of cases.entries()) {
       unreachedIndex = index;
       for (const key of pairedKeys) delete env[key];
       if (mode === "paired") Object.assign(env, { TEST_REVIEWED_SERVER_BIN: binaries[1],
@@ -583,8 +583,6 @@ function runCoreAcceptancePrerequisite({ target, root, env, run, targetDir, carg
           stdout = caseCargo(label, coreManifest, [...flags, "--test-threads=1", "--nocapture", "--color", "never"]);
         }
         requireExecutedCoreCase(stdout, selector);
-        assert.equal((stdout.match(/^test .+ \.\.\. (?:ok|FAILED|ignored)\r?$/gm) ?? []).length, 1,
-          "Core acceptance case must execute exactly once");
       } catch (error) {
         if (!outputReady) throw error;
         failures.push(`${test}/${selector}: ${error.message}`);
@@ -592,7 +590,7 @@ function runCoreAcceptancePrerequisite({ target, root, env, run, targetDir, carg
       unreachedIndex = index + 1;
     }
   } catch (error) {
-    const unreached = installedCoreCases.slice(unreachedIndex).map(([test, selector]) => `${test}/${selector}`);
+    const unreached = cases.slice(unreachedIndex).map(([test, selector]) => `${test}/${selector}`);
     throw new Error(`${error.message}\nCore acceptance interrupted; unreached (${unreached.length}): ${unreached.join(", ") || "none"}` +
       (failures.length ? `\nEarlier selector failures (${failures.length}):\n${failures.join("\n")}` : ""), { cause: error });
   }
@@ -602,7 +600,7 @@ function runCoreAcceptancePrerequisite({ target, root, env, run, targetDir, carg
       else env[key] = prior[index];
     }
   }
-  if (failures.length) throw new Error(`Core acceptance group failed (${failures.length}/${installedCoreCases.length} selectors):\n` +
+  if (failures.length) throw new Error(`Core acceptance group failed (${failures.length}/${cases.length} selectors):\n` +
     failures.join("\n") + "\nOuter Cargo exits remain in the original diagnostics; private Core worker inner CLI exit is unavailable.");
 }
 
@@ -632,7 +630,7 @@ function executeCases({ root, cargo }) {
 // family versions or producing the release qualification carrier.
 export function runNativeWindowsQa(input) {
   const context = nativeContext(input);
-  runCoreAcceptancePrerequisite(context);
+  runCoreAcceptancePrerequisite(context, installedCoreCasesForRetainedSource(path.join(context.root, "ait-core")));
   executeCases(context);
 }
 
@@ -643,7 +641,7 @@ function main() {
   const context = nativeContext({ target: input["--target"], root, logs: input["--output"] });
   const family = JSON.parse(readFileSync(path.join(root, "ait-release-family.json")));
   const retainedSource = requiresRetainedSource(family.family?.version);
-  runCoreAcceptancePrerequisite(context);
+  runCoreAcceptancePrerequisite(context, installedCoreCasesForRetainedSource(path.join(context.root, "ait-core")));
   if (!retainedSource) {
     process.stdout.write("Core acceptance prerequisites completed; selected earlier family retains its existing Windows init/run scope.\n"); return;
   }

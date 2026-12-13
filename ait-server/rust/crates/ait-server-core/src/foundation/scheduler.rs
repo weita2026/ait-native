@@ -325,7 +325,7 @@ fn patchset_ci_spec(
     let suite_id = explicit_suite_id.unwrap_or_else(|| "default".to_string());
     let suite_ids = suite_ids(payload);
     let suite_key = suite_ids.join("+");
-    let snapshot_id = optional_text(payload, "revision_snapshot_id")
+    let commit_id = optional_text(payload, "revision_snapshot_id")
         .or_else(|| optional_text(payload, "snapshot_id"))
         .unwrap_or_else(|| "unknown-snapshot".to_string());
     let repo_scope = repo_scope(payload);
@@ -340,7 +340,7 @@ fn patchset_ci_spec(
 
     let mut read_keys = Vec::from([format!("patchset:{patchset_id}")]);
     if let Some(repo_scope) = &repo_scope {
-        read_keys.push(format!("{repo_scope}:snapshot:{snapshot_id}"));
+        read_keys.push(format!("{repo_scope}:snapshot:{commit_id}"));
     }
 
     let mut write_keys: Vec<String> = suite_ids
@@ -364,9 +364,7 @@ fn patchset_ci_spec(
         },
         read_keys,
         write_keys,
-        Some(format!(
-            "patchset.ci:{patchset_id}:{suite_key}:{snapshot_id}"
-        )),
+        Some(format!("patchset.ci:{patchset_id}:{suite_key}:{commit_id}")),
         format!("patchset:{patchset_id}:ci:{suite_key}"),
         policy,
         if full_test {
@@ -387,7 +385,7 @@ fn patchset_ci_aggregate_spec(
     let suite_ids = suite_ids(payload);
     let suite_key = suite_ids.join("+");
     let stage = optional_text(payload, "stage").unwrap_or_else(|| "ready_blocking".to_string());
-    let snapshot_id = optional_text(payload, "revision_snapshot_id")
+    let commit_id = optional_text(payload, "revision_snapshot_id")
         .or_else(|| optional_text(payload, "snapshot_id"))
         .unwrap_or_else(|| "unknown-snapshot".to_string());
 
@@ -405,7 +403,7 @@ fn patchset_ci_aggregate_spec(
         read_keys,
         write_keys,
         Some(format!(
-            "patchset.ci.aggregate:{patchset_id}:{stage}:{suite_key}:{snapshot_id}"
+            "patchset.ci.aggregate:{patchset_id}:{stage}:{suite_key}:{commit_id}"
         )),
         format!("patchset:{patchset_id}:ci.aggregate:{stage}:{suite_key}"),
         policy,
@@ -420,8 +418,8 @@ fn repo_ci_spec(
     let repo_name = required_text(payload, "repo_name")?;
     let repo_scope = repo_scope(payload).unwrap_or_else(|| format!("repo:{repo_name}"));
     let plane = optional_text(payload, "plane").unwrap_or_else(|| "default".to_string());
-    let target_line = optional_text(payload, "target_line").unwrap_or_else(|| "main".to_string());
-    let snapshot_id =
+    let target_branch = optional_text(payload, "target_line").unwrap_or_else(|| "main".to_string());
+    let commit_id =
         optional_text(payload, "snapshot_id").unwrap_or_else(|| "unknown-snapshot".to_string());
     let suite_ids = suite_ids(payload);
     let full_test = suite_ids
@@ -430,15 +428,15 @@ fn repo_ci_spec(
     let suite_key = suite_ids.join("+");
 
     let read_keys = Vec::from([
-        format!("{repo_scope}:line:{target_line}"),
-        format!("{repo_scope}:snapshot:{snapshot_id}"),
+        format!("{repo_scope}:line:{target_branch}"),
+        format!("{repo_scope}:snapshot:{commit_id}"),
     ]);
     let mut write_keys: Vec<String> = suite_ids
         .iter()
         .map(|suite_id| format!("{repo_scope}:ci:{plane}:{suite_id}"))
         .collect();
     write_keys.extend(suite_ids.iter().map(|suite_id| {
-        format!("{repo_scope}:ci-shard-pool:repo-ci:{plane}:{target_line}:{suite_id}")
+        format!("{repo_scope}:ci-shard-pool:repo-ci:{plane}:{target_branch}:{suite_id}")
     }));
 
     Ok(ci_spec(
@@ -451,7 +449,7 @@ fn repo_ci_spec(
         read_keys,
         write_keys,
         Some(format!(
-            "repo.ci:{repo_scope}:{plane}:{suite_key}:{snapshot_id}"
+            "repo.ci:{repo_scope}:{plane}:{suite_key}:{commit_id}"
         )),
         format!("{repo_scope}:ci:{plane}:{suite_key}"),
         policy,
@@ -468,14 +466,14 @@ fn main_seed_refresh_spec(
     policy: &SchedulerPolicy,
 ) -> Result<SchedulerJobSpec, String> {
     let repo_name = required_text(payload, "repo_name")?;
-    let snapshot_id = required_text(payload, "snapshot_id")?;
+    let commit_id = required_text(payload, "snapshot_id")?;
     let repo_scope = repo_scope(payload).unwrap_or_else(|| format!("repo:{repo_name}"));
     Ok(SchedulerJobSpec {
         job_kind: "main-seed.refresh".to_string(),
         job_class: SchedulerJobClass::FullTest,
-        read_keys: Vec::from([format!("{repo_scope}:snapshot:{snapshot_id}")]),
+        read_keys: Vec::from([format!("{repo_scope}:snapshot:{commit_id}")]),
         write_keys: Vec::from([format!("{repo_scope}:main-seed")]),
-        singleflight_key: Some(format!("main-seed.refresh:{repo_scope}:{snapshot_id}")),
+        singleflight_key: Some(format!("main-seed.refresh:{repo_scope}:{commit_id}")),
         cpu_tokens: full_test_job_cpu_tokens(policy),
         token_pools: Vec::from([
             "global_cpu_tokens".to_string(),

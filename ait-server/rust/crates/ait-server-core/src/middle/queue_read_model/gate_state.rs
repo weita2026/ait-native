@@ -160,14 +160,14 @@ pub(super) fn freshness(
         return json!({"base_is_fresh": false, "current_base_head": null});
     };
     let repo_name = object_text(change, "repo_name").unwrap_or_default();
-    let base_line = object_text(change, "base_line").unwrap_or_else(|| "main".to_string());
+    let base_branch = object_text(change, "base_line").unwrap_or_else(|| "main".to_string());
     let current_base_head = index
         .refs_by_repo_line
-        .get(&(repo_name, base_line))
+        .get(&(repo_name, base_branch))
         .cloned();
-    let base_snapshot_id = object_text(patchset, "base_snapshot_id");
+    let base_commit_id = object_text(patchset, "base_snapshot_id");
     json!({
-        "base_is_fresh": current_base_head.is_none() || current_base_head == base_snapshot_id,
+        "base_is_fresh": current_base_head.is_none() || current_base_head == base_commit_id,
         "current_base_head": current_base_head,
     })
 }
@@ -191,11 +191,11 @@ pub(super) fn ci_summary(
         "patchset_id": patchset_id,
         "patchset_number": patchset_number(patchset),
         "tests_status": tests_status,
-        "remote_land_gate": remote_land_gate_state(change, patchset, review, policy, freshness, &tests_status),
+        "remote_land_gate": remote_finish_gate_state(change, patchset, review, policy, freshness, &tests_status),
     }))
 }
 
-fn remote_land_gate_state(
+fn remote_finish_gate_state(
     change: &JsonMap<String, JsonValue>,
     _patchset: &JsonMap<String, JsonValue>,
     review: &ReviewSummary,
@@ -303,7 +303,7 @@ pub(super) fn task_focus_candidate(
         change_status.as_str(),
         "review" | "gated" | "approved" | "landable"
     ) {
-        (8, "land_change", "This change is ready for landing.", None)
+        (8, "land_change", "This change is ready for finish.", None)
     } else {
         (
             10,

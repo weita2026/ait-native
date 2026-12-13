@@ -94,7 +94,7 @@
           ]
         }
       ],
-      "source_commit": "CMT-162D9D438556"
+      "source_commit": "CMT-18DF2B4B5961"
     },
     {
       "id": "ait-server",
@@ -102,7 +102,7 @@
       "ecosystem": "native",
       "license": "AGPL-3.0-only",
       "version_scheme": "component",
-      "version": "1.2.1",
+      "version": "1.2.2",
       "artifacts": [
         {
           "kind": "native-executable",
@@ -116,7 +116,7 @@
           ]
         }
       ],
-      "source_commit": "CMT-ECF4E3D6C6F3"
+      "source_commit": "CMT-CFA053E9AB58"
     },
     {
       "id": "ait-runner",
@@ -138,7 +138,7 @@
           ]
         }
       ],
-      "source_commit": "CMT-9647EFCF496E"
+      "source_commit": "CMT-FD8E822672A3"
     },
     {
       "id": "ait-python",
@@ -160,7 +160,7 @@
           ]
         }
       ],
-      "source_commit": "CMT-3EA6670FFDD0"
+      "source_commit": "CMT-B304AA5BE9BC"
     },
     {
       "id": "ait-node",
@@ -186,7 +186,7 @@
           ]
         }
       ],
-      "source_commit": "CMT-11240285388A"
+      "source_commit": "CMT-29086EA8F8B4"
     }
   ],
   "distributions": [

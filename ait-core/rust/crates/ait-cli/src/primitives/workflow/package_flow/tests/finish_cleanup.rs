@@ -80,8 +80,7 @@ fn finish_script_with_formal(initially_committed: bool, replies: &[Reply], forma
         let mut reviews = 0;
         let mut original_request = None;
         loop {
-            let mut request = server
-                .recv_timeout(Duration::from_secs(5))
+            let mut request = crate::test_http::recv_timeout(&server, Duration::from_secs(5))
                 .unwrap()
                 .unwrap();
             let method = request.method().as_str().to_string();

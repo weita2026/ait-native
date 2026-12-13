@@ -219,9 +219,6 @@ pub(super) fn ensure_with_host(
     {
         return Err("Newton and Einstein retain their fixed responsibilities".into());
     }
-    if role_index == 2 && !registered(repo)? {
-        return Err("Reviewer is pending ait-server registration".into());
-    }
     let role = roles::load(repo, role_index)?;
     let title = session_title(repo, &before, &role);
     let pending = op.join(format!("agent-{index}.pending"));

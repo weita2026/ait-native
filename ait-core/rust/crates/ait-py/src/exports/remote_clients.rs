@@ -1206,7 +1206,7 @@ impl HttpWorkflowCloseoutRemotePy {
         let payload = py
             .detach(|| {
                 self.adapter
-                    .submit_land(change_id, patchset_id, target_line, mode, repo_name)
+                    .submit_finish(change_id, patchset_id, target_line, mode, repo_name)
             })
             .map_err(plan_http_py_error)?;
         render_json_dict(py, payload)
@@ -1220,7 +1220,7 @@ impl HttpWorkflowCloseoutRemotePy {
         repo_name: Option<&str>,
     ) -> PyResult<Py<PyDict>> {
         let payload = py
-            .detach(|| self.adapter.get_land(submission_id, repo_name))
+            .detach(|| self.adapter.get_finish(submission_id, repo_name))
             .map_err(plan_http_py_error)?;
         render_json_dict(py, payload)
     }
@@ -1234,7 +1234,7 @@ impl HttpWorkflowCloseoutRemotePy {
         repo_name: Option<&str>,
     ) -> PyResult<Py<PyDict>> {
         let payload = py
-            .detach(|| self.adapter.retry_land(submission_id, reason, repo_name))
+            .detach(|| self.adapter.retry_finish(submission_id, reason, repo_name))
             .map_err(plan_http_py_error)?;
         render_json_dict(py, payload)
     }
@@ -1309,3 +1309,7 @@ mod tests {
 #[cfg(test)]
 #[path = "remote_clients_attestation_tests.rs"]
 mod remote_clients_attestation_tests;
+
+#[cfg(test)]
+#[path = "remote_clients_credential_tests.rs"]
+mod remote_clients_credential_tests;

@@ -423,7 +423,32 @@ fn windows_ci_entry_checks_proof_from_normal_and_verbatim_workspaces() {
     }
 }
 
+fn run_exact_ci_job(
+    runner: &std::ffi::OsStr,
+    url: &str,
+    key: WorkerJobKey,
+    attempt_root: &Path,
+) -> Output {
+    Command::new(runner)
+        .args([
+            "run-job",
+            "--server",
+            url,
+            "--repository-index",
+            &key.repository_index.get().to_string(),
+            "--worker-job-index",
+            &key.worker_job_index.get().to_string(),
+            "--attempt-root",
+        ])
+        .arg(attempt_root)
+        .output()
+        .unwrap()
+}
+
 fn assert_ci_delivery(output: &Output, expected: WorkerJobKey) {
+    use std::io::Write;
+    std::io::stderr().write_all(&output.stdout).unwrap();
+    std::io::stderr().write_all(&output.stderr).unwrap();
     assert!(
         output.status.success(),
         "{}\n{}",
@@ -445,6 +470,12 @@ fn assert_ci_delivery(output: &Output, expected: WorkerJobKey) {
         .as_u64()
         .is_some_and(|count| count > 0));
     assert_eq!(delivery["terminal_operation"], "complete", "{delivery}");
+    assert_eq!(delivery["terminal_state_kind"], 3, "{delivery}");
+    assert_eq!(delivery["worker_id"], JsonValue::Null, "{delivery}");
+    assert_eq!(
+        delivery["result"]["contract"], "ait.runner.native-result.v1",
+        "{delivery}"
+    );
     assert_eq!(delivery["result"]["status"], "succeeded", "{delivery}");
     assert_eq!(delivery["result"]["tests_status"], "pass", "{delivery}");
     assert!(delivery["result"]["suite_result_count"]
@@ -580,21 +611,7 @@ fn run(reset: bool) {
     let mut original_snapshots = fixture.snapshots();
     let original_task = fixture.task(&task);
 
-    let ci_result = Command::new(&runner_bin)
-        .args([
-            "serve",
-            "--server",
-            &url,
-            "--worker-id",
-            "sealed-mode-pair",
-            "--repository-index",
-            "0",
-            "--once",
-            "--attempt-root",
-        ])
-        .arg(data.path().join("runner-attempt"))
-        .output()
-        .unwrap();
+    let ci_result = run_exact_ci_job(&runner_bin, &url, key, &data.path().join("runner-attempt"));
     assert_ci_delivery(&ci_result, key);
     let done = client.get_worker_job(key).unwrap();
     assert_eq!(done["package_execution"]["ci_state"], "passed", "{done}");
@@ -635,8 +652,10 @@ fn run(reset: bool) {
         server
             .stop()
             .expect("stop and reap the original Server process before restart");
+        fixture_phase("routed_resume.server_restart.stopped");
         server = spawn_server();
         wait_ready(&mut server, &mut client);
+        fixture_phase("routed_resume.server_restart.ready");
         let old_finish = output_json(&finish(&fixture, &task, Some(&old_pin)));
         assert_ne!(old_finish["next_action"]["code"], "done");
         let readonly = output_json(&super::run(
@@ -663,24 +682,22 @@ fn run(reset: bool) {
                 .unwrap()["count"],
             1
         );
+        let replacement_args = [
+            "workflow",
+            "ready",
+            &task,
+            "--apply",
+            "--remote",
+            "origin",
+            "--expected-identity",
+            old_pin.to_str().unwrap(),
+        ];
         let mut replacement_process = ChildProcess(Some(
-            command(
-                &fixture.root,
-                &[
-                    "workflow",
-                    "ready",
-                    &task,
-                    "--apply",
-                    "--remote",
-                    "origin",
-                    "--expected-identity",
-                    old_pin.to_str().unwrap(),
-                ],
-            )
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
+            command(&fixture.root, &replacement_args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
         ));
         key = WorkerJobKey::new(RepositoryIndex::new(0), WorkerJobIndex::new(1));
         let mut queued = None;
@@ -719,27 +736,23 @@ fn run(reset: bool) {
         ] {
             assert_eq!(new_identity[field], old_identity[field]);
         }
-        let ci_result = Command::new(&runner_bin)
-            .args([
-                "serve",
-                "--server",
-                &url,
-                "--worker-id",
-                "sealed-mode-after-reset",
-                "--repository-index",
-                "0",
-                "--once",
-                "--attempt-root",
-            ])
-            .arg(data.path().join("replacement-runner-attempt"))
-            .output()
-            .unwrap();
+        let ci_result = run_exact_ci_job(
+            &runner_bin,
+            &url,
+            key,
+            &data.path().join("replacement-runner-attempt"),
+        );
         assert_ci_delivery(&ci_result, key);
         assert_eq!(
             client.get_worker_job(key).unwrap()["package_execution"]["ci_state"],
             "passed"
         );
-        let replaced = output_json(&replacement_process.output());
+        let replacement_output = replacement_process.output();
+        cli_binary::capture(
+            &command(&fixture.root, &replacement_args),
+            &replacement_output,
+        );
+        let replaced = output_json(&replacement_output);
         assert_eq!(replaced["next_action"]["code"], "done", "{replaced}");
         let replaced_identity = &replaced["expected_identity"];
         assert_eq!(
@@ -767,6 +780,7 @@ fn run(reset: bool) {
 
     let published = fixture.finish(&task, &pin);
     let cleaned = client.get_worker_job(key).unwrap();
+    eprintln!("ait.fixture.cleaned_job={cleaned}");
     assert!(
         cleaned["package_execution"].is_null()
             || cleaned["package_execution"]["availability"] == "unavailable",

@@ -1,6 +1,6 @@
 use ait_server_core::foundation::async_job_json::AsyncJobJson;
 use ait_server_core::foundation::transport::{
-    elapsed_ms, land_freshness_result, land_request_json, land_snapshot_alignment,
+    elapsed_ms, finish_commit_alignment, finish_freshness_result, finish_request_json,
     normalize_async_job_payload, retry_delay_seconds_for_job,
 };
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
@@ -140,7 +140,7 @@ fn async_job_json_wrapper_preserves_contract_defaults_retry_and_result_shapes() 
     assert_eq!(job["diagnostic_status"], json!("retry_pending"));
 
     let land_payload = json
-        .land_request_payload(&row(json!({
+        .finish_request_payload(&row(json!({
             "priority": 99,
             "result_json": "{\"status\":\"pass\",\"landed\":true}"
         })))
@@ -175,14 +175,14 @@ fn async_job_json_wrapper_preserves_exact_error_text() {
         "content.gc payload field `prune_unreferenced` must be a boolean."
     );
     assert_eq!(
-        json.land_request_payload(&row(json!({})))
+        json.finish_request_payload(&row(json!({})))
             .expect_err("missing result json"),
         "result_json must be a JSON string"
     );
 }
 
 #[test]
-fn land_request_payload_preserves_status_rows_and_phase_timings() {
+fn finish_request_payload_preserves_status_rows_and_phase_timings() {
     let json = AsyncJobJson::stateless();
     for (status, result) in [
         (
@@ -205,17 +205,17 @@ fn land_request_payload_preserves_status_rows_and_phase_timings() {
             }),
         ),
     ] {
-        let land = json
-            .land_request_payload(&row(json!({
+        let finish = json
+            .finish_request_payload(&row(json!({
                 "submission_id": "RSEL-1",
                 "priority": 99,
                 "status": status,
                 "result_json": serde_json::to_string(&result).expect("result JSON")
             })))
             .expect("land request payload");
-        assert_eq!(land["status"], json!(status));
-        assert_eq!(land["result"], result);
-        assert!(land.get("priority").is_none());
+        assert_eq!(finish["status"], json!(status));
+        assert_eq!(finish["result"], result);
+        assert!(finish.get("priority").is_none());
     }
 
     assert_eq!(elapsed_ms(10.0, 10.1234567), 123.457);
@@ -225,8 +225,8 @@ fn land_request_payload_preserves_status_rows_and_phase_timings() {
 }
 
 #[test]
-fn land_snapshot_alignment_matches_python_payload_policy() {
-    let exact = land_snapshot_alignment(
+fn finish_snapshot_alignment_matches_python_payload_policy() {
+    let exact = finish_commit_alignment(
         Some(" SNP-REV "),
         Some("SNP-REV"),
         Some("manifest-target"),
@@ -243,7 +243,7 @@ fn land_snapshot_alignment_matches_python_payload_policy() {
     assert_eq!(exact["target_manifest_hash"], JsonValue::Null);
     assert_eq!(exact["target_root_tree_id"], JsonValue::Null);
 
-    let equivalent_tree = land_snapshot_alignment(
+    let equivalent_tree = finish_commit_alignment(
         Some("SNP-LATER"),
         Some("SNP-REV"),
         Some("manifest-later"),
@@ -263,7 +263,7 @@ fn land_snapshot_alignment_matches_python_payload_policy() {
     );
     assert_eq!(equivalent_tree["revision_root_tree_id"], json!("TREE-SAME"));
 
-    let stale = land_snapshot_alignment(
+    let stale = finish_commit_alignment(
         Some("SNP-OTHER"),
         Some("SNP-REV"),
         Some("manifest-other"),
@@ -277,13 +277,13 @@ fn land_snapshot_alignment_matches_python_payload_policy() {
 }
 
 #[test]
-fn land_freshness_result_covers_fresh_stale_and_already_aligned_states() {
+fn finish_freshness_result_covers_fresh_stale_and_already_aligned_states() {
     let patchset = row(json!({
         "base_snapshot_id": "SNP-BASE",
         "revision_snapshot_id": "SNP-REV"
     }));
 
-    let accepted = land_freshness_result(
+    let accepted = finish_freshness_result(
         "main",
         &patchset,
         Some(" SNP-BASE "),
@@ -293,7 +293,7 @@ fn land_freshness_result_covers_fresh_stale_and_already_aligned_states() {
     assert_eq!(accepted["base_is_fresh"], json!(true));
     assert_eq!(accepted["already_aligned_equivalent"], json!(false));
 
-    let stale = land_freshness_result(
+    let stale = finish_freshness_result(
         "main",
         &patchset,
         Some("SNP-OTHER"),
@@ -304,7 +304,7 @@ fn land_freshness_result_covers_fresh_stale_and_already_aligned_states() {
     assert_eq!(stale["target_matches_revision_tree"], json!(false));
     assert_eq!(stale["already_aligned_equivalent"], json!(false));
 
-    let exact_revision = land_freshness_result(
+    let exact_revision = finish_freshness_result(
         "main",
         &patchset,
         Some("SNP-REV"),
@@ -317,7 +317,7 @@ fn land_freshness_result_covers_fresh_stale_and_already_aligned_states() {
     );
     assert_eq!(exact_revision["already_aligned_equivalent"], json!(true));
 
-    let equivalent_tree_alignment = land_snapshot_alignment(
+    let equivalent_tree_alignment = finish_commit_alignment(
         Some("SNP-LATER"),
         Some("SNP-REV"),
         Some("manifest-later"),
@@ -325,7 +325,7 @@ fn land_freshness_result_covers_fresh_stale_and_already_aligned_states() {
         Some("TREE-SAME"),
         Some("TREE-SAME"),
     );
-    let aligned = land_freshness_result(
+    let aligned = finish_freshness_result(
         "main",
         &patchset,
         Some("SNP-LATER"),
@@ -338,7 +338,7 @@ fn land_freshness_result_covers_fresh_stale_and_already_aligned_states() {
     assert_eq!(aligned["already_aligned_equivalent"], json!(true));
 
     let nonempty_alignment_missing_bool_fields = row(json!({"target_manifest_hash": "mh"}));
-    let python_compat_missing_field = land_freshness_result(
+    let python_compat_missing_field = finish_freshness_result(
         "main",
         &patchset,
         Some("SNP-REV"),
@@ -356,9 +356,9 @@ fn land_freshness_result_covers_fresh_stale_and_already_aligned_states() {
 }
 
 #[test]
-fn land_request_json_exposes_contract_operations() {
+fn finish_request_json_exposes_contract_operations() {
     let contract =
-        land_request_json("contract", &json!({})).expect("contract operation should work");
+        finish_request_json("contract", &json!({})).expect("contract operation should work");
     assert_eq!(contract["contract"], json!("ait.server.land_request.v1"));
     assert_eq!(
         contract["reference_modules"],
@@ -374,7 +374,7 @@ fn land_request_json_exposes_contract_operations() {
         .expect("operations should be an array")
         .contains(&json!("snapshot-alignment")));
 
-    let payload = land_request_json(
+    let payload = finish_request_json(
         "payload",
         &json!({
             "row": {

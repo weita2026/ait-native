@@ -279,8 +279,8 @@ pub(super) fn recover(repo: &RepoRuntime, apply: bool) -> Result<JsonValue, Stri
                 bytes,
                 "Git recovered content owner prefix",
             )?;
-            fs::File::open(content_source_root)
-                .and_then(|file| file.sync_all())
+            FilesystemFileIoStore
+                .sync_dir(content_source_root)
                 .map_err(|e| e.to_string())?;
             #[cfg(test)]
             if *name == "plan.bin" {
@@ -308,12 +308,12 @@ pub(super) fn recover(repo: &RepoRuntime, apply: bool) -> Result<JsonValue, Stri
             }
         }
         if repair_legacy && legacy_source.exists() {
-            fs::File::open(&legacy_source)
-                .and_then(|file| file.sync_all())
+            FilesystemFileIoStore
+                .sync_dir(&legacy_source)
                 .map_err(|e| e.to_string())?;
         }
-        fs::File::open(source_root)
-            .and_then(|f| f.sync_all())
+        FilesystemFileIoStore
+            .sync_dir(source_root)
             .map_err(|e| e.to_string())?;
         for (name, bytes) in &changes {
             if fs::read(source_root.join(name)).map_err(|e| e.to_string())? != *bytes {
@@ -338,10 +338,9 @@ pub(super) fn recover(repo: &RepoRuntime, apply: bool) -> Result<JsonValue, Stri
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    #[cfg(unix)]
     use crate::init_surface::{init_repo, InitRequest};
     fn git(root: &Path, args: &[&str]) -> Vec<u8> {
         let out = Command::new("git")
@@ -356,29 +355,30 @@ mod tests {
         );
         out.stdout
     }
-    #[test]
-    fn recovery_process_child() {
-        let Some(root) = std::env::var_os("AIT_GIT_RECOVERY_TEST_ROOT") else {
-            return;
-        };
-        let repo = RepoRuntime::discover_from_path(&PathBuf::from(root).join("ait")).unwrap();
+    fn run_recovery_child(root: &Path) -> ! {
+        let repo = RepoRuntime::discover_from_path(&root.join("ait")).unwrap();
         recover(&repo, true).unwrap();
         panic!("recovery child must be killed at its admitted Plan boundary");
     }
-    #[test]
-    fn import_process_child() {
-        let Some(root) = std::env::var_os("AIT_GIT_RECOVERY_TEST_ROOT") else {
-            return;
-        };
-        let root = PathBuf::from(root);
+    fn run_import_child(root: &Path) -> ! {
         let repo = RepoRuntime::discover_from_path(&root.join("ait")).unwrap();
         git_import(&repo, root.join("source").to_str().unwrap(), true, false).unwrap();
         panic!("import child must be killed at its durable mapping boundary");
     }
-    #[cfg(unix)]
     #[test]
     fn recovery_sigkill_preserves_raw_oid_markdown_and_physical_ordinals() {
         use std::os::unix::process::ExitStatusExt;
+        if let Some(root) = std::env::var_os("AIT_GIT_RECOVERY_TEST_ROOT") {
+            let root = Path::new(&root);
+            match (
+                std::env::var_os("AIT_GIT_IMPORT_TEST_PAUSE").is_some(),
+                std::env::var_os("AIT_GIT_RECOVERY_TEST_PAUSE").is_some(),
+            ) {
+                (true, false) => run_import_child(root),
+                (false, true) => run_recovery_child(root),
+                _ => panic!("expected exactly one child pause point"),
+            }
+        }
         struct ChildGuard(std::process::Child);
         impl Drop for ChildGuard {
             fn drop(&mut self) {
@@ -430,11 +430,12 @@ mod tests {
             Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    "primitives::git_interop::native::recovery::tests::import_process_child",
+                    "primitives::git_interop::native::recovery::tests::recovery_sigkill_preserves_raw_oid_markdown_and_physical_ordinals",
                     "--nocapture",
                 ])
                 .env("AIT_GIT_RECOVERY_TEST_ROOT", temp.path())
                 .env("AIT_GIT_IMPORT_TEST_PAUSE", &import_marker)
+                .env_remove("AIT_GIT_RECOVERY_TEST_PAUSE")
                 .stdin(Stdio::null())
                 .spawn()
                 .unwrap(),
@@ -495,11 +496,12 @@ mod tests {
             Command::new(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
-                    "primitives::git_interop::native::recovery::tests::recovery_process_child",
+                    "primitives::git_interop::native::recovery::tests::recovery_sigkill_preserves_raw_oid_markdown_and_physical_ordinals",
                     "--nocapture",
                 ])
                 .env("AIT_GIT_RECOVERY_TEST_ROOT", temp.path())
                 .env("AIT_GIT_RECOVERY_TEST_PAUSE", &marker)
+                .env_remove("AIT_GIT_IMPORT_TEST_PAUSE")
                 .stdin(Stdio::null())
                 .spawn()
                 .unwrap(),

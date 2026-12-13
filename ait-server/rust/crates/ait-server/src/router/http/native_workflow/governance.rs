@@ -124,7 +124,7 @@ pub(in super::super) async fn native_repository_authority_patchset_action(
     ))
 }
 
-pub(in super::super) async fn native_get_repository_authority_land(
+pub(in super::super) async fn native_get_repository_authority_finish(
     State(state): State<ServerState>,
     Path((repo_id, submission_id)): Path<(String, String)>,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -132,7 +132,7 @@ pub(in super::super) async fn native_get_repository_authority_land(
     run_workflow_call("native repository authority land read", move || {
         let (_, workflow) =
             repository_authority_workflow_store(routed_workflow.as_ref(), &repo_id)?;
-        workflow.get_land(None, &submission_id)
+        workflow.get_finish(None, &submission_id)
     })
     .await
 }

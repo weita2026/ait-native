@@ -882,9 +882,6 @@ pub(crate) fn ensure_with_probe(
         })
         .ok_or("Specify --role for a new member")?;
     let role = roles::load(repo, role_index)?;
-    if role_index == 2 && !registered(repo)? {
-        return Err("Reviewer is pending ait-server registration".into());
-    }
     if role_index == 0 {
         if let Some(i) = mine {
             return Err(format!(

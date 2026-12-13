@@ -3,7 +3,7 @@ import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promis
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { ADDON_FILES, assertPackageFiles, ENVELOPE_FILES } from "../scripts/package-inventory.mjs";
+import { ADDON_FILES, assertPackageFiles, assertInstalledCliMetadata, ENVELOPE_FILES, GENERATED_CLI_FILES } from "../scripts/package-inventory.mjs";
 
 // Structural fixtures exercise image classification; actual dlopen/API smoke
 // remains mandatory for every released target.
@@ -68,6 +68,21 @@ async function fixture(context, files) {
   }
   return root;
 }
+
+test("installed CLI metadata rejects a mismatched or missing generated file", async (context) => {
+  const source = await fixture(context, GENERATED_CLI_FILES);
+  const installed = await fixture(context, GENERATED_CLI_FILES);
+  await assertInstalledCliMetadata(installed, source);
+  for (const relative of GENERATED_CLI_FILES) {
+    const target = path.join(installed, relative);
+    await writeFile(target, "Incorrect installed output; the source expectation stays unchanged.");
+    await assert.rejects(assertInstalledCliMetadata(installed, source), /differs from the selected source/);
+    await copyFile(path.join(source, relative), target);
+    await rm(target);
+    await assert.rejects(assertInstalledCliMetadata(installed, source), { code: "ENOENT" });
+    await copyFile(path.join(source, relative), target);
+  }
+});
 
 test("package inventories admit the JS launcher and addon in their own packages", async (context) => {
   const envelope = await fixture(context, ENVELOPE_FILES);

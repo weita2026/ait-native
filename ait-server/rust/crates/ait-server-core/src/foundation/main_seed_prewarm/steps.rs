@@ -392,7 +392,7 @@ mod tests {
                 "program": "/bin/sh",
                 "args": [
                     "-c",
-                    "head -c 1048576 /dev/zero | tr '\\000' x; printf prewarm-tail; sleep 30"
+                    "head -c 1048576 /dev/zero; printf prewarm-tail; sleep 30"
                 ],
                 "timeout_seconds": 1
             }),

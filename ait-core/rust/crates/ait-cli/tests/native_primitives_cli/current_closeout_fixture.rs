@@ -1,6 +1,9 @@
 // Current Task-owned closeout fixture. Legacy Change routes remain separate.
 // Successful receipts are recorded only when the simulated atomic mutation runs.
 fn current_closeout_runner_ci(state: &CloseoutRecoveryRemoteState) -> Option<JsonValue> {
+    if let Some(status) = &state.native_ci_status {
+        return Some(status.clone());
+    }
     let (marker, passes) = state.runner_ci_result.as_ref()?;
     let completed = marker.is_file();
     let status = if !completed {
@@ -12,8 +15,12 @@ fn current_closeout_runner_ci(state: &CloseoutRecoveryRemoteState) -> Option<Jso
     };
     let job = json!({
         "repository_index":7,"patchset_index":1,"worker_job_index":11,
-        "job_type":"patchset.ci","state":if completed {"succeeded"} else {"queued"},
-        "patchset_ci":{"ci_run_seq":1,"ci_worker_job_index":11}
+        "job_kind":7,"job_type":"patchset.ci","tombstoned":false,
+        "state":if completed {"succeeded"} else {"queued"},
+        "state_kind":if completed {3} else {1},"retry_pending":false,
+        "outcome_kind":usize::from(completed),"error_kind":0,
+        "attempt_count":usize::from(completed),"max_attempts":3,
+        "patchset_ci":{"ci_run_seq":1,"ci_worker_job_index":11,"ci_completed_at_s":if completed {1}else{0}}
     });
     Some(json!({
         "contract":"ait.server.patchset_ci.readiness.v2","projection":"readiness",
@@ -22,12 +29,12 @@ fn current_closeout_runner_ci(state: &CloseoutRecoveryRemoteState) -> Option<Jso
         "patchset_id":if state.revision_change {"RT-1/C-01/P-01"} else {"RT-1/P-01"},
         "change_id":state.revision_change.then_some("C-01"),
         "change_ref":state.revision_change.then_some("RT-1/C-01"),
-        "ci_run_seq":1,"ci_completed_at_s":if completed {1} else {0},
+        "ci_run_seq":1,"ci_completed_at_s":if completed {json!(1)} else {JsonValue::Null},
         "overall_status":status,"tests_status":status,"lint_status":"none",
         "selected_suite_ids":["preflight"],"selected_suite_count":1,
         "suite_result_count":usize::from(completed),
         "blocking_failure_count":usize::from(completed && !passes),
-        "has_runnable_evidence":true,"latest_job":job,"recent_jobs":[job]
+        "has_runnable_evidence":completed,"latest_job":job,"recent_jobs":[job]
     }))
 }
 
@@ -48,6 +55,7 @@ fn current_closeout_patchset(state: &CloseoutRecoveryRemoteState) -> JsonValue {
         patchset["diff_stats"] = json!({"paths":{"modified":["src/lib.rs"]}});
     }
     if let Some(ci) = current_closeout_runner_ci(state) {
+        patchset["ci_run_seq"] = ci["ci_run_seq"].clone();
         patchset["ci_completed_at_s"] = ci["ci_completed_at_s"].clone();
         patchset["ci"] = ci;
     }
@@ -120,8 +128,34 @@ fn current_closeout_response(
         return Some(json_response(404, &json!({"detail":"Change is absent"})));
     }
     let payload = match (method, suffix) {
-        ("GET", path) if path.starts_with("worker-jobs?") && state.runner_ci_result.is_some() => {
-            json!({"jobs":[current_closeout_runner_ci(&state).unwrap()["latest_job"]]})
+        ("GET", path)
+            if path.starts_with("worker-jobs?") && current_closeout_runner_ci(&state).is_some() =>
+        {
+            json!({"repository_index":7,"jobs":current_closeout_runner_ci(&state).unwrap()["recent_jobs"]})
+        }
+        ("GET", path)
+            if path.starts_with("worker-jobs/") && current_closeout_runner_ci(&state).is_some() =>
+        {
+            let index = path
+                .strip_prefix("worker-jobs/")
+                .unwrap()
+                .parse::<u64>()
+                .unwrap();
+            let ci = current_closeout_runner_ci(&state).unwrap();
+            let job = ci["recent_jobs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|job| job["worker_job_index"].as_u64() == Some(index));
+            match job {
+                Some(job) => json!({"repository_index":7,"job":job}),
+                None => {
+                    return Some(json_response(
+                        404,
+                        &json!({"detail":"Worker Job was not found"}),
+                    ))
+                }
+            }
         }
         ("POST", "register") => {
             let mut authority = repository_payload("fixture-ait");
@@ -185,10 +219,16 @@ fn current_closeout_response(
         }
         ("POST", "changes/RT-1/reviews") | ("POST", "changes/RT-1%2FC-01/reviews") => {
             if state.task_completed {
-                return Some(json_response(400, &json!({"detail":"Task or explicit Change is terminal"})));
+                return Some(json_response(
+                    400,
+                    &json!({"detail":"Task or explicit Change is terminal"}),
+                ));
             }
             let mut review = parse_json(body);
-            review["review_id"] = json!(format!("{patchset_id}/R-{:02}", state.recorded_reviews.len() + 2));
+            review["review_id"] = json!(format!(
+                "{patchset_id}/R-{:02}",
+                state.recorded_reviews.len() + 2
+            ));
             assert_eq!(review["patchset_id"], patchset_id);
             review["task_id"] = json!("RT-1");
             review["change_id"] = patchset["change_id"].clone();
@@ -218,13 +258,24 @@ fn current_closeout_response(
         | ("GET", "patchsets/RT-1%2FC-01%2FP-01/policy") => {
             if method == "POST" {
                 state.policy_evaluated = true;
+                state.unrecorded_policy = false;
+            }
+            if state.unrecorded_policy {
+                return Some(json_response(
+                    200,
+                    &json!({"patchset_id":patchset_id,
+                    "decision":"pending","checks":[]}),
+                ));
             }
             let mut policy = json!({"policy_id":"PO-1","task_id":"RT-1","patchset_id":patchset_id,
                 "decision":if state.policy_evaluated {"pass"} else {"pending"},"content_class":"code","author_class":"hybrid",
                 "effective_requirements":{"require_tests":true,"require_code_review_summary":true},"evaluated_at":"2026-10-26T00:00:00Z",
                 "checks":[{"name":"require_tests","status":"pass","message":"ok"}],"input_fingerprint":"abc"});
             if state.ai_only_candidate {
-                policy.as_object_mut().unwrap().remove("effective_requirements");
+                policy
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("effective_requirements");
             }
             policy
         }
@@ -232,7 +283,18 @@ fn current_closeout_response(
             if (path.starts_with("read/patchsets/RT-1%2FP-01/ci-status")
                 || path.starts_with("read/patchsets/RT-1%2FC-01%2FP-01/ci-status")) =>
         {
-            if let Some(ci) = current_closeout_runner_ci(&state) {
+            if let Some(mut ci) = current_closeout_runner_ci(&state) {
+                if state.native_ci_status.is_some() && path.contains("projection=readiness") {
+                    ci["contract"] = json!("ait.server.patchset_ci.readiness.v2");
+                    ci["projection"] = json!("readiness");
+                    ci["repo_name"] = json!("fixture-ait");
+                    ci["recent_limit_applied"] = json!(10);
+                    ci["has_runnable_evidence"] = json!(
+                        ci["ci_completed_at_s"].as_u64().unwrap_or(0) > 0
+                            && (ci["suite_result_count"].as_u64().unwrap_or(0) > 0
+                                || ci["blocking_failure_count"].as_u64().unwrap_or(0) > 0)
+                    );
+                }
                 return Some(json_response(200, &ci));
             }
             json!({

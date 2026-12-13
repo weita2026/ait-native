@@ -35,36 +35,36 @@ impl BlobReader for StrictBlobReader {
     }
 }
 
-struct MemorySnapshotReader {
-    snapshots: BTreeMap<String, JsonValue>,
+struct MemoryCommitReader {
+    commits: BTreeMap<String, JsonValue>,
 }
 
-impl SnapshotReader for MemorySnapshotReader {
-    fn read_snapshot_manifest(&self, snapshot_id: &str) -> Result<JsonValue, String> {
-        self.snapshots
-            .get(snapshot_id)
+impl CommitReader for MemoryCommitReader {
+    fn read_snapshot_manifest(&self, commit_id: &str) -> Result<JsonValue, String> {
+        self.commits
+            .get(commit_id)
             .cloned()
-            .ok_or_else(|| format!("missing snapshot `{snapshot_id}`"))
+            .ok_or_else(|| format!("missing commit `{commit_id}`"))
     }
 }
 
-struct TreeBackedMemorySnapshotReader {
+struct TreeBackedMemoryCommitReader {
     root_tree_payloads: BTreeMap<String, JsonValue>,
     tree_payloads: BTreeMap<String, JsonValue>,
 }
 
-impl SnapshotReader for TreeBackedMemorySnapshotReader {
-    fn read_snapshot_manifest(&self, snapshot_id: &str) -> Result<JsonValue, String> {
+impl CommitReader for TreeBackedMemoryCommitReader {
+    fn read_snapshot_manifest(&self, commit_id: &str) -> Result<JsonValue, String> {
         Err(format!(
-            "snapshot manifest port must not be used for tree-backed snapshot `{snapshot_id}`"
+            "commit manifest port must not be used for tree-backed commit `{commit_id}`"
         ))
     }
 
     fn read_snapshot_root_tree_payload(
         &self,
-        snapshot_id: &str,
+        commit_id: &str,
     ) -> Result<Option<JsonValue>, String> {
-        Ok(self.root_tree_payloads.get(snapshot_id).cloned())
+        Ok(self.root_tree_payloads.get(commit_id).cloned())
     }
 
     fn read_tree_payload(&self, tree_id: &str) -> Result<Option<JsonValue>, String> {
@@ -73,7 +73,42 @@ impl SnapshotReader for TreeBackedMemorySnapshotReader {
 }
 
 #[test]
-fn diff_snapshot_manifests_tracks_added_modified_deleted_and_mode_changed() {
+fn public_legacy_aliases_share_commit_implementations_and_reader_port() {
+    let reader = MemoryCommitReader {
+        commits: BTreeMap::from([
+            ("S1".to_string(), json!({})),
+            (
+                "S2".to_string(),
+                json!({"a.txt": {"blob_id": "A", "mode": "100644"}}),
+            ),
+        ]),
+    };
+    let legacy_reader: &dyn SnapshotReader = &reader;
+    let current = commit_diff_from_readers::<_, MemoryBlobReader>(
+        legacy_reader,
+        None,
+        Some("S1"),
+        Some("S2"),
+        false,
+        DEFAULT_COMMIT_DIFF_MAX_BYTES,
+    )
+    .unwrap();
+    let legacy = snapshot_diff_from_readers::<_, MemoryBlobReader>(
+        legacy_reader,
+        None,
+        Some("S1"),
+        Some("S2"),
+        false,
+        DEFAULT_SNAPSHOT_DIFF_MAX_BYTES,
+    )
+    .unwrap();
+    assert_eq!(current, legacy);
+    assert_eq!(current["old_snapshot_id"], json!("S1"));
+    assert_eq!(current["new_snapshot_id"], json!("S2"));
+}
+
+#[test]
+fn diff_commit_manifests_tracks_added_modified_deleted_and_mode_changed() {
     let old_files = json!({
         "a.txt": {"path": "a.txt", "blob_id": "A", "size_bytes": 3, "mode": "0o644"},
         "b.txt": {"path": "b.txt", "blob_id": "B", "size_bytes": 1, "mode": "0o644"},
@@ -86,7 +121,7 @@ fn diff_snapshot_manifests_tracks_added_modified_deleted_and_mode_changed() {
         "c.txt": {"path": "c.txt", "blob_id": "C2", "size_bytes": 1, "mode": "0o644"},
     });
 
-    let result = diff_snapshot_manifests(&old_files, &new_files, Some("S1"), Some("S2")).unwrap();
+    let result = diff_commit_manifests(&old_files, &new_files, Some("S1"), Some("S2")).unwrap();
     assert_eq!(result["added"], json!(["d.txt"]));
     assert_eq!(result["deleted"], json!([]));
     assert_eq!(result["modified"], json!(["c.txt"]));
@@ -95,7 +130,7 @@ fn diff_snapshot_manifests_tracks_added_modified_deleted_and_mode_changed() {
 }
 
 #[test]
-fn diff_snapshot_manifests_ignores_missing_size_bytes_when_blob_and_mode_match() {
+fn diff_commit_manifests_ignores_missing_size_bytes_when_blob_and_mode_match() {
     let old_files = json!({
         "a.txt": {"path": "a.txt", "blob_id": "A", "size_bytes": null, "mode": "0o644"},
         "b.txt": {"path": "b.txt", "blob_id": "B", "size_bytes": null, "mode": "0o644"},
@@ -105,14 +140,14 @@ fn diff_snapshot_manifests_ignores_missing_size_bytes_when_blob_and_mode_match()
         "b.txt": {"path": "b.txt", "blob_id": "B2", "size_bytes": 7, "mode": "0o644"},
     });
 
-    let result = diff_snapshot_manifests(&old_files, &new_files, Some("S1"), Some("S2")).unwrap();
+    let result = diff_commit_manifests(&old_files, &new_files, Some("S1"), Some("S2")).unwrap();
     assert_eq!(result["modified"], json!(["b.txt"]));
     assert_eq!(result["mode_changed"], json!([]));
     assert_eq!(result["summary"]["files_changed"], json!(1));
 }
 
 #[test]
-fn diff_snapshot_manifests_reports_exact_rename_hints() {
+fn diff_commit_manifests_reports_exact_rename_hints() {
     let old_files = json!({
         "docs/old-name.md": {"path": "docs/old-name.md", "blob_id": "BLB-1", "size_bytes": 12, "mode": "0o644"},
     });
@@ -120,13 +155,13 @@ fn diff_snapshot_manifests_reports_exact_rename_hints() {
         "guides/new-name.md": {"path": "guides/new-name.md", "blob_id": "BLB-1", "size_bytes": 12, "mode": "0o644"},
     });
 
-    let result = diff_snapshot_manifests(&old_files, &new_files, Some("S1"), Some("S2")).unwrap();
+    let result = diff_commit_manifests(&old_files, &new_files, Some("S1"), Some("S2")).unwrap();
     assert_eq!(result["rename_hints"][0]["blob_id"], json!("BLB-1"));
     assert_eq!(result["directory_move_hints"], json!([]));
 }
 
 #[test]
-fn diff_snapshot_manifests_groups_unambiguous_directory_moves() {
+fn diff_commit_manifests_groups_unambiguous_directory_moves() {
     let old_files = json!({
         "src/a.py": {"path": "src/a.py", "blob_id": "BLB-a", "size_bytes": 10, "mode": "0o644"},
         "src/b.py": {"path": "src/b.py", "blob_id": "BLB-b", "size_bytes": 20, "mode": "0o644"},
@@ -136,12 +171,12 @@ fn diff_snapshot_manifests_groups_unambiguous_directory_moves() {
         "pkg/b.py": {"path": "pkg/b.py", "blob_id": "BLB-b", "size_bytes": 20, "mode": "0o644"},
     });
 
-    let result = diff_snapshot_manifests(&old_files, &new_files, None, None).unwrap();
+    let result = diff_commit_manifests(&old_files, &new_files, None, None).unwrap();
     assert_eq!(result["directory_move_hints"][0]["rename_count"], json!(2));
 }
 
 #[test]
-fn snapshot_diff_from_manifests_adds_text_payloads() {
+fn commit_diff_from_manifests_adds_text_payloads() {
     let old_files = json!({
         "a.txt": {"path": "a.txt", "blob_id": "BLB-OLD", "size_bytes": 10, "mode": "0o644"},
     });
@@ -153,7 +188,7 @@ fn snapshot_diff_from_manifests_adds_text_payloads() {
         ("BLB-NEW".to_string(), b"hello\nbar\n".to_vec()),
     ]);
 
-    let result = snapshot_diff_from_manifests(
+    let result = commit_diff_from_manifests(
         &old_files,
         &new_files,
         &blobs,
@@ -174,7 +209,7 @@ fn snapshot_diff_from_manifests_adds_text_payloads() {
 }
 
 #[test]
-fn snapshot_diff_from_manifests_reports_binary_and_too_large_boundaries() {
+fn commit_diff_from_manifests_reports_binary_and_too_large_boundaries() {
     let files = json!({
         "a.txt": {"path": "a.txt", "blob_id": "BLB-A", "size_bytes": 4, "mode": "0o644"},
     });
@@ -186,7 +221,7 @@ fn snapshot_diff_from_manifests_reports_binary_and_too_large_boundaries() {
         ("BLB-B".to_string(), b"a\0c\n".to_vec()),
     ]);
     let binary =
-        snapshot_diff_from_manifests(&files, &other, &binary_blobs, None, None, true, 10).unwrap();
+        commit_diff_from_manifests(&files, &other, &binary_blobs, None, None, true, 10).unwrap();
     assert_eq!(binary["files"][0]["diff"]["status"], json!("binary"));
 
     let big_blobs = BTreeMap::from([
@@ -194,12 +229,12 @@ fn snapshot_diff_from_manifests_reports_binary_and_too_large_boundaries() {
         ("BLB-B".to_string(), b"0123456789".to_vec()),
     ]);
     let too_large =
-        snapshot_diff_from_manifests(&files, &other, &big_blobs, None, None, true, 4).unwrap();
+        commit_diff_from_manifests(&files, &other, &big_blobs, None, None, true, 4).unwrap();
     assert_eq!(too_large["files"][0]["diff"]["status"], json!("too_large"));
 }
 
 #[test]
-fn snapshot_manifest_from_object_reader_accepts_nested_files_payload() {
+fn commit_manifest_from_object_reader_accepts_nested_files_payload() {
     let reader = MemoryObjectReader {
         objects: BTreeMap::from([(
             "SNP-1".to_string(),
@@ -212,12 +247,12 @@ fn snapshot_manifest_from_object_reader_accepts_nested_files_payload() {
         )]),
     };
 
-    let result = snapshot_manifest_from_object_reader(&reader, "SNP-1").unwrap();
+    let result = commit_manifest_from_object_reader(&reader, "SNP-1").unwrap();
     assert_eq!(result["a.txt"]["blob_id"], json!("BLB-A"));
 }
 
 #[test]
-fn snapshot_manifest_from_object_reader_derives_rows_from_tree_payloads() {
+fn commit_manifest_from_object_reader_derives_rows_from_tree_payloads() {
     let reader = MemoryObjectReader {
         objects: BTreeMap::from([
             (
@@ -255,21 +290,21 @@ fn snapshot_manifest_from_object_reader_derives_rows_from_tree_payloads() {
         ]),
     };
 
-    let result = snapshot_manifest_from_object_reader(&reader, "SNP-1").unwrap();
+    let result = commit_manifest_from_object_reader(&reader, "SNP-1").unwrap();
     assert_eq!(result["README.md"]["blob_id"], json!("BLB-README"));
     assert_eq!(result["src/lib.rs"]["blob_id"], json!("BLB-LIB"));
 }
 
 #[test]
-fn snapshot_diff_from_readers_matches_file_map_entrypoint() {
+fn commit_diff_from_readers_matches_file_map_entrypoint() {
     let old_files = json!({
         "a.txt": {"path": "a.txt", "blob_id": "BLB-OLD", "size_bytes": 10, "mode": "0o644"},
     });
     let new_files = json!({
         "a.txt": {"path": "a.txt", "blob_id": "BLB-NEW", "size_bytes": 10, "mode": "0o644"},
     });
-    let snapshot_reader = MemorySnapshotReader {
-        snapshots: BTreeMap::from([
+    let commit_reader = MemoryCommitReader {
+        commits: BTreeMap::from([
             ("S1".to_string(), old_files.clone()),
             ("S2".to_string(), new_files.clone()),
         ]),
@@ -281,7 +316,7 @@ fn snapshot_diff_from_readers_matches_file_map_entrypoint() {
         ]),
     };
 
-    let from_maps = snapshot_diff_from_manifests(
+    let from_maps = commit_diff_from_manifests(
         &old_files,
         &new_files,
         &blob_reader.blobs,
@@ -291,8 +326,8 @@ fn snapshot_diff_from_readers_matches_file_map_entrypoint() {
         1024,
     )
     .unwrap();
-    let from_readers = snapshot_diff_from_readers(
-        &snapshot_reader,
+    let from_readers = commit_diff_from_readers(
+        &commit_reader,
         Some(&blob_reader),
         Some("S1"),
         Some("S2"),
@@ -318,8 +353,8 @@ fn object_diff_reader_entrypoints_accept_trait_objects() {
             ),
         ]),
     };
-    let snapshot_storage = MemorySnapshotReader {
-        snapshots: BTreeMap::from([
+    let commit_storage = MemoryCommitReader {
+        commits: BTreeMap::from([
             (
                 "S1".to_string(),
                 json!({"a.txt": {"path": "a.txt", "blob_id": "BLB-OLD", "size_bytes": 10, "mode": "0o644"}}),
@@ -338,14 +373,14 @@ fn object_diff_reader_entrypoints_accept_trait_objects() {
     };
 
     let object_reader: &dyn ObjectReader = &object_storage;
-    let snapshot_reader: &dyn SnapshotReader = &snapshot_storage;
+    let commit_reader: &dyn CommitReader = &commit_storage;
     let blob_reader: &dyn BlobReader = &blob_storage;
 
-    let manifest = snapshot_manifest_from_object_reader(object_reader, "S1").unwrap();
+    let manifest = commit_manifest_from_object_reader(object_reader, "S1").unwrap();
     assert_eq!(manifest["a.txt"]["blob_id"], json!("BLB-OLD"));
 
-    let from_snapshot_reader = snapshot_diff_from_readers(
-        snapshot_reader,
+    let from_commit_reader = commit_diff_from_readers(
+        commit_reader,
         Some(blob_reader),
         Some("S1"),
         Some("S2"),
@@ -354,11 +389,11 @@ fn object_diff_reader_entrypoints_accept_trait_objects() {
     )
     .unwrap();
     assert_eq!(
-        from_snapshot_reader["files"][0]["diff"]["status"],
+        from_commit_reader["files"][0]["diff"]["status"],
         json!("text")
     );
 
-    let from_object_reader = snapshot_diff_from_object_reader(
+    let from_object_reader = commit_diff_from_object_reader(
         object_reader,
         Some(blob_reader),
         Some("S1"),
@@ -374,7 +409,7 @@ fn object_diff_reader_entrypoints_accept_trait_objects() {
 }
 
 #[test]
-fn snapshot_diff_from_object_reader_uses_object_and_blob_ports() {
+fn commit_diff_from_object_reader_uses_object_and_blob_ports() {
     let object_reader = MemoryObjectReader {
         objects: BTreeMap::from([
             (
@@ -394,7 +429,7 @@ fn snapshot_diff_from_object_reader_uses_object_and_blob_ports() {
         ]),
     };
 
-    let result = snapshot_diff_from_object_reader(
+    let result = commit_diff_from_object_reader(
         &object_reader,
         Some(&blob_reader),
         Some("S1"),
@@ -412,7 +447,7 @@ fn snapshot_diff_from_object_reader_uses_object_and_blob_ports() {
 }
 
 #[test]
-fn snapshot_diff_from_object_reader_uses_tree_payloads_without_nested_files() {
+fn commit_diff_from_object_reader_uses_tree_payloads_without_nested_files() {
     let object_reader = MemoryObjectReader {
         objects: BTreeMap::from([
             (
@@ -466,7 +501,7 @@ fn snapshot_diff_from_object_reader_uses_tree_payloads_without_nested_files() {
         ]),
     };
 
-    let result = snapshot_diff_from_object_reader(
+    let result = commit_diff_from_object_reader(
         &object_reader,
         Some(&blob_reader),
         Some("S1"),
@@ -481,8 +516,8 @@ fn snapshot_diff_from_object_reader_uses_tree_payloads_without_nested_files() {
 }
 
 #[test]
-fn snapshot_diff_from_readers_uses_tree_payloads_without_snapshot_manifests() {
-    let snapshot_reader = TreeBackedMemorySnapshotReader {
+fn commit_diff_from_readers_uses_tree_payloads_without_commit_manifests() {
+    let commit_reader = TreeBackedMemoryCommitReader {
         root_tree_payloads: BTreeMap::from([
             (
                 "S1".to_string(),
@@ -544,8 +579,8 @@ fn snapshot_diff_from_readers_uses_tree_payloads_without_snapshot_manifests() {
         ]),
     };
 
-    let result = snapshot_diff_from_readers(
-        &snapshot_reader,
+    let result = commit_diff_from_readers(
+        &commit_reader,
         Option::<&MemoryBlobReader>::None,
         Some("S1"),
         Some("S2"),
@@ -559,8 +594,8 @@ fn snapshot_diff_from_readers_uses_tree_payloads_without_snapshot_manifests() {
 }
 
 #[test]
-fn snapshot_diff_from_tree_reader_text_reads_only_changed_blobs() {
-    let snapshot_reader = TreeBackedMemorySnapshotReader {
+fn commit_diff_from_tree_reader_text_reads_only_changed_blobs() {
+    let commit_reader = TreeBackedMemoryCommitReader {
         root_tree_payloads: BTreeMap::from([
             (
                 "S1".to_string(),
@@ -619,8 +654,8 @@ fn snapshot_diff_from_tree_reader_text_reads_only_changed_blobs() {
         ]),
     };
 
-    let result = snapshot_diff_from_readers(
-        &snapshot_reader,
+    let result = commit_diff_from_readers(
+        &commit_reader,
         Some(&blob_reader),
         Some("S1"),
         Some("S2"),
@@ -649,9 +684,9 @@ fn snapshot_diff_from_tree_reader_text_reads_only_changed_blobs() {
 }
 
 #[test]
-fn snapshot_diff_from_readers_requires_blob_reader_for_text_enrichment() {
-    let snapshot_reader = MemorySnapshotReader {
-        snapshots: BTreeMap::from([
+fn commit_diff_from_readers_requires_blob_reader_for_text_enrichment() {
+    let commit_reader = MemoryCommitReader {
+        commits: BTreeMap::from([
             (
                 "S1".to_string(),
                 json!({"a.txt": {"path": "a.txt", "blob_id": "BLB-OLD", "size_bytes": 10, "mode": "0o644"}}),
@@ -663,8 +698,8 @@ fn snapshot_diff_from_readers_requires_blob_reader_for_text_enrichment() {
         ]),
     };
 
-    let error = snapshot_diff_from_readers(
-        &snapshot_reader,
+    let error = commit_diff_from_readers(
+        &commit_reader,
         Option::<&MemoryBlobReader>::None,
         Some("S1"),
         Some("S2"),
@@ -676,16 +711,16 @@ fn snapshot_diff_from_readers_requires_blob_reader_for_text_enrichment() {
 }
 
 #[test]
-fn coerce_snapshot_manifest_rejects_invalid_shapes_and_mode_inputs() {
+fn coerce_commit_manifest_rejects_invalid_shapes_and_mode_inputs() {
     assert_eq!(to_mode_int(&JsonValue::Null).unwrap(), 0);
     assert_eq!(to_mode_int(&json!("0o755")).unwrap(), 0o755);
     assert_eq!(to_mode_int(&json!("0x1ed")).unwrap(), 0x1ed);
     assert_eq!(to_mode_int(&json!("755")).unwrap(), 755);
     assert!(to_mode_int(&json!("bad-mode")).is_err());
 
-    assert!(coerce_snapshot_manifest(&json!({"a.txt": "bad"})).is_err());
-    assert!(coerce_snapshot_manifest(&json!(["bad-row"])).is_err());
-    assert!(coerce_snapshot_manifest(&json!([{"blob_id": "A"}])).is_err());
+    assert!(coerce_commit_manifest(&json!({"a.txt": "bad"})).is_err());
+    assert!(coerce_commit_manifest(&json!(["bad-row"])).is_err());
+    assert!(coerce_commit_manifest(&json!([{"blob_id": "A"}])).is_err());
 }
 
 #[test]
@@ -704,14 +739,14 @@ fn safe_decode_text_and_missing_blob_paths_cover_boundary_states() {
         (false, None, Some("too_large"))
     );
 
-    let old_row = SnapshotFileRow {
+    let old_row = CommitFileRow {
         path: "a.txt".to_string(),
         blob_id: Some("BLB-OLD".to_string()),
         size_bytes: Some(4),
         mode_raw: json!("0o644"),
         mode_int: 0o644,
     };
-    let new_row = SnapshotFileRow {
+    let new_row = CommitFileRow {
         path: "a.txt".to_string(),
         blob_id: Some("BLB-NEW".to_string()),
         size_bytes: Some(4),
@@ -734,9 +769,9 @@ fn safe_decode_text_and_missing_blob_paths_cover_boundary_states() {
 }
 
 #[test]
-fn snapshot_text_diff_includes_additions_and_deletions_without_unchanged_blob_reads() {
-    let snapshots = MemorySnapshotReader {
-        snapshots: BTreeMap::from([
+fn commit_text_diff_includes_additions_and_deletions_without_unchanged_blob_reads() {
+    let commits = MemoryCommitReader {
+        commits: BTreeMap::from([
             (
                 "OLD".into(),
                 json!({
@@ -759,8 +794,8 @@ fn snapshot_text_diff_includes_additions_and_deletions_without_unchanged_blob_re
             ("ADDED".into(), b"added\n".to_vec()),
         ]),
     };
-    let result = snapshot_diff_from_readers(
-        &snapshots,
+    let result = commit_diff_from_readers(
+        &commits,
         Some(&blobs),
         Some("OLD"),
         Some("NEW"),
