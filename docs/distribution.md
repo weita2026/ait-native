@@ -9,33 +9,33 @@ under their immutable GitHub tags.
 ## Current Stable Release Identity
 
 - **Product:** `ait-native`
-- **Current stable version:** **1.2.2**, published `2026-12-08T13:59:24Z`.
-  Family `REL-FAM-8977ACC2280DD728` uses frozen source commit
-  `b796ec1a97dba26335a5b1a54cb4d8112d768ed1`.
-  [GitHub Release v1.2.2](https://github.com/weita2026/ait-native/releases/tag/v1.2.2)
+- **Current stable version:** **1.2.3**, published `2026-12-14T16:59:36Z`.
+  Family `REL-FAM-71EF2843EA26105B` uses frozen source commit
+  `f47ae15e9e6639679293371804310ddd0e3e9411`.
+  [GitHub Release v1.2.3](https://github.com/weita2026/ait-native/releases/tag/v1.2.3)
   publishes the assets, manifest, and `SHA256SUMS`.
 - **Public CLI contract:** use `commit`, `branch`, and `finish`.
   Release source provenance uses `CMT-` commit IDs. The native `ait` CLI
   uses compact `ait-cli-result/v2` JSON as its default result format.
 - **Verified channel availability:**
-  - GitHub Release (`latest` / `v1.2.2`): published (`SHA256SUMS` verified)
-  - PyPI (`ait-native==1.2.2`): published (direct PyO3 Python CLI/binding only,
+  - GitHub Release (`latest` / `v1.2.3`): published (`SHA256SUMS` verified)
+  - PyPI (`ait-native==1.2.3`): published (direct PyO3 Python CLI/binding only,
     no standalone native Server/Runner payloads)
-  - npm (`@wa120/ait-native@1.2.2` + 6 platform packages, `latest` = `1.2.2`):
+  - npm (`@wa120/ait-native@1.2.3` + 6 platform packages, `latest` = `1.2.3`):
     published (direct Node-API JS/TS CLI/binding only; no bundled Server)
-  - Homebrew (`ait-native` `v1.2.2`): published (`ait`, `ait-server`,
+  - Homebrew (`ait-native` `v1.2.3`): published (`ait`, `ait-server`,
     `ait-runner`)
-  - Signed apt (`stable`, `amd64`/`arm64`, `1.2.2`): published (`ait-native`
+  - Signed apt (`stable`, `amd64`/`arm64`, `1.2.3`): published (`ait-native`
     owns `ait`, `ait-server`, `ait-runner`; `ait-runner` package is a
     dependency-only transition alias)
-  - GHCR (`ghcr.io/weita2026/ait-server:1.2.2` and `ghcr.io/weita2026/ait-runner:1.2.2`):
-    both images and their matching `latest` aliases were read back. The Server
-    image contains the **1.2.1** Server binary.
-  - WinGet (`Weita.AitNative` `1.2.2`):
-    [manifest PR 500152](https://github.com/microsoft/winget-pkgs/pull/500152)
-    merged. Both official catalog formats list 1.2.2. This readback verified
-    catalog discovery. GitHub Release Windows archives, PyPI and npm are also
-    available.
+  - GHCR (`ghcr.io/weita2026/ait-server:1.2.3` and `ghcr.io/weita2026/ait-runner:1.2.3`):
+    both images and their matching `latest` aliases were read back. Both images
+    contain their **1.2.3** native binaries.
+  - WinGet (`Weita.AitNative` `1.2.3`):
+    [manifest PR 506415](https://github.com/microsoft/winget-pkgs/pull/506415)
+    merged. Both official catalog formats list 1.2.3. This readback verified
+    catalog discovery and x64 installation. GitHub Release Windows archives,
+    PyPI and npm are also available.
 
 ## Release Family
 
@@ -45,13 +45,13 @@ Each component has its own version and source pin within that family.
 
 | Source component | Published version | Exact source commit |
 | --- | --- | --- |
-| `ait-core` (`ait` CLI) | 1.2.2 | `CMT-162D9D438556` |
-| `ait-server` | 1.2.1 | `CMT-ECF4E3D6C6F3` |
-| `ait-runner` | 1.2.2 | `CMT-9647EFCF496E` |
-| `ait-python` | 1.2.2 | `CMT-3EA6670FFDD0` |
-| `ait-node` | 1.2.2 | `CMT-11240285388A` |
+| `ait-core` (`ait` CLI) | 1.2.3 | `CMT-18DF2B4B5961` |
+| `ait-server` | 1.2.3 | `CMT-CFA053E9AB58` |
+| `ait-runner` | 1.2.3 | `CMT-FD8E822672A3` |
+| `ait-python` | 1.2.3 | `CMT-168EF127A094` |
+| `ait-node` | 1.2.3 | `CMT-017593F01528` |
 
-The **1.2.2** family retains the admitted **1.2.1** Server binary. A bundle or
+The **1.2.3** family ships all five components at **1.2.3**. A bundle or
 container tag identifies the family. Use `ait --version`, `ait-server --version`,
 and `ait-runner --version` to read the installed executable versions.
 
@@ -122,7 +122,7 @@ A clean tagged checkout validates and builds for the current host without
 starting `ait-server`.
 
 ```text
-git clone --branch v1.2.2 https://github.com/weita2026/ait-native.git
+git clone --branch v1.2.3 https://github.com/weita2026/ait-native.git
 cd ait-native
 ./build-release.sh
 ```
@@ -315,7 +315,7 @@ docker volume create ait-native-data
 docker run --detach --name ait-server --network ait-native \
   --publish 127.0.0.1:8088:8088 --restart unless-stopped \
   --volume ait-native-data:/var/lib/ait \
-  ghcr.io/weita2026/ait-server:1.2.2 \
+  ghcr.io/weita2026/ait-server:1.2.3 \
   --listen 0.0.0.0:8088 --init-if-missing --defer-ci-admission
 curl --fail http://127.0.0.1:8088/healthz
 ```
@@ -325,7 +325,7 @@ docker volume create ait-native-runner
 docker run --detach --name ait-runner --network ait-native \
   --restart unless-stopped \
   --volume ait-native-runner:/var/lib/ait-runner \
-  ghcr.io/weita2026/ait-runner:1.2.2 \
+  ghcr.io/weita2026/ait-runner:1.2.3 \
   serve --server http://ait-server:8088 --worker-id container-ci-host-01 \
   --source-root /var/lib/ait-runner/source \
   --attempt-root /var/lib/ait-runner/attempts

@@ -17,7 +17,7 @@
 [简体中文入门](https://ait-native.dev/zh-cn/local-quickstart/#first-task) ·
 [繁體中文入門](https://ait-native.dev/zh-tw/local-quickstart/#first-task)
 
-Current stable: **[1.2.2](https://github.com/weita2026/ait-native/releases/tag/v1.2.2)**, published 2026-12-08. Free local repository workflow. Works with your own agents and local or cloud models (**Codex, Claude, Gemini, and OpenCode**); ait bundles neither models nor coding agents.
+Current stable: **[1.2.3](https://github.com/weita2026/ait-native/releases/tag/v1.2.3)**, published 2026-12-14. Free local repository workflow. Works with your own agents and local or cloud models (**Codex, Claude, Gemini, and OpenCode**); ait bundles neither models nor coding agents.
 
 ---
 
@@ -142,9 +142,9 @@ These results are scoped strictly to the named model, frozen fixtures, and seque
 </details>
 
 <details>
-<summary>Install routes and package contents (1.2.2)</summary>
+<summary>Install routes and package contents (1.2.3)</summary>
 
-The 1.2.2 family ships CLI/Core, Python, npm, and Runner at **1.2.2**, and retains the **1.2.1** Server binary.
+The 1.2.3 family ships CLI/Core, Server (**1.2.3**), Runner, Python, and npm at **1.2.3**.
 
 | Route | Installed surface |
 | --- | --- |
@@ -152,8 +152,8 @@ The 1.2.2 family ships CLI/Core, Python, npm, and Runner at **1.2.2**, and retai
 | npm `@wa120/ait-native` | JS/TS API, platform Node-API addon (`native/ait_napi.node`), and JS `ait` CLI calling Rust in-process; no standalone native CLI, Server, or Runner binary. |
 | Homebrew | Native three-command bundle (`ait`, `ait-server`, `ait-runner`); zero background processes started on install. |
 | APT | `ait-native` owns `ait`, `ait-server`, and `ait-runner` (`ait-runner` package is a dependency-only transition alias); packaged service is server-only. |
-| WinGet | [The 1.2.2 manifest PR 500152](https://github.com/microsoft/winget-pkgs/pull/500152) has merged. The official WinGet catalog lists `Weita.AitNative` 1.2.2. The GitHub Release Windows archives, PyPI, and npm are also available. |
-| GHCR OCI | Separate `ait-server` and `ait-runner` images with family tags `1.2.2` and `latest`. The Server binary in the image is 1.2.1. |
+| WinGet | [The 1.2.3 manifest PR 506415](https://github.com/microsoft/winget-pkgs/pull/506415) has merged. The official WinGet catalog lists `Weita.AitNative` 1.2.3. The GitHub Release Windows archives, PyPI, and npm are also available. |
+| GHCR OCI | Separate `ait-server` and `ait-runner` images with family tags `1.2.3` and `latest` (Server binary `1.2.3`). |
 | GitHub Release | Checksum-bound (`SHA256SUMS`) native archives and package assets for all declared platforms. |
 
 *Historical exception:* immutable `1.1.0` Homebrew, APT, and WinGet bundles contained `ait` + `ait-server` (with APT packaging `ait-runner` separately). All subsequent native families bundle all three commands.

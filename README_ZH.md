@@ -17,7 +17,7 @@
 [简体中文入门](https://ait-native.dev/zh-cn/local-quickstart/#first-task) ·
 [繁體中文入門](https://ait-native.dev/zh-tw/local-quickstart/#first-task)
 
-目前穩定版：**[1.2.2](https://github.com/weita2026/ait-native/releases/tag/v1.2.2)**，於 2026-12-08 發布。免費本機工作流，直接搭配你現有的 AI agent 與地端或雲端模型（**Codex、Claude、Gemini、OpenCode**）；ait 不內建也不綁定任何模型或 coding agent。
+目前穩定版：**[1.2.3](https://github.com/weita2026/ait-native/releases/tag/v1.2.3)**，於 2026-12-14 發布。免費本機工作流，直接搭配你現有的 AI agent 與地端或雲端模型（**Codex、Claude、Gemini、OpenCode**）；ait 不內建也不綁定任何模型或 coding agent。
 
 ---
 
@@ -142,9 +142,9 @@ flowchart LR
 </details>
 
 <details>
-<summary>各安裝通路內容明細（1.2.2）</summary>
+<summary>各安裝通路內容明細（1.2.3）</summary>
 
-1.2.2 發布系列中的 CLI/Core、Python、npm 與 Runner 均為 **1.2.2**，Server 執行檔沿用 **1.2.1**。
+1.2.3 發布系列包含 CLI/Core、Server（**1.2.3**）、Runner、Python 與 npm，均發布於 **1.2.3**。
 
 | 通路 | 安裝內容 |
 | --- | --- |
@@ -152,8 +152,8 @@ flowchart LR
 | npm `@wa120/ait-native` | JS/TS API、平台 Node-API 擴充（`native/ait_napi.node`）與 JS `ait` CLI（行程內直連 Rust）；不含獨立原生 CLI、Server 或 Runner。 |
 | Homebrew | 原生三合一套件（`ait`、`ait-server`、`ait-runner`）；安裝時不啟動任何背景服務。 |
 | APT | `ait-native` 擁有三個原生命令（`ait-runner` 套件僅為純相依過渡別名）；封裝服務僅限 server。 |
-| WinGet | [1.2.2 清單 PR 500152](https://github.com/microsoft/winget-pkgs/pull/500152) 已合併。官方 WinGet 目錄可查到 `Weita.AitNative` 1.2.2。也可使用 GitHub Release Windows 封存檔、PyPI 或 npm。 |
-| GHCR OCI | 獨立的 `ait-server` 與 `ait-runner` 映像使用發布系列標籤 `1.2.2` 和 `latest`。映像中的 Server 執行檔版本為 1.2.1。 |
+| WinGet | [1.2.3 清單 PR 506415](https://github.com/microsoft/winget-pkgs/pull/506415) 已合併。官方 WinGet 目錄可查到 `Weita.AitNative` 1.2.3。也可使用 GitHub Release Windows 封存檔、PyPI 或 npm。 |
+| GHCR OCI | 獨立的 `ait-server` 與 `ait-runner` 映像使用發布系列標籤 `1.2.3` 和 `latest`（Server 執行檔版本 `1.2.3`）。 |
 | GitHub Release | 附帶校驗碼（`SHA256SUMS`）的全平台原生封存檔與封裝資產。 |
 
 *歷史例外：* 不可變的 `1.1.0` Homebrew、APT 與 WinGet 套件僅含 `ait` + `ait-server`（APT 另行封裝 `ait-runner`）；其後所有原生版本皆採三合一封裝。
