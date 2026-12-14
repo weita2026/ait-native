@@ -174,7 +174,7 @@ flowchart LR
 <details>
 <summary>從原始碼建置</summary>
 
-原始碼目標：**v1.2.3**（`ait-monorepo-source.json` 記錄確切匯出元件版本）。
+原始碼目標：**v1.2.2**（`ait-monorepo-source.json` 記錄確切匯出元件版本）。
 
 ```sh
 # macOS / Linux
