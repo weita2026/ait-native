@@ -1927,13 +1927,15 @@ case "${mode}" in
               moving_tag: $config[0].endpoints.oci.moving_tag
             }
           },
-          prepublication: {
+          prepublication: ({
             status: "qualified",
             candidate_artifact_digest: $candidate_artifact_digest,
             aggregate_artifact_digest: $aggregate_artifact_digest,
             aggregate_status_sha256: $aggregate_status_sha256,
             clean_host_rows: $config[0].pre_tag_qualification.clean_host_rows
-          },
+          } + (if $config[0].pre_tag_qualification.candidate_workflow_run_id? != null
+               then {candidate_workflow_run_id: $config[0].pre_tag_qualification.candidate_workflow_run_id}
+               else {} end)),
           mutation: {
             artifact_rebuild: false,
             component_rebuild: false,

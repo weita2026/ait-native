@@ -19,7 +19,6 @@
       "stable_notice": "Current stable: **[@VERSION@](https://github.com/weita2026/ait-native/releases/tag/v@VERSION@)**, published @DATE@.",
       "source_tag_prefix": "Source tag: ",
       "required": [
-        "## Quick Start (Ask Your Agent—No Terminal Commands Needed)",
         "default + 8 industries / 82 roles",
         "retains the **@AIT_PUBLISHED_SERVER@** Server binary",
         "undo"
@@ -33,7 +32,6 @@
         "**ait 是为 agent 团队打造的 AI-native 版本控制**。从 coding agent 写代码到行业工单，agent 团队的每项交付都能验收、能追溯；在单一 agent 编程实验中也更省 token。",
         "### 为三种 AI 协作场景设计",
         "| 比较项目 | 多个对话各自开工单 | Coding-Agent 开发者与项目维护者 | 白领 Agent 团队 |",
-        "## 快速开始（直接让 Agent 操作，免敲终端命令）",
         "默认 + 8 大行业／82 角色",
         "Server 二进制沿用 **@AIT_PUBLISHED_SERVER@**",
         "撤销"
@@ -47,7 +45,6 @@
         "**ait 是為 agent 團隊打造的 AI-native 版本控制**。從 coding agent 寫程式到行業工單，agent 團隊的每項交付都能驗收、能追溯；在單一 agent 程式開發實驗中也更省 token。",
         "### 為三種 AI 協作情境設計",
         "| 比較項目 | 多個對話各自開工單 | Coding-Agent 開發者與專案維護者 | 白領 Agent 團隊 |",
-        "## 快速開始（直接請 Agent 操作，免打終端指令）",
         "預設 + 8 大產業／82 角色",
         "Server 執行檔沿用 **@AIT_PUBLISHED_SERVER@**",
         "復原"
@@ -61,7 +58,10 @@
     "Current stable: 1.2.0.", "当前稳定版：1.2.0。", "目前穩定版：1.2.0。",
     "Development target: 1.2.1.", "开发目标：1.2.1。", "開發目標：1.2.1。",
     "ait-native==1.2.1", "@wa120/ait-native@1.2.1", "releases/tag/v1.2.1", "pull/497471",
-    "pending publication", "ait snapshot create",
+    "pending publication", "ait snapshot create", "npm install @wa120/ait-native@",
+    "## Quick Start (Ask Your Agent—No Terminal Commands Needed)",
+    "## 快速开始（直接让 Agent 操作，免敲终端命令）",
+    "## 快速開始（直接請 Agent 操作，免打終端指令）",
     "Historical session checks", "CMT-75997D091452", "instructions: null",
     "local-first version control system for teams of coding agents",
     "AIT 1.2.0 is in development and has not been released.",

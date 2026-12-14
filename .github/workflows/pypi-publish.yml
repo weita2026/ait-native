@@ -97,7 +97,6 @@ jobs:
         run: |
           set -euo pipefail
           test "${AIT_RELEASE_REPOSITORY}" = 'weita2026/ait-native'
-          test "${AIT_RELEASE_SOURCE_REF}" = 'refs/heads/main'
           [[ "${AIT_RELEASE_ID}" =~ ^REL-FAM-[0-9A-F]{16}$ ]]
           [[ "${AIT_PROTECTED_RUN_ID}" =~ ^[1-9][0-9]*$ ]]
           [[ "${AIT_ENDPOINT_CONFIG_SHA256}" =~ ^[0-9a-f]{64}$ ]]
@@ -126,6 +125,13 @@ jobs:
           source_artifact_id=$(jq -r '.source_dossier.artifact_id' "${endpoint_config}")
           protected_artifact_id=$(jq -r '.protected_authorization.artifact_id' "${endpoint_config}")
           qualification_run_id=$(jq -r '.pre_tag_qualification.workflow_run_id' "${endpoint_config}")
+          candidate_run_id=$(jq -r '.pre_tag_qualification.candidate_workflow_run_id // .pre_tag_qualification.workflow_run_id' "${endpoint_config}")
+          if [[ ${candidate_run_id} != "${qualification_run_id}" ]]; then
+            test "${AIT_RELEASE_SOURCE_REF}" = 'refs/heads/release-123-d-assembly'
+            test "${GITHUB_SHA}" = "$(jq -er '.pre_tag_qualification.workflow_control_commit' "${endpoint_config}")"
+          else
+            test "${AIT_RELEASE_SOURCE_REF}" = 'refs/heads/main'
+          fi
           candidate_artifact_id=$(jq -r '.pre_tag_qualification.candidate_artifact_id' "${endpoint_config}")
           aggregate_artifact_id=$(jq -r '.pre_tag_qualification.aggregate_artifact_id' "${endpoint_config}")
           api="https://api.github.com/repos/${AIT_RELEASE_REPOSITORY}"
@@ -191,8 +197,16 @@ jobs:
             .name == ("ait-pre-tag-candidate-" + $config[0].release.id) and
             .digest == $config[0].pre_tag_qualification.candidate_artifact_digest and
             .expired == false and
-            .workflow_run.id == $config[0].pre_tag_qualification.workflow_run_id
+            .workflow_run.id == ($config[0].pre_tag_qualification.candidate_workflow_run_id // $config[0].pre_tag_qualification.workflow_run_id)
           ' "${candidate_artifact}" >/dev/null
+          if [[ ${candidate_run_id} != "${qualification_run_id}" ]]; then
+            authority=$(node control/ci/release_qualification_recovery.mjs identity)
+            [[ ${candidate_run_id} == "$(jq -er '.run' <<<"${authority}")" ]]
+            GH_TOKEN="${AIT_GITHUB_TOKEN}" gh api "repos/${AIT_RELEASE_REPOSITORY}/actions/runs/${candidate_run_id}/attempts/1" \
+              >"${RUNNER_TEMP}/original-candidate-run.json"
+            node control/ci/release_qualification_recovery.mjs origin \
+              "${RUNNER_TEMP}/original-candidate-run.json" "${candidate_artifact}"
+          fi
           jq -e --slurpfile config "${endpoint_config}" '
             .id == $config[0].pre_tag_qualification.aggregate_artifact_id and
             .name == ("ait-pre-tag-clean-host-" + $config[0].release.id) and
@@ -209,6 +223,8 @@ jobs:
             echo "protected_control_commit=$(jq -r '.protected_authorization.workflow_control_commit' "${endpoint_config}")"
             echo "protected_evidence_sha256=$(jq -r '.protected_authorization.evidence_sha256' "${endpoint_config}")"
             echo "qualification_run_id=${qualification_run_id}"
+            echo "qualification_run_attempt=$(jq -r '.pre_tag_qualification.workflow_run_attempt' "${endpoint_config}")"
+            echo "candidate_run_id=${candidate_run_id}"
             echo "candidate_artifact_id=${candidate_artifact_id}"
             echo "candidate_artifact_digest=$(jq -r '.pre_tag_qualification.candidate_artifact_digest' "${endpoint_config}")"
             echo "candidate_status_sha256=$(jq -r '.pre_tag_qualification.candidate_status_sha256' "${endpoint_config}")"
@@ -217,6 +233,7 @@ jobs:
             echo "aggregate_status_sha256=$(jq -r '.pre_tag_qualification.aggregate_status_sha256' "${endpoint_config}")"
             echo "release_version=$(jq -r '.release.version' "${endpoint_config}")"
             echo "source_commit=$(jq -r '.release.source_commit' "${endpoint_config}")"
+            echo "verified_source_ref=${AIT_RELEASE_SOURCE_REF}"
             echo "server_image=$(jq -r '.endpoints.oci.images[0]' "${endpoint_config}")"
             echo "runner_image=$(jq -r '.endpoints.oci.images[1]' "${endpoint_config}")"
             echo "immutable_tag=$(jq -r '.endpoints.oci.immutable_tag' "${endpoint_config}")"
@@ -231,7 +248,7 @@ jobs:
           github-token: ${{ github.token }}
           path: publication-stage
           repository: ${{ github.repository }}
-          run-id: ${{ steps.request.outputs.qualification_run_id }}
+          run-id: ${{ steps.request.outputs.candidate_run_id }}
 
       - name: Download the successful pre-tag qualification
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
@@ -255,6 +272,9 @@ jobs:
 
       - name: Require exact frozen bytes and all 32 clean-host rows before publication
         shell: bash
+        env:
+          AIT_EXPECTED_QUALIFICATION_RUN_ID: ${{ steps.request.outputs.qualification_run_id }}
+          AIT_EXPECTED_QUALIFICATION_ATTEMPT: ${{ steps.request.outputs.qualification_run_attempt }}
         run: |
           set -euo pipefail
           node control/ci/release_prepublish_verify.mjs stage \
@@ -271,6 +291,13 @@ jobs:
             --aggregate-sha256 \
               '${{ steps.request.outputs.aggregate_status_sha256 }}' \
             >/dev/null
+          if [[ '${{ steps.request.outputs.candidate_run_id }}' != '${{ steps.request.outputs.qualification_run_id }}' ]]; then
+            versions=$(node control/ci/release_qualification_recovery.mjs published-prior \
+              "${GITHUB_WORKSPACE}/pre-tag-qualification/published-prior" \
+              "$(jq -er '.prior_release.version' publication-stage/ait-release.endpoints.authority.json)" \
+              "$(jq -er '.prior_release.python_version' publication-stage/ait-release.endpoints.authority.json)")
+            jq -e --argjson versions "${versions}" '.prior_component_versions == $versions' endpoint-config.json >/dev/null
+          fi
           bash control/ci/release_candidate_promote.sh \
             "${GITHUB_WORKSPACE}/endpoint-config.json" \
             "${GITHUB_WORKSPACE}/protected/ait-release.protected-promotion.json" \
@@ -478,6 +505,7 @@ jobs:
           RUNNER_IMAGE: ${{ steps.request.outputs.runner_image }}
           SERVER_DIGEST: ${{ steps.server-image.outputs.digest }}
           SERVER_IMAGE: ${{ steps.request.outputs.server_image }}
+          AIT_VERIFIED_WORKFLOW_REF: ${{ steps.request.outputs.verified_source_ref }}
         run: |
           set -euo pipefail
           for subject in \
@@ -486,7 +514,7 @@ jobs:
             gh attestation verify "oci://${subject}" \
               --repo "${GITHUB_REPOSITORY}" \
               --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/pypi-publish.yml" \
-              --source-ref refs/heads/main \
+              --source-ref "${AIT_VERIFIED_WORKFLOW_REF}" \
               --source-digest "${GITHUB_SHA}" \
               --deny-self-hosted-runners \
               --bundle-from-oci >/dev/null

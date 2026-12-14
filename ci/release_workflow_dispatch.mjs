@@ -1,13 +1,12 @@
 #!/usr/bin/env node
-
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, mkdirSync, writeFileSync, renameSync, openSync, closeSync, realpathSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { PUBLIC_QUALIFICATION_ACTION, EXACT_RELEASE_WORKFLOWS, prepareResultHandoff, readHostedRun, inspectHostedResult, deliverHostedResult, resolveActionBindings } from "./release_ci_result.mjs";
+import { ASSEMBLY_RECOVERY_BRANCH, PUBLIC_QUALIFICATION_ACTION, EXACT_RELEASE_WORKFLOWS, prepareResultHandoff, readHostedRun, inspectHostedResult, deliverHostedResult, resolveActionBindings } from "./release_ci_result.mjs";
 import { enterOperation } from "./release_operation_owner.mjs";
 import { digest } from "./release_receipt_transaction.mjs";
 import { verifyReviewedControlDispatch, verifyReviewedControlLocation } from "./release_reviewed_control.mjs";
@@ -56,7 +55,7 @@ if (qualification) {
   repository = record?.publisher?.repository;
   dispatch = {
     workflow: record?.publisher?.workflow,
-    ref: "main",
+    ref: record?.pre_tag_qualification?.candidate_workflow_run_id ? ASSEMBLY_RECOVERY_BRANCH : "main",
     inputs: {
       release_id: record?.release?.id,
       protected_run_id: record?.protected_authorization?.workflow_run_id,
@@ -154,7 +153,20 @@ try {
       throw new Error("bounded release continuation requires its own pinned dispatcher control");
     }
   }
-  await enterOperation(plan.records_root);
+  let recovery, verifyEditorialMain;
+  if (plan.source?.assembly_recovery) {
+    let controls;
+    try { controls = await import("./release_d_assembly_plan.mjs"); }
+    catch (error) {
+      if (error.code !== "ERR_MODULE_NOT_FOUND") throw error;
+      throw new Error("the assembly continuation requires the private Native recovery controls");
+    }
+    recovery = controls.verifyAssemblyPlan(plan, planPath, statePath);
+    verifyEditorialMain = controls.verifyEditorialMain;
+  } else if (dispatch.ref === ASSEMBLY_RECOVERY_BRANCH || dispatch.inputs?.assembly_recovery !== undefined) {
+    throw new Error("the assembly branch requires the original reviewed continuation");
+  }
+  await enterOperation(recovery?.leaseRoot ?? plan.records_root);
   const planSha = hash(planPath);
   for (const [file, sha] of Object.entries(controlFiles)) {
     if (hash(file) !== sha) throw new Error("dispatch operation control input drifted");
@@ -171,10 +183,21 @@ try {
   if (action.type !== "github_workflow" || action.repository !== repository || action.workflow !== dispatch.workflow) {
     throw new Error("dispatch record differs from the original operation workflow");
   }
-  const ordinaryExact = EXACT_RELEASE_WORKFLOWS.has(actionId) && !plan.source?.reviewed_control;
+  const assembly = recovery && (actionId === "collect-component-receipts" ||
+    (recovery.qualificationControl && ["qualify-frozen-candidate", "run-protected-promotion"].includes(actionId)) ||
+    (recovery.qualificationPredecessor && actionId === "publish-endpoints"));
+  const ordinaryExact = EXACT_RELEASE_WORKFLOWS.has(actionId) && !plan.source?.reviewed_control && !assembly;
   if (ordinaryExact && dispatch.ref !== "main") throw new Error("planned release workflow must dispatch on main");
   const head = action.head_sha ?? readFileSync(action.head_sha_path, "utf8").trim();
   if (!/^[0-9a-f]{40}$/.test(head)) throw new Error("original dispatch head is unavailable");
+  if (assembly && (dispatch.ref !== action.head_branch ||
+      head !== (actionId === "collect-component-receipts" ? recovery.control : recovery.qualificationControl))) {
+    throw new Error("assembly dispatch differs from the reviewed control or supervisor");
+  }
+  if (recovery && actionId === "qualify-frozen-candidate" && options["--readback"] !== "true") {
+    const { readBoundAssembly } = await import("./release_d_assembly.mjs");
+    readBoundAssembly(record, recovery.control);
+  }
   if (qualification && (record.head_sha !== head || recordPath !== path.join(plan.records_root, "public-qualification/receipt.json"))) {
     throw new Error("qualification receipt differs from the original planned head");
   }
@@ -193,7 +216,7 @@ try {
       !state.phases[phaseIndex].actions.slice(0, actionIndex).some(row => row.id === "publish-qualification-source" && row.status === "complete"))) {
     throw new Error("Q requires the completed Gate B and qualification source publication");
   }
-  if (ordinaryExact && !current.run_id) {
+  if ((ordinaryExact || (assembly && actionId !== "collect-component-receipts")) && !current.run_id) {
     const priorPhases = state.phases.slice(0, phaseIndex)
       .filter(phase => !(plan.web_admission === "owner-deferred" && phase.id === "web_admission" &&
         phase.status === "owner-deferred" && phase.actions.length === 0));
@@ -218,6 +241,7 @@ try {
   if (current.run_id && (!Number.isSafeInteger(originalAttempt) || originalAttempt <= 0)) throw new Error("original recorded run attempt is unavailable; caller input cannot replace it");
   const owner = { reviewer_session: process.env.AIT_RELEASE_REVIEWER_SESSION ?? state.ci_result_owner?.reviewer_session,
     check_at: process.env.AIT_RELEASE_CI_CHECK_AT ?? state.ci_result_owner?.check_at };
+  if (recovery && owner.reviewer_session !== recovery.reviewer) throw new Error("assembly continuation requires the original supervisor");
   if (state.ci_result_owner?.reviewer_session && state.ci_result_owner.reviewer_session !== owner.reviewer_session) {
     throw new Error("original release Reviewer differs; no workflow was dispatched");
   }
@@ -242,13 +266,20 @@ try {
       throw new Error("original dispatch inputs/recipient differ; preserve its original run");
     }
     if (!recordState.dispatch && !current.run_id) {
-      if (ordinaryExact) {
-        const main = spawnSync("gh", ["api", `repos/${repository}/git/ref/heads/main`], { cwd: action.cwd, encoding: "utf8" });
+      if (recovery?.editorialHead) verifyEditorialMain(recovery);
+      if (ordinaryExact || assembly) {
+        const branch = assembly ? action.head_branch : "main";
+        const main = spawnSync("gh", ["api", `repos/${repository}/git/ref/heads/${branch}`], { cwd: action.cwd, encoding: "utf8" });
         let ref;
         try { ref = JSON.parse(main.stdout); } catch {}
         if (main.status !== 0 || ref?.object?.sha !== head) {
-          throw new Error("official main differs from the planned workflow head; no workflow was dispatched");
+          throw new Error("official dispatch ref differs from the planned workflow head; no workflow was dispatched");
         }
+      }
+      if (assembly && !recovery.editorialHead) {
+        const main = JSON.parse(execFileSync("gh", ["api", `repos/${repository}/git/ref/heads/main`],
+          { cwd: action.cwd, encoding: "utf8" }));
+        if (main.object?.sha !== recovery.product) throw new Error("official main differs from the frozen product");
       }
       const log = path.join(plan.records_root, "conductor-logs", `${actionId}.standalone-dispatch.log`);
       mkdirSync(path.dirname(log), { recursive: true, mode: 0o700 });

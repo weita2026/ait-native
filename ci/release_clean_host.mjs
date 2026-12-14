@@ -626,7 +626,9 @@ export function validateMatrix(matrix, config) {
   }
 }
 
-function releaseBinding(config, configFile, statusFile) {
+function releaseBinding(
+  config, configFile, statusFile, artifactDigest = process.env.AIT_CLEAN_HOST_CANDIDATE_ARTIFACT_DIGEST ?? "",
+) {
   const status = readJson(statusFile, "clean-host status binding");
   const binding = {
     id: config.release.id,
@@ -638,7 +640,6 @@ function releaseBinding(config, configFile, statusFile) {
     endpoint_config_sha256: sha256File(configFile),
     operator_status_sha256: sha256File(statusFile),
   };
-  const artifactDigest = process.env.AIT_CLEAN_HOST_CANDIDATE_ARTIFACT_DIGEST ?? "";
   if (!/^sha256:[0-9a-f]{64}$/.test(artifactDigest)) {
     fail("prepublish aggregate lacks the immutable candidate artifact digest", 64);
   }
@@ -798,10 +799,10 @@ function rowEvidenceFiles(evidenceRoot) {
   return files.sort();
 }
 
-function aggregateEvidence(matrix, config, status, configFile, statusFile, evidenceRoot) {
+export function aggregateEvidence(matrix, config, status, configFile, statusFile, evidenceRoot, artifactDigest) {
   validateConfigAndStatus(config, status);
   validateMatrix(matrix, config);
-  const expectedRelease = releaseBinding(config, configFile, statusFile);
+  const expectedRelease = releaseBinding(config, configFile, statusFile, artifactDigest);
   const expected = new Map(matrix.rows.map((row) => [row.id, row]));
   const observed = new Set();
   const admitted = new Map();

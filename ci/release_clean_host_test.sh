@@ -802,8 +802,9 @@ function exerciseFirstLand({ platform = "linux", initial = finishResult(), resum
   const publicId = value => value === null ? null : value.replace(/^SNP-/, "CMT-");
   const projectReceipt = receipt => {
     if (!projectedReceipt) return receipt;
-    const { target_line, landed_snapshot_id, pre_land_target_snapshot_id, ...fields } = receipt;
-    return { ...fields, target_branch: target_line, target_branch_id: "LNE-00000001",
+    const { target_line, target_line_id, landed_snapshot_id, pre_land_target_snapshot_id, land_ordinal, ...fields } = receipt;
+    return { ...fields, finish_ordinal: land_ordinal, target_branch: target_line,
+      target_branch_id: target_line_id ?? "LNE-00000001",
       result_commit_id: publicId(landed_snapshot_id), pre_finish_target_commit_id: publicId(pre_land_target_snapshot_id) };
   };
   const envelope = (command, data, outcome = "ok") => ({ contract: "ait-cli-result/v2", command, outcome, data });
@@ -1012,6 +1013,11 @@ const unarchived = exerciseFirstLand({ platform: "win32", initial: cwdPartial(),
 assert.match(unarchived.error.message, /feature Line did not archive exactly/);
 assert.equal(unarchived.recorder.observations.windows_partial_task_land_closeout, undefined);
 const nextReceipt = finishResult(); nextReceipt.local_finish.land_ordinal = 1;
+assert.match(exerciseFirstLand({ initial: nextReceipt, projectedReceipt: true, publicVocabulary: true }).error.message,
+  /initial candidate Task finish receipt differs/);
+const missingOrdinal = finishResult(); delete missingOrdinal.local_finish.land_ordinal;
+assert.match(exerciseFirstLand({ initial: missingOrdinal }).error.message,
+  /initial candidate Task finish receipt differs/);
 assert.match(exerciseFirstLand({ platform: "win32", initial: cwdPartial(), resumed: nextReceipt }).error.message,
   /changed its apply receipt/);
 const legacyFinish = exerciseFirstLand({ platform: "win32", version: "1.1.4",
@@ -1465,7 +1471,8 @@ const task = 'LT-0001', snapshot = 'SNP-0123456789AB', target = 'main';
 const worktree = '/Volumes/AIT_RAM/.ait-repos/0123456789ab/candidate-repository/lt-0001';
 const seed = path.join(path.dirname(worktree), '.ait-internal/main-seed');
 const receipt = { status: 'succeeded', task_id: task, landed_snapshot_id: snapshot,
-  target_line: target, change_ref: null, pre_land_target_snapshot_id: 'SNP-ABCDEF012345' };
+  target_line: target, target_line_id: 'LNE-00000001', land_ordinal: 0,
+  change_ref: null, pre_land_target_snapshot_id: 'SNP-ABCDEF012345' };
 function closeout(recovery) {
   return { task_id: task, task: { task_id: task, status: 'completed', local_finish: receipt }, task_status: 'completed',
     apply_status: 'done', current_line: target, line_name: target, target_line: target, landed_snapshot_id: snapshot,
@@ -1510,8 +1517,9 @@ function compactCloseout(recovery) {
 }
 function projectedCloseout(recovery) {
   const value = compactCloseout(recovery);
-  const { target_line, landed_snapshot_id, pre_land_target_snapshot_id, ...fields } = value.local_finish;
-  value.local_finish = { ...fields, target_branch: target_line, target_branch_id: "LNE-00000001",
+  const { target_line, target_line_id, landed_snapshot_id, pre_land_target_snapshot_id, land_ordinal, ...fields } = value.local_finish;
+  value.local_finish = { ...fields, finish_ordinal: land_ordinal, target_branch: target_line,
+    target_branch_id: target_line_id ?? "LNE-00000001",
     result_commit_id: publicId(landed_snapshot_id), pre_finish_target_commit_id: publicId(pre_land_target_snapshot_id) };
   for (const field of ["change", "change_id", "change_ref", "change_status"]) delete value[field];
   delete value.task.local_finish;

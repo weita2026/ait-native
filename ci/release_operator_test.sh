@@ -629,7 +629,7 @@ dossier=${temporary_root}/dossier
 mkdir -p "${dossier}/frozen" "${dossier}/packages"
 cp "${source_root}/ait-monorepo-source.json" "${dossier}/ait-monorepo-source.json"
 cp "${admission}" "${dossier}/ait-release.pre-tag-admission.json"
-control_commit=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+control_commit=${source_commit}
 jq -n --arg commit "${source_commit}" --arg control "${control_commit}" \
   --arg mapping_sha "$(sha256_file "${dossier}/ait-monorepo-source.json")" '
   {
@@ -772,6 +772,13 @@ for projection in \
   grep -F 'frozen family manifest differs from preparation' "${temporary_root}/invalid-frozen-commit.stderr" >/dev/null
 done
 
+jq '.head_sha = ("b" * 40)' "${receipt_run}" >"${temporary_root}/detached-unreviewed-d-run.json"
+expect_failure detached-unreviewed-d "${operator}" bind-receipts \
+  --prepare "${prepare}" --run-record "${temporary_root}/detached-unreviewed-d-run.json" \
+  --artifact-record "${receipt_artifact}" --dossier-root "${dossier}" \
+  --output "${temporary_root}/detached-unreviewed-d.json"
+grep -F 'a detached assembly dossier requires its reviewed continuation' \
+  "${temporary_root}/detached-unreviewed-d.stderr" >/dev/null
 jq '.id = 999' "${receipt_run}" >"${temporary_root}/wrong-run.json"
 expect_failure wrong-run "${operator}" bind-receipts \
   --prepare "${prepare}" \

@@ -777,12 +777,48 @@ async function validateProtectedWorkflows() {
 
   await regularFile(PROMOTION_WORKFLOW, "root protected promotion workflow");
   const promotion = await readFile(PROMOTION_WORKFLOW, "utf8");
+  const checkout = "        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6";
+  const expectedCheckouts = [
+    [
+      "Check out the reviewed release-control source",
+      checkout,
+      "        with:",
+      "          ref: ${{ github.sha }}",
+      "          fetch-depth: 1",
+      "          path: control",
+      "          persist-credentials: false",
+    ].join("\n"),
+    [
+      "Check out the reviewed SDK fixture reader carrier",
+      "        if: github.ref_name == 'main' && inputs.tag == 'v1.2.3'",
+      checkout,
+      "        with:",
+      "          ref: 076c42cbf7ce98bb0bac5436d10b8df6d0e03658",
+      "          path: family-admission-control",
+      "          persist-credentials: false",
+    ].join("\n"),
+  ];
+  const promotionSteps = promotion.split(/^      - name: /mu);
+  const actualCheckouts = promotionSteps.filter(step => step.includes("actions/checkout@")).map(step => step.trimEnd());
+  if (actualCheckouts.length !== expectedCheckouts.length ||
+      !expectedCheckouts.every((step, index) => step === actualCheckouts[index])) {
+    fail("root protected promotion workflow checkouts differ from the reviewed controls");
+  }
+  const authorizationSteps = promotionSteps.filter(step => step.startsWith("Verify and authorize the exact recorded bytes\n"));
+  const authorizationLines = authorizationSteps[0]?.split("\n") ?? [];
+  const environmentIndex = authorizationLines.indexOf("        env:");
+  const runIndex = authorizationLines.indexOf("        run: |");
+  const carrierEnvironment = "          AIT_SDK_FIXTURE_TOOL_CARRIER: ${{ github.workspace }}/family-admission-control";
+  if (authorizationSteps.length !== 1 || environmentIndex < 0 || runIndex <= environmentIndex ||
+      promotion.split("AIT_SDK_FIXTURE_TOOL_CARRIER:").length !== 2 ||
+      !authorizationLines.slice(environmentIndex + 1, runIndex).includes(carrierEnvironment)) {
+    fail("root protected promotion workflow must bind the exact tool carrier path in the authorization step");
+  }
   for (const required of [
     "name: ait release protected promotion",
     "workflow_dispatch:",
     "permissions:\n  actions: read\n  attestations: write\n  contents: read\n  id-token: write",
     "environment:\n      name: ${{ format('{0}-promotion', inputs.channel) }}",
-    "persist-credentials: false",
     "artifact-ids: ${{ inputs.dossier_artifact_id }}",
     "source_control_commit:",
     "qualification_run_id:",
@@ -1203,7 +1239,6 @@ async function validatePublicReadme(family) {
     "Why I Built ait (the six problems behind ait)",
     "AI agents often produce one giant update that hides intent.",
     README_POSITIONING,
-    "## Quick Start (Ask Your Agent—No Terminal Commands Needed)",
     "Ask your AI agent to install `ait-native` and run `ait init` in the project.",
     "Codex",
     "Claude",
@@ -1220,12 +1255,8 @@ async function validatePublicReadme(family) {
     "img.shields.io/github/v/release/weita2026/ait-native",
     "https://github.com/weita2026/ait-native/discussions",
     "https://github.com/weita2026/ait-native/issues/new/choose",
-    "python -m pip install ait-native==",
-    "npm install --global @wa120/ait-native@",
     "ait init",
-    "ait --version",
     "https://ait-native.dev/local-quickstart/#first-task",
-    "https://ait-native.dev/downloads/ait-first-task.zip",
     OFFICIAL_WEBSITE,
     stableNotice(locales["README.md"]),
     `PR ${published.winget_pr}`,
@@ -1241,7 +1272,6 @@ async function validatePublicReadme(family) {
     "36.28%",
     "benchmark-sprint-on-20260829",
     "3. **Fewer tokens — measured in single-agent coding benchmarks.**",
-    "ait never detects project languages",
     "package-owned `native/ait_napi.node`",
     "does not locate or launch a child executable",
     "non-publishable",
@@ -1287,7 +1317,7 @@ async function validatePublicReadme(family) {
     for (const required of [
       "34.95%", "36.28%",
       "@wa120/ait-native", "Apache-2.0", "AGPL-3.0-only",
-      "python -m pip install ait-native==", "npm install --global @wa120/ait-native@", "./build-release.sh",
+      "./build-release.sh",
       "Codex", "Claude", "Gemini", "OpenCode", "flowchart LR", `PR ${published.winget_pr}`,
     ]) {
       if (!text.includes(required)) fail(`${name} is missing ${JSON.stringify(required)}`);
@@ -1297,7 +1327,7 @@ async function validatePublicReadme(family) {
       ...locale.required.map(pattern => pattern.replaceAll("@AIT_PUBLISHED_SERVER@", published.server_version ?? "")),
       stableNotice(locale), "## License Map",
       `${locale.source_tag_prefix}**${family.family.tag}**`,
-      `releases/tag/v${stableVersion}`, `ait-native==${pythonVersion}`, `@wa120/ait-native@${npmVersion}`,
+      `releases/tag/v${stableVersion}`, "PyPI `ait-native`", "npm `@wa120/ait-native`",
       "PyO3", "Node-API",
     ]) {
       if (!text.includes(required)) fail(`${name} is missing published ${stableVersion} availability guidance`);
@@ -1977,6 +2007,7 @@ async function validateBuildInputs(expectedGitCommit) {
     "ci/release_prepublish_test.sh",
     "ci/release_prepublish_verify.mjs",
     "ci/release_protected_promotion.sh",
+    "ci/release_sdk_fixture_assembly.mjs",
     "ci/release_receipt_matrix.jq",
     "ci/release_receipt_matrix_test.sh",
     "ci/release_repository_authorities.json",

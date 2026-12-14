@@ -8,7 +8,10 @@ import {
   realpathSync,
 } from "node:fs";
 import path from "node:path";
-import { requiredCleanHostRows } from "./release_clean_host.mjs";
+import { isDeepStrictEqual } from "node:util";
+import { aggregateEvidence, requiredCleanHostRows } from "./release_clean_host.mjs";
+import { freshAssemblyContract } from "./release_sdk_fixture_assembly.mjs";
+import { recoveryCandidate, selectQualificationRecovery, verifiedPriorComponents, verifiedPriorOci, verifyRecoveryQualification } from "./release_qualification_recovery.mjs";
 
 function fail(message, code = 65) {
   const error = new Error(message);
@@ -263,7 +266,8 @@ function verifyQualification(root, candidateRoot, artifactDigest, aggregateSha) 
   }
   const aggregate = readJson(aggregateFile, "prepublish aggregate status");
   const status = readJson(candidateStatus, "prepublish candidate status");
-  const config = readJson(path.join(candidateRoot, "ait-release.endpoints.authority.json"), "candidate authority");
+  const configFile = path.join(candidateRoot, "ait-release.endpoints.authority.json");
+  const config = readJson(configFile, "candidate authority");
   const requiredRows = requiredCleanHostRows(config.release);
   const expectedVerificationStage =
     status.qualification_stage === "pre_tag" ? "pre_tag" : "prepublication";
@@ -295,6 +299,44 @@ function verifyQualification(root, candidateRoot, artifactDigest, aggregateSha) 
   const rows = inventory(path.join(root, "rows"));
   if (rows.length !== requiredRows || rows.some((name) => !name.endsWith(".json"))) {
     fail(`prepublish qualification does not retain exactly ${requiredRows} row records`);
+  }
+  if (config.assembly_recovery?.contract === freshAssemblyContract) {
+    const prior = path.join(candidateRoot, "published-prior");
+    const versions = verifiedPriorComponents(prior, config.prior_release.version, config.prior_release.python_version);
+    const oci = verifiedPriorOci(prior);
+    const run = Number(process.env.AIT_EXPECTED_QUALIFICATION_RUN_ID);
+    const attempt = Number(process.env.AIT_EXPECTED_QUALIFICATION_ATTEMPT);
+    if (!Number.isSafeInteger(run) || run < 1 || !Number.isSafeInteger(attempt) || attempt < 1) {
+      fail("SDK successor qualification requires its exact hosted attempt");
+    }
+    const matrix = readJson(path.join(candidateRoot, "ait-release.clean-host-matrix.json"), "SDK successor qualification matrix");
+    const rowsRoot = path.join(root, "rows");
+    const verified = aggregateEvidence(matrix, config, status, configFile, candidateStatus, rowsRoot, artifactDigest);
+    if (verified.status !== "qualified" || !isDeepStrictEqual(aggregate, verified)) {
+      const detail = verified.failures[0]?.row_id ?? verified.failures[0]?.path;
+      fail(`SDK successor qualification rows differ from the frozen candidate${detail ? `: ${detail}` : ""}`);
+    }
+    for (const file of rows) {
+      const record = readJson(path.join(rowsRoot, file), "SDK successor qualification row");
+      const { install, upgrade } = record.phases;
+      if (![install, upgrade].every(phase =>
+        phase.status === "pass" && Number(phase.runner.run_id) === run && Number(phase.runner.run_attempt) === attempt)) {
+        fail(`SDK successor row does not belong to the exact hosted attempt: ${file}`);
+      }
+      const observations = upgrade.observations;
+      const observedVersions = observations?.verified_prior_components ?? {};
+      const expectedOci = record.row.channel === "oci" ? oci[record.row.components[0]] : null;
+      if (!exactKeys(observedVersions, Object.keys(versions)) ||
+          !Object.keys(versions).every(key => observedVersions[key] === versions[key]) ||
+          (record.row.channel === "oci" && (!expectedOci || observations.verified_prior_oci_digest !== expectedOci))) {
+        fail(`qualification prior release observation differs: ${file}`);
+      }
+    }
+  }
+  if (recoveryCandidate(config)) {
+    selectQualificationRecovery(configFile);
+    verifyRecoveryQualification(root, config, artifactDigest,
+      Number(process.env.AIT_EXPECTED_QUALIFICATION_RUN_ID), Number(process.env.AIT_EXPECTED_QUALIFICATION_ATTEMPT));
   }
   return aggregate;
 }

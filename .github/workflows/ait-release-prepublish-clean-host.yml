@@ -53,7 +53,9 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     outputs:
-      rows: ${{ steps.matrix.outputs.rows }}
+      install_rows: ${{ steps.matrix.outputs.install_rows }}
+      upgrade_rows: ${{ steps.matrix.outputs.upgrade_rows }}
+      recovery: ${{ steps.request.outputs.recovery }}
       platforms: ${{ steps.matrix.outputs.platforms }}
       matrix_sha256: ${{ steps.matrix.outputs.matrix_sha256 }}
       candidate_run_id: ${{ steps.select.outputs.candidate_run_id }}
@@ -75,9 +77,6 @@ jobs:
         with:
           node-version: "24.5.0"
           check-latest: false
-
-      - name: Set up the OCI archive builder
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Decode and bind the untagged frozen dossier
         id: request
@@ -154,13 +153,22 @@ jobs:
             echo 'release tag exists or a release tag already points at the candidate commit' >&2
             exit 1
           fi
+          recovery=$(node control/ci/release_qualification_recovery.mjs select candidate-authority.json)
+          fresh_sdk=$(jq -r '.assembly_recovery.contract == "ait.release.sdk-fixture-family-assembly/v1"' candidate-authority.json)
           {
             echo "source_run_id=${AIT_SOURCE_RUN_ID}"
             echo "source_artifact_id=${AIT_SOURCE_ARTIFACT_ID}"
             echo "source_commit=${source_commit}"
+            echo "recovery=${recovery}"
+            echo "fresh_sdk=${fresh_sdk}"
           } >>"${GITHUB_OUTPUT}"
 
+      - name: Set up the OCI archive builder
+        if: ${{ steps.request.outputs.recovery != 'true' }}
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
       - name: Download the exact frozen family dossier
+        if: ${{ steps.request.outputs.recovery != 'true' }}
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         with:
           artifact-ids: ${{ steps.request.outputs.source_artifact_id }}
@@ -172,6 +180,7 @@ jobs:
 
       - name: Materialize packages and OCI archives before tag creation
         id: stage
+        if: ${{ steps.request.outputs.recovery != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -193,26 +202,136 @@ jobs:
           echo "candidate_status_sha256=$(sha256sum "${status}" | awk '{print $1}')" \
             >>"${GITHUB_OUTPUT}"
 
+      - name: Read back the immutable published predecessor
+        if: ${{ steps.request.outputs.recovery == 'true' || steps.request.outputs.fresh_sdk == 'true' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AIT_PRIOR_VERSION: ${{ inputs.prior_version }}
+          AIT_PRIOR_PYTHON_VERSION: ${{ inputs.prior_python_version }}
+        run: |
+          set -euo pipefail
+          test "${AIT_PRIOR_VERSION}" = 1.2.2
+          test "${AIT_PRIOR_PYTHON_VERSION}" = 1.2.2
+          authority=$(node control/ci/release_qualification_recovery.mjs identity)
+          api="repos/${GITHUB_REPOSITORY}"
+          metadata="${RUNNER_TEMP}/qualification-metadata"
+          mkdir "${metadata}" prior-release
+          git ls-remote --tags "https://github.com/${GITHUB_REPOSITORY}.git" \
+            refs/tags/v1.2.2 'refs/tags/v1.2.2^{}' >"${metadata}/prior-tag.txt"
+          for name in ait-release-family.manifest.json ait-release.endpoints.json; do
+            curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              "https://github.com/${GITHUB_REPOSITORY}/releases/download/v1.2.2/${name}" \
+              --output "prior-release/${name}"
+          done
+          prior_run=$(jq -er '.priorPublication.run' <<<"${authority}")
+          prior_artifact=$(jq -er '.priorPublication.artifact' <<<"${authority}")
+          prior_digest=$(jq -er '.priorPublication.digest' <<<"${authority}")
+          gh api "${api}/actions/runs/${prior_run}/attempts/1" >"${metadata}/prior-publication-run.json"
+          gh api "${api}/actions/artifacts/${prior_artifact}" >"${metadata}/prior-publication-artifact.json"
+          gh api "${api}/actions/artifacts/${prior_artifact}/zip" >"${metadata}/prior-publication.zip"
+          test "sha256:$(sha256sum "${metadata}/prior-publication.zip" | awk '{print $1}')" = "${prior_digest}"
+          unzip -p "${metadata}/prior-publication.zip" ait-release.endpoint-readback.json \
+            >prior-release/ait-release.endpoint-readback.json
+          node control/ci/release_qualification_recovery.mjs verify-published-prior \
+            "${metadata}" "${PWD}/prior-release" "${AIT_PRIOR_VERSION}" "${AIT_PRIOR_PYTHON_VERSION}"
+
+      - name: Recover the exact candidate, original passing evidence and released predecessor
+        id: retain
+        if: ${{ steps.request.outputs.recovery == 'true' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AIT_PRIOR_VERSION: ${{ inputs.prior_version }}
+          AIT_PRIOR_PYTHON_VERSION: ${{ inputs.prior_python_version }}
+        run: |
+          set -euo pipefail
+          test "${AIT_PRIOR_VERSION}" = 1.2.2
+          test "${AIT_PRIOR_PYTHON_VERSION}" = 1.2.2
+          authority=$(node --input-type=module -e 'import {qualificationRecovery} from "./control/ci/release_qualification_recovery.mjs"; console.log(JSON.stringify(qualificationRecovery))')
+          api="repos/${GITHUB_REPOSITORY}"
+          metadata="${RUNNER_TEMP}/qualification-metadata"
+          previous_run=$(jq -er '.run' <<<"${authority}")
+          previous_attempt=$(jq -er '.attempt' <<<"${authority}")
+          gh api "${api}/actions/runs/${previous_run}/attempts/${previous_attempt}" >"${metadata}/run.json"
+          gh api --paginate --slurp "${api}/actions/runs/${previous_run}/attempts/${previous_attempt}/jobs?per_page=100" \
+            >"${metadata}/jobs.json"
+          for entry in candidate aggregate; do
+            artifact_id=$(jq -er --arg entry "${entry}" '.[$entry].id' <<<"${authority}")
+            artifact_digest=$(jq -er --arg entry "${entry}" '.[$entry].digest' <<<"${authority}")
+            gh api "${api}/actions/artifacts/${artifact_id}" >"${metadata}/${entry}.json"
+            gh api "${api}/actions/artifacts/${artifact_id}/zip" >"${metadata}/${entry}.zip"
+            test "sha256:$(sha256sum "${metadata}/${entry}.zip" | awk '{print $1}')" = "${artifact_digest}"
+            unzip -q "${metadata}/${entry}.zip" -d "${entry}"
+          done
+          while IFS=$'\t' read -r row artifact_id artifact_digest; do
+            gh api "${api}/actions/artifacts/${artifact_id}" >"${metadata}/${row}.json"
+            gh api "${api}/actions/artifacts/${artifact_id}/zip" >"${metadata}/${row}.zip"
+            test "sha256:$(sha256sum "${metadata}/${row}.zip" | awk '{print $1}')" = "${artifact_digest}"
+            unzip -q "${metadata}/${row}.zip" -d "${metadata}/${row}"
+          done < <(jq -er '.installs | to_entries[] | [.key,.value.id,.value.digest] | @tsv' <<<"${authority}")
+          windows=$(node control/ci/release_qualification_recovery.mjs windows-identity)
+          windows_run=$(jq -er '.run' <<<"${windows}")
+          windows_attempt=$(jq -er '.attempt' <<<"${windows}")
+          windows_artifact=$(jq -er '.aggregate.id' <<<"${windows}")
+          windows_digest=$(jq -er '.aggregate.digest' <<<"${windows}")
+          gh api "${api}/actions/runs/${windows_run}/attempts/${windows_attempt}" >"${metadata}/windows-run.json"
+          gh api "${api}/actions/artifacts/${windows_artifact}" >"${metadata}/windows-artifact.json"
+          gh api "${api}/actions/artifacts/${windows_artifact}/zip" >"${metadata}/windows-aggregate.zip"
+          test "sha256:$(sha256sum "${metadata}/windows-aggregate.zip" | awk '{print $1}')" = "${windows_digest}"
+          unzip -q "${metadata}/windows-aggregate.zip" -d windows-aggregate
+          node control/ci/release_qualification_recovery.mjs prepare-windows "${metadata}" "${PWD}/prior-release" \
+            "${PWD}/aggregate" "${PWD}/candidate" "${PWD}/qualification-recovery" \
+            "${PWD}/windows-aggregate" >recovery-selection.json
+          cmp candidate-authority.json candidate/ait-release.endpoints.authority.json
+          {
+            echo "candidate_run_id=${previous_run}"
+            echo "candidate_artifact_id=$(jq -er '.candidate.id' <<<"${authority}")"
+            echo "candidate_artifact_digest=$(jq -er '.candidate.digest' <<<"${authority}")"
+            echo "candidate_status_sha256=$(jq -er '.candidateStatus' recovery-selection.json)"
+          } >>"${GITHUB_OUTPUT}"
+
+      - name: Upload the verified recovery rows and predecessor inputs
+        if: ${{ steps.request.outputs.recovery == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ait-pre-tag-retained-evidence-${{ inputs.release_id }}
+          path: qualification-recovery
+          if-no-files-found: error
+
       - name: Generate the exact clean-host matrices
         id: matrix
         shell: bash
         run: |
           set -euo pipefail
           matrix=candidate/ait-release.clean-host-matrix.json
-          node control/ci/release_clean_host.mjs matrix \
-            --family control/ait-release-family.json \
-            --platforms control/ci/native_bootstrap_matrix.json \
-            --output "${GITHUB_WORKSPACE}/${matrix}" >/dev/null
-          cp candidate-authority.json candidate/ait-release.endpoints.authority.json
-          find candidate -type f ! -name PREPUBLISH_SHA256SUMS -print | LC_ALL=C sort |
-            while IFS= read -r file; do
-              printf '%s  %s\n' "$(sha256sum "${file}" | awk '{print $1}')" \
-                "${file#candidate/}"
-            done >candidate/PREPUBLISH_SHA256SUMS
+          status_sha='${{ steps.stage.outputs.candidate_status_sha256 || steps.retain.outputs.candidate_status_sha256 }}'
+          if test '${{ steps.request.outputs.recovery }}' = true; then
+            {
+              echo "install_rows=$(jq -c '.install' recovery-selection.json)"
+              echo "upgrade_rows=$(jq -c '.upgrade' recovery-selection.json)"
+            } >>"${GITHUB_OUTPUT}"
+          else
+            node control/ci/release_clean_host.mjs matrix \
+              --family control/ait-release-family.json \
+              --platforms control/ci/native_bootstrap_matrix.json \
+              --output "${GITHUB_WORKSPACE}/${matrix}" >/dev/null
+            cp candidate-authority.json candidate/ait-release.endpoints.authority.json
+            if test '${{ steps.request.outputs.fresh_sdk }}' = true; then
+              cp -R prior-release candidate/published-prior
+            fi
+            find candidate -type f ! -name PREPUBLISH_SHA256SUMS -print | LC_ALL=C sort |
+              while IFS= read -r file; do
+                printf '%s  %s\n' "$(sha256sum "${file}" | awk '{print $1}')" \
+                  "${file#candidate/}"
+              done >candidate/PREPUBLISH_SHA256SUMS
+            rows=$(jq -c '{include: .rows}' "${matrix}")
+            echo "install_rows=${rows}" >>"${GITHUB_OUTPUT}"
+            echo "upgrade_rows=${rows}" >>"${GITHUB_OUTPUT}"
+          fi
           test "$(jq -r '.release.version' "${matrix}")" = \
             "$(jq -r '.release.version' candidate-authority.json)"
           {
-            printf 'rows=%s\n' "$(jq -c '{include: .rows}' "${matrix}")"
             printf 'platforms=%s\n' \
               "$(jq -c --slurpfile matrix "${matrix}" '{include: [.targets[] | select(.target as $target | any($matrix[0].rows[]; .target == $target))]}' control/ci/native_bootstrap_matrix.json)"
             echo "matrix_sha256=$(sha256sum "${matrix}" | awk '{print $1}')"
@@ -220,10 +339,11 @@ jobs:
           node control/ci/release_prepublish_verify.mjs stage \
             --root "${GITHUB_WORKSPACE}/candidate" \
             --config-sha256 '${{ inputs.candidate_authority_sha256 }}' \
-            --status-sha256 '${{ steps.stage.outputs.candidate_status_sha256 }}' >/dev/null
+            --status-sha256 "${status_sha}" >/dev/null
 
       - name: Upload the immutable pre-tag candidate
         id: upload
+        if: ${{ steps.request.outputs.recovery != 'true' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ait-pre-tag-candidate-${{ inputs.release_id }}
@@ -237,18 +357,19 @@ jobs:
         id: select
         shell: bash
         env:
-          AIT_NEW_ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
-          AIT_NEW_ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
-          AIT_NEW_STATUS_SHA256: ${{ steps.stage.outputs.candidate_status_sha256 }}
+          AIT_SELECTED_RUN_ID: ${{ steps.retain.outputs.candidate_run_id || github.run_id }}
+          AIT_SELECTED_ARTIFACT_DIGEST: ${{ steps.retain.outputs.candidate_artifact_digest || steps.upload.outputs.artifact-digest }}
+          AIT_SELECTED_ARTIFACT_ID: ${{ steps.retain.outputs.candidate_artifact_id || steps.upload.outputs.artifact-id }}
+          AIT_SELECTED_STATUS_SHA256: ${{ steps.retain.outputs.candidate_status_sha256 || steps.stage.outputs.candidate_status_sha256 }}
         run: |
           set -euo pipefail
-          candidate_run_id=${GITHUB_RUN_ID}
-          candidate_artifact_id=${AIT_NEW_ARTIFACT_ID}
-          candidate_artifact_digest=${AIT_NEW_ARTIFACT_DIGEST}
+          candidate_run_id=${AIT_SELECTED_RUN_ID}
+          candidate_artifact_id=${AIT_SELECTED_ARTIFACT_ID}
+          candidate_artifact_digest=${AIT_SELECTED_ARTIFACT_DIGEST}
           if [[ ${candidate_artifact_digest} =~ ^[0-9a-f]{64}$ ]]; then
             candidate_artifact_digest=sha256:${candidate_artifact_digest}
           fi
-          candidate_status_sha256=${AIT_NEW_STATUS_SHA256}
+          candidate_status_sha256=${AIT_SELECTED_STATUS_SHA256}
           [[ "${candidate_run_id}" =~ ^[1-9][0-9]*$ ]]
           [[ "${candidate_artifact_id}" =~ ^[1-9][0-9]*$ ]]
           [[ "${candidate_artifact_digest}" =~ ^sha256:[0-9a-f]{64}$ ]]
@@ -262,6 +383,7 @@ jobs:
 
   probe:
     needs: stage
+    if: ${{ needs.stage.outputs.recovery != 'true' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.stage.outputs.platforms) }}
@@ -323,10 +445,11 @@ jobs:
 
   install:
     needs: [stage, probe]
+    if: ${{ !cancelled() && needs.stage.result == 'success' && (needs.probe.result == 'success' || (needs.stage.outputs.recovery == 'true' && needs.probe.result == 'skipped')) }}
     strategy:
       fail-fast: false
       max-parallel: 12
-      matrix: ${{ fromJSON(needs.stage.outputs.rows) }}
+      matrix: ${{ fromJSON(needs.stage.outputs.install_rows) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
@@ -384,19 +507,13 @@ jobs:
           if (failures.length) throw new Error(`Language toolchains unavailable: ${failures.join('; ')}`);
           LANGUAGE_TOOLCHAINS
 
-      - name: Select Python for the PyPI row
+      - name: Select Python for the PyPI or installed Core checks
         id: python
-        if: matrix.channel == 'pypi'
+        if: matrix.channel == 'pypi' || matrix.channel == 'github'
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.11"
           check-latest: false
-
-      - name: Select Python for installed Core Cargo manifest verification
-        if: matrix.channel == 'github'
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
-        with:
-          python-version: '3.11'
 
       - name: Activate preinstalled Linux Homebrew
         if: runner.os == 'Linux'
@@ -447,8 +564,12 @@ jobs:
           AIT_CLEAN_HOST_SOURCE_ROOT: ${{ github.workspace }}/source
           AIT_CLEAN_HOST_PYTHON: ${{ steps.python.outputs.python-path }}
           AIT_CLEAN_HOST_RUNNER_LABEL: ${{ matrix.runner }}
+          PYTHON: ${{ matrix.channel == 'github' && steps.python.outputs.python-path || '' }}
         run: |
           set -euo pipefail
+          if [[ '${{ matrix.channel }}' == github ]]; then
+            : "${PYTHON:?Installed Core Cargo verification requires the selected Python executable}"
+          fi
           node control/ci/release_prepublish_verify.mjs stage \
             --root "${PWD}/candidate" \
             --config-sha256 '${{ inputs.candidate_authority_sha256 }}' \
@@ -942,11 +1063,11 @@ jobs:
 
   upgrade:
     needs: [stage, install]
-    if: ${{ always() && needs.stage.result == 'success' }}
+    if: ${{ always() && needs.stage.result == 'success' && needs.stage.outputs.recovery != 'true' }}
     strategy:
       fail-fast: false
       max-parallel: 12
-      matrix: ${{ fromJSON(needs.stage.outputs.rows) }}
+      matrix: ${{ fromJSON(needs.stage.outputs.upgrade_rows) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
@@ -1012,11 +1133,27 @@ jobs:
 
       - name: Download matching install evidence
         id: download_install
+        if: ${{ needs.stage.outputs.recovery != 'true' || matrix.lifecycle != 'standalone-server' }}
         continue-on-error: true
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         with:
           name: ait-pre-tag-install-${{ inputs.release_id }}-${{ matrix.id }}
           path: evidence/install
+
+      - name: Download reviewed predecessor and retained install evidence
+        if: ${{ needs.stage.outputs.recovery == 'true' }}
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: ait-pre-tag-retained-evidence-${{ inputs.release_id }}
+          path: qualification-recovery
+
+      - name: Select the original passing Server OCI install phase
+        id: retained_install
+        if: ${{ needs.stage.outputs.recovery == 'true' && matrix.lifecycle == 'standalone-server' }}
+        shell: bash
+        run: |
+          mkdir -p evidence/install
+          cp 'qualification-recovery/installs/${{ matrix.id }}.json' evidence/install/install.json
 
       - name: Verify candidate inventory and execute exact upgrade
         id: phase
@@ -1025,6 +1162,7 @@ jobs:
         env:
           AIT_CLEAN_HOST_CANDIDATE_ARTIFACT_DIGEST: ${{ needs.stage.outputs.candidate_artifact_digest }}
           AIT_CLEAN_HOST_CANDIDATE_ROOT: ${{ github.workspace }}/candidate
+          AIT_CLEAN_HOST_PRIOR_AUTHORITY: ${{ github.workspace }}/qualification-recovery
           AIT_CLEAN_HOST_PYTHON: ${{ steps.python.outputs.python-path }}
           AIT_CLEAN_HOST_RUNNER_LABEL: ${{ matrix.runner }}
         run: |
@@ -1075,7 +1213,11 @@ jobs:
         if: always()
         shell: bash
         run: |
-          test '${{ steps.download_install.outcome }}' = success
+          if test '${{ needs.stage.outputs.recovery }}' = true && test '${{ matrix.lifecycle }}' = standalone-server; then
+            test '${{ steps.retained_install.outcome }}' = success
+          else
+            test '${{ steps.download_install.outcome }}' = success
+          fi
           test '${{ steps.phase.outcome }}' = success
           test '${{ steps.combine.outcome }}' = success
           test '${{ steps.upload.outcome }}' = success
@@ -1104,6 +1246,7 @@ jobs:
           check-latest: false
 
       - name: Download every available immutable row
+        if: ${{ needs.stage.outputs.recovery != 'true' }}
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
         with:
           pattern: ait-pre-tag-row-${{ inputs.release_id }}-*
@@ -1120,15 +1263,47 @@ jobs:
           repository: ${{ github.repository }}
           run-id: ${{ needs.stage.outputs.candidate_run_id }}
 
+      - name: Download the verified predecessor rows and upgrades
+        if: ${{ needs.stage.outputs.recovery == 'true' }}
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          name: ait-pre-tag-retained-evidence-${{ inputs.release_id }}
+          path: qualification-recovery
+
+      - name: Download the two new Windows install phases
+        if: ${{ needs.stage.outputs.recovery == 'true' }}
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6.0.0
+        with:
+          pattern: ait-pre-tag-install-${{ inputs.release_id }}-github-product-*-pc-windows-msvc
+          path: windows-install
+
       - name: Aggregate the complete pre-tag row inventory
         id: aggregate
         continue-on-error: true
         shell: bash
         env:
           AIT_CLEAN_HOST_CANDIDATE_ARTIFACT_DIGEST: ${{ needs.stage.outputs.candidate_artifact_digest }}
+          AIT_EXPECTED_QUALIFICATION_RUN_ID: ${{ github.run_id }}
+          AIT_EXPECTED_QUALIFICATION_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
           mkdir -p rows
+          if test '${{ needs.stage.outputs.recovery }}' = true; then
+            for row in qualification-recovery/rows/*.json; do
+              test ! -e "rows/${row##*/}"
+              cp "${row}" "rows/${row##*/}"
+            done
+            for row in qualification-recovery/windows-upgrades/*.json; do
+              name="${row##*/}"
+              test ! -e "rows/${name}"
+              node control/ci/release_clean_host.mjs combine \
+                --matrix "${PWD}/candidate/ait-release.clean-host-matrix.json" \
+                --config "${PWD}/candidate/ait-release.endpoints.authority.json" \
+                --status "${PWD}/candidate/ait-release.prepublish-candidate.json" \
+                --install "${PWD}/windows-install/ait-pre-tag-install-${{ inputs.release_id }}-${name%.json}/install.json" \
+                --upgrade "${PWD}/${row}" --output "${PWD}/rows/${name}"
+            done
+          fi
           node control/ci/release_clean_host.mjs aggregate \
             --matrix "${PWD}/candidate/ait-release.clean-host-matrix.json" \
             --config "${PWD}/candidate/ait-release.endpoints.authority.json" \
@@ -1137,6 +1312,16 @@ jobs:
             --output-root "${RUNNER_TEMP}/pre-tag-aggregate"
           cp candidate/ait-release.prepublish-candidate.json \
             "${RUNNER_TEMP}/pre-tag-aggregate/"
+          if test '${{ needs.stage.outputs.recovery }}' = true; then
+            mkdir "${RUNNER_TEMP}/pre-tag-aggregate/published-prior"
+            cp qualification-recovery/ait-release-family.manifest.json qualification-recovery/ait-release.endpoints.json \
+              qualification-recovery/ait-release.endpoint-readback.json \
+              "${RUNNER_TEMP}/pre-tag-aggregate/published-prior/"
+            cp qualification-recovery/original-aggregate.json "${RUNNER_TEMP}/pre-tag-aggregate/"
+            cp qualification-recovery/windows-predecessor-aggregate.json "${RUNNER_TEMP}/pre-tag-aggregate/"
+            cp -R qualification-recovery/windows-original-rows "${RUNNER_TEMP}/pre-tag-aggregate/"
+            cp -R qualification-recovery/original-install-rows "${RUNNER_TEMP}/pre-tag-aggregate/"
+          fi
           find "${RUNNER_TEMP}/pre-tag-aggregate" -type f ! -name SHA256SUMS \
             -print | LC_ALL=C sort |
             while IFS= read -r file; do

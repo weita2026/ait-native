@@ -7,6 +7,7 @@ import { realpathSync, existsSync, lstatSync, readFileSync } from "node:fs";
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const positive = value => Number.isSafeInteger(value) && value > 0;
 export const PUBLIC_QUALIFICATION_ACTION = "qualify-public-source";
+export const ASSEMBLY_RECOVERY_BRANCH = "release-123-d-assembly";
 export const EXACT_RELEASE_WORKFLOWS = new Map([
   ["collect-component-receipts", "component_receipts"],
   ["qualify-frozen-candidate", "clean_host_qualification"],
@@ -84,7 +85,9 @@ export function verifyResultIdentity(action, runId, head, run, attempt) {
   const workflow = action.workflow.replace(/^\.github\/workflows\//, "");
   if (!positive(runId) || run?.id !== runId || run.repository?.full_name !== action.repository ||
       run.path?.split("@")[0] !== `.github/workflows/${workflow}` || run.head_sha !== head ||
-      ((action.id === PUBLIC_QUALIFICATION_ACTION || EXACT_RELEASE_WORKFLOWS.has(action.id)) && run.head_branch !== "main") ||
+      ((action.id === PUBLIC_QUALIFICATION_ACTION || EXACT_RELEASE_WORKFLOWS.has(action.id)) && run.head_branch !== (["collect-component-receipts",
+        "qualify-frozen-candidate", "run-protected-promotion", "publish-endpoints"].includes(action.id) &&
+        action.head_branch === ASSEMBLY_RECOVERY_BRANCH ? action.head_branch : "main")) ||
       (action.head_branch !== undefined && run.head_branch !== action.head_branch) ||
       run.event !== "workflow_dispatch" || !positive(run.run_attempt) ||
       (attempt !== undefined && run.run_attempt !== attempt)) {

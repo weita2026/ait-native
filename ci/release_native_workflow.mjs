@@ -334,9 +334,19 @@ export function taskLifecycleCases(inventory) {
 export function localFinishReceipt(receipt) {
   if (receipt == null) return null;
   if (typeof receipt !== "object" || Array.isArray(receipt)) throw new Error("Invalid Local finish receipt");
+  const publicOrdinal = Object.hasOwn(receipt, "finish_ordinal");
+  const historicalOrdinal = Object.hasOwn(receipt, "land_ordinal");
+  const ordinal = publicOrdinal ? receipt.finish_ordinal : receipt.land_ordinal;
+  if (publicOrdinal && historicalOrdinal ||
+      (publicOrdinal || historicalOrdinal) && (!Number.isSafeInteger(ordinal) || ordinal < 0)) {
+    throw new Error("Invalid Local finish receipt ordinal");
+  }
   const publicFields = ["target_branch", "target_branch_id", "result_commit_id", "pre_finish_target_commit_id"];
-  if (!publicFields.some(key => Object.hasOwn(receipt, key))) return receipt;
-  const { target_branch, target_branch_id, result_commit_id, pre_finish_target_commit_id, ...native } = receipt;
+  if (!publicFields.some(key => Object.hasOwn(receipt, key))) {
+    if (publicOrdinal) throw new Error("Invalid public Local finish receipt identity");
+    return receipt;
+  }
+  const { target_branch, target_branch_id, result_commit_id, pre_finish_target_commit_id, finish_ordinal, ...native } = receipt;
   if (!publicFields.every(key => Object.hasOwn(receipt, key)) ||
       ["target_line", "target_line_id", "landed_snapshot_id", "pre_land_target_snapshot_id"].some(key => Object.hasOwn(native, key)) ||
       typeof target_branch !== "string" || !target_branch.trim() ||
@@ -346,7 +356,8 @@ export function localFinishReceipt(receipt) {
         (typeof pre_finish_target_commit_id !== "string" || !COMMIT.test(pre_finish_target_commit_id))) {
     throw new Error("Invalid public Local finish receipt identity");
   }
-  return { ...native, target_line: target_branch, target_line_id: target_branch_id,
+  return { ...native, ...(publicOrdinal ? { land_ordinal: finish_ordinal } : {}),
+    target_line: target_branch, target_line_id: target_branch_id,
     landed_snapshot_id: nativeCommitId(result_commit_id), pre_land_target_snapshot_id: nativeCommitId(pre_finish_target_commit_id) };
 }
 

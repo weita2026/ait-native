@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -19,9 +20,26 @@ test("CLI frontend generation follows one changed parser source and checks drift
   await mkdir(root);
   const selected = await resolveNativeManifest(ROOT);
   const core = path.resolve(path.dirname(selected.manifestPath), "..", "..", "..");
+  const inventoryRelative = "rust/crates/ait-cli/tests/fixtures/language_cli_inventory.json";
+  const sourceInventory = path.join(core, inventoryRelative);
+  const sourceDigest = async () => createHash("sha256").update(await readFile(sourceInventory)).digest("hex");
+  const sourceBefore = await sourceDigest();
+  const assertSourceUnchanged = async () => assert.equal(await sourceDigest(), sourceBefore,
+    "fixture generation must preserve the selected Core inventory");
+  context.after(assertSourceUnchanged);
+  // Exercise the CI source symlink even when ROOT uses a physical sibling Core.
+  const linkedCore = path.join(temporary, "ci-project", ".ait-external", "ait-core");
+  await mkdir(path.dirname(linkedCore), { recursive: true });
+  await symlink(await realpath(core), linkedCore, "junction");
   const fixtureCore = selected.layout === "public-monorepo"
     ? path.join(temporary, "ait-core") : path.join(root, ".ait-external", "ait-core");
-  await cp(core, fixtureCore, { recursive: true });
+  await cp(linkedCore, fixtureCore, { recursive: true, dereference: true });
+  assert.equal((await lstat(fixtureCore)).isSymbolicLink(), false);
+  assert.notEqual(await realpath(fixtureCore), await realpath(core));
+  const inventory = path.join(fixtureCore, inventoryRelative);
+  const sourceFile = await stat(sourceInventory, { bigint: true });
+  const fixtureFile = await stat(inventory, { bigint: true });
+  assert.notDeepEqual([fixtureFile.dev, fixtureFile.ino], [sourceFile.dev, sourceFile.ino]);
   if (selected.layout === "public-monorepo") for (const name of ["ait-monorepo-source.json", "ait-release-family.json"]) {
     await cp(path.join(ROOT, "..", name), path.join(temporary, name));
   }
@@ -45,12 +63,12 @@ test("CLI frontend generation follows one changed parser source and checks drift
   }));
   assert.equal(run("--check").status, 0);
   const before = await bytes();
-  const inventory = path.join(fixtureCore, "rust/crates/ait-cli/tests/fixtures/language_cli_inventory.json");
   const source = JSON.parse(await readFile(inventory, "utf8"));
   const init = source.commands.find((row) => row.path.join(" ") === "ait init");
   init.about = "Isolated source-only help change.";
   init.args.find((arg) => arg.long === "repair-existing").long = "repair-fixture";
   await writeFile(inventory, `${JSON.stringify(source, null, 2)}\n`);
+  await assertSourceUnchanged();
   const stale = run("--check");
   assert.notEqual(stale.status, 0);
   assert.match(stale.stderr, /CLI frontend drifted/);

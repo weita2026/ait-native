@@ -74,7 +74,7 @@ for required in \
   'candidate_authority_b64:' \
   'git -c credential.helper= ls-remote --tags' \
   'release_prepublish_stage.sh --pre-tag' \
-  'AIT_NEW_ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}' \
+  'AIT_SELECTED_ARTIFACT_DIGEST: ${{ steps.retain.outputs.candidate_artifact_digest || steps.upload.outputs.artifact-digest }}' \
   'if [[ ${candidate_artifact_digest} =~ ^[0-9a-f]{64}$ ]]; then' \
   'candidate_artifact_digest=sha256:${candidate_artifact_digest}' \
   '[[ "${candidate_artifact_digest}" =~ ^sha256:[0-9a-f]{64}$ ]]' \
@@ -229,7 +229,7 @@ const bundleHashes = {
 };
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 for (const [name, downloads, exact] of [
-  ['ait-release-prepublish-clean-host.yml', 6, 4],
+  ['ait-release-prepublish-clean-host.yml', 9, 4],
   ['ait-release-protected-promotion.yml', 3, 3],
   ['pypi-publish.yml', 3, 3],
 ]) {

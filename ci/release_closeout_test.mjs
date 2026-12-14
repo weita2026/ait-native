@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,7 +22,8 @@ for (const id of ['', 'REL-FAM1234', 'REL-0123456789ABCDEF', 'REL-FAM-0123456789
 const root=mkdtempSync(path.join(os.tmpdir(),'ait-closeout-test-'));
 const write=(name,obj)=>{const f=path.join(root,name);mkdirSync(path.dirname(f),{recursive:true});writeFileSync(f,JSON.stringify(obj)+'\n');};
 const sha=name=>createHash('sha256').update(readFileSync(path.join(root,name))).digest('hex');
-const run=(version='1.1.4')=>spawnSync(process.execPath,[path.join(path.dirname(fileURLToPath(import.meta.url)),'release_closeout.mjs'),'--records-root',root,'--version',version,'--output',path.join(root,'release-closeout.json')],{encoding:'utf8'});
+const closeoutFile=fileURLToPath(new URL('./release_closeout.mjs',import.meta.url));
+const run=(version='1.1.4',entry=closeoutFile)=>spawnSync(process.execPath,[entry,'--records-root',root,'--version',version,'--output',path.join(root,'release-closeout.json')],{encoding:'utf8'});
 try{
  const release={id:'REL-FAM-0123456789ABCDEF',version:'1.1.4'};
  write('candidate.json',{release,status:'ready_for_immutable_tag'});
@@ -288,37 +289,66 @@ try{
    const zip=spawnSync('zip',['-q','-j',archivePath,path.join(root,applyFile),path.join(root,readbackFile)],{encoding:'utf8'});
    assert.equal(zip.status,0,zip.stderr);
  }
- for (const reviewed of [false,true]) {
-   const controlHead=reviewed?hostedHead:head;
-   if (reviewed) {
+ const assemblyTools=path.join(root,'assembly-tools');
+ mkdirSync(assemblyTools);
+ const assemblyCloseout=path.join(assemblyTools,'release_closeout.mjs');
+ writeFileSync(assemblyCloseout,readFileSync(closeoutFile));
+ for (const file of ['release_clean_host.mjs','release_product_acceptance.mjs','release_receipt_transaction.mjs']) {
+   symlinkSync(fileURLToPath(new URL(`./${file}`,import.meta.url)),path.join(assemblyTools,file));
+ }
+ // Only the independently tested immutable plan verifier is isolated here.
+ // The real closeout still reads and checks all of its planned evidence.
+ writeFileSync(path.join(assemblyTools,'release_d_assembly_plan.mjs'),
+   `export function verifyAssemblyPlan() {
+     return {product:${JSON.stringify(head)},qualificationControl:${JSON.stringify(hostedHead)}};
+   }\n`);
+ for (const mode of ['ordinary','reviewed','assembly']) {
+   const reviewed=mode==='reviewed', assembly=mode==='assembly';
+   const controlHead=mode==='ordinary'?head:hostedHead;
+   if (mode!=='ordinary') {
      write(originalAccepted,{...accepted,records_root:originalPath});
      write(originalSpec,{...spec,records_root:originalPath,values:{...spec.values,accepted_input_path:originalAcceptedPath,accepted_input_sha256:sha(originalAccepted)}});
      write(originalPreparation,{...preparation,accepted_input:originalAcceptedPath,steps:{compile_accepted_input:{status:'pass',path:originalAcceptedPath,sha256:sha(originalAccepted)}}});
      write(originalPlan,{...plan,records_root:originalPath,
        phases:currentOrdinaryPhases,source:{...plan.source,spec_sha256:sha(originalSpec)}});
      plan.source={...plan.source,spec_sha256:sha(originalSpec),preparation_sha256:sha(originalPreparation),
-       control_files:{[path.join(root,originalPlan)]:sha(originalPlan),[path.join(root,originalHead)]:sha(originalHead)},
-       reviewed_control:{head:controlHead,source:head,original_records_root:originalPath}};
+       control_files:{[path.join(root,originalPlan)]:sha(originalPlan),[path.join(root,originalHead)]:sha(originalHead)}};
+     if (reviewed) plan.source.reviewed_control={head:controlHead,source:head,original_records_root:originalPath};
+     else {
+       delete plan.source.reviewed_control;
+       plan.source.assembly_recovery={origin:originalPath,qualificationControl:controlHead};
+       plan.source.control_files[headPath]=sha('public-final/head.txt');
+     }
      plan.phases=[{id:'clean_host_qualification',actions:[{...planned,head_sha_path:undefined,head_sha:controlHead,
-       bind:{outputs:[candidatePath,...cachePaths]}}]}, {id:'web_admission',actions:[]},
-       {id:'latest_alias',actions:[{...plannedAlias,head_sha_path:undefined,head_sha:controlHead,head_branch:'main'}]}];
+       ...(assembly ? {head_branch:'release-123-d-assembly'} : {}), bind:{outputs:[candidatePath,...cachePaths]}}]},
+       {id:'web_admission',actions:[]},
+       {id:'latest_alias',actions:[reviewed ? {...plannedAlias,head_sha_path:undefined,head_sha:controlHead,head_branch:'main'} : plannedAlias]},
+       ...currentOrdinaryPhases.filter(phase=>phase.id==='closeout')];
    } else {
      plan.phases=currentOrdinaryPhases;
    }
    const qualification={...reviewedQualification,workflow_control_commit:controlHead};
+   const dBinding=assembly ? {source_dossier:{workflow_run_id:7001,workflow_run_attempt:1},
+     candidate_authority:{sha256:'d'.repeat(64),record:{assembly_recovery:{product:head}}}} : {};
+   if (assembly) {
+     write('receipts.json',dBinding);
+     plan.source.control_files[path.join(root,'receipts.json')]=sha('receipts.json');
+   }
    write('endpoints.json',{release:current,pre_tag_qualification:qualification});
-   write('candidate.json',{...candidate,release:current,qualification});
+   const currentCandidate={...candidate,release:current,qualification,...dBinding};
+   write('candidate.json',currentCandidate);
    chmodSync(candidatePath,0o600);
    const completed={...nextAction,head_sha:controlHead,run_attempt:1,outputs:{[candidatePath]:digest(candidatePath),
      ...Object.fromEntries(cachePaths.map(file=>[file,digest(file)]))}};
+   const aliasHead=reviewed?controlHead:head;
    const aliasRun={id:aliasRunId,run_attempt:aliasAttempt,path:`.github/workflows/${aliasWorkflow}`,head_branch:'main',
-     head_sha:controlHead,status:'completed',conclusion:'success',run_started_at:'2026-12-13T01:00:00Z'};
+     head_sha:aliasHead,status:'completed',conclusion:'success',run_started_at:'2026-12-13T01:00:00Z'};
    const publication={contract:'ait.release.latest-alias/v1',release:aliasRelease,
      source_evidence:{endpoint_config_sha256:sha('endpoints.json'),operator_status_sha256:sha('operator-status.json')}};
    const binding={contract:'ait.release.artifact-cache/v1',status:'complete',repository,artifact_name:aliasName,
      artifact_id:artifactId,workflow_run_id:aliasRunId};
    const artifact={id:artifactId,name:aliasName,expired:false,created_at:'2026-12-13T01:10:00Z',
-     workflow_run:{id:aliasRunId,head_sha:controlHead}};
+     workflow_run:{id:aliasRunId,head_sha:aliasHead}};
    const apply={...publication,status:'promoted_and_read_back'}, readback={...publication,status:'verified'};
    const writeAlias=(cacheRecord=binding,runRecord=aliasRun,artifactFields={},readbackRecord=readback)=>{
      write(cacheFile,cacheRecord);write(runFile,runRecord);
@@ -326,14 +356,14 @@ try{
      writeArchive();
      write(artifactFile,{...artifact,digest:`sha256:${sha(archiveFile)}`,...artifactFields});
    };
-   const sealAlias=()=>{
+   const sealAlias=(qualificationAction=completed)=>{
      const alias={id:aliasId,status:'complete',run_id:aliasRunId,run_attempt:aliasAttempt,
-       head_sha:controlHead,outputs:{[cacheRoot]:digest(cacheRoot)}};
+       head_sha:aliasHead,outputs:{[cacheRoot]:digest(cacheRoot)}};
      const discover={id:discoverId,status:'complete',run_id:discoverRunId,run_attempt:discoveryAttempt,
        head_sha:head,outputs:{[discoverRoot]:digest(discoverRoot)}};
-     writeExecution(completed,'owner-deferred',alias,discover);
+     writeExecution(qualificationAction,'owner-deferred',alias,discover);
      write(`conductor-checkpoints/${aliasId}.json`,{plan_sha256:sha(planFile),action:alias});
-     const aliasReceipt=makeReceipt(aliasRunId,controlHead,[{path:cacheRoot,sha256:digest(cacheRoot)}]);
+     const aliasReceipt=makeReceipt(aliasRunId,aliasHead,[{path:cacheRoot,sha256:digest(cacheRoot)}]);
      aliasReceipt.bindings['{run_attempt}']=aliasAttempt;
      write(`conductor-receipts/${aliasId}.json`,aliasReceipt);
      write(`conductor-checkpoints/${discoverId}.json`,{plan_sha256:sha(planFile),action:discover});
@@ -342,26 +372,37 @@ try{
      write(`conductor-receipts/${discoverId}.json`,discoverReceipt);
    };
    writeAlias();sealAlias();
-   const positive=run(current.version);
+   const runCurrent=()=>run(current.version,assembly?assemblyCloseout:closeoutFile);
+   const positive=runCurrent();
    assert.equal(positive.status,0,positive.stderr);
    const evidence=JSON.parse(readFileSync(output)).evidence;
    assert.equal(evidence.find(row=>row.path===readbackFile)?.sha256,sha(readbackFile));
    assert.equal(evidence.filter(row=>row.path===planFile).length,1);
    rmSync(output);
+   if (assembly) {
+     write('candidate.json',{...currentCandidate,qualification:{...qualification,workflow_control_commit:head}});
+     sealAlias({...completed,head_sha:head,outputs:{...completed.outputs,[candidatePath]:digest(candidatePath)}});
+     assert.match(runCurrent().stderr,/exact clean-host workflow run and head/);
+     write('candidate.json',{...currentCandidate,release:{...current,source_commit:hostedHead}});
+     sealAlias({...completed,outputs:{...completed.outputs,[candidatePath]:digest(candidatePath)}});
+     assert.match(runCurrent().stderr,/exact clean-host workflow run and head/);
+     write('candidate.json',currentCandidate);
+     sealAlias();
+   }
    if (!reviewed) {
      assert.equal(evidence.find(row=>row.path===discoveryArchive)?.sha256,sha(discoveryArchive));
      write(`${discoverCache}/run.json`,{...discoveryRun,run_attempt:2});sealAlias();
-     assert.match(run(current.version).stderr,/WinGet discovery workflow run or artifact differs/);
+     assert.match(runCurrent().stderr,/WinGet discovery workflow run or artifact differs/);
      write(`${discoverCache}/run.json`,discoveryRun);
      write(`${discoverCache}/artifact.json`,{...discoveryArtifact,digest:`sha256:${'0'.repeat(64)}`});sealAlias();
-     assert.match(run(current.version).stderr,/WinGet discovery workflow run or artifact differs/);
+     assert.match(runCurrent().stderr,/WinGet discovery workflow run or artifact differs/);
      write(`${discoverCache}/artifact.json`,discoveryArtifact);sealAlias();
    }
    write('public-tag/receipt.json',{...correctTag,head_sha:'f'.repeat(40)});
-   assert.match(run(current.version).stderr,/tagged source/);
+   assert.match(runCurrent().stderr,/tagged source/);
    write('public-tag/receipt.json',correctTag);
    write(cacheFile,{...binding,artifact_id:artifactId+1});
-   assert.match(run(current.version).stderr,/completed latest-alias operation/);
+   assert.match(runCurrent().stderr,/completed latest-alias operation/);
    for (const [cacheRecord,runRecord,artifactFields] of [
      [{...binding,workflow_run_id:aliasRunId-1},aliasRun,{}],
      [{...binding,artifact_name:'ait-release-latest-alias-REL-FAM-FFFFFFFFFFFFFFFF'},aliasRun,{}],
@@ -371,16 +412,16 @@ try{
      [binding,aliasRun,{digest:`sha256:${'0'.repeat(64)}`}],
    ]) {
      writeAlias(cacheRecord,runRecord,artifactFields);sealAlias();
-     assert.match(run(current.version).stderr,/latest-alias workflow run or artifact differs/);
+     assert.match(runCurrent().stderr,/latest-alias workflow run or artifact differs/);
    }
    const staleRelease={...aliasRelease,id:'REL-FAM-FFFFFFFFFFFFFFFF',version:'1.2.2',tag:'v1.2.2'};
    for (const stale of [{...readback,release:staleRelease},
      {...readback,source_evidence:{...readback.source_evidence,operator_status_sha256:'0'.repeat(64)}}]) {
      writeAlias(binding,aliasRun,{},stale);sealAlias();
-     assert.match(run(current.version).stderr,/latest-alias evidence differs from the published release/);
+     assert.match(runCurrent().stderr,/latest-alias evidence differs from the published release/);
    }
    rmSync(path.join(root,readbackFile));
-   assert.match(run(current.version).stderr,/latest-alias readback is missing/);
+   assert.match(runCurrent().stderr,/latest-alias readback is missing/);
  }
  console.log('closeout pending, discovery, owner-deferred WT and exact current tag/latest-alias checks passed');
 }finally{rmSync(root,{recursive:true,force:true});}

@@ -460,6 +460,10 @@ validate_candidate_config() {
   fi
 }
 
+qualification_recovery_authority() {
+  node "${repo_root}/ci/release_qualification_recovery.mjs" identity
+}
+
 temporary_root=$(mktemp -d "${TMPDIR:-/tmp}/ait-release-operator.XXXXXX")
 cleanup() {
   case "${temporary_root}" in
@@ -497,7 +501,32 @@ has_selected_family_attempt() {
 
 read_family_binding_run() {
   local repository=$1 run_id=$2 output=$3 workflow=$4
-  local attempt=${AIT_RELEASE_CI_ATTEMPT:-} head=${AIT_RELEASE_CI_HEAD:-}
+  local attempt=${AIT_RELEASE_CI_ATTEMPT:-} head=${AIT_RELEASE_CI_HEAD:-} branch=${AIT_RELEASE_CI_BRANCH:-main}
+  if [[ ${branch} != main ]]; then
+    [[ ${branch} == release-123-d-assembly && ${attempt} == 1 &&
+       ( ${workflow} == ait-release-pre-tag-qualification.yml || ${workflow} == ait-release-protected-promotion.yml ||
+         ${workflow} == pypi-publish.yml ) ]] ||
+      fail 75 'detached family binding requires the exact reviewed workflow attempt'
+    local detached_plan=${AIT_RELEASE_CI_PLAN:-} detached_state=${AIT_RELEASE_CI_STATE:-}
+    [[ -f ${detached_plan} && -f ${detached_state} ]] &&
+      jq -e --arg head "${head}" --arg branch "${branch}" --arg workflow "${workflow}" \
+        --arg action "${AIT_RELEASE_CI_ACTION:-}" --arg plan "$(sha256_file "${detached_plan}")" \
+        --argjson run "${run_id}" --slurpfile state "${detached_state}" '
+          .source.assembly_recovery.qualificationControl == $head and
+          ($workflow != "pypi-publish.yml" or .source.assembly_recovery.qualificationPredecessor == 49133405215) and
+          $state[0].plan_sha256 == $plan and
+          $state[0].ci_result_handoffs[$action].dispatch.run_id == $run and
+          $state[0].ci_result_handoffs[$action].dispatch.attempt == 1 and
+          ([.phases[].actions[] | select(.id == $action and .workflow == $workflow and
+            .head_sha == $head and .head_branch == $branch)] | length == 1)
+        ' "${detached_plan}" >/dev/null ||
+      fail 75 'detached family binding differs from the original conductor dispatch'
+  fi
+  if [[ -n ${AIT_RELEASE_ASSEMBLY_CONTROL:-} ]]; then
+    [[ ${workflow} == ait-release-component-receipts.yml && ${head} == "${AIT_RELEASE_ASSEMBLY_CONTROL}" && ${attempt} == 1 ]] ||
+      fail 75 'assembly binding requires the reviewed control attempt'
+    branch=release-123-d-assembly
+  fi
   if ! has_selected_family_attempt; then
     fetch_run_record "${repository}" "${run_id}" "${output}"
     return
@@ -510,9 +539,9 @@ read_family_binding_run() {
     fail 75 'family binding run is unavailable; retain the original attempt'
   # GitHub lists these artifact names by run. A later attempt makes their origin ambiguous.
   jq -e --arg repository "${repository}" --argjson id "${run_id}" --argjson attempt "${attempt}" \
-    --arg head "${head}" --arg workflow ".github/workflows/${workflow}" '
+    --arg head "${head}" --arg branch "${branch}" --arg workflow ".github/workflows/${workflow}" '
       .id == $id and .run_attempt == $attempt and .head_sha == $head and
-      .head_branch == "main" and .repository.full_name == $repository and .path == $workflow and
+      .head_branch == $branch and .repository.full_name == $repository and .path == $workflow and
       .event == "workflow_dispatch" and .status == "completed" and .conclusion == "success"
     ' "${output}" >/dev/null &&
     jq -e --slurpfile exact "${output}" '
@@ -935,10 +964,6 @@ case "${mode}" in
     qualification_artifact_digest=$(jq -er '.workflow.artifact_digest' "${qualification}")
     qualification_evidence_sha=$(jq -er '.workflow.evidence_sha256' "${qualification}")
     component_versions=$(release_component_versions_json "${family}")
-    prior_component_versions=null
-    if prior_family_json=$(git -C "${source_root}" show "${qualified_commit}:ait-release-family.json" 2>/dev/null); then
-      prior_component_versions=$(jq -c '[.components[] | {key: .source_repository, value: .version}] | unique_by(.key) | from_entries' <<<"${prior_family_json}" 2>/dev/null || echo null)
-    fi
     jq -S -n \
       --arg repository 'weita2026/ait-native' \
       --arg version "${version}" \
@@ -956,7 +981,6 @@ case "${mode}" in
       --argjson qualification_run_attempt "${qualification_run_attempt}" \
       --argjson qualification_artifact_id "${qualification_artifact_id}" \
       --argjson component_versions "${component_versions}" \
-      --argjson prior_component_versions "${prior_component_versions}" \
       --slurpfile delta "${delta}" '
         {
           contract: "ait.release.operator.pre-tag-admission/v1",
@@ -992,7 +1016,7 @@ case "${mode}" in
             registry_write: false,
             endpoint_repository_write: false
           }
-        } + (if $prior_component_versions != null then {prior_component_versions: $prior_component_versions} else {} end)
+        }
       ' >"${output}"
     printf '%s\n' "${output}"
     ;;
@@ -1109,7 +1133,21 @@ case "${mode}" in
     delta_sha=$(jq -er '.delta.sha256' "${admission}")
     admission_b64=$(base64 <"${admission}" | tr -d '\r\n')
     component_versions=$(release_component_versions_json "${family}")
-    prior_component_versions=$(jq -c '.prior_component_versions // null' "${admission}")
+    prior_component_versions=null
+    prior_ref=refs/tags/v${prior_version}
+    if git -C "${source_root}" show-ref --verify --quiet "${prior_ref}"; then
+      prior_family=${temporary_root}/prior-tag-family.json
+      git -C "${source_root}" show "${prior_ref}^{commit}:ait-release-family.json" >"${prior_family}" ||
+        fail 65 'published prior tag has no family manifest'
+      jq -e --arg prior "${prior_version}" '
+        .family.version == $prior and .family.tag == ("v" + $prior) and
+        ([.components[].source_repository] | sort) == ["ait-core","ait-node","ait-python","ait-runner","ait-server"] and
+        all(.components[]; .version | type == "string" and test("^[0-9]+[.][0-9]+[.][0-9]+((rc|-rc[.])[1-9][0-9]*)?$"))
+      ' "${prior_family}" >/dev/null || fail 65 'published prior tag family identity or component versions differ'
+      prior_component_versions=$(release_component_versions_json "${prior_family}")
+    elif [[ ${channel} == stable && ${prior_version} != *-rc.* ]]; then
+      fail 65 'stable preparation needs the exact published predecessor tag'
+    fi
     jq -S -n \
       --arg version "${version}" \
       --arg channel "${channel}" \
@@ -1275,6 +1313,8 @@ case "${mode}" in
     promotion=${dossier_root}/ait-release.promotion.json
     source_mapping=${dossier_root}/ait-monorepo-source.json
     source_evidence=${dossier_root}/ait-public-git-source.evidence.json
+    assembly_recovery=${dossier_root}/ait-release.assembly-recovery.json
+    recovery_json=null
     pre_tag_admission=${dossier_root}/ait-release.pre-tag-admission.json
     frozen_manifest=${dossier_root}/frozen/ait-release-family.manifest.json
     frozen_checksums=${dossier_root}/frozen/SHA256SUMS
@@ -1299,6 +1339,18 @@ case "${mode}" in
     run_attempt=$(jq -er '.run_attempt' "${run_record}")
     artifact_id=$(jq -er '.id' "${artifact_record}")
     artifact_digest=$(jq -er '.digest' "${artifact_record}")
+    source_evidence_head=${control_commit}
+    sdk_fixture_assembly=$(node "${repo_root}/ci/release_sdk_fixture_assembly.mjs" selected "${source_mapping}")
+    if [[ -n ${AIT_RELEASE_ASSEMBLY_CONTROL:-} ]]; then
+      [[ -n ${run_record} && ${control_commit} == "${AIT_RELEASE_ASSEMBLY_CONTROL}" ]] ||
+        fail 75 'assembly dossier differs from the planned control'
+      recovery_json=$(node "${repo_root}/ci/release_d_assembly.mjs" bind "${assembly_recovery}" "${run_record}" "${prepare}")
+      source_evidence_head=${source_commit}
+    elif [[ ${sdk_fixture_assembly} == true ]]; then
+      recovery_json=$(node "${repo_root}/ci/release_sdk_fixture_assembly.mjs" bind "${dossier_root}" "${run_record}" "${prepare}")
+    elif [[ -e ${assembly_recovery} || ${control_commit} != "${source_commit}" && ${reviewed_binding} != true ]]; then
+      fail 75 'a detached assembly dossier requires its reviewed continuation'
+    fi
     [[ $(sha256_file "${pre_tag_admission}") == "${admission_sha}" ]] ||
       fail 65 'family dossier pre-tag admission differs from preparation'
     jq -e \
@@ -1350,7 +1402,7 @@ case "${mode}" in
       fail 65 'family dossier source mapping digest differs from preparation'
     jq -e \
       --arg repository "${repository}" --arg commit "${source_commit}" \
-      --arg control_commit "${control_commit}" --arg coordinator_key "${coordinator_key}" --arg coordinator_id "${coordinator_id}" \
+      --arg control_commit "${source_evidence_head}" --arg coordinator_key "${coordinator_key}" --arg coordinator_id "${coordinator_id}" \
       --arg mapping_sha "${mapping_sha}" '
         .contract == "ait.release.public-git-source/v1" and .status == "ready" and
         .public_source_identity == $repository and .git_commit == $commit and
@@ -1440,7 +1492,7 @@ case "${mode}" in
       --arg control_commit "${control_commit}" --argjson artifact_id "${artifact_id}" \
       --arg artifact_digest "${artifact_digest}" \
       --argjson frozen_checksum_count "${frozen_checksum_count}" \
-      --argjson packages "${packages}" \
+      --argjson packages "${packages}" --argjson recovery "${recovery_json}" \
       --slurpfile prepare_record "${prepare}" --slurpfile defaults "${defaults}" '
         ($defaults[0]) as $d |
         {
@@ -1502,6 +1554,7 @@ case "${mode}" in
           }
         } + (if $prepare_record[0].component_versions? != null then {component_versions: $prepare_record[0].component_versions} else {} end)
           + (if $prepare_record[0].prior_component_versions? != null then {prior_component_versions: $prepare_record[0].prior_component_versions} else {} end)
+      + (if $recovery != null then {assembly_recovery: $recovery} else {} end)
       ' >"${candidate_authority}"
     validate_candidate_config "${candidate_authority}" "${release_id}"
     candidate_authority_sha=$(sha256_file "${candidate_authority}")
@@ -1637,6 +1690,27 @@ case "${mode}" in
         .release.prior_version == .prior_release.version)
     ' "${receipts}" >/dev/null ||
       fail 65 'receipt prior release differs from the bound candidate authority'
+    recovered_candidate=$(node "${repo_root}/ci/release_qualification_recovery.mjs" select "${candidate_authority}")
+    candidate_run_record=
+    original_e_run=
+    if [[ ${recovered_candidate} == true ]]; then
+      [[ -n ${run_id} && -f ${AIT_RELEASE_CI_PLAN:-} && -f ${AIT_RELEASE_CI_STATE:-} &&
+         ${AIT_RELEASE_CI_ACTION:-} == qualify-frozen-candidate && ${AIT_RELEASE_CI_ATTEMPT:-} == 1 &&
+         ${AIT_RELEASE_CI_BRANCH:-} == release-123-d-assembly ]] ||
+        fail 75 'recovered qualification must use the exact conductor attempt'
+      recovery_authority=$(qualification_recovery_authority)
+      original_e_run=$(jq -er '.run' <<<"${recovery_authority}")
+      original_e_attempt=$(jq -er '.attempt' <<<"${recovery_authority}")
+      original_candidate_id=$(jq -er '.candidate.id' <<<"${recovery_authority}")
+      original_stage_id=$(jq -er '.stageJob' <<<"${recovery_authority}")
+      jq -e --argjson original "${original_e_run}" '.source.assembly_recovery.qualificationPredecessor == $original' \
+        "${AIT_RELEASE_CI_PLAN}" >/dev/null || fail 75 'recovered qualification plan does not select the original candidate'
+      candidate_run_record=${temporary_root}/original-candidate-run.json
+      fetch_run_record "${repository}" "${original_e_run}" "${candidate_run_record}" "${original_e_attempt}"
+      original_stage_record=${temporary_root}/original-candidate-stage.json
+      gh api "repos/${repository}/actions/jobs/${original_stage_id}" >"${original_stage_record}"
+      node "${repo_root}/ci/release_qualification_recovery.mjs" stage "${original_stage_record}"
+    fi
     validate_prior_release \
       "$(jq -er '.release.version' "${receipts}")" \
       "$(jq -er '.release.channel' "${receipts}")" \
@@ -1663,8 +1737,13 @@ case "${mode}" in
       aggregate_artifact_record=${temporary_root}/aggregate-artifact.json
       read_family_binding_run "${repository}" "${run_id}" "${run_record}" ait-release-pre-tag-qualification.yml
       verify_reviewed_binding_run qualify-frozen-candidate "${run_record}"
-      fetch_artifact_record "${repository}" "${run_id}" \
-        "ait-pre-tag-candidate-${release_id}" "${candidate_artifact_record}" "${exact_family_artifacts}"
+      if [[ ${recovered_candidate} == true ]]; then
+        gh api "repos/${repository}/actions/artifacts/${original_candidate_id}" >"${candidate_artifact_record}"
+        node "${repo_root}/ci/release_qualification_recovery.mjs" origin "${candidate_run_record}" "${candidate_artifact_record}"
+      else
+        fetch_artifact_record "${repository}" "${run_id}" \
+          "ait-pre-tag-candidate-${release_id}" "${candidate_artifact_record}" "${exact_family_artifacts}"
+      fi
       fetch_artifact_record "${repository}" "${run_id}" \
         "ait-pre-tag-clean-host-${release_id}" "${aggregate_artifact_record}" "${exact_family_artifacts}"
       candidate_root=${temporary_root}/candidate
@@ -1700,8 +1779,9 @@ case "${mode}" in
     candidate_artifact_digest=$(jq -er '.digest' "${candidate_artifact_record}")
     aggregate_artifact_id=$(jq -er '.id' "${aggregate_artifact_record}")
     aggregate_artifact_digest=$(jq -er '.digest' "${aggregate_artifact_record}")
+    candidate_run_id=${original_e_run:-${run_id}}
     validate_artifact_record "${candidate_artifact_record}" "${candidate_artifact_id}" \
-      "ait-pre-tag-candidate-${release_id}" "${run_id}"
+      "ait-pre-tag-candidate-${release_id}" "${candidate_run_id}"
     validate_artifact_record "${aggregate_artifact_record}" "${aggregate_artifact_id}" \
       "ait-pre-tag-clean-host-${release_id}" "${run_id}"
     candidate_status=${candidate_root}/ait-release.prepublish-candidate.json
@@ -1718,7 +1798,9 @@ case "${mode}" in
       --root "${candidate_root}" \
       --config-sha256 "$(sha256_file "${candidate_authority}")" \
       --status-sha256 "${candidate_status_sha}" >/dev/null
+    run_attempt=$(jq -er '.run_attempt' "${run_record}")
     AIT_CLEAN_HOST_CANDIDATE_ARTIFACT_DIGEST="${candidate_artifact_digest}" \
+      AIT_EXPECTED_QUALIFICATION_RUN_ID="${run_id}" AIT_EXPECTED_QUALIFICATION_ATTEMPT="${run_attempt}" \
       node "${repo_root}/ci/release_prepublish_verify.mjs" qualify \
         --root "${aggregate_root}" --candidate-root "${candidate_root}" \
         --candidate-artifact-digest "${candidate_artifact_digest}" \
@@ -1745,12 +1827,24 @@ case "${mode}" in
     if git -C "${source_root}" tag --points-at "${source_commit}" | grep -Eq '^v[0-9]'; then
       fail 65 'release commit gained a release tag before candidate qualification was bound'
     fi
-    run_attempt=$(jq -er '.run_attempt' "${run_record}")
     control_commit=$(jq -er '.head_sha' "${run_record}")
+    prior_component_versions=$(jq -c '.prior_component_versions // null' "${receipts}")
+    if [[ ${recovered_candidate} == true ]]; then
+      prior_component_versions=$(node "${repo_root}/ci/release_qualification_recovery.mjs" published-prior \
+        "${aggregate_root}/published-prior" "$(jq -er '.prior_release.version' "${receipts}")" \
+        "$(jq -er '.prior_release.python_version' "${receipts}")")
+    elif jq -e '.assembly_recovery.contract == "ait.release.sdk-fixture-family-assembly/v1"' "${candidate_authority}" >/dev/null; then
+      published_versions=$(node "${repo_root}/ci/release_qualification_recovery.mjs" published-prior \
+        "${candidate_root}/published-prior" "$(jq -er '.prior_release.version' "${receipts}")" \
+        "$(jq -er '.prior_release.python_version' "${receipts}")")
+      [[ $(jq -cS . <<<"${published_versions}") == $(jq -cS . <<<"${prior_component_versions}") ]] ||
+        fail 65 'SDK successor preparation differs from the actual published predecessor versions'
+    fi
     jq -S -n \
       --slurpfile receipts_record "${receipts}" \
       --argjson required_rows "${required_rows}" \
       --argjson run_id "${run_id}" --argjson run_attempt "${run_attempt}" \
+      --argjson candidate_run_id "${candidate_run_id}" --argjson prior_component_versions "${prior_component_versions}" \
       --arg control_commit "${control_commit}" \
       --argjson candidate_artifact_id "${candidate_artifact_id}" \
       --arg candidate_artifact_digest "${candidate_artifact_digest}" \
@@ -1765,7 +1859,7 @@ case "${mode}" in
           release: ($r.release + {prior_version: $r.prior_release.version}),
           source_dossier: $r.source_dossier,
           candidate_authority: $r.candidate_authority,
-          qualification: {
+          qualification: ({
             workflow_run_id: $run_id,
             workflow_run_attempt: $run_attempt,
             workflow_control_commit: $control_commit,
@@ -1777,7 +1871,7 @@ case "${mode}" in
             aggregate_status_sha256: $aggregate_status_sha,
             clean_host_rows: $required_rows,
             tag_state_at_closeout: "absent"
-          },
+          } + (if $candidate_run_id != $run_id then {candidate_workflow_run_id: $candidate_run_id} else {} end)),
           tag: {created: false, verified: false},
           mutation: {
             artifact_rebuild: false,
@@ -1787,10 +1881,13 @@ case "${mode}" in
             tag_write: false
           }
         } + (if $r.component_versions? != null then {component_versions: $r.component_versions} else {} end)
-          + (if $r.prior_component_versions? != null then {prior_component_versions: $r.prior_component_versions} else {} end)
+          + (if $prior_component_versions != null then {prior_component_versions: $prior_component_versions} else {} end)
       ' >"${output}"
     if [[ ${retain_caches} == true ]]; then
-      retain_verified_artifact_cache "${repository}" "${run_record}" "${candidate_artifact_record}" "${candidate_root}" "${candidate_cache}"
+      retain_verified_artifact_cache "${repository}" "${candidate_run_record:-${run_record}}" "${candidate_artifact_record}" "${candidate_root}" "${candidate_cache}"
+      if [[ ${recovered_candidate} == true ]]; then
+        cp "${original_stage_record}" "${candidate_cache}/stage.json"
+      fi
       retain_verified_artifact_cache "${repository}" "${run_record}" "${aggregate_artifact_record}" "${aggregate_root}" "${aggregate_cache}"
     fi
     printf '%s\n' "${output}"
@@ -1869,10 +1966,12 @@ case "${mode}" in
         candidate_authority: $c.candidate_authority,
         qualification: $c.qualification,
         tag: {created: true, verified: true, annotated: true},
-        protected_dispatch: {
+          protected_dispatch: {
           workflow: "ait-release-protected-promotion.yml",
-          ref: "main",
-          inputs: {
+            ref: (if ($c.candidate_authority.record | has("assembly_recovery")) and
+                       $c.qualification.workflow_control_commit != $c.release.source_commit
+                  then "release-123-d-assembly" else "main" end),
+          inputs: ({
             source_run_id: ($c.source_dossier.workflow_run_id | tostring),
             source_run_attempt: ($c.source_dossier.workflow_run_attempt | tostring),
             dossier_artifact_id: ($c.source_dossier.artifact_id | tostring),
@@ -1894,7 +1993,8 @@ case "${mode}" in
             aggregate_artifact_id: ($c.qualification.aggregate_artifact_id | tostring),
             aggregate_artifact_digest: $c.qualification.aggregate_artifact_digest,
             aggregate_status_sha256: $c.qualification.aggregate_status_sha256
-          },
+          } + (if $c.qualification.candidate_workflow_run_id? != null
+               then {candidate_run_id: ($c.qualification.candidate_workflow_run_id | tostring)} else {} end)),
           requested: $dispatch
         },
         mutation: {
@@ -2012,12 +2112,16 @@ case "${mode}" in
         .dossier.frozen_manifest_sha256 == $r.release.frozen_manifest_sha256 and
         .dossier.checksum_sha256 == $r.release.frozen_checksums_sha256 and
         .dossier.native_promotion_readback_equal == true and
-        .dossier.admission_replay.model == "immutable-tag-native-admission/v1" and
+        (if $r.candidate_authority.record | has("assembly_recovery") then
+          .dossier.admission_replay.model == "reviewed-assembly-native-admission/v1" and
+          .dossier.admission_replay.assembly_tool == $r.candidate_authority.record.assembly_recovery.tool
+        else .dossier.admission_replay.model == "immutable-tag-native-admission/v1" and
+          (.dossier.admission_replay | has("assembly_tool") | not) end) and
         (.dossier.admission_replay.rust_toolchain | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and
         (.dossier.admission_replay.cargo_lock_sha256 | test("^[0-9a-f]{64}$")) and
         (.dossier.admission_replay.family_packages_sha256 | test("^[0-9a-f]{64}$")) and
         (.dossier.admission_replay.family_release_sha256 | test("^[0-9a-f]{64}$")) and
-        .pre_tag_qualification == {
+        .pre_tag_qualification == ({
           workflow_run_id: ($r.qualification.workflow_run_id | tostring),
           workflow_run_attempt: ($r.qualification.workflow_run_attempt | tostring),
           workflow_control_commit: $r.qualification.workflow_control_commit,
@@ -2029,7 +2133,8 @@ case "${mode}" in
           aggregate_status_sha256: $r.qualification.aggregate_status_sha256,
           clean_host_rows: $r.qualification.clean_host_rows,
           tag_state_at_closeout: "absent"
-        } and
+        } + (if $r.qualification.candidate_workflow_run_id? != null
+             then {candidate_workflow_run_id: ($r.qualification.candidate_workflow_run_id | tostring)} else {} end)) and
         .authorization.required == true and .authorization.granted == true and
         .authorization.exact_digest_approval == true and
         .authorization.boundary == "github_protected_environment" and
@@ -2108,7 +2213,11 @@ case "${mode}" in
             })
           }
         } + (if $r.candidate_authority.record.component_versions? != null then {component_versions: $r.candidate_authority.record.component_versions} else {} end)
-          + (if $r.candidate_authority.record.prior_component_versions? != null then {prior_component_versions: $r.candidate_authority.record.prior_component_versions} else {} end)
+          + (if ($r.prior_component_versions // $r.candidate_authority.record.prior_component_versions) != null
+             then {prior_component_versions: ($r.prior_component_versions // $r.candidate_authority.record.prior_component_versions)}
+             else {} end)
+          + (if $r.candidate_authority.record | has("assembly_recovery")
+             then {assembly_recovery: $r.candidate_authority.record.assembly_recovery} else {} end)
       ' >"${output}"
     validate_endpoint_config "${output}" "${release_id}"
     if [[ ${dispatch} == true ]]; then
@@ -2250,6 +2359,12 @@ case "${mode}" in
       (.prepublication.candidate_artifact_digest | test("^sha256:[0-9a-f]{64}$")) and
       (.prepublication.aggregate_artifact_digest | test("^sha256:[0-9a-f]{64}$")) and
       (.prepublication.aggregate_status_sha256 | test("^[0-9a-f]{64}$")) and
+      (if $c.pre_tag_qualification.candidate_workflow_run_id? != null then
+        .prepublication.candidate_workflow_run_id == $c.pre_tag_qualification.candidate_workflow_run_id and
+        .prepublication.candidate_artifact_digest == $c.pre_tag_qualification.candidate_artifact_digest and
+        .prepublication.aggregate_artifact_digest == $c.pre_tag_qualification.aggregate_artifact_digest and
+        .prepublication.aggregate_status_sha256 == $c.pre_tag_qualification.aggregate_status_sha256
+      else .prepublication.candidate_workflow_run_id? == null end) and
       .prepublication.clean_host_rows == $c.pre_tag_qualification.clean_host_rows and
       .mutation.artifact_rebuild == false and
       .mutation.component_rebuild == false and

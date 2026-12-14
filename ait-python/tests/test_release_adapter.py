@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import runpy
 import struct
 import subprocess
@@ -430,11 +431,16 @@ def write_fixture_wheel(
     include_sbom: bool = True,
     notice_bytes: bytes | None = None,
     core_layout: str = ".ait-external/ait-core",
+    cargo_identity: dict[str, str] | None = None,
 ) -> None:
-    dist_info = "ait_python-1.1.4.dist-info"
+    # Keep the historical normalization fixture when no current Cargo identity
+    # is selected. Verification cases supply the actual selected package.
+    version = cargo_identity["python_version"] if cargo_identity else "1.1.4"
+    cargo_version = cargo_identity["cargo_version"] if cargo_identity else "0.1.0"
+    dist_info = f"ait_python-{version}.dist-info"
     local_component = (
         f"path+file://{temporary_root}/{core_layout}/"
-        "rust/crates/ait-py#0.1.0"
+        f"rust/crates/ait-py#{cargo_version}"
     )
     local_dependency = (
         f"path+file://{temporary_root}/{core_layout}/"
@@ -453,6 +459,10 @@ def write_fixture_wheel(
             {"ref": local_component, "dependsOn": [local_dependency]}
         ],
     }
+    if cargo_identity:
+        sbom["metadata"]["component"].update(
+            name=cargo_identity["package"], version=cargo_identity["cargo_version"]
+        )
     payloads = {
         "ait_py/__init__.py": b"from .ait_py import *\n",
         "ait_py/ait_py.abi3.so": macho_image(),
@@ -461,8 +471,8 @@ def write_fixture_wheel(
         f"{dist_info}/METADATA": (
             b"Metadata-Version: 2.4\n"
             b"Name: ait-python\n"
-            b"Version: 1.1.4\n"
-            b"License-Expression: Apache-2.0\n"
+            + f"Version: {version}\n".encode("utf-8")
+            + b"License-Expression: Apache-2.0\n"
             b"License-File: LICENSE\n"
             b"License-File: NOTICE\n"
             b"Requires-Python: >=3.11\n"
@@ -574,8 +584,10 @@ def test_wheel_verification_requires_exact_repository_legal_material(
     normalize_wheel = adapter["normalize_wheel"]
     parse_source_date_epoch = adapter["parse_source_date_epoch"]
     verify_wheel = adapter["verify_wheel"]
+    cargo = adapter["cargo_release_metadata"]()
+    version = cargo["python_version"]
     target = "aarch64-apple-darwin"
-    wheel_name = expected_wheel_name(target, "1.1.4")
+    wheel_name = expected_wheel_name(target, version)
     _, timestamp = parse_source_date_epoch("1785761092")
 
     valid_dir = tmp_path / "valid"
@@ -586,9 +598,10 @@ def test_wheel_verification_requires_exact_repository_legal_material(
         "/private/tmp/ait-release-adapter-valid/source",
         "2026-08-03T12:00:00.000000000Z",
         (2026, 8, 3, 12, 0, 0),
+        cargo_identity=cargo,
     )
-    normalize_wheel(valid_wheel, "1.1.4", timestamp)
-    verify_wheel(valid_wheel, target, "1.1.4")
+    normalize_wheel(valid_wheel, version, timestamp)
+    verify_wheel(valid_wheel, target, version)
 
     altered_dir = tmp_path / "altered"
     altered_dir.mkdir()
@@ -599,36 +612,73 @@ def test_wheel_verification_requires_exact_repository_legal_material(
         "2026-08-03T12:00:00.000000000Z",
         (2026, 8, 3, 12, 0, 0),
         notice_bytes=b"altered notice\n",
+        cargo_identity=cargo,
     )
-    normalize_wheel(altered_wheel, "1.1.4", timestamp)
+    normalize_wheel(altered_wheel, version, timestamp)
     with pytest.raises(error_type, match="NOTICE differs"):
-        verify_wheel(altered_wheel, target, "1.1.4")
+        verify_wheel(altered_wheel, target, version)
 
 
 @pytest.mark.parametrize("member, original, replacement, reason", [
-    ("METADATA", b"Version: 1.1.4\n", b"Version: 1.1.5\n", "Version: 1.1.4"),
+    ("METADATA", None, None, None),
     ("METADATA", b"Name: ait-python\n", b"Name: ait-native\n", "Name: ait-python"),
     ("METADATA", b"Requires-Python: >=3.11\n", b"Requires-Python: >=3.12\n", "Requires-Python: >=3.11"),
     ("WHEEL", b"Tag: cp311-abi3-macosx_11_0_arm64\n",
      b"Tag: cp311-cp311-macosx_11_0_arm64\n", "exact tag"),
-])
+], ids=["version", "name", "python-requirement", "abi-tag"])
 def test_wheel_verification_rejects_wrong_release_metadata_with_valid_record(
-    tmp_path: Path, member: str, original: bytes, replacement: bytes, reason: str,
+    tmp_path: Path, member: str, original: bytes | None, replacement: bytes | None, reason: str | None,
 ) -> None:
     adapter = release_adapter_namespace()
-    wheel = tmp_path / adapter["expected_wheel_name"]("aarch64-apple-darwin", "1.1.4")
+    cargo = adapter["cargo_release_metadata"]()
+    version = cargo["python_version"]
+    if original is None:
+        original = f"Version: {version}\n".encode("utf-8")
+        replacement = f"Version: {int(cargo['cargo_version'].split('.')[0]) + 1}.0.0\n".encode("utf-8")
+        reason = re.escape(f"Version: {version}")
+    wheel = tmp_path / adapter["expected_wheel_name"]("aarch64-apple-darwin", version)
     write_fixture_wheel(wheel, "/private/tmp/ait-release-adapter/source",
-                        "2026-08-03T12:00:00.000000000Z", (2026, 8, 3, 12, 0, 0))
+                        "2026-08-03T12:00:00.000000000Z", (2026, 8, 3, 12, 0, 0), cargo_identity=cargo)
     with zipfile.ZipFile(wheel) as archive:
         entries = [(info, archive.read(info)) for info in archive.infolist()]
-    path = f"ait_python-1.1.4.dist-info/{member}"
+    path = f"ait_python-{version}.dist-info/{member}"
     with zipfile.ZipFile(wheel, "w") as archive:
         for info, data in entries:
             archive.writestr(info, data.replace(original, replacement) if info.filename == path else data)
     _, timestamp = adapter["parse_source_date_epoch"]("1785761092")
-    adapter["normalize_wheel"](wheel, "1.1.4", timestamp)
+    adapter["normalize_wheel"](wheel, version, timestamp)
     with pytest.raises(adapter["ReleaseAdapterError"], match=reason):
-        adapter["verify_wheel"](wheel, "aarch64-apple-darwin", "1.1.4")
+        adapter["verify_wheel"](wheel, "aarch64-apple-darwin", version)
+
+
+@pytest.mark.parametrize("drift", ["version", "package", "missing"])
+def test_current_wheel_fixture_rejects_wrong_cargo_binding(tmp_path: Path, drift: str) -> None:
+    adapter = release_adapter_namespace()
+    cargo = adapter["cargo_release_metadata"]()
+    version = cargo["python_version"]
+    wheel = tmp_path / adapter["expected_wheel_name"]("aarch64-apple-darwin", version)
+    write_fixture_wheel(wheel, "/private/tmp/ait-release-adapter/source",
+                        "2026-08-03T12:00:00.000000000Z", (2026, 8, 3, 12, 0, 0), cargo_identity=cargo)
+    sbom_path = f"ait_python-{version}.dist-info/sboms/ait-py.cyclonedx.json"
+    with zipfile.ZipFile(wheel) as archive:
+        entries = [(info, archive.read(info)) for info in archive.infolist()]
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for info, data in entries:
+            if info.filename == sbom_path:
+                sbom = json.loads(data)
+                component = sbom["metadata"]["component"]
+                if drift == "version":
+                    component["version"] = f"{int(cargo['cargo_version'].split('.')[0]) + 1}.0.0"
+                elif drift == "package":
+                    component["name"] = "ait-core"
+                else:
+                    del component["version"]
+                data = json.dumps(sbom).encode("utf-8")
+            archive.writestr(info, data)
+    _, timestamp = adapter["parse_source_date_epoch"]("1785761092")
+    adapter["normalize_wheel"](wheel, version, timestamp)
+    with pytest.raises(adapter["ReleaseAdapterError"], match="SBOM root differs"):
+        adapter["verify_wheel"](wheel, "aarch64-apple-darwin", version)
 
 
 def test_release_epoch_and_wheel_controls_fail_closed(

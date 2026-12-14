@@ -5,6 +5,7 @@ repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 promotion=${repo_root}/ci/release_protected_promotion.sh
 endpoint=${repo_root}/ci/release_endpoint_publication.sh
 receipts=${repo_root}/.github/workflows/ait-release-component-receipts.yml
+inventory=${repo_root}/ci/release_dossier_inventory.sh
 temporary_root=$(mktemp -d "${TMPDIR:-/tmp}/ait-protected-promotion-test.XXXXXX")
 
 cleanup() {
@@ -44,49 +45,35 @@ printf '%s\n' \
   ait-monorepo-source.json \
   ait-native-source-tree.tar.gz \
   ait-public-git-source.evidence.json \
+  ait-release.assembly-recovery.json \
   ait-release.build.json \
   ait-release.candidate.json \
   ait-release.check.json \
   ait-release.pre-tag-admission.json \
   ait-release.promotion.json \
+  ait-release.receipt-matrix.json \
   frozen \
   packages | LC_ALL=C sort >"${expected_inventory}"
 if ! diff -u "${expected_inventory}" "${producer_inventory}"; then
   fail 'component-receipts family dossier inventory is not the expected contract'
 fi
 
-consumer_inventory() {
-  local script=$1
-  awk '
-    /printf .%s\\n. \\$/ { count = 0; collecting = 1; next }
-    collecting {
-      line = $0
-      sub(/^[[:space:]]+/, "", line)
-      if (line ~ /LC_ALL=C sort >"\$\{expected_top\}"$/) {
-        sub(/[[:space:]]*\|.*$/, "", line)
-        if (line != "") { buffer[count++] = line }
-        for (index_position = 0; index_position < count; index_position++) {
-          print buffer[index_position]
-        }
-        collecting = 0
-        count = 0
-        next
-      }
-      if (line !~ /\\$/) { collecting = 0; count = 0; next }
-      sub(/[[:space:]]*\\$/, "", line)
-      if (line != "") { buffer[count++] = line }
-    }
-  ' "${script}" | LC_ALL=C sort -u
-}
-
+consumer_inventory=${temporary_root}/consumer-inventory
+awk '
+  /^  local paths=\(/ { collecting=1; next }
+  collecting && /^  \)/ { collecting=0 }
+  collecting { print $1 }
+  /paths\+=\(ait-release\.assembly-recovery\.json/ {
+    sub(/^.*paths\+=\(/, ""); sub(/\).*/, "");
+    for (i=1; i<=NF; i++) print $i
+  }
+' "${inventory}" | LC_ALL=C sort -u >"${consumer_inventory}"
+diff -u "${producer_inventory}" "${consumer_inventory}" ||
+  fail 'shared dossier inventory allowlist drifted from the producer'
 for consumer in "${promotion}" "${endpoint}"; do
-  actual=${temporary_root}/consumer-$(basename -- "${consumer}")
-  consumer_inventory "${consumer}" >"${actual}"
-  test -s "${actual}" ||
-    fail "consumer declares no dossier inventory allowlist: ${consumer}"
-  if ! diff -u "${producer_inventory}" "${actual}"; then
-    fail "dossier inventory allowlist drifted from the producer: ${consumer}"
-  fi
+  grep -F 'release_dossier_inventory.sh"' "${consumer}" >/dev/null &&
+    grep -F 'verify_family_dossier_inventory "${dossier_root}"' "${consumer}" >/dev/null ||
+    fail "consumer does not use the shared dossier inventory check: ${consumer}"
 done
 
 # The pre-tag admission record must be semantically revalidated, not merely
@@ -193,7 +180,9 @@ run_promotion() {
 inventory_message='family dossier top-level inventory is not exact'
 contract_inventory=()
 while IFS= read -r inventory_member || [[ -n ${inventory_member} ]]; do
-  [[ -n ${inventory_member} ]] || continue
+  case ${inventory_member} in
+    ''|ait-release.assembly-recovery.json|ait-release.receipt-matrix.json) continue ;;
+  esac
   contract_inventory+=("${inventory_member}")
 done <"${expected_inventory}"
 
@@ -217,6 +206,20 @@ test "${status}" != 0 ||
   fail 'protected promotion accepted an unknown dossier member'
 grep -F "${inventory_message}" "${temporary_root}/extra.stderr" >/dev/null ||
   fail 'unknown dossier member did not fail the dossier inventory gate'
+
+unbound_dossier=${temporary_root}/dossier-unbound
+build_dossier "${unbound_dossier}" "${contract_inventory[@]}" ait-release.assembly-recovery.json
+status=$(run_promotion unbound "${unbound_dossier}")
+[[ ${status} == 65 ]] &&
+  grep -F "${inventory_message}" "${temporary_root}/unbound.stderr" >/dev/null ||
+  fail 'protected promotion accepted an assembly record without verified candidate authority'
+
+unbound_matrix=${temporary_root}/dossier-unbound-matrix
+build_dossier "${unbound_matrix}" "${contract_inventory[@]}" ait-release.receipt-matrix.json
+status=$(run_promotion unbound-matrix "${unbound_matrix}")
+[[ ${status} == 65 ]] &&
+  grep -F "${inventory_message}" "${temporary_root}/unbound-matrix.stderr" >/dev/null ||
+  fail 'protected promotion accepted a receipt matrix without verified successor authority'
 
 exact_dossier=${temporary_root}/dossier-exact
 build_dossier "${exact_dossier}" "${contract_inventory[@]}"
@@ -244,6 +247,7 @@ for (const [version, channel, tag, expected] of [
   const args = ['-n'];
   for (const name of new Set([...filter.matchAll(/\$([a-zA-Z_][a-zA-Z_0-9]*)/g)].map(match => match[1]))) {
     if (name === 'packages') args.push('--argjson', name, '[]');
+    else if (name === 'admission_tool') args.push('--argjson', name, 'null');
     else if (name === 'clean_host_rows') args.push('--argjson', name, String(requiredCleanHostRows(values)));
     else args.push('--arg', name, values[name] ?? 'fixture');
   }
@@ -343,6 +347,7 @@ for (const fault of ['', 'v2', ...projectionFaults, 'current', ...currentFaults,
   writeFileSync(calls, '');
   const result = spawnSync('bash', [script], { encoding: 'utf8', env: { ...process.env,
     PATH: tools + path.delimiter + process.env.PATH, temporary_root: run, control_root: root, version: '1.2.1',
+    admission_model: 'immutable-tag-native-admission/v1',
     frozen_ait: cli, frozen_root: frozen, public_source_root: publicRoot, platform_contract: platform,
     candidate, check, build, promotion, source_mapping: sourceMapping,
     AIT_RELEASE_COORDINATOR_SNAPSHOT: current ? "" : snapshot, AIT_RELEASE_COORDINATOR_COMMIT: current ? commit : "", AIT_PROMOTION_TEST_CLI: cli, AIT_PROMOTION_TEST_CALLS: calls,
@@ -406,11 +411,13 @@ for(const [canonical,version] of [[false,'1.2.0'],[false,'1.2.1'],[true,'1.2.2']
   const values={version,channel:'stable',tag:'v'+version,
     coordinator_key:canonical?'coordinator_commit':'coordinator_snapshot',coordinator_commit:commit,snapshot,
     repository:'weita2026/ait-native',environment:'stable-promotion',admission_rust_toolchain:'1.96.0',
+    admission_model:'immutable-tag-native-admission/v1',
     release_id:'REL-FAM-0123456789ABCDEF',commit:'a'.repeat(40),source_control_sha:'b'.repeat(40),
     qualification_control_commit:'c'.repeat(40),authorization_sha:'d'.repeat(40)};
   const args=['-n'];
   for(const name of new Set([...producer.matchAll(/\$([a-zA-Z_][a-zA-Z_0-9]*)/g)].map(m=>m[1]))){
     if(name==='packages')args.push('--argjson',name,'[]');
+    else if(name==='admission_tool')args.push('--argjson',name,'null');
     else if(['source_file_count','executable_mode_count','frozen_checksum_count'].includes(name))args.push('--argjson',name,'1');
     else args.push('--arg',name,values[name]??(name.endsWith('_digest')?'sha256:'+'a'.repeat(64):name.endsWith('_id')||name.endsWith('_attempt')?'1':'a'.repeat(64)));
   }

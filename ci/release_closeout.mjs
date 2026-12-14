@@ -47,14 +47,14 @@ function preparedDeferral(plan) {
   const source = plan.source ?? {};
   const message = "owner-deferred WT closeout must bind the exact prepared disposition";
   if (typeof source.recipe_path !== "string" || !path.isAbsolute(source.recipe_path)) fail(message);
-  const originalRoot = source.reviewed_control?.original_records_root ?? recordsRoot;
+  const originalRoot = source.assembly_recovery?.origin ?? source.reviewed_control?.original_records_root ?? recordsRoot;
   if (!path.isAbsolute(originalRoot)) fail(message);
   const origin = name => path.relative(recordsRoot, path.join(originalRoot, name));
   const recipe = readRecord(path.relative(recordsRoot, source.recipe_path), "conductor recipe");
   const spec = readRecord(origin("release-spec.json"), "compiled release spec");
   const accepted = readRecord(origin("accepted-input.json"), "accepted release input");
   const preparation = readRecord(origin("preparation-state.json"), "completed release preparation");
-  const original = source.reviewed_control ? readRecord(origin("conductor-plan.json"), "original conductor plan") : null;
+  const original = source.reviewed_control || source.assembly_recovery ? readRecord(origin("conductor-plan.json"), "original conductor plan") : null;
   const compiled = preparation.document.steps?.compile_accepted_input;
   if (
     recipe.sha256 !== source.recipe_sha256 || recipe.document.contract !== "ait.release.conductor-recipe/v1" ||
@@ -78,7 +78,7 @@ function preparedDeferral(plan) {
     evidence: original ? [spec, accepted, preparation, original] : [spec, accepted, preparation] };
 }
 
-function webDisposition(candidate) {
+async function webDisposition(candidate) {
   const relative = "conductor-plan.json";
   if (existsSync(path.join(recordsRoot, relative))) {
     const plan = readRecord(relative, "conductor plan");
@@ -87,14 +87,44 @@ function webDisposition(candidate) {
     catch (error) { fail(error.message); }
     if (deferred) {
       const prepared = preparedDeferral(plan.document);
-      const state = readRecord("conductor-state.json", "conductor state").document;
+      const stateRecord = readRecord("conductor-state.json", "conductor state");
+      const state = stateRecord.document;
       const qualification = "qualify-frozen-candidate";
       const checkpoint = readRecord(`conductor-checkpoints/${qualification}.json`, "candidate checkpoint");
-      const receipt = readRecord(`conductor-receipts/${qualification}.json`, "candidate binding receipt");
       const reviewed = plan.document.source?.reviewed_control;
       const head = readEvidence(reviewed ? path.relative(recordsRoot, path.join(reviewed.original_records_root, "public-final/head.txt")) :
         "public-final/head.txt", "final source head");
       const sourceHead = head.bytes.toString("utf8").trim();
+      const assembly = plan.document.source?.assembly_recovery;
+      let assemblyHead;
+      let assemblyReceipt;
+      let editorialHead;
+      let inheritedQualificationRoot;
+      if (assembly && Object.hasOwn(assembly, "qualificationControl")) {
+        try {
+          const { verifyAssemblyPlan, verifyEditorialMain } = await import("./release_d_assembly_plan.mjs");
+          const verified = verifyAssemblyPlan(plan.document, plan.file, stateRecord.file);
+          assemblyReceipt = readRecord("receipts.json", "verified assembly receipt");
+          if (reviewed || verified.qualificationControl !== assembly.qualificationControl ||
+              verified.product !== sourceHead || plan.document.source.control_files?.[head.file] !== head.sha256 ||
+              plan.document.source.control_files?.[assemblyReceipt.file] !== assemblyReceipt.sha256 ||
+              !isDeepStrictEqual(assemblyReceipt.document.source_dossier, candidate.document.source_dossier) ||
+              !isDeepStrictEqual(assemblyReceipt.document.candidate_authority, candidate.document.candidate_authority)) {
+            throw new Error("the frozen product or assembly authority differs");
+          }
+          assemblyHead = verified.qualificationControl;
+          inheritedQualificationRoot = verified.editorialQualificationRoot;
+          if (verified.editorialHead) editorialHead = verifyEditorialMain(verified);
+        } catch (error) { fail(`owner-deferred WT closeout requires the verified assembly qualification: ${error.message}`); }
+      }
+      const qualificationRoot = inheritedQualificationRoot ?? recordsRoot;
+      const receipt = readRecord(path.relative(recordsRoot, path.join(qualificationRoot,
+        `conductor-receipts/${qualification}.json`)), "candidate binding receipt");
+      const receiptPlan = inheritedQualificationRoot ?
+        plan.document.source.control_files[path.join(qualificationRoot, "conductor-plan.json")] : plan.sha256;
+      if (inheritedQualificationRoot && plan.document.source.control_files[receipt.file] !== receipt.sha256) {
+        fail("the original editorial continuation qualification receipt differs");
+      }
       const planWeb = plan.document.phases?.filter(phase => phase.id === "web_admission");
       const stateWeb = state.phases?.filter(phase => phase.id === "web_admission");
       const plannedQualification = plan.document.phases?.find(phase => phase.id === "clean_host_qualification")
@@ -113,7 +143,8 @@ function webDisposition(candidate) {
       const matchesOutput = (file, index) => {
         const expected = index === 0 ? candidateCheckpointDigest : existsSync(file) && digest(file);
         const recorded = receipt.document.outputs?.[index];
-        return expected && recorded?.path === file && recorded.sha256 === expected && action?.outputs?.[file] === expected;
+        const original = path.join(qualificationRoot, path.relative(recordsRoot, file));
+        return expected && recorded?.path === original && recorded.sha256 === expected && action?.outputs?.[file] === expected;
       };
       if (
         plan.document.contract !== "ait.release.conductor-plan/v1" || plan.document.records_root !== recordsRoot ||
@@ -127,7 +158,9 @@ function webDisposition(candidate) {
         plannedQualification?.type !== "github_workflow" || plannedQualification.workflow !== "ait-release-pre-tag-qualification.yml" ||
         plannedQualification.repository !== prepared.repository || candidate.document.release?.repository !== prepared.repository ||
         (reviewed ? plannedQualification.head_sha !== reviewed.head || reviewed.source !== sourceHead ||
-          plan.document.source.control_files?.[head.file] !== head.sha256 : plannedQualification.head_sha_path !== head.file) ||
+          plan.document.source.control_files?.[head.file] !== head.sha256 : assemblyHead ?
+          plannedQualification.head_sha !== assemblyHead || plannedQualification.head_sha_path !== undefined :
+          plannedQualification.head_sha_path !== head.file) ||
         !isDeepStrictEqual(plannedQualification.bind?.outputs, outputs) ||
         cleanHost?.status !== "complete" || action?.status !== "complete" ||
         checkpoint.document.plan_sha256 !== plan.sha256 || !isDeepStrictEqual(checkpoint.document.action, action) ||
@@ -138,14 +171,16 @@ function webDisposition(candidate) {
         !Number.isSafeInteger(workflow.workflow_run_attempt) || workflow.workflow_run_attempt <= 0 ||
         workflow.clean_host_rows !== requiredCleanHostRows(candidate.document.release) || workflow.tag_state_at_closeout !== "absent" ||
         !/^[0-9a-f]{40}$/.test(action.head_sha ?? "") || workflow.workflow_control_commit !== action.head_sha ||
-        candidate.document.release.source_commit !== sourceHead || action.head_sha !== (reviewed?.head ?? sourceHead) ||
-        ((reviewed || atomicCaches) && action.run_attempt !== workflow.workflow_run_attempt) ||
-        receipt.document.contract !== "ait.release.action-receipt/v1" || receipt.document.plan_sha256 !== plan.sha256 ||
+        candidate.document.release.source_commit !== sourceHead || action.head_sha !== (assemblyHead ?? reviewed?.head ?? sourceHead) ||
+        ((assemblyHead || reviewed || atomicCaches) && action.run_attempt !== workflow.workflow_run_attempt) ||
+        receipt.document.contract !== "ait.release.action-receipt/v1" || receipt.document.plan_sha256 !== receiptPlan ||
+        (inheritedQualificationRoot && receipt.document.bindings?.["{run_attempt}"] !== action.run_attempt) ||
         !isDeepStrictEqual(receipt.document.release, plan.document.release) ||
         receipt.document.bindings?.["{run_id}"] !== action.run_id || receipt.document.bindings?.["{head_sha}"] !== action.head_sha ||
         receipt.document.outputs?.length !== outputs.length || !outputs.every(matchesOutput)
       ) fail("owner-deferred WT closeout must bind the exact clean-host workflow run and head");
-      return { status: OWNER_DEFERRED_WEB, evidence: [plan, checkpoint, ...prepared.evidence, receipt, head] };
+      return { status: OWNER_DEFERRED_WEB, editorialHead, evidence: [plan, checkpoint, ...prepared.evidence, receipt, head,
+        ...(assemblyReceipt ? [assemblyReceipt] : [])] };
     }
   }
   const web = readRecord("web-admission/web-admission.json", "Web admission");
@@ -155,7 +190,7 @@ function webDisposition(candidate) {
   return { status: "admitted", evidence: [web] };
 }
 
-function latestAliasEvidence(release, cache, endpoints, status) {
+function latestAliasEvidence(release, cache, endpoints, status, editorialHead) {
   const id = "promote-latest-aliases";
   const workflow = "ait-release-latest-alias.yml";
   const directory = path.join(recordsRoot, "latest-alias-cache");
@@ -176,7 +211,7 @@ function latestAliasEvidence(release, cache, endpoints, status) {
     ?.actions?.find(action => action.id === "qualify-frozen-candidate")
     ?.bind?.outputs?.includes(path.join(recordsRoot, "aggregate-cache"));
   const headFile = reviewed ? null : readEvidence("public-final/head.txt", "final source head");
-  const expectedHead = reviewed?.head ?? headFile?.bytes.toString("utf8").trim();
+  const expectedHead = editorialHead ?? reviewed?.head ?? headFile?.bytes.toString("utf8").trim();
   const boundRun = run.document;
   const boundArtifact = artifact.document;
   const archive = path.join(directory, "artifact.zip");
@@ -194,7 +229,9 @@ function latestAliasEvidence(release, cache, endpoints, status) {
       !isDeepStrictEqual(state.document.release, plan.document.release) ||
       extraPlan || extraState || planned?.type !== "github_workflow" || planned.workflow !== workflow ||
       planned.repository !== release.repository || !isDeepStrictEqual(planned.bind?.outputs, [directory]) ||
-      (reviewed ? planned.head_sha !== expectedHead || reviewed.source !== release.source_commit :
+      (editorialHead ? planned.head_sha !== editorialHead || planned.head_branch !== "main" ||
+        planned.head_sha_path !== undefined || headFile.bytes.toString("utf8").trim() !== release.source_commit :
+        reviewed ? planned.head_sha !== expectedHead || reviewed.source !== release.source_commit :
         planned.head_sha_path !== headFile.file || planned.head_sha !== undefined || expectedHead !== release.source_commit) ||
       completed?.status !== "complete" || completed.head_sha !== expectedHead ||
       !/^[0-9a-f]{40}$/.test(expectedHead ?? "") || !Number.isSafeInteger(runId) || runId <= 0 ||
@@ -235,7 +272,7 @@ function latestAliasEvidence(release, cache, endpoints, status) {
   return [plan, state, checkpoint, receipt, run, artifact, apply, readback, ...(headFile ? [headFile] : [])];
 }
 
-function wingetDiscoveryEvidence(release, plan, state) {
+function wingetDiscoveryEvidence(release, plan, state, editorialHead) {
   const id = "discover-winget";
   const workflow = "ait-release-winget-discovery.yml";
   const directory = path.join(recordsRoot, "winget-discovery-cache");
@@ -254,9 +291,12 @@ function wingetDiscoveryEvidence(release, plan, state) {
   const uploaded = Date.parse(artifact.document.created_at);
   const started = Date.parse(run.document.run_started_at);
   if (extraPlan || extraState || planned?.type !== "github_workflow" || planned.workflow !== workflow ||
-      planned.repository !== release.repository || planned.head_sha_path !== path.join(recordsRoot, "public-final/head.txt") ||
+      planned.repository !== release.repository ||
+      (editorialHead ? planned.head_sha !== editorialHead || planned.head_branch !== "main" || planned.head_sha_path !== undefined :
+        planned.head_sha_path !== path.join(recordsRoot, "public-final/head.txt")) ||
       !isDeepStrictEqual(planned.bind?.outputs, [directory]) || completed?.status !== "complete" ||
-      !Number.isSafeInteger(runId) || runId <= 0 || !Number.isSafeInteger(attempt) || attempt <= 0 || head !== release.source_commit ||
+      !Number.isSafeInteger(runId) || runId <= 0 || !Number.isSafeInteger(attempt) || attempt <= 0 ||
+      head !== (editorialHead ?? release.source_commit) ||
       !isDeepStrictEqual(completed.outputs, { [directory]: cacheDigest }) ||
       checkpoint.document.plan_sha256 !== plan.sha256 || !isDeepStrictEqual(checkpoint.document.action, completed) ||
       receipt.document.contract !== "ait.release.action-receipt/v1" || receipt.document.plan_sha256 !== plan.sha256 ||
@@ -280,7 +320,7 @@ function wingetDiscoveryEvidence(release, plan, state) {
 }
 
 const candidate = readRecord("candidate.json", "candidate record");
-const web = webDisposition(candidate);
+const web = await webDisposition(candidate);
 const tag = readRecord("public-tag/receipt.json", "tag receipt");
 const endpoints = readRecord("endpoints.json", "endpoint configuration");
 const status = readRecord("operator-status.json", "endpoint status");
@@ -291,6 +331,7 @@ const installation = readRecord("winget-discovery-cache/payload/winget-installat
 const latest = readRecord("latest-alias-cache/cache.json", "latest-alias cache");
 const releaseId = candidate.document.release?.id;
 const reviewedCloseout = web.evidence[0]?.document?.source?.reviewed_control;
+const assemblyCloseout = web.evidence[0]?.document?.source?.assembly_recovery;
 const atomicCloseout = web.evidence[0]?.document?.phases?.find(phase => phase.id === "clean_host_qualification")
   ?.actions?.find(action => action.id === "qualify-frozen-candidate")
   ?.bind?.outputs?.includes(path.join(recordsRoot, "aggregate-cache"));
@@ -299,6 +340,19 @@ if (reviewedCloseout || atomicCloseout) {
   const published = endpoints.document.pre_tag_qualification;
   const artifactKeys = ["candidate_artifact_id", "aggregate_artifact_id"];
   const digestKeys = ["candidate_artifact_digest", "aggregate_artifact_digest"];
+  const predecessor = assemblyCloseout?.qualificationPredecessor;
+  if (predecessor !== undefined) {
+    const prepublication = status.document.prepublication;
+    if (qualified.candidate_workflow_run_id !== predecessor || published?.candidate_workflow_run_id !== predecessor ||
+        prepublication?.candidate_workflow_run_id !== predecessor ||
+        status.document.publication_workflow?.control_commit !== assemblyCloseout.qualificationControl ||
+        status.document.release.endpoint_config_sha256 !== endpoints.sha256 ||
+        ![...digestKeys, "aggregate_status_sha256"].every(key => prepublication[key] === qualified[key])) {
+      fail("recovered release closeout must bind the original candidate and reviewed endpoint readback");
+    }
+  } else if ([qualified, published, status.document.prepublication].some(row => Object.hasOwn(row ?? {}, "candidate_workflow_run_id"))) {
+    fail("retained candidate origin requires its reviewed qualification continuation");
+  }
   if (tag.document.head_sha !== candidate.document.release.source_commit ||
       !artifactKeys.every(key => Number.isSafeInteger(qualified[key]) && qualified[key] > 0 && published?.[key] === qualified[key]) ||
       !digestKeys.every(key => /^sha256:[0-9a-f]{64}$/.test(qualified[key] ?? "") && published?.[key] === qualified[key]) ||
@@ -350,13 +404,13 @@ if (currentEvidence) {
       !/^[0-9a-f]{40}$/.test(release.source_commit ?? "") || tag.document.head_sha !== release.source_commit) {
     fail("release closeout tagged source differs from the qualified candidate");
   }
-  aliasEvidence = latestAliasEvidence(release, latest, endpoints, status);
+  aliasEvidence = latestAliasEvidence(release, latest, endpoints, status, web.editorialHead);
   const [plan, state] = aliasEvidence;
   const cleanHost = plan.document.phases.find(phase => phase.id === "clean_host_qualification");
   const qualify = cleanHost?.actions?.find(action => action.id === "qualify-frozen-candidate");
   if (!plan.document.source?.reviewed_control &&
       qualify?.bind?.outputs?.includes(path.join(recordsRoot, "aggregate-cache"))) {
-    discoveryEvidence = wingetDiscoveryEvidence(release, plan, state);
+    discoveryEvidence = wingetDiscoveryEvidence(release, plan, state, web.editorialHead);
   }
 }
 

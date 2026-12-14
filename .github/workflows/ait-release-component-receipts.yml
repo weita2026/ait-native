@@ -3,6 +3,10 @@ name: ait release component receipts
 on:
   workflow_dispatch:
     inputs:
+      assembly_recovery:
+        description: SHA-256 of the reviewed 1.2.3 assembly-only recovery inputs
+        required: false
+        type: string
       coordinator_commit:
         description: Exact CMT coordinator recorded by the canonical public source mapping
         required: false
@@ -37,6 +41,7 @@ concurrency:
 
 jobs:
   contract:
+    if: inputs.assembly_recovery == ''
     name: Validate the immutable public Git source contract
     permissions:
       actions: read
@@ -691,6 +696,15 @@ jobs:
       - contract
       - monorepo-source
       - project
+    if: >-
+      ${{ !cancelled() &&
+          ((inputs.assembly_recovery == '' && success()) ||
+           (inputs.assembly_recovery != '' && needs.contract.result == 'skipped' &&
+            needs.build.result == 'skipped' && needs.monorepo-source.result == 'skipped' &&
+            needs.project.result == 'skipped')) }}
+    permissions:
+      actions: read
+      contents: read
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
@@ -705,12 +719,13 @@ jobs:
       - name: Check out the exact public source commit
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ needs.contract.outputs.source_git_commit }}
+          ref: ${{ inputs.assembly_recovery != '' && inputs.source_commit || needs.contract.outputs.source_git_commit }}
           fetch-depth: 1
           path: source
           persist-credentials: false
 
       - name: Download all component receipt bundles
+        if: inputs.assembly_recovery == ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: ait-component-receipt-*
@@ -718,19 +733,21 @@ jobs:
           merge-multiple: false
 
       - name: Download the exact receipt matrix
+        if: inputs.assembly_recovery == ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ait-release-receipt-matrix
           path: ${{ runner.temp }}/family-receipt-matrix
 
       - name: Download verified unchanged receipts and original authority
-        if: needs.project.outputs.retained_count != '0'
+        if: inputs.assembly_recovery == '' && needs.project.outputs.retained_count != '0'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ait-release-retained-receipts
           path: ${{ runner.temp }}/family-retained-receipts
 
       - name: Download the exact public monorepo source evidence
+        if: inputs.assembly_recovery == ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ait-release-monorepo-source
@@ -741,19 +758,72 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Select the reviewed SDK fixture family reader
+        id: sdk-fixture-reader
+        if: inputs.assembly_recovery == ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          selected=$(node control/ci/release_sdk_fixture_assembly.mjs selected source/ait-monorepo-source.json)
+          echo "required=${selected}" >>"${GITHUB_OUTPUT}"
+
+      - name: Check out the reviewed SDK fixture reader carrier
+        if: steps.sdk-fixture-reader.outputs.required == 'true'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: 076c42cbf7ce98bb0bac5436d10b8df6d0e03658
+          path: family-admission-control
+          persist-credentials: false
+
+      - name: Recover exact original receipts for the reviewed assembly
+        if: inputs.assembly_recovery != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AIT_ASSEMBLY_REQUEST: ${{ inputs.assembly_recovery }}
+          AIT_SOURCE_GIT_COMMIT: ${{ inputs.source_commit }}
+          AIT_COORDINATOR_ID: ${{ inputs.coordinator_commit }}
+          AIT_LEGACY_COORDINATOR: ${{ inputs.coordinator_snapshot }}
+          PRE_TAG_ADMISSION_B64: ${{ inputs.pre_tag_admission_b64 }}
+          PRE_TAG_ADMISSION_SHA256: ${{ inputs.pre_tag_admission_sha256 }}
+        run: |
+          set -euo pipefail
+          test -z "${AIT_LEGACY_COORDINATOR}"
+          test "$(git -C "${GITHUB_WORKSPACE}/source" rev-parse HEAD)" = "${AIT_SOURCE_GIT_COMMIT}"
+          node "${GITHUB_WORKSPACE}/control/ci/release_d_assembly.mjs" recover "${RUNNER_TEMP}"
+          cmp "${GITHUB_WORKSPACE}/source/ait-monorepo-source.json"             "${RUNNER_TEMP}/monorepo-source/ait-monorepo-source.json"
+          node "${GITHUB_WORKSPACE}/control/ci/release_d_assembly.mjs" prepare-tool \
+            "${GITHUB_WORKSPACE}/control/release-d-assembly-tool" \
+            "${RUNNER_TEMP}/reviewed-family-assembly-tool"
+
       - name: Build the Linux family-admission CLI
         shell: bash
         env:
-          AIT_FAMILY_VERSION: ${{ needs.project.outputs.family_version }}
+          AIT_FAMILY_VERSION: ${{ inputs.assembly_recovery != '' && '1.2.3' || needs.project.outputs.family_version }}
           AIT_PUBLIC_SOURCE_ROOT: ${{ github.workspace }}/source
           AIT_RUST_TOOLCHAIN: ${{ needs.contract.outputs.rust_toolchain }}
-          AIT_SOURCE_GIT_COMMIT: ${{ needs.contract.outputs.source_git_commit }}
+          AIT_ASSEMBLY_REQUEST: ${{ inputs.assembly_recovery }}
+          AIT_SDK_FIXTURE_ASSEMBLY: ${{ steps.sdk-fixture-reader.outputs.required }}
+          AIT_SOURCE_GIT_COMMIT: ${{ inputs.assembly_recovery != '' && inputs.source_commit || needs.contract.outputs.source_git_commit }}
         run: |
           set -euo pipefail
-          node "${AIT_PUBLIC_SOURCE_ROOT}/build-release.mjs" \
-            --validate-only \
-            --git-commit "${AIT_SOURCE_GIT_COMMIT}"
-          admission_rust="${AIT_PUBLIC_SOURCE_ROOT}/ait-core/rust"
+          if [[ -n "${AIT_ASSEMBLY_REQUEST}" ]]; then
+            admission_rust="${RUNNER_TEMP}/reviewed-family-assembly-tool/rust"
+            AIT_RUST_TOOLCHAIN=$(jq -er '.tool.rust_toolchain' "${GITHUB_WORKSPACE}/control/ci/release_d_assembly_123.json")
+          else
+            node "${AIT_PUBLIC_SOURCE_ROOT}/build-release.mjs" \
+              --validate-only \
+              --git-commit "${AIT_SOURCE_GIT_COMMIT}"
+            admission_rust="${AIT_PUBLIC_SOURCE_ROOT}/ait-core/rust"
+            if [[ "${AIT_SDK_FIXTURE_ASSEMBLY}" == true ]]; then
+              reader_root="${RUNNER_TEMP}/sdk-fixture-family-reader"
+              reader_tool="${RUNNER_TEMP}/sdk-fixture-family-tool.json"
+              node control/ci/release_sdk_fixture_assembly.mjs prepare-tool \
+                family-admission-control "${reader_root}" "${reader_tool}"
+              admission_rust="${reader_root}/rust"
+              AIT_RUST_TOOLCHAIN=$(jq -er '.rust_toolchain' "${reader_tool}")
+            fi
+          fi
           test -f "${admission_rust}/Cargo.lock"
           test -f "${admission_rust}/crates/ait-cli/src/release_surface/family_packages.rs"
           test -f "${admission_rust}/crates/ait-cli/src/release_surface/family_release.rs"
@@ -776,23 +846,31 @@ jobs:
           test -z "$(git -C "${AIT_PUBLIC_SOURCE_ROOT}" status \
             --porcelain --untracked-files=all)"
           echo "AIT_FAMILY_ADMISSION_BIN=${binary}" >>"${GITHUB_ENV}"
+          if [[ -n "${AIT_ASSEMBLY_REQUEST}" || "${AIT_SDK_FIXTURE_ASSEMBLY}" == true ]]; then
+            echo "AIT_FAMILY_ADMISSION_SHA256=$(sha256sum "${binary}" | awk '{print $1}')" >>"${GITHUB_ENV}"
+          fi
 
       - name: Verify receipt inventory and freeze the family
         id: family
         shell: bash
         env:
-          AIT_FAMILY_CHANNEL: ${{ needs.project.outputs.family_channel }}
-          AIT_FAMILY_VERSION: ${{ needs.project.outputs.family_version }}
-          AIT_COORDINATOR_ID: ${{ needs.contract.outputs.coordinator_id }}
-          AIT_COORDINATOR_KEY: ${{ needs.contract.outputs.coordinator_key }}
+          AIT_ASSEMBLY_REQUEST: ${{ inputs.assembly_recovery }}
+          AIT_SDK_FIXTURE_ASSEMBLY: ${{ steps.sdk-fixture-reader.outputs.required }}
+          AIT_FAMILY_CHANNEL: ${{ inputs.assembly_recovery != '' && 'stable' || needs.project.outputs.family_channel }}
+          AIT_FAMILY_VERSION: ${{ inputs.assembly_recovery != '' && '1.2.3' || needs.project.outputs.family_version }}
+          AIT_COORDINATOR_ID: ${{ inputs.assembly_recovery != '' && inputs.coordinator_commit || needs.contract.outputs.coordinator_id }}
+          AIT_COORDINATOR_KEY: ${{ inputs.assembly_recovery != '' && 'coordinator_commit' || needs.contract.outputs.coordinator_key }}
           AIT_PUBLIC_SOURCE_ROOT: ${{ github.workspace }}/source
-          AIT_RECEIPT_COUNT: ${{ needs.project.outputs.receipt_count }}
-          AIT_RETAINED_COUNT: ${{ needs.project.outputs.retained_count }}
-          AIT_SOURCE_GIT_COMMIT: ${{ needs.contract.outputs.source_git_commit }}
+          AIT_RECEIPT_COUNT: ${{ inputs.assembly_recovery != '' && '31' || needs.project.outputs.receipt_count }}
+          AIT_RETAINED_COUNT: ${{ inputs.assembly_recovery != '' && '0' || needs.project.outputs.retained_count }}
+          AIT_SOURCE_GIT_COMMIT: ${{ inputs.assembly_recovery != '' && inputs.source_commit || needs.contract.outputs.source_git_commit }}
           PRE_TAG_ADMISSION_B64: ${{ inputs.pre_tag_admission_b64 }}
-          PRE_TAG_ADMISSION_SHA256: ${{ needs.contract.outputs.pre_tag_admission_sha256 }}
+          PRE_TAG_ADMISSION_SHA256: ${{ inputs.assembly_recovery != '' && inputs.pre_tag_admission_sha256 || needs.contract.outputs.pre_tag_admission_sha256 }}
         run: |
           set -euo pipefail
+          if [[ -n "${AIT_ASSEMBLY_REQUEST}" ]]; then
+            trap 'result=$?; printf "::error::Family assembly failed at script line %s (exit %s)\n" "${LINENO}" "${result}" >&2' ERR
+          fi
           input_root="${RUNNER_TEMP}/family-receipt-input"
           receipt_root="${input_root}/receipts"
           retained_root="${RUNNER_TEMP}/family-retained-receipts"
@@ -987,6 +1065,14 @@ jobs:
               .component_receipts == $check[0].data.component_receipts
             ' "${dossier}/frozen/ait-release-family.manifest.json" >/dev/null
           fi
+          if [[ -n "${AIT_ASSEMBLY_REQUEST}" ]]; then
+            node "${GITHUB_WORKSPACE}/control/ci/release_d_assembly.mjs" record \
+              "${dossier}/ait-release.assembly-recovery.json"
+          elif [[ "${AIT_SDK_FIXTURE_ASSEMBLY}" == true ]]; then
+            cp "${projection}" "${dossier}/ait-release.receipt-matrix.json"
+            node "${GITHUB_WORKSPACE}/control/ci/release_sdk_fixture_assembly.mjs" record \
+              "${dossier}" "${RUNNER_TEMP}/sdk-fixture-family-tool.json"
+          fi
           {
             echo "release_id=${release_id}"
             echo "dossier=${dossier}"
@@ -1000,14 +1086,14 @@ jobs:
           if-no-files-found: error
           include-hidden-files: true
           compression-level: 0
-          retention-days: ${{ needs.project.outputs.receipt_retention_days }}
+          retention-days: ${{ inputs.assembly_recovery != '' && 30 || needs.project.outputs.receipt_retention_days }}
 
       - name: Record the non-public closeout
         shell: bash
         env:
-          AIT_RECEIPT_COUNT: ${{ needs.project.outputs.receipt_count }}
+          AIT_RECEIPT_COUNT: ${{ inputs.assembly_recovery != '' && '31' || needs.project.outputs.receipt_count }}
           AIT_RELEASE_ID: ${{ steps.family.outputs.release_id }}
-          AIT_SOURCE_GIT_COMMIT: ${{ needs.contract.outputs.source_git_commit }}
+          AIT_SOURCE_GIT_COMMIT: ${{ inputs.assembly_recovery != '' && inputs.source_commit || needs.contract.outputs.source_git_commit }}
         run: |
           {
             echo '### ait-native internal family dossier'
