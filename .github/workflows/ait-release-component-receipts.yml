@@ -764,7 +764,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          selected=$(node control/ci/release_sdk_fixture_assembly.mjs selected source/ait-monorepo-source.json)
+          selected=$(node "${GITHUB_WORKSPACE}/control/ci/release_sdk_fixture_assembly.mjs" selected "${GITHUB_WORKSPACE}/source/ait-monorepo-source.json")
           echo "required=${selected}" >>"${GITHUB_OUTPUT}"
 
       - name: Check out the reviewed SDK fixture reader carrier
@@ -818,8 +818,8 @@ jobs:
             if [[ "${AIT_SDK_FIXTURE_ASSEMBLY}" == true ]]; then
               reader_root="${RUNNER_TEMP}/sdk-fixture-family-reader"
               reader_tool="${RUNNER_TEMP}/sdk-fixture-family-tool.json"
-              node control/ci/release_sdk_fixture_assembly.mjs prepare-tool \
-                family-admission-control "${reader_root}" "${reader_tool}"
+              node "${GITHUB_WORKSPACE}/control/ci/release_sdk_fixture_assembly.mjs" prepare-tool \
+                "${GITHUB_WORKSPACE}/family-admission-control" "${reader_root}" "${reader_tool}"
               admission_rust="${reader_root}/rust"
               AIT_RUST_TOOLCHAIN=$(jq -er '.rust_toolchain' "${reader_tool}")
             fi

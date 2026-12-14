@@ -732,6 +732,43 @@ async function validateReleaseControl(family) {
   }
 }
 
+export function validateComponentReceiptsWorkflowPaths(workflow) {
+  const requiredInvocations = [
+    'selected=$(node "${GITHUB_WORKSPACE}/control/ci/release_sdk_fixture_assembly.mjs" selected "${GITHUB_WORKSPACE}/source/ait-monorepo-source.json")',
+    'node "${GITHUB_WORKSPACE}/control/ci/release_sdk_fixture_assembly.mjs" prepare-tool \\\n                "${GITHUB_WORKSPACE}/family-admission-control" "${reader_root}" "${reader_tool}"',
+    'node "${GITHUB_WORKSPACE}/control/ci/release_sdk_fixture_assembly.mjs" record \\\n              "${dossier}" "${RUNNER_TEMP}/sdk-fixture-family-tool.json"',
+  ];
+  for (const required of requiredInvocations) {
+    if (!workflow.includes(required)) {
+      fail(`root protected workflow must use workspace-rooted SDK fixture reader paths: ${JSON.stringify(required)}`);
+    }
+  }
+  const steps = workflow.split(/^      - name: /mu).slice(1);
+  for (const step of steps) {
+    const stepName = step.split("\n", 1)[0];
+    if (/^        working-directory:/mu.test(step)) {
+      continue;
+    }
+    const runMatch = /\n        run: \|\n([\s\S]*?)(?=\n  [a-z0-9_-]+:|\n*$)/u.exec(step);
+    if (!runMatch) {
+      continue;
+    }
+    for (const line of runMatch[1].split("\n")) {
+      if (line.length === 0) {
+        continue;
+      }
+      if (!line.startsWith("          ")) {
+        break;
+      }
+      if (/(?:^|[\s=("'])(?:control\/|source\/|family-admission-control(?:[\s/"']|$))/u.test(line)) {
+        fail(
+          `root protected workflow step ${JSON.stringify(stepName)} uses an unprefixed relative workspace path under defaults.run.working-directory: ${line.trim()}`,
+        );
+      }
+    }
+  }
+}
+
 async function validateProtectedWorkflows() {
   await regularFile(RECEIPT_WORKFLOW, "root protected component-receipt workflow");
   const workflow = await readFile(RECEIPT_WORKFLOW, "utf8");
@@ -774,6 +811,7 @@ async function validateProtectedWorkflows() {
   ) {
     fail("root protected workflow contains write authority or component-local control tests");
   }
+  validateComponentReceiptsWorkflowPaths(workflow);
 
   await regularFile(PROMOTION_WORKFLOW, "root protected promotion workflow");
   const promotion = await readFile(PROMOTION_WORKFLOW, "utf8");
