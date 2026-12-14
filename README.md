@@ -173,7 +173,7 @@ The 1.2.2 family ships CLI/Core, Python, npm, and Runner at **1.2.2**, and retai
 <details>
 <summary>Build this source tree</summary>
 
-Source tag: **v1.2.2** (`ait-monorepo-source.json` records exact exported component commits).
+Source tag: **v1.2.3** (`ait-monorepo-source.json` records exact exported component commits).
 
 ```sh
 # macOS / Linux
