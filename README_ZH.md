@@ -161,17 +161,6 @@ flowchart LR
 </details>
 
 <details>
-<summary>目前指令與 1.2.2 手冊</summary>
-
-- **提交與分支。** 用 `ait commit TASK_ID -m MESSAGE` 保存變更，必須提供 Task ID。用 `ait commit list|show|diff|ancestry|revert` 查看或復原變更，用 `ait branch create NAME --from-commit ID` 和 `ait branch switch NAME [--restore]` 管理分支。
-- **啟動受治理的工作。** 工單模式下使用 `ait task start --from <card>#<ref> --intent "<intent>"`，也可透過 `sprint off` 使用基本交付。審查和核准遵循儲存庫設定。
-
-- **1.2.2 線上技術手冊：** [技術總覽](https://ait-native.dev/zh-tw/technical/1.2.2/) · [完整命令目錄](https://ait-native.dev/zh-tw/technical/1.2.2/cli/reference/) · [原生命令與 Git 互通](https://ait-native.dev/zh-tw/technical/1.2.2/cli/reference/ait/) · [Agent Teams](https://ait-native.dev/zh-tw/technical/1.2.2/agent-teams/) · [Python](https://ait-native.dev/zh-tw/technical/1.2.2/integrations/python/) · [Node.js](https://ait-native.dev/zh-tw/technical/1.2.2/integrations/node/)。
-- **1.2.2 PDF 手冊：** [使用手冊 PDF](https://ait-native.dev/zh-tw/technical/1.2.2/#user-manual-pdf) · [命令手冊 PDF](https://ait-native.dev/zh-tw/technical/1.2.2/#command-manual-pdf) · [Agent Teams PDF](https://ait-native.dev/zh-tw/technical/1.2.2/#agent-teams-pdf)。
-
-</details>
-
-<details>
 <summary>從原始碼建置</summary>
 
 原始碼目標：**v1.2.3**（`ait-monorepo-source.json` 記錄確切匯出元件版本）。

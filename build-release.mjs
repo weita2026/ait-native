@@ -1299,12 +1299,7 @@ async function validatePublicReadme(family) {
     stableNotice(locales["README.md"]),
     `PR ${published.winget_pr}`,
     `Install routes and package contents (${stableVersion})`,
-    `Current commands and ${manualVersion} manuals`,
-    "ait task start",
     "ait blame",
-    "ait commit",
-    "ait commit list|show|diff|ancestry|revert",
-    "ait branch switch NAME [--restore]",
     "Two separately published 200-session campaigns",
     "34.95%",
     "36.28%",
@@ -1372,9 +1367,7 @@ async function validatePublicReadme(family) {
     }
     if (!text.startsWith("# ait\n")) fail(`${name} title must be # ait`);
     const manualRoot = `${OFFICIAL_WEBSITE}${locale.manual_prefix}technical/${manualVersion}/`;
-    for (const suffix of ["", "cli/reference/", "cli/reference/ait/", "integrations/python/", "integrations/node/", "agent-teams/", "#user-manual-pdf", "#command-manual-pdf", "#agent-teams-pdf"]) {
-      if (!text.includes(manualRoot + suffix)) fail(`${name} is missing a ${manualVersion} manual link: ${suffix}`);
-    }
+    if (!text.includes(`](${manualRoot})`)) fail(`${name} is missing its ${manualVersion} manual link`);
     if (text.includes(`/technical/v${manualVersion}/`)) fail(`${name} uses a reserved historical manual route`);
     // Dated historical release links remain valid. Current install selectors
     // and availability claims must describe the actually published version.
