@@ -2,15 +2,15 @@
 
 [English](README.md) · [简体中文](README_CN.md) · **[繁體中文](README_ZH.md)**
 
-**ait 是為 agent 團隊打造的 AI-native 版本控制**。從 coding agent 寫程式到行業工單，agent 團隊的每項交付都能驗收、能追溯；在單一 agent 程式開發實驗中也更省 token。
+**AIT 是為 agent 團隊打造的 AI-native 版本控制**。無論是撰寫程式，或執行各產業工單上的任務，agent 團隊的每項交付都能驗收、能追溯。在單一 agent 程式開發實驗中，AIT 也使用了較少的 token。
 
 [![最新穩定版本](https://img.shields.io/github/v/release/weita2026/ait-native?label=stable)](https://github.com/weita2026/ait-native/releases)
 [![文件](https://img.shields.io/badge/docs-ait--native.dev-0ea5e9)](https://ait-native.dev/)
 [![授權](https://img.shields.io/badge/license-Apache--2.0%20%2B%20AGPL--3.0--only-22c55e)](#license-map)
 
-**[試跑第一個 Task](https://ait-native.dev/zh-tw/local-quickstart/#first-task)** ·
+**[試跑第一個任務](https://ait-native.dev/zh-tw/local-quickstart/#first-task)** ·
 [觀看演示](https://ait-native.dev/zh-tw/demo/#in-action) ·
-[1.2.2 手冊](https://ait-native.dev/zh-tw/technical/1.2.2/) ·
+[1.2.3 手冊](https://ait-native.dev/zh-tw/technical/1.2.3/) ·
 [發布狀態](https://ait-native.dev/zh-tw/proof/) ·
 [取得協助](https://github.com/weita2026/ait-native/discussions)
 
@@ -25,12 +25,14 @@
 
 **你不必自己操作指令—連安裝與設定都不用。** 請你的 AI agent 安裝 `ait-native`、在專案中執行 `ait init`。`AGENTS.md` 和 `CLAUDE.md` 會自動產生說明儲存庫的工作區、審查與核准規則。
 
+[![六個編號 CLI 步驟展示如何提出需求建立任務 LT-0004，以及用 ait blame 將計分錯誤追溯到任務 LT-0005。](https://ait-native.dev/public/tour/sprint-card-20261215/gifs/star-voyage-cli-zh-tw.gif)](https://ait-native.dev/zh-tw/demo/#star-voyage-cli)
+
 ### 為三種 AI 協作情境設計
 
 | 比較項目 | 多個對話各自開工單 | Coding-Agent 開發者與專案維護者 | 白領 Agent 團隊 |
 | --- | --- | --- | --- |
-| **如何開始** | 關閉 Agent Teams 後，你可以同時開幾個 AI 對話，在每個對話直接交辦一項工作。 | 你定義需求與驗收條件，讓開發和審查 agent 依工單分工。 | 用產業模板安排角色，以工單交付文書或業務成果。 |
-| **工作與交付** | 各對話獨立開工單、執行並回報結果。 | 例如，開發 agent 修正登入錯誤，審查 agent 獨立核對變更和測試。 | 例如，一個 agent 比對採購單與發票，另一個複核差異，交付可追溯的差異清單。 |
+| **如何開始** | 你可以同時開啟多個 AI 對話，分別直接交辦任務。每項任務都有獨立的工作區，啟用 sprint 時還會綁定工單上的指定項目。由你安排分工與交接。 | 你定義需求與驗收條件，讓開發和審查 agent 依工單分工。 | 用產業模板安排角色，以工單交付文書或業務成果。 |
+| **工作與交付** | 在這個例子中，各對話分別開工單、執行任務並回報結果。 | 例如，開發 agent 修正登入錯誤，審查 agent 獨立核對變更和測試。 | 例如，一個 agent 比對採購單與發票，另一個複核差異，交付可追溯的差異清單。 |
 | **協作與驗收** | 這些對話沒有團隊名稱或角色，彼此也不交換訊息。哪項工作交給哪個對話、何時把一份結果交給下一個對話，都由你決定。 | 維護者可以確認哪個版本通過審查，日後也能從問題追溯到原始工單。 | 成果有負責人和版本，是否付款仍由人核准。 |
 
 ---
@@ -41,7 +43,7 @@
 
 | 元件 | 定位 | 提供能力 |
 | --- | --- | --- |
-| **`ait`** | 核心原生 Rust CLI 與本機引擎 | 離線版本控制與工單治理：Markdown 計畫與工單綁定、每筆 Task 的獨立工作區、不可變版本、審查與交付把關、`ait blame` 追溯、精簡本機 Binary DB 儲存、明確 Git 匯入／匯出、自動產生 `AGENTS.md`/`CLAUDE.md`，以及內建 Agent Teams（預設 + 8 大產業／82 角色）。 |
+| **`ait`** | 核心原生 Rust CLI 與本機引擎 | 離線版本控制與工單治理：Markdown 計畫與工單綁定、每項任務的獨立工作區、不可變版本、審查與交付把關、`ait blame` 追溯、精簡本機 Binary DB 儲存、明確 Git 匯入／匯出、自動產生 `AGENTS.md`/`CLAUDE.md`，以及內建 Agent Teams（預設 + 8 大產業／82 角色）。 |
 | **`ait-python`**（PyPI：`ait-native`） | Python CLI 與直連 PyO3 SDK | 透過 `pip` 安裝後即可執行 `ait` 或在 Python 同一行程內直連 Rust 核心，不打包獨立 CLI 或伺服器。 |
 | **`ait-node`**（npm：`@wa120/ait-native`） | Node.js/TS CLI 與直連 Node-API SDK | 透過 `npm` 安裝後即可執行 `ait` 或經由原生 `.node` 擴充在行程內直連 Rust 核心，不打包獨立 CLI 或伺服器。 |
 | **`ait-server`** | 選用自架協作伺服器 | 多機同步、遠端審查／政策權威與 CI 任務佇列；安裝後絕不自動啟動。 |
@@ -86,10 +88,10 @@ flowchart LR
 ## 三大核心價值
 
 1. **可驗收：審過的，就是交付的。**
-   每筆需求都綁定專屬 Task 與獨立工作區。獨立審查指向精確保存的版本，交付時套用的也是同一個版本。當主專案持續推進時，相容變更會對齊最新進度並重新檢查，實質衝突則明確停下等待解決；缺少檢查或核准一律拒絕套用。
+   每項任務都有自己的編號、狀態與獨立工作區。獨立審查指向精確保存的版本，交付時套用的也是同一個版本。當主專案持續推進時，相容變更會對齊最新進度並重新檢查，實質衝突則明確停下等待解決；缺少檢查或核准一律拒絕套用。
 
 2. **可追溯：每項變更都查得回當初的需求。**
-   每個 Task 串聯原始需求、版本、檢查、審查與交付結果。日後發生異常時，`ait blame` 可從受影響的程式行或文件段落追回引入它的版本與上下文。
+   每項任務串聯原始需求、版本、檢查、審查與交付結果。日後發生異常時，`ait blame` 可從受影響的程式行或文件段落追回引入它的版本與上下文。
 
 3. **更省 token（單一 agent 程式開發實測）：讓 agent 少猜、少重來。**
    每個 `ait` 指令皆輸出單一精簡 JSON 結果，附帶明確識別碼、工作區與下一步指示，大幅減少 agent 摸索與重試，且在上下文壓縮後能找回原任務。
@@ -97,8 +99,6 @@ flowchart LR
 ---
 
 ## 實際演示
-
-[![六個編號 CLI 步驟展示如何提出需求建立 LT-0004，以及用 ait blame 將計分錯誤追溯到 LT-0005。](https://ait-native.dev/public/tour/star-voyage-cli-readme-v3-20261214/readme-zh-tw.gif)](https://ait-native.dev/zh-tw/demo/#star-voyage-cli)
 
 ▶ [AI 團隊分工](https://ait-native.dev/zh-tw/demo/#in-action) · ▶ [我自己分派](https://ait-native.dev/zh-tw/demo/#agent-rebase-intro) · ▶ [直接交辦](https://ait-native.dev/zh-tw/demo/#star-voyage-cli)
 
@@ -133,9 +133,9 @@ flowchart LR
 <summary>我為何打造 ait（背後的六個痛點）</summary>
 
 1. **AI agent 常產出看不出意圖的大型更新。** 歷史應圍繞有意義的任務組織，而非隨意存檔點。
-2. **工單應成為真實受治理的執行流程。** 需求、agent、成果、驗證與交付屬於同一個生命週期。
+2. **一張工單可以對應多項任務。** 工單說明需求、範圍與驗收清單。關閉 sprint 時，沒有工單也能執行任務。
 3. **傳統 Git 工作流是為人類節奏設計的。** 在多 agent 時代重複手動暫存、提交與對齊操作會成為瓶頸。
-4. **Markdown 應與實際執行相連。** 寫在 Markdown 的清單與驗收條件應直接綁定交付版本。
+4. **Markdown 應與實際執行相連。** 寫在 Markdown 的驗收清單與驗收條件應直接綁定交付版本。
 5. **追查回歸不應翻找散落對話。** 串聯需求、版本、審查與交付脈絡，讓 `ait blame` 成為立即診斷起點。
 6. **Agent 介面應盡量消除猜測。** 穩定語法、精簡結構化 JSON、明確工作區與下一步指引減少重試，同時保留人類最終決定權。
 
@@ -185,7 +185,7 @@ flowchart LR
 
 [提問或分享工作流](https://github.com/weita2026/ait-native/discussions) · [回報問題](https://github.com/weita2026/ait-native/issues/new/choose)
 
-歡迎分享你的第一個 Task 是否順利完成、復原與追溯是否符合預期，以及卡關處。請只分享可公開的資訊。
+歡迎分享你的第一個任務是否順利完成、復原與追溯是否符合預期，以及卡關處。請只分享可公開的資訊。
 
 ## License Map
 

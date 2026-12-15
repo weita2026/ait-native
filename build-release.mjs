@@ -120,7 +120,7 @@ const PUBLIC_SOURCE_IDENTITY = "weita2026/ait-native";
 const PRODUCT_DESCRIPTION =
   "AIT is AI-native version control for agent teams: every agent delivery is verifiable and traceable.";
 const README_POSITIONING =
-  "**ait is AI-native version control for agent teams.** From coding agents writing code to industry work orders, every delivery by an agent team is verifiable and traceable. In single-agent coding experiments, ait also used fewer tokens.";
+  "**ait is AI-native version control for agent teams.** Whether agents write code or carry out Tasks on industry Sprint Cards, every delivery by an agent team is verifiable and traceable. In single-agent coding experiments, ait also used fewer tokens.";
 const OFFICIAL_WEBSITE = "https://ait-native.dev/";
 const WINDOWS_MSVC_TARGETS = new Set([
   "aarch64-pc-windows-msvc",
@@ -1282,10 +1282,10 @@ async function validatePublicReadme(family) {
     "Claude",
     "Gemini",
     "OpenCode",
-    "separate workspace",
+    "separate Worktree",
     "## How ait Works for You",
     "### Built for Three Ways People Work with AI Agents",
-    "| Comparison | Separate conversations, separate work orders | Coding-Agent Developers and Project Maintainers | White-Collar Agent Teams |",
+    "| Comparison | Separate conversations, separate Sprint Cards | Coding-Agent Developers and Project Maintainers | White-Collar Agent Teams |",
     "default + 8 industries / 82 roles",
     "## Three Core Values",
     "## What `ait-native` Ships",
@@ -1374,7 +1374,9 @@ async function validatePublicReadme(family) {
     for (const stale of staleGuidance) {
       if (text.includes(stale)) fail(`${name} contains stale prepublication availability guidance`);
     }
-    if (/(?<![A-Za-z0-9_])AIT(?![A-Za-z0-9_])/u.test(text)) fail(`${name} must use lowercase ait branding`);
+    // Only the approved localized positioning uses the uppercase brand.
+    const brandingText = name === "README.md" ? text : text.replace(locale.required[0], "");
+    if (/(?<![A-Za-z0-9_])AIT(?![A-Za-z0-9_])/u.test(brandingText)) fail(`${name} must use lowercase ait branding`);
     if (obsoleteUpgrade.test(text)) {
       fail(`${name} contains obsolete 0.x upgrade guidance`);
     }

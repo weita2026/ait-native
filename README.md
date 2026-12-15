@@ -2,7 +2,7 @@
 
 **[English](README.md)** · [简体中文](README_CN.md) · [繁體中文](README_ZH.md)
 
-**ait is AI-native version control for agent teams.** From coding agents writing code to sprint cards, every delivery by an agent team is verifiable and traceable. In single-agent coding experiments, ait also used fewer tokens.
+**ait is AI-native version control for agent teams.** Whether agents write code or carry out Tasks on industry Sprint Cards, every delivery by an agent team is verifiable and traceable. In single-agent coding experiments, ait also used fewer tokens.
 
 [![Latest stable release](https://img.shields.io/github/v/release/weita2026/ait-native?label=stable)](https://github.com/weita2026/ait-native/releases)
 [![Documentation](https://img.shields.io/badge/docs-ait--native.dev-0ea5e9)](https://ait-native.dev/)
@@ -10,7 +10,7 @@
 
 **[Try your first Task](https://ait-native.dev/local-quickstart/#first-task)** ·
 [Watch the demo](https://ait-native.dev/demo/#in-action) ·
-[1.2.2 manuals](https://ait-native.dev/technical/1.2.2/) ·
+[1.2.3 manuals](https://ait-native.dev/technical/1.2.3/) ·
 [Release status](https://ait-native.dev/proof/) ·
 [Get help](https://github.com/weita2026/ait-native/discussions)
 
@@ -25,13 +25,15 @@ Current stable: **[1.2.3](https://github.com/weita2026/ait-native/releases/tag/v
 
 **You do not have to run commands yourself—not even for installation and setup.** Ask your AI agent to install `ait-native` and run `ait init` in the project. `AGENTS.md` and `CLAUDE.md` are generated automatically to explain the repository's workspace, review, and approval rules.
 
+[![Six numbered CLI steps show a request becoming Task LT-0004 and ait blame tracing a scoring error to Task LT-0005.](https://ait-native.dev/public/tour/sprint-card-20261215/gifs/star-voyage-cli-en.gif)](https://ait-native.dev/demo/?lang=en#star-voyage-cli)
+
 ### Built for Three Ways People Work with AI Agents
 
-| Comparison | Separate conversations, separate work orders | Coding-Agent Developers and Project Maintainers | White-Collar Agent Teams |
+| Comparison | Separate conversations, separate Sprint Cards | Coding-Agent Developers and Project Maintainers | White-Collar Agent Teams |
 | --- | --- | --- | --- |
-| **How you start** | With Agent Teams turned off, you can open several AI conversations at once and assign one job directly in each. | You define the requirements and acceptance criteria, and let development and review agents divide the work through work orders. | Use industry templates to assign roles and deliver documents or business work through work orders. |
-| **Work and delivery** | Each conversation creates its own work order, does the work, and reports the result. | For example, a development agent fixes a login error while a review agent independently checks the changes and tests. | For example, one agent compares purchase orders with invoices and another reviews the differences, producing a traceable discrepancy list. |
-| **Coordination and acceptance** | These conversations have no team names or roles and do not exchange messages. You decide which conversation takes each job and when to pass one result to the next conversation. | Maintainers can see which version passed review and later trace a problem back to the original work order. | Each deliverable has an owner and a version; a person still approves any payment. |
+| **How you start** | You can open multiple AI conversations at once and assign a Task directly in each. Each Task has its own Worktree. With sprint on, it also binds to an item on a Sprint Card. You coordinate assignments and handoffs. | You define the requirements and acceptance criteria, and let development and review agents divide the work through Sprint Cards. | Use industry templates to assign roles and deliver documents or business work through Sprint Cards. |
+| **Work and delivery** | In this example, each conversation creates a Sprint Card, completes a Task and reports the result. | For example, a development agent fixes a login error while a review agent independently checks the changes and tests. | For example, one agent compares purchase orders with invoices and another reviews the differences, producing a traceable discrepancy list. |
+| **Coordination and acceptance** | These conversations have no team names or roles and do not exchange messages. You decide which conversation takes each job and when to pass one result to the next conversation. | Maintainers can see which version passed Review and later trace a problem back to the original Sprint Card. | Each deliverable has an owner and a version; a person still approves any payment. |
 
 ---
 
@@ -41,10 +43,10 @@ Current stable: **[1.2.3](https://github.com/weita2026/ait-native/releases/tag/v
 
 | Component | What it is | What you get |
 | --- | --- | --- |
-| **`ait`** | Core native Rust CLI & local engine | Offline version control and work-order governance: Markdown plans and work orders, separate workspaces per Task, immutable versions, review and delivery checks, `ait blame` tracing, compact local Binary DB storage, explicit Git import/export, auto-generated `AGENTS.md`/`CLAUDE.md`, and built-in Agent Teams (default + 8 industries / 82 roles). |
+| **`ait`** | Core native Rust CLI & local engine | Offline version control and Sprint Card governance with Markdown plans, an isolated Worktree per Task, immutable versions, Review and delivery checks, `ait blame` tracing, compact local Binary DB storage, explicit Git import/export, auto-generated `AGENTS.md`/`CLAUDE.md`, and built-in Agent Teams (default + 8 industries / 82 roles). |
 | **`ait-python`** (`PyPI: ait-native`) | Python CLI & direct PyO3 SDK | Install with `pip` to run `ait` or call the Rust core directly in-process from Python—no bundled server or external CLI subprocess. |
 | **`ait-node`** (`npm: @wa120/ait-native`) | Node.js/TS CLI & direct Node-API SDK | Install with `npm` to run `ait` or call the Rust core directly in-process via native addons—no bundled server or external CLI subprocess. |
-| **`ait-server`** | Optional self-hosted server | Multi-machine sync, shared review/policy authority, and CI job queue. Never starts automatically on install. |
+| **`ait-server`** | Optional self-hosted server | Multi-machine sync, shared Review and policy authority, and CI job queue. Never starts automatically on install. |
 | **`ait-runner`** | Optional CI execution runner | Leases queued jobs from `ait-server`, runs repository-defined checks, and reports verified results back to `ait-server`. |
 
 ```mermaid
@@ -58,7 +60,7 @@ flowchart LR
     end
 
     CORE["ait-core (Shared Rust Engine)"]
-    REPO[("Local Repo (.ait Binary DB / Packs / Workspaces)")]
+    REPO[("Local Repo (.ait Binary DB / Packs / Worktrees)")]
     GIT[("Git Repo (Explicit Import / Export)")]
 
     subgraph Remote["Optional Remote Infrastructure (Manual Start)"]
@@ -77,7 +79,7 @@ flowchart LR
     CORE -->|"local authority"| REPO
     CORE -.->|"explicit interop"| GIT
 
-    CORE -.->|"HTTP (optional sync & review)"| SRV
+    CORE -.->|"HTTP (optional sync & Review)"| SRV
     RUN -->|"HTTP (lease job & report result)"| SRV
 ```
 
@@ -85,20 +87,18 @@ flowchart LR
 
 ## Three Core Values
 
-1. **Verifiable — what passed review is what gets applied.**
-   Each request stays bound to its Task and separate workspace. Independent review targets an exact saved version, and delivery applies that same version. When the main project moves ahead, compatible work is brought up to date and re-checked; real conflicts stop clearly for resolution. Missing required checks or approvals stop delivery.
+1. **Verifiable — what passed Review is what gets applied.**
+   Each Task has its own ID, status and separate Worktree. Independent Review targets an exact saved version, and delivery applies that same version. When the main project moves ahead, compatible work is brought up to date and re-checked; real conflicts stop clearly for resolution. Missing required checks or approvals stop delivery.
 
 2. **Traceable — every change leads back to its request.**
-   Every Task links the original request, saved versions, checks, reviews, and delivery outcome. When something breaks later, `ait blame` traces the affected line or document section back to the version and delivery context that introduced it.
+   Every Task links the original request, saved versions, checks, Reviews, and delivery outcome. When something breaks later, `ait blame` traces the affected line or document section back to the version and delivery context that introduced it.
 
 3. **Fewer tokens — measured in single-agent coding benchmarks.**
-   Because every `ait` command emits one compact JSON result with exact IDs, explicit workspaces, and clear next actions, agents spend fewer turns guessing workflow state and can recover their Task after context compaction.
+   Because every `ait` command emits one compact JSON result with exact IDs, explicit Worktrees, and clear next actions, agents spend fewer turns guessing workflow state and can recover their Task after context compaction.
 
 ---
 
 ## See It in Action
-
-[![Six numbered CLI steps show a request becoming LT-0004 and ait blame tracing a scoring error to LT-0005.](https://ait-native.dev/public/tour/star-voyage-cli-readme-v3-20261214/readme-en.gif)](https://ait-native.dev/demo/?lang=en#star-voyage-cli)
 
 ▶ [AI team](https://ait-native.dev/demo/?lang=en#in-action) · ▶ [I assign tasks](https://ait-native.dev/demo/?lang=en#agent-rebase-intro) · ▶ [Ask directly](https://ait-native.dev/demo/?lang=en#star-voyage-cli)
 
@@ -133,11 +133,11 @@ These results are scoped strictly to the named model, frozen fixtures, and seque
 <summary>Why I Built ait (the six problems behind ait)</summary>
 
 1. **AI agents often produce one giant update that hides intent.** History should organize around meaningful Tasks, not random save points.
-2. **A work order should become real governed execution.** The request, agent, work, verification, and delivery belong to one lifecycle.
+2. **One Sprint Card can guide several Tasks.** It describes the request, scope and Checklist. With sprint off, a Task can run without a Sprint Card.
 3. **Traditional Git workflows were built around human pacing.** Repeating manual staging, committing, and updating choreography across multiple agents becomes a bottleneck.
 4. **Markdown should stay connected to execution.** Checklists and acceptance criteria written in Markdown should bind directly to the delivered versions.
 5. **Regression triage should not require digging through old chats.** Linking request, version, review, and delivery context makes `ait blame` an immediate starting point.
-6. **Agent-facing interfaces should minimize guesswork.** Stable syntax, compact structured JSON results, explicit workspaces, and clear next actions reduce retries while humans keep final authority.
+6. **Agent-facing interfaces should minimize guesswork.** Stable syntax, compact structured JSON results, explicit Worktrees, and clear next actions reduce retries while humans keep final authority.
 
 </details>
 
