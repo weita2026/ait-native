@@ -25,7 +25,7 @@ Current stable: **[1.2.3](https://github.com/weita2026/ait-native/releases/tag/v
 
 **You do not have to run commands yourself—not even for installation and setup.** Ask your AI agent to install `ait-native` and run `ait init` in the project. `AGENTS.md` and `CLAUDE.md` are generated automatically to explain the repository's workspace, review, and approval rules.
 
-[![Six numbered CLI steps show a request becoming Task LT-0004 and ait blame tracing a scoring error to Task LT-0005.](https://ait-native.dev/public/tour/sprint-card-20261215/gifs/star-voyage-cli-en.gif)](https://ait-native.dev/demo/?lang=en#star-voyage-cli)
+[![Six numbered CLI steps show a request becoming Task LT-0004 and ait blame tracing a scoring error to Task LT-0005.](https://ait-native.dev/public/tour/sprint-card-20261215/gifs/star-voyage-cli-60s-en-540p.gif)](https://ait-native.dev/demo/?lang=en#star-voyage-cli)
 
 ### Built for Three Ways People Work with AI Agents
 
