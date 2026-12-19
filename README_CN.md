@@ -25,7 +25,7 @@
 
 **你不必自己执行命令—连安装与配置都不用。** 请你的 AI agent 安装 `ait-native`、在项目中运行 `ait init`。`AGENTS.md` 和 `CLAUDE.md` 会自动生成，说明仓库的工作区、审查与批准规则。
 
-[![六个编号 CLI 步骤展示如何提出需求建立任务 LT-0004，以及用 ait blame 将计分错误追溯到任务 LT-0005。](https://ait-native.dev/public/tour/sprint-card-20261215/gifs/star-voyage-cli-60s-zh-cn-540p.gif)](https://ait-native.dev/zh-cn/demo/#star-voyage-cli)
+[![六个编号 CLI 步骤展示如何提出需求建立任务 LT-0004，以及用 ait blame 将计分错误追溯到任务 LT-0005。](https://ait-native.dev/public/tour/sprint-card-20261215/gifs/star-voyage-cli-60s-zh-cn-540p-game-on-the-right.gif)](https://ait-native.dev/zh-cn/demo/#star-voyage-cli)
 
 ### 为三种 AI 协作场景设计
 

@@ -25,7 +25,7 @@
 
 **你不必自己操作指令—連安裝與設定都不用。** 請你的 AI agent 安裝 `ait-native`、在專案中執行 `ait init`。`AGENTS.md` 和 `CLAUDE.md` 會自動產生說明儲存庫的工作區、審查與核准規則。
 
-[![六個編號 CLI 步驟展示如何提出需求建立任務 LT-0004，以及用 ait blame 將計分錯誤追溯到任務 LT-0005。](https://ait-native.dev/public/tour/sprint-card-20261215/gifs/star-voyage-cli-60s-zh-tw-540p.gif)](https://ait-native.dev/zh-tw/demo/#star-voyage-cli)
+[![六個編號 CLI 步驟展示如何提出需求建立任務 LT-0004，以及用 ait blame 將計分錯誤追溯到任務 LT-0005。](https://ait-native.dev/public/tour/sprint-card-20261215/gifs/star-voyage-cli-60s-zh-tw-540p-game-on-the-right.gif)](https://ait-native.dev/zh-tw/demo/#star-voyage-cli)
 
 ### 為三種 AI 協作情境設計
 
