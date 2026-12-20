@@ -1255,7 +1255,7 @@ async function validatePublicReadme(family) {
       typeof releaseDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(releaseDate) ||
       (Object.hasOwn(published, "server_version") && !versionPattern.test(published.server_version)) ||
       !Number.isSafeInteger(published.winget_pr) || published.winget_pr < 1 ||
-      !stringList(languageLinks) || languageLinks.length !== localeFiles.length || !stringList(staleGuidance) ||
+      !stringList(languageLinks) || languageLinks.length !== 2 || !stringList(staleGuidance) ||
       typeof contract.obsolete_upgrade_pattern !== "string" || !contract.obsolete_upgrade_pattern ||
       !localeFiles.every(name => {
         const locale = locales?.[name];
@@ -1341,11 +1341,8 @@ async function validatePublicReadme(family) {
     await regularFile(localizedPath, `public README language variant ${name}`);
     const text = await readFile(localizedPath, "utf8");
     const navigation = text.split("\n")[2] ?? "";
-    let previous = -1;
-    for (const link of languageLinks) {
-      const index = navigation.indexOf(link);
-      if (index <= previous) fail(`${name} must link English, Simplified Chinese, then Traditional Chinese`);
-      previous = index;
+    if (navigation.replaceAll("**", "") !== languageLinks.join(" · ")) {
+      fail(`${name} must link only English and Simplified Chinese in order`);
     }
     for (const required of [
       "34.95%", "36.28%",

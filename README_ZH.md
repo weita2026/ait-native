@@ -1,6 +1,6 @@
 # ait
 
-[English](README.md) · [简体中文](README_CN.md) · **[繁體中文](README_ZH.md)**
+[English](README.md) · [简体中文](README_CN.md)
 
 **ait 是為 agent 團隊打造的 AI-native 版本控制**。agent 團隊的每項交付都能驗收、能追溯。在單一 agent 程式開發實驗中，ait 也使用了較少的 token。
 
@@ -14,8 +14,7 @@
 [發布狀態](https://ait-native.dev/zh-tw/proof/) ·
 [取得協助](https://github.com/weita2026/ait-native/discussions)
 
-[简体中文入门](https://ait-native.dev/zh-cn/local-quickstart/#first-task) ·
-繁體中文入門
+[简体中文入门](https://ait-native.dev/zh-cn/local-quickstart/#first-task)
 
 目前穩定版：**[1.2.3](https://github.com/weita2026/ait-native/releases/tag/v1.2.3)**，於 2026-12-14 發布。免費本機工作流，直接搭配你現有的 AI agent 與地端或雲端模型（**Codex、Claude、Gemini、OpenCode**）；ait 不內建也不綁定任何模型或 coding agent。
 

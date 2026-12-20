@@ -1,6 +1,6 @@
 # ait
 
-**[English](README.md)** · [简体中文](README_CN.md) · [繁體中文](README_ZH.md)
+**[English](README.md)** · [简体中文](README_CN.md)
 
 **ait is AI-native version control for agent teams.** Every delivery by an agent team is verifiable and traceable. In single-agent coding experiments, ait also used fewer tokens.
 
@@ -14,8 +14,7 @@
 [Release status](https://ait-native.dev/proof/) ·
 [Get help](https://github.com/weita2026/ait-native/discussions)
 
-[简体中文入门](https://ait-native.dev/zh-cn/local-quickstart/#first-task) ·
-[繁體中文入門](https://ait-native.dev/zh-tw/local-quickstart/#first-task)
+[简体中文入门](https://ait-native.dev/zh-cn/local-quickstart/#first-task)
 
 Current stable: **[1.2.3](https://github.com/weita2026/ait-native/releases/tag/v1.2.3)**, published 2026-12-14. Free local repository workflow. Works with your own agents and local or cloud models (**Codex, Claude, Gemini, and OpenCode**); ait bundles neither models nor coding agents.
 
