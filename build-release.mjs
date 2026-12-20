@@ -120,7 +120,7 @@ const PUBLIC_SOURCE_IDENTITY = "weita2026/ait-native";
 const PRODUCT_DESCRIPTION =
   "AIT is AI-native version control for agent teams: every agent delivery is verifiable and traceable.";
 const README_POSITIONING =
-  "**ait is AI-native version control for agent teams.** Whether agents write code or carry out Tasks on industry Sprint Cards, every delivery by an agent team is verifiable and traceable. In single-agent coding experiments, ait also used fewer tokens.";
+  "**ait is AI-native version control for agent teams.** Every delivery by an agent team is verifiable and traceable. In single-agent coding experiments, ait also used fewer tokens.";
 const OFFICIAL_WEBSITE = "https://ait-native.dev/";
 const WINDOWS_MSVC_TARGETS = new Set([
   "aarch64-pc-windows-msvc",
@@ -1284,9 +1284,9 @@ async function validatePublicReadme(family) {
     "OpenCode",
     "separate Worktree",
     "## How ait Works for You",
-    "### Built for Three Ways People Work with AI Agents",
-    "| Comparison | Separate conversations, separate Sprint Cards | Coding-Agent Developers and Project Maintainers | White-Collar Agent Teams |",
-    "default + 8 industries / 82 roles",
+    "### Built for Two Ways People Work with AI Agents",
+    "| Comparison | Separate conversations, separate Sprint Cards | Coding-Agent Developers and Project Maintainers |",
+    "built-in Agent Teams",
     "## Three Core Values",
     "## What `ait-native` Ships",
     "flowchart LR",
@@ -1325,7 +1325,7 @@ async function validatePublicReadme(family) {
     "--profile quick",
     "ait workflow local-land",
     "AIT has two workflow presets",
-    "Built for Two Ways People Work with AI Agents",
+    "Built for Three Ways People Work with AI Agents",
     "parallel AI execution",
     "90 seconds",
   ]) {

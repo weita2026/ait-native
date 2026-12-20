@@ -2,7 +2,7 @@
 
 [English](README.md) · **[简体中文](README_CN.md)** · [繁體中文](README_ZH.md)
 
-**AIT 是为 agent 团队打造的 AI-native 版本控制**。无论是编写代码，还是执行各行业工单上的任务，agent 团队的每项交付都能验收、能追溯。在单个 agent 的编程实验中，AIT 也使用了较少的 token。
+**AIT 是为 agent 团队打造的 AI-native 版本控制**。agent 团队的每项交付都能验收、能追溯。在单个 agent 的编程实验中，AIT 也使用了较少的 token。
 
 [![最新稳定版本](https://img.shields.io/github/v/release/weita2026/ait-native?label=stable)](https://github.com/weita2026/ait-native/releases)
 [![文档](https://img.shields.io/badge/docs-ait--native.dev-0ea5e9)](https://ait-native.dev/)
@@ -27,13 +27,13 @@
 
 [![六个编号 CLI 步骤展示如何提出需求建立任务 LT-0004，以及用 ait blame 将计分错误追溯到任务 LT-0005。](https://ait-native.dev/public/tour/sprint-card-20261215/gifs/star-voyage-cli-60s-zh-cn-540p-game-on-the-right.gif)](https://ait-native.dev/zh-cn/demo/#star-voyage-cli)
 
-### 为三种 AI 协作场景设计
+### 为两种 AI 协作场景设计
 
-| 比较项目 | 多个对话各自开工单 | Coding-Agent 开发者与项目维护者 | 白领 Agent 团队 |
-| --- | --- | --- | --- |
-| **如何开始** | 你可以同时打开多个 AI 对话，分别直接交办任务。每项任务都有独立的工作区，启用 sprint 时还会绑定工单上的指定条目。由你安排分工与交接。 | 你定义需求与验收条件，让开发和审查 agent 按工单分工。 | 使用行业模板安排角色，以工单交付文书或业务成果。 |
-| **工作与交付** | 在这个例子中，各对话分别开工单、执行任务并报告结果。 | 例如，开发 agent 修复登录错误，审查 agent 独立核对变更和测试。 | 例如，一个 agent 比对采购单与发票，另一个复核差异，交付可追溯的差异清单。 |
-| **协作与验收** | 这些对话没有团队名称或角色，彼此也不交换消息。哪项工作交给哪个对话、何时把一份结果交给下一个对话，都由你决定。 | 维护者可以确认哪个版本通过审查，日后也能从问题追溯到原始工单。 | 成果有负责人和版本，是否付款仍由人批准。 |
+| 比较项目 | 多个对话各自开工单 | Coding-Agent 开发者与项目维护者 |
+| --- | --- | --- |
+| **如何开始** | 你可以同时打开多个 AI 对话，分别直接交办任务。每项任务都有独立的工作区，启用 sprint 时还会绑定工单上的指定条目。由你安排分工与交接。 | 你定义需求与验收条件，让开发和审查 agent 按工单分工。 |
+| **工作与交付** | 在这个例子中，各对话分别开工单、执行任务并报告结果。 | 例如，开发 agent 修复登录错误，审查 agent 独立核对变更和测试。 |
+| **协作与验收** | 这些对话没有团队名称或角色，彼此也不交换消息。哪项工作交给哪个对话、何时把一份结果交给下一个对话，都由你决定。 | 维护者可以确认哪个版本通过审查，日后也能从问题追溯到原始工单。 |
 
 ---
 
@@ -43,7 +43,7 @@
 
 | 组件 | 定位 | 提供能力 |
 | --- | --- | --- |
-| **`ait`** | 核心原生 Rust CLI 与本地引擎 | 离线版本控制与工单治理：Markdown 计划与工单绑定、每项任务的独立工作区、不可变版本、审查与交付把关、`ait blame` 追溯、紧凑本地 Binary DB 存储、显式 Git 导入／导出、自动生成 `AGENTS.md`/`CLAUDE.md`，以及内置 Agent Teams（默认 + 8 大行业／82 角色）。 |
+| **`ait`** | 核心原生 Rust CLI 与本地引擎 | 离线版本控制与工单治理：Markdown 计划与工单绑定、每项任务的独立工作区、不可变版本、审查与交付把关、`ait blame` 追溯、紧凑本地 Binary DB 存储、显式 Git 导入／导出、自动生成 `AGENTS.md`/`CLAUDE.md`，以及内置 Agent Teams。 |
 | **`ait-python`**（PyPI：`ait-native`） | Python CLI 与直连 PyO3 SDK | 通过 `pip` 安装后即可运行 `ait` 或在 Python 同进程内直连 Rust 核心，不打包独立 CLI 或服务器。 |
 | **`ait-node`**（npm：`@wa120/ait-native`） | Node.js/TS CLI 与直连 Node-API SDK | 通过 `npm` 安装后即可运行 `ait` 或通过原生 `.node` 扩展在进程内直连 Rust 核心，不打包独立 CLI 或服务器。 |
 | **`ait-server`** | 可选自托管协作服务器 | 多机同步、远程审查／策略权威与 CI 任务队列；安装后绝不自动启动。 |

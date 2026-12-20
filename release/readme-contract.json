@@ -19,7 +19,7 @@
       "stable_notice": "Current stable: **[@VERSION@](https://github.com/weita2026/ait-native/releases/tag/v@VERSION@)**, published @DATE@.",
       "source_tag_prefix": "Source tag: ",
       "required": [
-        "default + 8 industries / 82 roles",
+        "built-in Agent Teams",
         "ships CLI/Core, Server (**@AIT_PUBLISHED_SERVER@**), Runner, Python, and npm",
         "undo"
       ]
@@ -29,10 +29,10 @@
       "stable_notice": "当前稳定版：**[@VERSION@](https://github.com/weita2026/ait-native/releases/tag/v@VERSION@)**，于 @DATE@ 发布。",
       "source_tag_prefix": "源码目标：",
       "required": [
-        "**AIT 是为 agent 团队打造的 AI-native 版本控制**。无论是编写代码，还是执行各行业工单上的任务，agent 团队的每项交付都能验收、能追溯。在单个 agent 的编程实验中，AIT 也使用了较少的 token。",
-        "### 为三种 AI 协作场景设计",
-        "| 比较项目 | 多个对话各自开工单 | Coding-Agent 开发者与项目维护者 | 白领 Agent 团队 |",
-        "默认 + 8 大行业／82 角色",
+        "**AIT 是为 agent 团队打造的 AI-native 版本控制**。agent 团队的每项交付都能验收、能追溯。在单个 agent 的编程实验中，AIT 也使用了较少的 token。",
+        "### 为两种 AI 协作场景设计",
+        "| 比较项目 | 多个对话各自开工单 | Coding-Agent 开发者与项目维护者 |",
+        "内置 Agent Teams",
         "包含 CLI/Core、Server（**@AIT_PUBLISHED_SERVER@**）、Runner、Python 与 npm",
         "撤销"
       ]
@@ -42,16 +42,18 @@
       "stable_notice": "目前穩定版：**[@VERSION@](https://github.com/weita2026/ait-native/releases/tag/v@VERSION@)**，於 @DATE@ 發布。",
       "source_tag_prefix": "原始碼目標：",
       "required": [
-        "**AIT 是為 agent 團隊打造的 AI-native 版本控制**。無論是撰寫程式，或執行各產業工單上的任務，agent 團隊的每項交付都能驗收、能追溯。在單一 agent 程式開發實驗中，AIT 也使用了較少的 token。",
-        "### 為三種 AI 協作情境設計",
-        "| 比較項目 | 多個對話各自開工單 | Coding-Agent 開發者與專案維護者 | 白領 Agent 團隊 |",
-        "預設 + 8 大產業／82 角色",
+        "**ait 是為 agent 團隊打造的 AI-native 版本控制**。agent 團隊的每項交付都能驗收、能追溯。在單一 agent 程式開發實驗中，ait 也使用了較少的 token。",
+        "### 為兩種 AI 協作情境設計",
+        "| 比較項目 | 多個對話各自開工單 | Coding-Agent 開發者與專案維護者 |",
+        "內建 Agent Teams",
         "包含 CLI/Core、Server（**@AIT_PUBLISHED_SERVER@**）、Runner、Python 與 npm",
         "復原"
       ]
     }
   },
   "stale_guidance": [
+    "White-Collar Agent Teams", "白领 Agent 团队", "白領 Agent 團隊",
+    "8 industries / 82 roles", "8 大行业／82 角色", "8 大產業／82 角色",
     "ait-native==1.1.4", "@wa120/ait-native@1.1.4", "Current stable: 1.1.4.",
     "当前稳定版：1.1.4。", "目前穩定版：1.1.4。",
     "ait-native==1.2.0", "@wa120/ait-native@1.2.0", "releases/tag/v1.2.0",

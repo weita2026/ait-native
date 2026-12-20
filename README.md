@@ -2,7 +2,7 @@
 
 **[English](README.md)** · [简体中文](README_CN.md) · [繁體中文](README_ZH.md)
 
-**ait is AI-native version control for agent teams.** Whether agents write code or carry out Tasks on sprint card, every delivery by an agent team is verifiable and traceable. In single-agent coding experiments, ait also used fewer tokens.
+**ait is AI-native version control for agent teams.** Every delivery by an agent team is verifiable and traceable. In single-agent coding experiments, ait also used fewer tokens.
 
 [![Latest stable release](https://img.shields.io/github/v/release/weita2026/ait-native?label=stable)](https://github.com/weita2026/ait-native/releases)
 [![Documentation](https://img.shields.io/badge/docs-ait--native.dev-0ea5e9)](https://ait-native.dev/)
@@ -27,13 +27,13 @@ Current stable: **[1.2.3](https://github.com/weita2026/ait-native/releases/tag/v
 
 [![Six numbered CLI steps show a request becoming Task LT-0004 and ait blame tracing a scoring error to Task LT-0005.](https://ait-native.dev/public/tour/sprint-card-20261215/gifs/star-voyage-cli-60s-en-540p-game-on-the-right.gif)](https://ait-native.dev/demo/?lang=en#star-voyage-cli)
 
-### Built for Three Ways People Work with AI Agents
+### Built for Two Ways People Work with AI Agents
 
-| Comparison | Separate conversations, separate Sprint Cards | Coding-Agent Developers and Project Maintainers | White-Collar Agent Teams |
-| --- | --- | --- | --- |
-| **How you start** | You can open multiple AI conversations at once and assign a Task directly in each. Each Task has its own Worktree. With sprint on, it also binds to an item on a Sprint Card. You coordinate assignments and handoffs. | You define the requirements and acceptance criteria, and let development and review agents divide the work through Sprint Cards. | Use industry templates to assign roles and deliver documents or business work through Sprint Cards. |
-| **Work and delivery** | In this example, each conversation creates a Sprint Card, completes a Task and reports the result. | For example, a development agent fixes a login error while a review agent independently checks the changes and tests. | For example, one agent compares purchase orders with invoices and another reviews the differences, producing a traceable discrepancy list. |
-| **Coordination and acceptance** | These conversations have no team names or roles and do not exchange messages. You decide which conversation takes each job and when to pass one result to the next conversation. | Maintainers can see which version passed Review and later trace a problem back to the original Sprint Card. | Each deliverable has an owner and a version; a person still approves any payment. |
+| Comparison | Separate conversations, separate Sprint Cards | Coding-Agent Developers and Project Maintainers |
+| --- | --- | --- |
+| **How you start** | You can open multiple AI conversations at once and assign a Task directly in each. Each Task has its own Worktree. With sprint on, it also binds to an item on a Sprint Card. You coordinate assignments and handoffs. | You define the requirements and acceptance criteria, and let development and review agents divide the work through Sprint Cards. |
+| **Work and delivery** | In this example, each conversation creates a Sprint Card, completes a Task and reports the result. | For example, a development agent fixes a login error while a review agent independently checks the changes and tests. |
+| **Coordination and acceptance** | These conversations have no team names or roles and do not exchange messages. You decide which conversation takes each job and when to pass one result to the next conversation. | Maintainers can see which version passed Review and later trace a problem back to the original Sprint Card. |
 
 ---
 
@@ -43,7 +43,7 @@ Current stable: **[1.2.3](https://github.com/weita2026/ait-native/releases/tag/v
 
 | Component | What it is | What you get |
 | --- | --- | --- |
-| **`ait`** | Core native Rust CLI & local engine | Offline version control and Sprint Card governance with Markdown plans, an isolated Worktree per Task, immutable versions, Review and delivery checks, `ait blame` tracing, compact local Binary DB storage, explicit Git import/export, auto-generated `AGENTS.md`/`CLAUDE.md`, and built-in Agent Teams (default + 8 industries / 82 roles). |
+| **`ait`** | Core native Rust CLI & local engine | Offline version control and Sprint Card governance with Markdown plans, an isolated Worktree per Task, immutable versions, Review and delivery checks, `ait blame` tracing, compact local Binary DB storage, explicit Git import/export, auto-generated `AGENTS.md`/`CLAUDE.md`, and built-in Agent Teams. |
 | **`ait-python`** (`PyPI: ait-native`) | Python CLI & direct PyO3 SDK | Install with `pip` to run `ait` or call the Rust core directly in-process from Python—no bundled server or external CLI subprocess. |
 | **`ait-node`** (`npm: @wa120/ait-native`) | Node.js/TS CLI & direct Node-API SDK | Install with `npm` to run `ait` or call the Rust core directly in-process via native addons—no bundled server or external CLI subprocess. |
 | **`ait-server`** | Optional self-hosted server | Multi-machine sync, shared Review and policy authority, and CI job queue. Never starts automatically on install. |
