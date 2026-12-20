@@ -15,7 +15,7 @@
 [取得協助](https://github.com/weita2026/ait-native/discussions)
 
 [简体中文入门](https://ait-native.dev/zh-cn/local-quickstart/#first-task) ·
-[繁體中文入門](https://ait-native.dev/zh-tw/local-quickstart/#first-task)
+繁體中文入門
 
 目前穩定版：**[1.2.3](https://github.com/weita2026/ait-native/releases/tag/v1.2.3)**，於 2026-12-14 發布。免費本機工作流，直接搭配你現有的 AI agent 與地端或雲端模型（**Codex、Claude、Gemini、OpenCode**）；ait 不內建也不綁定任何模型或 coding agent。
 
